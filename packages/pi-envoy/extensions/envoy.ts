@@ -415,7 +415,6 @@ import {
   StopUnreadError,
   stopOutcome,
   tellUnmarkedWithdrawn,
-  type UntoldStopsHost,
   type UntoldWithdrawals,
   type UntoldWithdrawalsHost,
   untoldStops,
@@ -4023,7 +4022,6 @@ interface SubagentMailOwner {
 
 interface NativeMail extends SubagentMailOwner {
   readonly earlier: { readonly cards: HandledIdentity[] };
-  readonly unnamedStops: Set<string>;
   readonly session: NativeSession;
   readonly registry: NativeRegistry;
   isAttached: boolean;
@@ -6739,14 +6737,14 @@ function installDelivery(
   const stopsUntoldIn = (
     session: string,
     records: RecordRuntime,
-    owner: () => SubagentMailOwner,
-    wasUnnamed: UntoldStopsHost["wasUnnamed"] = () => false
+    owner: () => SubagentMailOwner
   ): UntoldWithdrawals =>
     untoldStops({
       ...untoldHost(session, records, owner),
       view: records.view,
       now: () => Date.now(),
-      wasUnnamed,
+      wasUnnamed: ({ id, attempt }) =>
+        vars.way?.unnamedStops.has(handledAttemptKey(id, attempt)) === true,
       notKnown: OMP_STOP_NOT_KNOWN,
     });
 
@@ -7300,25 +7298,23 @@ interface StopWithdrawal {
 
 const NOTHING_WITHDRAWN: WithdrawnAttempts = { attempts: [], names: [] };
 
-function withdrawnAttempts({ owner, pressedAt, saved }: StopWithdrawal): WithdrawnAttempts {
-  const attempts = saved.filter(
-    ({ id, attempt }) => owner?.seen.get(id)?.get(attempt)?.copiesNotWithdrawn === 0
-  );
+function withdrawnAttempts(
+  seen: SeenAttempts | undefined,
+  { pressedAt, saved }: Pick<StopWithdrawal, "pressedAt" | "saved">,
+  onNative: readonly StoppedMessage[]
+): WithdrawnAttempts {
+  const attempts = [
+    ...withdrawnNatively(onNative).attempts,
+    ...saved.filter(({ id, attempt }) => seen?.get(id)?.get(attempt)?.copiesNotWithdrawn === 0),
+  ];
   const isNewest = ({ id, attempt }: DispatchDelivery): boolean =>
-    ![...(owner?.seen.get(id) ?? [])].some(
+    !onNative.some(({ delivery }) => delivery.id === id && delivery.attempt > attempt) &&
+    ![...(seen?.get(id) ?? [])].some(
       ([other, { madeAt }]) => other > attempt && isBeforeStop(madeAt, pressedAt)
     );
   const named = new Set(attempts.filter(isNewest).map(({ id }) => id));
   const names = [...named].slice(0, AGENT_STREAM_LIMITS.withdrawnMessages);
   return { attempts, names };
-}
-
-function bothWithdrawn(one: WithdrawnAttempts, other: WithdrawnAttempts): WithdrawnAttempts {
-  const names = [...new Set([...one.names, ...other.names])];
-  return {
-    attempts: [...one.attempts, ...other.attempts],
-    names: names.slice(0, AGENT_STREAM_LIMITS.withdrawnMessages),
-  };
 }
 
 function takeBack(owner: Relay | undefined, input: PendingDispatchInput): void {
@@ -8372,34 +8368,39 @@ function installAgentStream(
         });
     };
     let isAborted = true;
+    const unnamedStops = vars.way?.unnamedStops;
     const stoppedNatively = (
       ends: Promise<readonly StoppedMessage[]>,
-      teller: SubagentMailOwner | undefined,
-      unnamed?: Set<string>
-    ): Promise<WithdrawnAttempts> =>
+      teller: SubagentMailOwner | undefined
+    ): Promise<readonly StoppedMessage[]> =>
       ends.then(
         (messages) => {
-          const { attempts, names } = withdrawnNatively(messages);
           const unsure = messages.filter(({ end }) => end === "not-known");
           for (const { delivery } of unsure) {
-            unnamed?.add(handledAttemptKey(delivery.id, delivery.attempt));
+            unnamedStops?.add(handledAttemptKey(delivery.id, delivery.attempt));
           }
           if (unsure.length > 0 && teller !== undefined) tellUntold(teller);
-          return { attempts, names: isAborted ? names : [] };
+          return messages;
         },
         (error: unknown) => {
           logger.warn("envoy: a Stop could not take this session's messages back", {
             error: messageFor(error),
             sessionID: session,
           });
-          return NOTHING_WITHDRAWN;
+          return [];
         }
       );
+    const namesIfAborted = (withdrawn: WithdrawnAttempts): WithdrawnAttempts =>
+      isAborted ? withdrawn : { ...withdrawn, names: [] };
     const native = nativeOf(vars);
     if (native !== undefined) {
-      const ends = native.session.stop();
-      const stopped = stoppedNatively(ends, native, native.unnamedStops).then((withdrawn) => {
-        stop.withdrawn = () => withdrawn;
+      const pressedAt = Date.now();
+      const seen = native.records.view().then(seenAttemptsOf, (): SeenAttempts => new Map());
+      const ends = stoppedNatively(native.session.stop(), native);
+      const stopped = ends.then(async (messages) => {
+        if (messages.every(({ end }) => end === "not-known")) return;
+        const withdrawn = withdrawnAttempts(await seen, { pressedAt, saved: [] }, messages);
+        stop.withdrawn = () => namesIfAborted(withdrawn);
       });
       try {
         abortTurn();
@@ -8413,12 +8414,12 @@ function installAgentStream(
     const unfinished = vars.way?.transport.stopUnfinished();
     const withdrawal = withdrawForStop(context, turn);
     const { owner, pressedAt } = withdrawal;
-    stop.withdrawn = () => withdrawnAttempts(withdrawal);
+    stop.withdrawn = () => withdrawnAttempts(owner?.seen, withdrawal, []);
     const onNative =
       unfinished &&
-      stoppedNatively(unfinished, owner).then((withdrawn) => {
-        const relayed = stop.withdrawn;
-        stop.withdrawn = () => bothWithdrawn(withdrawn, relayed());
+      stoppedNatively(unfinished, owner).then((messages) => {
+        stop.withdrawn = () =>
+          namesIfAborted(withdrawnAttempts(owner?.seen, withdrawal, messages));
       });
     const taking = [...pendingInputsIn({ owner })].filter(
       (input) => input.state === "reserved" && input.takeEnded === undefined
@@ -9757,15 +9758,9 @@ function installSessionWays(
       session,
       isAttached: false,
       earlier: { cards: [] },
-      unnamedStops: new Set(),
       directMail: new Map(),
       passOver: async () => undefined,
-      tellUntold: stopsUntoldIn(
-        sessionID,
-        records,
-        () => mail,
-        ({ id, attempt }) => mail.unnamedStops.has(handledAttemptKey(id, attempt))
-      ),
+      tellUntold: stopsUntoldIn(sessionID, records, () => mail),
       registry: createNativeRegistry({
         sessionID,
         clientInstanceID: registrationState.clientInstanceID,

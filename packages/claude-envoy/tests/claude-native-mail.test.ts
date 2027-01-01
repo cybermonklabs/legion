@@ -1925,6 +1925,34 @@ test.each([
   expect(await machine.shown()).toBe(1)
 })
 
+test.each(["the relay", "the native path"] as const)("a message that waits on the native path is not named by a Stop once its Retry was answered on %s, and its person is told", async (path) => {
+  const machine = await new Machine().create()
+  const [first, retry] = [personMail(), personMail({ attempt: 2, mode: "btw" })]
+  machine.dispatch.stores(first)
+  const { envoy, process } = await startNative({ machine })
+  process.harness("wrote it behind a busy reply")
+  void envoy.library.give("m-1", first)
+  await until("the message's row", async () => (await machine.shown()) === 1)
+  machine.dispatch.stores(retry)
+  if (path === "the native path") void envoy.library.give("m-2", retry)
+  else {
+    await envoy.moveToRelay()
+    await relayOpens(envoy)
+    const subject = legacyAgentSubject(SESSION)
+    envoy.relay.emitRelay(SESSION, { subject, seq: 1, raw: first, reply: "_INBOX.m-1" })
+    envoy.relay.emitRelay(SESSION, { subject, seq: 2, raw: retry, reply: "_INBOX.m-2" })
+  }
+  const told = () =>
+    process.dispatch.replies.flatMap((reply) => (reply.path.includes(MESSAGE) ? [reply.body] : []))
+  await until("the answer to the Retry", () => told().length === 1)
+  expect(await process.stop()).toEqual([])
+  await until("the person to be told of the first attempt", () => told().length === 2)
+  expect(told()).toMatchObject([
+    { attempt: 2, body: sideAnswer(WORDS) },
+    { attempt: 1, error: STOP_WITHDREW },
+  ])
+})
+
 test("a Stop whose note Claude Code refuses ends each message that the mod gave up, and a later request reads the one that stays", async () => {
   const machine = await new Machine().create()
   const wordsKept = "the message that stays"
