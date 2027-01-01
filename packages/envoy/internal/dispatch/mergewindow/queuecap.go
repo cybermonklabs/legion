@@ -92,7 +92,7 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 			return capCandidate{}, false
 		case Free:
 			i := h.members[m]
-			if w.draft(i) {
+			if w.draft(i) || !w.mayLandOnDefault(i) {
 				continue
 			}
 			c.subjects = append(c.subjects, i)
