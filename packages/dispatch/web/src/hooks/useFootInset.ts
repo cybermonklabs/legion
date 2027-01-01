@@ -1,20 +1,17 @@
-import { innermostModal, MODAL_FRAME, watchModals } from "@legion/design/ui";
 import { type RefObject, useLayoutEffect } from "react";
 
 import { putTheBoxAt } from "../features/doc/readers-place";
 import { remPixels } from "../lib/rem-pixels";
 
 const FOOT_LAYERS = [
-  { name: "page", over: "no dialog", room: true },
-  { name: "banner", over: "every dialog", room: true },
-  { name: "status", over: "a dialog behind it", room: true },
-  { name: "top", over: "no dialog", room: true },
-  { name: "chord", over: "no dialog", room: false },
+  { name: "page", room: true },
+  { name: "banner", room: true },
+  { name: "status", room: true },
+  { name: "top", room: true },
+  { name: "chord", room: false },
 ] as const;
 
 export type FootLayer = (typeof FOOT_LAYERS)[number]["name"];
-
-type StandsOver = (typeof FOOT_LAYERS)[number]["over"];
 
 interface Band {
   readonly hi: number;
@@ -36,7 +33,6 @@ interface PlacedFloat {
   readonly band: Band;
   readonly element: Element;
   readonly left: number;
-  readonly over: StandsOver;
   readonly right: number;
   readonly room: boolean;
 }
@@ -59,22 +55,11 @@ export const MARK_ATTRIBUTE = "data-foot-clearance";
 
 export const CLEARANCE_PROPERTY = "--foot-clearance";
 
-export const DIALOG_FOOT_PROPERTY = "--dialog-foot";
-
-export const DIALOG_FOOT_ATTRIBUTE = "data-dialog-foot";
-
-export const OVER_STATUS_ATTRIBUTE = "data-over-status";
-
-const OVER_STATUS = `${MODAL_FRAME},[${OVER_STATUS_ATTRIBUTE}]`;
-
 export const FOOT_TOP_EVENT = "foot-top-change";
 
 export const DOCUMENT_SCROLL_ATTRIBUTE = "data-document-scroll";
 
 export const FOOT_COMPOSER_FRAME_BOUND = "max-h-[calc(100dvh-6rem)] overflow-y-auto";
-
-export const FOOT_DIALOG_FRAME_BOUND =
-  "relative in-data-dialog-foot:max-h-[calc(100%+1rem-var(--dialog-foot))] in-data-dialog-foot:overflow-y-auto in-data-dialog-foot:short:-top-16 in-data-dialog-foot:short:max-h-[calc(100%+5rem-var(--dialog-foot))]";
 
 const SPACER_BOXES: Readonly<Record<string, "block" | "flexbox">> = {
   block: "block",
@@ -98,8 +83,6 @@ let resized = false;
 let mutations: MutationObserver | undefined;
 
 let listening = false;
-
-let unwatchModals: (() => void) | undefined;
 
 let scrollFrame = 0;
 
@@ -678,14 +661,12 @@ function listenWhileNeeded(): void {
   if (wanted) {
     window.addEventListener("scroll", followScrollEvent, { capture: true, passive: true });
     window.addEventListener("resize", clearAfterResize);
-    unwatchModals = watchModals(() => publish());
     mutations ??= new MutationObserver(clearAfterElementsJoinOrLeave);
     mutations.observe(document.body, { childList: true, subtree: true });
     return;
   }
   window.removeEventListener("scroll", followScrollEvent, { capture: true });
   window.removeEventListener("resize", clearAfterResize);
-  unwatchModals?.();
   mutations?.disconnect();
   if (scrollFrame !== 0) cancelAnimationFrame(scrollFrame);
   scrollFrame = 0;
@@ -730,37 +711,12 @@ function followFloats(placed: readonly PlacedFloat[], moved: boolean): void {
   passNow();
 }
 
-function bandsBesideTheFloats(modal: HTMLElement | null): Band[] {
-  const bands: Band[] = [];
-  for (const [element, band] of pageBands) {
-    if (modal === null || modal.contains(element)) bands.push(band);
-  }
-  return bands;
-}
-
-function footOverDialog(
-  modal: HTMLElement | null,
-  placed: readonly PlacedFloat[],
-  gap: number
-): number {
-  if (modal === null) return 0;
-  const { left, right } = modal.getBoundingClientRect();
-  const overStatus = modal.matches(OVER_STATUS);
-  let foot = 0;
-  for (const float of placed) {
-    if (float.over === "no dialog" || (float.over === "a dialog behind it" && overStatus)) continue;
-    if (float.left < right && float.right > left) foot = Math.max(foot, float.band.hi + gap);
-  }
-  return foot;
-}
-
 function publishFloats(): PlacedFloat[] {
   const gap = remPixels();
   const screen = window.innerHeight;
-  const modal = innermostModal();
-  const obstacles = bandsBesideTheFloats(modal);
+  const obstacles: Band[] = [...pageBands.values()];
   const placed: PlacedFloat[] = [];
-  for (const { name, over, room } of FOOT_LAYERS) {
+  for (const { name, room } of FOOT_LAYERS) {
     if (name === "page") continue;
     const floats = floatsOf(name);
     const inset = freeInset([...floats.values()], obstacles, gap, screen);
@@ -768,13 +724,9 @@ function publishFloats(): PlacedFloat[] {
       writePixels(element.style, LAYER_INSET, inset);
       const band = floatBand(float, inset, gap);
       obstacles.push(band);
-      placed.push({ band, element, left: float.left, over, right: float.right, room });
+      placed.push({ band, element, left: float.left, right: float.right, room });
     }
   }
-  const foot = footOverDialog(modal, placed, gap);
-  const root = document.documentElement;
-  writePixels(root.style, DIALOG_FOOT_PROPERTY, foot);
-  root.toggleAttribute(DIALOG_FOOT_ATTRIBUTE, foot > 0);
   return placed;
 }
 
@@ -883,3 +835,7 @@ export function useFootInset(
     };
   }, [active, layer, ref, topProperty]);
 }
+export const DIALOG_FOOT_PROPERTY = "--dialog-foot";
+export const DIALOG_FOOT_ATTRIBUTE = "data-dialog-foot";
+export const FOOT_DIALOG_FRAME_BOUND = "";
+export const OVER_STATUS_ATTRIBUTE = "data-over-status";

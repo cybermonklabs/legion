@@ -1,10 +1,6 @@
 import { type RefObject, useEffect, useRef, useState } from "react";
 
 import { readEventStream } from "./event-stream";
-import { backgroundRead, readingAs } from "./read-purpose";
-
-const ASK_REWRITE_BOUND_MS = 300_000;
-const STREAM_QUIET_MS = 15_000;
 
 export function streamDraft<T>(
   path: string,
@@ -18,17 +14,6 @@ export function streamDraft<T>(
     },
     signal
   );
-}
-
-export async function pauseUntilAbort(signal: AbortSignal, ms: number): Promise<void> {
-  if (signal.aborted) return;
-  const next = Promise.withResolvers<void>();
-  const wake = () => next.resolve();
-  const timer = setTimeout(wake, ms);
-  signal.addEventListener("abort", wake, { once: true });
-  await next.promise;
-  signal.removeEventListener("abort", wake);
-  clearTimeout(timer);
 }
 
 type Held = { readonly draft: unknown } | undefined;
@@ -45,59 +30,6 @@ interface SharedStream {
 
 const openStreams = new Map<string, SharedStream>();
 
-function showHeld(stream: SharedStream, held: Held): void {
-  stream.latest = held;
-  for (const reader of stream.readers) reader(held);
-}
-
-async function followRun(stream: SharedStream, path: string): Promise<void> {
-  const { signal } = stream.reading;
-  const over = new AbortController();
-  const bound = setTimeout(() => over.abort(), ASK_REWRITE_BOUND_MS);
-  const following = AbortSignal.any([signal, over.signal]);
-  const tell = (how: DraftEnd) =>
-    Promise.resolve()
-      .then(() => {
-        const [first] = stream.enders;
-        return readingAs(backgroundRead(), () => first?.current[how]?.());
-      })
-      .catch(() => undefined);
-  let backoff = 1_000;
-  const read = async (): Promise<DraftEnd> => {
-    let quiet = setInterval(tell, STREAM_QUIET_MS, "gone");
-    try {
-      return await streamDraft<unknown>(
-        path,
-        (draft) => {
-          backoff = 1_000;
-          clearInterval(quiet);
-          quiet = setInterval(tell, STREAM_QUIET_MS, "gone");
-          showHeld(stream, { draft });
-        },
-        following
-      );
-    } catch {
-      return "gone";
-    } finally {
-      clearInterval(quiet);
-    }
-  };
-  let reading: Promise<DraftEnd> = read();
-  for (;;) {
-    const how = await reading;
-    if (signal.aborted) break;
-    if (how === "gone") showHeld(stream, undefined);
-    const last = how === "end" || over.signal.aborted;
-    await tell(how);
-    if (last) break;
-    await pauseUntilAbort(following, backoff);
-    if (signal.aborted) break;
-    backoff = Math.min(backoff * 2, 5_000);
-    reading = over.signal.aborted ? Promise.resolve("gone") : readingAs(backgroundRead(), read);
-  }
-  clearTimeout(bound);
-}
-
 function readShared(
   key: string,
   path: string,
@@ -113,10 +45,26 @@ function readShared(
       reading: new AbortController(),
     };
     openStreams.set(key, opened);
-    void followRun(opened, path).then(() => {
-      if (openStreams.get(key) === opened) openStreams.delete(key);
-      if (!opened.reading.signal.aborted) showHeld(opened, undefined);
-    });
+    const { signal } = opened.reading;
+    void streamDraft<unknown>(
+      path,
+      (draft) => {
+        opened.latest = { draft };
+        for (const each of opened.readers) each(opened.latest);
+      },
+      signal
+    )
+      .catch(() => "gone" as const)
+      .then(async (how) => {
+        if (signal.aborted) return;
+        const [first] = opened.enders;
+        const refreshed = Promise.resolve()
+          .then(() => first?.current[how]?.())
+          .catch(() => undefined);
+        if (how === "end") await refreshed;
+        if (openStreams.get(key) === opened) openStreams.delete(key);
+        if (!signal.aborted) for (const each of opened.readers) each(undefined);
+      });
     stream = opened;
   }
   const joined = stream;
