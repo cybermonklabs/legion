@@ -190,7 +190,8 @@ func (c *roleCleanup) release(ctx context.Context, hold *edgeTopicHold, role str
 		return false, err
 	}
 	entry, _, err := d.sessions.ReadEntry(ctx, hold.sessionID)
-	if err != nil || roleOfProjects(role, entry.TokenProjects().Received()) {
+	movedFromEdge := hold.private == nil && entry.MachineID != d.delivery.machineID
+	if err != nil || movedFromEdge || roleOfProjects(role, entry.TokenProjects().Received()) {
 		return false, err
 	}
 	_, err = d.releaseAtService(ctx, caller, role, read.HolderEpoch, read.HolderEpoch, false)

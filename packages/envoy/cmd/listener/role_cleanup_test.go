@@ -497,6 +497,31 @@ func TestAnEdgeListenerGivesARoleOfTheServiceBackWhoseProjectTheTokenDoesNotList
 	rig.requireGivenBack(t, "after the registration with the shorter list", sidesPrivate, owner)
 }
 
+func TestAnEdgeListenerLeavesARoleThatItsSessionTookThroughAnotherListener(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeSidesRig(t, onListener(sidesSmall), onService(), "INFRA", "PRIV")
+	rig.cleansUp(t)
+	token := rig.signedIn(t, sidesHolder, "INFRA")
+	registers := func() { rig.heartbeat(t, token, sidesHolder, "epoch-1") }
+	held := uint64(0)
+	rig.passWith(t, registers, cleanupStep{call: 1, then: func() {
+		moved, _, err := rig.deps.sessions.ReadEntry(testwait.Context(t), sidesHolder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		moved.MachineID = "other-machine"
+		if err := rig.deps.sessions.Put(sidesHolder, moved); err != nil {
+			t.Fatal(err)
+		}
+		held = rig.claimsDirectly(t, sidesHolder, sidesPrivate)
+	}})
+	rig.requireLease(t, "after the clean-up at the listener that the session left", sidesPrivate, sidesHolder, held)
+
+	rig.endPause(t, roleCleanupPause)
+	rig.passAfter(t, registers)
+	rig.requireFree(t, "once the session is back at the edge listener", sidesPrivate)
+}
+
 func (h *sidesHub) holder(t *testing.T, role string) string {
 	t.Helper()
 	name, err := contracts.RoleClaimOf(role)
