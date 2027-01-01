@@ -54,7 +54,6 @@ var graphEdgesArms = []graphEdgesArm{
 	{relation: "comments", fate: "a reply's replies_to its thread; the child that moves the inbox, the messages and the read state writes it"},
 	{relation: "comments", fate: "a reply's answers; the child that moves the inbox, the messages and the read state writes it"},
 	{relation: "comments", fate: "a reply's replies_to an ask; the child that moves the inbox, the messages and the read state writes it"},
-	{relation: "messages", fate: "a message's replies_to; the child that moves the inbox, the messages and the read state writes it"},
 	{relation: "ask_followers", projects: "ask_follower", renders: "followed_by", fate: "followed_by; the store answers it for a row that carries its ask's node, and " + askArmsDeletedBy + " deletes this arm"},
 	{relation: "components", fate: "a component's part_of; no child has moved it"},
 	{relation: "component_depends", fate: "depends_on; no child has moved it"},
@@ -62,14 +61,11 @@ var graphEdgesArms = []graphEdgesArm{
 	{relation: "block_refs", projects: "block_ref", fate: "a block's links; the store answers them for a row that carries its node, and " + movedArmsDeletedBy + " deletes this arm"},
 	{relation: "document_blocks", projects: "block", fate: "a block's part_of its document; the store answers it for a row that carries its node, and " + movedArmsDeletedBy + " deletes this arm"},
 	{relation: "comment_blocks", fate: "a comment block's part_of; the child that moves the inbox, the messages and the read state writes an item's blocks"},
-	{relation: "message_blocks", fate: "a message block's part_of; the child that moves the inbox, the messages and the read state writes an item's blocks"},
 	{relation: "ask_blocks", fate: "an ask part's part_of; the child that moves the inbox, the messages and the read state writes an item's blocks"},
 	{relation: "comment_block_refs", fate: "a comment block's links; the child that moves the inbox, the messages and the read state writes an item's blocks"},
-	{relation: "message_block_refs", fate: "a message block's links; the child that moves the inbox, the messages and the read state writes an item's blocks"},
 	{relation: "ask_block_refs", fate: "an ask part's links; the child that moves the inbox, the messages and the read state writes an item's blocks"},
 	{relation: "comments", fate: "a reply's replies_to a comment's block; the child that moves the inbox, the messages and the read state writes it"},
 	{relation: "comments", fate: "a reply's replies_to an ask's part; the child that moves the inbox, the messages and the read state writes it"},
-	{relation: "messages", fate: "a message's replies_to a message's block; the child that moves the inbox, the messages and the read state writes it"},
 	{relation: "graph_tuples", fate: "the store itself, which answers an edge of a moved kind while the row that names it carries its node, and the store's own relations, which no row projects; it stays"},
 	{relation: "graph_tuples", fate: "the store's own relations out of a finding of a lens, answered as a lens_block; it stays"},
 }
@@ -309,6 +305,7 @@ func tupleArm(t *testing.T, read []graphEdgesArm) movedArm {
 
 func createPreviousGraphEdges(t *testing.T, database *store.Store) {
 	t.Helper()
+	refstest.EmptyMessageTables(t, database)
 	migration, err := os.ReadFile(previousGraphEdgesMigration)
 	if err != nil {
 		t.Fatalf("read the previous release's view: %v", err)
