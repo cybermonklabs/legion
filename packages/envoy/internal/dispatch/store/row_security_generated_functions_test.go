@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -306,6 +308,7 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityUnseenReadersSQL,
 		checkInRowSecuritySQL,
 		RowSecurityCheckInEventsSQL,
+		RowSecurityInsertPassSQL,
 	} {
 		text, err := render()
 		if err != nil {

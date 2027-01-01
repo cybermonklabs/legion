@@ -77,10 +77,14 @@ var proofAlgorithmNames = func() []string {
 // (oauthwire.Introspection), "" and nil from a verifier that does not ask for them and from a broker
 // built before them.
 type Caller struct {
-	Session       string
-	Person        string
-	PersonPod     bool
-	SandboxUID    string
+	Session    string
+	Person     string
+	PersonPod  bool
+	SandboxUID string
+	// Instance is the answer's member of the same name (oauthwire.Introspection): the instance an
+	// OIDC issuer's token named, for which the broker registered the session, "" for every other
+	// token.
+	Instance      string
 	BoxMachine    string
 	KeyThumbprint string `json:"-"`
 	Service       string
