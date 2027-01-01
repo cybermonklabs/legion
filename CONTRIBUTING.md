@@ -205,24 +205,33 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For many, run the Job on a scratch commit whose `.bazelrc` says `--test_env=CI=true` and `--test_env=GITHUB_ACTIONS=true` in `build:ci-test-env`; push it to a backup ref, and never merge it.
   A row that then fails and names a missing program or kernel feature shows what the Job lacks, not a fault of the change.
 
-- A Go test that sets `shards` is one target for each part, and its plain name runs the first part alone.
-  `//packages/envoy/internal/dispatch/delivery:delivery_test` is one part of 32, so its green says nothing about the other 31.
-  To run every part of a test:
+- A Go test with `shards` is the suite of everything made from it: its shards `<test>_shard_1` to `<test>_shard_<n>`, each `go_test_part` and `go_tagged_test` of it, and the other targets that run tests which it skips.
+  So a pass of `<test>` is a pass of the whole test.
+  The suite leaves out a `manual` part, which runs only by its own name: `gcp_hubkind_test` in `packages/envoy/infra/gcp`, and each `on_request_test` under `packages/envoy/internal/dispatch/api/tests`.
+  A part is in the suite by its tag `part-of:<test>`.
+  `go_test_part` and `go_tagged_test` give it, and another rule takes it from `part_of("<test>")` of `bazel/go/test_pipeline.bzl`.
+  To run one test by its name, give the filter to one shard, such as `<test>_shard_1`: with a filter, each shard selects from the whole test binary.
+  The suite would start each of its parts for that one test.
 
-  ```sh
-  target=//packages/envoy/internal/dispatch/delivery:delivery_test
-  bazel test $(bazel query "filter('^$target(_shard_[0-9]+)?\$', ${target%:*}:all)")
-  ```
+- A Go test without `shards` is one target.
+  Where its args leave tests to other targets, those run by their own names.
+
+- A copy of a Go test binary that a test starts with a marker, an environment variable or a first argument, gets its role from the package's `TestMain`, which runs that role and no test.
+  A copy started with `-test.run=^Name$`, whose named test reads its marker, is not of this kind: without `TestMain` it still runs that one test.
+  When the marker is absent, `TestMain` excludes the named child from the ordinary run and the child fails if it runs.
 
 - To locate a `Test…` function in a sharded Go suite, find its one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
   The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
   Each shard receives the full list of `Fuzz…` and `Example…` functions.
-  Shard 1 uses the suite's base label, such as `dispatch_test`.
-  Shard N uses `<target>_shard_N`.
+  Shard N is the target `<target>_shard_N`, such as `dispatch_test_shard_1`.
   `declared-tests.txt` includes cases the wrapper excludes with `-test.skip`.
   Where a `go_test_part` takes those cases, run them under that part instead.
-  For example, `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
+  For example, the shards of `sandbox_test` skip the cases that `sandbox_postgres_test` runs.
   `bazel query 'tests(//packages/envoy/cmd/dispatch:all)'` lists the shards and the package's other tests, such as `dispatch_memory_test`.
+  A case can be in another shard at another commit.
+  The shards take the tests by their place in the binary's list, so one test added before a case moves the case to the next shard.
+  Two tests that share a fixture of their process, such as a stored copy of `memorySnapshot`, therefore share it only while they fall in the same shard.
+  Name both in one target of their own, so that the fixture is made once whatever tests come before them.
   To compare a slow or failing test at two commits, compare the unfiltered runs of the shard that contains it at each commit.
 
 - `Full CI` runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft, and not on each later push.
@@ -374,6 +383,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Set `LEGION_TEST_PG_DSN` to an isolated PostgreSQL server and add `--replay` before the commit arguments to run the database tests and check index compatibility locally.
 
 - A pull request runs the same check before it merges, in the `Daemon rollback` workflow (`.github/workflows/daemon-rollback.yaml`), and the required `ci` job fails unless each job its merge needs passed.
+  As its last step, after the test reports are uploaded, `ci` waits for a run of that workflow for the same pull request number and head commit.
+  It judges that run's newest attempt, and waits again when a re-run of the run starts while it reads the result.
+  The `plan` job must pass, along with `static check`, `replay from the published release` and `replay of this merge's tests`.
+  `ci` reads those job names and the run's title from the merge's copy of the workflow, the copy that the run uses.
+  On any other pull request `ci` waits for nothing.
+  The script `.github/scripts/ci-daemon-rollback.py` decides which jobs a merge needs.
   For new migrations, `static check` compares the merge with the newest published release it contains, without PostgreSQL, and leaves each index check that needs the previous release's catalog to `replay from the published release`, which runs the release's replay.
   The same merges run `replay of this merge's tests`, which takes the merge as the release before and one fixture migration that changes nothing a test reads as the next release, as the next release's check will.
   A change to the check itself (`CHECK` in `.github/scripts/ci-daemon-rollback.py`, and the step of `ci` that waits for the run) runs all three jobs.
