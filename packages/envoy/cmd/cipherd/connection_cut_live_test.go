@@ -260,7 +260,7 @@ func TestFrozenMoveDoesNotWaitForItsCut(t *testing.T) {
 
 // requireCutOnceItGoesOn has the server of two sessions stand still. PathEnded is whether every login by
 // their old path is over meanwhile, which a move goes by while the row is open.
-func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, pathEnded bool) {
+func requireCutOnceItGoesOn(t *testing.T, s *cutStand, bound time.Duration, pathEnded bool) {
 	t.Helper()
 	t.Cleanup(func() {
 		for _, hub := range s.hubs {
@@ -311,22 +311,32 @@ func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, path
 		t.Logf("%s the old path of %s has ended, by row %d", clockOf(time.Now()), session.name, session.row)
 	}
 	silent := map[string]float64{`reason="server_silent"`: float64(len(rows)), `reason="server_unnamed"`: 0, `reason="connection_stays"`: 0, `reason="kind_unknown"`: 0}
-	countedOnce := func() bool {
-		return !slices.ContainsFunc(s.overdue(t), func(counts map[string]float64) bool { return !maps.Equal(counts, silent) })
+	countedOnce := func(counts []map[string]float64) bool {
+		return len(counts) == 2 && !slices.ContainsFunc(counts, func(counts map[string]float64) bool { return !maps.Equal(counts, silent) })
 	}
-	told := false
-	for time.Since(stopped) < still {
+	told, expired := false, false
+	for {
 		if open := s.openOf(t, rows); open != len(rows) {
 			t.Fatalf("%d of %d ends are open %s after the server stood still, want all", open, len(rows), time.Since(stopped))
 		}
-		if !told && countedOnce() {
+		if !told && countedOnce(s.overdue(t)) {
 			told = true
 			t.Logf("%s each auth process has counted both ends as overdue for a silent server", clockOf(time.Now()))
 		}
+		if pathEnded && !expired && time.Since(stopped) >= frozenLoginAndSpare {
+			expired = valueOf[int](t, s, `select count(distinct cut_number) from session_path_changes
+				where cut_number = any($1) and from_path_ends <= statement_timestamp()`, rows) == len(rows)
+		}
+		if told && (!pathEnded || expired) || time.Since(stopped) >= bound {
+			break
+		}
 		testwait.Pause(500 * time.Millisecond)
 	}
-	if !countedOnce() {
-		t.Errorf("the overdue ends are counted as %v while the server stands still, want %v by each auth process", s.overdue(t), silent)
+	if counts := s.overdue(t); !countedOnce(counts) {
+		t.Fatalf("the overdue ends are counted as %v while the server stands still, want %v by each auth process", counts, silent)
+	}
+	if pathEnded && !expired {
+		t.Fatalf("the two old paths have not expired %s after the server stood still", time.Since(stopped))
 	}
 	requireStanding()
 	for _, session := range sessions {
@@ -345,9 +355,10 @@ func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, path
 			session.mailAgain = s.nativeMail(t, session.pathSession, session.again)
 			t.Logf("%s %s is let in at %s by its new path, %s after the server stood still", clockOf(session.signedInAgain), session.name, besideHub.Name(), session.signedInAgain.Sub(stopped).Round(time.Millisecond))
 		}
-		if open := s.openOf(t, rows); open != len(rows) {
-			t.Errorf("%d of %d ends are open once their sessions are in again, want all", open, len(rows))
-		}
+	}
+	requireStanding()
+	if open := s.openOf(t, rows); open != len(rows) {
+		t.Fatalf("%d of %d ends are open before the server goes on, want all", open, len(rows))
 	}
 
 	answered := s.door.nextListOf(stoppedHub.Name())
