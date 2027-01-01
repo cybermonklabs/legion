@@ -308,7 +308,7 @@ func TestAWaitOnTheRelayNamesTheEventWriteThatHoldsTheHorizon(t *testing.T) {
 	reading := untilOn(t, relaytest.NewClock(), database, "nothing", func() bool { return true }).String()
 	for _, want := range []string{
 		"a client of the test's own database " + database.Pool.Config().ConnConfig.Database + " (",
-		fmt.Sprintf(", pid %d) whose transaction had stood for ", writer.Conn().PgConn().PID()),
+		fmt.Sprintf(", pid %d) whose transaction had stood for ", store.BackendPID(writer)),
 	} {
 		if !strings.Contains(reading, want) {
 			t.Errorf("the wait's reading is %q, want %q in it", reading, want)

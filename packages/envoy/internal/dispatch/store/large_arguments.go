@@ -46,9 +46,9 @@ func (left *leftBehind) any() bool { return left.largeArguments || left.preparat
 //
 // pgx closes such a prepared statement only at the connection's next use, in a round trip on that
 // caller's context, and closes the connection where BEGIN or COMMIT then meets a context that ended
-// meanwhile. On a pool that serves requests (cancelOnRequestAbort) the release and Commit take that
-// round trip themselves, so no request loses the connection by leaving during it: the release within
-// AbortedStatementBound, and Commit on its caller's context, whose deadline it must not outlast and
+// meanwhile. On a pool that serves requests (cancelOnRequestAbort) the release and a transaction's Commit
+// take that round trip themselves, so no request loses the connection by leaving during it: the release
+// within AbortedStatementBound, and Commit on its caller's context, whose deadline it must not outlast and
 // whose client's end the abort handler meets. pgx tells no tracer that it evicted a statement, so each
 // of the two clears once the connection has sent more statements than its cache holds. The other pools
 // close a connection on an ended context anyway, and a health probe must not wait past its own bound.

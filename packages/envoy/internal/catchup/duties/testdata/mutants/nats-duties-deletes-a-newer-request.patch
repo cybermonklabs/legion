@@ -1,0 +1,14 @@
+# nats-duties-deletes-a-newer-request: a request that came during the run goes with the one that the run answers.
+# package: ./internal/catchup/duties/
+# must fail: TestARequestIsFollowedOnceAnHour
+--- a/packages/envoy/internal/catchup/duties/comparison.go
++++ b/packages/envoy/internal/catchup/duties/comparison.go
+@@ -315,7 +315,7 @@
+ 	ctx, cancel := clock.WithShownTimeout(r.clock, ctx, stepLimit)
+ 	defer cancel()
+ 	now, err := store.ReadRecord(ctx, compareRequest)
+-	if err != nil || now.StoreID != r.request.StoreID || now.Value.Seq != r.request.Value.Seq {
++	if err != nil {
+ 		return err
+ 	}
+ 	got, err := store.DeleteRecord(ctx, publishTimeout, now, false)

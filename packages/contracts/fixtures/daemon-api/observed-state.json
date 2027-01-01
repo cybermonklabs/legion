@@ -202,7 +202,7 @@
       }
     },
     "linger_hours": 1.5,
-    "production_check_hours": 240,
+    "production_check_hours": 336,
     "pod_update_grace_minutes": 30,
     "goal_check_interval_minutes": 60,
     "pod_update_max_open_rounds": 6,

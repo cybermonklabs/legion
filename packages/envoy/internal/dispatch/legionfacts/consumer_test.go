@@ -1507,7 +1507,7 @@ func TestAPassWithEveryFeedAtItsHeadReadsNoProject(t *testing.T) {
 	requireNotIdle(t, run, "after the other build's process left")
 	requireIdle(t, run, "after the roll")
 
-	run.deps.Workflow = &WorkflowSignals{keys: map[string]bool{}, wake: make(chan struct{}, 1)}
+	run.deps.Workflow = &WorkflowSignals{signals: map[string]bool{}, wake: make(chan struct{}, 1)}
 	requireIdle(t, run, "with a workflow feed that holds nothing")
 	run.deps.Workflow.signalled(open)
 	requireNotIdle(t, run, "after a workflow write")
@@ -1639,7 +1639,7 @@ func TestEachProbeOfAnIdlePassBringsBackAPage(t *testing.T) {
 	requireNotIdle(t, run, "after a Legion setting moved to another project")
 	untilIdle(t, run, "after the setting moved")
 
-	run.deps.Workflow = &WorkflowSignals{keys: map[string]bool{}, wake: make(chan struct{}, 1)}
+	run.deps.Workflow = &WorkflowSignals{signals: map[string]bool{}, wake: make(chan struct{}, 1)}
 	run.deps.Workflow.connected()
 	requireNotIdle(t, run, "with the compare a new listener connection owes")
 	untilIdle(t, run, "after the compare")
