@@ -98,6 +98,35 @@ func TestAV2WriteToAnIssueNestedPastTheDepthLimitIsRefusedForTheLimit(t *testing
 	}
 }
 
+// TestAV2CloseOfAnIssueNestedPastTheDepthLimitIsRefusedOnAServerThatReadsGitHub holds the v2 close to the
+// same refusal on a server with a GitHub client. There the close first reads the merge inclusions that the
+// issue's task workflow owes, and that read resolves the issue's repository too. The refusal names the
+// issue, the issue stays open, and the close writes one server log line that names it and the cause.
+func TestAV2CloseOfAnIssueNestedPastTheDepthLimitIsRefusedOnAServerThatReadsGitHub(t *testing.T) {
+	t.Parallel()
+	logged, logger := apitest.ServerLog()
+	options := testserver.ResultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
+	options.Logger = logger
+	handler, database, _ := testserver.NewTestServer(t, options)
+	past, _ := seedChainPastLimit(t, handler, database)
+	before := chainPastLimitLines(logged, past)
+	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+past+"/close",
+		map[string]any{"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, database, past)}, "alice")
+	t.Logf("the v2 close of %s on a server that reads GitHub answered %d %s", past, refused.Code, refused.Body)
+	if refused.Code != http.StatusConflict {
+		t.Errorf("the v2 close of %s answered %d, want 409", past, refused.Code)
+	}
+	apitest.WantCode(t, refused, "PARENT_TOO_DEEP")
+	if !strings.Contains(refused.Body.String(), past) {
+		t.Errorf("the refusal of the v2 close does not name %s: %s", past, refused.Body)
+	}
+	requireIssueOpen(t, database, past)
+	if got := chainPastLimitLines(logged, past) - before; got != 1 {
+		t.Errorf("the refused v2 close of %s wrote %d server log lines naming it and the cause, want 1; log:\n%s", past, got, logged)
+	}
+}
+
 // seedChainPastLimit writes, with SQL, a chain of issues in a new project DEEP with one issue a link
 // past the depth limit, and a second child of the issue at the limit. It returns both keys.
 func seedChainPastLimit(t *testing.T, handler http.Handler, database *store.Store) (past, atLimit string) {
