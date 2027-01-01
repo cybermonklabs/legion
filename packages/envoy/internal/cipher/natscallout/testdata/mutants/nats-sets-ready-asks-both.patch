@@ -1,0 +1,18 @@
+# nats-sets-ready-asks-both: a broker is ready only once the new servers have taken its auth service too, or have been silent for as long as it waits for today's.
+# package: ./cmd/cipherd/
+# must fail: TestOneSetAwayStopsNothingOnTheOther/the_new_servers_at_the_start
+--- a/packages/envoy/cmd/cipherd/nats_sets.go
++++ b/packages/envoy/cmd/cipherd/nats_sets.go
+@@ -29,7 +29,11 @@
+ 	if service == nil {
+ 		return natscallout.ErrLoginPending
+ 	}
+-	err := service.LoginReady()
++	native := s.native.Load()
++	if native == nil {
++		return natscallout.ErrLoginPending
++	}
++	err := errors.Join(service.LoginReady(), native.LoginReady())
+ 	if errors.Is(err, natscallout.ErrLoginRefused) {
+ 		return api.ErrLoginRefused
+ 	}

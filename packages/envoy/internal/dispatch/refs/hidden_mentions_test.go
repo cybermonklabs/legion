@@ -132,8 +132,8 @@ func TestAWriterRecordsADecisionByNodesThatTheyDoNotSee(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("write version %d: %v", number, err)
 		}
-		rows := slices.DeleteFunc(typedRows(t, database.Pool, own.artifact), func(row typedRow) bool { return row.kind != TupleShaped })
-		if ties := currentTies(t, database.Pool, BlockNodeKind, own.address("d1"), TupleShaped); len(rows) != version.want || len(ties) != version.want {
+		rows := slices.DeleteFunc(typedRows(t, database.Pool, own.artifact), func(row typedRow) bool { return row.kind != graphstore.TupleShaped })
+		if ties := currentTies(t, database.Pool, BlockNodeKind, own.address("d1"), graphstore.TupleShaped); len(rows) != version.want || len(ties) != version.want {
 			t.Errorf("version %d leaves the rows %v and the ties %v of its decision, want %d of each", number, rows, ties, version.want)
 		}
 	}

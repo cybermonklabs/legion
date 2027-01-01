@@ -119,6 +119,10 @@ func RecordReceiptDeploy(ctx context.Context, pool *store.Pool, broker *events.B
 		}
 		return stored, tx.Commit(ctx)
 	}
+	projects, err := broker.LockRepositoryProjects(ctx, tx, deploy.Repo)
+	if err != nil {
+		return StoredReceipt{}, err
+	}
 	incumbent, backed, err := receiptIncumbent(ctx, tx, deploy.Repo, deploy.Program)
 	if err != nil {
 		return StoredReceipt{}, err
@@ -147,10 +151,6 @@ func RecordReceiptDeploy(ctx context.Context, pool *store.Pool, broker *events.B
 		if err := pointDeploy(ctx, tx, deploy.Repo, deploy.Program, row.ID); err != nil {
 			return StoredReceipt{}, err
 		}
-	}
-	projects, err := events.RepositoryProjects(ctx, tx, deploy.Repo)
-	if err != nil {
-		return StoredReceipt{}, err
 	}
 	written, err := appendDeployWritten(ctx, tx, broker, projects, outcome == OrderCurrent, row)
 	if err != nil {

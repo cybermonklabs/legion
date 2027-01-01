@@ -205,6 +205,11 @@ type cachedToken struct {
 	granted     TokenGrants
 }
 
+type tokenMintResult struct {
+	token      cachedToken
+	needsGrant bool
+}
+
 type mintedToken struct {
 	installation int64
 	expires      time.Time
@@ -568,6 +573,7 @@ type Client struct {
 
 	mu                sync.Mutex
 	tokens            map[int64]cachedToken
+	tokenMints        singleflight.Group
 	installationOf    map[string]mintedToken
 	holds             map[holdView]*rememberedHold
 	repositories      *ttlCache[string, int64]
@@ -1440,14 +1446,76 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	if ok && c.now().Before(cached.expires.Add(-tokenExpirySlack)) {
 		return cached, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return cachedToken{}, err
+	}
+	ctx, cancel := c.sharedFetchContext(ctx, 2)
+	defer cancel()
 	jwt, err := c.appJWT()
 	if err != nil {
 		return cachedToken{}, err
 	}
-	installationGranted, err := c.installationGrant(ctx, installationID, jwt)
-	if err != nil {
-		return cachedToken{}, err
+	installationGranted, prepared := c.grants.fresh(installationID)
+	key := strconv.FormatInt(installationID, 10)
+	for {
+		if err := ctx.Err(); err != nil {
+			return cachedToken{}, err
+		}
+		leaderStarted := make(chan struct{})
+		results := c.tokenMints.DoChan(key, func() (any, error) {
+			close(leaderStarted)
+			if cached, ok := c.cachedInstallationToken(installationID); ok {
+				return tokenMintResult{token: cached}, nil
+			}
+			if !prepared {
+				return tokenMintResult{needsGrant: true}, nil
+			}
+			minted, err := c.mintToken(ctx, installationID, jwt, installationGranted)
+			return tokenMintResult{token: minted}, err
+		})
+		var result singleflight.Result
+		select {
+		case result = <-results:
+		case <-ctx.Done():
+			select {
+			case <-leaderStarted:
+				// A GitHub refusal still needs to reach its caller after the ledger records it.
+				result = <-results
+			default:
+				return cachedToken{}, ctx.Err()
+			}
+		}
+		if result.Err == nil {
+			mint := result.Val.(tokenMintResult)
+			if !mint.needsGrant {
+				return mint.token, nil
+			}
+			if !prepared {
+				installationGranted, err = c.installationGrant(ctx, installationID, jwt)
+				if err != nil {
+					return cachedToken{}, err
+				}
+				prepared = true
+			}
+			continue
+		}
+		select {
+		case <-leaderStarted:
+			return cachedToken{}, result.Err
+		default:
+		}
 	}
+}
+
+// cachedInstallationToken answers the token cached for installationID while it is still fresh.
+func (c *Client) cachedInstallationToken(installationID int64) (cachedToken, bool) {
+	c.mu.Lock()
+	cached, ok := c.tokens[installationID]
+	c.mu.Unlock()
+	return cached, ok && c.now().Before(cached.expires.Add(-tokenExpirySlack))
+}
+
+func (c *Client) mintToken(ctx context.Context, installationID int64, jwt string, installationGranted map[string]string) (cachedToken, error) {
 	asked := make(map[string]string, len(readPermissions))
 	for permission := range readPermissions {
 		if access := installationGranted[permission]; access == "read" || access == "write" {

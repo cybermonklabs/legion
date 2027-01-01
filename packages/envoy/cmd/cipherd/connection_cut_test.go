@@ -412,6 +412,40 @@ func TestARowThatIsStillOpenEightSecondsAfterItsFindCountsOnceByItsReason(t *tes
 	r.requireSeries(t, "after another row", want)
 }
 
+// TestAnAnsweredEndIsAskedAboutAgainAndNeverCountsAsOverdue goes back from two sets of servers to one.
+func TestAnAnsweredEndIsAskedAboutAgainAndNeverCountsAsOverdue(t *testing.T) {
+	t.Parallel()
+	r := newLooksRig(t)
+	requireOpen := func(when string, want map[int64]bool) {
+		t.Helper()
+		rows, err := r.ends.Open(t.Context())
+		got := map[int64]bool{}
+		for _, row := range rows {
+			got[row.Number] = row.Answered
+		}
+		if err != nil || !maps.Equal(got, want) {
+			t.Errorf("%s the open ends, each with whether it is answered, are %v (%v), want %v", when, got, err, want)
+		}
+	}
+	r.ends.OtherServers = true
+	answered := r.write(t, "answered", 9*time.Second, closer.Finished)
+	r.looks(t, 1)
+	r.ends.OtherServers = false
+	r.states["label-of-path-answered"] = closer.ServerSilent
+	r.looks(t, 2)
+	r.requireSeries(t, "after two looks at an answered end that a server is silent about", cutSeries(nil))
+	requireOpen("after two looks", map[int64]bool{answered: true})
+	unanswered := r.write(t, "unanswered", 9*time.Second, closer.ServerSilent)
+	r.looks(t, 1)
+	want := cutSeries(map[string]string{`overdue_total{reason="server_silent"}`: "1"})
+	r.requireSeries(t, "after a look at an end that nobody has answered too", want)
+	requireOpen("with one that nobody has answered", map[int64]bool{answered: true, unanswered: false})
+	r.states["label-of-path-answered"] = closer.Finished
+	r.looks(t, 1)
+	requireOpen("once each server has answered for the first one", map[int64]bool{unanswered: false})
+	r.requireSeries(t, "once one is finished", want)
+}
+
 func TestAnEndOfAKindThatNoConnectionCarriesStaysOpen(t *testing.T) {
 	t.Parallel()
 	r := newLooksRig(t)
