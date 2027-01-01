@@ -555,6 +555,10 @@ func agreeAcrossTheMigration(t *testing.T, build previousBuild) {
 	if apart := s.log.apart(readAgreements(t, b.database, olderAgreementRows)); apart != "" {
 		t.Fatalf("before the migration, the old places of the %s do not hold the %d agreements that stand:\n%s", b.previousName(), len(s.log), apart)
 	}
+	t.Logf("before the migration, the %s holds %s", b.previousName(), migrateRead[string](t, b.database, `select
+		count(*) || ' links kept_by, ' || count(*) filter (where who is null) || ' without a writer, ' ||
+		count(*) filter (where who is null and public.dispatch_event_actor(source_event) ? 'act') || ' of these made by an agent'
+		from graph_tuples where kind = 'kept_by'`))
 	lost := 2
 	if links := migrateRead[int](t, b.database, `select count(*) from (
 		select distinct on (to_id) asserted from graph_tuples
