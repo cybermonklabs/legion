@@ -131,6 +131,7 @@ type lockTrace struct {
 	// idle are the relations whose reads it stops although it leaves them as they were.
 	idle    []string
 	dropped map[string]bool
+	busy    string
 }
 
 func (l lockTrace) several(standing map[string]standingRelation) bool {
@@ -265,7 +266,7 @@ func (p lockProbe) behind(t *testing.T, sql, name, mode string, trace lockTrace,
 	}
 	refused := ReadSQLState(ended).Is(pgerrcode.LockNotAvailable) && strings.Contains(ended.Error(), "could not obtain lock")
 	beside := fmt.Sprintf("while another connection holds %s in %s mode", name, mode)
-	switch several := trace.several(standing) && name != trace.busyBesideDrops(standing); {
+	switch several := trace.several(standing) && name != trace.busy; {
 	case waited && holding != "":
 		return []string{fmt.Sprintf("waits for %s while it holds %s", name, holding)}
 	case several && !refused:

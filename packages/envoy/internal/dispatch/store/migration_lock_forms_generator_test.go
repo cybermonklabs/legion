@@ -36,7 +36,7 @@ func (l lockTrace) alone(standing map[string]standingRelation) []string {
 	for name := range l.locks {
 		roots[standing[name].root] = true
 	}
-	several, busy := l.several(standing), l.busyBesideDrops(standing)
+	several, busy := l.several(standing), l.busy
 	var failures []string
 	for _, name := range slices.Sorted(maps.Keys(l.locks)) {
 		if len(roots) > 1 && busy == "" && !l.dropped[name] && l.locks[name] == "AccessExclusiveLock" && busyTable(standing[name].root) {
@@ -72,6 +72,7 @@ func (l lockTrace) alone(standing map[string]standingRelation) []string {
 func (p lockProbe) failures(t *testing.T, sql string, standing map[string]standingRelation) []string {
 	t.Helper()
 	trace := p.trace(t, sql, standing)
+	trace.busy = trace.busyBesideDrops(standing)
 	failures := trace.alone(standing)
 	for _, name := range slices.Sorted(maps.Keys(trace.locks)) {
 		holders := []string{"row exclusive"}
