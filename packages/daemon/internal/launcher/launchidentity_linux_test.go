@@ -680,9 +680,15 @@ func statFields(pid int) ([]string, error) {
 	return fields, nil
 }
 
-// nsPIDs is a process's NSpid line from /proc, read from this process's PID namespace.
+// nsPIDs is a process's NSpid line, read from this process's PID namespace through a PID
+// descriptor's fdinfo: gVisor's /proc/<pid>/status has no NSpid field.
 func nsPIDs(pid int) string {
-	file, err := os.Open(fmt.Sprintf("/proc/%d/status", pid))
+	fd, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		return ""
+	}
+	defer unix.Close(fd)
+	file, err := os.Open(fmt.Sprintf("/proc/self/fdinfo/%d", fd))
 	if err != nil {
 		return ""
 	}
