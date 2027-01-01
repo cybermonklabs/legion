@@ -57,14 +57,24 @@ type KeyedRoute struct {
 	Reread                 keyedReread                                                               `json:"-" dispatch:"private"`
 	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                         `json:"-" dispatch:"private"`
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	withholdsStoredSuccess func(*http.Request, []byte) (bool, error)
 	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
 }
 
 func (row RouteRow) Keyed() KeyedRoute {
 	return KeyedRoute{
 		Replay: row.Replay, Resumes: row.Resumes, Reread: row.Reread, Refuse: row.RefuseKey,
-		authorizeStoredSuccess: row.AuthorizeStoredSuccess,
+		authorizeStoredSuccess: row.AuthorizeStoredSuccess, withholdsStoredSuccess: row.WithholdsStoredSuccess,
 	}
+}
+
+// ReleasesRefusals is whether the route withholds a kept success from a caller who may not read
+// what it names, and so its request key keeps no 4xx answer, since a refusal can name such a node
+// too: a repeat of a refused request runs again as its own caller's. Such a route also releases a 4xx
+// that an earlier build kept under the key for the same method and path, where that request has no
+// commit mark and no recovery point; any other kept 4xx stays.
+func (row RouteRow) ReleasesRefusals() bool {
+	return row.WithholdsStoredSuccess != nil
 }
 
 // JudgesStoredSuccess is whether the route itself decides who gets this kept success.
@@ -379,7 +389,14 @@ func (held HeldRequestKey) NoteChargedSession(ctx context.Context) {
 	}
 }
 
+// ReplayStoredAnswer answers a repeat with its kept answer. On a route that declares WithholdsStoredSuccess, a kept
+// success goes only to a caller who may read now each node of the graph that it names, and any other caller gets
+// ANSWER_NOT_KEPT at the kept status. A kept 4xx is replayed as a kept refusal is on any route; RouteRow.ReleasesRefusals
+// says which 4xx such a route keeps.
 func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, ended bool) {
+	if held.Kept && !ended && held.Succeeded() && route.withholdsStoredSuccess != nil && s.withheldKeptSuccess(w, r, route, held) {
+		return
+	}
 	if held.Kept && !ended {
 		if route.JudgesStoredSuccess(held) && !route.authorizeStoredSuccess(w, r, held.Response) {
 			return
@@ -450,6 +467,19 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		cause = "it holds a comment or a message that was deleted, or a document version name a delete replaced"
 	}
 	s.RefuseAnswerNotKept(w, r, route, held, cause)
+}
+
+func (s *Server) withheldKeptSuccess(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey) bool {
+	withheld, err := route.withholdsStoredSuccess(r, held.Response)
+	switch {
+	case err != nil:
+		s.WriteHandlerError(w, r, err)
+	case withheld:
+		s.Hooks.RunAfterKeptSuccessWithheld(r)
+		s.RefuseAnswerSaying(w, r, route, held, fmt.Sprintf(
+			"Dispatch ran this request and answered %d, but that answer is not replayed, since it names a node of the graph that can't be read now", *held.Status))
+	}
+	return err != nil || withheld
 }
 
 // RefuseAnswerNotKept answers a repeat whose first answer isn't given back, for cause, and says whether the request

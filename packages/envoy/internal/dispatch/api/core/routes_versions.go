@@ -269,6 +269,7 @@ type RouteRow struct {
 	AuthorizeBeforeRun     func(http.ResponseWriter, *http.Request) bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	WithholdsStoredSuccess func(*http.Request, []byte) (bool, error)
 	ProjectScopedCallers   bool
 	OwnProjectOnly         bool
 	Replay                 KeyedReplay

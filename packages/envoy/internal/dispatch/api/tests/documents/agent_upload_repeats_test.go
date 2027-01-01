@@ -894,7 +894,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 							t.Fatalf("keep the browser's saved success: rows=%d err=%v", tag.RowsAffected(), err)
 						}
 						if state.saved {
-							held, found, err := api.ServerReadHeldRequestKeyForTest(rig.Served, t.Context(), apitest.BrokerTestPerson, key)
+							held, found, err := api.ServerReadHeldRequestKeyReleasingRefusalForTest(rig.Served, t.Context(), apitest.BrokerTestPerson, key, http.MethodPost, target, false)
 							if err != nil || !found {
 								t.Fatalf("read the stored success without recovery: found=%v err=%v", found, err)
 							}
