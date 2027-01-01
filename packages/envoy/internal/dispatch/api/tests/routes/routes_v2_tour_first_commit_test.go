@@ -240,11 +240,11 @@ func requireFirstCommitRefused(t *testing.T, tour *testserver.RouteTour, write f
 	return refused
 }
 
-func testFirstCommitRefused(t *testing.T, inventory routeInventory) {
-	tour := inventory.routeTour(t)
+func testFirstCommitRefused(t *testing.T, table []core.ApiRouteForTest) {
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 	named := map[string]bool{}
 	steps, refused, unrefused := map[string]int{}, map[string]int{}, map[string]int{}
-	for _, step := range inventory.sentSteps() {
+	for _, step := range testserver.TourSteps() {
 		named[step.NameMethod()] = true
 		route := tour.StepRoute(t, step)
 		if route.Method == http.MethodGet {
@@ -262,9 +262,9 @@ func testFirstCommitRefused(t *testing.T, inventory routeInventory) {
 		})
 	}
 	prepared, sends := preparedFirstCommitWrites(), callerfixture.CallerWriteSends()
-	for _, route := range inventory.routes {
+	for _, route := range table {
 		name := route.Method + " " + route.Pattern
-		if !inventory.sends(name) || route.Version != core.ApiV2ForTest || route.Method == http.MethodGet || route.AtSecondAddress() || steps[name] > 0 || strings.Contains(route.Pattern, "/_test") {
+		if route.Version != core.ApiV2ForTest || route.Method == http.MethodGet || route.AtSecondAddress() || steps[name] > 0 || strings.Contains(route.Pattern, "/_test") {
 			continue
 		}
 		named[name] = true
@@ -283,7 +283,7 @@ func testFirstCommitRefused(t *testing.T, inventory routeInventory) {
 		})
 	}
 	for name := range firstCommitDifferences {
-		if inventory.own == nil && strings.Contains(name, " /api/v2/") && !named[name] {
+		if strings.Contains(name, " /api/v2/") && !named[name] {
 			t.Errorf("firstCommitDifferences names %s, which is no step of the tour", name)
 		}
 	}
@@ -295,7 +295,7 @@ func testFirstCommitRefused(t *testing.T, inventory routeInventory) {
 		}
 	}
 	for route := range routesWithNoCommitToRefuse {
-		if inventory.own == nil && strings.Contains(route, " /api/v2/") && steps[route] == 0 {
+		if strings.Contains(route, " /api/v2/") && steps[route] == 0 {
 			t.Errorf("routesWithNoCommitToRefuse names %s, which no writing step of the tour sends", route)
 		}
 	}

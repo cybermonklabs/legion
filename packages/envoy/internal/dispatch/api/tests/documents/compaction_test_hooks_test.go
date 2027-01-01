@@ -9,8 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
@@ -26,7 +25,7 @@ func TestTheCompactionHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 			for _, version := range []string{"v1", "v2"} {
 				base := "/api/v1/artifacts/" + document.ID + "/_test/"
 				if version == "v2" {
-					base = issues.TestHookV2PatternForTest(base)
+					base = core.TestHookV2PatternForTest(base)
 				}
 				for _, request := range []struct {
 					method, suffix string

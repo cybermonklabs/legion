@@ -42,7 +42,7 @@ func approveTestTokens(jkt string) []approveTestToken {
 
 func TestNoBrokerTokenGetsApprove(t *testing.T) {
 	t.Parallel()
-	credentials, rig := testserver.NewCredentialRelayRigServing(t, apptest.RegisterModules)
+	credentials, rig := testserver.NewCredentialRelayRig(t)
 	caller := testserver.NewBrokerCaller(t)
 	tokens := approveTestTokens(caller.Jkt)
 	for _, token := range tokens {

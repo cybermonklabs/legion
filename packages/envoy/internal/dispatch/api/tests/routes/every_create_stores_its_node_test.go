@@ -28,15 +28,11 @@ import (
 
 func TestEveryCreateStoresItsNode(t *testing.T) {
 	t.Parallel()
-	everyCreateStoresItsNode(t, tableInventory(t, apptest.ReadOnlyTable()))
-}
-
-func everyCreateStoresItsNode(t *testing.T, inventory routeInventory) {
-	calls := make(map[string]createCall, len(inventory.v1Creates))
-	for name, call := range inventory.v1Creates {
+	calls := make(map[string]createCall, len(postCalls))
+	for name, call := range postCalls {
 		calls[name] = createCall{postCall: call}
 	}
-	createsStoreTheirNodes(t, inventory, calls, func(route core.ApiRouteForTest) bool {
+	createsStoreTheirNodes(t, calls, func(route core.ApiRouteForTest) bool {
 		return route.Method == http.MethodPost && route.Version == core.ApiV1ForTest
 	})
 }
@@ -56,11 +52,11 @@ func everyCreateStoresItsNode(t *testing.T, inventory routeInventory) {
 //
 // The control is the node write of an opened ask skipped (asks.Open): either way the test fails, naming the
 // ask the create left without a node.
-func createsStoreTheirNodes(t *testing.T, inventory routeInventory, calls map[string]createCall, inClass func(core.ApiRouteForTest) bool) {
+func createsStoreTheirNodes(t *testing.T, calls map[string]createCall, inClass func(core.ApiRouteForTest) bool) {
 	t.Helper()
 	storetest.SkipWithoutDatabase(t)
-	visits := inventory.visits(t, false, inClass)
-	rig := testserver.NewStoreWriterRigServing(t, inventory.register)
+	visits := apptest.VisitsOf(t, false, inClass)
+	rig := testserver.NewStoreWriterRigServing(t, apptest.RegisterModules)
 	fixture := seedEveryKind(t, rig)
 	var blocks []string
 	for _, name := range slices.Sorted(maps.Keys(calls)) {

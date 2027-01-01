@@ -111,6 +111,7 @@ var (
 	ResolvesForTest                      = wirekit.ResolvesForTest
 	SettingsScopeForTest                 = wirekit.SettingsScopeForTest
 	SuccessorIsForTest                   = wirekit.SuccessorIsForTest
+	TestHookV2PatternForTest             = wirekit.TestHookV2PatternForTest
 	V2AsOfForTest                        = wirekit.V2AsOfForTest
 	V2BodyArmForTest                     = wirekit.V2BodyArmForTest
 	V2PersonScopeForTest                 = wirekit.V2PersonScopeForTest
@@ -188,6 +189,10 @@ func ResolvedCallerErrForTest(v *wirekit.ResolvedCaller) error {
 
 func ResolvedCallerHumanForTest(v *wirekit.ResolvedCaller) bool {
 	return wirekit.ResolvedCallerHumanForTest(v)
+}
+
+func TestHookV2Pattern(pattern string) string {
+	return wirekit.TestHookV2Pattern(pattern)
 }
 
 func V2BodyForTest[T any](r *http.Request) T {

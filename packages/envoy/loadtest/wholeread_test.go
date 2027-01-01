@@ -25,7 +25,6 @@ import (
 	"time"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -217,7 +216,7 @@ const (
 
 func declaredV1ListKeys(t *testing.T) []string {
 	t.Helper()
-	files, err := app.RenderOpenAPI()
+	files, err := dispatchapi.RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}

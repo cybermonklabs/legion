@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 // A verified service-account token is held to the routes of the list that names it whenever any
@@ -106,7 +105,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	)
 	issuer := apitest.NewServiceTokenIssuer(t)
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		TestHooks: true, Oidc: issuer.Verifier(t), Register: apptest.RegisterModules,
+		TestHooks: true, Oidc: issuer.Verifier(t),
 		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}, {Subject: bothRoles}},
 		AccessAccounts:           []core.ServiceSubject{{Subject: accessAccount}, {Subject: bothRoles}},
 	})

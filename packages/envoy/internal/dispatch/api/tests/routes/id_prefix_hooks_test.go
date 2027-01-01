@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 )
 
@@ -34,8 +35,8 @@ import (
 // (tourStep.Missing), its first step where none does, which its decoder reads. A route with cases is
 // sent one request for each case whose entry resolves an id. A route whose code is wrong fails by
 // its own name.
-func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, inventory routeInventory) {
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true, Register: inventory.register})
+func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.ApiRouteForTest) {
+	handler, _ := testserver.NewTestHandlerWithTestHooks(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Unknown ids", "# Spec\n\nA passage.")
 	unknown := apitest.ChosenID("e0000009", 7)
 	fill := func(pattern, id, blockID string) string {
@@ -46,9 +47,9 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, inventory rout
 		path = strings.ReplaceAll(path, "{number}", "1")
 		return strings.ReplaceAll(path, "{attempt}", "1")
 	}
-	for _, route := range inventory.routes {
+	for _, route := range table {
 		name := route.Method + " " + route.Pattern
-		if route.Version != core.ApiV1ForTest || route.IDs == nil || !core.ResolvesForTest(*route.IDs) || !inventory.sends(name) {
+		if route.Version != core.ApiV1ForTest || route.IDs == nil || !core.ResolvesForTest(*route.IDs) {
 			continue
 		}
 		entry := *route.IDs
@@ -80,8 +81,8 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, inventory rout
 	}
 
 	t.Run("/api/v2", func(t *testing.T) {
-		tour := inventory.routeTour(t)
-		steps := inventory.tour
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+		steps := testserver.TourSteps()
 		stepOf := func(name, param string) (testserver.TourStep, bool) {
 			var first *testserver.TourStep
 			for index, step := range steps {
@@ -107,9 +108,6 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, inventory rout
 				continue
 			}
 			driven++
-			if !inventory.sends(name) {
-				continue
-			}
 			t.Run(name, func(t *testing.T) {
 				type idProbe struct {
 					param string
@@ -146,9 +144,6 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, inventory rout
 					continue
 				}
 				driven++
-				if !inventory.sends(name) {
-					continue
-				}
 				t.Run(name+" "+entry.Name, func(t *testing.T) {
 					step, stepped := stepOf(name, "")
 					if !stepped {
@@ -159,7 +154,7 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, inventory rout
 					if core.PatternNames(pattern, "key") {
 						pattern = strings.ReplaceAll(pattern, "{key}", tour.Issue(t).Key)
 					}
-					asked := testserver.AtPublicAddress(t, inventory.routes, entry.Route, fill(pattern, unknown, "b1"), testserver.RouteProbeBodyValue(entry.Route))
+					asked := testserver.AtPublicAddress(t, table, entry.Route, fill(pattern, unknown, "b1"), testserver.RouteProbeBodyValue(entry.Route))
 					answer := tour.Send(t, tour.Routes[name], askedOf(t, tour.Routes[name], request, asked), "")
 					code, _ := testserver.RefusalOf(t, answer)
 					if want := cmp.Or(ids.NotFound, ids.BlockNotFound); answer.Code != http.StatusNotFound || code != want.Name() {

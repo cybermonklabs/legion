@@ -67,18 +67,15 @@ import (
 // holds. Each search read whose query matches its question (asOfRead.resolved) must show that ask
 // with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
 // so the row cannot pass because the ask matched nothing.
-func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, inventory routeInventory) {
-	if inventory.own != nil {
-		answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, inventory, testserver.TestServerOptions{})
-		return
-	}
+func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRoute) {
 	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
-		answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, inventory, options)
+		answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, table, options)
 	})
 }
 
-func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, inventory routeInventory, options testserver.TestServerOptions) {
-	rig := inventory.asOfRig(t, options)
+func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRoute, options testserver.TestServerOptions) {
+	options.Register = apptest.RegisterModules
+	rig := testserver.NewTracedAsOfRig(t, options)
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	world.SeedHiddenComment(t, rig.Handler, rig.Database)
 	world.SeedAnsweredThenResolved(t, rig.Handler, rig.Database)
@@ -88,25 +85,20 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, inventory rou
 		t.Fatalf("the callers name no %s or no %s, so the comment %s keeps to herself is shown to none of them or hidden from none, and the cut token's reads have no read at the cut to be held to",
 			apitest.BrokerTestPerson, apitest.AsOfOtherPerson, apitest.BrokerTestPerson)
 	}
-	served := map[string]core.ApiRouteForTest{}
-	for _, route := range core.RoutesAndEntries(inventory.routes) {
-		served[apptest.RouteName(route)] = route
-	}
-	rows := slices.DeleteFunc(slices.Clone(inventory.asOf), func(row testserver.AsOfRow) bool { return !inventory.sends(row.Route) })
+	rows := append(slices.Clone(testserver.AsOfEqualityRows), testserver.MadeUpAsOfRow)
 	reads := make([][]apitest.AsOfRead, len(rows))
 	for index, row := range rows {
-		reads[index] = row.ReadsAt(t, inventory.routes, world)
+		reads[index] = row.ReadsAt(t, table, world)
 	}
 	rig.Settle(t)
 
 	type readKey struct{ row, read, caller int }
 	then := map[readKey]apitest.AsOfAnswer{}
 	for rowIndex, row := range rows {
-		needsPerson := slices.Contains(requestkit.CallerRuleScopesForTest(served[row.Route].Caller), model.ScopePerson)
 		for readIndex, read := range reads[rowIndex] {
 			for callerIndex, caller := range callers {
 				answer := rig.Read(t, caller, read.Target, false)
-				if problem := servedAtTheCut(needsPerson, read, caller, answer); problem != "" {
+				if problem := servedAtTheCut(row.Route, read, caller, answer); problem != "" {
 					t.Fatalf("%s as %s, %s: %s", row.Route, caller.Name, read.Target, problem)
 				}
 				if problem := world.HiddenShown(read, caller, answer); problem != "" {
@@ -152,19 +144,19 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, inventory rou
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time().Add(time.Second))
 	untied := rig.UntiedCaller(t)
-	first := inventory.asOf[0].Reads(world)[0]
+	first := testserver.AsOfEqualityRows[0].Reads(world)[0]
 	rig.Statements.Take()
 	if answer := rig.Read(t, untied, testserver.WithAsOf(t, first.Target, cut), true); answer.Status != http.StatusOK {
-		t.Fatalf("%s as %s, %s: status %d, want 200: %s", inventory.asOf[0].Route, untied.Name, first.Target, answer.Status, apitest.AbbreviateAnswer(answer.Body))
+		t.Fatalf("%s as %s, %s: status %d, want 200: %s", testserver.AsOfEqualityRows[0].Route, untied.Name, first.Target, answer.Status, apitest.AbbreviateAnswer(answer.Body))
 	}
 	statements := rig.Statements.Take()
 	if !slices.ContainsFunc(statements, func(statement string) bool {
 		return strings.Contains(strings.ToLower(statement), "insert into session_owners")
 	}) {
-		t.Fatalf("%s as %s: the as_of read sent no insert into session_owners among its %d statements, want its session's tie", inventory.asOf[0].Route, untied.Name, len(statements))
+		t.Fatalf("%s as %s: the as_of read sent no insert into session_owners among its %d statements, want its session's tie", testserver.AsOfEqualityRows[0].Route, untied.Name, len(statements))
 	}
 	if problems := asOfReadWrites(statements); len(problems) > 0 {
-		t.Errorf("%s as %s, %s:\n  %s", inventory.asOf[0].Route, untied.Name, first.Target, strings.Join(problems, "\n  "))
+		t.Errorf("%s as %s, %s:\n  %s", testserver.AsOfEqualityRows[0].Route, untied.Name, first.Target, strings.Join(problems, "\n  "))
 	}
 	t.Logf("the cut is %s; %d rows, %d callers and the token cut at the cut; the comment %s reserved for %s",
 		cut, len(rows), len(callers), world.Hidden, apitest.BrokerTestPerson)
@@ -345,7 +337,8 @@ func movedSinceTheCut(then, present apitest.AsOfAnswer) bool {
 	return !reflect.DeepEqual(thenDoc, presentDoc)
 }
 
-func servedAtTheCut(needsPerson bool, read apitest.AsOfRead, caller apitest.AsOfReader, answer apitest.AsOfAnswer) string {
+func servedAtTheCut(route string, read apitest.AsOfRead, caller apitest.AsOfReader, answer apitest.AsOfAnswer) string {
+	needsPerson := slices.Contains(requestkit.CallerRuleScopesForTest(testserver.Declared(route).Caller), model.ScopePerson)
 	if needsPerson && !caller.Person {
 		var refusal apitest.RefusalAnswer
 		_ = json.Unmarshal(answer.Body, &refusal)

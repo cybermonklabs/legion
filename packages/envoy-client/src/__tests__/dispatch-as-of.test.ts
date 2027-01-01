@@ -106,6 +106,10 @@ const ASK_WORDING_FIELDS = [
   "the urgency of each ask whose wording a restore changed",
 ];
 
+const COMPONENT_FIELDS = ["the component ids", "the unknown components"];
+
+const DOCUMENT_ISSUE_FIELDS = [...COMPONENT_FIELDS, ...ASK_WORDING_FIELDS];
+
 const ISSUE_FIELDS = [
   "the route's state now",
   "the route's holder now",
@@ -113,11 +117,7 @@ const ISSUE_FIELDS = [
   "whether the claim's holder runs now",
   "when the claim's holder was last seen",
   "when another session may take the claim",
-  "the design gates",
-  "how many nodes reference each item now",
-  "the component ids",
-  "the unknown components",
-  ...ASK_WORDING_FIELDS,
+  ...DOCUMENT_ISSUE_FIELDS,
 ];
 
 const RESULTS_FIELDS = [
@@ -242,7 +242,7 @@ describe("each read command with and without --as-of", () => {
     const { present, past } = await readBothWays(READ_FORMS.document, {
       noHistory: [],
       parts: [],
-      fields: [...ISSUE_FIELDS, "the document token"],
+      fields: [...DOCUMENT_ISSUE_FIELDS, "the document token"],
     });
     expect(body(present.stdout)).toContain("Question: Which way should the release go?");
     expect(body(past.stdout)).toContain(`Question: left out at ${CUT}`);
@@ -253,7 +253,7 @@ describe("each read command with and without --as-of", () => {
       noHistory: [],
       parts: [],
       fields: [
-        ...ISSUE_FIELDS,
+        ...COMPONENT_FIELDS,
         "the document token",
         "the block tokens",
         "the block embeddings",

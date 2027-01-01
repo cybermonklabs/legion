@@ -40,9 +40,9 @@ const (
 // tuple store is a second way to hold what Dispatch already held, so the risk it carries is
 // reach: a new read that answers more than the read it stands beside, or an old read that
 // quietly answers something else.
-func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, inventory routeInventory) {
+func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served []core.ApiRouteForTest) {
 	t.Run("the person read admits a person and nobody else", personReadReach)
-	t.Run("a declared shape is not an authorization", func(t *testing.T) { probeEachRouteAcrossProjects(t, inventory) })
+	t.Run("a declared shape is not an authorization", func(t *testing.T) { probeEachRouteAcrossProjects(t, served) })
 	t.Run("a build that cannot address the new kinds reads what it read before", olderBuildReadsTheGraph)
 }
 
@@ -118,12 +118,12 @@ func personReadReach(t *testing.T) {
 	}
 }
 
-func probeEachRouteAcrossProjects(t *testing.T, inventory routeInventory) {
-	broker := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: inventory.register})
+func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
+	broker := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
 	const sourceRemoval = "/projects/{key}/spec-sources/{owner}/{repo}"
 	onlyACase := testserver.OnlyACaseOf(t, broker.Served, http.MethodDelete, sourceRemoval)
 	handler := testserver.BesideRows(broker.Served, broker.Handler, onlyACase)
-	table := slices.Concat(inventory.routes, requestkit.MountRowForTest(onlyACase))
+	table = slices.Concat(table, requestkit.MountRowForTest(onlyACase))
 
 	owned := seedTwoProjects(t, broker)
 	reasoning := reasoningCrossProject(owned)

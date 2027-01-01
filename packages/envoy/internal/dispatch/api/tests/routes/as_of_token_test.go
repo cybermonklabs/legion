@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // cutTokenRoutes are one route of each API version and one case of a route with cases. What a cut
@@ -34,11 +33,10 @@ import (
 var cutTokenRoutes = []string{"GET /api/v1/issues/{key}/comments", "GET /api/v2/me/inbox", testserver.MadeUpReadingOfAnIssue}
 
 // aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends sends a cut token with seven forms of as_of to
-// cutTokenRoutes, a case at the address of its route, or to the module's own routes where the
-// inventory holds a module's. It holds every other route of kind answers to a read in the harness,
-// whose test reads each with a cut token.
-func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, inventory routeInventory) {
-	rig := inventory.asOfRig(t, testserver.TestServerOptions{})
+// cutTokenRoutes, a case at the address of its route. It holds every other route of kind answers to
+// a read in the harness, whose test reads each with a cut token.
+func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest) {
+	rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	rig.Settle(t)
 	cut := rig.Cut(t)
@@ -59,16 +57,13 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, inventory ro
 	t.Logf("the cut is %s; the token's as_of is none, %s, %s and %q", cut, earlier, later, apitest.MalformedAsOf)
 
 	rows := map[string]testserver.AsOfRow{}
-	for _, row := range inventory.asOf {
+	for _, row := range append(slices.Clone(testserver.AsOfEqualityRows), testserver.MadeUpAsOfRow) {
 		rows[row.Route] = row
 	}
-	sent, sends := 0, func(name string) bool { return slices.Contains(cutTokenRoutes, name) }
-	if inventory.own != nil {
-		sends = inventory.sends
-	}
-	reads := testserver.DeclaredReads(declarationsOf(inventory.routes))
+	sent := 0
+	reads := testserver.DeclaredReads(declarationsOf(routes))
 	for _, name := range slices.Sorted(maps.Keys(reads)) {
-		if reads[name].AsOf != routing.AsOfAnswers {
+		if reads[name].AsOf != core.AsOfAnswersForTest {
 			continue
 		}
 		row, held := rows[name]
@@ -76,12 +71,12 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, inventory ro
 			t.Errorf("%s answers as_of, and the harness holds no read of it", name)
 			continue
 		}
-		if !sends(name) {
+		if !slices.Contains(cutTokenRoutes, name) {
 			continue
 		}
 		sent++
 		t.Run(name, func(t *testing.T) {
-			for _, read := range row.ReadsAt(t, inventory.routes, world) {
+			for _, read := range row.ReadsAt(t, routes, world) {
 				want := rig.Read(t, reference, testserver.WithAsOf(t, read.Target, cut), false)
 				if problem := answeredAsOfTheCut(read, want, cut); problem != "" {
 					t.Fatalf("%s as %s, %s with as_of at the cut: %s", name, reference.Name, read.Target, problem)
@@ -103,7 +98,7 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, inventory ro
 			}
 		})
 	}
-	if sent == 0 || inventory.own == nil && sent != len(cutTokenRoutes) {
+	if sent != len(cutTokenRoutes) {
 		t.Fatalf("the token was sent to %d routes of kind asOfAnswers, want each of %v", sent, cutTokenRoutes)
 	}
 }
@@ -166,11 +161,11 @@ const (
 func cutClassOf(credential *model.Credential, route core.ApiRouteForTest) string {
 	name, entry := route.Method+" "+route.Pattern, testserver.DeclaredClass(route)
 	switch {
-	case !route.CallerIntrospection && (route.Method != http.MethodGet || entry.Writes != routing.ReadWritesNothing):
+	case !route.CallerIntrospection && (route.Method != http.MethodGet || entry.Writes != core.ReadWritesNothingForTest):
 		return cutNoRead
-	case entry.AsOf == routing.AsOfAnswers && missingCallerScope(credential, route) != "":
+	case entry.AsOf == core.AsOfAnswersForTest && missingCallerScope(credential, route) != "":
 		return cutLacksAScope
-	case entry.AsOf == routing.AsOfAnswers:
+	case entry.AsOf == core.AsOfAnswersForTest:
 		return cutAnswersAsOf
 	case name == requestkit.AsOfMemberReadsRowForTest || name == requestkit.AsOfMemberReadsV2RowForTest:
 		return cutReadsOfAMember

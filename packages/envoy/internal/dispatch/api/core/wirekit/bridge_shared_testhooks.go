@@ -133,6 +133,8 @@ type StepPathForTest = StepPath
 
 var SuccessorIsForTest = SuccessorIs
 
+var TestHookV2PatternForTest = TestHookV2Pattern
+
 func V2QueryForTest[T any](r *http.Request) T { return V2Query[T](r) }
 
 type V2RequestFieldsForTest struct {

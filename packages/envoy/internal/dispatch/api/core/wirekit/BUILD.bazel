@@ -66,6 +66,7 @@ go_library(
         "routes_shapes.go",
         "routes_table.go",
         "routes_versions.go",
+        "routes_versions_testhooks.go",
         "rule_call.go",
         "server.go",
         "status_change.go",

@@ -407,7 +407,7 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerfixture.CallerWo
 	var built callerfixture.CallerBuilt
 	spent := true
 	send := func(variant generate.Variant) {
-		if !rec.picks(variant.Kind) {
+		if slices.Contains(rec.leaves, variant.Kind) {
 			return
 		}
 		rec.kind, rec.detail = variant.Kind, variant.Detail
@@ -478,21 +478,16 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerfixture.CallerWo
 		}
 		return built
 	}
-	if rec.picks(sidebyside.KindRefusal) {
+	if !slices.Contains(rec.leaves, sidebyside.KindRefusal) {
 		for _, state := range sideBySideStates {
 			if rec.inState(t, w, mount, valid.kind, state, target) {
 				spent = true
 			}
 		}
 	}
-	if rec.picks(sidebyside.KindGuard) {
+	if !slices.Contains(rec.leaves, sidebyside.KindGuard) {
 		rec.guarded(t, w, mount, valid.kind, template, build)
 	}
-}
-
-// picks says whether this recording sends the generated requests of kind, or leaves them to another recording of the route.
-func (rec *sideBySideRecording) picks(kind sidebyside.Kind) bool {
-	return !slices.Contains(rec.leaves, kind)
 }
 
 func ownSteps(steps map[string][]testserver.TourStep) map[string][]testserver.TourStep {

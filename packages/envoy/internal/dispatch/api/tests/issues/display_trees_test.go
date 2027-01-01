@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -30,7 +29,7 @@ type openAPIDocuments map[string]map[string]any
 
 func readOpenAPIDocuments(t *testing.T) openAPIDocuments {
 	t.Helper()
-	files, err := apptest.RenderedOpenAPI()
+	files, err := testserver.RenderedOpenAPI()
 	if err != nil {
 		t.Fatalf("render the OpenAPI documents: %v", err)
 	}

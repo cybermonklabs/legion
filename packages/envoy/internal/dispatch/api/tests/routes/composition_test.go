@@ -484,6 +484,41 @@ func TestAnOperationsChainRefusesAPrivateProjectItsHookNames(t *testing.T) {
 	}
 }
 
+// TestAnOperationForFullMembersIsServedToNoLimitedMember: a policy that states FullMembersOnly holds an
+// operation as it holds a row, before any layer that reads the project of the path.
+func TestAnOperationForFullMembersIsServedToNoLimitedMember(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	ran := 0
+	server := served(t, rig.Deps(), routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+		operation.Policy.FullMembersOnly = true
+	}), func(context.Context, *testserver.PaintInput) (*testserver.PaintOutput, error) {
+		ran++
+		return &testserver.PaintOutput{Status: http.StatusOK, Body: testserver.Paint{Colour: "red"}}, nil
+	}, routing.Hooks{
+		Project: func(context.Context, routing.PathValues) (string, bool, error) {
+			return apitest.BrokerTestProject, false, nil
+		},
+	}))
+	for _, member := range []struct {
+		kind, holds  string
+		status, runs int
+	}{
+		{"full", `"colour":"red"`, http.StatusOK, 1},
+		{"restricted", "POST /api/v2/projects/{key}/paints is served to no restricted member", http.StatusForbidden, 0},
+	} {
+		apitest.SeedExec(t, rig.Deps().Store, "make the caller a "+member.kind+" member", `insert into people (email, member_kind) values ($1, $2)
+			on conflict (email) do update set member_kind = excluded.member_kind`, apitest.BrokerTestPerson, member.kind)
+		ran = 0
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, rig.Request(t, http.MethodPost, "/api/v2/projects/"+apitest.BrokerTestProject+"/paints", testserver.Paint{Colour: "red"}))
+		if response.Code != member.status || ran != member.runs || !strings.Contains(response.Body.String(), member.holds) {
+			t.Errorf("a %s member was answered %d %s and ran the handler %d times, want %d with %s and %d runs",
+				member.kind, response.Code, response.Body.String(), ran, member.status, member.holds, member.runs)
+		}
+	}
+}
+
 // TestAKeyedWriteIsHeldToItsModulesHooks: a write sent with an Idempotency-Key asks the binding's
 // AuthorizeRequestKey hook before its key is looked up, and AuthorizeStoredSuccess, which gets the
 // stored answer's body, before that answer is given again: what the hook answers is what the caller

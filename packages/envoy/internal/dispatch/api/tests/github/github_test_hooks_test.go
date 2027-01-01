@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 func TestGitHubAuthorityHooksAreAbsentWithoutTestHooks(t *testing.T) {
@@ -65,7 +64,7 @@ func TestGitHubSnippetBothVersionSchemasDeclareAuthorityHeaders(t *testing.T) {
 				} `json:"responses"`
 			} `json:"paths"`
 		}
-		if err := json.Unmarshal(testserver.RenderOpenAPI(t, apptest.RenderedOpenAPI, version), &document); err != nil {
+		if err := json.Unmarshal(testserver.RenderOpenAPI(t, version), &document); err != nil {
 			t.Fatal(err)
 		}
 		paths := []string{fmt.Sprintf("/api/v%d/repositories/{owner}/{repo}/snippet", version)}

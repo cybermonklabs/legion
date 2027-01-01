@@ -9,13 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func newStoredTextWorld(t *testing.T) *testserver.DriveWorld {
 	t.Helper()
-	world := testserver.NewDriveRigServing(t, apptest.RegisterModules)
+	world := testserver.NewDriveRig(t)
 	world.Seed(t)
 	world.SeedReportReads(t)
 	world.SeedWorkflowReads(t)

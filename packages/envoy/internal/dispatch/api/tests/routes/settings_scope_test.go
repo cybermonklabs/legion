@@ -19,10 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -144,11 +142,11 @@ func controllerRuleRoutes(routes []core.ApiRouteForTest) []string {
 	var named []string
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if requestkit.CallerRuleAlternativeForTest(route.Caller) == routing.ControllerRule {
+		if requestkit.CallerRuleAlternativeForTest(route.Caller) == core.ControllerRuleForTest {
 			named = append(named, name)
 		}
 		for _, rule := range route.Authorities {
-			if rule.Alternative == routing.ControllerRule {
+			if rule.Alternative == core.ControllerRuleForTest {
 				named = append(named, name+" "+rule.Where.Name)
 			}
 		}
@@ -262,11 +260,11 @@ func TestAStatusOnlyControllerReopensAChildButWritesNoSetting(t *testing.T) {
 func TestASettingsWriteRefusesAControllerReplacedAfterAdmission(t *testing.T) {
 	t.Parallel()
 	writes := controllerSettingsWrites(apitest.BrokerTestProject)
-	routes := core.RoutesAndEntries(apptest.Table(false))
+	routes := core.RoutesAndEntries(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})))
 	if faults := uncoveredControllerRoutes(routes, writes); len(faults) > 0 {
 		t.Fatalf("the cases do not match the routes that name the controller rule:\n%s", strings.Join(faults, "\n"))
 	}
-	invented := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/projects/{key}/invented", Caller: routing.Caller{Kind: routing.CallerSettingsOrController}}})
+	invented := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/projects/{key}/invented", Caller: core.CallerRuleForTest{Kind: core.CallerSettingsOrControllerForTest}}})
 	stray := controllerSettingsWrite{settingsWrite: settingsWrite{name: "a stray case"}, route: "PUT /api/v2/projects/{key}/stray"}
 	if faults, want := uncoveredControllerRoutes(append(slices.Clone(routes), invented), append(slices.Clone(writes), stray)), []string{
 		"PUT /api/v2/projects/{key}/invented: names the controller rule and has no case",

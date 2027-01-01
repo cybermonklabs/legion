@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -155,7 +154,7 @@ const otherProjectWalkParts = 4
 var otherProjectWalkChecks = []string{"POST /api/v2/issues", "POST /api/v2/issues/{key}/comments"}
 
 func walkWithOtherProjectsHidden(t *testing.T, part int) {
-	tour := witnessedTour(t, tableInventory(t, apptest.ReadOnlyTable()))
+	tour := witnessedTour(t)
 	sentByALogin, walking, walked := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	at := 0
 	for _, step := range testserver.TourSteps() {
@@ -287,7 +286,7 @@ func (k keyedReview) send(prefer bool) *httptest.ResponseRecorder {
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set(contracts.IdempotencyKeyHeader, k.key)
 	if prefer {
-		request.Header.Set("Prefer", routing.RecipientPreference)
+		request.Header.Set("Prefer", core.RecipientPreference)
 	}
 	answer := httptest.NewRecorder()
 	k.w.Alice.ServeHTTP(answer, request)
@@ -596,7 +595,7 @@ func TestARepeatByALimitedMemberKeepsTheKnownAndEventIDsOfTheFirstAnswer(t *test
 	send := func() *httptest.ResponseRecorder {
 		report := caller.Presenting(t, http.MethodPut, path, token, nil)
 		report.Header.Set(contracts.IdempotencyKeyHeader, key)
-		report.Header.Set("Prefer", routing.RecipientPreference)
+		report.Header.Set("Prefer", core.RecipientPreference)
 		return rig.Serve(report)
 	}
 	first := send()

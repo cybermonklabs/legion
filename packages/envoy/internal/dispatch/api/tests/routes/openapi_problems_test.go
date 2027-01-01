@@ -16,8 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 // Each operation of the /api/v2 document answers each status of 400 or more and its default as
@@ -27,7 +26,7 @@ import (
 // ARTIFACT_DELETED holds that refusal's members.
 func TestEachV2OperationOffersItsRefusalsAsProblems(t *testing.T) {
 	t.Parallel()
-	tree, _ := testserver.ReadOpenAPITreeOf(t, api.RenderOpenAPI, core.ApiV2ForTest)
+	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
 	document, _ := tree.(map[string]any)
 	bound, deleted := holdV2Problems(t, document, api.OpenAPIRoutesForTest(core.ApiV2ForTest))
 	if bound == 0 || deleted == 0 {
@@ -47,7 +46,7 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 	components = func(schema any) []map[string]any {
 		node, _ := schema.(map[string]any)
 		if reference, named := node["$ref"].(string); named {
-			component, _ := schemas[strings.TrimPrefix(reference, routing.SchemaPrefix)].(map[string]any)
+			component, _ := schemas[strings.TrimPrefix(reference, api.SchemaPrefix)].(map[string]any)
 			return []map[string]any{component}
 		}
 		var named []map[string]any
@@ -61,7 +60,7 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 	}
 	referenceOf := func(content map[string]any, mediaType string) string {
 		reference, _ := apitest.OpenAPIAt(content, mediaType, "schema")["$ref"].(string)
-		return strings.TrimPrefix(reference, routing.SchemaPrefix)
+		return strings.TrimPrefix(reference, api.SchemaPrefix)
 	}
 	problemMembers := []string{"type", "title", "status", "detail", "code", "error"}
 	holdProblems := func(name, status string, named []map[string]any) {
@@ -87,7 +86,7 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 			t.Errorf("%s has no responses in the document", name)
 			continue
 		}
-		if core.ApiRouteRefusalFormForTest(route) != refusalform.V2Problem {
+		if core.ApiRouteRefusalFormForTest(route) != apirefusal.V2Problem {
 			t.Errorf("%s refuses in the form %v, want problems", name, core.ApiRouteRefusalFormForTest(route))
 			continue
 		}
@@ -96,8 +95,8 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 		if usecases.KeyedMethodForTest(route) {
 			problem = "ProblemWithInvocationSteps"
 		}
-		if def := apitest.OpenAPIAt(responses, "default", "content"); referenceOf(def, refusalform.ProblemContentType) != problem || len(def) != 1 {
-			t.Errorf("%s is in the problem form, and its default answer lists %v, want %s under %s alone", name, def, problem, refusalform.ProblemContentType)
+		if def := apitest.OpenAPIAt(responses, "default", "content"); referenceOf(def, apirefusal.ProblemContentType) != problem || len(def) != 1 {
+			t.Errorf("%s is in the problem form, and its default answer lists %v, want %s under %s alone", name, def, problem, apirefusal.ProblemContentType)
 		}
 		for _, status := range slices.Sorted(maps.Keys(responses)) {
 			code, err := strconv.Atoi(status)
@@ -105,20 +104,20 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 			content := apitest.OpenAPIAt(responses, status, "content")
 			switch {
 			case status == "default" || numeric && code >= http.StatusBadRequest:
-				if types := slices.Sorted(maps.Keys(content)); !slices.Equal(types, []string{refusalform.ProblemContentType}) {
-					t.Errorf("%s answers %s as %v, want %s alone", name, status, types, refusalform.ProblemContentType)
+				if types := slices.Sorted(maps.Keys(content)); !slices.Equal(types, []string{apirefusal.ProblemContentType}) {
+					t.Errorf("%s answers %s as %v, want %s alone", name, status, types, apirefusal.ProblemContentType)
 					continue
 				}
-				named := components(apitest.OpenAPIAt(content, refusalform.ProblemContentType, "schema"))
+				named := components(apitest.OpenAPIAt(content, apirefusal.ProblemContentType, "schema"))
 				if len(named) == 0 {
 					t.Errorf("%s's %s names no component schema", name, status)
 				}
 				holdProblems(name, status, named)
 			case numeric && code/100 == 2 && code != http.StatusNoContent && usecases.KeyedMethodForTest(route):
-				schema := apitest.OpenAPIAt(content, refusalform.ProblemContentType, "schema")
-				if referenceOf(content, refusalform.ProblemContentType) != "Problem" && !slices.Contains(openAPIAnyOfRefs(schema), routing.SchemaPrefix+"Problem") {
+				schema := apitest.OpenAPIAt(content, apirefusal.ProblemContentType, "schema")
+				if referenceOf(content, apirefusal.ProblemContentType) != "Problem" && !slices.Contains(openAPIAnyOfRefs(schema), api.SchemaPrefix+"Problem") {
 					t.Errorf("%s is keyed, and its %s lists %v, want Problem under %s for ANSWER_NOT_KEPT, alone or beside the problem of the write's own refusal",
-						name, status, slices.Sorted(maps.Keys(content)), refusalform.ProblemContentType)
+						name, status, slices.Sorted(maps.Keys(content)), apirefusal.ProblemContentType)
 				}
 				holdProblems(name, status, components(schema))
 			}
@@ -127,12 +126,12 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []core.ApiRout
 			continue
 		}
 		deleted++
-		schema := apitest.OpenAPIAt(responses, "410", "content", refusalform.ProblemContentType, "schema")
+		schema := apitest.OpenAPIAt(responses, "410", "content", apirefusal.ProblemContentType, "schema")
 		rich := slices.ContainsFunc(components(schema), func(component map[string]any) bool {
 			properties, _ := component["properties"].(map[string]any)
 			return properties["deleted_at"] != nil && properties["deleted_by"] != nil
 		})
-		if !rich || !slices.Contains(openAPIAnyOfRefs(schema), routing.SchemaPrefix+problem) {
+		if !rich || !slices.Contains(openAPIAnyOfRefs(schema), api.SchemaPrefix+problem) {
 			t.Errorf("%s declares ARTIFACT_DELETED, and its 410 lists %v, want the schema with deleted_at and deleted_by beside %s", name, schema, problem)
 		}
 	}

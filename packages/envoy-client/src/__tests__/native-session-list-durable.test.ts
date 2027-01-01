@@ -110,7 +110,7 @@ test("FO16: lost new-session whole answer repeats new_session until stored and n
   const rig = host.start().answer("list", { status: "no_list", last_write: null });
   host.whole(rig, [follow]);
   const whole = rig.last("list");
-  rig.advance(5000);
+  rig.advance(10_000);
   expect(rig.last("list").request).toEqual(whole.request);
   expect(rig.last("list").request).toMatchObject({
     request: { new_session: true, start: true, whole: true },

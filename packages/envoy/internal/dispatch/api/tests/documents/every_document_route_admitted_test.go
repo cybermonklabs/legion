@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -65,7 +64,7 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 
 	onlyACase := testserver.OnlyACaseOf(t, rig.Served, http.MethodGet, "/artifacts/{id}")
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, onlyACase)
-	rig.table = slices.Concat(apptest.Table(false), requestkit.MountRowForTest(onlyACase))
+	rig.table = slices.Concat(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), requestkit.MountRowForTest(onlyACase))
 	var routes []core.ApiRouteForTest
 	walked := map[string]bool{}
 	for _, route := range core.RoutesAndEntries(rig.table) {
@@ -174,7 +173,7 @@ func newAdmittedDocumentRig(t *testing.T) *admittedDocumentRig {
 		header: apitest.HeaderIdentity(database),
 	}
 	return &admittedDocumentRig{
-		PrivateDocumentRig: testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Store: database, Identity: signIn, DocumentSocket: true, Register: apptest.RegisterModules}),
+		PrivateDocumentRig: testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Store: database, Identity: signIn, DocumentSocket: true}),
 		sessions:           sessions,
 	}
 }
