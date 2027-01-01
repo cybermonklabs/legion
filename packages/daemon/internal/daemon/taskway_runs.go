@@ -54,14 +54,14 @@ type taskwayRuns struct {
 	recorder      taskwayRunRecorder
 	now           func() time.Time
 	launches      claimLaunchReader
-	shorten       func(claim.Token)
 	reread        func(issue string)
 	readIssues    func(claim.Token)
 	waiting       map[claim.Token]agentStateOfPod
 	started       map[claim.Token]startedTask
 	endsAtExit    map[claim.Token]string
 	unsaved       map[claim.Token]unsavedOfRun
-	tellUnsaved   func(claim.Token, shimwire.LauncherUnsaved)
+	tellUnsaved   func(claim.Token, taskway.Run, shimwire.LauncherUnsaved)
+	clearUnsaved  func(claim.Token, taskway.Run, *shimwire.LauncherUnsaved)
 	tellCancelled func(context.Context, claim.Token, shimwire.LauncherTurnEnd) error
 	limits        shimwire.LauncherCallLimits
 	refusals      *taskCustodyRefusals
@@ -315,7 +315,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	if child.Generation == 0 {
 		return
 	}
-	t.unsavedConversation(token, taskway.Run{Generation: child.Generation, PodUID: podUID}, child.Agent)
+	t.unsavedConversation(token, taskway.Run{Generation: child.Generation, PodUID: podUID}, connection, child.Agent)
 	t.telling.Lock()
 	defer t.telling.Unlock()
 	t.told(token, podUID, state)
@@ -385,12 +385,6 @@ func (t *taskwayRuns) turnOf(token claim.Token, session string) string {
 	return state.Turn
 }
 
-func (t *taskwayRuns) tellAgain(shorten func(claim.Token)) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.shorten = shorten
-}
-
 func (t *taskwayRuns) rereads(reread func(issue string)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -405,7 +399,7 @@ func (t *taskwayRuns) logger() *slog.Logger {
 
 func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded) error {
 	t.mu.RLock()
-	runs, recorder, now, log, shorten := t.runs, t.recorder, t.now, t.log, t.shorten
+	runs, recorder, now, log := t.runs, t.recorder, t.now, t.log
 	t.mu.RUnlock()
 	if runs == nil || recorder == nil || now == nil {
 		return fmt.Errorf("%w: the end of turn %s of %s", errTurnEndsUnwired, ended.End.Turn, token)
@@ -426,9 +420,6 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	}
 	if !ordered {
 		t.toldEndAfterExit(token, podUID)
-	}
-	if shorten != nil {
-		shorten(token)
 	}
 	if saved && log != nil {
 		log.Info("taskway: a turn of an agent that the launcher runs has ended",
@@ -521,6 +512,7 @@ func (t *taskwayRuns) Forgot(token claim.Token, goesOn bool) {
 		}
 	}
 	t.mu.Lock()
+	delete(t.unsaved, token)
 	if pod != "" {
 		if t.endsAtExit == nil {
 			t.endsAtExit = map[claim.Token]string{}
@@ -529,10 +521,10 @@ func (t *taskwayRuns) Forgot(token claim.Token, goesOn bool) {
 	} else if !goesOn {
 		delete(t.endsAtExit, token)
 	}
-	t.mu.Unlock()
 	if runs != nil {
 		runs.Forget(token)
 	}
+	t.mu.Unlock()
 	if agents != nil {
 		agents.Forget(token)
 	}
@@ -761,18 +753,18 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 		opening.registered = func(_ context.Context, c supervise.Claim) { w.prepareReport(c) }
 	}
 	p.agentRuns.opens(opening)
-	agents, registry, _ := p.agentRuns.held()
+	_, registry, _ := p.agentRuns.held()
 	var send func(context.Context, notify.Message) error
 	if w.outbox != nil {
 		send = w.outbox.reportSender
 		w.outbox.agentRuns = p.agentRuns
 	}
-	notices := newTaskwayNotices(registry, agents, st, authority, w.taskWorkHold, w.declaredWaitStands, send,
+	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, w.declaredWaitStands, send,
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
-	p.agentRuns.tellsUnsaved(w.unsavedConversations(st).tell)
+	unsaved := w.unsavedConversations(st)
+	p.agentRuns.tellsUnsaved(unsaved.tell, unsaved.recovered)
 	p.agentRuns.tellsCancelledCalls(w.cancelledCalls(st))
-	p.agentRuns.tellAgain(notices.shorten)
 	if w.taskIssues != nil {
 		p.agentRuns.rereads(w.taskIssues.retryTold)
 	}

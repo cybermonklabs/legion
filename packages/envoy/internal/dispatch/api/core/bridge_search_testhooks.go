@@ -41,6 +41,10 @@ type SearchEngineFieldsForTest struct {
 	Ranked string
 }
 
+const SearchOutcomeCanceledForTest = SearchOutcomeCanceled
+
+const SearchOutcomeFailedForTest = SearchOutcomeFailed
+
 const SearchOutcomeOKForTest = SearchOutcomeOK
 
 const SearchOutcomeTimedOutForTest = SearchOutcomeTimedOut

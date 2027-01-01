@@ -102,7 +102,7 @@ func TestEveryV2RouteAnswersItsRefusalsAsProblems(t *testing.T) {
 		path    string
 		handler http.Handler
 	}{
-		{"/api/v1/broadcasts", handler},
+		{"/api/v1/projects", handler},
 		{plain.Pattern, api.WithMountedRouteForTest(plain, core.LoneCRWarnerForTest{}, writesCode(apicode.InternalError))},
 	} {
 		response := apitest.DispatchRequest(t, control.handler, http.MethodGet, control.path+"?unknown_parameter=1", nil, "")
