@@ -26,6 +26,7 @@ type realRuns struct {
 	push   func(session, rights string, body []byte)
 	alters func([]byte) []byte
 	holds  atomic.Bool
+	claims atomic.Bool
 	groups roleservice.Groups
 
 	mu    sync.Mutex
@@ -44,23 +45,18 @@ const (
 	realShare      = 40
 )
 
-var errRealLinks = errors.New("the links have no leader")
-
-type realRunsLinks struct {
-	roleservice.Bucket
-	holds *atomic.Bool
-}
-
-func (l realRunsLinks) Read(ctx context.Context, key string) (roleservice.Record, error) {
-	if l.holds.Load() && strings.HasPrefix(key, strings.TrimSuffix(rolelease.SuspendedKeys, ">")) {
-		return roleservice.Record{}, errRealLinks
-	}
-	return l.Bucket.Read(ctx, key)
-}
+var errRealLeases = errors.New("the leases have no leader")
 
 type realRunsLeases struct {
 	roleservice.Bucket
 	r *realRuns
+}
+
+func (l realRunsLeases) Read(ctx context.Context, key string) (roleservice.Record, error) {
+	if l.r.holds.Load() && l.r.claims.Load() {
+		return roleservice.Record{}, errRealLeases
+	}
+	return l.Bucket.Read(ctx, key)
 }
 
 func (l realRunsLeases) Write(ctx context.Context, key string, value []byte, read uint64) (bool, error) {
@@ -106,7 +102,6 @@ func startRealRuns(t *testing.T, push func(session, rights string, body []byte))
 	r.realService = newRealServiceOn(t, func(stores *roleservice.Stores) {
 		stores.MaxAnswer = realRunsAnswer
 		stores.Leases = realRunsLeases{stores.Leases, r}
-		stores.Links = realRunsLinks{stores.Links, &r.holds}
 		stores.Mail = realRunsMail{stores.Mail, r}
 		stores.Notices = realRunsNotices{stores.Notices, r}
 	})
@@ -144,6 +139,8 @@ func (r *realRuns) Call(session, rights, verb string, body []byte) []byte {
 	r.mu.Lock()
 	r.named[under.Context] = rights
 	r.mu.Unlock()
+	r.claims.Store(verb == native.RoleCallVerbClaim)
+	defer r.claims.Store(false)
 	return r.asks(session, under, verb, body)
 }
 
