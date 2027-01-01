@@ -43,7 +43,7 @@ func (v Verdict) String() string {
 type Judge struct{ Ended, Kept time.Duration }
 
 // NewJudge judges stores that keep every message for 72 hours, with an hour for the clocks.
-func NewJudge() Judge { return Judge{Ended: 71 * time.Hour, Kept: 72 * time.Hour} }
+func NewJudge() Judge { return Judge{Ended: Ended, Kept: Kept} }
 
 // Bounds is what a stream's leader says of it in one answer: its complete identity, its first and
 // last numbers and the leader's clock, by which every age counts.
@@ -54,7 +54,7 @@ type Bounds struct {
 }
 
 // Known is a message of the log: its number, the complete log identity under which the number
-// counts, and when the log stored it, in nanoseconds since 1970.
+// counts, and when the log stored it, in nanoseconds since 1970, or 0 where nobody knows it.
 type Known struct {
 	LogID    string
 	Seq      uint64
@@ -89,18 +89,35 @@ type Look struct {
 	Store   Bounds
 }
 
-// Number judges a log number that fan-out knows by what stands there, nil for nothing.
+// Number judges a log number that fan-out knows by what stands there, nil for nothing. A number without a
+// stored time can show a loss by its position alone.
 func (j Judge) Number(known Known, standing *Known, log Bounds) Verdict {
 	verdict := j.absent(known.Seq, known.StoredAt, log)
 	switch {
 	case known.LogID != log.ID:
 		return Uncounted
+	case known.StoredAt == 0 && verdict != Above:
+		return NoLoss
 	case standing != nil && standing.StoredAt == known.StoredAt:
 		return NoLoss
 	case standing != nil || verdict == Above || verdict == Missing:
 		return Sign
 	}
 	return verdict
+}
+
+// Limit judges the last number that a loss value has proved by the message that stands there, or by the
+// nearest lower one, nil for neither. at is its stored time in whole milliseconds.
+func (j Judge) Limit(through uint64, at time.Time, standing *Known, log Bounds) Verdict {
+	switch {
+	case log.Last < through:
+		return Sign
+	case standing != nil && standing.StoredAt/1e6 == at.UnixMilli():
+		return NoLoss
+	case standing != nil, j.young(at.UnixNano(), log):
+		return Sign
+	}
+	return EndedByAge
 }
 
 // Copy judges a session's own copy by what stands at its number, nil for nothing. Unlike a hole in
@@ -186,25 +203,31 @@ func Mark(mark Known, first Bounds, place Look) Look {
 	return look
 }
 
-// Start is where a slice without a place begins. Lost says that it had one, which raises the alarm.
+// Start is where a slice without a place begins, and the log's last number then. Lost says that it had a
+// place, which raises the alarm.
 type Start struct {
-	Place Place
-	Lost  bool
+	Place   Place
+	LogLast uint64
+	Lost    bool
 }
 
-// Start places a slice that has none. before is the log as read before anybody looked for an entry;
-// last is the message at before.Last, nil for nothing; hadPlace says that a list, an end or a
-// handover stands in the log, which none enters before every slice has a place. A number whose
-// message is gone takes the newest time at which a message that has ended can have been stored.
-func (j Judge) Start(before Bounds, last *Known, hadPlace bool) Start {
+// Start places a slice that has none. before is the log as read before anybody looked for what a slice
+// leaves behind; hadPlace says that something of it stands. A lost place begins just below the log's first
+// number. A first one begins at backlog, the message some way below the log's last one, or just below the
+// first number where backlog is nil. A number whose message is gone takes the newest time at which a
+// message that has ended can have been stored.
+func (j Judge) Start(before Bounds, backlog *Known, hadPlace bool) Start {
+	start := Start{Place: Place{Known: j.gone(before, before.First-min(before.First, 1))}, LogLast: before.Last, Lost: hadPlace}
 	if hadPlace {
-		return Start{Place: Place{Known: j.gone(before, before.First-min(before.First, 1))}, Lost: true}
+		return start
 	}
-	place := Place{Known: j.gone(before, before.Last), EmptyAt: before.At.UnixNano()}
-	if last != nil {
-		place.Known = *last
+	if backlog != nil {
+		start.Place.Known = *backlog
 	}
-	return Start{Place: place}
+	if start.Place.Seq == before.Last {
+		start.Place.EmptyAt = before.At.UnixNano()
+	}
+	return start
 }
 
 func (j Judge) gone(log Bounds, seq uint64) Known {

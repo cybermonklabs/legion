@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/look/judge.go b/packages/envoy/internal/fanout/look/judge.go
 --- a/packages/envoy/internal/fanout/look/judge.go
 +++ b/packages/envoy/internal/fanout/look/judge.go
-@@ -250,7 +250,7 @@
+@@ -273,7 +273,7 @@
  	var passed uint64
  	for _, e := range entries {
  		if e.Seq <= place {

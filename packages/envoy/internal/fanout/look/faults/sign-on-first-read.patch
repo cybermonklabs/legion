@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/look/look.go b/packages/envoy/internal/fanout/look/look.go
 --- a/packages/envoy/internal/fanout/look/look.go
 +++ b/packages/envoy/internal/fanout/look/look.go
-@@ -95,7 +95,7 @@
+@@ -101,7 +101,7 @@
  
  func (r reads) confirm(ctx context.Context, read func(context.Context) (Look, error), open func(Verdict) bool) (Look, error) {
  	first, err := read(ctx)

@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/look/judge.go b/packages/envoy/internal/fanout/look/judge.go
 --- a/packages/envoy/internal/fanout/look/judge.go
 +++ b/packages/envoy/internal/fanout/look/judge.go
-@@ -257,7 +257,10 @@
+@@ -280,7 +280,10 @@
  }
  
  func passedSince(began *native.FanoutBegan, logID string, passed uint64) bool {

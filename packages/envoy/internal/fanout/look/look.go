@@ -31,7 +31,8 @@ type Leader interface {
 	Leader(ctx context.Context) (Leadership, error)
 }
 
-// Entries says whether any session's list, end or handover stands in the log; *StreamLeader does.
+// Entries says whether anything stands that a slice leaves behind once it has had a place: a session's
+// list, end or handover in the log, as *StreamLeader reads it, or a row or a mark.
 type Entries interface {
 	AnyEntry(ctx context.Context) (bool, error)
 }
@@ -39,15 +40,18 @@ type Entries interface {
 // Config sets a look's ages, clock and waits, each zero field to its default: Judge is NewJudge's,
 // Clock the real one, SignPause (3 s) lies between two readings of a sign, Retry (1 s) between two
 // tries of a copy or two questions to a search, and WrongRetry (30 s) between questions once the
-// search has proved wrong. Loss is the store's loss value, which completes the identity that Info
-// names.
+// search has proved wrong. LeadSettles is the constant of that name, and Backlog (20,000) is how many
+// numbers below the log's last one a first start begins. Loss is the store's loss value, which completes
+// the identity that Info names.
 type Config struct {
-	Judge      Judge
-	Clock      clock.Clock
-	Loss       string
-	SignPause  time.Duration
-	Retry      time.Duration
-	WrongRetry time.Duration
+	Judge       Judge
+	Clock       clock.Clock
+	Loss        string
+	SignPause   time.Duration
+	Retry       time.Duration
+	WrongRetry  time.Duration
+	LeadSettles time.Duration
+	Backlog     uint64
 }
 
 type reads struct {
@@ -61,6 +65,8 @@ func newReads(store Store, leader Leader, cfg Config) reads {
 	cfg.SignPause = cmp.Or(cfg.SignPause, 3*time.Second)
 	cfg.Retry = cmp.Or(cfg.Retry, time.Second)
 	cfg.WrongRetry = cmp.Or(cfg.WrongRetry, 30*time.Second)
+	cfg.LeadSettles = cmp.Or(cfg.LeadSettles, LeadSettles)
+	cfg.Backlog = cmp.Or(cfg.Backlog, firstStartBacklog)
 	if cfg.Clock == nil {
 		cfg.Clock = clock.Real()
 	}
@@ -178,8 +184,8 @@ func (l *Log) Mark(ctx context.Context, mark Known, place Place) (Look, error) {
 	return Mark(mark, first, look), nil
 }
 
-// Start finds where a slice without a place begins. It reads the log's last number before it looks
-// for an entry, so a list that comes in between only makes the slice begin too early.
+// Start finds where a slice without a place begins. It reads the log's last number before it asks
+// entries, so a list that comes in between only makes the slice begin too early.
 func (l *Log) Start(ctx context.Context, entries Entries) (Start, error) {
 	before, err := l.bounds(ctx)
 	if err != nil {
@@ -189,13 +195,16 @@ func (l *Log) Start(ctx context.Context, entries Entries) (Start, error) {
 	if err != nil {
 		return Start{}, err
 	}
-	var last *route.Message
-	if !hadPlace {
-		if last, _, err = l.at(ctx, before.Last); err != nil {
+	if hadPlace || before.Last <= l.cfg.Backlog {
+		return l.cfg.Judge.Start(before, nil, hadPlace), nil
+	}
+	var backlog *route.Message
+	for seq := before.Last - l.cfg.Backlog; backlog == nil && seq >= max(before.First, 1); seq-- {
+		if backlog, _, err = l.at(ctx, seq); err != nil {
 			return Start{}, err
 		}
 	}
-	return l.cfg.Judge.Start(before, knownOf(last, before), hadPlace), nil
+	return l.cfg.Judge.Start(before, knownOf(backlog, before), hadPlace), nil
 }
 
 // Mailboxes looks at the mailboxes at their leader.

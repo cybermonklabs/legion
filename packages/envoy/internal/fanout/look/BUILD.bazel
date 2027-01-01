@@ -6,7 +6,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "look",
     srcs = [
+        "ages.go",
         "ancestry.go",
+        "compare.go",
         "judge.go",
         "leader.go",
         "look.go",
@@ -25,6 +27,7 @@ go_library(
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -34,6 +37,7 @@ go_test(
     timeout = "short",
     srcs = [
         "ancestry_test.go",
+        "compare_test.go",
         "judge_test.go",
         "look_live_test.go",
         "owed_test.go",
@@ -67,11 +71,13 @@ _CONTROLS = [
     ("began-by-first-seq", "TestMissingRow/renewal-first-written-before-began", "renewal-first-written-before-began: the missing row counts as lost: false, want true"),
     ("began-by-rests-on", "TestMissingRow/rests-on-one-before-began", "rests-on-one-before-began: the missing row counts as lost: false, want true"),
     ("began-unreadable", "TestMissingRow/began-unreadable", "began-unreadable: the missing row counts as lost: false, want true"),
+    ("comparison-kept-over-lead-change", "TestCompareStartsAgainUnderAnotherLead", "the numbers were asked for under [{Leadership:{Server:one"),
     ("first-list-starts-at-zero", "TestLiveFirstRow/after-a-bucket-loss", "after a bucket loss the next copy names 0 as the one before it, want 3"),
+    ("look-highest-only", "TestCompareFindsTheOldestLostNumber/lower-number-lost-beside-a-right-higher-one", "lower-number-lost-beside-a-right-higher-one: the comparison shows \"no loss\" at 0, want a sign at 5"),
     ("miss-not-read-again", "TestASingleReadBelievesNoWrongAnswer", "a read by number that found nothing once gives message 0"),
     ("newer-entry-as-row-lost", "TestRow/newer-passed", "newer-passed: the row's state is {Lost:true Older:true}, want {Lost:false Older:true}"),
     ("no-age-exception", "TestNumber/below-first-at-100-hours", "below-first-at-100-hours: the number shows \"sign\", want \"ended by age\""),
-    ("no-place-is-first-start", "TestStart/place-lost", "place-lost: the slice starts at {Place:{Known:{LogID:stream.loss Seq:90"),
+    ("no-place-is-first-start", "TestLiveLog/slice-without-a-place", "a slice that lost its place begins at {Place:{Known:{LogID:store.loss Seq:5"),
     ("no-tail-look", "TestNumber/above-last", "above-last: the number shows \"above the last\", want \"sign\""),
     ("one-miss-believed", "TestASingleReadBelievesNoWrongAnswer", "a read by number that found nothing once gives message 0"),
     ("older-row-no-age-check", "TestRow/at-71-hours", "at-71-hours: the row's state is {Lost:false Older:false}, want {Lost:true Older:false}"),
@@ -80,6 +86,7 @@ _CONTROLS = [
     ("row-lost-on-new-log-id", "TestRow/new-log-identity", "new-log-identity: the row's state is {Lost:true Older:false}, want {Lost:false Older:false}"),
     ("sign-on-first-read", "TestLiveLog/transient-answer-of-a-lagging-leader", "one answer of a leader that was behind counted: \"sign\", want \"no loss\""),
     ("stood-still-lists-only", "TestHearsStoodStill/own-end", "own-end: the session hears of the ended range: false, want true"),
+    ("untimed-number-skipped", "TestNumber/untimed-above-last", "untimed-above-last: the number shows \"no loss\", want \"sign\""),
 ]
 
 # keep

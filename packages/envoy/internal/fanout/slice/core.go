@@ -411,12 +411,6 @@ type storeInfo struct {
 }
 
 func storeOf(ctx context.Context, js jetstream.JetStream, stream string) (storeInfo, error) {
-	handle, err := js.Stream(ctx, stream)
-	if err != nil {
-		return storeInfo{}, err
-	}
-	info := handle.CachedInfo()
-	return storeInfo{
-		id: info.Config.Metadata[bus.StreamIDMetadataKey], first: info.State.FirstSeq, last: info.State.LastSeq, at: info.TimeStamp, config: info.Config,
-	}, nil
+	info, err := logread.ReadInfo(ctx, js, stream)
+	return storeInfo{id: info.LogID, first: info.First, last: info.Last, at: info.At, config: info.Config}, err
 }

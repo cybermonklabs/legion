@@ -17,18 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/route"
 )
 
-// Info reads the stream's identity, bounds and settings at its leader.
+// Info reads the stream's identity, bounds, settings, clock and lead at its leader.
 func (s *StreamLeader) Info(ctx context.Context) (logread.Info, error) {
-	stream, err := s.js.Stream(ctx, s.stream)
-	if err != nil {
-		return logread.Info{}, err
-	}
-	info := stream.CachedInfo()
-	id := info.Config.Metadata[bus.StreamIDMetadataKey]
-	if id == "" {
-		return logread.Info{}, fmt.Errorf("look: %s has no %s", s.stream, bus.StreamIDMetadataKey)
-	}
-	return logread.Info{LogID: id, First: info.State.FirstSeq, Last: info.State.LastSeq, At: info.TimeStamp, Config: info.Config}, nil
+	return logread.ReadInfo(ctx, s.js, s.stream)
 }
 
 // Get reads a message by its exact number at the leader, without a consumer. The message names no log. It

@@ -476,8 +476,5 @@ func digestAt(known look.Known, m *route.Message) string {
 
 func bucketID(ctx context.Context, d Takeover) (string, error) {
 	info, err := storeOf(ctx, d.Mailboxes, "KV_"+native.FanoutBucket)
-	if err == nil && info.id == "" {
-		err = errors.New("slice: fan-out's bucket has no " + bus.StreamIDMetadataKey)
-	}
 	return info.id, err
 }

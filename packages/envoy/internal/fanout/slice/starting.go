@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -267,19 +268,23 @@ func countWaiting(ctx context.Context, js jetstream.JetStream, session string, l
 	for i, filters := range directNames(session) {
 		name := &counts.Counts[i]
 		for _, filter := range filters {
-			info, err := stream.Info(ctx, jetstream.WithSubjectFilter(filter))
+			answer, err := stream.Info(ctx, jetstream.WithSubjectFilter(filter))
 			if err != nil {
 				return counts, 0, err
 			}
-			for _, waiting := range info.State.Subjects {
+			log, err := logread.InfoOf(answer, bus.Stream)
+			if err != nil {
+				return counts, 0, err
+			}
+			for _, waiting := range answer.State.Subjects {
 				name.Count += waiting
 			}
 			if name.LastSeq == 0 {
-				name.LastSeq = info.State.LastSeq
+				name.LastSeq = log.Last
 			}
-			name.LastSeq = min(name.LastSeq, info.State.LastSeq)
+			name.LastSeq = min(name.LastSeq, log.Last)
 			if counts.LogFirst == 0 {
-				counts.LogFirst = info.State.FirstSeq
+				counts.LogFirst = log.First
 			}
 		}
 	}
@@ -299,11 +304,11 @@ func countWaiting(ctx context.Context, js jetstream.JetStream, session string, l
 			}
 		}
 	}
-	info, err := stream.Info(ctx)
+	log, err := storeOf(ctx, js, bus.Stream)
 	if err != nil {
 		return counts, 0, err
 	}
-	if !waits && info.State.FirstSeq <= counts.LogFirst {
+	if !waits && log.first <= counts.LogFirst {
 		return counts, 0, nil
 	}
 	return counts, from, nil
