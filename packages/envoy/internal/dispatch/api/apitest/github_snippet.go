@@ -187,3 +187,8 @@ func SnippetTarget(repository, ref, path string, from, to int) string {
 	}
 	return "/api/v2/repositories/" + repository + "/snippet?" + query.Encode()
 }
+
+func SnippetsTarget(repository, ref, path string, from, to int) string {
+	_, query, _ := strings.Cut(SnippetTarget(repository, ref, path, from, to), "?")
+	return "/api/v2/snippets?repo=" + url.QueryEscape(repository) + "&" + query
+}
