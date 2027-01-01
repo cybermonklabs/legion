@@ -168,7 +168,8 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   }
   const fold = useHandoffFold(issue.key, handoff);
   const [shownWhole, setShownWhole] = useState<string | undefined>(undefined);
-  const showAll = shownWhole === issue.key;
+  if (opensHistory && shownWhole !== issue.key) setShownWhole(issue.key);
+  const showAll = opensHistory || shownWhole === issue.key;
   const showWholeHistory = () => {
     setShownWhole(issue.key);
     requestAnimationFrame(() =>
@@ -218,7 +219,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
           search={search}
         />
       ) : null}
-      {drawsHistory && !opensHistory && !showAll ? (
+      {drawsHistory && !showAll ? (
         <HistoryNewest fold={fold} issue={issue} onShowAll={showWholeHistory} state={state} />
       ) : drawsHistory ? (
         <>
