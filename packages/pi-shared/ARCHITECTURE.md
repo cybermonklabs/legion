@@ -167,6 +167,9 @@ This file owns the interface between those two plugins and the rules both follow
   Built-cache consumers leave their input immutable and serialize updates to their writable shared cache.
   Refusing optional cache retention must not keep a fixture's server, process or scratch directory alive; its cleanup owner still releases the remaining resources and preserves the failure.
 
+- A real-host test's home is removed only after every process that has it as its `HOME` has ended.
+  Oh My Pi leaves a worker daemon in its home that outlives a killed host by up to 18 s, and a daemon that is still starting makes a removed home again.
+
 ## Build and deploy
 
 Each plugin's bundle inlines this package; nothing builds it alone.
