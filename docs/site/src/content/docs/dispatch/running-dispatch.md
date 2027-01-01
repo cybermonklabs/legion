@@ -621,9 +621,8 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass moved-posts-copy` (while the copy of the messages to comments is not done),
-  `pass issue-last-event-fill`, `pass version-counts-fill`, `pass person-answers-fill` and
-  `pass moved-post-writers-copy` (while this build's receipt is missing and the pass has left nothing open),
+  `pass issue-last-event-fill`, `pass version-counts-fill` and `pass person-answers-fill`
+  (while this build's receipt is missing),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
   `pass decisions-phase-1` (while this build's receipt is missing),
@@ -1858,6 +1857,30 @@ Dropping a trigger takes `ACCESS EXCLUSIVE` on `embeddings`, so the script sets 
 They run in `envoy-dispatch migrate` (step 2), or, with the step off, in the first start of a server of this version.
 They drop the tables that record the fills, and after that no release can finish a fill.
 
+**Run the release directly before this version first, on every database that holds messages.**
+That release makes a comment of each message, and the servers of this version drop the message tables.
+Where a message is stored, the migration `20270101070000_messages_left` refuses the database in three states, and changes nothing.
+`migrate`, or the start of a server with the step off, then fails with `the rules that read messages stay, and nothing has changed`, the state, and what has to end first:
+
+- `the copy of the messages into comments has not ended`.
+  Run `envoy-dispatch migrate` of the release directly before this one until it exits 0.
+
+- `the pass over what the messages say of their writers has not ended`.
+  Run `envoy-dispatch migrate` of that release again until it logs that `moved-post-writers-copy` has its receipt.
+  Until then it logs `stopped_at`, the post that it could not finish.
+
+- `the key fill stands between the messages and their comments`.
+  The [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) has begun, and has to get past the comments and their deliveries.
+  Keep the release directly before this one running until `select table_name from key_fills where done_at is not null and table_name in ('comments', 'comment_deliveries_error_author', 'comment_deliveries');` gives three rows.
+  Where the error says that the fill waits until somebody starts it, the fill is paused or its watch has ended: start it again, or repair the program that watches it.
+  A fill that has not begun does not stop this migration.
+
+From that migration on, the key fill is held until the message tables are gone: the database refuses each `paused = false`, also after `envoy-dispatch key-fill clear-stop`.
+The servers drop the tables in the background once every live server runs this version, and log `dispatch: the message tables are gone`.
+A fill that had begun then goes on by itself, and one that had not begun waits for its first start.
+Where a message differs from its comment, the tables stay and the fill stays held: the log names the message, and the [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) says how to compare the two.
+Roll back no further than the release directly before this one, because an older release reads the message tables.
+
 To run migrations separately from serving, use the new image and the same database, dashboard
 files and configuration that its servers will use:
 
@@ -1882,10 +1905,9 @@ files and configuration that its servers will use:
    It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
-   release passes in this order: the copy of the messages to comments, the `issue_last_event` fill,
-   the `artifact_version_counts` fill, the `person_answers` fill, the copy of what messages say about
-   their writers, the workflow step order fill, the workflow task attempt keys fill, the decisions
-   step's first phase, the parent status repair (with a project in
+   release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
+   the `person_answers` fill, the workflow step order fill, the workflow task attempt keys fill, the
+   decisions step's first phase, the parent status repair (with a project in
    `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the dashboard assets'
    publication and pruning. It logs how many asks are outside the anchor artifact index, zero
    included. After the release passes, it builds the
@@ -2149,9 +2171,6 @@ the step off only logs a warning for that count.
 
 What most of the release passes leave, and how some of them fail:
 
-- The copy of the messages to comments makes the comment of every stored message, in batches that
-  each commit. A run that stops goes on from its last batch, and a run after the copy is done reads
-  its record in `moved_posts_copy` alone.
 - The `issue_last_event` fill writes the row of each issue whose events were stored before the
   table's triggers; `changed_after=` would miss such an issue without its row. It reads the event
   log once, 20,000 events at a time, and locks at most 100 issues at a time, only to write their
@@ -2168,15 +2187,6 @@ What most of the release passes leave, and how some of them fail:
   without its row. It commits up to 1,000 rows at a time, and a run that stops halfway goes on from
   what is missing. It ends with a vacuum of the table, and records a receipt in
   `release_pass_receipts` for this build.
-- The copy of what messages say about their writers gives each comment that was made from a message,
-  and each delivery attempt of one, what the message says about who wrote it. It commits up to 50
-  rows at a time, looks again at each release, and records a receipt in `release_pass_receipts` for
-  this build. It does not wait for the key fill. The row `moved_post_writers` in `key_fills` has its
-  `done_at` once the comments and attempts that stand lack nothing, and the last step of the key fill
-  waits for it. A batch that meets the statement's time limit is tried again at half its size. Where
-  one post alone meets it, `migrate` logs that post as `stopped_at` and goes on, the row stays open,
-  and there is no receipt until a later release has brought the rest. With the receipt, `migrate`
-  logs "the pass has its receipt" and `"pass":"moved-post-writers-copy"`.
 - The workflow step order fill indexes runs stored before the triggers were installed. It commits
   each batch of up to 128 runs with the cursor. If `migrate` stops before the fill is done, run it
   again with the same database. The triggers index writes from serving versions while the fill runs.

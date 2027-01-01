@@ -139,24 +139,24 @@ Pass it as `--lexeme-database "$TMPDIR/pg/.s.PGSQL.5432"`; the check connects as
 
 ## Cases of an older plugin
 
-- `OLDER_PLUGIN_CASES_DATABASE_URL`: the URL of a read-only login to Dispatch's database that can
-  read `comments`, `comment_mentions`, `comment_deliveries`, `messages`, `message_deliveries`,
-  `delivery_intents` and `events`.
+- `OLDER_PLUGIN_CASES_DATABASE_URL`: the URL of a read-only login to Dispatch's database that can read `comments`, `comment_mentions`, `comment_deliveries`, `delivery_intents` and `events`.
+
 - `tq` on the `PATH`, which reads the transcript store.
-- For a window after the release, the sessions of each hub, each a saved
-  `GET /v1/sessions?include=unresponsive`: `--sessions-attached` from before the release, which is
-  required, and `--sessions-now` from the time of the count, without which no session counts as
-  live. Each repeats, one file for each hub.
+
+- `--before`, which is required: the saved `--json` output of a count of one working day before the release.
+  The report shows its numbers beside those of the window.
+  The script counts no day before the release itself, since the database holds no post of such a day in the form that it was sent in.
+
+- The sessions of each hub, each a saved `GET /v1/sessions?include=unresponsive`: `--sessions-attached` from before the release, which is required, and `--sessions-now` from the time of the count, without which no session counts as live.
+  Each repeats, one file for each hub.
+
 - For direct posts, `--sessions-saved`: the same list, saved at any other time, such as once a day.
-  It repeats too. The more often a list is saved, the fewer posts have a plugin that is not known.
+  It repeats too.
+  The more often a list is saved, the fewer posts have a plugin that is not known.
 
 ```bash
-# One working day before the release.
-bun scripts/dispatch/older-plugin-cases.ts --release-at 2026-12-28T10:00:00Z --day 2026-12-25
-
-# After the release, beside the last working day before it.
 bun scripts/dispatch/older-plugin-cases.ts --release-at 2026-12-28T10:00:00Z \
-  --from 2026-12-28T10:00:00Z --to 2026-12-30T00:00:00Z \
+  --from 2026-12-28T10:00:00Z --to 2026-12-30T00:00:00Z --before before-12-25.json \
   --sessions-attached attached-hub-a.json --sessions-now now-hub-a.json \
   --sessions-saved 2026-12-28-hub-a.json --sessions-saved 2026-12-29-hub-a.json
 ```

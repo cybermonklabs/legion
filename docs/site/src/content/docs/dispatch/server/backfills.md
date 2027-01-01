@@ -147,19 +147,17 @@ The conversion refuses an issue when a section's reading reached no ask block, s
 An eventless conversation upload from a build that writes no node can appear as `missing` in the census until the periodic object pass reaches it.
 The orphan sweep leaves a document's block descendants alone because physical removal accepts no stored writing.
 
-Release 1, which makes every stored message a comment with the same id, gives its block-index loop a second tick, the moved posts' tick (`docs.Service.ReconcileMovedPosts`).
-It marks the copied posts owed their embedding windows (`oweMovedWindows`), 32 at a time in id order from the cursor `moved_posts_copy.windows_cursor`, which is null once every post has been reached.
+The block-index loop has a second tick, the moved posts' tick (`docs.Service.ReconcileMovedPosts`), for the comments that were messages before (`comments.moved`).
+It marks these posts owed their embedding windows (`oweMovedWindows`), 32 at a time in id order from the cursor `moved_posts_copy.windows_cursor`, which is null once every post has been reached.
 That tick runs in a process whose roles include `worker`, on the lease connection of the job `block index reconciliation`.
-Its lease is its own, `moved-posts`, which the release before never takes, so a process of that release that serves each period of the shared `block-index` lease first does not hold it back.
-A tick that marked any logs `dispatch: moved posts` with `windows_owed`, the copied posts it marked.
+Its lease is its own, `moved-posts`.
+A tick that marked any logs `dispatch: moved posts` with `windows_owed`, the posts it marked.
 The block-index tick's window arm and the embedding queue then window and embed an old post as they do any comment.
 It marks a group only while no embedding waits and fewer than 32 comments wait for windows, so an issue, document or comment written now waits behind one group at most, and the old posts, which nobody waits for, are done at about one group a minute, some 15 hours for 30,000.
 A group is 32 since a post holds about two windows, so a group's fit in one call of the embedder (96 texts).
 A comment whose windows fail each time stays owed, and 32 of those hold the old posts back until they are repaired.
-A post whose windows were written since the copy, a deleted post and a post with no issue are passed over.
+A post that has its windows already, a deleted post and a post with no issue are passed over.
 A deployment with no embedder never empties the queue, so its old posts wait until it has one.
-Before any process of release 1 serves, the release pass that copies the moved posts (`moved-posts-copy`) records, once every step of the copy has ended and before it marks the copy done, the block texts of each post that the release before had indexed (`docs.DrainCopiedBlockTexts`).
-Where the drain fails, the pass fails and leaves the copy not done, and its next run goes on from the posts still queued.
 The store's [rolling-release notes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) give the locks and the record in full.
 
 ### Deleting the copies of a document's project and visibility
