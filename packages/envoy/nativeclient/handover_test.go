@@ -165,3 +165,31 @@ func TestInbox_SU7_AHandledMessageStaysKnownUntilTheOwnMailboxIsRead(t *testing.
 		t.Error("the library still holds the id of a message that the own mailbox does not have")
 	}
 }
+
+func TestInbox_SU7_AnIDGoesOnUntilAReceiptCoversItInTheOwnMailboxToo(t *testing.T) {
+	t.Parallel()
+	for _, liesInTheOwn := range []bool{true, false} {
+		w := newInboxCase(t, 16)
+		w.b.takesOver([]string{"A 1"})
+		w.page(pageFor(map[string]uint64{sessionA: 1, me: 0}).with(sessionA, 1).waits())
+		w.settles(map[string]spot{sessionA: spotOf(1)})
+		if got, want := w.b.unconfirmed(), []string{"A 1"}; !slices.Equal(got, want) {
+			t.Fatalf("before the own mailbox is read %q go on, want %q", got, want)
+		}
+		w.after(2 * time.Second)
+		own, want := pageOf(2, 2), []string(nil)
+		if liesInTheOwn {
+			own = pageOf(2, 1, 2)
+			own.Copies[0].MessageID, want = "A 1", []string{"A 1"}
+		}
+		w.page(own)
+		if got := w.b.unconfirmed(); !slices.Equal(got, want) {
+			t.Errorf("it lies in the own mailbox too %t: before the receipt of that one %q go on, want %q", liesInTheOwn, got, want)
+		}
+		w.answers(nameOf(2))
+		w.settles(map[string]spot{me: spotOf(2)})
+		if got := w.b.unconfirmed(); len(got) != 0 {
+			t.Errorf("it lies in the own mailbox too %t: after the last receipt %q go on", liesInTheOwn, got)
+		}
+	}
+}
