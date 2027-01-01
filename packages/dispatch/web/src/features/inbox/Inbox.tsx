@@ -39,11 +39,9 @@ import {
 import { ListFrame } from "../../components/list/ListFrame";
 import { holdRows } from "../../components/list-pane/hold-rows";
 import { changeEndAfterKeep } from "../../components/list-pane/keep-start";
-import { PaneDivider } from "../../components/list-pane/PaneDivider";
-import { PhoneReadingView } from "../../components/list-pane/PhoneReadingView";
+import { ListPaneFrame } from "../../components/list-pane/ListPaneFrame";
 import { usePaneSelection } from "../../components/list-pane/pane-selection";
 import {
-  INBOX_REPLY_BOX,
   PANE_SCROLLER_SELECTOR,
   type ReadingViewTarget,
 } from "../../components/list-pane/ReadingView";
@@ -51,7 +49,6 @@ import type { PlacedRow } from "../../components/list-pane/selection-place";
 import { useInboxHandOff } from "../../components/list-pane/useInboxHandOff";
 import {
   BAR_STEPS_LIST_WIDTH,
-  columnTemplate,
   useInboxLayout,
   usePhoneItem,
 } from "../../components/list-pane/useInboxLayout";
@@ -153,7 +150,7 @@ import { askOrdinals } from "./ask-name";
 import { InAskRowContext, useInboxWrites } from "./ask-writes";
 import { blockedOnYouCount, blockedOnYouText, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
-import { DismissControl, type RowDismiss, RowDismissContext } from "./DismissControl";
+import { DismissControl, type RowDismiss } from "./DismissControl";
 import {
   DONE_AGREE_SELECTOR,
   DONE_CHANGE_SELECTOR,
@@ -161,7 +158,6 @@ import {
   DoneActWords,
   DoneControl,
   type DoneView,
-  DoneViewContext,
   useDoneView,
 } from "./DoneControls";
 import { AnsweredCard } from "./DonePane";
@@ -225,7 +221,7 @@ import {
   withRemembered,
 } from "./remembered-view";
 import { RowsLeftContext } from "./rows-left";
-import { BulkSnoozingContext, ROW_SNOOZE_SELECTOR, SnoozePick } from "./SnoozeControl";
+import { ROW_SNOOZE_SELECTOR, SnoozePick } from "./SnoozeControl";
 import { useNotedPresses } from "./second-press";
 import {
   EVERYONE_FILTER_VALUE,
@@ -237,7 +233,6 @@ import {
   sectionTitles,
   UNASSIGNED_FILTER_VALUE,
 } from "./sections";
-import { InboxOwnSendContext } from "./send-form-landing";
 import { isSnoozed } from "./snooze";
 import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
@@ -248,7 +243,6 @@ import {
   shortRowMarks,
   ThreadShortRow,
 } from "./ThreadShortRow";
-import { InboxItemFocusContext } from "./useAnswerFormFocus";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider } from "./useAskSnooze";
 import { useInboxAsks, useInboxReads } from "./useInboxAsks";
@@ -3538,125 +3532,40 @@ function InboxBody({
     left: ReadonlySet<string>,
     loaded?: { credentialElementTiming: string | undefined; someLeft: boolean }
   ): ReactNode {
-    const readingView = mode === "reading" && subject !== undefined;
-    const content = (
-      // Every thread this list draws - in the column or the reading view, and in a card of the
-      // drawer - draws its own Dismiss from here (`DismissControl`).
-      <RowDismissContext value={rowDismiss}>
-        <RowsLeftContext value={left}>
-          {/* Every Snooze this list draws - a row's, and the one in the column card's head band - is held while the
-            bar's own Snooze write is out over its ask (`SnoozeControl`). */}
-          <DoneViewContext value={doneView}>
-            <BulkSnoozingContext value={bulkSnoozing}>
-              {loaded === undefined ? null : selectionStatus}
-              <section
-                {...pressHandlers}
-                aria-label="Inbox"
-                className={`focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
-                  mode === "columns"
-                    ? "grid min-h-0 flex-1 grid-rows-[auto_auto_minmax(0,1fr)]"
-                    : readingView
-                      ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : "gap-4"}`
-                      : phonePage
-                        ? ""
-                        : "space-y-4"
-                }`}
-                onFocus={noteFocus}
-                ref={regionRef}
-                style={
-                  columns
-                    ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) }
-                    : undefined
-                }
-              >
-                {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
-                it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
-                region's spacing off the fixed bar without adding a layout box. */}
-                {columns
-                  ? headerLineOf(loaded === undefined ? undefined : listControls, true)
-                  : null}
-                <div
-                  className={
-                    columns
-                      ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
-                      : "contents"
-                  }
-                >
-                  <div className="contents">{loaded === undefined ? null : selectionBar}</div>
-                  <div hidden={readingView}>
-                    {loaded === undefined ? null : aboveList(loaded.credentialElementTiming)}
-                  </div>
-                  {loaded === undefined ? null : notices(loaded.someLeft)}
-                </div>
-                {mode === "columns" ? (
-                  <>
-                    <div className="col-start-1 row-start-3 flex min-h-0 min-w-0 flex-col">
-                      {listColumn}
-                    </div>
-                    {subject === undefined ? null : (
-                      <>
-                        <PaneDivider onWidthChange={setListWidth} width={listWidth} />
-                        {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
-                        <div
-                          className={`col-start-3 flex min-h-0 min-w-0 flex-col pb-[max(0px,calc(var(--inbox-selection-bar-top,0px)-1rem))] ${
-                            tightHead
-                              ? "row-span-2 row-start-2 [&_[data-inbox-pane-body]>[data-inbox-thread-body]]:pt-0 [&_[data-inbox-thread-body]_[data-inbox-thread]]:mt-0"
-                              : "row-start-3"
-                          } ${show === "done" ? "[&_[data-ask-answer-result]+time]:whitespace-nowrap" : ""}`}
-                          onBlur={forgetPaneReturn}
-                          onFocusCapture={(event) => {
-                            if (
-                              inboxEntryState(entryState).inboxDefaultPick &&
-                              event.target instanceof HTMLTextAreaElement &&
-                              event.target.matches(`[data-ask-answer], ${INBOX_REPLY_BOX}`)
-                            ) {
-                              paneSelection.select(rowId(subject));
-                            }
-                          }}
-                          ref={holdPane}
-                        >
-                          <PhoneReadingView
-                            itemControlsHost={tightHead ? barItemControlsHost : null}
-                            row={subject}
-                            selectionShown={false}
-                            steps={phoneItem.steps}
-                            strip={false}
-                          >
-                            {readingPane}
-                          </PhoneReadingView>
-                        </div>
-                      </>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <div hidden={readingView}>{listColumn}</div>
-                    {readingView ? (
-                      <div className="inbox-phone-item" ref={phoneItem.ref}>
-                        <PhoneReadingView
-                          itemControlsHost={phoneItemControlsHost}
-                          onBack={paneSelection.close}
-                          row={subject}
-                          selectionShown={bulkBarShown}
-                          steps={phoneItem.steps}
-                          viewRef={holdPane}
-                        >
-                          {readingPane}
-                        </PhoneReadingView>
-                      </div>
-                    ) : null}
-                  </>
-                )}
-              </section>
-            </BulkSnoozingContext>
-          </DoneViewContext>
-        </RowsLeftContext>
-      </RowDismissContext>
-    );
     return (
-      <InboxOwnSendContext value={ownSend.contextFor(subject)}>
-        <InboxItemFocusContext value={true}>{content}</InboxItemFocusContext>
-      </InboxOwnSendContext>
+      <ListPaneFrame
+        aboveList={loaded === undefined ? null : aboveList(loaded.credentialElementTiming)}
+        bar={loaded === undefined ? null : selectionBar}
+        barItemControlsHost={barItemControlsHost}
+        bulkBarShown={bulkBarShown}
+        bulkSnoozing={bulkSnoozing}
+        columns={columns}
+        doneView={doneView}
+        entryState={entryState}
+        forgetPaneReturn={forgetPaneReturn}
+        head={headerLineOf(loaded === undefined ? undefined : listControls, true)}
+        holdPane={holdPane}
+        left={left}
+        listColumn={listColumn}
+        listWidth={listWidth}
+        mode={mode}
+        noteFocus={noteFocus}
+        notices={loaded === undefined ? null : notices(loaded.someLeft)}
+        ownSend={ownSend}
+        paneSelection={paneSelection}
+        phoneItem={phoneItem}
+        phoneItemControlsHost={phoneItemControlsHost}
+        phonePage={phonePage}
+        pressHandlers={pressHandlers}
+        readingPane={readingPane}
+        regionRef={regionRef}
+        rowDismiss={rowDismiss}
+        setListWidth={setListWidth}
+        show={show}
+        status={loaded === undefined ? null : selectionStatus}
+        subject={subject}
+        tightHead={tightHead}
+      />
     );
   }
 
