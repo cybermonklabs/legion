@@ -74,7 +74,7 @@ func TestEachStoreAGrantNamesIsAStoreOfTheLayout(t *testing.T) {
 			}
 		}
 	}
-	require.Equal(t, map[string][]string{"Topology()": {infoOfTheRemovedPrivacyAnswer}}, outside, "the rights on a store that no layout holds")
+	require.Equal(t, map[string][]string{"Topology()": append([]string{infoOfTheRemovedPrivacyAnswer}, leftoverCalls()...)}, outside, "the rights on a store that no layout holds")
 }
 
 // The records of moves are read at their stream's leader by the six listener sets, Dispatch's
@@ -575,7 +575,12 @@ func topologyPublish(t *testing.T) []string {
 		}
 	}
 	publish = append(publish, "$JS.API.STREAM.INFO.KV_envoy_privacy_answer")
-	return append(publish, topologyLogCalls()...)
+	publish = append(publish, topologyLogCalls()...)
+	return append(publish, leftoverCalls()...)
+}
+
+func leftoverCalls() []string {
+	return []string{"$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS", "$JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS", "$JS.API.CONSUMER.INFO.ENVOY_CI_REVISIONS.dispatch-ci-revisions"}
 }
 
 func topologyLogCalls() []string {
@@ -590,7 +595,7 @@ func topologyLogCalls() []string {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestTheTopologyGrantChangesOnlyTheDeclaredStreamsAndTheLog(t *testing.T) {
+func TestTheTopologyGrantChangesOnlyTheDeclaredStreamsAndTheLogAndDeletesOnlyTheLeftover(t *testing.T) {
 	grant := natsgrant.Topology()
 	require.Equal(t, "_INBOX_envoy._topology", natsgrant.TopologyInbox)
 	require.Equal(t, topologyPublish(t), grant.Publish, "Topology() publish")
@@ -634,7 +639,8 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreamsAndTheLog(t *testing.T) {
 		"$JS.API.STREAM.MSG.GET.*",
 		"notifications.>",
 	}
-	require.Empty(t, collisions(grant, forbidden), "Topology() publishes a subject past the declared stores")
+	require.Equal(t, []string{"$JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS collides with $JS.API.STREAM.DELETE.*"}, collisions(grant, forbidden),
+		"Topology() publishes a subject past the declared stores and the leftover")
 	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 
