@@ -30,12 +30,15 @@ export function itemOfRead(queryKey: QueryKey): string | undefined {
 
 /** Which items a read answered with 403 or 404, for the whole life of one query client. A
  *  refusal holds until a read of the same item that started after it succeeds: a read that was
- *  already out when the refusal came, or a write into the cache, does not undo it. */
+ *  already out when the refusal came, or a write into the cache, does not undo it. A page that
+ *  takes a refused row away marks its item withdrawn, so a row that a list read from before the
+ *  refusal brings back stays away for as long as the refusal holds. */
 export class ItemRefusals {
   #order = 0;
   #version = 0;
   readonly #client: QueryClient;
   readonly #refused = new Map<string, number>();
+  readonly #withdrawn = new Set<string>();
   readonly #started = new Map<string, number>();
   readonly #listeners = new Set<() => void>();
 
@@ -59,6 +62,14 @@ export class ItemRefusals {
 
   askRefused(id: string): boolean {
     return this.#refused.has(`ask:${id}`);
+  }
+
+  withdraw(item: string): void {
+    if (this.#refused.has(item)) this.#withdrawn.add(item);
+  }
+
+  withdrawn(item: string): boolean {
+    return this.#withdrawn.has(item);
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -98,6 +109,7 @@ export class ItemRefusals {
     const refusal = this.#refused.get(item);
     if (refusal === undefined || refusal > (this.#started.get(query.queryHash) ?? 0)) return;
     this.#refused.delete(item);
+    this.#withdrawn.delete(item);
     this.#tell();
   }
 

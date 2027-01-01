@@ -4,7 +4,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { type ReactNode, useLayoutEffect } from "react";
 
 import { ApiError } from "./client";
-import { ASK_LOOKUP_KEY, ASK_THREAD_KEY } from "./item-refusals";
+import { ASK_LOOKUP_KEY, ASK_THREAD_KEY, itemOfRead, keepItemRefusals } from "./item-refusals";
 import { type ItemQuery, useWithdrawnItems } from "./withdrawn-items";
 
 interface Row {
@@ -417,7 +417,7 @@ test("a refusal the cache holds over earlier words withdraws the item in the ren
   }
 });
 
-test("a listed row whose item a read refused is withdrawn though this hook never held it", async () => {
+test("a listed row whose item a read refused stays listed until a page withdrew it, and then is withdrawn with no read of its own", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   await client
     .fetchQuery({
@@ -447,7 +447,9 @@ test("a listed row whose item a read refused is withdrawn though this hook never
     }
   );
   try {
-    expect(view.result.current(ROW.id)).toBe(true);
+    expect(view.result.current(ROW.id), "refused, listed, never withdrawn").toBe(false);
+    keepItemRefusals(client).withdraw(itemOfRead(keyOf(ROW)) ?? "");
+    expect(view.result.current(ROW.id), "refused, listed, once withdrawn").toBe(true);
     expect(view.result.current("item-b")).toBe(false);
     await settle();
     expect(reads, "no read for a listed row").toBe(0);

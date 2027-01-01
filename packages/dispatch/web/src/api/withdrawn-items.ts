@@ -43,9 +43,12 @@ export function useWithdrawnItems<Row>({
     heldReads.current = undefined;
     reads.setQueries(queries.map((query) => ({ ...query, refetchOnMount: "always" as const })));
   });
-  const refused = (row: Row | undefined): boolean => {
+  const itemOf = (row: Row | undefined): string | undefined => {
     const query = row === undefined ? undefined : itemQuery(row);
-    const item = query === undefined ? undefined : itemOfRead(query.queryKey);
+    return query === undefined ? undefined : itemOfRead(query.queryKey);
+  };
+  const refused = (row: Row | undefined): boolean => {
+    const item = itemOf(row);
     return item !== undefined && refusals.refused(item);
   };
   return {
@@ -63,6 +66,14 @@ export function useWithdrawnItems<Row>({
       heldReads.current = [...queries.values()];
       if ([...now].some(([id, row]) => !before.has(id) && refused(row))) redraw();
     },
-    withdrawn: (id) => refused(listed(id) ?? held.current.get(id)),
+    withdrawn: (id) => {
+      const kept = itemOf(held.current.get(id));
+      if (kept !== undefined && refusals.refused(kept)) {
+        refusals.withdraw(kept);
+        return true;
+      }
+      const item = itemOf(listed(id));
+      return item !== undefined && refusals.withdrawn(item);
+    },
   };
 }
