@@ -20,8 +20,10 @@ type call struct {
 	ask    Ask
 	now    int64
 	holder bool
+	within []string
 	gap    *mailrules.Gap
 	took   bool
+	wrote  bool
 }
 
 type reading struct {
@@ -35,14 +37,18 @@ type reading struct {
 	rowID    string
 	duty     *dutyFacts
 
-	atFinished *found
-	atRow      *found
-	newest     *mailrules.ListEntry
-	landing    *mailrules.ListEntry
-	met        bool
-	bodies     map[string]listentry.List
-	logged     map[numbered]int64
-	owes       *mailrules.Gap
+	atFinished     *found
+	atRow          *found
+	newest         *mailrules.ListEntry
+	landing        *mailrules.ListEntry
+	met            bool
+	firstChecked   bool
+	ordered        bool
+	bodies         map[string]listentry.List
+	logged         map[numbered]int64
+	owes           *mailrules.Gap
+	notedListLost  uint64
+	notedListAgain uint64
 }
 
 type numbered struct {
@@ -74,16 +80,23 @@ func (k *Keeper) read(ctx context.Context, c *call, session string) (*reading, e
 	if r.RecordAt, r.Record, err = c.store.ReadSession(ctx, session); err != nil {
 		return nil, k.failed(session, "the session's record was not read", err)
 	}
-	if r.Log, err = c.store.ReadLogIdentity(ctx); err != nil {
-		return nil, k.failed(session, "the log's identity was not read", fromLog(err))
-	}
-	if r.Mailboxes, err = c.store.ReadMailboxIdentity(ctx); err != nil {
-		return nil, k.failed(session, "the mailboxes' identity was not read", err)
+	if err := k.identified(ctx, c, r); err != nil {
+		return nil, err
 	}
 	if place.Info.ID != row.Info.ID || r.CopyAt.StoreID != r.RecordAt.StoreID {
 		return nil, fmt.Errorf("%w: a store has another identity", ErrChanged)
 	}
 	return r, k.derive(c, r)
+}
+
+func (k *Keeper) identified(ctx context.Context, c *call, r *reading) (err error) {
+	if r.Log, err = c.store.ReadLogIdentity(ctx); err != nil {
+		return k.failed(r.Session, "the log's identity was not read", fromLog(err))
+	}
+	if r.Mailboxes, err = c.store.ReadMailboxIdentity(ctx); err != nil {
+		return k.failed(r.Session, "the mailboxes' identity was not read", err)
+	}
+	return nil
 }
 
 func (k *Keeper) derive(c *call, r *reading) error {
@@ -100,10 +113,12 @@ func (k *Keeper) derive(c *call, r *reading) error {
 	if r.before, err = r.kept(c, r.Copy.Before); err != nil {
 		return k.failed(r.Session, "the copy of the list is not readable", err)
 	}
+	r.WritingList = listentry.List{}
 	if w := r.Copy.Writing; w != nil {
-		if r.bodies[w.Write], err = listentry.DecodeList(w.List); err != nil {
+		if r.WritingList, err = listentry.DecodeList(w.List); err != nil {
 			return k.failed(r.Session, "the copy of the list is not readable", err)
 		}
+		r.bodies[w.Write] = r.WritingList
 	}
 	r.Mark = forms.Mark(r.Copy.WholeWanted, r.Copy.LogID)
 	r.Newest, r.NewestList = r.finished, listentry.List{}
@@ -143,7 +158,17 @@ func (r *reading) names(entry *mailrules.ListEntry) bool {
 	return entry != nil && r.row == mailrules.LogPosition{LogID: entry.LogID, LogSeq: entry.Number} && r.rowID == entry.WriteID
 }
 
+func (r *reading) rowNumber() uint64 {
+	if r.row.LogID != r.Log.Name {
+		return 0
+	}
+	return r.row.LogSeq
+}
+
 func (r *reading) byRow() *mailrules.ListEntry {
+	if r.rowNumber() == 0 {
+		return nil
+	}
 	if r.names(r.finished) {
 		return r.finished
 	}

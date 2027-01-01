@@ -28,6 +28,7 @@ type MeV2 struct {
 	Service        *string  `json:"service"`
 	Project        *string  `json:"project"`
 	ProjectScope   *string  `json:"project_scope"`
+	ProjectLost    bool     `json:"project_lost,omitempty" description:"True for a token that was held to one project and lost it. Dispatch refuses it everything in a private project and, unlike a token that was never held to one, every write that belongs to the whole deployment. The lost project is not named. Absent for every other credential, and from a Dispatch older than the field."`
 	Scopes         []string `json:"scopes"`
 	Cut            *string  `json:"cut"`
 	MemberKind     *string  `json:"member_kind" enum:"full,restricted"`
@@ -54,7 +55,7 @@ func (s *Server) GetMeV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func MeOf(r *http.Request, actor model.Actor, human bool) MeV2 {
-	me := MeV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: WhoamiScopes(actor.Credential)}
+	me := MeV2{Kind: "agent", Project: actor.Project, ProjectLost: core.TieOf(actor).Lost(), Service: actor.Service, Scopes: WhoamiScopes(actor.Credential)}
 	switch {
 	case human:
 		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil
@@ -104,8 +105,8 @@ func missingAgentTokenV2(id string) error {
 	return core.Errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id)
 }
 
-func (s *Server) authorizeStoredAgentTokenV2(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	return s.authorizeStoredAgentToken(w, r, missingAgentTokenV2(r.PathValue("id")))
+func (s *Server) authorizeStoredAgentTokenV2(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	return stored, s.authorizeStoredAgentToken(w, r, missingAgentTokenV2(r.PathValue("id")))
 }
 
 func (s *Server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
@@ -173,8 +174,8 @@ func (s *Server) tokenRevokeRule(r *http.Request) (store.OwnerRule, agentTokenRe
 	return store.OwnerManagesPersonalTokens, reach, err
 }
 
-func (s *Server) authorizeStoredTokenRevokeV2(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	return s.authorizeTokenRevokeKeyV2(w, r)
+func (s *Server) authorizeStoredTokenRevokeV2(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	return stored, s.authorizeTokenRevokeKeyV2(w, r)
 }
 
 func (s *Server) authorizeTokenRevokeKeyV2(w http.ResponseWriter, r *http.Request) bool {

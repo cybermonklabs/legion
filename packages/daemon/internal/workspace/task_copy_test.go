@@ -129,7 +129,7 @@ func TestAnImportedTaskCopyKeepsItsWorkWithoutARecordedStart(t *testing.T) {
 	}
 	want := runSetup(t, legacy.Dir, "git", "status", "--porcelain=v2", "--branch")
 	for _, revision := range []string{"", start} {
-		opened, err := ProvisionTaskAt(ctx, run, issue, branch, revision, req.Log, nil, ReviewOrigin{})
+		opened, err := ProvisionPodTaskAt(ctx, run, issue.Dir, issue.DefaultBranch, branch, revision, req.Origin, req.Log)
 		if err != nil {
 			t.Errorf("reopen the imported copy with recorded start %q: %v", revision, err)
 			continue
@@ -149,8 +149,9 @@ func TestAnImportedTaskCopyKeepsItsWorkWithoutARecordedStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ProvisionTaskAt(ctx, run, issue, absent, "", req.Log, nil, ReviewOrigin{}); err == nil {
-		t.Fatal("a checkout with no recorded revision created a new copy")
+	var unavailable *TaskCheckoutUnavailable
+	if _, err := ProvisionPodTaskAt(ctx, run, issue.Dir, issue.DefaultBranch, absent, "", req.Origin, req.Log); !errors.As(err, &unavailable) || unavailable.Revision != "" {
+		t.Fatalf("opening a missing copy without a recorded revision = %v, want checkout unavailable", err)
 	}
 	if _, err := os.Lstat(missing.Dir); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the refused checkout created %s: %v", missing.Dir, err)

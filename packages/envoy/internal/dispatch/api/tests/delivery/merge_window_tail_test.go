@@ -77,7 +77,7 @@ func TestMergeWindowTailRefusesWhatItCannotRead(t *testing.T) {
 			if form := response.Header().Get("Content-Type"); form != "application/problem+json" {
 				t.Errorf("the refusal is %s, want application/problem+json", form)
 			}
-			apitest.AssertRankRouteRefusal(t, response, tc.status, tc.code)
+			apitest.RequireRefused(t, response, tc.status, tc.code)
 		})
 	}
 }

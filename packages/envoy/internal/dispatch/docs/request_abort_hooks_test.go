@@ -263,3 +263,71 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 		requireText(t, service, artifactID, "Charlie paragraph.\n")
 	})
 }
+
+func TestAStatementTimeoutDuringALoadIsNoClientsClose(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		load      func(ctx context.Context, service *Service, artifactID string) error
+		failsRoom bool
+	}{
+		{"the room's load", func(ctx context.Context, service *Service, artifactID string) error {
+			_, _, err := service.loadTree(ctx, artifactID)
+			return err
+		}, true},
+		{"a read of the stored document", func(ctx context.Context, service *Service, artifactID string) error {
+			_, err := service.storedTree(ctx, artifactID)
+			return err
+		}, false},
+		{"a write's fork of the stored document", func(ctx context.Context, service *Service, artifactID string) error {
+			_, _, err := service.storedFork(ctx, &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID()})
+			return err
+		}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			logs, logger := testLogger(slog.LevelWarn)
+			service, artifactID := newTestServiceTo(t, logger)
+			service.settle = stagedAhead
+			seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
+			closeDocumentRoom(t, service, artifactID)
+
+			holder, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the transaction that holds doc_guarded_ranges: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+			if _, err := holder.Exec(ctx, `lock table doc_guarded_ranges in access exclusive mode`); err != nil {
+				t.Fatalf("hold doc_guarded_ranges: %v", err)
+			}
+			request := aborttest.Serve(t, func(ctx context.Context) error { return row.load(ctx, service, artifactID) })
+			if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
+				t.Fatalf("%d backends wait behind the transaction that holds doc_guarded_ranges, want the load's", waiting)
+			}
+			// A cancel from another session answers the 57014 that statement_timeout answers, at a moment the test chooses.
+			var ended bool
+			if err := holder.QueryRow(ctx, `
+				select pg_cancel_backend(pid) from pg_stat_activity
+				where pg_backend_pid() = any(pg_blocking_pids(pid)) and datname = current_database()`).Scan(&ended); err != nil || !ended {
+				t.Fatalf("end the load's statement: %t, %v", ended, err)
+			}
+			answered := request.Answer(t, "the load whose statement timed out")
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("let doc_guarded_ranges go: %v", err)
+			}
+
+			if !store.ReadSQLState(answered).Is(pgerrcode.QueryCanceled) {
+				t.Fatalf("the load whose statement timed out answered %v, want its PostgreSQL 57014 preserved", answered)
+			}
+			if !errors.Is(answered, ErrServiceUnavailable) || errors.Is(answered, context.Canceled) {
+				t.Errorf("the load whose statement timed out answered %v, want ErrServiceUnavailable and no client's close", answered)
+			}
+			awaitRecovered(t, service, artifactID)
+			if lines := logs.Lines("dispatch: a document room failed"); (lines != "") != row.failsRoom {
+				t.Errorf("the load whose statement timed out logged the room failures %q, want one: %t", lines, row.failsRoom)
+			}
+			requireText(t, service, artifactID, "Alpha paragraph.\n")
+		})
+	}
+}
