@@ -24,9 +24,10 @@ import (
 
 const sessionReads = 16
 
-// State reads the rows and the loss values; *state.State is one.
+// State reads the places, the rows and the loss values; *state.State is one.
 type State interface {
 	slice.Losses
+	ReadPlace(ctx context.Context, slice int) (native.FanoutPlace, uint64, error)
 	ReadRow(ctx context.Context, slice int, session string) (native.FanoutRow, uint64, error)
 }
 
@@ -36,6 +37,7 @@ type Config struct {
 	Records, LogLists func() (*stores.Store, error)
 	Log               *look.StreamLeader
 	State             State
+	Handovers         *Handovers
 }
 
 // Reader gives a slice the entries that it starts from (slice.Entries), and a walk back through old lists
@@ -284,6 +286,10 @@ func (r *Reader) Entries(ctx context.Context, of int, logID string, place uint64
 	if err != nil {
 		return nil, err
 	}
+	leading, err := r.cfg.Handovers.leading(ctx, r)
+	if err != nil {
+		return nil, err
+	}
 	var mu sync.Mutex
 	reads, unread := map[string]*onceRead{}, map[string]error{}
 	read := func(ctx context.Context, name string) *onceRead {
@@ -304,7 +310,7 @@ func (r *Reader) Entries(ctx context.Context, of int, logID string, place uint64
 			continue
 		}
 		gets.Go(func() error {
-			names, err := r.Leads(at, session)
+			names, err := r.leads(at, session, leading)
 			var failed []error
 			if err != nil {
 				failed = append(failed, err)
@@ -384,6 +390,14 @@ func (r *Reader) Recorded(ctx context.Context, session string) ([]oldlog.Listed,
 
 // Leads implements oldlog.Stores with the names that the session replaced, and with those that these replaced.
 func (r *Reader) Leads(ctx context.Context, session string) ([]string, error) {
+	leading, err := r.cfg.Handovers.leading(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	return r.leads(ctx, session, leading)
+}
+
+func (r *Reader) leads(ctx context.Context, session string, leading map[string][]string) ([]string, error) {
 	store, err := r.cfg.Records()
 	if err != nil {
 		return nil, err
@@ -397,9 +411,13 @@ func (r *Reader) Leads(ctx context.Context, session string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		behind := slices.Clone(leading[names[i]])
 		for _, name := range held.Sessions {
-			if !slices.Contains(names, name.Session) {
-				names = append(names, name.Session)
+			behind = append(behind, name.Session)
+		}
+		for _, name := range behind {
+			if !slices.Contains(names, name) {
+				names = append(names, name)
 			}
 		}
 	}
