@@ -496,6 +496,143 @@ func TestARepeatThatReadAMissKeepsItWhenItsConnectionClosesAfterIt(t *testing.T)
 	}
 }
 
+func TestARepeatThatReadAMissKeepsItWhileTheFlushAfterItIsHeld(t *testing.T) {
+	t.Parallel()
+	const budget, slack = 2 * time.Second, 3 * time.Second
+	client := connectRefused(t, refusingGrant())
+	const present = "repeat-miss-held-present"
+	if _, err := client.JS().CreateKeyValue(&nats.KeyValueConfig{Bucket: present}); err != nil {
+		t.Fatalf("create the bucket %s: %v", present, err)
+	}
+	flushing, release := make(chan struct{}, 1), make(chan struct{})
+	defer close(release)
+	hold := func(*nats.Conn) {
+		select {
+		case flushing <- struct{}{}:
+		default:
+		}
+		<-release
+	}
+	client.definiteFlush.Store(&hold)
+	for _, row := range []struct {
+		name string
+		miss error
+		read func(servedJetStream) error
+	}{
+		{"a bucket the server does not hold", nats.ErrBucketNotFound, func(js servedJetStream) error {
+			_, err := js.KeyValue("repeat-miss-held-absent")
+			return err
+		}},
+		{"a key the bucket does not hold", nats.ErrKeyNotFound, func(js servedJetStream) error {
+			kv, err := js.KeyValue(present)
+			if err != nil {
+				return err
+			}
+			_, err = kv.Get("absent")
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), budget)
+			defer cancel()
+			var seen atomic.Pointer[error]
+			answered := make(chan error, 1)
+			go func() {
+				_, err := answeredDefinitely(ctx, client, any(nil), probeUncertainty(jsAPI("STREAM.INFO", "KV_"+present)), func(_ context.Context, nc *nats.Conn) (any, error) {
+					js, err := jetStreamOn(nc, 0)
+					if err == nil {
+						err = row.read(js)
+					}
+					seen.Store(&err)
+					return nil, err
+				})
+				answered <- err
+			}()
+			var err error
+			select {
+			case err = <-answered:
+			case <-time.After(budget + slack):
+				t.Fatalf("the read of %s has not returned %s after its %s budget began while the flush after its repeat is held", row.name, budget+slack, budget)
+			}
+			got := seen.Load()
+			if got == nil {
+				t.Fatalf("the repeat of the read of %s never ran", row.name)
+			}
+			if !errors.Is(*got, row.miss) {
+				t.Fatalf("the repeat of the read of %s ended with %v, want %v from the server, so the row tested no miss", row.name, *got, row.miss)
+			}
+			select {
+			case <-flushing:
+			default:
+				t.Fatalf("the definite call never flushed after the repeat of the read of %s, so the row held no flush", row.name)
+			}
+			if !errors.Is(err, row.miss) || errors.Is(err, ErrPublishUncertain) {
+				t.Fatalf("the read of %s whose flush after the server's answer was held past its budget = %v, want that answer, %v", row.name, err, row.miss)
+			}
+		})
+	}
+}
+
+func TestATypedReadWhoseRepeatNoResponderHeardLeavesTheSendUncertain(t *testing.T) {
+	t.Parallel()
+	client := connectRefused(t, refusingGrant())
+	const stream, consumer, answering = "REPEAT_NOBODY", "reader", "$ANSWERING.API"
+	notEnabled := []byte(`{"type":"io.nats.jetstream.api.v1.consumer_info_response","error":{"code":503,"err_code":10076,"description":"jetstream not enabled"}}`)
+	var answers atomic.Int32
+	if _, err := client.ConnectedConn().Subscribe(answering+".CONSUMER.INFO."+stream+"."+consumer, func(msg *nats.Msg) {
+		answers.Add(1)
+		_ = msg.Respond(notEnabled)
+	}); err != nil {
+		t.Fatalf("subscribe the answering consumer info: %v", err)
+	}
+	if err := client.ConnectedConn().FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the answering subscription: %v", err)
+	}
+	for _, row := range []struct {
+		name      string
+		prefix    string
+		uncertain bool
+	}{
+		{"a protocol 503, which nats.go turns into JetStream not enabled", "$UNSERVED.API", true},
+		{"the server's answer that JetStream is not enabled", answering, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var seen atomic.Pointer[error]
+			_, err := answeredDefinitely(testnats.Context(t), client, (*nats.ConsumerInfo)(nil), probeUncertainty(jsAPI("CONSUMER.INFO", stream, consumer)), func(ctx context.Context, nc *nats.Conn) (*nats.ConsumerInfo, error) {
+				js, err := jetStreamOn(nc, 0, nats.APIPrefix(row.prefix))
+				if err != nil {
+					return nil, err
+				}
+				info, err := js.ConsumerInfo(stream, consumer, nats.Context(ctx))
+				seen.Store(&err)
+				return info, err
+			})
+			got := seen.Load()
+			if got == nil {
+				t.Fatalf("the consumer info repeat under %s never ran", row.prefix)
+			}
+			if !errors.Is(*got, nats.ErrJetStreamNotEnabled) {
+				t.Fatalf("the consumer info repeat under %s ended with %v, want nats.ErrJetStreamNotEnabled, so the row tested neither form of it", row.prefix, *got)
+			}
+			if row.uncertain {
+				if answers.Load() != 0 {
+					t.Fatalf("a responder answered %d consumer info requests, want none, so the 503 under %s was no protocol 503", answers.Load(), row.prefix)
+				}
+				if !errors.Is(err, ErrPublishUncertain) || !sendUnanswered(err) {
+					t.Fatalf("the consumer info whose repeat no responder heard = %v, want the send's uncertainty beside the repeat's answer, as the first copy may have gone out", err)
+				}
+				return
+			}
+			if answers.Load() == 0 {
+				t.Fatalf("the responder under %s never answered, so the row tested no answer of the server", row.prefix)
+			}
+			if !errors.Is(err, nats.ErrJetStreamNotEnabled) || errors.Is(err, ErrPublishUncertain) {
+				t.Fatalf("the consumer info whose repeat the server answered that JetStream is not enabled = %v, want that answer as the verdict", err)
+			}
+		})
+	}
+}
+
 type subjectsReadCaller struct{}
 
 func TestTheDefiniteRepeatOfTheStreamsSubjectsReadRunsInItsCallersContext(t *testing.T) {
@@ -559,5 +696,188 @@ func TestTheStartupReadOfTheStreamsSubjectsRepeatsWithinItsOwnWait(t *testing.T)
 		}
 	default:
 		t.Fatal("the startup read of the stream's subjects dialed no connection for a definite answer, so the row tested no repeat")
+	}
+}
+
+func TestADefiniteCallKeepsTheAnswerInHandWhenItsBudgetEnds(t *testing.T) {
+	t.Parallel()
+	const budget, rounds = 1500 * time.Millisecond, 12
+	client := connectRefused(t, refusingGrant())
+	const present = "definite-answer-in-hand"
+	if _, err := client.JS().CreateKeyValue(&nats.KeyValueConfig{Bucket: present}); err != nil {
+		t.Fatalf("create the bucket %s: %v", present, err)
+	}
+	var inHand atomic.Int32
+	selecting := func(ctx context.Context, answered func() bool) {
+		for !answered() && ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		if answered() {
+			inHand.Add(1)
+		}
+		<-ctx.Done()
+	}
+	client.definiteSelect.Store(&selecting)
+	for round := range rounds {
+		ctx, cancel := context.WithTimeout(t.Context(), budget)
+		_, err := answeredDefinitely(ctx, client, any(nil), probeUncertainty(jsAPI("STREAM.INFO", "KV_"+present)), func(_ context.Context, nc *nats.Conn) (any, error) {
+			js, err := jetStreamOn(nc, 0)
+			if err != nil {
+				return nil, err
+			}
+			kv, err := js.KeyValue(present)
+			if err != nil {
+				return nil, err
+			}
+			_, err = kv.Get("absent")
+			return nil, err
+		})
+		cancel()
+		if !errors.Is(err, nats.ErrKeyNotFound) {
+			t.Fatalf("round %d: a definite call whose miss was in hand when its %s budget ended answered %v, want the miss", round, budget, err)
+		}
+	}
+	if got := inHand.Load(); got != rounds {
+		t.Fatalf("the miss was in hand before the budget ended in %d of %d rounds, so the test held no answer in hand", got, rounds)
+	}
+}
+
+func serveAnswered(t *testing.T, url, subject string, options ...nats.Option) {
+	t.Helper()
+	responder := testnats.Connect(t, url, options...)
+	if _, err := responder.Subscribe(subject, func(m *nats.Msg) { _ = m.Respond([]byte("answered")) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := responder.Flush(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestADefiniteCallWhoseAnswerIsInHandAtTheEndOfItsBudgetKeepsWhatItsConnectionHeard ends each
+// definite call's budget with its call's answer in hand. In one mode the call's wait starts only once
+// the call has returned and the budget has ended. In the other the wait starts once the call has
+// returned, and the verdict, once the flush after the call has its result, waits until the budget has
+// ended. An answer that nats.go gave before it sent an ask keeps its cause. A refusal that the answer to
+// a PING behind the refused publish confirmed, or a refused reply subscription of an ask, is the answer
+// over the call's own error, and a refused publish of the call that no PING's answer confirmed leaves
+// no definite answer, also where the connection received a message. It catches a call that drops the
+// cause at the end of its budget, and one that keeps the call's own error where its connection heard a
+// refusal.
+func TestADefiniteCallWhoseAnswerIsInHandAtTheEndOfItsBudgetKeepsWhatItsConnectionHeard(t *testing.T) {
+	t.Parallel()
+	const budget, rounds = time.Second, 10
+	own := errors.New("the call's own error")
+	served := func(ctx context.Context, nc *nats.Conn) error {
+		_, err := AskDefinitely(ctx, nc, &nats.Msg{Subject: "definite.served"})
+		return err
+	}
+	for _, row := range []struct {
+		name    string
+		grant   testnats.Grant
+		settles bool
+		call    func(context.Context, *nats.Conn) (*nats.Msg, error)
+		want    func(error) bool
+	}{
+		{"an ask that nats.go refused before its send", refusingGrant(), true, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+			return AskDefinitely(ctx, nc, &nats.Msg{})
+		}, func(err error) bool { return errors.Is(err, ErrNoDefiniteAnswer) && errors.Is(err, nats.ErrBadSubject) }},
+		{"a refused reply subscription of an ask", refusingGrant("_INBOX.>"), true, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+			echo, err := nc.SubscribeSync("definite.echo")
+			if err != nil {
+				return nil, err
+			}
+			if err := nc.Publish("definite.echo", nil); err != nil {
+				return nil, err
+			}
+			if _, err := echo.NextMsgWithContext(ctx); err != nil {
+				return nil, err
+			}
+			if _, err := AskDefinitely(ctx, nc, &nats.Msg{Subject: "definite.served"}); !errors.Is(err, nats.ErrPermissionViolation) {
+				return nil, fmt.Errorf("the ask whose reply subscription was refused answered %w, want nats.ErrPermissionViolation", err)
+			}
+			return nil, own
+		}, func(err error) bool { return errors.Is(err, nats.ErrPermissionViolation) && !errors.Is(err, own) }},
+		{"a refusal that a flush confirmed", refusingGrant(), false, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+			if err := served(ctx, nc); err != nil {
+				return nil, err
+			}
+			if _, err := AskDefinitely(ctx, nc, &nats.Msg{Subject: hiddenSubject}); !errors.Is(err, ErrPublishDenied) {
+				return nil, fmt.Errorf("the ask of %s answered %w, want ErrPublishDenied", hiddenSubject, err)
+			}
+			return nil, own
+		}, func(err error) bool { return errors.Is(err, ErrPublishDenied) && !errors.Is(err, own) }},
+		{"a refused publish that no flush confirmed", refusingGrant(), false, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+			if err := served(ctx, nc); err != nil {
+				return nil, err
+			}
+			refusals := askRefusalsOf(nc)
+			if err := nc.Publish(hiddenSubject, nil); err != nil {
+				return nil, err
+			}
+			for ctx.Err() == nil {
+				refusals.mu.Lock()
+				_, heard := refusals.published[hiddenSubject]
+				refusals.mu.Unlock()
+				if heard {
+					return nil, own
+				}
+				time.Sleep(time.Millisecond)
+			}
+			return nil, fmt.Errorf("the refusal of the publish to %s was not heard: %w", hiddenSubject, ctx.Err())
+		}, func(err error) bool {
+			return !errors.Is(err, own) && (errors.Is(err, ErrNoDefiniteAnswer) || errors.Is(err, ErrPublishDenied))
+		}},
+	} {
+		for _, mode := range []struct {
+			name    string
+			settled bool
+		}{
+			{name: "its wait starting after the budget"},
+			{name: "its verdict held past the budget after the flush", settled: true},
+		} {
+			t.Run(row.name+", "+mode.name, func(t *testing.T) {
+				t.Parallel()
+				client := connectRefused(t, row.grant)
+				serveAnswered(t, client.Connection().ConnectedUrl(), "definite.served", nats.CustomInboxPrefix("_SERVED"))
+				var inHand, held, reached atomic.Int32
+				selecting := func(ctx context.Context, answered func() bool) {
+					for !answered() && ctx.Err() == nil {
+						time.Sleep(time.Millisecond)
+					}
+					if answered() {
+						inHand.Add(1)
+					}
+					if !mode.settled {
+						<-ctx.Done()
+					}
+				}
+				client.definiteSelect.Store(&selecting)
+				if mode.settled {
+					settling := func(ctx context.Context) {
+						held.Add(1)
+						<-ctx.Done()
+					}
+					client.definiteSettle.Store(&settling)
+				}
+				call := func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+					reply, err := row.call(ctx, nc)
+					if errors.Is(err, own) || errors.Is(err, nats.ErrBadSubject) {
+						reached.Add(1)
+					}
+					return reply, err
+				}
+				for n := range rounds {
+					ctx, cancel := context.WithTimeout(t.Context(), budget)
+					_, err := definiteCall(ctx, client, call)
+					cancel()
+					if !row.want(err) {
+						t.Fatalf("round %d: the definite call whose answer was in hand when its %s budget ended answered %v", n, budget, err)
+					}
+				}
+				if got, ended := inHand.Load(), reached.Load(); got != rounds || ended != rounds || mode.settled && row.settles && held.Load() != rounds {
+					t.Fatalf("the call's answer was in hand before the budget ended in %d of %d rounds, the call reached its end in %d and the verdict was held after the flush in %d, so the test held no answer in hand", got, rounds, ended, held.Load())
+				}
+			})
+		}
 	}
 }

@@ -801,6 +801,9 @@ func acknowledgement(reply *nats.Msg) (replyAck, bool) {
 }
 
 func requestOutcome(subject string, reply *nats.Msg) (bool, error) {
+	if len(reply.Data) == 0 && reply.Header.Get("Status") == "503" {
+		return true, fmt.Errorf("bus: request to %q: %w: %w", subject, ErrNotAcknowledged, nats.ErrNoResponders)
+	}
 	ack, ok := acknowledgement(reply)
 	if !ok || (ack.Error == nil && ack.Sequence == 0) {
 		return false, nil
@@ -868,7 +871,7 @@ func (w *window) acked(ack *nats.PubAck, subject string, sentAt time.Time) Store
 }
 
 func (w *window) ackFailed(err error, msg *nats.Msg, sentAt time.Time, sent *openPublish) (StoredAck, error) {
-	if heard := sent.uncertain(); heard != nil && w.current() && !serverAnswered(err) {
+	if heard := sent.uncertain(); heard != nil && w.current() && !answeredBeside(err) {
 		return w.definiteAck(msg, heard, sentAt)
 	}
 	if !w.current() || errors.Is(err, nats.ErrDisconnected) {

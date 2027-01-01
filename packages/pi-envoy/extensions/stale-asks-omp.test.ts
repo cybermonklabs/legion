@@ -73,7 +73,10 @@ export default function yieldTool(pi) {
     await session.prompt("Yield now.");
     await until("the turn-start read to reach the stand-in", () => session.stepOf(1).start[0]);
     const yielded = session.stepOf(1);
-    expect(await readFile(stopPasses, "utf8")).toBe("");
+    const passesOfYield = await until("the stop pass of the yield", () =>
+      readFile(stopPasses, "utf8")
+    );
+    expect(passesOfYield).toBe("pass\n");
     expect(yielded.start).toHaveLength(1);
     expect(yielded.stop).toEqual([]);
     expect(yielded.turns.map(isReminder)).toEqual([false]);
@@ -83,7 +86,7 @@ export default function yieldTool(pi) {
     const settledStep = session.stepOf(2);
     expect(settledStep.stop).toHaveLength(1);
     expect(reminderOf(settledStep.turns)).toContain(`1d 1h · question`);
-    expect(await readFile(stopPasses, "utf8")).toContain("pass\n");
+    expect((await readFile(stopPasses, "utf8")).length).toBeGreaterThan(passesOfYield.length);
 
     await session.end();
     expect((await stamps(session.sessions)).map(({ data }) => data)).toEqual([

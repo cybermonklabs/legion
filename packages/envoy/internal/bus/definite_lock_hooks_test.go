@@ -63,17 +63,6 @@ func askWithTheLockHeldAfterItsFlush(t *testing.T, subject string, served bool) 
 	return askOnWithTheLockHeldAfterItsFlush(t, url, subject, held)
 }
 
-func serveAnswered(t *testing.T, url, subject string) {
-	t.Helper()
-	responder := testnats.Connect(t, url)
-	if _, err := responder.Subscribe(subject, func(m *nats.Msg) { _ = m.Respond([]byte("answered")) }); err != nil {
-		t.Fatal(err)
-	}
-	if err := responder.Flush(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func askOnWithTheLockHeldAfterItsFlush(t *testing.T, url, subject string, held chan<- struct{}, options ...nats.Option) definiteOutcome {
 	t.Helper()
 	hold := testnats.StartHandshakeHold(t, url)
