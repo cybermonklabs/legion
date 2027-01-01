@@ -317,7 +317,11 @@ func commentsShadow(cut string) string {
 		c.broadcast_id as broadcast_id,
 		c.broadcast_position as broadcast_position,
 		c.moved as moved,
-		c.answer_target as answer_target
+		c.answer_target as answer_target,
+		c.owner, c.parties, c.target_project_keys, c.target_owner_required, c.target_parties,
+		c.copied_project_keys, c.copied_owner_required, c.copied_parties,
+		c.writer_project, c.writer_person, c.writer_recorded, c.writer_decides, c.writer_project_known, c.writer_origin,
+		c.recipient_project, c.recipient_person, c.recipient_decided
 	from public.comments c
 	cross join lateral (
 		select 1 from (` + postEvents("c.id", commentCreatedList) + `) r
@@ -396,7 +400,8 @@ func commentDeliveriesShadow(cut string) string {
 			then d.command_outcome end as command_outcome,
 		case when (r.id is not null or y.id is not null) and d.command_outcome_at <= ` + cut + `
 			then d.command_outcome_at end as command_outcome_at,
-		d.queues_unknown_session as queues_unknown_session
+		d.queues_unknown_session as queues_unknown_session,
+		d.owner, d.parties
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (

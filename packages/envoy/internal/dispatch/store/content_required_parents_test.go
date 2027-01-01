@@ -23,11 +23,12 @@ var storeMissingSource = map[string]string{
 	"messages": `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'stored later')`,
 }
 
-// TestARowOfAMissingSourceIsClosedUntilTheSourceIsStored writes rows that name a source that nobody stores, and stored
+// TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource writes rows that name a source that nobody stores, and stored
 // rows that come to name one. Each save is taken. The row holds the mark that no reader has among their projects, and it
-// counts as complete. Once the source is stored in the same transaction, the row has the source's project and no mark. An
-// issue's insert need not reach the row in this stage, so there the row is stamped once more.
-func TestARowOfAMissingSourceIsClosedUntilTheSourceIsStored(t *testing.T) {
+// counts as complete. Then the source is stored in the same transaction, and the next stamp of the row gives it the source's
+// project and no mark. The insert of an issue, a document, a comment or a message stamps no such row, so the row is written
+// once more there. The insert of any other source stamps it at once.
+func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	facts.LoadHandWrittenRows(t, database.Pool)
@@ -180,11 +181,16 @@ func TestContentOptionalIssueParentsMayBeAbsent(t *testing.T) {
 		values ('ALPHA', 'KEYCASE-1', now(), 'implementer', 'out_of_tree', 'MISSING-FILER', 'MISSING-ROOT')`)
 	for _, table := range []string{"issue_facts", "issue_filings"} {
 		relation := pgx.Identifier{"public", table}.Sanitize()
-		contentWant(t, database, "select target_project_keys::text from "+relation, "{SEEDA}")
+		contentWant(t, database, "select target_project_keys::text from "+relation, "{!,SEEDA}")
+		contentRequiredParentVisible(t, database, table, "ALPHA,SEEDA", 0)
+		if table == "issue_filings" {
+			contentExec(t, database, `update issue_filings set filer_issue = ''`)
+			contentWant(t, database, `select target_project_keys::text from issue_filings`, "{!,SEEDA}")
+		}
 		contentExec(t, database, "update "+relation+" set root_key = 'KEYCASE-2'")
 		contentWant(t, database, "select target_project_keys::text from "+relation, "{SEEDA,SEEDB}")
 		contentExec(t, database, "update "+relation+" set root_key = 'MISSING-OTHER-ROOT'")
-		contentWant(t, database, "select target_project_keys::text from "+relation, "{SEEDA}")
+		contentWant(t, database, "select target_project_keys::text from "+relation, "{!,SEEDA}")
 		contentExec(t, database, "update "+relation+" set root_key = ''")
 		contentWant(t, database, "select target_project_keys::text from "+relation, "{SEEDA}")
 		contentRequiredParentVisible(t, database, table, "ALPHA,SEEDA", 1)
@@ -192,9 +198,26 @@ func TestContentOptionalIssueParentsMayBeAbsent(t *testing.T) {
 	contentExec(t, database, `update issue_filings set filer_issue = 'KEYCASE-2'`)
 	contentWant(t, database, `select target_project_keys::text from issue_filings`, "{SEEDA,SEEDB}")
 	contentExec(t, database, `update issue_filings set filer_issue = 'MISSING-OTHER-FILER'`)
-	contentWant(t, database, `select target_project_keys::text from issue_filings`, "{SEEDA}")
+	contentWant(t, database, `select target_project_keys::text from issue_filings`, "{!,SEEDA}")
+	contentRequiredParentVisible(t, database, "issue_filings", "ALPHA,SEEDA", 0)
 	contentExec(t, database, `update issue_filings set filer_issue = ''`)
 	contentWant(t, database, `select target_project_keys::text from issue_filings`, "{SEEDA}")
+
+	contentExec(t, database, `update issue_facts set root_key = 'SEEDB-9001'`)
+	contentExec(t, database, `update issue_filings set root_key = 'SEEDB-9001', filer_issue = 'SEEDB-9001'`)
+	contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by)
+		values ('SEEDB-9001', 'SEEDB', 9001, 'The issue named before it existed', '9001', '{"kind":"user","id":"carol"}')`)
+	for table, write := range map[string]string{
+		"issue_facts": `insert into issue_facts as held (project_key, issue_key, root_key, as_of) select project_key, issue_key, root_key, now() from issue_facts
+			on conflict (project_key, issue_key) do update set root_key = excluded.root_key, as_of = excluded.as_of where held.as_of is distinct from excluded.as_of`,
+		"issue_filings": `insert into issue_filings as held (issue_key, project_key, filed_at, filer_role, class, filer_issue, root_key)
+			select issue_key, project_key, filed_at + interval '1 second', filer_role, class, filer_issue, root_key from issue_filings
+			on conflict (issue_key) do update set filed_at = excluded.filed_at, filer_issue = excluded.filer_issue, root_key = excluded.root_key`,
+	} {
+		contentWant(t, database, "select target_project_keys::text from "+table, "{!,SEEDA}")
+		contentExec(t, database, write)
+		contentWant(t, database, "select target_project_keys::text from "+table, "{SEEDA,SEEDB}")
+	}
 }
 
 func TestRetainedSpecMarksRequireExactIssueHistory(t *testing.T) {
@@ -281,7 +304,8 @@ func missingSourceClosesRow(t *testing.T, database *Store, table, source, id str
 	run(statement, values...)
 	want("without its source", true, false)
 	run(source, id)
-	run("update " + relation + " set " + key + " = " + key + " where exists (select from issues where key = '" + id + "')")
+	run("update " + relation + " set " + key + " = " + key + " where '" + id + "' in (select key from issues" +
+		" union all select id::text from artifacts union all select id::text from comments union all select id::text from messages)")
 	want("beside its source", false, true)
 }
 

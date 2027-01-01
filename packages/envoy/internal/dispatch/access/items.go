@@ -81,7 +81,7 @@ func ConversationPartiesSQL(idExpr string) string {
 }
 
 func directPartiesSQL(idExpr, writer string) string {
-	return `(select case when not (select exists (select 1 from public.projects where visibility = 'private')) then held.parties
+	return `(select case when not (select public.dispatch_privacy_active()) then held.parties
 			else held.parties || array(
 				select distinct stands.party
 				from (values ` + writer + `

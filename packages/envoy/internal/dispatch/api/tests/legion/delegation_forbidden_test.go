@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -344,21 +346,16 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Own project text")
 		public := testserver.SeedProject(t, rig.BrokerTokenRig, "OTHER", "Other public project")
 		private := testserver.SeedProject(t, rig.BrokerTokenRig, "VAULT", "Other private project")
-		tx, err := rig.Database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(t.Context())
 		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(t.Context(), tx, rig.Deps.Events, "VAULT", "alice", by); err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(t.Context()); err != nil {
-			t.Fatal(err)
-		}
+		apitest.AccessWrite(t, rig.Database, "make the project private", func(tx pgx.Tx) error {
+			if _, _, err := access.SetOwner(t.Context(), tx, rig.Deps.Events, "VAULT", "alice", by); err != nil {
+				return err
+			}
+			if _, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
+				return err
+			}
+			return nil
+		})
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			for _, foreign := range []apitest.ProjectFixture{public, private} {
 				t.Run(prefix+" "+foreign.Key, func(t *testing.T) {
@@ -434,21 +431,16 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewDelegationAPIRig(t)
 		own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Own private project")
-		tx, err := rig.Database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(t.Context())
 		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(t.Context(), tx, rig.Deps.Events, "ACME", "alice", by); err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, "ACME", model.ProjectPrivate, by); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(t.Context()); err != nil {
-			t.Fatal(err)
-		}
+		apitest.AccessWrite(t, rig.Database, "make the project private", func(tx pgx.Tx) error {
+			if _, _, err := access.SetOwner(t.Context(), tx, rig.Deps.Events, "ACME", "alice", by); err != nil {
+				return err
+			}
+			if _, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, "ACME", model.ProjectPrivate, by); err != nil {
+				return err
+			}
+			return nil
+		})
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			t.Run(prefix, func(t *testing.T) {
 				body := map[string]any{"body": "A remark on a document the subject's person does not read."}

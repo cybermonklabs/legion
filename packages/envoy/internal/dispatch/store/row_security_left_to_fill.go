@@ -33,14 +33,18 @@ revoke all on function public.row_security_left_to_fill() from public;
 var leftToFillTables = []string{"document_block_texts", "document_blocks"}
 
 func (l RowSecurityList) unfilledTriggerSQL(name string) string {
-	on := " before update on public." + name + " for each "
+	return l.unfilledTriggerIn(name, stampForm{})
+}
+
+func (l RowSecurityList) unfilledTriggerIn(name string, form stampForm) string {
+	on := " before update on public." + name + " "
 	unfilled := "(" + l.unfilledRow(name, "old") + ") and (" + l.unfilledRow(name, "new") + ")"
 	asks := ""
 	if l[name].UpdatesLeaveUnfilled {
-		asks = "create or replace trigger zz_row_security_left_to_fill" + on + "statement execute function public.row_security_left_to_fill();\n"
+		asks = "create or replace trigger zz_row_security_left_to_fill" + on + "for each statement execute function public.row_security_left_to_fill();\n"
 		unfilled = "current_setting('" + leftToFillSetting + name + "', true) is distinct from 'true' and " + unfilled
 	}
-	return asks + "create or replace trigger zz_row_security_stamp_unfilled" + on + "row when (" + unfilled + ") execute function public." + name + "_row_security_stamp();\n"
+	return asks + "create or replace trigger zz_row_security_stamp_unfilled" + form.suffix() + on + form.rows(unfilled) + " execute function public." + name + form.suffix() + "_row_security_stamp();\n"
 }
 
 func beforeLeftToFill(classes RowSecurityList) RowSecurityList {

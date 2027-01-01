@@ -28,7 +28,28 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		rendered[path] = true
 		matchContentMigration(t, path, migration.Up)
 	}
+	matchRequestRules(t, rendered)
+	posts, err := RowSecurityDirectPostMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range posts {
+		path := "migrations/" + migration.Name + ".up.sql"
+		rendered[path] = true
+		matchContentMigration(t, path, migration.Up)
+	}
 	requireNoOtherContentFile(t, rendered)
+	for name, render := range map[string]func() (string, error){
+		"20270101060020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
+		"20270101060050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
+		"20270101060200_comment_act_tables":  RowSecurityCommentActTablesSQL,
+	} {
+		sql, err := render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		matchContentMigration(t, "migrations/"+name+".up.sql", sql)
+	}
 	for _, stage := range []struct {
 		name string
 		up   func() (string, error)
@@ -47,8 +68,8 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{"20261231001709_document_blocks_left_to_fill", RowSecurityLeftToFillSQL, RowSecurityLeftToFillDownSQL},
 		{"20261231060000_one_plan", RowSecurityOnePlanSQL, RowSecurityOnePlanDownSQL},
 		{"20261231093547_role_failed_event_keys", RowSecurityRoleFailedSQL, RowSecurityRoleFailedDownSQL},
-		{"20261231120021_comment_act_event_keys", RowSecurityCommentActsSQL, RowSecurityCommentActsDownSQL},
 		{"20261231231143_primary_key_stamp_read", RowSecurityPrimaryKeyReadSQL, RowSecurityPrimaryKeyReadDownSQL},
+		{"20270101054500_insert_pass", RowSecurityInsertPassSQL, RowSecurityInsertPassDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
@@ -100,9 +121,13 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 	if *updateContentRowSecurity {
 		files = os.DirFS(".")
 	}
-	held, err := fs.Glob(files, "migrations/*_"+contentStampsAlone.Step+"*.up.sql")
-	if err != nil {
-		t.Fatal(err)
+	var held []string
+	for _, step := range []string{contentStampsAlone.Step, contentPolicies.Step, directPostColumns.Step, directPostPolicies.Step} {
+		found, err := fs.Glob(files, "migrations/*_"+step+"*.up.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, found...)
 	}
 	for _, path := range held {
 		if rendered[path] {

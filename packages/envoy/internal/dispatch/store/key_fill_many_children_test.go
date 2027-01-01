@@ -354,6 +354,7 @@ func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
 
 var oneRowAtMost = map[string]string{
 	"artifact_versions to artifacts":          "a version belongs to one document",
+	"comments to broadcasts":                  "a post belongs to one broadcast",
 	"messages to broadcasts":                  "a message belongs to one broadcast",
 	"going_request_posts to going_requests":   "a post belongs to one request",
 	"going_request_sources to going_requests": "a source belongs to one request",
@@ -367,7 +368,9 @@ func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 	classes := RowSecurityClasses
 	place := map[string]int{}
 	for index, fill := range classes.keyFills() {
-		place[fill.table] = index
+		if fill.walksItsTable() {
+			place[fill.table] = index
+		}
 	}
 	installed := activePropagationTables(classes)
 	used := map[string]bool{}

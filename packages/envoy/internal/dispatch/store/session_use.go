@@ -61,6 +61,9 @@ type SessionUse struct {
 // no person (used_without_list_by). Such a use sees the public projects, and a limited member's only those that the member
 // sees. A row that the key fill or an older build made keeps null, for no recorded use, until such a use. A credential
 // that lost its whole list is a use by its person and never one without a list.
+// Each use leaves a person, a project or a list in the row, except one whose list is lost and that is by no person, or by
+// another person than the row names. That is how dispatch_session_recorded tells it from the row that a migration made for
+// a session of the listener's list. Such a row takes the person of the first use after it, as a row that the use makes does.
 // The row names the only person whose credentials used the session, and nobody once another person's
 // credential, or one of no person, has, or where Dispatch held writes or an owner of the session
 // before the row.
@@ -127,6 +130,9 @@ const sessionKnown = `select exists (select from public.agent_sessions where id 
 const laterUsePlaces = `c.project is not null and (c.broker or held.person = c.person
 	and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)`
 
+const listedAlone = `held.person is null and held.project_key is null and held.target_project_keys = '{}' and held.used_without_list_by is null
+				and not public.dispatch_session_recorded(held.id)`
+
 const recordSessionUse = `
 	with credential as (
 		select nullif($2::text, '') as person, $5::boolean as broker, $4::text[] as projects,
@@ -150,7 +156,8 @@ const recordSessionUse = `
 		from credential c left join first_use on true
 		cross join lateral (select case when c.broker or (first_use.is_first and c.person is not null) then c.project end as project) placed
 		on conflict (id) do update set
-			person = case when held.person = $2::text then held.person end,
+			person = case when held.person = $2::text then held.person
+				when ` + listedAlone + ` then nullif($2::text, '') end,
 			project_key = coalesce(held.project_key, (select c.project from credential c where ` + laterUsePlaces + `)),
 			placed_by_broker = coalesce(held.placed_by_broker, (select c.broker from credential c where ` + laterUsePlaces + `)),
 			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || $4::text[]) listed order by listed),
@@ -158,6 +165,7 @@ const recordSessionUse = `
 				then array(select distinct used from unnest(held.used_without_list_by || $2::text) used order by used)
 				else held.used_without_list_by end
 		where held.person <> $2::text
+			or $2::text <> '' and ` + listedAlone + `
 			or not held.target_project_keys @> $4::text[]
 			or cardinality($4::text[]) = 0 and not $6::boolean and not coalesce(held.used_without_list_by @> array[$2::text], false)
 			or held.project_key is null and exists (select from credential c where ` + laterUsePlaces + `)
@@ -170,17 +178,20 @@ const recordSessionUse = `
 		or (c.named is null and (c.person is null or cardinality(c.projects) <> 1))
 	from credential c`
 
+// sessionEvents reads who wrote the entries of a block. An entry that is not older than its session's row counts only for
+// a project that the row lacks: a migration can name a session before a server that records no use stores its first entry.
 const sessionEvents = `
 	with named as (
-		select distinct writer.session, writer.project
+		select distinct writer.session, writer.project, (known.first_at <= e.created_at) is not true as earlier
 		from public.events e
 		cross join lateral (values
 			(case when e.actor ->> 'kind' = 'session' then e.actor ->> 'id' end, e.actor ->> 'project'),
 			(e.actor -> 'act' ->> 'session', null)
 		) writer (session, project)
+		left join public.agent_sessions known on known.id = writer.session
 		where e.ctid >= $1::tid and e.ctid < $2::tid
 			and writer.session <> '' and octet_length(writer.session) <= 1024
-			and not exists (select from public.agent_sessions known where known.id = writer.session and known.first_at <= e.created_at)
+			and ((known.first_at <= e.created_at) is not true or writer.project <> '' and not known.target_project_keys @> array[writer.project])
 	)`
 
 const newSessionsOfEvents = sessionEvents + `
@@ -188,14 +199,16 @@ const newSessionsOfEvents = sessionEvents + `
 	where not exists (select from public.agent_sessions held where held.id = named.session)`
 
 const sessionsOfEvents = sessionEvents + `, stored as (
-		select session, coalesce(array_agg(project order by project) filter (where project <> ''), '{}') as projects from named group by session
+		select session, coalesce(array_agg(distinct project order by project) filter (where project <> ''), '{}') as projects, bool_or(earlier) as earlier
+		from named group by session
 	), stale as materialized (
 		select stored.* from stored left join public.agent_sessions held on held.id = stored.session
-		where held.id is null or held.person is not null or not held.target_project_keys @> stored.projects
+		where held.id is null or stored.earlier and held.person is not null or not held.target_project_keys @> stored.projects
 	), written as (
 		insert into public.agent_sessions as held (id, target_project_keys)
 		select session, projects from stale
-		on conflict (id) do update set person = null,
+		on conflict (id) do update set
+			person = case when not exists (select from stale where stale.session = held.id and stale.earlier) then held.person end,
 			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || excluded.target_project_keys) listed order by listed)
 		returning 1
 	)

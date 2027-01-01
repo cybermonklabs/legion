@@ -155,7 +155,10 @@ var firstOnePlanFunctions = []string{
 //
 // Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
 // fire, and a trigger of others would keep a plan made under it.
-var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{})
+var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{
+	"check_result_supersessions_row_security_stamp()", "comment_acceptances_row_security_stamp()", "comment_send_request_keys_row_security_stamp()",
+	"comments_direct_row_security_stamp()", "user_agent_comment_thread_dismissed_row_security_stamp()",
+})
 
 // plannedOnceBefore are the functions whose first file has them plan once already.
 var plannedOnceBefore = []string{"comments_row_security_stamp()", "embeddings_row_security_stamp()", "events_row_security_stamp()"}
@@ -178,10 +181,16 @@ const onePlanHead = `-- 20261231060000_one_plan.up.sql: the functions that give 
 const onePlanDownHead = `-- Takes the settings away. The stamps of comments, embeddings and events had the first one before and keep it.
 `
 
+// tableOfStamp is the table whose rows a stamp gives their keys. A table of which only some rows have a writer has two stamps.
+func tableOfStamp(function string) (name string, found bool) {
+	name, found = strings.CutSuffix(function, "_row_security_stamp()")
+	return strings.TrimSuffix(name, "_"+directStamp), found
+}
+
 func stampTables(functions []string) []string {
 	var tables []string
 	for _, function := range functions {
-		if name, found := strings.CutSuffix(function, "_row_security_stamp()"); found {
+		if name, found := tableOfStamp(function); found {
 			tables = append(tables, name)
 		}
 	}
@@ -202,6 +211,16 @@ func markPrimaryKeyRead(classes RowSecurityList, marked bool) {
 		table.primaryKeyRead = marked
 		classes[name] = table
 	}
+}
+
+func (t RowSecurityTable) planSettings() string {
+	switch {
+	case t.onePlan:
+		return onePlanSettings
+	case t.GenericPlanStamp:
+		return " " + planOnceSetting
+	}
+	return ""
 }
 
 // beforeOnePlan is the registry that renders the files older than 20261231060000_one_plan.
@@ -237,6 +256,14 @@ func onePlanStatements(change func(function string) string) string {
 	return sql.String()
 }
 
+func (l RowSecurityList) stampReadingByID(name string, byID bool) (string, error) {
+	classes := maps.Clone(l)
+	table := classes[name]
+	table.primaryKeyRead = byID
+	classes[name] = table
+	return classes.stampSQL(name)
+}
+
 const primaryKeyReadHead = `-- A stamp that joins a source by id alone reads it by id in its own statement after the existing conditional FOR KEY SHARE statement.
 -- An update that keeps its parent can still read it without locking when the existing guard skips the lock.
 -- A stamp that uses its only parent to get the project key can assign that key directly.
@@ -267,7 +294,7 @@ func RowSecurityPrimaryKeyReadDownSQL() (string, error) {
 
 func primaryKeyReadStatements(down bool) (string, error) {
 	tables := stampTables(firstOnePlanFunctions)
-	classes := maps.Clone(RowSecurityClasses)
+	classes := beforeDirectPosts(RowSecurityClasses)
 	for _, name := range tables {
 		installed, found := contentInstalledRegistry[name]
 		if !found {
@@ -280,11 +307,11 @@ func primaryKeyReadStatements(down bool) (string, error) {
 	const end = "\n$$;\n"
 	var sql strings.Builder
 	for _, name := range tables {
-		before, err := classes.renderStampSQL(name, false)
+		before, err := classes.stampReadingByID(name, false)
 		if err != nil {
 			return "", err
 		}
-		after, err := classes.renderStampSQL(name, true)
+		after, err := classes.stampReadingByID(name, true)
 		if err != nil {
 			return "", err
 		}
