@@ -395,7 +395,7 @@ Under those two lines the row has its own line of controls:
   From 1024 px the card opens in the right column. Below 1024 px the row opens in place of the
   list. In the drawer the card opens in the row.
   After **Save answer** the row stays where it was and reads **Answer changed**.
-- Where Dispatch takes no change, the reason stands in its place: `An approval can't be changed`, `Closed, so it can't be changed`, `Open again: answer it from the Inbox`, or `Changed since` when a later answer replaced yours.
+- Where Dispatch takes no change, the reason stands in its place: `An approval request's answer can't be changed`, `Closed, so it can't be changed`, `Open again: answer it from the Inbox`, or `Changed since` when a later answer replaced yours.
 
 A row of an ask you only replied on has neither control.
 On the row you are on, `a` presses **Agree** and `r` presses **Change answer**, and `Tab` reaches both.

@@ -4,7 +4,8 @@ body: |-
   where it was before the answer and leads with one band that says who answered and what, such as
   "You approved" beside the documents' versions or "You chose Ship", with the time, Change answer and
   the note in it. Every choice stays under the band with its instruction, and a tick marks the one
-  chosen.
+  chosen. Done now says "An approval request's answer can't be changed" under an approval and under a
+  request for changes alike.
 time: 2027-01-01T19:41:12Z
 custom:
   Issue: INFRA-6758
