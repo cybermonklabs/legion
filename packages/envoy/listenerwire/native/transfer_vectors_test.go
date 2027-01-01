@@ -80,10 +80,32 @@ func transferFields(t native.Transfer) map[string]any {
 			if s.Reason != "" {
 				change["reason"] = string(s.Reason)
 			}
+			if len(s.Lost) > 0 {
+				change["lost"] = losses(s.Lost)
+			}
 		}
 		m["change"] = change
 	}
 	return m
+}
+
+func losses(lost []native.TransferLoss) []any {
+	var all []any
+	for _, loss := range lost {
+		each := map[string]any{"since": loss.Since.UTC().Format(time.RFC3339Nano)}
+		if loss.OpenStart {
+			each["open_start"] = true
+		}
+		if loss.AccessFacts != nil {
+			var facts any
+			if err := json.Unmarshal(loss.AccessFacts, &facts); err != nil {
+				facts = err
+			}
+			each["access_facts"] = facts
+		}
+		all = append(all, each)
+	}
+	return all
 }
 
 func TestTransferVectors(t *testing.T) {

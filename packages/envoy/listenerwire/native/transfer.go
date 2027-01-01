@@ -49,13 +49,25 @@ type TransferChange struct {
 // TransferStart is where the native path starts to serve the session, and the topics it serves. Seq
 // is the last number of the log that the old path settled, so the native path serves from the number
 // after it. Reason is empty where the place is known, and otherwise Seq is the number before the
-// first message that the log still keeps.
+// first message that the log still keeps. Lost is the mail that ended unread before the change and that
+// the old path had not told the session of.
 type TransferStart struct {
 	Seq    uint64
 	Source StartSource
 	Log    string
 	Reason FloorUnknownReason
 	Topics []string
+	Lost   []TransferLoss
+}
+
+// TransferLoss is such mail of one set of access facts. Since is when the oldest of it was stored, and
+// OpenStart says that older mail can be missing too. AccessFacts are the facts by which a reader judges
+// whether the session may know of the loss. They are not decoded here, so that a fact that a build does
+// not know leaves the record readable. A loss without them names no mail, and any session may know of it.
+type TransferLoss struct {
+	Since       time.Time
+	OpenStart   bool
+	AccessFacts json.RawMessage
 }
 
 type transferRequestWire struct {
@@ -70,6 +82,13 @@ type transferStartWire struct {
 	FloorUnknown bool               `json:"floor_unknown"`
 	Reason       FloorUnknownReason `json:"reason,omitempty"`
 	Topics       []string           `json:"topics"`
+	Lost         []transferLossWire `json:"lost,omitempty"`
+}
+
+type transferLossWire struct {
+	Since       string          `json:"since"`
+	OpenStart   bool            `json:"open_start,omitempty"`
+	AccessFacts json.RawMessage `json:"access_facts,omitempty"`
 }
 
 type transferChangeWire struct {
@@ -153,6 +172,9 @@ func EncodeTransfer(t Transfer) ([]byte, error) {
 		if s := c.Start; s != nil {
 			topics = append([]string{}, s.Topics...)
 			wire.Change.transferStartWire = &transferStartWire{Start: s.Seq, Source: s.Source, Log: s.Log, FloorUnknown: s.Reason != "", Reason: s.Reason, Topics: topics}
+			for _, loss := range s.Lost {
+				wire.Change.Lost = append(wire.Change.Lost, transferLossWire{canonicalTime(loss.Since), loss.OpenStart, loss.AccessFacts})
+			}
 		}
 	}
 	raw, err := encodeRecord(wire, topics...)
@@ -257,6 +279,7 @@ func decodeKnownTransfer(r *recordReader, state TransferState) Transfer {
 var (
 	transferChangeFields = []string{"transfer", "place", "link", "at", "side"}
 	transferStartFields  = []string{"start", "source", "log", "floor_unknown", "topics"}
+	transferStartMore    = []string{"reason", "lost"}
 )
 
 func decodeTransferChange(r *recordReader, startIsDue func(*TransferChange) bool) *TransferChange {
@@ -269,11 +292,11 @@ func decodeTransferChange(r *recordReader, startIsDue func(*TransferChange) bool
 		Side:       oneOf(r, "side", sides),
 	}
 	if startIsDue(c) {
-		r.keys(slices.Concat(transferChangeFields, transferStartFields), "reason")
+		r.keys(slices.Concat(transferChangeFields, transferStartFields), transferStartMore...)
 		c.Start = decodeTransferStart(r)
 		return c
 	}
-	for _, key := range append(slices.Clone(transferStartFields), "reason") {
+	for _, key := range slices.Concat(transferStartFields, transferStartMore) {
 		if r.has(key) {
 			r.fail("a change with no start place yet carries %s", key)
 		}
@@ -297,7 +320,29 @@ func decodeTransferStart(r *recordReader) *TransferStart {
 		s.Reason = oneOf(r, "reason", floorUnknownReasons)
 	}
 	s.Topics = decodeTransferTopics(r)
+	if r.has("lost") {
+		s.Lost = decodeTransferLost(r)
+	}
 	return s
+}
+
+func decodeTransferLost(r *recordReader) []TransferLoss {
+	values := r.array("lost")
+	if len(values) == 0 {
+		r.fail("lost is empty, which its absence says")
+	}
+	lost := make([]TransferLoss, len(values))
+	for i, value := range values {
+		each := r.object(fmt.Sprintf("lost[%d]", i), value)
+		each.keys([]string{"since"}, "open_start", "access_facts")
+		lost[i] = TransferLoss{Since: each.time("since"), OpenStart: each.flag("open_start")}
+		if each.has("access_facts") {
+			if lost[i].AccessFacts = each.fields["access_facts"]; lost[i].AccessFacts[0] != '{' {
+				each.fail("access_facts is not an object")
+			}
+		}
+	}
+	return lost
 }
 
 func decodeTransferTopics(r *recordReader) []string {

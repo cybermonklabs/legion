@@ -531,6 +531,13 @@ export interface EnvoyTransferStart {
   readonly floor_unknown: boolean;
   readonly reason?: EnvoyTransferFloorUnknownReason;
   readonly topics: readonly string[];
+  readonly lost?: readonly EnvoyTransferLoss[];
+}
+
+export interface EnvoyTransferLoss {
+  readonly since: string;
+  readonly open_start?: true;
+  readonly access_facts?: Readonly<Record<string, unknown>>;
 }
 
 export type EnvoyTransferChange = EnvoyTransferMade & (EnvoyTransferStart | { start?: undefined });
@@ -617,6 +624,27 @@ function decodeRequest(reader: RecordReader): EnvoyTransferRequest {
 
 const TRANSFER_CHANGE_FIELDS = ["transfer", "place", "link", "at", "side"];
 const TRANSFER_START_FIELDS = ["start", "source", "log", "floor_unknown", "topics"];
+const TRANSFER_START_OPTIONAL = ["reason", "lost"];
+
+function decodeLost(reader: RecordReader): readonly EnvoyTransferLoss[] {
+  const losses = reader.array("lost");
+  if (losses.length === 0) reader.fail("lost is empty, which its absence says");
+  return losses.map((value, i) => {
+    const loss = RecordReader.of(`${reader.what} lost[${i}]`, value);
+    loss.keys(["since"], ["open_start", "access_facts"]);
+    const facts = loss.value("access_facts");
+    if (loss.has("access_facts") && !isObject(facts)) loss.fail("access_facts is not an object");
+    return {
+      since: loss.time("since"),
+      ...(flag(loss, "open_start") ? { open_start: true } : {}),
+      ...(isObject(facts) ? { access_facts: facts } : {}),
+    };
+  });
+}
+
+function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 function decodeStart(reader: RecordReader): EnvoyTransferStart {
   const source = reader.oneOf("source", ENVOY_TRANSFER_START_SOURCES);
@@ -634,6 +662,7 @@ function decodeStart(reader: RecordReader): EnvoyTransferStart {
       ? { reason: reader.oneOf("reason", ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS) }
       : {}),
     topics: decodeTopics(reader),
+    ...(reader.has("lost") ? { lost: decodeLost(reader) } : {}),
   };
 }
 
@@ -650,10 +679,10 @@ function decodeChange(
     side: reader.oneOf("side", ENVOY_TRANSFER_SIDES),
   };
   if (startIsDue(made)) {
-    reader.keys([...TRANSFER_CHANGE_FIELDS, ...TRANSFER_START_FIELDS], ["reason"]);
+    reader.keys([...TRANSFER_CHANGE_FIELDS, ...TRANSFER_START_FIELDS], TRANSFER_START_OPTIONAL);
     return { ...made, ...decodeStart(reader) };
   }
-  for (const key of [...TRANSFER_START_FIELDS, "reason"]) {
+  for (const key of [...TRANSFER_START_FIELDS, ...TRANSFER_START_OPTIONAL]) {
     if (reader.has(key)) reader.fail(`a change with no start place yet carries ${key}`);
   }
   reader.keys(TRANSFER_CHANGE_FIELDS);
@@ -761,6 +790,11 @@ function changeWire(change: EnvoyTransferChange) {
           floor_unknown: change.floor_unknown,
           reason: change.reason,
           topics: [...change.topics],
+          lost: change.lost?.map(({ since, open_start, access_facts }) => ({
+            since,
+            open_start,
+            access_facts,
+          })),
         }),
   };
 }
