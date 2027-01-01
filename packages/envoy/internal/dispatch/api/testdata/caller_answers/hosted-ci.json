@@ -1,5 +1,5 @@
 {
-  "base_commit": "f220b9cdfbeed2c2f52daa4c591f6d8251a89824",
+  "base_commit": "8f9fffe8660c2c850a81a6dcd161b572655e1df6",
   "command": "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -tags testhooks -count=1 -json -run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/tests/routes/ -args -capture-caller-answers -capture-caller-module=hosted-ci",
   "callers": [
     {"id":"none","what":"no credential"},
@@ -37,9 +37,9 @@
     {"id":"daemon","what":"the broker token of the Legion daemon of the request's project: session legion-daemon:<project>, legion-status, acting for alice, named scope [<project>]"}
   ],
   "mounts": [
-{"method":"PUT","pattern":"/api/internal/ci/censuses/{id}","hooks":"off","answers":{}},
-{"method":"PUT","pattern":"/api/internal/ci/censuses/{id}","hooks":"off","projects":"public","answers":{}},
-{"method":"POST","pattern":"/api/internal/ci/facts","hooks":"off","answers":{}},
-{"method":"POST","pattern":"/api/internal/ci/facts","hooks":"off","projects":"public","answers":{}}
+{"method":"PUT","pattern":"/api/internal/ci/censuses/{id}","hooks":"off","answers":{"account-entry":"401 UNAUTHORIZED","approve-only":"401 UNAUTHORIZED","cookie":"401 UNAUTHORIZED","cookie-changed-login":"401 UNAUTHORIZED","daemon":"401 UNAUTHORIZED","daemon-other":"401 UNAUTHORIZED","iap":"401 UNAUTHORIZED","job":"401 UNAUTHORIZED","none":"401 UNAUTHORIZED","outsider":"401 UNAUTHORIZED","personal-noscope":"401 UNAUTHORIZED","personal-person":"401 UNAUTHORIZED","personal-person-approve":"401 UNAUTHORIZED","personal-person-login":"401 UNAUTHORIZED","read-only":"401 UNAUTHORIZED","read-only-cut":"401 UNAUTHORIZED","restricted":"401 UNAUTHORIZED","results":"401 UNAUTHORIZED","service-account-listed":"403 HOSTED_CI_CALLER_REFUSED","service-account-unlisted":"403 HOSTED_CI_CALLER_REFUSED","service-only":"401 UNAUTHORIZED","service-only-login":"401 UNAUTHORIZED","session-none":"401 UNAUTHORIZED","session-other":"401 UNAUTHORIZED","session-own":"401 UNAUTHORIZED","shared":"401 UNAUTHORIZED"}},
+{"method":"PUT","pattern":"/api/internal/ci/censuses/{id}","hooks":"off","projects":"public","answers":{"account-entry":"401 UNAUTHORIZED","approve-only":"401 UNAUTHORIZED","cookie":"401 UNAUTHORIZED","cookie-changed-login":"401 UNAUTHORIZED","daemon":"401 UNAUTHORIZED","daemon-other":"401 UNAUTHORIZED","iap":"401 UNAUTHORIZED","job":"401 UNAUTHORIZED","none":"401 UNAUTHORIZED","outsider":"401 UNAUTHORIZED","personal-noscope":"401 UNAUTHORIZED","personal-person":"401 UNAUTHORIZED","personal-person-approve":"401 UNAUTHORIZED","personal-person-login":"401 UNAUTHORIZED","read-only":"401 UNAUTHORIZED","read-only-cut":"401 UNAUTHORIZED","restricted":"401 UNAUTHORIZED","results":"401 UNAUTHORIZED","service-account-listed":"403 HOSTED_CI_CALLER_REFUSED","service-account-unlisted":"403 HOSTED_CI_CALLER_REFUSED","service-only":"401 UNAUTHORIZED","service-only-login":"401 UNAUTHORIZED","session-none":"401 UNAUTHORIZED","session-other":"401 UNAUTHORIZED","session-own":"401 UNAUTHORIZED","shared":"401 UNAUTHORIZED"}},
+{"method":"POST","pattern":"/api/internal/ci/facts","hooks":"off","answers":{"account-entry":"401 UNAUTHORIZED","approve-only":"401 UNAUTHORIZED","cookie":"401 UNAUTHORIZED","daemon":"401 UNAUTHORIZED","daemon-other":"401 UNAUTHORIZED","none":"401 UNAUTHORIZED","personal-person-approve":"401 UNAUTHORIZED","restricted":"401 UNAUTHORIZED","service-account-listed":"403 HOSTED_CI_CALLER_REFUSED","service-account-unlisted":"403 HOSTED_CI_CALLER_REFUSED","service-only":"401 UNAUTHORIZED","session-none":"401 UNAUTHORIZED","shared":"401 UNAUTHORIZED"}},
+{"method":"POST","pattern":"/api/internal/ci/facts","hooks":"off","projects":"public","answers":{"account-entry":"401 UNAUTHORIZED","job":"401 UNAUTHORIZED","personal-person":"401 UNAUTHORIZED","restricted":"401 UNAUTHORIZED","shared":"401 UNAUTHORIZED"}}
   ]
 }
