@@ -138,7 +138,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	for _, configure := range configureRelay {
 		configure(relays)
 	}
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	d.consumers = delivery
 	rig := startReceiverRigOnHeldLeaseClock(t, d.client.Conn.ConnectedUrl(), machineID, "pod-a", jetStreamDeliveryHandler(config), testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveActive, 10*time.Second)

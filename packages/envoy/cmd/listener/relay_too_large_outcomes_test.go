@@ -45,7 +45,7 @@ func newTooLargeOutcomeRig(t *testing.T, sessionID string, configure ...func(*ou
 	for _, change := range configure {
 		change(counted)
 	}
-	counted.relays.setOwned(true)
+	counted.relays.setOwned(endlessTerm())
 	tooLarge := tooLargeRigOver(t, counted.relayRig, window, sessionID, func(relayedFrame) []string { return nil })
 	received, handover := seriesValue(t, counted.met, receivedOutcome), seriesValue(t, counted.met, handoverReceiptsMetric)
 	if received+handover != 1 {
@@ -212,7 +212,7 @@ func TestAGapCarriedByATooLargeNoticeCountsOneGapNotice(t *testing.T) {
 	registerPastItsStart(t, rig.relayRig, sessionID)
 	window.require(t, rig.consumers, sessionID)
 	_, bandSeq := storeSized(t, rig.relayRig, agent, int(rig.harness.client.Conn.MaxPayload()))
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	rig.awaitStarted(t, sessionID)
 	first, _ := rig.storeEvent(t, agent)
 	second, lastSeq := rig.storeEvent(t, agent)

@@ -35,7 +35,7 @@ const (
 func newRefusalRig(t *testing.T, receipt time.Duration) (*relayRig, *clocktest.Fake) {
 	t.Helper()
 	rig, fake := newRefusalRigUnowned(t, receipt)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	return rig, fake
 }
 
@@ -187,7 +187,7 @@ func TestARefusedFrameWhoseSessionIsHandedOverIsLoggedWithTheReason(t *testing.T
 	requireFrames(t, []relayedFrame{frame}, stored)
 	refuseOnce(t, standIn, frame)
 	fake.Advance(1200 * time.Millisecond)
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 
 	lines := awaitLines(t, rig, refusedFrameEndLine, sessionID, 1)
 	if len(lines) != 1 {
@@ -221,7 +221,7 @@ func TestARefusedFrameWhoseSessionGoesWhileItsRelayPausesIsLoggedWithTheReason(t
 	fake.Advance(relayReceiptWait + 500*time.Millisecond)
 	const paused = "session relay paused: the session answered no frame within the receipt wait; it sends again after the pause backoff, or at once at a registration of the session, or at the edge a role claim, heard after the frame it paused on went out"
 	awaitLines(t, rig, paused, sessionID, 1)
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 
 	lines := awaitLines(t, rig, refusedFrameEndLine, sessionID, 1)
 	if len(lines) != 1 {
@@ -271,7 +271,7 @@ func TestARefusedFrameOfARelayThatEndedOnItsOwnIsLoggedWhenTheSessionLeaves(t *t
 	if lines := linesIn(rig.harness.logs.String(), refusedFrameEndLine, map[string]any{"session_id": sessionID}); len(lines) != 0 {
 		t.Fatalf("the relay of session %s wrote %v as it returned, the session still this listener's; want no line until the session leaves", sessionID, lines)
 	}
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 
 	lines := awaitLines(t, rig, refusedFrameEndLine, sessionID, 1)
 	if len(lines) != 1 {
@@ -352,7 +352,7 @@ func TestARefusedMessageTheRelayCopiesToItsRolesKeptLaneIsLoggedThen(t *testing.
 	requireFrames(t, []relayedFrame{refused}, marker)
 	refuseOnce(t, standIn, refused)
 	fake.Advance(400 * time.Millisecond)
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 
 	lines := awaitLines(t, rig, refusedFrameEndLine, sessionID, 2)
 	if len(lines) != 2 || lines[1]["stream_seq"] != float64(markerSeq) || lines[1]["end"] != "term_ended" {
@@ -490,7 +490,7 @@ func TestARefusalSummaryTheRelayCannotTieToOneAwaitedFrameWritesNoLine(t *testin
 	first, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	second, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	leaveUnconfirmed(t, rig.consumers, sessionID, 2)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, first, second)
 	held, marker := frames[0], frames[1]
@@ -965,7 +965,7 @@ func TestARefusedRoleMessageTheRelayGivesBackKeepsItsEntry(t *testing.T) {
 		}
 		return nil
 	}})
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	sessionID, standIn := startRefusalSession(t, rig, "ses_refused_given_back_")
 	role := "refused-role-" + id.New()
 	claimRoles(t, rig.relays.registry, sessionID, role)
@@ -983,7 +983,7 @@ func TestARefusedRoleMessageTheRelayGivesBackKeepsItsEntry(t *testing.T) {
 	standIn.reply(frame, bus.RelayReplyNak)
 	awaitLines(t, rig, "listener session relay gave a role message back to the server: its role's claim could not be read", sessionID, 1)
 	fake.Advance(600 * time.Millisecond)
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 
 	lines := awaitLines(t, rig, refusedFrameEndLine, sessionID, 1)
 	if len(lines) != 1 {

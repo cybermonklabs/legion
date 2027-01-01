@@ -50,7 +50,7 @@ func (h *holderLoops) start(ctx context.Context) []<-chan struct{} {
 			Known:               d.known,
 			KnownWrites:         d.checkCounters.KnownSessionReapWrites,
 			DeleteConsumer: func(ctx context.Context, sessionID string) {
-				d.consumers.deleteConsumer(ctx, d, sessionID, nil)
+				d.consumers.deleteConsumer(ctx, d, sessionID, nil, nil)
 			},
 		}),
 		d.registry.StartInterestMarkerCollector(ctx, d.client.JS, 5*time.Minute),

@@ -71,7 +71,7 @@ func TestARegistrationAdoptingALateCreatedConsumerReportsTheFailedCreateAndDeliv
 		t.Fatalf("before the send bound, create requests=%d consumer reads=%d; want one original create and one initial planning read", retries.Sent(), confirmation.Sent())
 	}
 
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	rig.awaitRelay(t, sessionID, "have a run while the create is in flight", func(view relayView) bool { return view.owner != "" })
 	ended := rig.ownerOf(t, sessionID)
 	awaitEnded(t, ended)

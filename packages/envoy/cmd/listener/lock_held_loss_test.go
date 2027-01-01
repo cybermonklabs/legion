@@ -116,7 +116,7 @@ func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 		cutMainConnection(t, hold, client)
 		returned := sessionLockLetGo(t, &rig.deps.consumers.locks, client, sessionID, func() {
-			rig.deps.consumers.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil)
+			rig.deps.consumers.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil, nil)
 		})
 		hold.Restore()
 		testwait.Receive(t, "the consumer delete to return", returned)

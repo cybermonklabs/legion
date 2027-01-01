@@ -63,13 +63,13 @@ func (f *failedDeletes) take(n int) []string {
 	return taken
 }
 
-func (m *sessionDelivery) retryFailedDeletes(ctx context.Context, d *listenerDeps) {
+func (m *sessionDelivery) retryFailedDeletes(ctx context.Context, d *listenerDeps, term termFence) {
 	if m == nil || m.consumers == nil || m.grantRefused() {
 		return
 	}
 	names := m.failed.take(sessionConsumerSweepCap)
 	for i, sessionID := range names {
-		if ctx.Err() != nil || m.tryDelete(ctx, d, sessionID, nil) == consumerNotTried {
+		if ctx.Err() != nil || m.tryDelete(ctx, d, sessionID, nil, term) == consumerNotTried {
 			for _, left := range names[i:] {
 				m.failed.keep(left)
 			}
@@ -112,7 +112,7 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 	m.deleteMu.Unlock()
 	go func() {
 		defer m.deletes.Done()
-		m.deleteConsumer(ctx, d, sessionID, nil)
+		m.deleteConsumer(ctx, d, sessionID, nil, nil)
 	}()
 }
 
@@ -203,11 +203,11 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // A listener whose NATS user may not manage session consumers deletes nothing while its refusal
 // episode stands (grantRefused): the delete would be refused, and the episode's one warning has
 // been logged already. Such a delete, and one the server refuses, keeps no name (failedDeletes).
-func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo) bool {
-	return m.tryDelete(ctx, d, sessionID, listed) == consumerDeleted
+func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo, term termFence) bool {
+	return m.tryDelete(ctx, d, sessionID, listed, term) == consumerDeleted
 }
 
-func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo) consumerDelete {
+func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo, term termFence) consumerDelete {
 	if m == nil || m.consumers == nil || m.grantRefused() {
 		return consumerNotTried
 	}
@@ -243,12 +243,26 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		if m.beforeConsumerDelete != nil {
 			m.beforeConsumerDelete(sessionID)
 		}
+		deleteCtx, stopTerm, current := term.hold(locked)
+		if !current {
+			m.logger.Info("session consumer kept: this pod's receive term is over, or another pod may hold the machine's lease; the sweep of the pod holding it next deletes the consumer",
+				slog.String("session_id", sessionID))
+			return consumerNotTried
+		}
 		m.keepSettledPosition(locked, sessionID, evidence)
-		deleted, answered, err := m.consumers.DeleteAnswered(locked, sessionID, listed)
+		deleted, answered, err := m.consumers.DeleteAnswered(deleteCtx, sessionID, listed)
+		cutOff := cutByTerm(err, deleteCtx, ctx)
+		stopTerm()
 		m.settleLateAnswers(locked, sessionID, evidence)
 		if deleted.Deleted {
 			m.outcomes.expired(sessionID, expirySessionGone, deleted.Owed)
 			endedByLapse(sessionID, absent)
+		}
+		if cutOff {
+			m.logger.Info("session consumer delete cut off: this pod's receive term ended, or another pod may hold the machine's lease, before the delete was over; a call it had already sent can still land",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			m.failed.keep(sessionID)
+			return consumerFailed
 		}
 		if m.relockAfterReconnect(ctx, sessionID, &unlock, err) {
 			continue

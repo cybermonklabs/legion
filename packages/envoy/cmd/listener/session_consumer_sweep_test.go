@@ -276,7 +276,7 @@ func watchConsumerLists(t *testing.T, conn *natsgo.Conn) *listWire {
 func (w *listWire) through(delivery *sessionDelivery, inbox string) consumerLists {
 	w.t.Helper()
 	mark := w.mark + "." + id.New()
-	if err := delivery.consumers.Publish(testwait.Context(w.t), &natsgo.Msg{Subject: mark}); err != nil {
+	if err := delivery.consumers.Publish(testwait.Context(w.t), &natsgo.Msg{Subject: mark}, nil); err != nil {
 		w.t.Fatalf("publish the wire's mark on the session-consumer connection: %v", err)
 	}
 	for {
@@ -375,7 +375,7 @@ func TestTheSweepListsNoConsumerWhileEverySessionLives(t *testing.T) {
 		rig.register(t, fmt.Sprintf("ses_sweep_lives_%d", i+1))
 		relays := rig.startRelays(t, machineID)
 		loop := rig.startLoop(t, clk)
-		relays.setOwned(true)
+		relays.setOwned(endlessTerm())
 		rig.awaitTermList(t)
 		listeners = append(listeners, listener{rig: rig, loop: loop})
 	}
@@ -416,7 +416,7 @@ func TestTheSweepsFirstPassUsesTheListOfTheDurableBinding(t *testing.T) {
 	loop := rig.startLoop(t, newSweepLoopClock())
 	before := wire.through(rig.deps.consumers, rig.inbox)
 
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	rig.awaitTermList(t)
 	loop.intervals(t, 1)
 
@@ -495,7 +495,7 @@ func TestTheSweepKeepsItsCauseAfterIncompleteStartupAndPassLists(t *testing.T) {
 		Offline: map[string]string{infos[1].Name: "consumer peers offline"},
 	})
 	relays := rig.startRelays(t, "test-machine")
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	testwait.Eventually(t, "the relays to hand over their partial startup list", func() bool {
 		rig.sweep.mu.Lock()
 		defer rig.sweep.mu.Unlock()
@@ -788,7 +788,7 @@ func TestAFailedConsumerDeleteIsTriedAgainByNameWithNoList(t *testing.T) {
 		failDeletes(t, rig, func() {
 			reaped := rig.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
 				DeleteConsumer: func(ctx context.Context, sessionID string) {
-					rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil)
+					rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil, nil)
 				},
 			})
 			if reaped != 2 {
@@ -836,7 +836,7 @@ func TestAFailedConsumerDeleteIsTriedAgainByNameWithNoList(t *testing.T) {
 		reaping.now.advance(sweepLapse)
 		reaped := reaping.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
 			DeleteConsumer: func(ctx context.Context, sessionID string) {
-				reaping.deps.consumers.deleteConsumer(ctx, reaping.deps, sessionID, nil)
+				reaping.deps.consumers.deleteConsumer(ctx, reaping.deps, sessionID, nil, nil)
 			},
 		})
 		if reaped != 2 {
@@ -1045,13 +1045,13 @@ func TestTheHolderStopsObservingSessionEndsWhenItsTermEnds(t *testing.T) {
 		}
 	}
 	remove("ses_hook_active")
-	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps)
+	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps, nil)
 	holder.requireNoConsumer(t, "ses_hook_active")
 
 	stop()
 	stop()
 	remove("ses_hook_stopped")
-	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps)
+	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps, nil)
 	holder.requireConsumer(t, "ses_hook_stopped")
 }
 
@@ -1093,7 +1093,7 @@ func TestAFailedReceiveBeginRemovesItsSessionEndHooks(t *testing.T) {
 		t.Fatalf("delete the later registration: %v", err)
 	}
 	testwait.Receive(t, "the failed beginner's copy to read the later removal", ended)
-	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps)
+	holder.deps.consumers.retryFailedDeletes(testwait.Context(t), holder.deps, nil)
 	holder.requireConsumer(t, sessionID)
 }
 
@@ -1173,7 +1173,7 @@ func TestAListenerThatNeverHeldTheConsumerGrantKeepsNoObservedDelete(t *testing.
 	if names := kept(); len(names) != 0 {
 		t.Fatalf("the listener that never held the grant kept %v for its retry by name, want none", names)
 	}
-	observing.deps.consumers.retryFailedDeletes(testwait.Context(t), observing.deps)
+	observing.deps.consumers.retryFailedDeletes(testwait.Context(t), observing.deps, nil)
 	if made := calls.Load(); made != 0 {
 		t.Fatalf("the retry by name of the listener that never held the grant made %d consumer calls, want none", made)
 	}
@@ -1390,7 +1390,7 @@ func TestTheSweepDeletesTheConsumerOfASessionThatAListenerWithoutTheGrantReaped(
 
 	reaped := reaping.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
 		DeleteConsumer: func(ctx context.Context, sessionID string) {
-			reaping.deps.consumers.deleteConsumer(ctx, reaping.deps, sessionID, nil)
+			reaping.deps.consumers.deleteConsumer(ctx, reaping.deps, sessionID, nil, nil)
 		},
 	})
 
@@ -1494,7 +1494,7 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		rig.requireNoConsumer(t, lapsing)
 		requireLapsedLines(t, lines, lapsing, "once the pass deleted the consumer", 1)
 		rig.sweep.lapsed(lapsing)
-		if got := rig.deps.consumers.tryDelete(ctx, rig.deps, lapsing, nil); got != consumerDeleted {
+		if got := rig.deps.consumers.tryDelete(ctx, rig.deps, lapsing, nil, nil); got != consumerDeleted {
 			t.Fatalf("the second delete of the consumer of %s came to %d, want it found gone", lapsing, got)
 		}
 		rig.sweep.pass(ctx)
@@ -1512,10 +1512,10 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		consumers.SetDeleteSendFault(nil)
 		rig.requireConsumer(t, lapsing)
 		requireLapsedLines(t, lines, lapsing, "after the pass whose delete failed", 0)
-		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
+		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps, nil)
 		rig.requireNoConsumer(t, lapsing)
 		requireLapsedLines(t, lines, lapsing, "once the retry by name deleted the consumer", 1)
-		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
+		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps, nil)
 		rig.sweep.pass(ctx)
 		requireLapsedLines(t, lines, lapsing, "after another retry and a pass", 1)
 	})
@@ -1534,14 +1534,14 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		})
 		rig.sweep.pass(ctx)
 		rig.requireConsumer(t, lapsing)
-		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
+		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps, nil)
 		rig.requireConsumer(t, lapsing)
 		requireLapsedLines(t, lines, lapsing, "after the pass's and the retry's failed deletes", 0)
 		rig.sweep.lapsed(other)
 		rig.sweep.pass(ctx)
 		rig.requireNoConsumer(t, lapsing)
 		requireLapsedLines(t, lines, lapsing, "once the second pass deleted the consumer", 1)
-		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
+		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps, nil)
 		rig.sweep.pass(ctx)
 		requireLapsedLines(t, lines, lapsing, "after another retry and a pass", 1)
 	})
@@ -1578,7 +1578,7 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 			_, err := js.UpdateStream(&refusing, natsgo.Context(ctx))
 			return err
 		})
-		if got := consumers.tryDelete(ctx, rig.deps, lapsing, nil); got != consumerFailed {
+		if got := consumers.tryDelete(ctx, rig.deps, lapsing, nil, nil); got != consumerFailed {
 			t.Fatalf("the delete of %s whose clear the bucket refused came to %d, want it failed", lapsing, got)
 		}
 		requireLapsedLines(t, lines, lapsing, "once the delete took the consumer and its clear was refused", 1)
@@ -1593,7 +1593,7 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		if err := rig.harness.sessions.Delete(ctx, lapsing); err != nil {
 			t.Fatal(err)
 		}
-		consumers.deleteConsumer(ctx, rig.deps, lapsing, nil)
+		consumers.deleteConsumer(ctx, rig.deps, lapsing, nil, nil)
 		if held := consumersOf(t, admin, lapsing); len(held) != 0 {
 			t.Fatalf("UNKNOWN: after the delete of its new current the stream holds %v of %s, want none", held, lapsing)
 		}
@@ -1651,7 +1651,7 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		rig.requireNoConsumer(t, lapsing)
 		lapsed := map[eventline.SessionEndHow]int{eventline.SessionEndLapsed: 1}
 		lines.RequireSessionEnds(t, lapsing, "once the stop's delete took the consumer", lapsed)
-		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
+		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps, nil)
 		rig.sweep.pass(ctx)
 		lines.RequireSessionEnds(t, lapsing, "after a retry and a pass", lapsed)
 	})
@@ -1681,7 +1681,7 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		rig.requireNoConsumer(t, lapsing)
 		ended := map[eventline.SessionEndHow]int{eventline.SessionEndLapsed: 1, eventline.SessionEndCleanStop: 1}
 		lines.RequireSessionEnds(t, lapsing, "once the later registration's stop took its consumer", ended)
-		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
+		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps, nil)
 		rig.sweep.pass(ctx)
 		lines.RequireSessionEnds(t, lapsing, "after a retry and a pass", ended)
 	})
@@ -1757,6 +1757,6 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		stoppedRecord(t, func(ctx context.Context, _, other *sweepRig) { other.sweep.pass(ctx) })
 	})
 	t.Run("a stopped record whose consumer the retry takes", func(t *testing.T) {
-		stoppedRecord(t, func(ctx context.Context, rig, _ *sweepRig) { rig.deps.consumers.retryFailedDeletes(ctx, rig.deps) })
+		stoppedRecord(t, func(ctx context.Context, rig, _ *sweepRig) { rig.deps.consumers.retryFailedDeletes(ctx, rig.deps, nil) })
 	})
 }

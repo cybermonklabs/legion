@@ -641,7 +641,7 @@ func (r *durableReceiver) begin(termCtx context.Context, subject string, hold ti
 	}
 	r.term, r.state = t, receiveActive
 	r.mu.Unlock()
-	r.relays.setOwned(true)
+	r.relays.setOwned(&relayTerm{ctx: termCtx})
 	go t.handle(r)
 	go t.keepAlive(r.timing.inProgressEvery)
 	return nil

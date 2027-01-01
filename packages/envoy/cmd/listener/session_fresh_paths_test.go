@@ -66,7 +66,7 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	}
 	pullCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	pull, err := delivery.consumers.Pull(pullCtx, sessionID, first)
+	pull, err := delivery.consumers.Pull(pullCtx, sessionID, first, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	if err := msg.Ack(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pull.Release(pullCtx); err != nil {
+	if _, err := pull.Release(pullCtx, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the server to apply the first message's ack before the relay restarts", func() bool {
@@ -103,7 +103,7 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	if again == first {
 		t.Fatalf("the registration after the loss kept %s, which the server no longer holds", first)
 	}
-	pull, err = delivery.consumers.Pull(pullCtx, sessionID, again)
+	pull, err = delivery.consumers.Pull(pullCtx, sessionID, again, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 	ctx := testwait.Context(t)
 	first := rig.store(t, subject)
 	current, _ := freshSessionRecord(t, admin, sessionID)
-	pull, err := rig.consumers.Pull(ctx, sessionID, current.Current)
+	pull, err := rig.consumers.Pull(ctx, sessionID, current.Current, nil)
 	if err != nil {
 		t.Fatalf("pull the consumer of %s: %v", sessionID, err)
 	}
@@ -155,7 +155,7 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 	if err := msg.Ack(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pull.Release(ctx); err != nil {
+	if _, err := pull.Release(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Until(t, "the server to apply the first message's ack before the relay runs", func() (string, bool) {
@@ -413,7 +413,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 				if sweep != nil {
 					t.Fatal("an edge listener got a sweep; want none, since it runs no pass")
 				}
-				delivery.retryFailedDeletes(ctx, nil)
+				delivery.retryFailedDeletes(ctx, nil, nil)
 			} else {
 				sweep.pass(ctx)
 			}
@@ -558,7 +558,7 @@ func TestAConsumerDeleteCountsPerformedExpiryEvenWhenSelectionClearFails(t *test
 				return err
 			})
 			t.Cleanup(func() { delivery.consumers.SetDeleteAnswerFault(nil) })
-			if gone := delivery.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil); gone {
+			if gone := delivery.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil, nil); gone {
 				t.Fatal("a delete with an error was reported successful")
 			}
 			if !faultReached || len(consumersOf(t, admin, sessionID)) != 0 || !strings.Contains(rig.harness.logs.String(), "session consumer delete failed") {
@@ -572,7 +572,7 @@ func TestAConsumerDeleteCountsPerformedExpiryEvenWhenSelectionClearFails(t *test
 					t.Fatal(err)
 				}
 			}
-			if !delivery.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil) {
+			if !delivery.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil, nil) {
 				t.Fatal("the retry did not clear the selection of the absent consumer")
 			}
 			requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeExpired): row.want, expirySeries(expirySessionGone): row.want})

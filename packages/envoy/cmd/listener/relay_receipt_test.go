@@ -23,7 +23,7 @@ func newReceiptRelayRig(t *testing.T, seam func(next func(context.Context, strin
 	if seam != nil {
 		rig.relays.cfg.publishDeadLetter = seam(rig.relays.cfg.publishDeadLetter)
 	}
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	return rig
 }
 
@@ -68,7 +68,7 @@ func TestADoneForARetainedProbeSendsTheRoleReceipt(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_relay_receipt_probe", "relay-receipt-probe", "legion-outbox:26"
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
@@ -125,7 +125,7 @@ func checkRetainedProbeReceiptRetry(t *testing.T, nakLag time.Duration) {
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
 	rig.relays.nakDelay = firstDelay
 	rig.relays.cfg.publishDeadLetter = countingPublish(&calls, 1)(rig.relays.cfg.publishDeadLetter)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
@@ -460,7 +460,7 @@ func TestADoneDuringTheProbesClaimReadKeepsTheReceiptRetry(t *testing.T) {
 	var calls atomic.Int32
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
 	rig.relays.cfg.publishDeadLetter = countingPublish(&calls, 1)(rig.relays.cfg.publishDeadLetter)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
@@ -541,7 +541,7 @@ func TestARetainedProbePublishesItsReceiptWithinTheIncarnationReadBudget(t *test
 		}
 		return publish(ctx, subject, item, id)
 	}
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
@@ -621,7 +621,7 @@ func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *tes
 			rig, fake := newRelayRigUnownedOnFakeClock(t)
 			var publishes atomic.Int32
 			rig.relays.cfg.publishDeadLetter = countingPublish(&publishes, 0)(rig.relays.cfg.publishDeadLetter)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			session := startSessionStandIn(t, rig.url, holder, nil)
 			rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 			ctx := testwait.Context(t)
@@ -670,7 +670,7 @@ func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *tes
 			send := func(gap bool, reason bus.RelayGapReason) relayedFrame {
 				t.Helper()
 				frame := &relayFrame{streamID: frameStream, gap: gap, gapReason: reason, reply: whole.msg.Reply}
-				if err := rig.relays.sendFrame(ctx, run, msg, frame); err != nil {
+				if err := rig.relays.sendFrame(ctx, run, msg, frame, nil); err != nil {
 					t.Fatalf("send the frame again, gap mark %t: %v", gap, err)
 				}
 				return session.receive(t, 1)[0]

@@ -82,7 +82,7 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 	if err := conn.FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush the restored connection after the inbox was removed: %v", err)
 	}
-	returned, err := pull.Release(context.Background())
+	returned, err := pull.Release(context.Background(), nil)
 	t.Logf("Release after link restore: returned=%d err=%v (stored=%v)", returned, err, stored)
 	if err == nil {
 		again := pullSession(t, consumers, session)

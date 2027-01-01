@@ -157,7 +157,7 @@ func TestAPullTakesAllThatARestartPutBackThoughTheConsumerNowTakesFewer(t *testi
 	}
 	later := publishStored(t, owner, agent, "stored after the restart")
 	tap := tapRequests(t, consumerAPI("MSG.NEXT", start.Name))
-	pull, err := consumers.Pull(ctx, session, start.Name, PullRequeued(start.Requeued))
+	pull, err := consumers.Pull(ctx, session, start.Name, nil, PullRequeued(start.Requeued))
 	if err != nil {
 		t.Fatalf("pull what the restart put back: %v", err)
 	}

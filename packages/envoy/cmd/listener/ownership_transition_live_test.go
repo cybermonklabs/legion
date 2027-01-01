@@ -54,11 +54,11 @@ func ownershipTimingRows(t *testing.T) {
 			requests := &ownershipPullEvents{requests: make(chan bus.PullRequest, 64)}
 			rig.deps.consumers.consumers.SetPullObserver(requests)
 			gate := newLoopGate(t, rig.relays)
-			rig.relays.setOwned(false)
+			rig.relays.clearOwned(nil)
 			if rig.relays.ownershipLost || ownershipLines(rig, false) != 0 {
 				t.Error("a repeated false while unowned latched a loss or logged a transition")
 			}
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			const sessionID = "ses_ownership_timing"
 			standIn, open := rig.openReceipt(t, sessionID)
 			old, _ := rig.relayOf(sessionID)
@@ -72,7 +72,11 @@ func ownershipTimingRows(t *testing.T) {
 			standIn.silent.Store(true)
 			gate.holdLoop(t, rig.relays)
 			for _, owned := range row.flips {
-				rig.relays.setOwned(owned)
+				if owned {
+					rig.relays.setOwned(endlessTerm())
+				} else {
+					rig.relays.clearOwned(nil)
+				}
 			}
 			rig.relays.eventsMu.Lock()
 			lost := rig.relays.ownershipLost

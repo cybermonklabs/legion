@@ -297,7 +297,7 @@ func startRolledSession(t *testing.T, uri, oldURI string) *rolledSession {
 		next: newRelayRigUnownedOn(t, relayRigClient(t, uri), uri, relayPauseFirst, relayPauseMax),
 	}
 	rolled.standIn = startSessionStandIn(t, uri, rolled.id, answerDone)
-	rolled.old.relays.setOwned(true)
+	rolled.old.relays.setOwned(endlessTerm())
 	registered := rolled.old.subscribe(t, consumerRegistration(rolled.id, "epoch-1"))
 	if registered.Delivery == nil || registered.Delivery.StreamID == "" {
 		t.Fatalf("registration answered %s, want a consumer delivery with a stream id", registered.raw)
@@ -514,7 +514,7 @@ func TestTwoBuildsTheOldBuildsLinkDropDoublesNoMessage(t *testing.T) {
 			if subject := next.requireReceivesWhereTheDurableDelivers(t); subject == old.binding.Subject {
 				t.Errorf("the durable still delivers to %q, the subject the old build is subscribed on", subject)
 			}
-			rolled.old.relays.setOwned(false)
+			rolled.old.relays.clearOwned(nil)
 			if !rolled.old.relays.runs.wait(testwait.Context(t)) {
 				t.Fatalf("the old build's relay of %s did not exit after losing ownership", rolled.id)
 			}

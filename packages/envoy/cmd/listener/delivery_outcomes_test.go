@@ -145,7 +145,7 @@ func newOutcomeRigOnAStillBus(t *testing.T, url, deliveryURL string) *outcomeRig
 func startOutcomeRig(t *testing.T) *outcomeRig {
 	t.Helper()
 	rig := newOutcomeRig(t)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	return rig
 }
 
@@ -383,7 +383,7 @@ func TestANakedRetryIsNoRedelivery(t *testing.T) {
 	t.Parallel()
 	rig := newOutcomeRig(t)
 	rig.relays.nakDelay = 20 * time.Millisecond
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_outcome_nak"
 	var naked atomic.Bool
 	standIn := startSessionStandIn(t, rig.url, sessionID, func(frame relayedFrame) []string {
@@ -427,7 +427,7 @@ func TestAReceiptAtOrBelowTheHandOverSequenceCountsApart(t *testing.T) {
 	freshItem, freshSeq := storeAs(t, rig.relayRig, fresh, "done-")
 	deliveredItem, deliveredSeq := storeAs(t, rig.relayRig, delivered, "done-")
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, delivered, fixedConsumerName(t, delivered))
+	pull, err := rig.consumers.Pull(ctx, delivered, fixedConsumerName(t, delivered), nil)
 	if err != nil {
 		t.Fatalf("pull the consumer of %s: %v", delivered, err)
 	}
@@ -438,7 +438,7 @@ func TestAReceiptAtOrBelowTheHandOverSequenceCountsApart(t *testing.T) {
 	awaitAckState(t, rig.consumers, delivered, 1, 0)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, delivered)
 
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	requireFrames(t, freshIn.receive(t, 1), freshItem)
 	requireFrames(t, deliveredIn.receive(t, 1), deliveredItem)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
@@ -586,7 +586,7 @@ func lapse(rig *outcomeRig, clock *stateClock) {
 func TestANewRelayCountsAnEarlierRelaysReceiptApart(t *testing.T) {
 	t.Parallel()
 	rig, clock := sessionClockRig(t)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_outcome_new_relay"
 	standIn, first := rig.openReceipt(t, sessionID)
 	ended, _ := rig.relayOf(sessionID)
@@ -685,7 +685,7 @@ func TestACompletedReceiptIsNotOpen(t *testing.T) {
 	run := rig.runOf(t, frame)
 	standIn.reply(frame, bus.RelayReplyDone)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1, openReceiptsMetric: 0})
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	awaitEnded(t, run)
 	testwait.Until(t, "the relay of "+sessionID+" to end", func() ([]string, bool) {
 		ids := rig.relayIDs(sessionID)
@@ -768,7 +768,7 @@ func TestARelayEndCountsItsOpenReceiptsAndARunEndDoesNot(t *testing.T) {
 				c.rig = newOutcomeRig(t)
 			}
 			c.gate = newLoopGate(t, c.rig.relays)
-			c.rig.relays.setOwned(true)
+			c.rig.relays.setOwned(endlessTerm())
 			c.standIn, c.open = c.rig.openReceipt(t, c.sessionID)
 			before, _ := c.rig.relayOf(c.sessionID)
 			row.end(t, c)
@@ -809,7 +809,7 @@ func relayEndRows() []relayEndRow {
 		{name: "binding_lost while the run is live", ends: true,
 			end: func(t *testing.T, c relayEndCase) {
 				run := c.rig.runOf(t, c.open)
-				c.rig.relays.setOwned(false)
+				c.rig.relays.clearOwned(nil)
 				awaitEnded(t, run)
 			}},
 		{name: "listener_stopping after the run returned", ends: true,
@@ -820,7 +820,7 @@ func relayEndRows() []relayEndRow {
 		{name: "binding_lost after the run returned", ends: true,
 			end: func(t *testing.T, c relayEndCase) {
 				returnRun(t, c)
-				c.rig.relays.setOwned(false)
+				c.rig.relays.clearOwned(nil)
 			}},
 		{name: "the run's own check answers not_ours", ends: true,
 			end: func(t *testing.T, c relayEndCase) {
@@ -906,7 +906,7 @@ func relayEndRowsBeyondTheTable(t *testing.T) {
 		t.Cleanup(client.Close)
 		consumerRig := newSessionConsumerRigWithConnections(t, client, url, proxy.URL(), nil, []bus.ConnectOption{bus.WithPromptReconnect()})
 		rig := outcomeRigOver(startUnownedRelayRig(t, consumerRig, url, nil))
-		rig.relays.setOwned(true)
+		rig.relays.setOwned(endlessTerm())
 		const sessionID = "ses_outcome_end_reconnect"
 		standIn, open := rig.openReceipt(t, sessionID)
 		before, _ := rig.relayOf(sessionID)
@@ -961,7 +961,7 @@ func TestAStopAllEndsARelayWhoseRunHadReturned(t *testing.T) {
 		name string
 		stop func(t *testing.T, rig *outcomeRig)
 	}{
-		{"the binding's loss", func(t *testing.T, rig *outcomeRig) { rig.relays.setOwned(false) }},
+		{"the binding's loss", func(t *testing.T, rig *outcomeRig) { rig.relays.clearOwned(nil) }},
 		{"the listener's stop", stopOutcomeRelays},
 	} {
 		t.Run(stop.name, func(t *testing.T) {
@@ -986,7 +986,7 @@ func TestAStopAllEndsALiveRelayOnceAtItsRunsExit(t *testing.T) {
 		name string
 		stop func(t *testing.T, rig *outcomeRig)
 	}{
-		{"the binding's loss", func(t *testing.T, rig *outcomeRig) { rig.relays.setOwned(false) }},
+		{"the binding's loss", func(t *testing.T, rig *outcomeRig) { rig.relays.clearOwned(nil) }},
 		{"the listener's stop", stopOutcomeRelays},
 	} {
 		t.Run(stop.name, func(t *testing.T) {
@@ -1011,7 +1011,7 @@ func TestARunAfterItsRelayEndedStartsANewRelay(t *testing.T) {
 	t.Parallel()
 	rig := newOutcomeRig(t)
 	gate := newLoopGate(t, rig.relays)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_outcome_after_end"
 	standIn, open := rig.openReceipt(t, sessionID)
 	ended, _ := rig.relayOf(sessionID)
@@ -1049,7 +1049,7 @@ func TestAReceiptForAForgottenTokenCountsOnceAndAcksNothing(t *testing.T) {
 	t.Parallel()
 	rig := newOutcomeRig(t)
 	_, lines := withRelayLog(t, rig)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_outcome_forgotten"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
@@ -1143,7 +1143,7 @@ func TestAPauseProbeKeepsItsTokenLiveAndCountsEachResend(t *testing.T) {
 	t.Parallel()
 	rig := newOutcomeRig(t)
 	_, lines := withRelayLog(t, rig)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_outcome_probe"
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.register(t, sessionID)
@@ -1239,7 +1239,7 @@ func TestAProbeExitEndsItsRelayForTheReasonItsOwnLookupGave(t *testing.T) {
 				}
 			}
 			gate := newLoopGate(t, rig.relays)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			const sessionID = "ses_outcome_probe_exit"
 			standIn, open := rig.openReceipt(t, sessionID)
 			before, _ := rig.relayOf(sessionID)
@@ -1390,7 +1390,7 @@ func TestARunEndsForTheCauseThatDecidedItFirst(t *testing.T) {
 			moveElsewhere(t, o.rig, o.sessionID)
 			o.probeGoes()
 			o.requireAnswer(t, relayCancelNotOurs)
-			o.rig.relays.setOwned(false)
+			o.rig.relays.clearOwned(nil)
 			o.gate.release()
 			o.stopped(t)
 		}},
@@ -1402,7 +1402,7 @@ func TestARunEndsForTheCauseThatDecidedItFirst(t *testing.T) {
 			moveElsewhere(t, o.rig, o.sessionID)
 			o.rig.fake.Set(nakUntil)
 			o.requireAnswer(t, relayCancelNotOurs)
-			o.rig.relays.setOwned(false)
+			o.rig.relays.clearOwned(nil)
 			o.gate.release()
 			o.stopped(t)
 		}},
@@ -1457,7 +1457,7 @@ func TestARunEndsForTheCauseThatDecidedItFirst(t *testing.T) {
 				o.probing <- struct{}{}
 				<-probeGoes
 			}
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			standIn, open := rig.openReceipt(t, o.sessionID)
 			o.standIn = standIn
 			before, _ := rig.relayOf(o.sessionID)
@@ -1495,7 +1495,7 @@ func TestARepeatedRefusalOfOneMessageCountsOnce(t *testing.T) {
 	}
 	rig := outcomeRigOver(newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant))
 	rig.relays.nakDelay = 20 * time.Millisecond
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_outcome_refused_again"
 	socket := socketOver(t, rig.relayRig, sessionID, []string{"PRIV"})
 	copies := forwardToSocket(t, rig.relayRig, sessionID, socket)
@@ -1673,7 +1673,7 @@ func consumerInfoReads(t *testing.T, rig *outcomeRig, sessionID string) func() i
 	}
 	return func() int {
 		t.Helper()
-		if err := rig.deps.consumers.consumers.Publish(testwait.Context(t), &natsgo.Msg{Subject: marker}); err != nil {
+		if err := rig.deps.consumers.consumers.Publish(testwait.Context(t), &natsgo.Msg{Subject: marker}, nil); err != nil {
 			t.Fatalf("send the count's marker on the session-consumer connection: %v", err)
 		}
 		if _, err := markers.NextMsgWithContext(testwait.Context(t)); err != nil {
@@ -1702,7 +1702,7 @@ func TestAnInterleavedSessionsDoneRangesShrinkWithinOnePassAtAFullRegistrationsF
 	t.Parallel()
 	url := testnats.URL(t)
 	rig := newOutcomeRigOnAStillBus(t, url, url)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const odd, even, completions = "ses_floor_odd", "ses_floor_even", 8
 	oddIn := startSessionStandIn(t, rig.url, odd, answerByPrefix)
 	evenIn := startSessionStandIn(t, rig.url, even, answerByPrefix)
@@ -1805,7 +1805,7 @@ func TestARelayWhoseCompletionsInterleaveKeepsItsDoneRangesWithinTheBound(t *tes
 	url := testnats.URL(t)
 	rig := newOutcomeRigOnAStillBus(t, url, url)
 	rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, interval
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
@@ -1888,7 +1888,7 @@ func TestTheAnsweredRangesBetweenRemovedMessagesAreHeldToTheBound(t *testing.T) 
 	url := testnats.URL(t)
 	rig := newOutcomeRigOnAStillBus(t, url, url)
 	rig.relays.doneRangesBound = bound
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
@@ -2018,7 +2018,7 @@ func TestAFloorReadAnsweredForAConsumerMadeSinceItBeganOffersNothing(t *testing.
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+name)
 	rig := newOutcomeRigOnAStillBus(t, url, relay.URL())
 	rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, time.Minute
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
 	started := rig.awaitStarted(t, sessionID)
@@ -2435,7 +2435,7 @@ func TestARelaysEndDropsItsIdentityRecord(t *testing.T) {
 	if owed := seriesValue(t, rig.met, owedSeries(recipientLive)); owed < time.Minute.Seconds() {
 		t.Fatalf("%s = %g while the relay owes two messages, the older a minute old on its clock, want at least 60", owedSeries(recipientLive), owed)
 	}
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	awaitEnded(t, run)
 	awaitCounts(t, rig.met, outcomeCounts{openReceiptsTotalMetric: 1, openReceiptsMetric: 0, awaitingReceiptMetric: 0, owedSeries(recipientLive): 0})
 	rig.relays.framesMu.Lock()
@@ -2550,7 +2550,7 @@ func TestConnectionProbesAreNotCountedAsSent(t *testing.T) {
 func TestALapsedRecordWhoseConsumerStaysCountsNoExpiry(t *testing.T) {
 	t.Parallel()
 	rig, clock := sessionClockRig(t)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_outcome_lapsed"
 	_, open := rig.openReceipt(t, sessionID)
 	run := rig.runOf(t, open)
@@ -2586,7 +2586,7 @@ func TestEveryConsumerDeleteCountsWhatItsConsumerOwed(t *testing.T) {
 		}, owed},
 		{"the reaper", func(t *testing.T, rig *sweepRig, sessionID string) {
 			rig.now.advance(sweepLapse)
-			if !rig.deps.consumers.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil) {
+			if !rig.deps.consumers.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil, nil) {
 				t.Fatalf("the reaper's delete of %s's consumer deleted nothing", sessionID)
 			}
 		}, owed},
@@ -2595,7 +2595,7 @@ func TestEveryConsumerDeleteCountsWhatItsConsumerOwed(t *testing.T) {
 			rig.sweep.pass(testwait.Context(t))
 		}, owed},
 		{"a delete that found no consumer", func(t *testing.T, rig *sweepRig, _ string) {
-			if !rig.deps.consumers.deleteConsumer(testwait.Context(t), rig.deps, "ses_outcome_never_registered", nil) {
+			if !rig.deps.consumers.deleteConsumer(testwait.Context(t), rig.deps, "ses_outcome_never_registered", nil, nil) {
 				t.Fatal("a delete of a session with no consumer did not go through")
 			}
 		}, 0},
@@ -2980,7 +2980,7 @@ func socketRefusal(t *testing.T) (*outcomeRig, <-chan *natsgo.Msg) {
 		t.Fatalf("the edge's grant: %v", err)
 	}
 	rig := outcomeRigOver(newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant))
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_outcome_socket"
 	frames := forwardToSocket(t, rig.relayRig, sessionID, socketOver(t, rig.relayRig, sessionID, []string{"PRIV"}))
 	rig.register(t, sessionID)
@@ -3071,7 +3071,7 @@ func TestTheLossLatchEndsEachOldRelayOnceBeforeOneLoopDrain(t *testing.T) {
 	coalesced := func(t *testing.T, returned bool, flips []bool) {
 		rig := newOutcomeRig(t)
 		gate := newLoopGate(t, rig.relays)
-		rig.relays.setOwned(true)
+		rig.relays.setOwned(endlessTerm())
 		const sessionID = "ses_outcome_latch"
 		standIn, open := rig.openReceipt(t, sessionID)
 		standIn.silent.Store(true)
@@ -3082,7 +3082,11 @@ func TestTheLossLatchEndsEachOldRelayOnceBeforeOneLoopDrain(t *testing.T) {
 		}
 		gate.holdLoop(t, rig.relays)
 		for _, owned := range flips {
-			rig.relays.setOwned(owned)
+			if owned {
+				rig.relays.setOwned(endlessTerm())
+			} else {
+				rig.relays.clearOwned(nil)
+			}
 		}
 		rig.relays.eventsMu.Lock()
 		lost := rig.relays.ownershipLost
@@ -3112,7 +3116,7 @@ func TestTheLossLatchEndsEachOldRelayOnceBeforeOneLoopDrain(t *testing.T) {
 		t.Parallel()
 		rig := newOutcomeRig(t)
 		gate := newLoopGate(t, rig.relays)
-		rig.relays.setOwned(true)
+		rig.relays.setOwned(endlessTerm())
 		const sessionID = "ses_outcome_latch_repeated"
 		_, open := rig.openReceipt(t, sessionID)
 		run := rig.runOf(t, open)
@@ -3122,13 +3126,13 @@ func TestTheLossLatchEndsEachOldRelayOnceBeforeOneLoopDrain(t *testing.T) {
 			defer rig.relays.eventsMu.Unlock()
 			return rig.relays.ownershipChanged, rig.relays.ownershipLost
 		}
-		rig.relays.setOwned(true)
+		rig.relays.setOwned(endlessTerm())
 		if changed, lost := latch(); changed || lost || ownershipLines(rig, true) != 1 {
 			t.Fatalf("a repeated true marked changed %t and lost %t and wrote %d lines relaying true, want neither and the one line of the first gain", changed, lost, ownershipLines(rig, true))
 		}
 		gate.release()
-		rig.relays.setOwned(false)
-		rig.relays.setOwned(false)
+		rig.relays.clearOwned(nil)
+		rig.relays.clearOwned(nil)
 		awaitEnded(t, run)
 		awaitCounts(t, rig.met, outcomeCounts{openReceiptsTotalMetric: 1, openReceiptsMetric: 0})
 		if lines := ownershipLines(rig, false); lines != 1 {
