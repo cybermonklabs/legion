@@ -987,14 +987,10 @@ session whose requests reach more than one pod can send more than the rate in al
 refuses a rate outside 1 to 60000, a burst below 1 and a burst with no rate, each by name, before
 it registers a resource, and `clusterOnly` refuses both inputs by name.
 
-`consumerNames` and `replaceUnderHold` prepare a replacement under the writer hold
-(writer hold update rule):
-`consumerNames`, `fixed` or `fresh`, is `ENVOY_CONSUMER_NAMES` on the app's `envoy-dispatch` and
-the listener's `envoy-listener`, the two containers that create JetStream consumers, rendered only
-when it is set. `replaceUnderHold`, `false` by default, recreates the app's and the listener's
-Deployments at any replica count and lets the apply finish without waiting for them; the front door
-keeps its own strategy. The component refuses a `consumerNames` other than `fixed` or `fresh` by
-name before it registers a resource, and `clusterOnly` refuses both inputs by name.
+`replaceUnderHold`, `false` by default, prepares a replacement under the writer hold
+(writer hold update rule): it recreates the app's and the listener's Deployments at any replica
+count and lets the apply finish without waiting for them; the front door keeps its own strategy.
+`clusterOnly` refuses the input by name.
 
 `sourceCheck`, `false` by default, sets `ENVOY_LISTENER_SOURCE_CHECK=true` on the listener alone when enabled.
 It enables the publisher-source and stored-topic checks and rolls the listener when changed.
@@ -1725,8 +1721,8 @@ Autopilot's bounds for the app pod (above), a `pprofPort` outside 1-65535 or on 
 already binds (above), a `replicas`,
 `frontDoorReplicas` or `listenerReplicas` below 1, a
 `natsReplicas` outside 1 to 5 or a `streamMaxBytes` below 1, a `senderMessagesPerMinute` outside
-1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `consumerNames`
-other than `fixed` or `fresh`, a `roleDelivery` other than `listener` or `service`, a `priorityClassName` that is empty, not a DNS subdomain or a
+1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`,
+a `roleDelivery` other than `listener` or `service`, a `priorityClassName` that is empty, not a DNS subdomain or a
 `system-` class, an
 `appPdbMinAvailable`, `frontDoorPdbMinAvailable` or `listenerPdbMinAvailable` outside 1 to its
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a

@@ -68,7 +68,6 @@ go_library(
         "aws_role_token.go",
         "chart_domain.go",
         "closed_clients.go",
-        "consumer_names.go",
         "deny_render.go",
         "dispatch_env.go",
         "dispatch_roles.go",
@@ -91,7 +90,6 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/core",
     visibility = ["//visibility:public"],
     deps = [
-        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/ghrename",
@@ -121,7 +119,6 @@ go_test(
         "clickhouse_permissions_test.go",
         "closed_clients_render_test.go",
         "closed_clients_test.go",
-        "consumer_names_test.go",
         "default_render_test.go",
         "deny_render_test.go",
         "dispatch_permissions_live_test.go",

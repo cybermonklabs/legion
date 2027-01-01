@@ -835,9 +835,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.streamsOperatorMade {
 		appEnv = append(appEnv, valueEnv(bus.StreamsOperatorMadeEnvVar, "1"))
 	}
-	if s.consumerNames != "" {
-		appEnv = append(appEnv, valueEnv(core.EnvConsumerNames, s.consumerNames))
-	}
 	appEnv = append(appEnv, valueEnv("ENVOY_URL", listenerURL), valueEnv("ENVOY_ACCOUNT_TOKEN_FILE", dispatchAccountTokenFile))
 	if s.listenerSharedToken {
 		appEnv = append(appEnv, secretEnv("ENVOY_TOKEN", listenerName, "ENVOY_API_TOKEN"))

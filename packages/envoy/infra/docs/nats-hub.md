@@ -643,8 +643,7 @@ create or update, so neither the listener nor `buckets create` can make a store 
 settings on or off.
 
 No program's start makes `envoy_session_consumers`, with the settings on or off: only the operator's
-grant holds its create, and only while the hold is held. A listener needs that bucket only with
-`ENVOY_CONSUMER_NAMES=fresh`.
+grant holds its create, and only while the hold is held. No listener needs that bucket.
 
 Nor does a program's start make the role service's six stores, and no grant in this repository holds
 their create, the operator's while the hold is held included. So make them with a login of your
@@ -1727,11 +1726,11 @@ hub with none keeps its VM. A clustered hub without accounts reloads its users i
 come in any order: an earlier daemon under the new user logs one refusal at each sign-in and works
 on. A user with a `permissions` list of its own keeps the right until that list changes: take the
 subject out of it before the first project turns private.
-The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the selection bucket
-`envoy_session_consumers`'s calls, with no create or update of its stream, to `ListenerPermissions`,
-and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the
-rendered users of every hub with a `listener` or a `listenerMachineId` user: upgrading such a hub
-to it replaces its VM once, with the outage below, and a hub with neither keeps its VM. A
+The release that adds the calls of the selection bucket `envoy_session_consumers`, with no create or
+update of its stream, to `ListenerPermissions`, and so to `ListenerHostPermissions` and
+`WebhookListenerHostPermissions`, changes the rendered users of every hub with a `listener` or a
+`listenerMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
+and a hub with neither keeps its VM. A
 clustered hub without accounts reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that adds `listener.senderMessagesPerMinute` and `listener.senderMessageBurst` renders
 neither variable for a hub that sets neither input, so such a hub keeps its VM. Setting, changing
@@ -4045,8 +4044,6 @@ Otherwise it answers 503 `starting` until its routes are open, its receive loop 
 interest and session copies have each completed a first read, and it has held the delivery lease
 once or seen another holder's record advance (`firstReadiness` in `cmd/listener`).
 `/v1` does not wait for those reads once the start's 30-second wait for each has run out.
-With `ENVOY_CONSUMER_NAMES=fresh` the pod also waits for an admitted selection, and answers 503
-`not_ready` in place of `starting` while the selection bucket refuses every session consumer call.
 It answers 200 to the active pod and to a standby; and 503 while its NATS is down, which takes the
 pod out of the Service. No probe restarts it then, and it does not end itself: it reconnects without
 a limit and keeps its own reports meanwhile (`cmd/listener/kept_reports.go`).

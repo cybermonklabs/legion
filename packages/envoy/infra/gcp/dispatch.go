@@ -238,15 +238,14 @@ type DispatchArgs struct {
 
 	ConnectionBudget *DispatchConnectionBudgetArgs `pulumi:"connectionBudget,optional"`
 
-	NatsInCluster           *bool  `pulumi:"natsInCluster,optional"`
-	NatsReplicas            *int   `pulumi:"natsReplicas,optional"`
-	StreamMaxBytes          *int   `pulumi:"streamMaxBytes,optional"`
-	StreamsOperatorMade     *bool  `pulumi:"streamsOperatorMade,optional"`
-	SenderMessagesPerMinute *int   `pulumi:"senderMessagesPerMinute,optional"`
-	SenderMessageBurst      *int   `pulumi:"senderMessageBurst,optional"`
-	ConsumerNames           string `pulumi:"consumerNames,optional"`
-	SourceCheck             bool   `pulumi:"sourceCheck,optional"`
-	ReplaceUnderHold        bool   `pulumi:"replaceUnderHold,optional"`
+	NatsInCluster           *bool `pulumi:"natsInCluster,optional"`
+	NatsReplicas            *int  `pulumi:"natsReplicas,optional"`
+	StreamMaxBytes          *int  `pulumi:"streamMaxBytes,optional"`
+	StreamsOperatorMade     *bool `pulumi:"streamsOperatorMade,optional"`
+	SenderMessagesPerMinute *int  `pulumi:"senderMessagesPerMinute,optional"`
+	SenderMessageBurst      *int  `pulumi:"senderMessageBurst,optional"`
+	SourceCheck             bool  `pulumi:"sourceCheck,optional"`
+	ReplaceUnderHold        bool  `pulumi:"replaceUnderHold,optional"`
 
 	SigningKeyGenerations []int                    `pulumi:"signingKeyGenerations,optional"`
 	SigningKeys           []DispatchSigningKeyArgs `pulumi:"signingKeys,optional"`
@@ -517,7 +516,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"cancelAppId", args.CancelAppId},
 		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName},
 		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey},
-		{"consumerNames", args.ConsumerNames},
 	} {
 		if bus.HoldsSeed(value.value) {
 			return value.input, true
@@ -837,7 +835,6 @@ type dispatchSettings struct {
 	natsReplicas, streamMaxBytes                int
 	streamsOperatorMade                         bool
 	senderMessagesPerMinute, senderMessageBurst int
-	consumerNames                               string
 	sourceCheck                                 bool
 	replaceUnderHold                            bool
 	signingKeyGenerations                       []int
@@ -1394,7 +1391,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"webSearchKind", args.WebSearchKind != nil},
 		{"webSearchEndpoint", args.WebSearchEndpoint != nil},
 		{"webSearchKeySecret", args.WebSearchKeySecret != nil},
-		{"consumerNames", args.ConsumerNames != ""},
 		{"sourceCheck", args.SourceCheck},
 		{"replaceUnderHold", args.ReplaceUnderHold},
 		{"callerOwnsNetworkAdmissionAndSeedIam", args.CallerOwnsNetworkAdmissionAndSeedIam},
@@ -2445,10 +2441,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.senderMessagesPerMinute, s.senderMessageBurst, err = core.CheckSenderLimit("", args.SenderMessagesPerMinute, args.SenderMessageBurst); err != nil {
 		return dispatchSettings{}, err
 	}
-	if err := core.CheckConsumerNames("consumerNames", args.ConsumerNames); err != nil {
-		return dispatchSettings{}, err
-	}
-	s.consumerNames, s.replaceUnderHold = args.ConsumerNames, args.ReplaceUnderHold
+	s.replaceUnderHold = args.ReplaceUnderHold
 	s.sourceCheck = args.SourceCheck
 	if err := s.setDispatchSecretKeys(args); err != nil {
 		return dispatchSettings{}, err

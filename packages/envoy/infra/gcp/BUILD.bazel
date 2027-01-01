@@ -179,7 +179,6 @@ go_test(
         "clusteredhub_websocket_live_test.go",
         "clusteredhub_websocket_roll_live_test.go",
         "construct_test.go",
-        "consumer_names_test.go",
         "data_disk_test.go",
         "dispatch_admission_test.go",
         "dispatch_broker_test.go",
@@ -255,6 +254,7 @@ go_test(
         "tailnet_service_test.go",
         "user_kind_test.go",
         "websocket_tls_test.go",
+        "writer_hold_test.go",
     ],
     args = [
         "-test.skip",
