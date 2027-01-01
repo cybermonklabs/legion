@@ -263,7 +263,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 		sent := &SentCreate{Plan: planned}
 		takeStep(ctx, SessionConsumerStep{Kind: ConsumerCreateSent, Create: sent})
 		sent.Sends()
-		info, err := s.sendCreate(ctx, name, planned, config)
+		info, err := s.sendCreate(ctx, name, planned, config, false)
 		sent.Answers(info, err)
 		if errors.Is(err, ErrConsumerLimitReached) {
 			return nil, fmt.Errorf("%w: %w", consumernames.ErrConsumerLimit, err)

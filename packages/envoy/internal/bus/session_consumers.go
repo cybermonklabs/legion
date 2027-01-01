@@ -794,7 +794,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	var cause recreateCause
 	var startSeq uint64
 	var created time.Time
-	pastEnd, landed := s.isPendingPastEnd(name), false
+	pastEnd, landed, open := s.isPendingPastEnd(name), false, false
 	if err == nil {
 		startSeq, created = ackFloor(info)+1, info.Created
 		if s.forgetFormerEnd(sessionID, created) {
@@ -865,7 +865,8 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		}
 		s.reportNarrowed(sessionID, dropped)
 	case errors.Is(err, ErrSessionConsumerNotFound):
-		pending, _, ok, openErr := s.pendingOrOpenStart(ctx, sessionID, name, stream.wait)
+		pending, read, ok, openErr := s.pendingOrOpenStart(ctx, sessionID, name, stream.wait)
+		open = read > 0
 		if ok || openErr != nil {
 			s.stepMissing(ctx, name)
 		}
@@ -876,7 +877,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	default:
 		return SessionConsumerStart{}, err
 	}
-	start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: startSeq, judged: judged, pastEnd: pastEnd, lost: lost})
+	start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: startSeq, judged: judged, pastEnd: pastEnd, lost: lost, open: open})
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
@@ -1732,6 +1733,7 @@ type consumerStart struct {
 	judged    *judgedEnd
 	pastEnd   bool
 	lost      deliveredPositions
+	open      bool
 }
 
 // create creates consumer name, of session sessionID, filtering on filters and starting at stream
@@ -1827,6 +1829,7 @@ type SessionConsumerCreate struct {
 	sessionID    string
 	config       jetstream.ConsumerConfig
 	lowered      bool
+	fromOpen     bool
 	asked, floor uint64
 	recordStream string
 	clamped      bool
@@ -1899,6 +1902,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	planned := &SessionConsumerCreate{Start: answer, sent: &SentCreate{Plan: answer}, s: s, sessionID: sessionID, config: config}
 	planned.lowered, planned.asked, planned.floor, planned.recordStream = lowered, asked, record.Floor, state.id
 	planned.clamped, planned.unclamped, planned.bound = clamped, unclamped, bound
+	planned.fromOpen = start.open
 	return planned, nil
 }
 
@@ -1912,12 +1916,12 @@ func (c *SessionConsumerCreate) Send(ctx context.Context) (SessionConsumerStart,
 	return start, err
 }
 
-func (s *SessionConsumers) sendCreate(ctx context.Context, name string, start SessionConsumerStart, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
+func (s *SessionConsumers) sendCreate(ctx context.Context, name string, start SessionConsumerStart, config jetstream.ConsumerConfig, fromOpen bool) (*jetstream.ConsumerInfo, error) {
 	return s.aroundCreateForTest(name, func() (*jetstream.ConsumerInfo, error) {
 		if s.fresh != nil {
 			return s.upsert(ctx, name, config, "create")
 		}
-		began, ok := s.beginCreate(name, start)
+		began, ok := s.beginCreate(name, start, fromOpen)
 		if !ok {
 			return nil, fmt.Errorf("%w: %s", ErrSessionConsumerCreating, name)
 		}
@@ -1943,16 +1947,13 @@ type sentCreate struct {
 	fromOpen bool
 }
 
-func (s *SessionConsumers) beginCreate(name string, start SessionConsumerStart) (sent sentCreate, ok bool) {
-	sent = sentCreate{at: s.client.ownClock().Now(), start: start}
+func (s *SessionConsumers) beginCreate(name string, start SessionConsumerStart, fromOpen bool) (sent sentCreate, ok bool) {
+	sent = sentCreate{at: s.client.ownClock().Now(), start: start, fromOpen: fromOpen}
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	if _, underWay := s.creating[name]; underWay {
 		return sentCreate{}, false
 	}
-	_, held := s.restartRecords[name]
-	_, pending := s.pending[name]
-	sent.fromOpen = held && !pending
 	if s.creating == nil {
 		s.creating = map[string]sentCreate{}
 	}
@@ -2027,7 +2028,7 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 	s, name := c.s, c.Start.Name
 	takeStep(ctx, c.SentStep())
 	c.sent.Sends()
-	info, err := s.sendCreate(ctx, name, c.Start, c.config)
+	info, err := s.sendCreate(ctx, name, c.Start, c.config, c.fromOpen)
 	c.sent.Answers(info, err)
 	if err != nil {
 		return SessionConsumerStart{}, err

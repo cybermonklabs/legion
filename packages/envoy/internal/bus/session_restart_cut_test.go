@@ -595,6 +595,88 @@ func TestAStartReadFromAnotherListenersRecordIsNotKeptWhenItsCreateIsLost(t *tes
 	}
 }
 
+func TestALostRegistrationCreateAfterAFailedRestartFromAnOpenRecordKeepsItsStart(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, session string
+		earlier       bool
+		deregistered  bool
+	}{
+		{name: "the registration asks for a start below the record's floor", session: "ses_rv_open_earlier", earlier: true},
+		{name: "a deregistration elsewhere closed the record before the session registered again", session: "ses_rv_open_closed", deregistered: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			session := row.session
+			owner, stopping := sessionConsumersOnStream(t)
+			ctx := testwait.Context(t)
+			filters := []string{contracts.LegacyAgentSubject(session)}
+			if _, err := stopping.Ensure(ctx, session, filters, 0); err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			first := publishStored(t, owner, filters[0], "first")
+			pull := pullSession(t, stopping, session)
+			if err := requireNext(t, pull, first, "the first message").Ack(); err != nil {
+				t.Fatalf("ack: %v", err)
+			}
+			pull.Stop()
+			waitForAckPending(t, stopping, session, 0)
+			held := holdOneUnderAWaitingPull(t, owner, stopping, session, filters[0])
+			next := append(filters, "notifications.github.o.r.push")
+			term, stop := context.WithCancel(ctx)
+			defer stop()
+			stopping.SetDeleteAnswerFault(func(string) error { stop(); return nil })
+			if _, err := stopping.RestartAtFloor(term, session, next); !errors.Is(err, context.Canceled) {
+				t.Fatalf("control: the restart cut at its delete's answer = %v", err)
+			}
+			stopping.Close()
+
+			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("CREATE", fixedName(t, session)))
+			fake := clocktest.New(time.Now())
+			following := sessionConsumersOn(relayedClient(t, relay, WithClock(fake), withLossAtOnce()), 0, nil)
+			following.ackWait, following.pastEndWait = stopping.ackWait, -1
+			following.SetCreateFault(func(string) error { return errors.New("the create was refused") })
+			if start, err := following.RestartAtFloor(ctx, session, next); err == nil {
+				t.Fatalf("control: the restart whose create is refused = %+v, want an error", start)
+			}
+			following.SetCreateFault(nil)
+			if row.deregistered {
+				if _, err := anotherListener(t).Delete(ctx, session, nil); err != nil {
+					t.Fatalf("the deregistration at another listener: %v", err)
+				}
+			}
+
+			asked := uint64(0)
+			if row.earlier {
+				asked = first
+			}
+			_, create, err := following.Prepare(ctx, session, next, asked, 0, false)
+			if err != nil || create == nil {
+				t.Fatalf("control: the registration's plan = %+v, %v", create, err)
+			}
+			told := create.Start.StartSeq
+			t.Logf("first %d, held %d, the registration is told start %d", first, held, told)
+			relay.Arm(1)
+			began := fake.Now()
+			bound, cancel := clock.WithShownTimeout(fake, ctx, restartTimeLimit)
+			defer cancel()
+			lost := runCall(func() (SessionConsumerStart, error) { return create.Send(bound) })
+			awaitSent(t, relay, 1, "the registration's create, which no server answers")
+			moveTo(t, fake, began.Add(restartTimeLimit), "the registration's bound")
+			if start, err := lost.await(t, "the create to end at its bound"); !errors.Is(err, context.DeadlineExceeded) || !following.CreateUnderWay(session) {
+				t.Fatalf("control: the create = %+v, %v, under way %t", start, err, following.CreateUnderWay(session))
+			}
+
+			fake.Set(fake.Now().Add(unansweredCreateSettles))
+			start, err := following.RestartAtFloor(ctx, session, next)
+			if err != nil || !start.Created || start.StartSeq != told {
+				t.Fatalf("the restart after the registration's lost create = created %t, start %d, %v; want the consumer made at %d, the start that the registration was told", start.Created, start.StartSeq, err, told)
+			}
+			requireNext(t, pullSession(t, following, session), told, "the message at the start that the registration was told")
+		})
+	}
+}
+
 func TestARestartThatCannotRecordItsFloorDeletesNothing(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
