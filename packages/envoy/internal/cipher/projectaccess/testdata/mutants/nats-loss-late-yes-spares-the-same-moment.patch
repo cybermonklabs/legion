@@ -1,0 +1,14 @@
+# nats-loss-late-yes-spares-the-same-moment: a yes that a loss overtook leaves an answer of the same moment that there is no such project.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestALateYesKeepsOnlyThatTheProjectExists/asked_at_the_same_moment
+--- a/packages/envoy/internal/cipher/store/project_standing.go
++++ b/packages/envoy/internal/cipher/store/project_standing.go
+@@ -24,7 +24,7 @@
+ 	delete from project_standing kept using older where kept.project = $1 and kept.person = older.person`
+ 
+ const endMissingProjectSQL = `delete from project_standing
+-	where person = '' and project = $1 and visibility is null and asked_at <= $2`
++	where person = '' and project = $1 and visibility is null and asked_at < $2`
+ 
+ // KeepProjectStanding keeps Dispatch's answer for person and project, which was asked for when their
+ // counts were counts. An answer that shows the project it keeps only while they still are those: a loss
