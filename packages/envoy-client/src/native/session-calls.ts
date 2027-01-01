@@ -11,6 +11,7 @@ import {
   startList,
   startPart,
 } from "./follows";
+import { finishedGiven } from "./given-again";
 import { NO_LIST_ROW, rowPause, rowSent } from "./list-row";
 import {
   handled,
@@ -126,6 +127,12 @@ function readLeftOut(turn: Turn): void {
   });
 }
 
+/** @internal What only the heartbeat or the answer to a receipt tells of. */
+const flagged = ({ again, gapDemand }: Session) => ({
+  gaps: gapDemand !== undefined,
+  givenAgain: again.owed !== undefined,
+});
+
 export function callRead(turn: Turn): void {
   const { end } = turn.state;
   if (
@@ -141,7 +148,7 @@ export function callRead(turn: Turn): void {
     hasWaiting: end === undefined && hasWaiting(turn.state),
     listDue: isReadHeld(turn.state),
     until: end === undefined ? turn.state.hostPause : undefined,
-    gaps: turn.state.gapDemand !== undefined,
+    ...flagged(turn.state),
   });
   if (demand === undefined) {
     later(turn, turn.state.hostPause);
@@ -168,8 +175,9 @@ function receiptOf(state: Session) {
   const newest = newestHandled(state.handledAnswered, host, state.follows.base?.log_id ?? "");
   const fresh = newest !== state.handledAnswered ? newest : null;
   const gaps = confirmable(state);
-  if (!isPlaceOwed && fresh === null && gaps.length === 0) return undefined;
-  return { places: standingPlaces(state), handled: fresh, gaps };
+  const givenAgain = finishedGiven(state.again);
+  if (!isPlaceOwed && fresh === null && gaps.length + givenAgain.length === 0) return undefined;
+  return { places: standingPlaces(state), handled: fresh, gaps, givenAgain };
 }
 
 const isAnyPlaceNew = (state: Session): boolean => allOf(state).some(isPlaceNew);
@@ -186,7 +194,7 @@ function hasNews(state: Session): boolean {
 
 function hasReceipt(state: Session): boolean {
   if (isAnyRead(state)) return receiptOf(state) !== undefined;
-  if (confirmable(state).length > 0) return true;
+  if (confirmable(state).length + finishedGiven(state.again).length > 0) return true;
   return [...state.mailbox.identities.values()].some(
     ({ completed, numbers }) => completed !== undefined && !isCovered(state, numbers)
   );
@@ -259,11 +267,10 @@ export function owed(state: Session): boolean {
 }
 
 export const isReadOwed = (state: Session): boolean =>
-  readOfAll(state, { now: Infinity, isFree: true, gaps: state.gapDemand !== undefined }) !==
-  undefined;
+  readOfAll(state, { now: Infinity, isFree: true, ...flagged(state) }) !== undefined;
 
-const isMoreWaiting = ({ mailbox, gapDemand }: Session): boolean =>
-  gapDemand !== undefined || hasMoreToRead(mailbox);
+const isMoreWaiting = ({ mailbox, gapDemand, again }: Session): boolean =>
+  gapDemand !== undefined || again.owed !== undefined || hasMoreToRead(mailbox);
 
 /** @internal A list that only restates the rights waits in no row: it has pauses of its own. */
 const isOnlyPassive = (follows: Follows, now: number): boolean =>
@@ -345,7 +352,7 @@ export function callReceipt(turn: Turn): void {
     places: receipt.places,
     handled: receipt.handled,
     gaps: receipt.gaps,
-    given_again: [],
+    given_again: receipt.givenAgain,
   };
   const sentPlaces = inEach(turn.state, (one) => sendPlace(one, receipt.places.get(one.session)));
   update(turn, { ...sentPlaces, mailbox: nameGaps(sentPlaces.mailbox, receipt.gaps) });

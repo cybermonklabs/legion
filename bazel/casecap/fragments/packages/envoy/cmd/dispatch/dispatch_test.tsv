@@ -375,7 +375,7 @@
 ["TestTheReadingWritesThePointBound"]	120
 ["TestTheReleaseBuildIsTheStampedCommitOrTheExecutablesHash"]	120
 ["TestTheReleaseBuildPreservesExecutableErrors"]	120
-["TestTheReplacementAndRepairCountsReadAcrossARestart"]	120
+["TestTheRepairCountReadsAcrossARestart"]	120
 ["TestTheRequestSeriesIsOnMetrics"]	120
 ["TestTheServerAnswersOnlyAfterTheParentStatusRepair"]	120
 ["TestTheServerKeepsAnIdleConnectionOpenPastTheLoadBalancersBackendKeepalive"]	120
