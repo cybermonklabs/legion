@@ -716,3 +716,39 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 	apitest.RequireCommandStatus(t, "undo the run once its issue is free", testwait.Receive(t, "the undo to end", undone), http.StatusOK)
 	f.RequireSuggestions(t, 1, 0)
 }
+
+// A write the command bar sends in the server carries no credential of its own, so however long it
+// waits before its body is read, past the age at which a person's own write resolves its credential
+// again, it lands: the approved row, and the Undo of that row.
+func TestABarWriteWhoseBodyIsReadLateStillLands(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		undo bool
+	}{{"the_approved_row", false}, {"its_undo", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const check = time.Second
+			pauses := clocktest.New(time.Now())
+			late := &lapsingStatement{at: 1, within: func(ctx context.Context) bool {
+				_, sent := core.GoingWriteCheck(ctx)
+				return sent
+			}}
+			late.lapse = func() { pauses.Advance(check + time.Nanosecond) }
+			f := testserver.SeedCommandDocument(t, testserver.NewHeaderCommandWitnessWithOptions(t,
+				testserver.TestServerOptions{Clock: pauses, CredentialCheck: check, Tracer: late}))
+			late.armed.Store(!tc.undo)
+			plan := f.ApproveDocument(t, testserver.CommandDocumentWords, f.SuggestChange(t), 0)
+			f.RequireSuggestions(t, 1, 1)
+			if tc.undo {
+				late.armed.Store(true)
+				apitest.RequireCommandStatus(t, "undo the row whose write was read late",
+					apitest.ReverseCommand(f.Alice, apitest.CommandBarRuns+"/"+plan.Run), http.StatusOK)
+				f.RequireSuggestions(t, 1, 0)
+			}
+			if late.seen.Load() == 0 {
+				t.Fatal("no write of the command bar sent a statement, so none was read late")
+			}
+		})
+	}
+}
