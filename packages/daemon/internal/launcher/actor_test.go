@@ -622,6 +622,7 @@ func TestAnActorsLauncherServesTheRolesALaterAdoptionAdds(t *testing.T) {
 	}
 	more := r.daemon.adoption
 	more.ID, more.Roles = "adopt-more", maps.Clone(more.Roles)
+	more.Repo, more.DefaultBranch, more.InitArgv = "acme/widgets", "main", []string{"/bin/true"}
 	more.Roles["implementer"] = shimwire.LauncherAdoptRole{GH: map[string]string{"acme/hosts.yml": "gh-implementer"}}
 	if err := link.writer.WriteFrame(more); err != nil {
 		t.Fatal(err)
