@@ -19,7 +19,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -2403,19 +2402,20 @@ func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayR
 	case streamID != frame.streamID:
 		return nil, nil, probeMismatch
 	}
-	stored, _, err := bus.BoundedOnConnection(ctx, m.cfg.client, func() (*nats.RawStreamMsg, error) {
-		return m.cfg.client.JS().GetMsg(bus.Stream, frame.streamSeq, nats.Context(ctx))
-	})
-	eventline.APIError("sessionRelays.probeIncarnationMatches", "STREAM.MSG.GET", err)
+	exact, err := bus.ReadExactValue(ctx, bus.JetStreamAPI{Requests: m.cfg.client.APIRequester()}, bus.Stream, frame.streamSeq)
+	stored := exact.Value
 	switch {
-	case bus.LeaderReturnedNoMessage(err):
+	case errors.Is(err, bus.ErrNoMessage), errors.Is(err, bus.ErrWrongSequence):
 		return nil, nil, probeMismatch
-	case err != nil:
+	case err != nil && !errors.Is(err, bus.ErrBrokenHeader):
 		return unread("message", err)
-	case stored.Sequence != frame.streamSeq || stored.Subject != frame.subject || !stored.Time.Equal(frame.storedAt):
+	case stored.Subject != frame.subject || !stored.StoredAt.Equal(frame.storedAt):
 		return nil, nil, probeMismatch
 	}
-	return info, stored, probeMatches
+	header, _ := nats.DecodeHeadersMsg(stored.Header)
+	return info, &nats.RawStreamMsg{
+		Subject: stored.Subject, Sequence: stored.Seq, Header: header, Data: stored.Data, Time: stored.StoredAt,
+	}, probeMatches
 }
 
 func (m *sessionRelays) logRewind(sessionID string, cause relayRewindCause) {
