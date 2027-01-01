@@ -6,10 +6,10 @@ import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { StatusPill } from "../../components/list/status";
 import { card, linkHoverText, linkText, textSecondaryOnSurface } from "../../theme/shell-classes";
-import { ChildLinks } from "../issue-page/IssueChildrenSection";
 import { statusText } from "../project/board-model";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
+import { ChildLinks } from "./ChildLinks";
 
 export function ChildrenTab({ issue }: { issue: IssueDetails }): ReactNode {
   if ((issue.children ?? []).length === 0) {
