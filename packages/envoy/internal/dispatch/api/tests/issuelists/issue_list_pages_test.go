@@ -31,21 +31,21 @@ import (
 // writes for such a page is sent.
 func TestEveryV2IssueListTextBehindAPlaceReadsTheRestOfItsList(t *testing.T) {
 	t.Parallel()
-	everyTextBehindAPlaceIsSent(t, readBehindAPlace(t, asMember, "status", "rank", "created"), "status", "rank", "created")
+	everyTextBehindAPlaceIsSent(t, readBehindAPlace(t, asMember, "status", "rank", "created", "closed_at"), "status", "rank", "created", "closed_at")
 }
 
 // TestEveryV2IssueListTextBehindAPlaceReadsTheRestOfItsListDown holds the same in each order that goes
 // down.
 func TestEveryV2IssueListTextBehindAPlaceReadsTheRestOfItsListDown(t *testing.T) {
 	t.Parallel()
-	everyTextBehindAPlaceIsSent(t, readBehindAPlace(t, asMember, "-status", "-rank", "-created"), "-status", "-rank", "-created")
+	everyTextBehindAPlaceIsSent(t, readBehindAPlace(t, asMember, "-status", "-rank", "-created", "-closed_at"), "-status", "-rank", "-created", "-closed_at")
 }
 
 // TestAnOutsidersV2IssueListBehindAPlaceIsTheRestOfTheirList holds the pages of a person who does not
 // see the private project to that person's whole list.
 func TestAnOutsidersV2IssueListBehindAPlaceIsTheRestOfTheirList(t *testing.T) {
 	t.Parallel()
-	readBehindAPlace(t, asOutsider, "status", "created")
+	readBehindAPlace(t, asOutsider, "status", "created", "closed_at")
 }
 
 func asMember(corpus issuelistseed.Corpus) string { return corpus.Member }
@@ -169,11 +169,11 @@ func everyTextBehindAPlaceIsSent(t *testing.T, read readLists, orders ...string)
 }
 
 func orderOfText(name string) string {
-	for _, order := range []string{"rank", "created", "status"} {
-		if strings.HasSuffix(name, "_"+order+"_desc") {
+	for suffix, order := range map[string]string{"rank": "rank", "created": "created", "status": "status", "closed": "closed_at"} {
+		if strings.HasSuffix(name, "_"+suffix+"_desc") {
 			return "-" + order
 		}
-		if strings.HasSuffix(name, "_"+order) {
+		if strings.HasSuffix(name, "_"+suffix) {
 			return order
 		}
 	}
