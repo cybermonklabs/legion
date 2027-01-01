@@ -723,6 +723,54 @@ func TestMergeBotNextWriteRecoversAllUnconfirmedProfiles(t *testing.T) {
 	})
 }
 
+// TestMergeBotRecoversAParkedRepositoryUnderItsOwnProfiles parks a repository that
+// DISPATCH_MERGE_BOT_PROFILES maps to its own prefix, and checks that its next write confirms
+// the repository's own stage and land profiles and the shared checks profile, as main's start
+// asks them, and takes its grant under its own name. The default profiles cannot read it.
+func TestMergeBotRecoversAParkedRepositoryUnderItsOwnProfiles(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		boot.MergeBotProfiles = brokertokens.MergeBotProfiles{brokerBotRepo: brokerScratchPrefix}
+		want := []string{brokertokens.GITHUB_DISPATCH_CHECKS}
+		for _, profile := range brokertokens.Profiles {
+			if mapped := boot.MergeBotProfiles.Of(brokerBotRepo, profile); mapped != profile {
+				want = append(want, mapped)
+			}
+		}
+		stand.extra = want[1:]
+		stand.grantStatus = func(call int) int {
+			if call <= 10 {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusOK
+		}
+		stand.readStatus = func(_, profile string) int {
+			if strings.HasPrefix(profile, brokertokens.MergeBotPrefix+"_") && !strings.HasPrefix(profile, brokerScratchPrefix+"_") {
+				return http.StatusNotFound
+			}
+			return http.StatusOK
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo)
+		if stand.grantCount() != 10 || len(stand.probeCalls()) != 0 {
+			t.Fatalf("start sent %d grants and %d probe GETs, want ten unanswered grants", stand.grantCount(), len(stand.probeCalls()))
+		}
+		bot := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer, nil)
+		time.Sleep(2 * time.Minute)
+		access, err := bot.Tokens.StagingAccess(ctx, brokerBotRepo, true)
+		var asked []string
+		for _, call := range stand.probeCalls() {
+			asked = append(asked, call.profile)
+		}
+		slices.Sort(asked)
+		slices.Sort(want)
+		if err != nil || access.Token != scratchProfile(brokertokens.GITHUB_MERGE_BOT_STAGE_WORKFLOWS) || !slices.Equal(asked, want) {
+			t.Fatalf("next staging write = %+v, %v after probe GETs with %v, want the grant of %s after confirming %v",
+				access, err, asked, scratchProfile(brokertokens.GITHUB_MERGE_BOT_STAGE_WORKFLOWS), want)
+		}
+	})
+}
+
 func TestMergeBotHourlyProbesEndAfterTwentyFourHours(t *testing.T) {
 	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
 		stand.grantStatus = func(int) int { return http.StatusServiceUnavailable }
@@ -984,8 +1032,15 @@ type brokerProbeStand struct {
 	mu          sync.Mutex
 	grants      int
 	probes      []brokerCall
+	extra       []string
 	grantStatus func(int) int
 	readStatus  func(string, string) int
+}
+
+func (s *brokerProbeStand) served() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append(slices.Clone(brokertokens.Profiles), s.extra...)
 }
 
 func (s *brokerProbeStand) grantCount() int {
@@ -1029,7 +1084,7 @@ func (s *brokerProbeStand) serveBroker(w http.ResponseWriter, r *http.Request) {
 		}
 	case r.Method == http.MethodPost && path == "/v1/grants/fixture/values":
 		names := make([]string, 0, len(brokertokens.Profiles))
-		for _, profile := range brokertokens.Profiles {
+		for _, profile := range s.served() {
 			names = append(names, fmt.Sprintf(`%q:{"value":%q}`, profile, profile))
 		}
 		fmt.Fprintf(w, `{"airlock":{"proxy_password":"fixture-password","names":{%s}}}`, strings.Join(names, ","))
@@ -1084,7 +1139,7 @@ func withBrokerProbeStand(t *testing.T, run func(*testing.T, *brokerProbeStand, 
 				stand.mu.Lock()
 				stand.probes = append(stand.probes, brokerCall{what: req.Method + " " + req.URL.Path, profile: profile})
 				stand.mu.Unlock()
-				if req.Method != http.MethodGet || !ok || !req.URL.IsAbs() || !slices.Contains(brokertokens.Profiles, profile) {
+				if req.Method != http.MethodGet || !ok || !req.URL.IsAbs() || !slices.Contains(stand.served(), profile) {
 					t.Errorf("unexpected request through the proxy: %s %s, profile %q", req.Method, req.URL.Path, profile)
 					recorder.WriteHeader(http.StatusBadRequest)
 				} else {
