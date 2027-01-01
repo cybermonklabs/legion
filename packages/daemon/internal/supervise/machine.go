@@ -2553,7 +2553,9 @@ func (m *Machine) taskStartAskStands() bool {
 // the pass asked it to start the claim's task process (AnswerTaskStart), a process of the claim starts, or a request's
 // end of the claim's session acts (dropTaskStartAsk). A claim whose process still runs asks for nothing, and so does a
 // launch that nobody asked for (a relaunch the machine makes itself), as before the machine asked the roster for
-// starts: the roster's own passes start a task worker's process.
+// starts: the roster's own passes start a task worker's process. The relaunch after a failed process that the
+// machine made for a claim that holds no task does not come here: the roster's pass handed that start back, so the
+// machine makes the relaunch itself (relaunchFailed).
 //
 // A start asked of a failed or exhausted claim (a start row's retry, say) queues the claim again first, as an
 // operator's retry of a failed or exhausted task worker does (PrepareTaskRetry): the retry has cleared the claim's

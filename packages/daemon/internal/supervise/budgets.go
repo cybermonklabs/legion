@@ -88,7 +88,7 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 		return m.finishTaskLaunchFailure(ctx, o)
 	}
 	if !Charges(o) {
-		return m.launchAfter(ctx, false, false, false, place, ending)
+		return m.relaunchFailed(ctx, false, place, ending)
 	}
 	if err := m.checkLaunch(ctx); err != nil {
 		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), func(ctx context.Context) error {
@@ -100,9 +100,31 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 		return err
 	}
 	if charging && Charges(o) && m.awaitingRecord.empty() {
-		return errors.Join(m.persist(ctx), m.launchAfter(ctx, true, false, false, place, ending))
+		return errors.Join(m.persist(ctx), m.relaunchFailed(ctx, true, place, ending))
 	}
-	return m.launchAfter(ctx, true, false, false, place, ending)
+	return m.relaunchFailed(ctx, true, place, ending)
+}
+
+// relaunchFailed makes the relaunch that relaunchAfterFailure owes a claim whose process no task launch holds. The
+// task gate (launchGated) leaves an exact task claim's launch that nobody asked for to the task roster's pass. But
+// the machine made the process of an exact task claim, other than an architect, that holds no task (the worker of a
+// by-command start row, say): the roster's pass handed its start back (AnswerTaskStart), because the pass starts
+// nothing for the claim. So the machine makes the relaunch past the gate, as it retries a handed-back launch that
+// waits, within the claim's launch failure budget. Sent back through the gate, the relaunch asked the roster for
+// nothing, and the claim stayed launching with no process and nothing armed. A death of such a process queues the
+// claim for the roster instead (taskProcessDied), and charges nothing.
+func (m *Machine) relaunchFailed(ctx context.Context, charged bool, place *wakepace.Place, ending string) error {
+	if c := m.claim; m.deps.TaskClaim != nil && c.Role != claim.RoleArchitect && c.Pending == nil && !c.StopHolds() {
+		exact, err := m.deps.TaskClaim(ctx, c.Token)
+		if err != nil {
+			return err
+		}
+		if exact {
+			retryingEnded := c.DeathCharged && !c.ProcessEndedAt().IsZero()
+			return m.launchPastTaskGate(ctx, charged, false, false, place, ending, retryingEnded, true)
+		}
+	}
+	return m.launchAfter(ctx, charged, false, false, place, ending)
 }
 
 func (m *Machine) chargeRelaunch(ctx context.Context, o runtime.Outcome) (bool, error) {
