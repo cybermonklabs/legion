@@ -1,0 +1,405 @@
+diff --git a/packages/envoy-client/ARCHITECTURE.md b/packages/envoy-client/ARCHITECTURE.md
+index c4f3ef8f295e..a384be8f1724 100644
+--- a/packages/envoy-client/ARCHITECTURE.md
++++ b/packages/envoy-client/ARCHITECTURE.md
+@@ -346,8 +346,6 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
+ - One function, `heldMessages` (`src/host/held-messages.ts`), tells Dispatch how many of a session's messages wait for its records, for the live agent view: the host says only when each wait starts and ends.
+   A message that waits in the host's serial queue (`queued`) counts too while a message ahead of it in that queue waits for the records, since it cannot pass that message.
+   The delivery coordinator names each of its questions as one to the records or one about the rows of the conversation (`waitsForRecords` in `src/host/record-delivery.ts`), so a host whose conversation lives outside its records counts only the first.
+-  A session on the native path has no such coordinator, so its mail host names the waits itself (`held` in `src/host/session-mail-host.ts`): those of a person's message, and of no other.
+-  One session has one reporter for both paths, since a second one would erase the first one's number.
+   The number goes out once a message has waited 10 seconds, again when it changes, and as 0 when no message waits, at a clean end, and once at each start.
+   An end waits only for a 0 that it owes, and tries that 0 again after a failure while the process runs.
+   A host that can open one session twice takes its reporters from `heldMessagesOfSessions`: the later one of a session sends a count above 0 only once the earlier one's last request is answered, so a late 0 cannot erase it.
+diff --git a/packages/envoy-client/src/host/session-mail-host.ts b/packages/envoy-client/src/host/session-mail-host.ts
+index 7d393d6adf80..49810c24977e 100644
+--- a/packages/envoy-client/src/host/session-mail-host.ts
++++ b/packages/envoy-client/src/host/session-mail-host.ts
+@@ -35,7 +35,6 @@ import {
+ } from "./dispatch-answer";
+ import { isOtherSessionsSubject, isOwnSubject } from "./follows";
+ import { frameIdentity } from "./frame-identity";
+-import type { HeldMessages } from "./held-messages";
+ import {
+   attemptKey,
+   decideDelivery,
+@@ -221,15 +220,9 @@ export interface OpenRecord {
+   readonly records: ConfirmedHostRecords;
+ }
+ 
+-export interface HeldMail {
+-  readonly reporter: Pick<HeldMessages, "holds" | "queued">;
+-  readonly rowsInRecords: boolean;
+-}
+-
+ export interface SessionMailHostSetup extends OpenRecord {
+   readonly harness: SessionMailHarness;
+   readonly hold: StoreHold;
+-  readonly held?: HeldMail | undefined;
+   readonly outage: SessionOutage;
+   readonly claimRole: (role: RoleName, previous?: string) => void;
+   readonly roleAnswered: (role: RoleName, isHeld: boolean) => void;
+@@ -549,7 +542,7 @@ export function unsavedLines({
+ }
+ 
+ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<OpenSessionMail> {
+-  const { binding, clock, harness, held: heldMail, hold, log, outage } = setup;
++  const { binding, clock, harness, hold, log, outage } = setup;
+   const { sessionId } = binding;
+   const newId = setup.newId ?? (() => crypto.randomUUID());
+   const now = (): number => Math.floor(clock.now());
+@@ -606,34 +599,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+     await ask(savesOnce(records, binding, saved));
+   };
+ 
+-  const untilGone = ({ signal }: OpenMail, count: () => () => void): (() => void) => {
+-    if (signal.aborted) return () => undefined;
+-    const ended = count();
+-    signal.addEventListener("abort", ended, { once: true });
+-    return ended;
+-  };
+-  const waitsForRecords = (
+-    entry: OpenMail | undefined,
+-    asks: "records" | "rows" = "records"
+-  ): (() => void) =>
+-    heldMail === undefined ||
+-    entry?.person === undefined ||
+-    (asks === "rows" && !heldMail.rowsInRecords)
+-      ? () => undefined
+-      : untilGone(entry, () => heldMail.reporter.holds(entry));
+-  const counted = async <Answer>(
+-    entry: OpenMail | undefined,
+-    answer: Promise<Answer>,
+-    asks?: "records" | "rows"
+-  ): Promise<Answer> => {
+-    const ended = waitsForRecords(entry, asks);
+-    try {
+-      return await answer;
+-    } finally {
+-      ended();
+-    }
+-  };
+-
+   const writes = new Set<Promise<unknown>>();
+   const write = async <Answer>(save: () => Promise<Answer>): Promise<Answer | Unavailable> => {
+     if (closing.signal.aborted) return { kind: "unavailable", reason: CLOSED };
+@@ -897,7 +862,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+     const { identity, work } = entry;
+     const debt: AnswerDebt = { kind: "answer", key: newId(), reply, delivery };
+     const owed = { identity, debt, ...factsOf(entry) };
+-    await counted(entry, append({ kind: "owed", payload: owed }));
++    await append({ kind: "owed", payload: owed });
+     entry.isSaved = true;
+     if (work !== undefined) savedAnswer(work).resolve(undefined);
+     return owed;
+@@ -961,7 +926,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+   const isNewAttempt = async (entry: OpenMail): Promise<boolean> => {
+     const isSame = ({ identity }: Pick<OpenMail, "identity">): boolean =>
+       isSameAttempt(identity, entry.identity);
+-    const { attempts, commands, completions, handOvers, owed } = await counted(entry, view());
++    const { attempts, commands, completions, handOvers, owed } = await view();
+     const isHandled =
+       openBefore(entry).some((other) => !other.gone.signal.aborted && isSame(other)) ||
+       [...commands.values()].some((command) => command.state !== "queued" && isSame(command)) ||
+@@ -974,7 +939,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+     const begun = [...[...attempts.values()].map(({ payload }) => payload.identity), ...handOvers];
+     for (const identity of begun) {
+       if (!isSame({ identity })) continue;
+-      const row = await counted(entry, ask(() => setup.records.findRow(binding, identity)), "rows");
++      const row = await ask(() => setup.records.findRow(binding, identity));
+       if (row.kind === "found") return false;
+     }
+     return true;
+@@ -987,15 +952,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+   ): Promise<Acceptance> => {
+     const { identity } = entry;
+     const key = attemptKey(identity);
+-    const attempt =
+-      key === undefined ? undefined : (await counted(entry, view())).attempts.get(key);
++    const attempt = key === undefined ? undefined : (await view()).attempts.get(key);
+     const askedAt = attempt?.payload.acceptedAt ?? now();
+     entry.start = { since: now(), waitedMs: askedAt < openedAt ? now() - askedAt : 0 };
+     if (attempt === undefined)
+-      await counted(
+-        entry,
+-        append({ kind: "acceptance-attempt", payload: { identity, acceptedAt: askedAt } })
+-      );
++      await append({ kind: "acceptance-attempt", payload: { identity, acceptedAt: askedAt } });
+     signal.throwIfAborted();
+     return harness.accept(person, signal, entry.rendered, () => isNewAttempt(entry));
+   };
+@@ -1074,7 +1035,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+   const beginCard = async (entry: OpenMail): Promise<void> => {
+     entry.signal.throwIfAborted();
+     entry.begun = append({ kind: "hand-over", payload: { identity: entry.identity } });
+-    await counted(entry, entry.begun);
++    await entry.begun;
+   };
+   const oweCard = async (entry: OpenMail): Promise<void> => {
+     if (entry.isLeaving) return;
+@@ -1115,7 +1076,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+       throw new NeverShownError("the targeted delivery names no reply address");
+     if (entry.waiting !== undefined) return shownAs(entry.waiting, inConversation);
+     if (person?.mode === "btw" && entry.mayRun) {
+-      await counted(entry, append({ kind: "hand-over", payload: { identity: entry.identity } }));
++      await append({ kind: "hand-over", payload: { identity: entry.identity } });
+       if (entry.stopped !== undefined) return undefined;
+       entry.signal.throwIfAborted();
+       return carryOut(entry, person, begin);
+@@ -1227,10 +1188,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+     };
+   };
+ 
+-  const known = async (entry: OpenMail): Promise<HostWord> => {
+-    const { id } = entry.mail;
+-    if (!(await counted(entry, view())).native.messageIds.has(id))
+-      await counted(entry, append({ kind: "native-session", payload: { repeats: [id] } }));
++  const known = async ({ mail }: OpenMail): Promise<HostWord> => {
++    if (!(await view()).native.messageIds.has(mail.id))
++      await append({ kind: "native-session", payload: { repeats: [mail.id] } });
+     return "handled-before";
+   };
+ 
+@@ -1265,7 +1225,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+       const { mode = person.mode } = owed.identity.person ?? {};
+       const delivery = { ...person, mode };
+       const adopted = { ...owed, debt: { ...owed.debt, delivery }, ...factsOf(entry) };
+-      await counted(entry, append({ kind: "owed", payload: adopted }));
++      await append({ kind: "owed", payload: adopted });
+       payAgain(adopted, delivery);
+       return "handled";
+     }
+@@ -1275,7 +1235,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+         identity,
+         signal,
+         effect,
+-        waitsForRecords: (asks) => waitsForRecords(entry, asks),
+         ...(person !== undefined && entry.mayRun && isCommand(entry)
+           ? {
+               command: {
+@@ -1318,7 +1277,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+     admit: () => void
+   ): Promise<HostWord> => {
+     const { identity, mail, person, signal } = entry;
+-    const current = await counted(entry, view());
++    const current = await view();
+     if (wasTakenBack(current, [], identity)) return known(entry);
+     const again = againIdentity(mail.id, givenAt);
+     const work = line(
+@@ -1341,10 +1300,10 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+       throw error;
+     }
+     if (current.native.replays.get(mail.id)?.has(givenAt) !== true)
+-      await counted(
+-        entry,
+-        append({ kind: "operator-replay", payload: { messageId: mail.id, givenAt, effect } })
+-      );
++      await append({
++        kind: "operator-replay",
++        payload: { messageId: mail.id, givenAt, effect },
++      });
+     return deliver(
+       entry,
+       () => {
+@@ -1427,13 +1386,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+     });
+   };
+ 
+-  const heldBy = async (identity: HandledIdentity, entry?: OpenMail): Promise<Held> => {
+-    const row = await counted(
+-      entry,
+-      ask(() => records.findRepeat(binding, identity, now())),
+-      "rows"
+-    );
+-    const current = await counted(entry, view());
++  const heldBy = async (identity: HandledIdentity): Promise<Held> => {
++    const row = await ask(() => records.findRepeat(binding, identity, now()));
++    const current = await view();
+     const owed = owedAnswer(current, identity);
+     const { kind } = decideDelivery(current, identity, undefined, now());
+     if (row.kind === "found")
+@@ -1444,7 +1399,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+   const standingOf = async (entry: OpenMail): Promise<Standing> => {
+     const { identity, mail, signal } = entry;
+     await checked;
+-    const held = await heldBy(identity, entry);
++    const held = await heldBy(identity);
+     const { handOvers, native } = held.current;
+     const isNamed =
+       mail.givenAt === undefined
+@@ -1586,12 +1541,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+       ended: Promise.resolve(),
+     };
+     open.add(entry);
+-    const unqueued =
+-      entry.person && heldMail && untilGone(entry, () => heldMail.reporter.queued(entry));
+-    const admitted = (): void => {
+-      unqueued?.();
+-      admit();
+-    };
+     carried.takeBack = () => leave(entry);
+     const handle = async (): Promise<HostWord> => {
+       try {
+@@ -1605,15 +1554,14 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
+         await bound(before, entry.signal);
+         await endFollows(entry);
+         if (mail.givenAt !== undefined && !rendered.skip)
+-          return await giveAgain(entry, mail.givenAt, admitted);
+-        return await deliver(entry, (begin) => handOver(entry, begin), admitted);
++          return await giveAgain(entry, mail.givenAt, admit);
++        return await deliver(entry, (begin) => handOver(entry, begin), admit);
+       } catch (error) {
+         if (entry.signal.aborted) return "not-now";
+         if (!(error instanceof InvalidRecordError)) throw error;
+         failed(`message ${mail.id} fits no record`, error);
+         return "never";
+       } finally {
+-        unqueued?.();
+         open.delete(entry);
+       }
+     };
+diff --git a/packages/pi-envoy/.changes/unreleased/INFRA-8612-held-on-native-Fixed-20270101.yaml b/packages/pi-envoy/.changes/unreleased/INFRA-8612-held-on-native-Fixed-20270101.yaml
+deleted file mode 100644
+index 2c325dceec21..000000000000
+--- a/packages/pi-envoy/.changes/unreleased/INFRA-8612-held-on-native-Fixed-20270101.yaml
++++ /dev/null
+@@ -1,8 +0,0 @@
+-kind: Fixed
+-body: |-
+-  Dispatch's live agent view also counts the messages of a person that wait for the session's own
+-  records when an Oh My Pi session gets its messages on Envoy's native path. Before, only a session
+-  on the relay told Dispatch that messages waited.
+-time: 2027-01-01T17:50:00Z
+-custom:
+-  Issue: INFRA-8612
+diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
+index 7f3b412e30a6..425ca7487f51 100644
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -4986,13 +4986,6 @@ function installDelivery(
+     checkControllerRequest,
+   } = scope;
+   const heldMessagesOf = heldMessagesOfSessions();
+-  const heldBy = (sessionID: string): HeldMessages =>
+-    heldMessagesOf({
+-      sessionID,
+-      dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => sessionID),
+-      log: (message, detail) => logger.warn(message, detail),
+-      startTimer: (run, delayMs) => plainTimers.setTimeout(run, delayMs),
+-    });
+   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
+     later.hostSessionID(...args);
+   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
+@@ -6790,7 +6783,12 @@ function installDelivery(
+       waitingHandoffs: new Map(),
+       pendingInputs: new Map(),
+       heldInputs: new Map(),
+-      held: vars.way?.sessionID === id ? vars.way.held : heldBy(id),
++      held: heldMessagesOf({
++        sessionID: id,
++        dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => id),
++        log: (message, detail) => logger.warn(message, detail),
++        startTimer: (run, delayMs) => plainTimers.setTimeout(run, delayMs),
++      }),
+       works: new WeakSet(),
+       subscription: undefined,
+       subagentDirect: undefined,
+@@ -6869,7 +6867,7 @@ function installDelivery(
+     const owner = vars.relay;
+     if (owner === undefined) return;
+     vars.relay = undefined;
+-    if (owner.held !== vars.way?.held) void owner.held.end();
++    void owner.held.end();
+     if (vars.shuttingDown) vars.stoppedRelay = owner;
+     for (const [claim, onReturn] of owner.waitingHandoffs) {
+       onReturn?.();
+@@ -7003,7 +7001,6 @@ function installDelivery(
+     tellUntold,
+     subscribeRelay,
+     closeRelay,
+-    heldBy,
+     takeDeliveryAnswer,
+   };
+ }
+@@ -9417,7 +9414,6 @@ function installSessionWays(
+     tellUntold,
+     keepTypedCommands,
+     closeRelay,
+-    heldBy,
+     enterAgentStream,
+     takeNativeOrders,
+     nativeRemovals,
+@@ -9641,7 +9637,6 @@ function installSessionWays(
+       sessionId: sessionID,
+       process: registrationState.clientInstanceID,
+       records,
+-      held: heldBy(sessionID),
+       openedView: view,
+       capabilities: {
+         durableRecords: true,
+@@ -9743,7 +9738,6 @@ function installSessionWays(
+     const { way, nativeMail } = vars;
+     if (way === undefined) return;
+     if (way.relay !== undefined) endRelay();
+-    void way.held.end();
+     vars.way = undefined;
+     vars.nativeMail = undefined;
+     const isLeft = way.sessionID !== host;
+@@ -12255,7 +12249,7 @@ function installSessionLifecycle(
+           error: messageFor(error),
+         })
+       );
+-      const heldEnded = (vars.way ?? vars.stoppedRelay)?.held.end();
++      const heldEnded = vars.stoppedRelay?.held.end();
+       await Promise.all([
+         deregistered,
+         Promise.race([Promise.all([replies, closed, heldEnded]), deadline.promise]),
+diff --git a/packages/pi-envoy/src/session-way.ts b/packages/pi-envoy/src/session-way.ts
+index 49ef712d03ec..207a80b4f996 100644
+--- a/packages/pi-envoy/src/session-way.ts
++++ b/packages/pi-envoy/src/session-way.ts
+@@ -1,4 +1,3 @@
+-import type { HeldMessages } from "@legion/envoy-client/host/held-messages";
+ import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
+ import type { RecordView } from "@legion/envoy-client/host/records";
+ import type { OpenRecord } from "@legion/envoy-client/host/session-mail-host";
+@@ -12,7 +11,6 @@ import {
+ export interface SessionWaySetup
+   extends Omit<SessionTransportSetup, "mail" | "save" | "startRelay" | "view"> {
+   readonly records: RecordRuntime;
+-  readonly held: HeldMessages;
+   readonly openedView: RecordView;
+   readonly startsFirst: boolean;
+   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>;
+@@ -23,7 +21,6 @@ export interface SessionWaySetup
+ export interface SessionWay {
+   readonly sessionID: string;
+   readonly records: RecordRuntime;
+-  readonly held: HeldMessages;
+   readonly transport: SessionTransport;
+   readonly started: Promise<void>;
+   readonly relay: RelayStart | undefined;
+@@ -35,7 +32,6 @@ export interface SessionWay {
+ 
+ export function openSessionWay({
+   records,
+-  held,
+   openedView,
+   startsFirst,
+   recordOf,
+@@ -53,7 +49,6 @@ export function openSessionWay({
+       binding: records.binding,
+       records: records.records,
+       hold: records.hold,
+-      held: { reporter: held, rowsInRecords: true },
+       startsFirst,
+       record: "kept",
+       recordOf,
+@@ -74,7 +69,6 @@ export function openSessionWay({
+   return {
+     sessionID: setup.sessionId,
+     records,
+-    held,
+     transport,
+     started: transport.start(),
+     get relay() {
