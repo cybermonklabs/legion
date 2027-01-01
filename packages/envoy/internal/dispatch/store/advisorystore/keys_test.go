@@ -495,6 +495,13 @@ func triggerFunctionTake(t *testing.T, file, function, take, input string) strin
 	return "select " + strings.ReplaceAll(string(found[1]), input, "$1::text")
 }
 
+func migrationText(t *testing.T, name string) string {
+	t.Helper()
+	migration, err := fs.ReadFile(Migrations, "migrations/"+name+".up.sql")
+	must(t, err)
+	return string(migration)
+}
+
 func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Statement, function string, want fixture) {
 	t.Helper()
 	ctx := t.Context()
@@ -512,8 +519,15 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	var take Take
 	switch {
 	case function == "legion_fence_activation":
-		_, err = q.Exec(ctx, `insert into public.server_processes (instance, owner_lock_protocol, schema_version) values (gen_random_uuid(), 1, 25)`)
-		must(t, err)
+		for _, statement := range []string{
+			`create table if not exists public.projects (key text primary key)`,
+			migrationText(t, "20261202165325_legion_fences"),
+			migrationText(t, "20261208055908_server_processes_legion_fence_trigger"),
+			`insert into public.server_processes (instance, owner_lock_protocol) values (gen_random_uuid(), 1)`,
+		} {
+			_, err = q.Exec(ctx, statement)
+			must(t, err)
+		}
 	case function == "events_row_security_stamp":
 		statement := triggerFunctionTake(t, "20261230165500_node_changed_event_keys", function, `perform (pg_advisory_xact_lock_shared\(1397052243, .*\));`, "(t.payload ->> 'session_id')")
 		_, err = q.Exec(ctx, statement, want.input["session"])

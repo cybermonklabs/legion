@@ -136,7 +136,7 @@
       "protocol": "This model covers the Legion fence of one Dispatch project: the step that refuses a daemon write's transaction below the fence before it commits, and the raise that waits for the gate before it writes the fence and returns.",
       "owner": "INFRA-7307",
       "dir": "packages/envoy/internal/dispatch/legion/fencemodel",
-      "code": ["packages/envoy/internal/dispatch/legion/fence.go"],
+      "code": ["packages/envoy/internal/dispatch/legion/fence.go", "packages/envoy/internal/dispatch/store/advisorystore/rows.go"],
       "quint": { "main": "fence.qnt", "module": "fence", "tests": ["fence.qnt"] },
       "properties": [
         { "name": "noOlderCommitAfterRaise", "kind": "hold" },
