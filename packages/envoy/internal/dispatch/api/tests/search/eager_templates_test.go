@@ -57,6 +57,8 @@ var (
 		"TestFilteredSlicesShareOnePreparationPass",
 		"TestItemsThatAreNotLiveTakeNoneOfTheFilteredPasssRows",
 		"TestTheFilteredPassFindsAnAuthorsItemsByTheAuthorInItsIndex",
+		"TestTheFilteredPassPutsBackThePlannersSettings",
+		"TestTheFilteredPassReadsOneEntryPastItsRowLimit",
 		"TestTheFilteredPassVisitsNoItemOfAnotherProject",
 	}
 	keptBaseUsers = []string{
