@@ -79,6 +79,9 @@ func (i CookieIdentity) fromEntry(session auth.Session) (held bool, err error) {
 func (i CookieIdentity) readSession(ctx context.Context, session auth.Session, read Read) error {
 	stands := IdentityCacheTTL
 	if i.Membership != nil {
+		if err := i.sessionStands(ctx, session); err != nil {
+			return err
+		}
 		var err error
 		if stands, err = i.confirmSession(ctx, session); err != nil {
 			return err
