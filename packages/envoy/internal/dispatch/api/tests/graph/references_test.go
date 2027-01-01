@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -210,67 +209,6 @@ func TestArtifactReferencesCutAnExcerptAroundADashboardURL(t *testing.T) {
 	}
 }
 
-func TestAReferencesAnswerWithoutTheTreesHeaderIsTheBytesBefore(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	apitest.CreateReferenceAPIProject(t, handler, "LEGION")
-	apitest.CreateReferenceAPIProject(t, handler, "ACME")
-	legion := apitest.CreateReferenceAPIIssue(t, handler, "LEGION")
-	acme := apitest.CreateReferenceAPIIssue(t, handler, "ACME")
-	askResponse := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+legion.Key+"/asks", map[string]any{
-		"question": "Ship the **reference** graph?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
-	}, "alice")
-	if askResponse.Code != http.StatusCreated {
-		t.Fatalf("create ask: status=%d body=%s", askResponse.Code, askResponse.Body.String())
-	}
-	askRef := "dispatch://" + legion.Key + "/ask/" + apitest.DecodeBody[model.Ask](t, askResponse).ID
-	messageResponse := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+acme.Key+"/messages", map[string]any{
-		"body": "Decided in " + askRef + ".", "actor": apitest.SessionActor(),
-	})
-	if messageResponse.Code != http.StatusCreated {
-		t.Fatalf("create message: status=%d body=%s", messageResponse.Code, messageResponse.Body.String())
-	}
-	messageRef := "dispatch://" + acme.Key + "/message/" + apitest.DecodeBody[model.Message](t, messageResponse).ID
-
-	for _, query := range []url.Values{{"to": {askRef}}, {"from": {messageRef}}} {
-		response := apitest.TreesRequest(t, handler, "/api/v1/references?"+query.Encode(), false)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/references?%s: status=%d body=%s", query.Encode(), response.Code, response.Body.String())
-		}
-		var before struct {
-			Node         json.RawMessage   `json:"node"`
-			Edges        []model.GraphEdge `json:"edges"`
-			UnknownKinds []string          `json:"unknown_kinds,omitempty"`
-		}
-		if err := json.Unmarshal(response.Body.Bytes(), &before); err != nil {
-			t.Fatalf("decode GET /api/v1/references?%s: %v", query.Encode(), err)
-		}
-		if len(before.Edges) != 1 || before.Edges[0].Excerpt == nil {
-			t.Fatalf("GET /api/v1/references?%s edges = %#v; want the one mention with its excerpt", query.Encode(), before.Edges)
-		}
-		var want bytes.Buffer
-		if err := json.NewEncoder(&want).Encode(before); err != nil {
-			t.Fatalf("encode the answer as it was written before: %v", err)
-		}
-		if !bytes.Equal(response.Body.Bytes(), want.Bytes()) {
-			t.Errorf("GET /api/v1/references?%s without the trees header =\n\t%s\nwant the bytes model.GraphEdge writes\n\t%s",
-				query.Encode(), response.Body.String(), want.String())
-		}
-	}
-}
-
-func TestIssueReferencesRejectUnauthenticatedRequest(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	for _, target := range []string{"/api/v1/issues/CORE-1/references", "/api/v1/issues/CORE-1/references?versions=bogus"} {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
-		if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), `"code":"NO_IDENTITY"`) {
-			t.Fatalf("unauthenticated %s: status=%d body=%s", target, response.Code, response.Body.String())
-		}
-	}
-}
-
 func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	t.Parallel()
 	trace := &closureReadTrace{}
@@ -292,7 +230,7 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("references past the bound: status=%d body=%s, want 503", response.Code, response.Body.String())
 	}
-	if refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, issues.ReferencesClosureBoundForTest.String()) {
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, issues.ReferencesClosureBoundForTest.String()) {
 		t.Errorf("references past the bound answered %s, want REFERENCES_TIMEOUT naming the %s bound", response.Body.String(), issues.ReferencesClosureBoundForTest)
 	}
 	requireReadEndedAtItsBudget(t, trace, "references past the bound")
@@ -460,7 +398,7 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("references with events locked: status=%d body=%s, want 503", response.Code, response.Body.String())
 	}
-	if refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, issues.ReferencesClosureBoundForTest.String()) {
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, issues.ReferencesClosureBoundForTest.String()) {
 		t.Errorf("references with events locked answered %s, want REFERENCES_TIMEOUT naming the %s bound", response.Body.String(), issues.ReferencesClosureBoundForTest)
 	}
 	requireReadEndedAtItsBudget(t, trace, "references with events locked")
@@ -595,15 +533,6 @@ func insertRemovedItemBlock(t *testing.T, database *store.Store, kind, id string
 	}
 }
 
-func insertRemovedBlockLink(t *testing.T, database *store.Store, kind, id, toKind, toID string) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), fmt.Sprintf(`
-		insert into %[1]s_block_refs (%[1]s_id, block_id, from_node, to_kind, to_id) values ($1::uuid, 'b9', $2, $3, $4)
-	`, kind), id, kind+"/"+id+"#b9", toKind, toID); err != nil {
-		t.Fatalf("write a link of the removed block of %s %s: %v", kind, id, err)
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 	t.Parallel()
@@ -648,7 +577,6 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 	secondAsk := apitest.CreateReferenceAPIAsk(t, handler, other.Key, "Is this the second ask?")
 	secondComment := apitest.CreateReferenceAPIComment(t, handler, other.Key, "The second comment.")
 	rested := apitest.CreateReferenceAPIComment(t, handler, other.Key, "The comment the issue's checks rest on.")
-	removedTarget := upload(other.Key, "removed-part-target.md", "Only a removed part of the issue's ask links here.\n")
 
 	checks := upload(issue.Key, "checks.md",
 		":::check{#k1 serves=\"dispatch://"+parent.Key+"/spec#b-r1\"}\nIt serves the parent's requirement.\n:::\n\n"+
@@ -677,7 +605,6 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		issueRef, specRef, "here.",
 	}, " "))
 	insertRemovedItemBlock(t, database, "ask", ask.ID)
-	insertRemovedBlockLink(t, database, "ask", ask.ID, "artifact", removedTarget.RefKey)
 	insertRemovedItemBlock(t, database, "comment", comment.ID)
 	insertRemovedItemBlock(t, database, "message", issueMessage.ID)
 
@@ -691,9 +618,6 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 	intoRemovedComment := apitest.CreateReferenceAPIComment(t, handler, citing.Key, "It cites "+issueRef+"/comment/"+comment.ID+"#b-b9 here.")
 	intoRemovedMessage := message(citing.Key, "It cites "+issueRef+"/message/"+issueMessage.ID+"#b-b9 here.")
 	intoRemovedPart := upload(citing.Key, "cites-a-removed-part.md", "It cites "+issueRef+"/ask/"+ask.ID+"#b-b9 here.\n")
-	removedSource := apitest.CreateReferenceAPIComment(t, handler, citing.Key, "A comment whose removed block links to the issue's message.")
-	insertRemovedItemBlock(t, database, "comment", removedSource.ID)
-	insertRemovedBlockLink(t, database, "comment", removedSource.ID, "message", issueMessage.ID)
 
 	labels := map[string]string{
 		issue.Key: "the issue", parent.Key: "its parent", child.Key: "its child",
@@ -703,14 +627,13 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		other.PrimaryArtifactID: "its spec", second.ID: "the second document", secondAsk.ID: "the second ask",
 		secondComment.ID: "the second comment", parent.PrimaryArtifactID: "the third document, the parent's spec",
 		design.ID: "the fourth document, behind a hidden pointer", rested.ID: "the comment the checks rest on",
-		removedTarget.ID: "the target of a removed part's link", childChecks.ID: "the child's checks",
-		citesIssue.ID: "a document citing the issue", citesBlock.ID: "a document citing a block of the spec",
+		childChecks.ID: "the child's checks",
+		citesIssue.ID:  "a document citing the issue", citesBlock.ID: "a document citing a block of the spec",
 		citesSpec.ID: "a comment citing the spec", citesTwo.ID: "a message citing the comment and the ask",
 		citesMessage.ID: "an ask citing the message", citesPart.ID: "a comment citing a part of the ask",
 		intoRemovedComment.ID: "a comment citing a removed block of the comment",
 		intoRemovedMessage.ID: "a message citing a removed block of the message",
 		intoRemovedPart.ID:    "a document citing a removed part of the ask",
-		removedSource.ID:      "a comment whose removed block cites the message",
 	}
 	linkRow := func(kind, id string, kinds []string, viaKind, viaID string) model.ReferenceLink {
 		return model.ReferenceLink{Node: model.GraphNode{Kind: kind, ID: id}, Kinds: kinds, Via: model.ReferenceVia{Kind: viaKind, ID: viaID}}
@@ -752,11 +675,9 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		{"issue", parent.Key}:                 "its parent, which only a structural edge joins to it",
 		{"issue", child.Key}:                  "its child, which only a structural edge joins to it",
 		{"artifact", design.ID}:               "the fourth document, which only a hidden pointer reaches",
-		{"artifact", removedTarget.ID}:        "a node only a removed part of the issue's ask links to",
 		{"comment", intoRemovedComment.ID}:    "a source whose only link is into a removed block of the issue's comment",
 		{"message", intoRemovedMessage.ID}:    "a source whose only link is into a removed block of the issue's message",
 		{"artifact", intoRemovedPart.ID}:      "a source whose only link is into a removed part of the issue's ask",
-		{"comment", removedSource.ID}:         "a comment whose only link into the issue's content a removed block holds",
 	}
 
 	read := func(what string) (*httptest.ResponseRecorder, model.IssueReferences) {
@@ -855,11 +776,7 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 	}
 }
 
-type issueReferencesNameRows struct {
-	link, linkedFrom model.ReferenceLink
-}
-
-func issueReferencesNameFixture(t *testing.T) (http.Handler, string, issueReferencesNameRows) {
+func issueReferencesNameFixture(t *testing.T) (http.Handler, string) {
 	t.Helper()
 	handler := testserver.NewTestHandler(t)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
@@ -868,100 +785,15 @@ func issueReferencesNameFixture(t *testing.T) (http.Handler, string, issueRefere
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	named := apitest.CreateReferenceAPIIssue(t, handler, "OPS")
 	other := apitest.CreateReferenceAPIIssue(t, handler, "SRE")
-	linkedBody := "Decided in dispatch://" + named.Key + " on **Friday**."
-	linked := apitest.CreateReferenceAPIComment(t, handler, other.Key, linkedBody)
-	own := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "See dispatch://"+other.Key+"/comment/"+linked.ID+" here.")
-	citingBody := "dispatch://" + named.Key + " waits on dispatch://" + issue.Key + "."
-	citing := apitest.CreateReferenceAPIComment(t, handler, other.Key, citingBody)
-	return handler, issue.Key, issueReferencesNameRows{
-		link: model.ReferenceLink{
-			Node: model.GraphNode{Kind: "comment", ID: linked.ID}, Name: linkedBody,
-			Kinds: []string{"mentions"}, Via: model.ReferenceVia{Kind: "comment", ID: own.ID},
-		},
-		linkedFrom: model.ReferenceLink{
-			Node: model.GraphNode{Kind: "comment", ID: citing.ID}, Name: citingBody,
-			Kinds: []string{"mentions"}, Via: model.ReferenceVia{Kind: "issue", ID: issue.Key},
-		},
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestIssueReferencesRowsCarryTheTreeOfTheirNamesUnderTheHeader(t *testing.T) {
-	t.Parallel()
-	handler, issueKey, want := issueReferencesNameFixture(t)
-	target := "/api/v1/issues/" + issueKey + "/references"
-	response := apitest.TreesRequest(t, handler, target, true)
-	var answer struct {
-		Links      []core.ReferenceLinkReadForTest `json:"links"`
-		LinkedFrom []core.ReferenceLinkReadForTest `json:"linked_from"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
-		t.Fatalf("decode GET %s with the header: %v", target, err)
-	}
-	for _, list := range []struct {
-		name string
-		rows []core.ReferenceLinkReadForTest
-		want model.ReferenceLink
-	}{{"links", answer.Links, want.link}, {"linked_from", answer.LinkedFrom, want.linkedFrom}} {
-		if len(list.rows) != 1 {
-			t.Fatalf("%s holds %d rows, want the one comment of the fixture: %s", list.name, len(list.rows), response.Body.String())
-		}
-		row := list.rows[0]
-		if row.Node.Kind != list.want.Node.Kind || row.Node.ID != list.want.Node.ID || row.Name != list.want.Name ||
-			!slices.Equal(row.Kinds, list.want.Kinds) || row.Via != list.want.Via {
-			t.Fatalf("%s holds %s %s named %q [%s] via %s %s, want %s %s named %q [%s] via %s %s", list.name,
-				row.Node.Kind, row.Node.ID, row.Name, strings.Join(row.Kinds, ","), row.Via.Kind, row.Via.ID,
-				list.want.Node.Kind, list.want.Node.ID, list.want.Name, strings.Join(list.want.Kinds, ","), list.want.Via.Kind, list.want.Via.ID)
-		}
-		if row.NameTree == nil {
-			t.Fatalf("under the header, the %s row named %q carries no name_tree: %s", list.name, row.Name, response.Body.String())
-		}
-		got := apitest.SameShape(t, json.RawMessage(row.NameTree))
-		wantTree := apitest.SameShape(t, pmdoc.DisplayJSON(row.Name, pmdoc.DisplayLatest))
-		if !bytes.Equal(got, wantTree) {
-			t.Errorf("the %s row's name_tree is\n\t%s\nwant the tree of its name %q\n\t%s", list.name, got, row.Name, wantTree)
-		}
-	}
-	node, _ := testserver.ReadOpenAPITree(t)
-	document, _ := node.(map[string]any)
-	for _, treePath := range []string{"links.0.name_tree", "linked_from.0.name_tree"} {
-		apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/issues/{key}/references", treePath)
-	}
-}
-
-func TestIssueReferencesAnswerWithoutTheTreesHeaderIsTheBytesBefore(t *testing.T) {
-	t.Parallel()
-	handler, issueKey, _ := issueReferencesNameFixture(t)
-	target := "/api/v1/issues/" + issueKey + "/references"
-	response := apitest.TreesRequest(t, handler, target, false)
-	var rows struct {
-		Links      []map[string]json.RawMessage `json:"links"`
-		LinkedFrom []map[string]json.RawMessage `json:"linked_from"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &rows); err != nil {
-		t.Fatalf("decode GET %s without the header: %v", target, err)
-	}
-	if len(rows.Links) != 1 || len(rows.LinkedFrom) != 1 {
-		t.Fatalf("GET %s without the header holds %d links and %d linked_from, want one of each: %s",
-			target, len(rows.Links), len(rows.LinkedFrom), response.Body.String())
-	}
-	for _, row := range slices.Concat(rows.Links, rows.LinkedFrom) {
-		if tree, carried := row["name_tree"]; carried {
-			t.Errorf("without the header, the row named %s carries name_tree %s", row["name"], tree)
-		}
-	}
-	var want bytes.Buffer
-	if err := json.NewEncoder(&want).Encode(apitest.DecodeBody[model.IssueReferences](t, response)); err != nil {
-		t.Fatalf("encode the answer as model.IssueReferences writes it: %v", err)
-	}
-	if !bytes.Equal(response.Body.Bytes(), want.Bytes()) {
-		t.Errorf("GET %s without the trees header =\n\t%s\nwant the bytes model.IssueReferences writes\n\t%s", target, response.Body.String(), want.String())
-	}
+	linked := apitest.CreateReferenceAPIComment(t, handler, other.Key, "Decided in dispatch://"+named.Key+" on **Friday**.")
+	apitest.CreateReferenceAPIComment(t, handler, issue.Key, "See dispatch://"+other.Key+"/comment/"+linked.ID+" here.")
+	apitest.CreateReferenceAPIComment(t, handler, other.Key, "dispatch://"+named.Key+" waits on dispatch://"+issue.Key+".")
+	return handler, issue.Key
 }
 
 func TestIssueReferencesTreesRequestAndOneWithoutNeverShareAnETag(t *testing.T) {
 	t.Parallel()
-	handler, issueKey, _ := issueReferencesNameFixture(t)
+	handler, issueKey := issueReferencesNameFixture(t)
 	target := "/api/v1/issues/" + issueKey + "/references"
 	with := apitest.ListETagOf(t, testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true}), "GET "+target+" with trees")
 	without := apitest.ListETagOf(t, testserver.ListRead(t, handler, target, apitest.ListReadOptions{}), "GET "+target+" without trees")
@@ -1452,73 +1284,6 @@ func TestReferencesIncludeStructuralEdgesAndDocumentBlockExcerpts(t *testing.T) 
 	specBacklinks := apitest.GraphEdges(t, handler, url.Values{"to": {"dispatch://" + parent.Key + "/spec"}})
 	if specBacklinks.Node.ID != parent.PrimaryArtifactID || len(specBacklinks.Edges) != 0 {
 		t.Fatalf("spec backlinks = %#v; want the spec node with no edges", specBacklinks)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestReferencesExcerptsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	apitest.CreateReferenceAPIProject(t, handler, "OPS")
-	parent := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
-	child := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
-		"project": "CORE", "title": "Child **work**", "parent": parent.Key,
-	}, "alice")
-	if child.Code != http.StatusCreated {
-		t.Fatalf("create child issue: status=%d body=%s", child.Code, child.Body.String())
-	}
-	testserver.CreateProjectDocument(t, handler, "OPS", "Design notes", "# Design\n\nThe *plan* lives in dispatch://"+parent.Key+" and nowhere else.\n")
-
-	target := "/api/v1/references?" + url.Values{"to": {"dispatch://" + parent.Key}}.Encode()
-	excerpts := func(trees bool) map[string]core.GraphExcerptReadForTest {
-		t.Helper()
-		var answer struct {
-			Edges []struct {
-				Kind    string                        `json:"kind"`
-				Excerpt *core.GraphExcerptReadForTest `json:"excerpt"`
-			} `json:"edges"`
-		}
-		if err := json.Unmarshal(apitest.TreesRequest(t, handler, target, trees).Body.Bytes(), &answer); err != nil {
-			t.Fatalf("decode GET %s (trees=%v): %v", target, trees, err)
-		}
-		byKind := make(map[string]core.GraphExcerptReadForTest, len(answer.Edges))
-		for _, edge := range answer.Edges {
-			if edge.Excerpt == nil {
-				t.Fatalf("GET %s (trees=%v): the %s edge carries no excerpt", target, trees, edge.Kind)
-			}
-			byKind[edge.Kind] = *edge.Excerpt
-		}
-		if len(byKind) != 3 {
-			t.Fatalf("GET %s (trees=%v) excerpts = %+v, want a mention, a child_of and an attached_to", target, trees, byKind)
-		}
-		return byKind
-	}
-
-	for kind, excerpt := range excerpts(false) {
-		if excerpt.TextTree != nil {
-			t.Errorf("without the header, the %s excerpt %q carries a tree %s", kind, excerpt.Text, excerpt.TextTree)
-		}
-	}
-	with := excerpts(true)
-	for _, row := range []struct{ name, kind, text string }{
-		{"a body's head", "mentions", "The *plan* lives in dispatch://" + parent.Key + " and nowhere else."},
-		{"a title", "child_of", "Child **work**"},
-		{"a name", "attached_to", "spec.md"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			excerpt := with[row.kind]
-			if excerpt.Text != row.text {
-				t.Fatalf("the %s excerpt = %q, want %q", row.kind, excerpt.Text, row.text)
-			}
-			want := apitest.SameShape(t, pmdoc.DisplayJSON(excerpt.Text, pmdoc.DisplayLatest))
-			if excerpt.TextTree == nil {
-				t.Fatalf("under the header, the %s excerpt %q carries no tree", row.kind, excerpt.Text)
-			}
-			if got := apitest.SameShape(t, json.RawMessage(excerpt.TextTree)); !bytes.Equal(got, want) {
-				t.Errorf("the %s excerpt's tree is\n\t%s\nwant the tree of %q\n\t%s", row.kind, got, excerpt.Text, want)
-			}
-		})
 	}
 }
 

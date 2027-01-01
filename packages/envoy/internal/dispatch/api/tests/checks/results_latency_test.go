@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,8 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -133,6 +137,48 @@ func (c *latencyCalls) exact(t *testing.T, keys []string) {
 	}
 }
 
+func TestAResultsReadStoresAPullRequestOnceHoweverManyCommitsNameIt(t *testing.T) {
+	t.Parallel()
+	standIn := testserver.NewReadThroughStandIn(t, parityRepo)
+	statements := &apitest.StatementCounter{}
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		App: &auth.AppConfig{ClientID: "Iv1.test", PEM: standIn.Pem}, GithubAPIBase: standIn.Upstream, Tracer: statements,
+	})
+	issue, commits, ids := cutShortIssue(t, handler, served, "NAMED")
+	standIn.Fake.Answers(func(repo, sha string) string {
+		same := strings.Trim(apitest.OpenPullAt(97, issue)(repo, apitest.NewHeadCommit), "[]")
+		moving := strings.Trim(apitest.OpenPullAt(98, issue)(repo, apitest.StrayCommit), "[]")
+		if slices.Index(commits, sha) >= len(commits)/2 {
+			moving = strings.Trim(apitest.OpenPullAt(98, issue)(repo, apitest.IntegrationCommit), "[]")
+			moving = strings.ReplaceAll(moving, "2026-11-05T07:15:08Z", "2026-11-05T07:15:09Z")
+		}
+		return "[" + same + "," + moving + "]"
+	})
+
+	since := statements.Mark()
+	read := apitest.ReadResults(t, handler, issue)
+	for _, write := range []struct {
+		what, sql string
+		want      int
+	}{
+		{"writes of pull requests 97 and 98, the second at two heads", "insert into pull_request_heads as stored", 3},
+		{"records of an answered commit", "insert into commit_pull_reads", len(commits)},
+		{"sweeps of the ended holds", "delete from commit_pull_reads where (repo, sha) in", 1},
+	} {
+		if sent := statements.Containing(since, write.sql); sent != write.want {
+			t.Errorf("the read of %d commits sent %d %s, want %d", len(commits), sent, write.what, write.want)
+		}
+	}
+	assertLatencyResults(t, read, "k1", ids, model.CommitOtherCommit)
+	var head string
+	if err := database.Pool.QueryRow(t.Context(), `select head_sha from pull_request_heads where repo = $1 and number = 98`, parityRepo).Scan(&head); err != nil {
+		t.Fatal(err)
+	}
+	if head != apitest.IntegrationCommit {
+		t.Errorf("pull request 98 is stored at %s, want its newer head %s", head, apitest.IntegrationCommit)
+	}
+}
+
 func TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers(t *testing.T) {
 	t.Parallel()
 	for _, branch := range []bool{false, true} {
@@ -164,8 +210,12 @@ func TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers(t *testing.T) {
 			request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", nil, "alice").WithContext(ctx)
 			response := make(chan *httptest.ResponseRecorder, 1)
 			go func() { answer := httptest.NewRecorder(); handler.ServeHTTP(answer, request); response <- answer }()
-			for range 8 {
-				testwait.Receive(t, "eight independent fetches to arrive together", arrived)
+			atOnce := checkkit.CommitPullReadConcurrencyForTest
+			if branch {
+				atOnce = 8
+			}
+			for range atOnce {
+				testwait.Receive(t, fmt.Sprintf("%d independent fetches to arrive together", atOnce), arrived)
 			}
 			cancel()
 			free()
@@ -206,9 +256,16 @@ func TestConcurrentResultsReadsShareTheProcessBound(t *testing.T) {
 		return `[]`
 	})
 	responses := make(chan *httptest.ResponseRecorder, len(issues))
-	start := func(issue string, ctx context.Context, answers chan<- *httptest.ResponseRecorder) {
+	start := func(issue string, ctx context.Context, answers chan<- *httptest.ResponseRecorder) uint64 {
 		request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice").WithContext(ctx)
-		go func() { answer := httptest.NewRecorder(); handler.ServeHTTP(answer, request); answers <- answer }()
+		reading := make(chan uint64, 1)
+		go func() {
+			reading <- goroutinetest.ID()
+			answer := httptest.NewRecorder()
+			handler.ServeHTTP(answer, request)
+			answers <- answer
+		}()
+		return <-reading
 	}
 	for _, issue := range issues[:8] {
 		start(issue, t.Context(), responses)
@@ -219,11 +276,18 @@ func TestConcurrentResultsReadsShareTheProcessBound(t *testing.T) {
 	cancelled := make(chan *httptest.ResponseRecorder, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	start(issues[8], ctx, cancelled)
+	queued := []uint64{start(issues[8], ctx, cancelled)}
 	for _, issue := range issues[9:] {
-		start(issue, t.Context(), responses)
+		queued = append(queued, start(issue, t.Context(), responses))
 	}
-	testwait.Span(t, 500*time.Millisecond, "the fake sees only requests that reached GitHub, not reads queued on the process slot channel; an incorrectly admitted read needs a network trip to reveal itself, and network I/O cannot run in a synctest bubble")
+	for _, id := range queued {
+		apitest.AwaitParked(t, "a results read past the eight that hold the slots", id, "select", "(*resultsReadLimit).Take", func() string {
+			if most := calls.maximum(); most > 8 {
+				return fmt.Sprintf("%d results fetches ran at once, want exactly 8", most)
+			}
+			return ""
+		})
+	}
 	if got := calls.maximum(); got != 8 {
 		t.Errorf("simultaneous results fetches = %d, want exactly 8", got)
 	}
@@ -267,7 +331,7 @@ func TestConcurrentWriterResultsReadsShareCommitPullFetch(t *testing.T) {
 			})
 			followerQueued := make(chan struct{})
 			queued := sync.OnceFunc(func() { close(followerQueued) })
-			served.ResultsLearningWait = func(ctx context.Context, key string) {
+			served.Hooks.ResultsLearningWait = func(ctx context.Context, key string) {
 				if ctx.Value(raceReadKey{}) == raceB && key == issue.Key {
 					queued()
 				}
@@ -318,7 +382,7 @@ func TestConcurrentWriterResultsReadsShareCommitPullFetch(t *testing.T) {
 				waiting := testwait.Context(t)
 				select {
 				case <-followerQueued:
-					if got := len(served.ResultsReads); got != 1 {
+					if got := served.ResultsReadSlotsUsedForTest(); got != 1 {
 						t.Errorf("the queued writer occupies a Results slot: %d in use, want only the first writer's slot", got)
 					}
 				case <-followerCheckedHolds:

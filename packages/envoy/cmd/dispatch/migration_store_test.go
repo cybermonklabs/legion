@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -13,8 +15,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -24,7 +28,7 @@ func TestConfiguredStoreUsesAPIRoomsPoolLimits(t *testing.T) {
 	for _, shared := range []int{3, 16} {
 		t.Run(strconv.Itoa(shared), func(t *testing.T) {
 			boot := bootConfig{
-				DatabaseURL: dsn, Roles: roles.Of(roles.API, roles.Rooms),
+				DatabaseURL: dsn, Roles: rolestest.Of(roles.API, roles.Rooms),
 				PoolSizes: store.PoolSizes{
 					Shared: new(shared), Rooms: new(2), RoomAppends: new(3), Compaction: new(3), EventHorizon: new(3),
 				},
@@ -46,13 +50,13 @@ func TestConfiguredStoreUsesAPIRoomsPoolLimits(t *testing.T) {
 					requireConfiguredPoolCapacity(t, database.Pool, int32(shared))
 					for _, row := range []struct {
 						name string
-						open func() (*pgxpool.Pool, error)
+						open func() (configuredPool, error)
 						want int32
 					}{
-						{"rooms", database.Pool.Rooms, 2},
-						{"room appends", database.Pool.RoomAppends, 3},
-						{"event horizon", database.Pool.Horizon, 3},
-						{"compaction", database.Pool.Compaction, 3},
+						{"rooms", func() (configuredPool, error) { return database.Pool.Rooms() }, 2},
+						{"room appends", func() (configuredPool, error) { return database.Pool.RoomAppends() }, 3},
+						{"event horizon", func() (configuredPool, error) { return database.Pool.Horizon() }, 3},
+						{"compaction", func() (configuredPool, error) { return database.Pool.Compaction() }, 3},
 					} {
 						t.Run(row.name, func(t *testing.T) {
 							pool, err := row.open()
@@ -75,11 +79,13 @@ func TestConfiguredStoreUsesAPIRoomsPoolLimits(t *testing.T) {
 	}
 }
 
-func requireConfiguredPoolCapacity(t *testing.T, pool interface {
+type configuredPool interface {
 	Acquire(context.Context) (*pgxpool.Conn, error)
 	Config() *pgxpool.Config
 	Stat() *pgxpool.Stat
-}, want int32) {
+}
+
+func requireConfiguredPoolCapacity(t *testing.T, pool configuredPool, want int32) {
 	t.Helper()
 	if cfg, stat := pool.Config(), pool.Stat(); cfg.MaxConns != want || stat.MaxConns() != want {
 		t.Fatalf("MaxConns: config=%d actual=%d, want %d", cfg.MaxConns, stat.MaxConns(), want)
@@ -105,14 +111,25 @@ func requireConfiguredPoolCapacity(t *testing.T, pool interface {
 	if got := pool.Stat().AcquiredConns(); got != want {
 		t.Fatalf("acquired %d connections, want %d", got, want)
 	}
-	fullCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-	defer cancel()
-	extra, err := pool.Acquire(fullCtx)
-	if extra != nil {
-		extra.Release()
-	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("acquire beyond %d connections: %v, want DeadlineExceeded", want, err)
+	waiting, stopWaiting := context.WithCancel(ctx)
+	defer stopWaiting()
+	acquirer, acquired := make(chan uint64, 1), make(chan error, 1)
+	go func() {
+		acquirer <- goroutinetest.ID()
+		extra, err := pool.Acquire(waiting)
+		if extra != nil {
+			extra.Release()
+		}
+		acquired <- err
+	}()
+	id := <-acquirer
+	testwait.UntilBeforeAnswer(t, fmt.Sprintf("an acquire beyond the pool's %d connections to wait for one", want), "that acquire", acquired, func() (string, bool) {
+		trace, _ := goroutinetest.Trace(id)
+		return trace, strings.HasPrefix(trace, fmt.Sprintf("goroutine %d [select", id)) && strings.Contains(trace, "semaphore.(*Weighted).Acquire(")
+	})
+	stopWaiting()
+	if err := <-acquired; !errors.Is(err, context.Canceled) {
+		t.Fatalf("an acquire beyond %d connections whose caller gave up: %v, want Canceled", want, err)
 	}
 	held[len(held)-1].Release()
 	held = held[:len(held)-1]
@@ -150,7 +167,7 @@ func TestConfiguredStoreAppliesConditionalBudgetAndIdleSettings(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			boot := bootConfig{
-				DatabaseURL: dsn, Roles: roles.Of(roles.API, roles.Rooms),
+				DatabaseURL: dsn, Roles: rolestest.Of(roles.API, roles.Rooms),
 				PoolSizes:  store.PoolSizes{Shared: new(row.shared), Rooms: new(3)},
 				PoolBudget: row.budget, PoolIdle: row.idle,
 			}
@@ -250,7 +267,7 @@ func TestConfiguredStorePreservesUnsetRolesAndServingLeaseCallers(t *testing.T) 
 func TestConfiguredStoreRefusesASharedPoolBelowItsFloor(t *testing.T) {
 	t.Parallel()
 	boot := bootConfig{
-		DatabaseURL: storetest.Empty(t), Roles: roles.Of(roles.API, roles.Rooms),
+		DatabaseURL: storetest.Empty(t), Roles: rolestest.Of(roles.API, roles.Rooms),
 		PoolSizes: store.PoolSizes{Shared: new(1)},
 	}
 	database, err := openConfiguredStore(testwait.Context(t), boot)
@@ -344,7 +361,7 @@ func TestMigrateReleaseReportsItsConfiguredSharedCeiling(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("shared=%d/budget=%d", row.shared, row.budget), func(t *testing.T) {
 			boot := bootConfig{
-				DatabaseURL: dsn, Roles: roles.Of(roles.API, roles.Rooms),
+				DatabaseURL: dsn, Roles: rolestest.Of(roles.API, roles.Rooms),
 				PoolSizes: store.PoolSizes{Shared: new(row.shared)}, PoolBudget: row.budget,
 			}
 			var out strings.Builder

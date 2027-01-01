@@ -1,0 +1,14 @@
+# service-end-tunnel-unwatched: a tunnel that has opened no longer hears the watch.
+# package: ./internal/cipher/proxy/
+# must fail: TestOpenCallsAfterALossEndWithinTenSeconds
+--- a/packages/envoy/internal/cipher/proxy/connect.go
++++ b/packages/envoy/internal/cipher/proxy/connect.go
+@@ -227,7 +227,7 @@
+ 	defer release()
+ 	r = r.WithContext(carried)
+ 	joined := s.watchCarried(info.grant, admitted, info, r, pair{}, answerOf(w).ID(), tunnelCutMessage,
+-		func(why *cutCall) { cut(why) })
++		func(*cutCall) {})
+ 	leave := func() {
+ 		s.leaveCarried(joined)
+ 		cut(nil)

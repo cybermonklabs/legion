@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -42,8 +41,8 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 					Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
 				seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-					Project: testProject, Title: child, Parent: &parent, Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress", Rank: "B",
-					LastDispatchSeq: 1, ChildrenWait: &record.ChildrenWait{Start: phase.Reviewing, Task: "Review the widget.", Reason: "a child is open",
+					Project: testProject, Title: child, Parent: &parent, Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B",
+					LastDispatchSeq: 4, ChildrenWait: &record.ChildrenWait{Start: phase.Reviewing, Task: "Review the widget.", Reason: "a child is open",
 						Since: waited}, ChildrenWaitedAt: &waited}),
 				records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
 				records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209",
@@ -55,14 +54,13 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 				}
 			}
 		})
-		seedMirrorChild(t, pool, grandchild, "todo", child)
+		seedMirrorChildAt(t, pool, grandchild, "todo", child, 2)
 		before := issue(t, pool, child)
 		if old := before.ChildrenWait; old == nil || old.Owner.String() != "a" || old.Owner.Generation() != 1 {
 			t.Fatalf("the premise: %s holds %+v, want the wait of its task a at generation 1", child, old)
 		}
 
-		apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true, StatusChanged: true}, engine)
+		apply(t, pool, admission, "handover", handOverEvent(child, root, 5), engine)
 
 		got := issue(t, pool, child)
 		if got.Tree != child || got.Generation != 2 {

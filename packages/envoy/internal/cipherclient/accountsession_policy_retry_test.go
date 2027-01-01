@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -18,18 +17,8 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-type policyRetryBroker http.HandlerFunc
-
-func (b policyRetryBroker) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Body != nil {
-		defer req.Body.Close()
-	}
-	w := httptest.NewRecorder()
-	b(w, req)
-	return w.Result(), nil
-}
 
 func TestPolicyStaleAccountGrant(t *testing.T) {
 	// Not parallel: the budget cases set the process environment with t.Setenv.
@@ -56,7 +45,7 @@ func TestPolicyStaleAccountGrant(t *testing.T) {
 				var began time.Time
 				var logs bytes.Buffer
 				proofs := map[string]bool{}
-				transport := policyRetryBroker(func(w http.ResponseWriter, r *http.Request) {
+				transport := roundtrip.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					signed := r.Header.Get("Proof")
 					require.NotEmpty(t, signed)
 					require.False(t, proofs[signed], "each attempt must carry a fresh proof")
@@ -91,7 +80,7 @@ func TestPolicyStaleAccountGrant(t *testing.T) {
 						require.Equal(t, "/v1/grants/grant/values", r.URL.Path)
 						fmt.Fprint(w, `{"airlock":{"proxy_password":"fixture-pass","names":{"PROFILE":{"value":"fixture-placeholder"}}}}`)
 					}
-				})
+				}))
 				session, err := NewAccountSession(AccountSessionConfig{
 					Broker: cipheraddr.New(broker), Account: sessionAccount, Session: "session", Reason: "test rollout",
 					HTTP: &http.Client{Transport: transport}, Log: slog.New(slog.NewTextHandler(&logs, nil)),

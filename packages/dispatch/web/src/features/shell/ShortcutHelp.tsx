@@ -24,6 +24,7 @@ const SCOPE_LABELS: Record<KeymapScope, string> = {
   inbox: "Inbox",
   issue: "Issue",
   project: "Project",
+  threads: "Threads",
   tree: "Tree",
 };
 
@@ -34,6 +35,7 @@ const SCOPE_ORDER: readonly KeymapScope[] = [
   "architecture",
   "board",
   "issue",
+  "threads",
   "document",
   "inbox",
   "agents",
@@ -98,7 +100,13 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     id: "pick-party",
     keys: pickerKeys("parties"),
     label:
-      "At the start of a word, in any box but a Threads message box, pick an agent, a role or a person to link to",
+      "At the start of a word, in any box but a Threads message box, pick an agent, a role, a person or a date",
+  },
+  {
+    enabled: true,
+    id: "edit-date",
+    keys: ["Alt+ArrowDown"],
+    label: "With the cursor inside a saved date in an editable document, reopen the date picker",
   },
   {
     enabled: true,
@@ -192,7 +200,7 @@ export function ShortcutHelp({
               Keyboard shortcuts
             </h2>
             <SearchBox
-              className="min-w-0 flex-1"
+              beside
               label="Filter shortcuts"
               onChange={setFilter}
               placeholder="Filter"
@@ -240,7 +248,7 @@ function ShortcutSection({
       <ul>
         {rows.map((entry) => (
           <li
-            className={`flex min-h-11 items-center justify-between gap-4 rounded-lg px-2 py-1.5 text-sm ${
+            className={`flex min-h-11 items-center justify-between gap-4 rounded-lg px-2 py-1 text-sm ${
               entry.enabled ? textPrimaryOnSurface : `opacity-50 ${textMutedOnSurface}`
             }`}
             data-enabled={entry.enabled}

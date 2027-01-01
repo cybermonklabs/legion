@@ -4,11 +4,10 @@ package routes_test
 
 import (
 	"context"
-	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -18,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type documentFault struct {
@@ -47,104 +46,214 @@ func (fault documentFault) put(t *testing.T, tour *testserver.RouteTour, documen
 	}
 }
 
-const documentFaultGroups = 2
-
-// The four tests below each hold every /api/v2 route to the refusal that one fault of a document
-// can give it: the document, and each stored version of it, holds a block whose pointer breaks a
-// rule, lies outside the schema or was written by a newer build, or the document service cannot
-// load it. The steps run in documentFaultGroups subtests beside each other, each on a route tour of
-// its own, which keeps each test within the 60-second cap of a Bazel test case.
+// The tests below each hold every /api/v2 route to the refusal that one fault of a document can give
+// it: the document, and each stored version of it, holds a block whose pointer breaks a rule, lies
+// outside the schema or was written by a newer build, or the document service cannot load it. The
+// numbered tests of one fault take the steps in turn, each on a route tour of its own, which keeps
+// each of them well within the 60-second cap of a Bazel test case.
 //
 // Control: with the refusal left out of core.StoredVersionRefusals, the walk of a broken block
 // pointer names the routes that answer it.
-func TestEveryRouteDeclaresTheRefusalOfABlockPointerThatBreaksARule(t *testing.T) {
+func TestEveryRouteDeclaresTheRefusalOfABlockPointerThatBreaksARule1(t *testing.T) {
 	t.Parallel()
-	walkUnderADocumentFault(t, documentFault{
+	walkBrokenBlockPointers(t)
+}
+
+func TestEveryRouteDeclaresTheRefusalOfABlockPointerThatBreaksARule2(t *testing.T) {
+	t.Parallel()
+	walkBrokenBlockPointers(t)
+}
+
+func TestEveryRouteDeclaresTheRefusalOfABlockPointerThatBreaksARule3(t *testing.T) {
+	t.Parallel()
+	walkBrokenBlockPointers(t)
+}
+
+func TestEveryRouteDeclaresTheRefusalOfABlockPointerThatBreaksARule4(t *testing.T) {
+	t.Parallel()
+	walkBrokenBlockPointers(t)
+}
+
+func walkBrokenBlockPointers(t *testing.T) {
+	t.Helper()
+	walkUnderADocumentFault(t, []func(*testing.T){
+		TestEveryRouteDeclaresTheRefusalOfABlockPointerThatBreaksARule1,
+		TestEveryRouteDeclaresTheRefusalOfABlockPointerThatBreaksARule2,
+		TestEveryRouteDeclaresTheRefusalOfABlockPointerThatBreaksARule3,
+		TestEveryRouteDeclaresTheRefusalOfABlockPointerThatBreaksARule4,
+	}, documentFault{
 		name: "a block pointer that breaks a rule", stored: "\n:::plan_task{#tour-fault serves=\"bad\"}\nA task.\n:::\n",
 		live: docs.AppendTaskWithNoRoleForTest, answers: apicode.InvalidMarkdown,
 	})
 }
 
-func TestEveryRouteDeclaresTheRefusalOfADocumentOutsideTheSchema(t *testing.T) {
+func TestEveryRouteDeclaresTheRefusalOfADocumentOutsideTheSchema1(t *testing.T) {
 	t.Parallel()
-	walkUnderADocumentFault(t, documentFault{
+	walkDocumentsOutsideTheSchema(t)
+}
+
+func TestEveryRouteDeclaresTheRefusalOfADocumentOutsideTheSchema2(t *testing.T) {
+	t.Parallel()
+	walkDocumentsOutsideTheSchema(t)
+}
+
+func TestEveryRouteDeclaresTheRefusalOfADocumentOutsideTheSchema3(t *testing.T) {
+	t.Parallel()
+	walkDocumentsOutsideTheSchema(t)
+}
+
+func TestEveryRouteDeclaresTheRefusalOfADocumentOutsideTheSchema4(t *testing.T) {
+	t.Parallel()
+	walkDocumentsOutsideTheSchema(t)
+}
+
+func walkDocumentsOutsideTheSchema(t *testing.T) {
+	t.Helper()
+	walkUnderADocumentFault(t, []func(*testing.T){
+		TestEveryRouteDeclaresTheRefusalOfADocumentOutsideTheSchema1,
+		TestEveryRouteDeclaresTheRefusalOfADocumentOutsideTheSchema2,
+		TestEveryRouteDeclaresTheRefusalOfADocumentOutsideTheSchema3,
+		TestEveryRouteDeclaresTheRefusalOfADocumentOutsideTheSchema4,
+	}, documentFault{
 		name: "a document outside the schema", stored: "\n" + strings.Repeat("> ", 1000) + "deep\n",
 		live: docs.OutsideSchemaCorruptionsForTest[0].Corrupt, answers: apicode.DocSchema,
 		unnamed: []string{"GET /api/v2/artifacts/{id}/changes"},
 	})
 }
 
-func TestEveryRouteDeclaresTheRefusalOfADocumentOfANewerBuild(t *testing.T) {
+func TestEveryRouteDeclaresTheRefusalOfADocumentOfANewerBuild1(t *testing.T) {
 	t.Parallel()
-	walkUnderADocumentFault(t, documentFault{
+	walkDocumentsOfANewerBuild(t)
+}
+
+func TestEveryRouteDeclaresTheRefusalOfADocumentOfANewerBuild2(t *testing.T) {
+	t.Parallel()
+	walkDocumentsOfANewerBuild(t)
+}
+
+func TestEveryRouteDeclaresTheRefusalOfADocumentOfANewerBuild3(t *testing.T) {
+	t.Parallel()
+	walkDocumentsOfANewerBuild(t)
+}
+
+func TestEveryRouteDeclaresTheRefusalOfADocumentOfANewerBuild4(t *testing.T) {
+	t.Parallel()
+	walkDocumentsOfANewerBuild(t)
+}
+
+func walkDocumentsOfANewerBuild(t *testing.T) {
+	t.Helper()
+	walkUnderADocumentFault(t, []func(*testing.T){
+		TestEveryRouteDeclaresTheRefusalOfADocumentOfANewerBuild1,
+		TestEveryRouteDeclaresTheRefusalOfADocumentOfANewerBuild2,
+		TestEveryRouteDeclaresTheRefusalOfADocumentOfANewerBuild3,
+		TestEveryRouteDeclaresTheRefusalOfADocumentOfANewerBuild4,
+	}, documentFault{
 		name: "a document of a newer build", stored: apitest.DeclaredNewerElement,
 		live: docs.AppendUnknownElementForTest, answers: apicode.DocNewerContent,
 	})
 }
 
-func TestEveryRouteDeclaresTheRefusalOfADocumentServiceThatIsDown(t *testing.T) {
+func TestEveryRouteDeclaresTheRefusalOfADocumentServiceThatIsDown1(t *testing.T) {
 	t.Parallel()
-	walkUnderADocumentFault(t, documentFault{
+	walkWithTheDocumentServiceDown(t)
+}
+
+func TestEveryRouteDeclaresTheRefusalOfADocumentServiceThatIsDown2(t *testing.T) {
+	t.Parallel()
+	walkWithTheDocumentServiceDown(t)
+}
+
+func TestEveryRouteDeclaresTheRefusalOfADocumentServiceThatIsDown3(t *testing.T) {
+	t.Parallel()
+	walkWithTheDocumentServiceDown(t)
+}
+
+func TestEveryRouteDeclaresTheRefusalOfADocumentServiceThatIsDown4(t *testing.T) {
+	t.Parallel()
+	walkWithTheDocumentServiceDown(t)
+}
+
+func walkWithTheDocumentServiceDown(t *testing.T) {
+	t.Helper()
+	walkUnderADocumentFault(t, []func(*testing.T){
+		TestEveryRouteDeclaresTheRefusalOfADocumentServiceThatIsDown1,
+		TestEveryRouteDeclaresTheRefusalOfADocumentServiceThatIsDown2,
+		TestEveryRouteDeclaresTheRefusalOfADocumentServiceThatIsDown3,
+		TestEveryRouteDeclaresTheRefusalOfADocumentServiceThatIsDown4,
+	}, documentFault{
 		name: "the document service is down", serviceDown: true, answers: apicode.DocServiceUnavailable,
 		unnamed: []string{"POST /api/v2/artifacts/{id}/versions", "PUT /api/v2/comments/{id}/state: accepted"},
 	})
 }
 
-func walkUnderADocumentFault(t *testing.T, fault documentFault) {
+func walkUnderADocumentFault(t *testing.T, tests []func(*testing.T), fault documentFault) {
 	t.Helper()
-	table := api.ComposedRoutesForTest(composed(t), nil)
-	steps := testserver.TourSteps()
-	var answered atomic.Int64
-	testcleanup.Add(t, func() {
-		if answered.Load() == 0 {
-			t.Errorf("no route answered %s, so the walk shows nothing", fault.answers.Name())
-		}
-	})
-	for group := range documentFaultGroups {
-		t.Run(fmt.Sprintf("group %d of %d", group+1, documentFaultGroups), func(t *testing.T) {
-			t.Parallel()
-			shared := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
-			faulty := map[string]bool{}
-			for index := group; index < len(steps); index += documentFaultGroups {
-				step := steps[index]
-				t.Run(step.NameMethod(), func(t *testing.T) {
-					route := shared.StepRoute(t, step)
-					tour, request := step.SetupMethod(t, shared)
-					testserver.AwaitBackgroundWrites(t, tour.Served)
-					var documents []string
-					if err := tour.Database.Pool.QueryRow(t.Context(), `
-						select coalesce(array_agg(distinct artifact_id::text), '{}') from artifact_versions where markdown is not null`).Scan(&documents); err != nil {
-						t.Fatalf("list the tour's documents: %v", err)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(api.ComposedRoutesForTest(composed(t), nil))
+	steps, faulty, answered := testserver.TourSteps(), map[string]bool{}, 0
+	for index := partOfWalk(t, tests); index < len(steps); index += len(tests) {
+		step := steps[index]
+		t.Run(step.NameMethod(), func(t *testing.T) {
+			route := tour.StepRoute(t, step)
+			tour, request := step.SetupMethod(t, tour)
+			testserver.AwaitBackgroundWrites(t, tour.Served)
+			var documents []string
+			if err := tour.Database.Pool.QueryRow(t.Context(), `
+				select coalesce(array_agg(distinct artifact_id::text), '{}') from artifact_versions where markdown is not null`).Scan(&documents); err != nil {
+				t.Fatalf("list the tour's documents: %v", err)
+			}
+			for _, document := range documents {
+				if fault.serviceDown || !faulty[document] {
+					faulty[document] = true
+					fault.put(t, tour, document, step.Pattern != "/artifacts/{id}/rebuilds" || document != request.Path["id"])
+				}
+			}
+			if down := tour.DocumentsDown; down != nil {
+				down.Store(fault.serviceDown)
+				defer down.Store(false)
+			}
+			requests := []testserver.TourRequest{request}
+			if route.Method == http.MethodGet {
+				requests = append(requests, withDisplayTrees(request))
+			}
+			for _, request := range requests {
+				response := tour.Send(t, route, request, "")
+				if response.Code < http.StatusBadRequest {
+					continue
+				}
+				code, message := testserver.RefusalOf(t, response)
+				if slices.Contains(fault.unnamed, step.NameMethod()) {
+					if code != apicode.InternalError.Name() {
+						t.Errorf("answered %d %s: take this step out of the fault's unnamed", response.Code, code)
 					}
-					for _, document := range documents {
-						if fault.serviceDown || !faulty[document] {
-							faulty[document] = true
-							fault.put(t, tour, document, step.Pattern != "/artifacts/{id}/rebuilds" || document != request.Path["id"])
-						}
-					}
-					if down := tour.DocumentsDown; down != nil {
-						down.Store(fault.serviceDown)
-						defer down.Store(false)
-					}
-					response := tour.Send(t, route, request, "")
-					if response.Code < http.StatusBadRequest {
-						return
-					}
-					code, message := testserver.RefusalOf(t, response)
-					if slices.Contains(fault.unnamed, step.NameMethod()) {
-						if code != apicode.InternalError.Name() {
-							t.Errorf("answered %d %s: take this step out of the fault's unnamed", response.Code, code)
-						}
-						return
-					}
-					if code == fault.answers.Name() {
-						answered.Add(1)
-					}
-					if !slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code.Name() == code }) {
-						t.Errorf("answered %d %s (%s), and its row does not declare that code", response.Code, code, message)
-					}
-				})
+					continue
+				}
+				if code == fault.answers.Name() {
+					answered++
+				}
+				if !slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code.Name() == code }) {
+					t.Errorf("answered %d %s (%s) with the headers %v, and its row does not declare that code", response.Code, code, message, request.Header)
+				}
 			}
 		})
 	}
+	if answered == 0 {
+		t.Errorf("no route answered %s, so the walk shows nothing", fault.answers.Name())
+	}
+}
+
+func withDisplayTrees(request testserver.TourRequest) testserver.TourRequest {
+	header := http.Header{texttrees.Header: {"1"}}
+	maps.Copy(header, request.Header)
+	request.Header = header
+	return request
+}
+
+func partOfWalk(t *testing.T, tests []func(*testing.T)) int {
+	t.Helper()
+	part := slices.IndexFunc(tests, func(test func(*testing.T)) bool { return apitest.TestName(test) == t.Name() })
+	if part < 0 {
+		t.Fatalf("the tests that divide this walk do not list %s, so nothing says which steps it walks", t.Name())
+	}
+	return part
 }

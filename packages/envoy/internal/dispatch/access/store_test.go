@@ -237,7 +237,7 @@ func TestAGroupWriteTakesALimitedMember(t *testing.T) {
 	}
 }
 
-func TestALimitedMembersGroupRevocationRecordsItsSessionsReach(t *testing.T) {
+func TestAGroupRevocationRecordsWhatItsMembersSessionsReached(t *testing.T) {
 	ctx := context.Background()
 	for _, change := range []string{"remove member", "remove principal", "delete group"} {
 		t.Run(change, func(t *testing.T) {
@@ -247,7 +247,12 @@ func TestALimitedMembersGroupRevocationRecordsItsSessionsReach(t *testing.T) {
 			if _, err := database.Pool.Exec(ctx, `
 				insert into session_owners (session_id, login) values
 					('ses_limited', 'bob@other.example'), ('ses_full', 'dave@example.com'),
+					('ses_full_named', 'dave@example.com'), ('ses_full_placed', 'dave@example.com'),
 					('ses_retained', 'carol@example.com');
+				insert into agent_sessions (id, project_key, target_project_keys) values
+					('ses_limited', 'PUB', '{PUB}'), ('ses_full', 'PUB', '{PUB}'),
+					('ses_full_named', 'PUB', '{PUB,OTHER}'), ('ses_full_placed', 'OTHER', '{}'),
+					('ses_retained', 'OTHER', '{OTHER}');
 				insert into access_group_members (group_name, person) values ('crew', 'carol@example.com');
 				insert into project_access (project_key, principal_kind, principal, added_by)
 					values ('OTHER', 'person', 'carol@example.com', '{"kind":"user","id":"olga@example.com"}');
@@ -277,7 +282,9 @@ func TestALimitedMembersGroupRevocationRecordsItsSessionsReach(t *testing.T) {
 				want            []string
 			}{
 				{"ses_limited", bob, []string{"OTHER"}},
-				{"ses_full", dave, []string{"OTHER"}},
+				{"ses_full", dave, []string{}},
+				{"ses_full_named", dave, []string{"OTHER"}},
+				{"ses_full_placed", dave, []string{"OTHER"}},
 				{"ses_retained", carol, []string{}},
 			} {
 				var reached []string
@@ -391,80 +398,4 @@ func countEvents(t *testing.T, database *store.Store) int {
 		t.Fatalf("count events: %v", err)
 	}
 	return count
-}
-
-// MemberKind and the membership answer read a person as the people table holds them: a full or
-// restricted member, and none for a login nobody has signed in as. The answer says whether the
-// person sees the project.
-func TestTheMembershipAnswerReadsTheRule(t *testing.T) {
-	ctx := context.Background()
-	database := seedAccess(t)
-	for _, test := range []struct {
-		person string
-		kind   model.MemberKind
-		answer string
-		sees   bool
-	}{
-		{bob, model.MemberRestricted, model.MemberAnswerRestricted, true},
-		{alice, model.MemberFull, model.MemberAnswerFull, false},
-		{"Carol@Example.com", model.MemberFull, model.MemberAnswerFull, true},
-		{newbie, model.MemberNone, model.MemberAnswerNone, false},
-	} {
-		kind, err := MemberKind(ctx, database.Pool, test.person)
-		if err != nil || kind != test.kind {
-			t.Errorf("MemberKind(%s) = %q, %v, want %q", test.person, kind, err, test.kind)
-		}
-		person, err := PersonAnswer(ctx, database.Pool, test.person)
-		if err != nil || person.MemberKind != test.answer || person.Person != model.CanonicalLogin(test.person) {
-			t.Errorf("PersonAnswer(%s) = %+v, %v, want member_kind %s", test.person, person, err, test.answer)
-		}
-		answer, err := Answer(ctx, database.Pool, "PRIV", test.person)
-		if err != nil {
-			t.Fatalf("Answer(PRIV, %s): %v", test.person, err)
-		}
-		want := model.AccessAnswer{
-			Project: "PRIV", Visibility: model.ProjectPrivate, Owner: olga, Person: model.CanonicalLogin(test.person),
-			MemberKind: test.answer, Visible: test.sees,
-		}
-		if answer.Project != want.Project || answer.Visibility != want.Visibility || answer.Owner != want.Owner || answer.Person != want.Person ||
-			answer.MemberKind != want.MemberKind || answer.Visible != want.Visible {
-			t.Errorf("Answer(PRIV, %s) = %+v, want %+v", test.person, answer, want)
-		}
-	}
-	// A person with no people row reads as the broker reads them, a full member, so a public
-	// project is visible to them.
-	if answer, err := Answer(ctx, database.Pool, "PUB", newbie); err != nil || !answer.Visible || answer.MemberKind != model.MemberAnswerNone {
-		t.Errorf("Answer(PUB, %s) = %+v, %v, want visible with member_kind none", newbie, answer, err)
-	}
-	if _, err := Answer(ctx, database.Pool, "NOPE", alice); !errors.Is(err, ErrProjectNotFound) {
-		t.Errorf("Answer(NOPE) = %v, want ErrProjectNotFound", err)
-	}
-}
-
-func TestOwnerAllowedReadRunsInAReadOnlyTransaction(t *testing.T) {
-	ctx := context.Background()
-	database := seedAccess(t)
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-
-	for _, test := range []struct {
-		owner string
-		login string
-	}{
-		{"Carol@Example.com", carol},
-		{bob, ""},
-		{newbie, ""},
-	} {
-		login, err := OwnerAllowedRead(ctx, tx, test.owner)
-		if test.login == "" {
-			if login != "" || !errors.Is(err, ErrOwnerNotAllowed) {
-				t.Errorf("OwnerAllowedRead(%q) = %q, %v, want ErrOwnerNotAllowed", test.owner, login, err)
-			}
-		} else if err != nil || login != test.login {
-			t.Errorf("OwnerAllowedRead(%q) = %q, %v, want %q", test.owner, login, err, test.login)
-		}
-	}
 }

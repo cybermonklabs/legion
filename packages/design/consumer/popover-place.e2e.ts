@@ -78,6 +78,30 @@ test("a popover that stays in the window is there whole while a box scrolls its 
   await expect(popup.locator(":focus")).toHaveCount(1);
 });
 
+test("a menu that stays in the window is there whole while a box scrolls its button away, and closes when the button is hidden", async ({
+  page,
+}) => {
+  await load(page);
+  const trigger = page.locator("button", { hasText: /^Anchored menu$/ });
+  const menu = page.getByRole("menu", { name: "Anchored menu" });
+  await trigger.click();
+  await menu.getByRole("menuitem", { name: "Pin" }).focus();
+  for (const by of [200, 200, 200, 200]) {
+    await page.getByRole("region", { name: "Box" }).evaluate((box, step) => {
+      box.scrollTop += step;
+    }, by);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(null))));
+  }
+  const bottom = await trigger.evaluate((node) => node.getBoundingClientRect().bottom);
+  expect(bottom, "UNKNOWN: the box did not scroll the button above the window").toBeLessThan(0);
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  await expect(menu.getByRole("menuitem", { name: "Pin" })).toBeFocused();
+  await trigger.evaluate((node) => {
+    node.style.display = "none";
+  });
+  await expect(menu).toHaveCount(0);
+});
+
 for (const side of ["left", "right"] as const) {
   test(`a popover that stays in the window is there whole while a box scrolls its button away to the ${side}`, async ({
     page,

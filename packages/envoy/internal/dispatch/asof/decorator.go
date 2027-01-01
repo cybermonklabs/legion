@@ -3,7 +3,6 @@ package asof
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -47,7 +46,7 @@ func (d decorator) Query(ctx context.Context, sql string, args ...any) (pgx.Rows
 	}
 	rows, err := tx.Query(ctx, bound, boundArgs(sql, bound, args)...)
 	if err != nil {
-		endRead(ctx, tx)
+		store.RollbackDetached(ctx, tx)
 		return nil, err
 	}
 	return &cutRows{Rows: rows, ctx: ctx, tx: tx}, nil
@@ -82,7 +81,7 @@ func (d decorator) Exec(ctx context.Context, sql string, args ...any) (pgconn.Co
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	defer endRead(ctx, tx)
+	defer store.RollbackDetached(ctx, tx)
 	return tx.Exec(ctx, bound, boundArgs(sql, bound, args)...)
 }
 
@@ -102,13 +101,19 @@ func (d decorator) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRes
 	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, own: true}
 }
 
-func (d decorator) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+func (d decorator) BeginTx(ctx context.Context, options store.BeginOptions) (pgx.Tx, error) {
 	cut, ok := CutFrom(ctx)
 	if !ok {
 		return d.inner.BeginTx(ctx, options)
 	}
 	if options.BeginQuery != "" {
 		return nil, &RefusedAtCutError{Method: "BeginTx with BeginQuery", Cut: cut}
+	}
+	if options.Import != "" {
+		return nil, &RefusedAtCutError{Method: "ImportSnapshot", Cut: cut}
+	}
+	if options.Settings != "" {
+		return nil, &RefusedAtCutError{Method: "BeginSet", Cut: cut}
 	}
 	options.AccessMode = pgx.ReadOnly
 	tx, err := d.inner.BeginTx(ctx, options)
@@ -129,14 +134,6 @@ func boundArgs(sql, bound string, args []any) []any {
 	return append([]any{pgx.QueryExecModeCacheDescribe}, args...)
 }
 
-const readRollbackTimeout = time.Second
-
-func endRead(ctx context.Context, tx pgx.Tx) {
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackTimeout)
-	defer cancel()
-	_ = tx.Rollback(rollback)
-}
-
 type cutRows struct {
 	pgx.Rows
 	ctx context.Context
@@ -144,7 +141,7 @@ type cutRows struct {
 }
 
 func (r *cutRows) Close() {
-	defer endRead(r.ctx, r.tx)
+	defer store.RollbackDetached(r.ctx, r.tx)
 	r.Rows.Close()
 }
 
@@ -152,14 +149,14 @@ func (r *cutRows) Next() bool {
 	if r.Rows.Next() {
 		return true
 	}
-	endRead(r.ctx, r.tx)
+	store.RollbackDetached(r.ctx, r.tx)
 	return false
 }
 
 func (r *cutRows) Scan(dest ...any) error {
 	err := r.Rows.Scan(dest...)
 	if err != nil {
-		endRead(r.ctx, r.tx)
+		store.RollbackDetached(r.ctx, r.tx)
 	}
 	return err
 }
@@ -167,7 +164,7 @@ func (r *cutRows) Scan(dest ...any) error {
 func (r *cutRows) Values() ([]any, error) {
 	values, err := r.Rows.Values()
 	if err != nil {
-		endRead(r.ctx, r.tx)
+		store.RollbackDetached(r.ctx, r.tx)
 	}
 	return values, err
 }
@@ -179,7 +176,7 @@ type cutRow struct {
 }
 
 func (r cutRow) Scan(dest ...any) error {
-	defer endRead(r.ctx, r.tx)
+	defer store.RollbackDetached(r.ctx, r.tx)
 	return r.row.Scan(dest...)
 }
 
@@ -196,6 +193,10 @@ func (t *cutTx) Begin(ctx context.Context) (pgx.Tx, error) {
 		return nil, err
 	}
 	return &cutTx{Tx: savepoint, cut: t.cut}, nil
+}
+
+func (t *cutTx) RollbackAndRelease(ctx context.Context) error {
+	return store.RollbackAndRelease(ctx, t.Tx)
 }
 
 func (t *cutTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -351,7 +352,7 @@ func (b *cutBatchResults) Close() error {
 	}
 	b.closed = true
 	if b.own {
-		endRead(b.ctx, b.tx)
+		store.RollbackDetached(b.ctx, b.tx)
 	}
 	return b.err
 }
@@ -384,11 +385,13 @@ func failedRows(err error) pgx.Rows {
 
 // RefusedAtCutError is a method that a read at a cut cannot use, refused before anything is sent.
 // The pool's methods that hand out a connection or copy are refused (decorator.CheckContext), and
-// so is a transaction whose begin query the caller writes (pgx.TxOptions.BeginQuery), because that
-// query sets its own access mode, and the decorator opens each transaction under a cut read-only. A
-// one-trip batch under a cut is refused on a transaction opened with none, which reads the present. A
-// transaction opened under a cut refuses its CopyFrom, Prepare, LargeObjects and Conn for the same
-// reasons; LargeObjects and Conn return no error, so they panic with this error.
+// so are ReadSnapshot, TakeReadSnapshot, ImportSnapshot, ImportSnapshotWithin, ImportSnapshotAtOnce,
+// a BeginSet with settings (a BeginSet with none opens the cut's read-only transaction, as Begin
+// does), and a transaction whose begin query the caller writes (pgx.TxOptions.BeginQuery), because
+// that query sets its own access mode, and the decorator opens each transaction under a cut
+// read-only. A one-trip batch under a cut is refused on a transaction opened with none, which reads
+// the present. A transaction opened under a cut refuses its CopyFrom, Prepare, LargeObjects and Conn
+// for the same reasons; LargeObjects and Conn return no error, so they panic with this error.
 type RefusedAtCutError struct {
 	Method string
 	Cut    Cut

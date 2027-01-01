@@ -499,7 +499,7 @@ func (store *reviewObjectStore) fetchAbsentCommits(ctx context.Context, origin R
 	for _, id := range fetch.ids {
 		result, checkErr := store.gitRun(ctx, store.objects, "", "cat-file", "-e", id)
 		if checkErr != nil || result.ExitCode != 0 {
-			if fetch.have == "" {
+			if fetch.have == "" || rejected.transport {
 				return err
 			}
 			fetch.have = ""
@@ -517,7 +517,20 @@ type reviewFetch struct {
 	deadline time.Time
 }
 
-type reviewNegotiatedFetchError struct{ err error }
+type reviewNegotiatedFetchError struct {
+	err       error
+	transport bool
+}
+
+var certificateRefusals = []string{"SSL certificate problem", "certificate verification failed", "server verification failed",
+	"server cert verify failed", "certificate subject name", "common name from peer certificate", "SSL peer certificate"}
+
+func reviewTransportFailure(result Result) bool {
+	curl, ok := gitsAccess(result)
+	report := readGitsReport(result)
+	return transientCloneFailure(result) || report.caused && statusFailure.MatchString(report.cause) || report.refused ||
+		ok && containsAny(curl, certificateRefusals)
+}
 
 func (e *reviewNegotiatedFetchError) Error() string { return e.err.Error() }
 func (e *reviewNegotiatedFetchError) Unwrap() error { return e.err }
@@ -578,7 +591,7 @@ func (store *reviewObjectStore) fetchCommitsOnce(ctx context.Context, origin Rev
 			return Result{}, fetchErr
 		}
 		if fetch.have != "" && !result.TimedOut && result.ExitCode != 0 {
-			return result, &reviewNegotiatedFetchError{fetchErr}
+			return result, &reviewNegotiatedFetchError{err: fetchErr, transport: reviewTransportFailure(result)}
 		}
 		return result, fetchErr
 	}

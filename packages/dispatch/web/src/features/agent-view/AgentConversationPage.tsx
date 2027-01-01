@@ -33,6 +33,7 @@ import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useFootInset } from "../../hooks/useFootInset";
+import { useUserPreference } from "../../hooks/userPreference";
 import {
   connectionDotConnecting,
   connectionDotFailed,
@@ -49,7 +50,12 @@ import {
 } from "../../theme/shell-classes";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { useMarkRepliesRead } from "../agents/unread";
-import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/delivery";
+import {
+  deliveryCapabilities,
+  deliveryModesOf,
+  MODE_LABELS,
+  noDeliveryLine,
+} from "../conversation/delivery";
 import { useSessionSendLandings } from "../conversation/held-sends";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
@@ -57,8 +63,7 @@ import { useAgentStates } from "../refs/agent-registry";
 import { sessionMachineAndHost } from "../refs/session-machine";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
-import { useUserPreference } from "../shell/userPreference";
-import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
 import { ACTIVITY_PANE_FITS_PX, ActivityPane } from "./ActivityPane";
@@ -146,6 +151,9 @@ export const LEFT_LIST_TEXT = `${LEFT_LIST_WORDS}.`;
 
 export const NOTHING_YET_TEXT = "Nothing yet. This session's next turn appears here as it happens.";
 
+export const WAITING_TEXT =
+  "Waiting for this session to answer. A busy session can be slow to answer. Its conversation appears here when it does.";
+
 interface SilenceTexts {
   readonly empty: string;
   readonly notice: string;
@@ -180,6 +188,13 @@ function deliveryModes(capabilities: readonly string[]): MessageDeliveryMode[] {
     (left, right) => MODE_ORDER[left] - MODE_ORDER[right]
   );
   return advertised.length === 0 ? ["aside"] : advertised;
+}
+
+function heldLine(count: number, reason: string | undefined): string {
+  const messages = `${count} ${count === 1 ? "message" : "messages"} held`;
+  return reason === "record_unsaved"
+    ? `${messages}: the session's record cannot be saved`
+    : messages;
 }
 
 function sentAgainTurn(mutationKey: readonly string[]): string | undefined {
@@ -287,9 +302,10 @@ export function AgentConversationPage({
   const shown = livePresence(status, listFact);
   const texts = silenceTexts(responding === false, conversation.messages.length > 0, listFact);
   const settings = sessionSettingsView(conversation, responding, replays);
+  const taken = useMemo(() => (agent === undefined ? [] : deliveryCapabilities(agent)), [agent]);
   const modes = useMemo(
-    () => deliveryModes(current ? (agent?.capabilities ?? []) : DELIVERY_CAPABILITIES),
-    [agent?.capabilities, current]
+    () => deliveryModes(current ? taken : DELIVERY_CAPABILITIES),
+    [current, taken]
   );
   const [picked, setPicked] = useState<MessageDeliveryMode | null>(null);
   const mode = picked !== null && modes.includes(picked) ? picked : (modes[0] ?? "aside");
@@ -382,13 +398,8 @@ export function AgentConversationPage({
           ? error.stopNoAnswerCause === "no_responder"
             ? "The stop reached no session. Nothing stopped."
             : null
-          : endedWithoutVerdict(error)
-            ? stoppedWriteNote(
-                what,
-                made,
-                error instanceof SendStoppedError ? { anew, stopped: error } : { anew }
-              )
-            : apiErrorMessage(error, "Could not stop the turn.");
+          : (doubtedNote(error, what, made, anew) ??
+            apiErrorMessage(error, "Could not stop the turn."));
     } finally {
       stopping.current = false;
     }
@@ -446,7 +457,7 @@ export function AgentConversationPage({
     sessionSwitch.pending ||
     (switchWrite.isPending && switchWrite.variables?.session === sessionId);
   const presence = shown === undefined ? undefined : STATUS[shown];
-  const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
+  const noDelivery = noDeliveryLine(taken);
   const footerRef = useRef<HTMLDivElement>(null);
   const footerRow = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
@@ -468,7 +479,7 @@ export function AgentConversationPage({
   const top = (
     <>
       <header
-        className={`flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 pr-1 ${pressClearance}`}
+        className={`flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 pr-1 xl:any-pointer-coarse:py-2 xl:any-pointer-coarse:pr-2 ${pressClearance}`}
         data-testid="agent-view-header"
       >
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/agents">
@@ -548,14 +559,20 @@ export function AgentConversationPage({
           {noDelivery}
         </p>
       ) : null}
+      {current && agent?.held_messages?.count ? (
+        <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-holds-messages">
+          {heldLine(agent.held_messages.count, agent.held_messages.reason)}
+        </p>
+      ) : null}
       {switchRefusal === null ? null : (
         <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-send-error">
           {}
-          {switchRefusal instanceof SendStoppedError
-            ? stoppedWriteNote("the switch", "sent", {
-                anew: "Picking a model or thinking level again sends a new switch.",
-              })
-            : `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
+          {doubtedNote(
+            switchRefusal,
+            "the switch",
+            "sent",
+            "Picking a model or thinking level again sends a new switch."
+          ) ?? `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
         </p>
       )}
       {}
@@ -568,7 +585,7 @@ export function AgentConversationPage({
           activityShown={listsDrawn !== "pills"}
           commands={commands}
           conversation={conversation}
-          empty={texts?.empty ?? NOTHING_YET_TEXT}
+          empty={texts?.empty ?? (replays > 0 ? NOTHING_YET_TEXT : WAITING_TEXT)}
           firstScreenReady={replays > 0 || status === "not-answering" || status === "unavailable"}
           front={threadFront}
           history={history}

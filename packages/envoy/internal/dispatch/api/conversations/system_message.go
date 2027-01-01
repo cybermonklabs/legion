@@ -8,6 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -22,14 +25,17 @@ func (s *Server) PostSystemMessage(ctx context.Context, actor model.Actor, messa
 	if posted, err := s.systemMessagePosted(ctx, actor, message); err != nil || posted {
 		return message.ID, err
 	}
-	input := core.CreateMessageInput{Body: message.Body}
-	delivery, err := core.ValidateCreateMessage(&input)
-	if err != nil {
-		return "", err
-	}
 	issueKey := message.IssueKey
-	stored, _, err := s.CreateStoredMessage(poolguard.WithTransactionTracking(ctx), message.ID, &issueKey, input, delivery, false, actor)
-	if core.IsUniqueViolation(err) {
+	stored, err := docs.UnderTransactionSchema(poolguard.WithTransactionTracking(ctx), func(ctx context.Context) (model.Message, error) {
+		input := core.CreateMessageInput{Body: message.Body}
+		delivery, err := conversationkit.ValidateCreateMessage(&input)
+		if err != nil {
+			return model.Message{}, err
+		}
+		stored, _, err := conversationkit.Of(s.Server).CreateStoredMessage(ctx, message.ID, &issueKey, input, delivery, false, actor)
+		return stored, err
+	})
+	if issuekit.IsUniqueViolation(err) {
 		if posted, readErr := s.systemMessagePosted(ctx, actor, message); readErr != nil || posted {
 			return message.ID, readErr
 		}

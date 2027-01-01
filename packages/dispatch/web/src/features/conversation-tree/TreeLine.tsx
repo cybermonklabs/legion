@@ -5,17 +5,17 @@ import { type KeyboardEvent, memo, type ReactNode, useLayoutEffect, useRef } fro
 import { bgTransparent, lineBoxFlush } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
+import { ROW_ATTRIBUTE } from "./row-name";
 import {
   BULLET,
   depthStyle,
   HERE_MARK,
-  MARGIN_COLOUR,
-  marginWord,
-  ROW_ATTRIBUTE,
+  ROW_GRID,
   ROW_SPACE,
   rowDomId,
   SELECTED_FILL,
 } from "./TreeRow";
+import { TreeLineLabel } from "./TreeRowLabel";
 import {
   holdsNoWords,
   kindsTyped,
@@ -51,6 +51,7 @@ const LINE_FILL: Record<LineKind, string> = {
 
 export interface LineHands {
   type(key: string, text: string): void;
+  holdDatePicker(key: string, open: boolean): void;
   typeNegative(key: string, text: string): void;
   keyDown(key: string, event: KeyboardEvent<HTMLTextAreaElement>): void;
   leave(key: string): void;
@@ -67,6 +68,7 @@ export interface TreeLineProps {
   readonly tabStop: boolean;
   readonly here: boolean;
   readonly live: boolean;
+  readonly maySettle: boolean;
   readonly kinds: readonly LineKind[];
   readonly issueKey: string;
   readonly hands: LineHands;
@@ -83,6 +85,7 @@ function TreeLineView({
   tabStop,
   here,
   live,
+  maySettle,
   kinds,
   issueKey,
   hands,
@@ -121,7 +124,7 @@ function TreeLineView({
       aria-posinset={position}
       aria-selected={selected}
       aria-setsize={siblings}
-      className={`grid grid-cols-[14px_20px_minmax(0,1fr)] gap-x-1 rounded-md ${ROW_SPACE} pr-2 outline-none @min-[600px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_7rem] @min-[900px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_9rem] ${live || selected ? SELECTED_FILL : ""} ${selected && !live ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
+      className={`${ROW_GRID} rounded-md ${ROW_SPACE} pr-2 outline-none ${live || selected ? SELECTED_FILL : ""} ${selected && !live ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
       data-tree-kind={line.kind}
       data-tree-line=""
       data-tree-parent={parent ?? undefined}
@@ -146,7 +149,7 @@ function TreeLineView({
       </span>
       <div
         // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css), and the words of a row are drawn at that size there too
-        className={`col-start-3 row-start-1 flex min-w-0 flex-wrap text-sm leading-prose max-xl:text-base max-xl:leading-6 ${live || line.kind === "post" ? "border-l-2 border-page-person pl-2.5" : ""}`}
+        className={`col-start-3 row-start-1 flex min-w-0 flex-wrap text-sm leading-prose max-xl:text-base max-xl:leading-6`}
         data-tree-words=""
       >
         {live ? (
@@ -161,6 +164,7 @@ function TreeLineView({
             look={LINE_LOOK}
             onBlur={leaveSoon}
             onChange={(change) => hands.type(line.key, change.body)}
+            onDatePickerOpenChange={(open) => hands.holdDatePicker(line.key, open)}
             onFocus={stay}
             onKeyDown={(event) => {
               const down = event.key === "ArrowDown";
@@ -245,20 +249,7 @@ function TreeLineView({
           </span>
         )}
       </div>
-      <span
-        aria-hidden
-        className={`col-start-4 row-start-1 hidden min-w-0 truncate pl-3 text-xs leading-prose font-semibold @min-[600px]/tree:block ${MARGIN_COLOUR[line.kind]}`}
-        data-tree-margin=""
-      >
-        {marginWord(line.kind)}
-      </span>
-      <span
-        aria-hidden
-        className={`col-start-3 row-start-2 mt-1 flex justify-end py-1 text-xs font-semibold @min-[600px]/tree:hidden ${MARGIN_COLOUR[line.kind]}`}
-        data-tree-narrow-kind=""
-      >
-        {marginWord(line.kind) ?? "\u00a0"}
-      </span>
+      <TreeLineLabel kind={line.kind} maySettle={maySettle} />
     </div>
   );
 }

@@ -5,15 +5,43 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
+
+func (s *Server) agentFrame(
+	ctx context.Context, frame []byte, session, project string, anyPrivate bool, protected access.ProtectedProjects,
+) ([]byte, error) {
+	frame, err := s.sessionAudienceFrame(ctx, frame, session)
+	if err != nil {
+		return nil, err
+	}
+	if frame, err = core.WithProtectedProjects(frame, protected); err != nil {
+		return nil, err
+	}
+	if !anyPrivate {
+		return frame, nil
+	}
+	agents, err := contracts.FindDispatchAgents(frame)
+	if err != nil {
+		return nil, fmt.Errorf("find the agents of a delivery: %w", err)
+	}
+	cut, err := access.NoticesWithoutHiddenOrigins(ctx, s.Deps.Store.Pool, []access.Notice{{Agents: agents, Project: project}})
+	if err != nil {
+		slog.Warn("dispatch: a delivery goes out without the origins of its agents", apirefusal.LogFields(err)...)
+	}
+	return cut[0], nil
+}
 
 func (s *Server) sessionAudienceFrame(ctx context.Context, frame []byte, session string) ([]byte, error) {
 	if !bytes.Contains(frame, []byte(`"thread_logins"`)) {

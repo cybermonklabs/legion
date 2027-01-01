@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func PersonSeesProjectSQL(personExpr, memberExpr, projectAlias string) string {
@@ -28,11 +29,17 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 		or (%[3]s.visibility = 'public' and %[2]s = 'full'))`, personExpr, memberExpr, projectAlias, schema)
 }
 
+// RecordReachedProjects records each project of keys as one that the sessions tied to people reached
+// (session_reached_projects), for each of these people who no longer sees it. Each session tied to a
+// limited member gets the pair, since the rules for one do not read agent_sessions. A full member's
+// credential reaches a private project only when its list names it, so a session tied to one gets the
+// pair only where its agent_sessions row names the project.
 func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string) error {
 	if len(keys) == 0 || len(people) == 0 {
 		return nil
 	}
-	if err := store.ExecLockWait(ctx, tx, store.SessionOwnersLock, people); err != nil {
+	lock, args := advisorystore.LockSessionOwners(people).Fragment()
+	if err := store.ExecLockWait(ctx, tx, lock, args...); err != nil {
 		return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
 	}
 	lost := lostProjectSQL(`
@@ -47,7 +54,10 @@ func lostProjectSQL(join, who, projectAlias string) string {
 	return `from session_owners tied` + join + `
 		left join people tied_person on tied_person.email = tied.login
 		where ` + who + `
-			and not coalesce(` + PersonSeesProjectSQLIn("", "tied.login", "coalesce(tied_person.member_kind, 'full')", projectAlias) + `, false)`
+			and not coalesce(` + PersonSeesProjectSQLIn("", "tied.login", "coalesce(tied_person.member_kind, 'full')", projectAlias) + `, false)
+			and (coalesce(tied_person.member_kind, 'full') <> 'full' or exists (
+				select 1 from agent_sessions used
+				where used.id = tied.session_id and ` + projectAlias + `.key = any(used.target_project_keys || used.project_key)))`
 }
 
 func insertReachedSQL(key, lost string) string {

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -129,16 +130,20 @@ func (transport failingUnsubscribeBody) RoundTrip(request *http.Request) (*http.
 }
 
 // An unreadable unsubscribe answer must not undo a committed removal request or disclose the
-// listener's words. The listener client's decode error carries the canary; both API versions
-// retain the request and answer 202, and the warning records structured error fields without it.
+// listener's words. The listener client's decode error carries the canary; the route
+// retains the request and answers 202, and the warning records structured error fields without it.
 // Nor may an unreadable record of the session, once a removal request of it is open.
 func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t *testing.T) {
 	t.Parallel()
 	canary := apitest.PlantedCanary()
 	database := storetest.Open(t)
-	key := testserver.CreateTestIssue(t, testserver.NewSubscribersHandler(t, database, ""), "TEST", "A followed issue")
+	unfollowed := testserver.NewSubscribersHandler(t, database, "")
+	key := testserver.CreateTestIssue(t, unfollowed, "TEST", "A followed issue")
+	document := testserver.CreateProjectDocument(t, unfollowed, "TEST", "quillwort-plan.md", "# Plan\n")
 	topic := "notifications.dispatch.issue." + key + ".>"
-	envoyURL, _ := testserver.NewFakeListener(t, map[string][]string{"planner": {topic}, "writer": {topic}}, nil)
+	envoyURL, _ := testserver.NewFakeListener(t, map[string][]string{
+		"planner": {topic}, "scribe": {"notifications.dispatch.document.TEST." + document.Slug + ".>"},
+	}, nil)
 	var everyRoute atomic.Bool
 	client := envoy.New(envoyURL, envoy.WithHTTPClient(&http.Client{Transport: failingUnsubscribeBody{canary: canary, next: http.DefaultTransport, everyRoute: &everyRoute}}))
 	_, err := client.Unsubscribe(t.Context(), "planner", []string{topic}, envoy.Asker{})
@@ -153,22 +158,19 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	var logs logtest.Buffer
-	deps.Envoy, deps.Logger = client, slog.New(slog.NewTextHandler(&logs, nil))
+	deps.Envoy, deps.Logger = client, slog.New(slog.NewTextHandler(&logs, logform.Options(nil)))
 	handler := http.NewServeMux()
 	testcleanup.Add(t, api.Register(handler, t.Context(), deps).Wait)
 
 	for _, removal := range []struct {
-		version, session string
-		unreadable       bool
-		message          string
+		unreadable bool
+		message    string
 	}{
-		{"v1", "planner", false, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands"},
-		{"v2", "writer", false, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands"},
-		{"v1", "planner", true, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands"},
-		{"v2", "writer", true, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands"},
+		{false, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands"},
+		{true, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands"},
 	} {
 		everyRoute.Store(removal.unreadable)
-		route := "/api/" + removal.version + "/issues/" + key + "/subscribers/" + removal.session
+		route := "/api/v2/issues/" + key + "/subscribers/planner"
 		response := apitest.DispatchRequest(t, handler, http.MethodDelete, route, nil, "alice")
 		if strings.Contains(response.Body.String(), canary) {
 			t.Errorf("DELETE %s answered %s, which holds the upstream's text", route, response.Body.String())
@@ -188,19 +190,27 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 					  and completed.payload ->> 'request_event_id' = request.id::text
 				  )
 			)
-		`, requestID, key, removal.session).Scan(&retained); err != nil {
+		`, requestID, key, "planner").Scan(&retained); err != nil {
 			t.Fatalf("read the retained unsubscribe request: %v", err)
 		}
 		if !retained {
 			t.Errorf("DELETE %s answered event %d, which is no retained unsubscribe request", route, requestID)
 		}
-		operation := `operation="DELETE /api/` + removal.version + `/issues/{key}/subscribers/{session_id}"`
+		operation := `operation="DELETE /api/v2/issues/{key}/subscribers/{session_id}"`
 		if !slices.ContainsFunc(strings.Split(logs.String(), "\n"), func(line string) bool {
 			return strings.Contains(line, `msg="`+removal.message+`"`) && strings.Contains(line, operation) &&
-				strings.Contains(line, "session_id="+removal.session) && strings.Contains(line, "error_types=") && strings.Contains(line, "site=")
+				strings.Contains(line, "session_id=planner") && strings.Contains(line, "error_types=") && strings.Contains(line, "site=")
 		}) {
 			t.Errorf("the API's log holds no structured warning %q for %s:\n%s", removal.message, operation, logs.String())
 		}
+	}
+	everyRoute.Store(false)
+	ofDocument := "/api/v2/artifacts/" + document.ID + "/subscribers/scribe"
+	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, ofDocument, nil, "alice"); response.Code != http.StatusAccepted {
+		t.Errorf("DELETE %s answered %d %s, want 202", ofDocument, response.Code, response.Body.String())
+	}
+	if logged := logs.String(); !strings.Contains(logged, "dispatch.document.TEST.{slug}.>") || strings.Contains(logged, document.Slug) {
+		t.Errorf("the API's log holds no form of the document's topic, or holds its slug %s:\n%s", document.Slug, logged)
 	}
 	if strings.Contains(logs.String(), canary) {
 		t.Errorf("the API's log holds the upstream's text:\n%s", logs.String())
@@ -208,10 +218,10 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 }
 
 // A delivery settings write whose workflow read GitHub refuses with words of its own answers in
-// Dispatch's words on /api/v1 and /api/v2, 502 GITHUB_UNREADABLE for a 503 and 409
-// DELIVERY_SETTINGS_ACCESS for a 403. The GitHub client's error carries those words, and they
-// reach neither the answer nor the API's own log, whose line of the conversion names the code, the
-// operation and the error's structured fields.
+// Dispatch's words, 502 GITHUB_UNREADABLE for a 503 and 409 DELIVERY_SETTINGS_ACCESS for a 403. The
+// GitHub client's error carries those words, and they reach neither the answer nor the API's own
+// log, whose line of the conversion names the code, the operation and the error's structured
+// fields.
 func TestGitHubsWordsOnAWorkflowReadReachNeitherTheDeliverySettingsAnswerNorTheAPILog(t *testing.T) {
 	t.Parallel()
 	canary := apitest.PlantedCanary()
@@ -254,19 +264,15 @@ func TestGitHubsWordsOnAWorkflowReadReachNeitherTheDeliverySettingsAnswerNorTheA
 			_, err = api.ServerDepsForTest(served).GitHub.WorkflowPath(t.Context(), installation, "acme", "widgets", ".github/workflows/deploy.yml")
 			apitest.RequireCarries(t, "the GitHub client's workflow read", err, canary)
 
-			var operations []string
-			for _, version := range []string{"v1", "v2"} {
-				route := "/api/" + version + "/settings/delivery"
-				requireFixedRefusal(t, "PUT "+route, apitest.DispatchRequest(t, handler, http.MethodPut, route, map[string]any{
-					"deploy_repo":             "acme/widgets",
-					"deploy_workflow_path":    ".github/workflows/deploy.yml",
-					"production_job_names":    []string{"widgets-release / widgets-release"},
-					"pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
-					"population_authors":      []string{"octocat"},
-				}, "alice"), row.status, row.code, row.message, canary)
-				operations = append(operations, "PUT "+route)
-			}
-			apitest.RequireConversionLog(t, logs.String(), canary, row.logged, row.code, operations)
+			const route = "/api/v2/settings/delivery"
+			requireFixedRefusal(t, "PUT "+route, apitest.DispatchRequest(t, handler, http.MethodPut, route, map[string]any{
+				"deploy_repo":             "acme/widgets",
+				"deploy_workflow_path":    ".github/workflows/deploy.yml",
+				"production_job_names":    []string{"widgets-release / widgets-release"},
+				"pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
+				"population_authors":      []string{"octocat"},
+			}, "alice"), row.status, row.code, row.message, canary)
+			apitest.RequireConversionLog(t, logs.String(), canary, row.logged, row.code, []string{"PUT " + route})
 		})
 	}
 }

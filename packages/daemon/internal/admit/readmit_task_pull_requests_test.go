@@ -58,7 +58,7 @@ func TestAReadmittedOrphanCarriesEachTasksPullRequest(t *testing.T) {
 			seedPut(ctx, tx, records, record.Issue{Key: root, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
 				Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
 			recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: child, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
-				Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "B", LastDispatchSeq: 1}),
+				Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: "B", LastDispatchSeq: 4}),
 
 			records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
 			records.PutPlan(ctx, tx, version, tasks, steps),
@@ -97,8 +97,7 @@ func TestAReadmittedOrphanCarriesEachTasksPullRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.updated",
-		Status: "todo", StatusChanged: true, Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+	apply(t, pool, admission, "handover", handOverEvent(child, root, 5), engine)
 	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 {
 		t.Fatalf("handed-over child = %s generation %d, want its own tree at generation 2", got.Tree, got.Generation)
 	}
@@ -140,7 +139,7 @@ func TestAReadmittedOrphanCarriesItsOpenRequestAndDefectButNotItsCheck(t *testin
 			seedPut(ctx, tx, records, record.Issue{Key: root, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
 				Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
 			seedPut(ctx, tx, records, record.Issue{Key: child, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
-				Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "B", LastDispatchSeq: 1}),
+				Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: "B", LastDispatchSeq: 4}),
 			records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 		} {
 			if err != nil {
@@ -165,8 +164,7 @@ func TestAReadmittedOrphanCarriesItsOpenRequestAndDefectButNotItsCheck(t *testin
 	if rows := reasonRows(t, pool, child); !reflect.DeepEqual(rows, []reasonRow{request, defect, check}) {
 		t.Fatalf("premise: the reasons of %s = %+v, want the request, the defect and the check, each carried by generation 1", child, rows)
 	}
-	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.updated",
-		Status: "todo", StatusChanged: true, Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+	apply(t, pool, admission, "handover", handOverEvent(child, root, 5), engine)
 	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 {
 		t.Fatalf("handed-over child = %s generation %d, want its own tree at generation 2", got.Tree, got.Generation)
 	}
@@ -254,7 +252,7 @@ func TestAReadmittedOrphanKeepsTheDefectAssignedToItsCarriedTask(t *testing.T) {
 				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
 					Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}),
 				recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: child, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
-					Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Testing, Generation: 2, Status: "testing", Rank: "B", LastDispatchSeq: 1}),
+					Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Testing, Generation: 2, Status: "testing", DispatchStatus: "testing", Rank: "B", LastDispatchSeq: 7}),
 				records.PutPlan(ctx, tx, version, tasks, steps),
 				records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 2}),
 			} {
@@ -307,8 +305,7 @@ func TestAReadmittedOrphanKeepsTheDefectAssignedToItsCarriedTask(t *testing.T) {
 		if rows := taskCarries(t, o.pool, child); !reflect.DeepEqual(rows, want) {
 			t.Fatalf("premise: the reasons of %s after t's return = %+v, want %+v", child, rows, want)
 		}
-		apply(t, o.pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.updated",
-			Status: "todo", StatusChanged: true, Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, o.engine)
+		apply(t, o.pool, admission, "handover", handOverEvent(child, root, 8), o.engine)
 		if got := issue(t, o.pool, child); got.Tree != child || got.Generation != 3 {
 			t.Fatalf("handed-over child = %s generation %d, want its own tree at generation 3", got.Tree, got.Generation)
 		}
@@ -402,7 +399,7 @@ func TestAReadmittedOrphanKeepsTheDefectAssignedToItsCarriedTask(t *testing.T) {
 		engine := newEngine()
 		until := fixedNow.Add(time.Hour)
 		putIssue(t, pool, record.Issue{Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Project: testProject, Title: key, Tree: key,
-			Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1})
+			Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 4})
 		confirmNeverMerged(t, pool, key)
 		defect := record.Defect{Issue: key, Generation: 1, Kind: record.DefectKindDefect, Role: claim.RoleTester,
 			Text: "The root's widget leaks.", Head: head, ReportedAt: fixedNow}
@@ -418,7 +415,7 @@ func TestAReadmittedOrphanKeepsTheDefectAssignedToItsCarriedTask(t *testing.T) {
 		if rows := taskCarries(t, pool, key); !reflect.DeepEqual(rows, map[int64]taskCarry{defect.ID: {1, "a", true}}) {
 			t.Fatalf("premise: the reasons of %s after a's return = %+v, want defect %d carried by generation 1 for a", key, rows, defect.ID)
 		}
-		apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: repo, Seq: 2, Type: "issue.updated", Status: "todo",
+		apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: repo, Seq: 5, Type: "issue.updated", Status: "todo",
 			StatusChanged: true, Title: key, Rank: "A", HandedOver: handed}, engine)
 		if got := issue(t, pool, key); got.Tree != key || got.Generation != 2 {
 			t.Fatalf("readmitted root = %s generation %d, want its own tree at generation 2", got.Tree, got.Generation)

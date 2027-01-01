@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,12 +55,19 @@ func runUntouched(t *testing.T, r untouchedRecord) (int, string) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"untouched", "--from-file", path}, &stdout, &stderr)
+	code := run(t.Context(), []string{"untouched", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
 	return code, stdout.String() + stderr.String()
 }
 
+// The check passes only where the group's change reaches no failed target, and the bot would
+// merge the group. A fault of the build service names no member where the change does not reach
+// its target, as with the exact mark the writer gives it; where the change edits the target's
+// BUILD file, the fault's cause is unknown, and the check fails.
 func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 	t.Parallel()
+	service := strings.Replace(strings.Replace(aTestFile, `"status":"FAILED"`,
+		`"status":"FAILED_TO_BUILD","class":"spawn.REMOTE_CACHE_EVICTED","infrastructure":true,"log":"a/a.go: cache miss"`, 1),
+		`"complete":true`, `"complete":true,"infrastructure":"//a:a_test failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)"`, 1)
 	for _, tc := range []struct {
 		name  string
 		edit  func(*untouchedRecord)
@@ -85,15 +95,29 @@ func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 			r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"complete":true`, `"complete":false`, 1))
 		}, 1, "incomplete"},
 		{"the verdict timed out", func(r *untouchedRecord) { r.Jobs[1].Steps = legSteps("timed_out") }, 1, "unknown"},
-		{"a target failed to build for a cause of infrastructure", func(r *untouchedRecord) {
+		{"a target failed to build for a fault of the build service", func(r *untouchedRecord) {
 			r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"status":"FAILED"`,
 				`"status":"FAILED_TO_BUILD","class":"spawn.REMOTE_CACHE_EVICTED","infrastructure":true,"log":"a/a.go: cache miss"`, 1))
-		}, 1, "//a:a_test (FAILED_TO_BUILD): it names no member: it failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)"},
+		}, 0, "//a:a_test (FAILED_TO_BUILD): it names no member: it failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)"},
+		{"a marked fault of the build service the change does not reach", func(r *untouchedRecord) {
+			r.FailedTargets["11"] = json.RawMessage(service)
+		}, 0, "every failed target of run 100 is one the group's change from base does not reach"},
+		{"a marked fault of the build service whose BUILD file the change edits", func(r *untouchedRecord) {
+			r.FailedTargets["11"], r.Change.Files = json.RawMessage(service), []string{"a/BUILD.bazel"}
+		}, 1, "unknown"},
+		{"a target failed to build when its action timed out", func(r *untouchedRecord) {
+			r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"status":"FAILED"`,
+				`"status":"FAILED_TO_BUILD","class":"spawn.TIMEOUT","infrastructure":true,"log":"a/a.go: timed out"`, 1))
+		}, 1, "unknown"},
+		{"Bazel exited for a fault of the build service", func(r *untouchedRecord) {
+			r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"complete":true`,
+				`"complete":false,"infrastructure":"Bazel exited 36, none of 0, 1 and 3","infrastructure_exit":36,"executed_files":[],"leg_defects":["the verdict is FAIL, complete false: BuildFinished exit 36"]`, 1))
+		}, 1, "has no result"},
 		{"a job is still running", func(r *untouchedRecord) {
 			r.Jobs = append(r.Jobs, runJob{Name: "pr-title", Status: "in_progress", CheckRunURL: checkRunURL("15")})
 		}, 1, "unknown"},
 		{"no job was read", func(r *untouchedRecord) { r.Jobs = nil }, 3, "enumerated nothing"},
-		{"ci-ok's own job is not among them", func(r *untouchedRecord) { r.Self = 99 }, 3, "is not among"},
+		{"the check ID does not identify the aggregate", func(r *untouchedRecord) { r.Self = 11 }, 3, "not uniquely the configured verdict job"},
 		{"the change lists no file", func(r *untouchedRecord) { r.Change.Files = nil }, 3, "lists no file"},
 		{"a listed file was not read", func(r *untouchedRecord) { delete(r.FailedTargets, "11") }, 3, "was not read"},
 	} {
@@ -112,6 +136,32 @@ func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 	}
 }
 
+// A failed test of a job that Bazel ended as interrupted (exit 8) has no result, and the group's
+// change was not compared with it: the check says so for that test, and never that the change does
+// not reach it, even where the change edits the test's own BUILD file. A job that Bazel ended for
+// another fault of the build service, here exit 36, has no result only where the change reaches
+// none of its failed tests: where the change edits the test's BUILD file, the exit's cause is
+// unknown.
+func TestUntouchedComparesNoChangeWithAJobThatHasNoResult(t *testing.T) {
+	t.Parallel()
+	exited := func(exit int) untouchedRecord {
+		r := untouchedFixture()
+		r.Change.Files = []string{"a/BUILD.bazel"}
+		r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"complete":true`,
+			fmt.Sprintf(`"complete":false,"infrastructure":"Bazel exited %d, none of 0, 1 and 3","infrastructure_exit":%d,"executed_files":[],"leg_defects":["the verdict is FAIL, complete false: BuildFinished exit %d"]`, exit, exit, exit), 1))
+		return r
+	}
+	code, text := runUntouched(t, exited(8))
+	if code != 1 || !strings.Contains(text, "//a:a_test (FAILED): its job has no result") || !strings.Contains(text, "has no result: its Bazel ended") ||
+		strings.Contains(text, "does not reach it") {
+		t.Fatalf("exit 8: exit %d, want 1 naming the test of a job with no result, and no reach:\n%s", code, text)
+	}
+	code, text = runUntouched(t, exited(36))
+	if code != 1 || !strings.Contains(text, "the failures' cause is unknown") || !strings.Contains(text, "Bazel exited 36") || strings.Contains(text, "has no result") {
+		t.Fatalf("exit 36: exit %d, want 1 naming an unknown cause that copies the exit, and no job with no result:\n%s", code, text)
+	}
+}
+
 func TestUntouchedStagingKeepsTheStagingVerdictsRule(t *testing.T) {
 	t.Parallel()
 	r := untouchedFixture()
@@ -119,6 +169,44 @@ func TestUntouchedStagingKeepsTheStagingVerdictsRule(t *testing.T) {
 	if code, text := runUntouched(t, r); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, text)
 	}
+}
+
+func TestUntouchedBindsTheAttemptBeforeReadingJobs(t *testing.T) {
+	const runPath = "/repos/acme/widgets/actions/runs/100/attempts/1"
+	config := writeAuditActions(t, `{"workflow":"ci.yaml","verdictJob":"ci-ok","failedTargetsStep":"Judge this leg"}`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != runPath {
+			t.Errorf("unexpected request %s", r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"id":100,"run_attempt":1,"event":"merge_group","path":".github/workflows/unrelated.yml"}`)
+	}))
+	defer server.Close()
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"untouched", "--actions-config", config, "--repo", "acme/widgets", "--run", "100", "--self", "1", "--base", "fixture", "--github-api", server.URL}, &stdout, &stderr)
+	checkResult(t, fixtureCase{"wrong-workflow", 3, "run 100 needs attempt 1 of .github/workflows/ci.yaml"}, code, stdout.String()+stderr.String())
+}
+
+func TestUntouchedCanRecordTheHistoricalSelector(t *testing.T) {
+	r := untouchedFixture()
+	input, output := filepath.Join(t.TempDir(), "old.json"), filepath.Join(t.TempDir(), "new.json")
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(input, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := writeAuditActions(t, `{"workflow":"ci.yaml","verdictJob":"ci-ok","failedTargetsStep":"Judge this leg"}`)
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"untouched", "--from-file", input, "--actions-config", config, "--record", output}, &stdout, &stderr)
+	const witness = "//a:a_test (FAILED): the group's change does not reach it"
+	checkResult(t, fixtureCase{"old", 0, witness}, code, stdout.String()+stderr.String())
+	stdout.Reset()
+	stderr.Reset()
+	code = run(t.Context(), []string{"untouched", "--from-file", output}, &stdout, &stderr)
+	checkResult(t, fixtureCase{"new", 0, witness}, code, stdout.String()+stderr.String())
 }
 
 func TestDiffChangeListsEveryChangedPath(t *testing.T) {

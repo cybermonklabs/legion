@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  An event that the daemon returns to JetStream because its issue cannot be reconciled now comes
+  back later each time: after 1, 2, 4, 8 and 16 seconds, then every 30 seconds until the reconcile
+  succeeds. Before, each such event came back every second, so an issue whose launch waited for its
+  pod for half an hour sent its events back about 20 times a second, filled the daemon's log and
+  overran the NATS client's outbound buffer. The warnings `intake: the issue worker could not settle
+  the notification` and `intake: could not reconcile the issue affected by a retained event` now
+  appear at most once a minute for each issue, with the delivery count; the repeats are at debug.
+time: 2026-12-31T07:04:53Z
+custom:
+  Issue: INFRA-3570

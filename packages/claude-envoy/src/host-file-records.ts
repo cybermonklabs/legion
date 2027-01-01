@@ -13,14 +13,18 @@ import {
   type DurableEffect,
   type DurableReceipt,
   DurableReceiptSchema,
+  type FoundRow,
   type HostRead,
   type HostRecord,
   type HostWrite,
   type JournalIdentity,
+  type MayWrite,
   type PreparedRecordBatch,
+  projectRecords,
   type RecordPrefixReference,
   type RecordProjection,
   type RecordView,
+  type RefusedWrite,
   type RowReference,
   sameBinding,
   type Unavailable,
@@ -30,11 +34,7 @@ export interface HostFileRecordsOptions {
   readonly file: string
   readonly binding: Binding
   readonly journal: () => Promise<HostRead<JournalIdentity>>
-  readonly findRow: (
-    binding: Binding,
-    identity: HandledIdentity,
-    asOf: number,
-  ) => Promise<HostRead<RowReference>>
+  readonly findRow: (binding: Binding, identity: HandledIdentity, asOf: number) => Promise<FoundRow>
   readonly confirmRows: (
     binding: Binding,
     rows: readonly RowReference[],
@@ -199,6 +199,62 @@ interface FileDraft extends FileState {
   readonly batch: PreparedRecordBatch
 }
 
+export function readHostFileRecords({
+  binding,
+  file: path,
+  findRow,
+}: Pick<HostFileRecordsOptions, "binding" | "file" | "findRow">): HostFileRecords {
+  const unavailable = (error: unknown): Unavailable => ({
+    kind: "unavailable",
+    reason: messageFor(error),
+  })
+  const refuse = async (): Promise<Unavailable> =>
+    unavailable(new Error("this session only reads the records of another session"))
+  const wholeLines = async (): Promise<readonly string[]> => {
+    const file = await open(path, constants.O_RDONLY | OPEN)
+    try {
+      const bytes = await file.readFile()
+      const whole = bytes.subarray(0, bytes.lastIndexOf(10) + 1).toString("utf8")
+      return (whole.match(/[^\n]*\n/g) ?? []).filter((raw) => raw !== "\n")
+    } finally {
+      await file.close()
+    }
+  }
+  const search = async (
+    address: Binding,
+    identity: HandledIdentity,
+    asOf: number,
+  ): Promise<FoundRow> => {
+    if (!sameBinding(binding, address) || identity.sessionId !== binding.sessionId)
+      return unavailable(new Error("Row lookup belongs to another binding"))
+    return await findRow(address, identity, asOf).catch(unavailable)
+  }
+  return {
+    capability: "confirmed",
+    async read(address) {
+      if (!sameBinding(binding, address))
+        return unavailable(new Error("Host records belong to another binding"))
+      try {
+        const lines = await wholeLines()
+        return lines.length === 0
+          ? unavailable(new Error("Host record file holds no whole record"))
+          : projectRecords(binding, lines)
+      } catch (error) {
+        return unavailable(error)
+      }
+    },
+    findRow: (address, identity) => search(address, identity, Infinity),
+    findRepeat: search,
+    readRaw: refuse,
+    ensureMetadata: refuse,
+    append: refuse,
+    appendIf: refuse,
+    recoverLegacyRecords: refuse,
+    confirmRows: refuse,
+    confirmRow: refuse,
+  }
+}
+
 export function createHostFileRecords(options: HostFileRecordsOptions): HostFileRecords {
   const binding = { ...options.binding }
   const path = resolve(options.file)
@@ -216,6 +272,9 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
     reason: messageFor(error),
   })
   const lost = (reason: string): Unavailable => ({ kind: "unavailable", reason, lost: true })
+  const damaged = (reason: string): Unavailable => ({ kind: "unavailable", reason, damaged: true })
+  const notSaved = (refused: { readonly kind: "absent" } | Unavailable) =>
+    refused.kind === "absent" ? refused : unavailable(refused.reason)
   const locked = <T>(operation: (lock: FileHandle) => Promise<T>) =>
     withHostFileLock(path, operation, options.steps, !recordSeen)
 
@@ -281,11 +340,11 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
         if (record.kind !== "file-metadata") continue
         const value = record.payload?.secret
         if (secret !== undefined || typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value))
-          return unavailable(new Error("Host record metadata is corrupt"))
+          return damaged("Host record metadata is corrupt")
         secret = value
       }
       if (secret === undefined && pending.length !== 0)
-        return unavailable(new Error("Initialized host record metadata is missing"))
+        return damaged("Initialized host record metadata is missing")
       if (secret === undefined && (initialized || recordSeen))
         return lost("Initialized host record file holds no whole record")
       if (repair && complete !== stamp.size) await file.truncate(complete)
@@ -349,7 +408,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       }) + "\n"
     const lines = [header, ...(imports ?? []).map((record) => JSON.stringify(record) + "\n")]
     const prepared = createRecordProjection(binding).prepare(lines)
-    if (prepared.kind !== "found") return prepared
+    if (prepared.kind !== "found") return notSaved(prepared)
     let file: FileHandle
     let created = false
     try {
@@ -467,17 +526,39 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
     })
   }
 
-  async function append(records: readonly HostRecord[], recover: boolean): Promise<HostWrite> {
-    return await storage(async (): Promise<HostWrite> => {
-      const written = await locked(async (lock): Promise<HostRead<FileDraft>> => {
+  function viewOf({ projection, pending }: FileDraft): HostRead<RecordView> {
+    const known = projection.read()
+    return known.kind === "found"
+      ? projectRecords(binding, [...known.value.records.map(({ raw }) => raw), ...pending])
+      : known
+  }
+
+  function append(records: readonly HostRecord[], recover: boolean): Promise<HostWrite>
+  function append(
+    records: readonly HostRecord[],
+    recover: boolean,
+    may: MayWrite,
+  ): Promise<HostWrite | RefusedWrite>
+  async function append(
+    records: readonly HostRecord[],
+    recover: boolean,
+    may?: MayWrite,
+  ): Promise<HostWrite | RefusedWrite> {
+    return await storage(async (): Promise<HostWrite | RefusedWrite> => {
+      const written = await locked(async (lock): Promise<HostRead<FileDraft> | RefusedWrite> => {
         const current = await initialize(lock, recover ? records : undefined)
         if (current.kind !== "found" || recover) return current
+        if (may !== undefined) {
+          const view = viewOf(current.value)
+          if (view.kind !== "found") return view
+          if (!may(view.value)) return { kind: "refused" }
+        }
         const pending = new Set(current.value.pending)
         const encoded = records
           .map((record) => JSON.stringify(record) + "\n")
           .filter((line) => !pending.has(line))
         const prepared = current.value.projection.prepare([...current.value.pending, ...encoded])
-        if (prepared.kind !== "found") return prepared
+        if (prepared.kind !== "found") return notSaved(prepared)
         const suffix = Buffer.from(encoded.join(""))
         const file = await open(path, constants.O_RDWR | OPEN)
         let stamp: Stats
@@ -517,9 +598,9 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
         }
       })
       if (written.kind !== "found")
-        return written.kind === "unavailable"
-          ? written
-          : unavailable(new Error("Host record append wrote no prefix"))
+        return written.kind === "absent"
+          ? unavailable(new Error("Host record append wrote no prefix"))
+          : written
       const published = await publish(written.value)
       return published.kind === "found"
         ? { kind: "committed", receipt: published.value.receipt }
@@ -547,7 +628,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
     address: Binding,
     identity: HandledIdentity,
     asOf: number,
-  ): Promise<HostRead<RowReference>> {
+  ): Promise<FoundRow> {
     if (!sameBinding(binding, address) || identity.sessionId !== binding.sessionId)
       return unavailable(new Error("Row lookup belongs to another binding"))
     try {
@@ -598,6 +679,15 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
         return unavailable(new Error("Host records belong to another binding"))
       try {
         return await append(records, false)
+      } catch (error) {
+        return unavailable(error)
+      }
+    },
+    async appendIf(address, records, may) {
+      if (!sameBinding(binding, address))
+        return unavailable(new Error("Host records belong to another binding"))
+      try {
+        return await append(records, false, may)
       } catch (error) {
         return unavailable(error)
       }

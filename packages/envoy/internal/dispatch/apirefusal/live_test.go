@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package apirefusal_test
 
 import (
@@ -22,7 +20,7 @@ func TestLiveErrorsKeepTheirProtocolBytes(t *testing.T) {
 		want    string
 		logged  int
 	}{
-		{"ordinary", "timeline-1", apicode.DeliveryNotConfigured, "delivery is not configured", `{"type":"error","sub":"timeline-1","code":"DELIVERY_NOT_CONFIGURED","message":"delivery is not configured"}`, 0},
+		{"ordinary", "legion-1", apicode.LegionNotConfigured, "this project has no Legion daemon", `{"type":"error","sub":"legion-1","code":"LEGION_NOT_CONFIGURED","message":"this project has no Legion daemon"}`, 0},
 		{"renamed ordinary", "view-1", apicode.ParentCycle, "a parent loop", `{"type":"error","sub":"view-1","code":"PARENT_INPUT","message":"a parent loop"}`, 0},
 		{"v1 only", "view-1", apicode.APIV1Ended, "v1 ended", `{"type":"error","sub":"view-1","code":"API_V1_ENDED","message":"v1 ended"}`, 0},
 		{"frame", "view-1", apicode.InvalidFrame, "invalid view", `{"type":"error","sub":"view-1","code":"INVALID_FRAME","message":"invalid view"}`, 0},

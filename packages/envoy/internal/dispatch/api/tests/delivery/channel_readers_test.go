@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -38,7 +39,7 @@ func TestASessionsTieEndsTheSocketsAccessAnswers(t *testing.T) {
 	settle()
 
 	epoch := api.ServerSocketAccessForTest(rig.Served).Epoch()
-	if err := access.TieSession(t.Context(), database.Pool, "ses_token", "alice"); err != nil {
+	if _, err := access.TieSession(t.Context(), database.Pool, "ses_token", "alice", access.ProofHeld); err != nil {
 		t.Fatalf("tie the session to its person: %v", err)
 	}
 	testwait.Receive(t, "the end of the access answers from before the session was tied to its person", epoch)
@@ -68,7 +69,7 @@ func TestAGoingRunsWritesWakeItsReaders(t *testing.T) {
 			return err
 		}},
 		{"the run's end", everyRun, func() error {
-			return goingrun.Stop(t.Context(), database.Pool, run, "alice", going.GoingStoppedByPersonForTest)
+			return goingrun.Stop(t.Context(), database.Pool, run, model.BrowserActor("alice"), going.GoingStoppedByPersonForTest)
 		}},
 	} {
 		settle()

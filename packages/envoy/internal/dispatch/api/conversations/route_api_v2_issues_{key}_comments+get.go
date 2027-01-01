@@ -2,14 +2,16 @@ package conversations
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/comments", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/comments", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/comments"),
 		Description: "List an issue's comments, oldest first: its own, those anchored in its documents, the replies and " +
 			"the ask threads' comments. " +
@@ -20,9 +22,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"proven: true when the write's credential proved it (a browser's person, a broker-issued token's session), and " +
 			"no proven when the request only named it. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssueCommentsV2,
-		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
 		Query:    issueCommentsV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
-		Refusals: core.ListRefusals(core.IssueMissingRefusal),
+		Refusals: core.ListRefusals(documentkit.IssueMissingRefusal),
 	}
 })

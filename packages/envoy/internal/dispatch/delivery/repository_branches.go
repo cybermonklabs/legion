@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const (
@@ -35,8 +35,6 @@ const repositoryBranchesQuery = `
 		select lower(repo) from issues where repo is not null
 		union
 		select lower(repo) from pull_request_heads where issue_key is not null and attribution_complete
-		union
-		select lower(repo) from delivery_pull_requests where issue_key is not null
 	)
 	select repositories.repo, read.due from repositories
 	cross join lateral (
@@ -54,23 +52,6 @@ const repositoryBranchesQuery = `
 	where (read.due or b.corrections_after is not null)
 		and ($2::text = '' or repositories.repo = $2)
 	order by read.due desc, coalesce(retry.retry_at, case when not id.missing then b.read_at end) nulls first, repositories.repo`
-
-// RefreshRepositoryBranches is one pass over the repositories whose default branch or GitHub id is
-// due a read, or whose finished pull requests are still owed the answer of a changed default branch.
-// It lasts at most repositoryBranchPassLimit, and at most repositoryBranchDelayLimit more for the
-// last wait that it stores. A repository with no recorded id goes first until it fails, and then the
-// one that has waited longest. One whose read fails, or the write of what that read answered, waits
-// before its next read. A newer record of the branch by another process ends the wait of a failed
-// read, since the App then sees the repository, and leaves that of a failed write. Where the time of
-// the pass is over, only its first repository stores that wait: the end of the pass says nothing
-// about a later one, which keeps its place, so no repository can be the first of every pass and none
-// loses its turn to the ones before it.
-//
-// The corrections that a repository still owes need no answer of GitHub, so neither a failed read nor
-// its wait holds them back. Where one of them fails, the next pass tries it again.
-func RefreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client) error {
-	return refreshRepositoryBranches(ctx, pool, broker, client, "")
-}
 
 func refreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repository string) error {
 	pass, cancel := context.WithTimeout(ctx, repositoryBranchPassLimit)
@@ -161,10 +142,12 @@ func delayRepositoryRead(ctx context.Context, pool *store.Pool, repo string, ret
 	return nil
 }
 
-// recordProjectRepositoryIDs records GitHub's id of repo, from its repository read, for each project
+// recordProjectRepositoryIDs records GitHub's id of repo, from a GitHub answer that names repo, for each project
 // that names repo as its default repository or as an issue's own. A recorded id never changes, so
 // a rename keeps it and a repository that later reuses the name is not the project's.
 func recordProjectRepositoryIDs(ctx context.Context, pool *store.Pool, repo string, id int64) error {
+	ctx, cancel := context.WithTimeout(store.WithSystemWork(ctx), repositoryBranchWriteLimit)
+	defer cancel()
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin recording the GitHub id of %s: %w", repo, err)
@@ -172,7 +155,7 @@ func recordProjectRepositoryIDs(ctx context.Context, pool *store.Pool, repo stri
 	defer rollbackOnItsOwnContext(ctx, tx)
 	_, err = tx.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id)
 		select n.project, lower($1), nullif($2::bigint, 0) from (select key from projects where lower(default_repo) = lower($1)
-			union select project_key from issues where lower(repo) = lower($1)) n(project)
+			union select project_key from issues where lower(repo) = lower($1)) n(project) order by n.project
 		on conflict (project, repo) do update set repository_id = excluded.repository_id, recorded_at = excluded.recorded_at
 		where project_repository_ids.repository_id is null and excluded.repository_id is not null`, repo, id)
 	if err != nil {
@@ -193,13 +176,18 @@ func RecordProjectRepository(ctx context.Context, pool *store.Pool, broker *even
 	return err
 }
 
+const repositoryBranchLockKey = `hashtextextended('dispatch.repository-default-branch:' || lower($1), 0)`
+
 // LockRepositoryHeadWrites takes, in tx, the lock of each of repositories that a write of a pull
 // request's head shares and the write of the repository's default branch holds alone, to tx's end.
 // The default branch's write then takes owner locks, so a transaction that takes this lock and owner
 // locks takes this lock first, and before LockPullRequestHead's.
 func LockRepositoryHeadWrites(ctx context.Context, tx pgx.Tx, repositories []string) error {
-	_, err := advisorystore.LockRepositoryHeadWrites(repositories).Exec(ctx, tx)
-	return err
+	names := make([]string, len(repositories))
+	for index, repository := range repositories {
+		names[index] = strings.ToLower(repository)
+	}
+	return store.LockAdvisoriesShared(ctx, tx, repositoryBranchLockKey, names)
 }
 
 const recordRepositoryBranchQuery = `
@@ -265,7 +253,7 @@ func inRepositoryBranchWrite(ctx context.Context, pool *store.Pool, broker *even
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := advisorystore.LockRepositoryDefaultBranch(repo).Exec(ctx, tx); err != nil {
+	if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: strings.ToLower(repo)}); err != nil {
 		return err
 	}
 	written, err := write(tx)
@@ -275,9 +263,7 @@ func inRepositoryBranchWrite(ctx context.Context, pool *store.Pool, broker *even
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	for _, event := range written {
-		broker.Publish(event)
-	}
+	broker.Publish(written...)
 	return nil
 }
 

@@ -52,7 +52,7 @@ Publication never recreates the tag and creates the release without naming a tar
 An interrupted publication can reuse its same-source reservation without advancing the notes boundary when its run plans again.
 A bare reservation at a newer commit does not stop an older rerun; a public release that contains its source does.
 
-Only the Listener's isolated comparison-pin writer receives the deploy key, after release publication.
+No release job receives a deploy key.
 
 The build exports an image archive without registry credentials.
 The workflow runs its notice preparation action before the selected checkout's release planning scripts.
@@ -62,7 +62,8 @@ For a test image, the action verifies the selected checkout's Bazel pin against 
 A self-contained Dockerfile collects its notice sources during its build.
 For tools listed in `bazel/images/worker_notice_sources.bzl`, update the notice version and any changed source digests when the Dockerfile pin changes.
 The image build rejects a version that differs from the notice sources.
-The protected job in `worker-image.yaml` runs after Pi Envoy and Pi Legion publication and any required Claude Envoy content scan.
+Before publishing the worker image, the protected job in `worker-image.yaml` requires successful publication of each reserved Pi Envoy or Pi Legion release.
+If Claude Envoy has a reserved release, its package download must also succeed.
 For a new worker image, it verifies the local archive's digest and attests that digest before tagging.
 Claude Envoy or Codex Envoy publication failures do not stop the worker.
 It publishes the commit and Legion version tags from that archive without reading a newly uploaded manifest back from the registry.
@@ -70,6 +71,7 @@ It assigns `sha-<first 12 hex of commit>` before adding the Legion version tag a
 
 For a test image, [run the release workflow from `main` and pass the source commit](../deployment.md).
 The publisher records the `test-<full commit SHA>` tag and its digest without a production attestation.
+It signs Dispatch's two images with [a statement of the commit they were built from](../deployment.md).
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
 the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the three Oh My Pi plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `plugins/pi-dispatch/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/cipher-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`, with `scripts/plugin-skills.ts`, which reads which plugins ship each skill);

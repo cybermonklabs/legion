@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -65,7 +66,7 @@ func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, err
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
 	ctx := context.Background()
-	p := &proof{log: stdout, server: *server, repo: *repo, head: set, scratch: scratch}
+	p := &proof{log: stdout, server: *server, repo: *repo, head: set, lists: shipped, scratch: scratch}
 	baselines, err := p.baselines(ctx)
 	if errors.Is(err, errNothingCompared) {
 		_, _ = fmt.Fprintf(stdout, "prove: FAILED: %v\n", err)
@@ -75,21 +76,12 @@ func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, err
 		_, _ = fmt.Fprintf(stderr, "prove: no answer: %v\n", err)
 		return exitNoAnswer
 	}
-	var findings []finding
-	for _, baseline := range baselines {
-		found, err := p.history(ctx, baseline)
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "prove: no answer: the history of %s: %v\n", baseline.Name, err)
-			return exitNoAnswer
-		}
-		findings = append(findings, found...)
-	}
-	found, err := p.upgrade(ctx, baselines[len(baselines)-1])
+	findings, err := p.prove(ctx, baselines)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "prove: no answer: the upgrade: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "prove: no answer: %v\n", err)
 		return exitNoAnswer
 	}
-	if findings = append(findings, found...); len(findings) > 0 {
+	if len(findings) > 0 {
 		_, _ = fmt.Fprintln(stdout, "prove: FAILED")
 		return exitFinding
 	}
@@ -102,9 +94,26 @@ type proof struct {
 	server  string
 	repo    string
 	head    headSet
+	lists   declarations
 	scratch string
 	sources *sourceBuilds
 	drivers string
+}
+
+func (p *proof) prove(ctx context.Context, baselines []pgmigrate.Migration) ([]finding, error) {
+	var findings []finding
+	for _, baseline := range baselines {
+		found, err := p.history(ctx, baseline)
+		if err != nil {
+			return nil, fmt.Errorf("the history of %s: %w", baseline.Name, err)
+		}
+		findings = append(findings, found...)
+	}
+	found, err := p.upgrade(ctx, baselines[len(baselines)-1])
+	if err != nil {
+		return nil, fmt.Errorf("the upgrade: %w", err)
+	}
+	return append(findings, found...), nil
 }
 
 func (p *proof) baselines(ctx context.Context) ([]pgmigrate.Migration, error) {
@@ -203,7 +212,7 @@ func (p *proof) history(ctx context.Context, baseline pgmigrate.Migration) ([]fi
 	if err != nil {
 		return nil, err
 	}
-	driver := built.driver
+	driver, grantees := built.driver, openedGrantees(baseline, p.lists.guards)
 	var urls [2]string
 	for i, label := range []string{"A1", "A2"} {
 		database, drop, err := p.database(ctx)
@@ -211,6 +220,11 @@ func (p *proof) history(ctx context.Context, baseline pgmigrate.Migration) ([]fi
 			return nil, err
 		}
 		defer drop()
+		if label == "A2" {
+			if err := openNewObjects(ctx, database.URL(), grantees); err != nil {
+				return nil, fmt.Errorf("%s: %w", label, err)
+			}
+		}
 		if err := p.drive(ctx, driver, database, label+", by the runner of "+from); err != nil {
 			return nil, err
 		}
@@ -219,18 +233,36 @@ func (p *proof) history(ctx context.Context, baseline pgmigrate.Migration) ([]fi
 	if err := os.WriteFile(filepath.Join(dir, "source", "migrations", baseline.Name), []byte(baseline.SQL), 0o644); err != nil {
 		return nil, fmt.Errorf("add %s to the set of %s: %w", baseline.Name, from, err)
 	}
+	overBaseline := func(ctx context.Context, opened *store.Store) error {
+		return migrateSet(ctx, opened, files, built.applied)
+	}
 	b, drop, err := p.database(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer drop()
-	bMigrated, err := p.migrate(ctx, b, "B, by this binary's runner over the set of "+from+" and "+baseline.Name, func(ctx context.Context, opened *store.Store) error {
-		return opened.MigrateSetWithAppliedTexts(ctx, files, built.applied)
-	})
+	migrated, err := p.migrate(ctx, b, "B, by this binary's runner over the set of "+from+" and "+baseline.Name, overBaseline)
 	if err != nil {
 		return nil, err
 	}
-	o, err := compareHistory(ctx, p.log, urls[0], urls[1], b.URL(), bMigrated, source, baseline)
+	b2, drop, err := p.database(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer drop()
+	if migrated == nil {
+		if err := openNewObjects(ctx, b2.URL(), grantees); err != nil {
+			return nil, fmt.Errorf("B2: %w", err)
+		}
+		again, err := p.migrate(ctx, b2, "B2, as B, with new tables and sequences open to "+strings.Join(grantees, ", ")+", over "+baseline.Name, overBaseline)
+		if err != nil {
+			return nil, err
+		}
+		if again != nil {
+			migrated = fmt.Errorf("with new tables and sequences open to %s: %w", strings.Join(grantees, ", "), again)
+		}
+	}
+	o, err := compareHistory(ctx, p.log, urls[0], urls[1], b.URL(), b2.URL(), migrated, source, baseline, p.lists)
 	p.report("the history of "+baseline.Name, historyChecks, o, err)
 	return o.findings, err
 }
@@ -285,13 +317,13 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 		}
 		fresh[i] = database.URL()
 	}
-	o, err := compareUpgrade(ctx, p.log, c.URL(), c0, cMigrated, fresh[0], fresh[1], source, newest, p.head.migrations)
+	o, err := compareUpgrade(ctx, p.log, c.URL(), c0, cMigrated, fresh[0], fresh[1], source, newest, p.head.migrations, p.lists)
 	p.report("the upgrade from "+release, upgradeChecks, o, err)
 	return o.findings, err
 }
 
 var (
-	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "version rights", "versions"}
+	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "version rights", "rights", "versions"}
 	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "version rights", "pending"}
 )
 

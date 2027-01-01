@@ -107,7 +107,7 @@ try {
     log,
     { timeoutMs: timeLeft(), tailLines: 20 },
     async (signal) => {
-      const response = await fetch(`${origin}/api/v1`, { signal });
+      const response = await fetch(`${origin}/healthz`, { signal });
       return response.ok;
     }
   );
@@ -314,7 +314,7 @@ try {
     await write(
       `ask-${name}`,
       "POST",
-      `/api/v1/issues/${scenario.issue}/asks`,
+      `/api/v2/issues/${scenario.issue}/asks`,
       {
         question: `Read these pictures: ![${scenario.name}](dispatch://${scenario.issue}/artifact/${scenario.slug}@v1) ![data.txt](dispatch://${scenario.issue}/artifact/data-txt@v1)`,
         options: [{ label: "Yes" }, { label: "No" }],
@@ -376,7 +376,7 @@ try {
     };
     if (name === "typeless") {
       routes["empty-version"] = `/api/v1/artifacts/${scenario.artifact}/versions/2`;
-      routes.inbox = `/api/v1/inbox?project=${scenario.project}`;
+      routes["inbox"] = `/api/v1/inbox?project=${scenario.project}`;
     }
     for (const [shape, route] of Object.entries(routes)) {
       await request(`${name}-${shape}-now`, "GET", route, undefined, shape !== "inbox");
@@ -444,7 +444,7 @@ try {
       commit,
       binary_sha256: fileHash(join(server, "envoy-dispatch")),
       web_index_sha256: fileHash(join(server, "web", "index.html")),
-      health: reads.health ?? -1,
+      health: reads["health"] ?? -1,
     },
     base_reader: { commit: BASE_COMMIT, bundle_sha256: baseline.bundle_sha256 },
     cut,

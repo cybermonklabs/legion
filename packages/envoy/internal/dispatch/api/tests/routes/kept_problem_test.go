@@ -11,11 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -91,7 +91,7 @@ func TestAKeptProblemIsStoredPlainAndRepeatedExactly(t *testing.T) {
 		}
 		kept := keptAnswerOf(t, rig.Database, row.name)
 		if string(kept.response) != plain || kept.headers.Get("Content-Type") != "application/json" ||
-			!slices.Equal(kept.headers[api.StoredProblemRepresentationForTest], []string{row.name, row.title}) {
+			!slices.Equal(kept.headers[requestkit.StoredProblemRepresentationForTest], []string{row.name, row.title}) {
 			t.Errorf("%s: the key keeps %v %s, want the plain refusal %s and the problem's name and title", row.name, kept.headers, kept.response, plain)
 		}
 	}
@@ -126,7 +126,7 @@ func TestAMalformedKeptProblemAnswersInternal(t *testing.T) {
 		if first := apitest.KeyedRequest(t, writes, http.MethodPost, keptProblemPath, nil, "alice", key); first.Code != http.StatusConflict {
 			t.Fatalf("%s: the first answer is %d %s, want 409", row.name, first.Code, first.Body)
 		}
-		headers := http.Header{"Content-Type": {"application/json"}, api.StoredProblemRepresentationForTest: row.marker, api.StoredOwnRefusalForTest: {}}
+		headers := http.Header{"Content-Type": {"application/json"}, requestkit.StoredProblemRepresentationForTest: row.marker, core.StoredOwnRefusalForTest: {}}
 		if _, err := rig.Database.Pool.Exec(t.Context(), `
 			update request_keys set headers = $1, response = $2 where login = 'alice' and idempotency_key = $3`, headers, []byte(row.body), key); err != nil {
 			t.Fatal(err)

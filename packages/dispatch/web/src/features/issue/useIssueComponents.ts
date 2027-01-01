@@ -3,20 +3,20 @@ import { useQueryClient } from "@tanstack/react-query";
 import { issuePatchRequest } from "../../api/client";
 import type {
   ArchitectureTree,
-  ArchitectureTreeIssueRef,
   IssueComponents,
   IssueComponentsInput,
   IssueDetails,
 } from "../../api/types";
 import { componentsWritten } from "../../api/write-events";
 import { predictTree } from "../architecture/logic/architecture-model";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import type { IssueStatus } from "../project/board-model";
+import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
 export interface IssueComponentsWrite {
   error: string | null;
   pending: boolean;
-  stopped: boolean;
+  stopped: Error | undefined;
   submit: (input: IssueComponentsInput) => Promise<boolean>;
 }
 
@@ -44,7 +44,7 @@ function predictComponents(input: IssueComponentsInput): IssueComponents | undef
 }
 
 export function useIssueComponents(
-  issue: ArchitectureTreeIssueRef & { project: string }
+  issue: Pick<IssueDetails, "key" | "project" | "status" | "title">
 ): IssueComponentsWrite {
   const queryClient = useQueryClient();
   const detailKeys: readonly IssueDetailKey[] = [
@@ -78,7 +78,12 @@ export function useIssueComponents(
       queryClient.setQueryData<ArchitectureTree>(treeKey, (current) =>
         current === undefined
           ? undefined
-          : predictTree(current, issue, input, new Date().toISOString())
+          : predictTree(
+              current,
+              { ...issue, status: issue.status as IssueStatus },
+              input,
+              new Date().toISOString()
+            )
       );
       return snapshot;
     },
@@ -96,17 +101,16 @@ export function useIssueComponents(
         queryClient.invalidateQueries({ queryKey: ["issue"] }),
       ]),
   });
+  const doubted = doubtedNote(
+    mutation.error,
+    `the components of ${issue.key}`,
+    "saved",
+    "They are read again from Dispatch, and saving them again sends a new write."
+  );
   return {
-    error:
-      mutation.error === null
-        ? null
-        : mutation.error instanceof SendStoppedError
-          ? stoppedWriteNote(`the components of ${issue.key}`, "saved", {
-              anew: "They are read again from Dispatch, and saving them again sends a new write.",
-            })
-          : mutation.error.message,
+    error: doubted ?? mutation.error?.message ?? null,
     pending: mutation.isPending,
-    stopped: mutation.error instanceof SendStoppedError,
+    stopped: doubted === undefined ? undefined : (mutation.error ?? undefined),
     submit: async (input) => {
       try {
         await mutation.mutateAsync(input);

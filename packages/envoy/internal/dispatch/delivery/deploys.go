@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
+const TimelineProgram = "delivery"
+
 const deployColumns = `id, repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_at, recorded_by,
 	generation, image_digest, config_fingerprint`
 
@@ -33,8 +35,7 @@ func scanDeploy(row pgx.Row, extra ...any) (model.Deploy, error) {
 }
 
 func CurrentDeploys(ctx context.Context, q store.Queryer, repo string) ([]model.Deploy, error) {
-	rows, err := q.Query(ctx, `select distinct on (program) `+deployColumns+` from deploys
-		where repo = $1 order by program, deployed_at desc, id desc`, repo)
+	rows, err := q.Query(ctx, currentDeploysOfRepository, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +53,7 @@ func CurrentDeploys(ctx context.Context, q store.Queryer, repo string) ([]model.
 
 func currentDeploy(ctx context.Context, q store.Queryer, repo, program string) (model.Deploy, error) {
 	deploy, err := scanDeploy(q.QueryRow(ctx, `select `+deployColumns+` from deploys
-		where repo = $1 and program = $2 order by deployed_at desc, id desc limit 1`, repo, program))
+		where id = (`+currentDeployOfPair+`)`, repo, program))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Deploy{}, nil
 	}
@@ -102,10 +103,11 @@ func notifyDeployFanOut(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, projects []string, deploys ...model.Deploy) ([]model.Event, error) {
+func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, projects []string, current bool, deploys ...model.Deploy) ([]model.Event, error) {
 	written := make([]model.Event, 0, len(projects)*len(deploys))
 	for _, deploy := range deploys {
-		appended, err := broker.AppendOnProjects(ctx, tx, projects, model.DeployWritten.New(model.Event{}, deploy.RecordedBy, deploy))
+		payload := model.NewDeployWrittenEventPayload(deploy, current)
+		appended, err := broker.AppendOnProjects(ctx, tx, projects, model.DeployWritten.New(model.Event{}, deploy.RecordedBy, payload))
 		if err != nil {
 			return nil, fmt.Errorf("deploy %d: %w", deploy.ID, err)
 		}
@@ -122,6 +124,13 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 	defer tx.Rollback(ctx)
 	if err := lockDeployProgram(ctx, tx, deploy.Repo, deploy.Program); err != nil {
 		return model.Deploy{}, false, err
+	}
+	if pointed, err := pointedDeploy(ctx, tx, deploy.Repo, deploy.Program); err != nil {
+		return model.Deploy{}, false, err
+	} else if pointed == 0 {
+		if _, err := pointLatestDeploy(ctx, tx, deploy.Repo, deploy.Program); err != nil {
+			return model.Deploy{}, false, err
+		}
 	}
 	stored, repeated, err := RepeatedDeploy(ctx, tx, deploy)
 	if err != nil {
@@ -167,23 +176,32 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 	if err != nil {
 		return model.Deploy{}, false, err
 	}
+	promoted, err := keepRouteDeployPointer(ctx, tx, deploy)
+	if err != nil {
+		return model.Deploy{}, false, err
+	}
 	projects, err := events.RepositoryProjects(ctx, tx, deploy.Repo)
 	if err != nil {
 		return model.Deploy{}, false, err
 	}
-	written, err := appendDeployWritten(ctx, tx, broker, projects, deploy)
+	written, err := appendDeployWritten(ctx, tx, broker, projects, promoted, deploy)
 	if err != nil {
 		return model.Deploy{}, false, err
 	}
-	if err := notifyDeployFanOut(ctx, tx); err != nil {
-		return model.Deploy{}, false, err
+	if promoted {
+		if err := notifyDeployFanOut(ctx, tx); err != nil {
+			return model.Deploy{}, false, err
+		}
+	} else {
+		deploy.OrderOutcome = string(OrderUnresolved)
+		if _, err := tx.Exec(ctx, `update deploys set fanned_out_at = now() where id = $1`, deploy.ID); err != nil {
+			return model.Deploy{}, false, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.Deploy{}, false, err
 	}
-	for _, event := range written {
-		broker.Publish(event)
-	}
+	broker.Publish(written...)
 	return deploy, true, nil
 }
 
@@ -226,7 +244,7 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockDeployProgram(ctx, tx, settings.DeployRepo, "delivery"); err != nil {
+	if err := lockDeployProgram(ctx, tx, settings.DeployRepo, TimelineProgram); err != nil {
 		return 0, err
 	}
 	production := settings.Production()
@@ -253,7 +271,7 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	}
 	var candidates []model.Deploy
 	for rows.Next() {
-		deploy := model.Deploy{Repo: settings.DeployRepo, Program: "delivery", Source: "delivery_run", RecordedBy: DeployedEventActor}
+		deploy := model.Deploy{Repo: settings.DeployRepo, Program: TimelineProgram, Source: "delivery_run", RecordedBy: DeployedEventActor}
 		if err := rows.Scan(&deploy.RunID, &deploy.Commit, &deploy.RunAttempt, &deploy.URL, &deploy.DeployedAt); err != nil {
 			rows.Close()
 			return 0, err
@@ -275,7 +293,7 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	owed := false
 	stored := make([]model.Deploy, 0, len(candidates))
 	for _, deploy := range candidates {
-		current, err := currentDeploy(ctx, tx, deploy.Repo, deploy.Program)
+		current, err := CurrentDeployByLatest(ctx, tx, deploy.Repo, deploy.Program)
 		if err != nil {
 			return 0, err
 		}
@@ -301,15 +319,45 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 		}
 		stored = append(stored, row)
 	}
+	pointer, err := keepDeployPointer(ctx, tx, settings.DeployRepo, TimelineProgram)
+	if err != nil {
+		return 0, err
+	}
 	projects, err := events.RepositoryProjects(ctx, tx, settings.DeployRepo)
 	if err != nil {
 		return 0, err
 	}
-	written, err := appendDeployWritten(ctx, tx, broker, projects, stored...)
-	if err != nil {
+	idle := make([]int64, 0, len(stored))
+	for _, row := range stored {
+		if row.ID != pointer {
+			idle = append(idle, row.ID)
+		}
+	}
+	if _, err := tx.Exec(ctx, `update deploys set fanned_out_at = now() where id = any($1) and fanned_out_at is null`, idle); err != nil {
 		return 0, err
 	}
-	if owed {
+	var written []model.Event
+	promoted := false
+	for _, row := range stored {
+		appended, err := appendDeployWritten(ctx, tx, broker, projects, row.ID == pointer, row)
+		if err != nil {
+			return 0, err
+		}
+		written = append(written, appended...)
+		promoted = promoted || row.ID == pointer
+	}
+	if !promoted && pointer != 0 {
+		row, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+` from deploys where id = $1`, pointer))
+		if err != nil {
+			return 0, err
+		}
+		appended, err := appendDeployWritten(ctx, tx, broker, projects, true, row)
+		if err != nil {
+			return 0, err
+		}
+		written = append(written, appended...)
+	}
+	if owed && promoted {
 		if err := notifyDeployFanOut(ctx, tx); err != nil {
 			return 0, err
 		}
@@ -317,8 +365,6 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
 	}
-	for _, event := range written {
-		broker.Publish(event)
-	}
+	broker.Publish(written...)
 	return len(candidates), nil
 }

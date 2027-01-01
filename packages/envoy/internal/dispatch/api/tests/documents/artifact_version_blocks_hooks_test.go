@@ -18,6 +18,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -56,7 +59,7 @@ func TestAVersionReadListsATaskThatMerges(t *testing.T) {
 	restore()
 
 	reader, _ := testserver.VersionBlocksProcess(t, database)
-	version := apitest.ReadVersionBlocks(t, reader, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true")
+	version := apitest.ReadVersionBlocks(t, reader, "/api/v2/artifacts/"+plan.ID+"/versions/1?include=blocks")
 	block := apitest.OnlyBlock(t, version, "plan_task")
 	if block.ID != "b" {
 		t.Fatalf("version 1 lists task %q, want b", block.ID)
@@ -85,7 +88,7 @@ func TestAVersionReadListsAPlanRoleWithItsAttributes(t *testing.T) {
 	handler, stop := testserver.VersionBlocksProcess(t, database)
 	issue := apitest.CreateArtifactIssue(t, handler)
 	plan := testserver.CreateIssueDocument(t, handler, issue.Key, "plan.md", planText)
-	answer := apitest.ReadVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true")
+	answer := apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+plan.ID+"/versions/1?include=blocks")
 	assertPlanTask(t, answer, "a", "implementer prober", "Do it.")
 	listed := apitest.OnlyBlock(t, answer, "plan_role")
 	if listed.ID != "prober" {
@@ -105,7 +108,7 @@ func TestAVersionReadListsAPlanRoleWithItsAttributes(t *testing.T) {
 
 	before := theBuildBefore(t, database, pmdoc.Element{Kind: pmdoc.TypedBlockElement, Name: "plan_role"})
 	refused := apitest.PostUpload(t, before, issue.Key, map[string]any{"name": "role.md", "content": planText})
-	apitest.ExpectRefusal(t, "the upload of a plan that defines a role, at the build before the one that creates it", refused,
+	apitest.RequireRefused(t, refused,
 		http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads typed block "plan_role" but cannot write it yet`)
 }
 
@@ -183,14 +186,14 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 	}
 	testcleanup.Add(t, restoreCurrent)
 	current, stopCurrent := testserver.VersionBlocksProcess(t, database)
-	read := apitest.DispatchRequest(t, current, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
+	read := apitest.DispatchRequest(t, current, http.MethodGet, "/api/v2/artifacts/"+plan.ID+"/versions/1?include=blocks", nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("this build reading version 1 of the plan the newer build wrote: status=%d body=%s", read.Code, read.Body.String())
 	}
 	apitest.RequireTaskAttribute(t, "version 1, read by this build", apitest.DecodeBody[apitest.VersionBlocksAnswer](t, read), "parent", pmdoc.BlockAttributeBlockList, placed)
 	testserver.UploadIssueDocument(t, current, issue.Key, "plan.md", planText+"\n"+under("t4", "Ship it."))
 	placed["t4"] = parent
-	apitest.RequireTaskAttribute(t, "version 2, which this build wrote beside them", apitest.ReadVersionBlocks(t, current, "/api/v1/artifacts/"+plan.ID+"/versions/2?blocks=true"), "parent", pmdoc.BlockAttributeBlockList, placed)
+	apitest.RequireTaskAttribute(t, "version 2, which this build wrote beside them", apitest.ReadVersionBlocks(t, current, "/api/v2/artifacts/"+plan.ID+"/versions/2?include=blocks"), "parent", pmdoc.BlockAttributeBlockList, placed)
 
 	const notesText = ":::plan_task{#n1}\nNote it.\n:::\n"
 	notes := testserver.CreateIssueDocument(t, current, issue.Key, "notes.md", notesText)
@@ -200,9 +203,9 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 		"content":      notesText + "\n:::plan_task{#n2 parent=\"dispatch://ACME-1/artifact/notes-md#b-n1\"}\nUnder it.\n:::\n",
 		"precondition": apitest.UploadBaseNamed(t, current, artifacts, "notes.md"),
 	}, "alice")
-	apitest.ExpectRefusal(t, "this build putting parent into a plan that holds none", refused, http.StatusBadRequest, "INVALID_MARKDOWN",
+	apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_MARKDOWN",
 		`this Dispatch build reads attribute "parent" of typed block "plan_task" but cannot write it yet`)
-	if second := apitest.DispatchRequest(t, current, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/versions/2", nil, "alice"); second.Code != http.StatusNotFound {
+	if second := apitest.DispatchRequest(t, current, http.MethodGet, "/api/v2/artifacts/"+notes.ID+"/versions/2", nil, "alice"); second.Code != http.StatusNotFound {
 		t.Fatalf("the refused write left version 2 of the plan that holds no parent: status=%d body=%s", second.Code, second.Body.String())
 	}
 	stopCurrent()
@@ -215,7 +218,7 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 	testcleanup.Add(t, restoreOlder)
 	older, _ := testserver.VersionBlocksProcess(t, database)
 	newerContent := apitest.DispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
-	apitest.ExpectRefusal(t, "a build of the release before reading version 1 of the plan", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT",
+	apitest.RequireRefused(t, newerContent, http.StatusConflict, "DOC_NEWER_CONTENT",
 		fmt.Sprintf(`typed block "plan_task" does not declare attribute "parent"; the version declares schema version %d, and this build reads schema version %d and below`, n, n-1))
 
 	apitest.RequireCommittedFixture(t, apitest.VersionBlocksFixtures, "plan-with-parent.json", read.Body.Bytes(), apitest.SameVersionRead)
@@ -279,7 +282,7 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 	}
 	testcleanup.Add(t, restoreCurrent)
 	current, stopCurrent := testserver.VersionBlocksProcess(t, database)
-	read := apitest.DispatchRequest(t, current, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
+	read := apitest.DispatchRequest(t, current, http.MethodGet, "/api/v2/artifacts/"+plan.ID+"/versions/1?include=blocks", nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("this build reading version 1 of the plan the newer build wrote: status=%d body=%s", read.Code, read.Body.String())
 	}
@@ -288,7 +291,7 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 	apitest.RequireTaskAttribute(t, "version 1, read by this build", first, "parent", pmdoc.BlockAttributeBlockList, parents)
 	testserver.UploadIssueDocument(t, current, issue, "plan.md", planText+"\n:::plan_task{#g owner=\"implementer\"}\nShip it.\n:::\n")
 	owners["g"], parents["g"] = "implementer", ""
-	second := apitest.ReadVersionBlocks(t, current, "/api/v1/artifacts/"+plan.ID+"/versions/2?blocks=true")
+	second := apitest.ReadVersionBlocks(t, current, "/api/v2/artifacts/"+plan.ID+"/versions/2?include=blocks")
 	apitest.RequireTaskAttribute(t, "version 2, which this build wrote beside them", second, "owner", pmdoc.BlockAttributeString, owners)
 	apitest.RequireTaskAttribute(t, "version 2, which this build wrote beside them", second, "parent", pmdoc.BlockAttributeBlockList, parents)
 
@@ -300,9 +303,9 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 		"content":      ":::plan_task{#n1 owner=\"architect\"}\nNote it.\n:::\n",
 		"precondition": apitest.UploadBaseNamed(t, current, artifacts, "notes.md"),
 	}, "alice")
-	apitest.ExpectRefusal(t, "this build putting owner into a plan that holds none", refused, http.StatusBadRequest, "INVALID_MARKDOWN",
+	apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_MARKDOWN",
 		`this Dispatch build reads attribute "owner" of typed block "plan_task" but cannot write it yet`)
-	if again := apitest.DispatchRequest(t, current, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/versions/2", nil, "alice"); again.Code != http.StatusNotFound {
+	if again := apitest.DispatchRequest(t, current, http.MethodGet, "/api/v2/artifacts/"+notes.ID+"/versions/2", nil, "alice"); again.Code != http.StatusNotFound {
 		t.Fatalf("the refused write left version 2 of the plan that holds no owner: status=%d body=%s", again.Code, again.Body.String())
 	}
 	stopCurrent()
@@ -314,8 +317,8 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 	}
 	testcleanup.Add(t, restoreOlder)
 	older, _ := testserver.VersionBlocksProcess(t, database)
-	newerContent := apitest.DispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
-	apitest.ExpectRefusal(t, "a build of the release before reading version 1 of the plan", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT",
+	newerContent := apitest.DispatchRequest(t, older, http.MethodGet, "/api/v2/artifacts/"+plan.ID+"/versions/1?include=blocks", nil, "alice")
+	apitest.RequireRefused(t, newerContent, http.StatusConflict, "DOC_NEWER_CONTENT",
 		fmt.Sprintf(`typed block "plan_task" does not declare attribute "owner"; the version declares schema version %d, and this build reads schema version %d and below`, n, n-1))
 
 	apitest.RequireCommittedFixture(t, apitest.VersionBlocksFixtures, "plan-with-owner.json", read.Body.Bytes(), apitest.SameVersionRead)
@@ -400,9 +403,9 @@ func TestAVersionReadListsRequirementsAndChecksThatHoldAList(t *testing.T) {
 		what, target, fixture string
 		want                  map[string]string
 	}{
-		{what: "version 2 of ACME-1's primary document", target: "/api/v1/artifacts/" + billing.PrimaryArtifactID + "/versions/2?blocks=true",
+		{what: "version 2 of ACME-1's primary document", target: "/api/v2/artifacts/" + billing.PrimaryArtifactID + "/versions/2?include=blocks",
 			fixture: "requirements-holding-lists.json", want: map[string]string{"p2": "requirement", "p:4": "requirement"}},
-		{what: "version 1 of ACME-2's verification.md", target: "/api/v1/artifacts/" + verification.ID + "/versions/1?blocks=true",
+		{what: "version 1 of ACME-2's verification.md", target: "/api/v2/artifacts/" + verification.ID + "/versions/1?include=blocks",
 			fixture: "checks-holding-lists.json", want: map[string]string{"k1": "check dispatch://ACME-1/spec#b-p2", "k2": "check dispatch://ACME-1/spec#b-p%3A4"}},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, read.target, nil, "alice")
@@ -432,7 +435,7 @@ func TestAVersionReadListsRequirementsAndChecksThatHoldAList(t *testing.T) {
 	testcleanup.Add(t, restore)
 	older, _ := testserver.VersionBlocksProcess(t, database)
 	refused := apitest.DispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+billing.PrimaryArtifactID+"/versions/2?blocks=true", nil, "alice")
-	apitest.ExpectRefusal(t, "the build at version 19 reading version 2 of ACME-1's primary document", refused, http.StatusConflict, "DOC_SCHEMA", "requirement")
+	apitest.RequireRefused(t, refused, http.StatusConflict, "DOC_SCHEMA", "requirement")
 	apitest.RequireCommittedFixture(t, apitest.VersionBlocksFixtures, "older-build-list-refusal.json", refused.Body.Bytes(), func(fixture, answer []byte) bool {
 		var held, served any
 		return json.Unmarshal(fixture, &held) == nil && json.Unmarshal(answer, &served) == nil && reflect.DeepEqual(held, served)
@@ -458,7 +461,9 @@ func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 	issue := apitest.CreateArtifactIssue(t, handler)
 	for _, size := range []string{"90m", "1h30m", "2d", "1.5", "+5", "-5", "0", fmt.Sprint(contracts.MinutesAttributeMax + 1), "30s", "-1", "0m"} {
 		refused := apitest.PostUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": sizedPlanText(size)})
-		apitest.ExpectRefusal(t, "the upload of a task of size "+size, refused, http.StatusBadRequest, "INVALID_MARKDOWN", fmt.Sprintf(`attribute "size" must be a whole number of minutes from 1 to %d`, contracts.MinutesAttributeMax))
+		t.Run("the upload of a task of size "+size, func(t *testing.T) {
+			apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_MARKDOWN", fmt.Sprintf(`attribute "size" must be a whole number of minutes from 1 to %d`, contracts.MinutesAttributeMax))
+		})
 	}
 	sized := func(size string) map[string]string {
 		return map[string]string{"size": size, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
@@ -485,8 +490,8 @@ func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 		t.Errorf("the text read, at the build before the raise, of the plan uploaded with size=\"1h30m\" answers:\n%s\nwant the size written as size=\"90m\"", live)
 	}
 	for _, target := range []string{
-		"/api/v1/artifacts/" + bridged.ID + "/blocks",
-		"/api/v1/artifacts/" + bridged.ID + "/versions/1?blocks=true",
+		"/api/v2/artifacts/" + bridged.ID + "?include=blocks",
+		"/api/v2/artifacts/" + bridged.ID + "/versions/1?include=blocks",
 	} {
 		if got := servedTaskAttributes(t, before, target); !maps.Equal(got, want) {
 			t.Errorf("GET %s, at the build before the raise, lists the task's attributes %v, want %v", target, got, want)
@@ -684,7 +689,7 @@ func TestHistoricalPlanReadsPreserveANowPrivateQualifiedNeed(t *testing.T) {
 				}
 				switch read.name {
 				case "text-at-cut", "text-with-blocks-at-cut":
-					answer := apitest.DecodeBody[core.ArtifactTextForTest](t, response)
+					answer := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, response)
 					if answer.Version == nil || *answer.Version != 1 || !strings.Contains(answer.Markdown, introduction) {
 						t.Errorf("read at the cut lost the original version or introduction: %s", response.Body)
 					}
@@ -767,7 +772,7 @@ func TestHistoricalPlanReadsPreserveANowPrivateQualifiedNeed(t *testing.T) {
 				request.Header.Set("Dispatch-Trees", "1")
 				response := rig.Serve(request)
 				apitest.RequireTaken(t, "read current and saved text beside the pin", response, http.StatusOK)
-				node := apitest.DecodeBody[core.GraphReferencesReadForTest](t, response).Node
+				node := apitest.DecodeBody[graph.GraphReferencesReadForTest](t, response).Node
 				if node.BlockID != "assemble" || node.Pin == nil || node.Pin.Ref != pinnedRef ||
 					node.Pin.Version != 1 || node.Pin.State != "changed" {
 					t.Fatalf("current read changed the saved pin's identity: %s", response.Body)
@@ -850,7 +855,7 @@ func TestCurrentBlockAndSearchPreserveANowPrivatePlanBinding(t *testing.T) {
 			request.Header.Set("Dispatch-Trees", "1")
 			response := rig.Serve(request)
 			apitest.RequireTaken(t, "read the unpinned current block", response, http.StatusOK)
-			node := apitest.DecodeBody[core.GraphReferencesReadForTest](t, response).Node
+			node := apitest.DecodeBody[graph.GraphReferencesReadForTest](t, response).Node
 			testserver.AssertPrivatePlanDetailsHidden(t, response.Body.String(), seesPrivate)
 			if node.Ref != blockRef || node.BlockID != "make" || node.Pin != nil {
 				t.Fatalf("read changed the current block's identity: %s", response.Body)
@@ -954,19 +959,19 @@ func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
 	answers := make([]string, len(callers))
 	for i, caller := range callers {
 		t.Run(caller.name, func(t *testing.T) {
-			read := rig.Send(t, caller.token, http.MethodGet, "/api/v1/artifacts/"+plans[i].ID+"/text", nil)
+			read := rig.Send(t, caller.token, http.MethodGet, "/api/v2/artifacts/"+plans[i].ID+"?include=text", nil)
 			apitest.RequireTaken(t, "read the live plan", read, http.StatusOK)
-			live := apitest.DecodeBody[core.ArtifactTextForTest](t, read)
+			live := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, read)
 			if strings.Count(live.Markdown, oldLine) != 1 {
 				t.Fatalf("the live plan holds %q other than once: %s", oldLine, live.Markdown)
 			}
-			saved := rig.Send(t, caller.token, http.MethodPost, "/api/v1/issues/"+consumers[i]+"/artifacts", map[string]any{
+			saved := rig.Send(t, caller.token, http.MethodPost, "/api/v2/issues/"+consumers[i]+"/artifacts", map[string]any{
 				"name": "plan.md", "content": strings.Replace(live.Markdown, oldLine, newLine, 1),
 				"precondition": map[string]any{"document": live.Token},
 			})
 			apitest.RequireTaken(t, "save the whole plan", saved, http.StatusCreated)
 			answer := apitest.DecodeBody[map[string]json.RawMessage](t, saved)
-			uploaded := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, saved)
+			uploaded := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, saved)
 			for j, author := range uploaded.Version.Authors {
 				if author.Kind == "session" && author.ID == apitest.BrokerTestSession {
 					if author.Project == nil || *author.Project != caller.project {
@@ -987,7 +992,7 @@ func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
 			answers[i] = readerTimePattern.ReplaceAllString(answers[i], "<time>")
 			answers[i] = readerEventIDsPattern.ReplaceAllString(answers[i], `"event_ids":["<event>"]`)
 
-			stored := rig.Send(t, apitest.NamingToken, http.MethodGet, "/api/v1/artifacts/"+plans[i].ID+"/versions/2?blocks=true", nil)
+			stored := rig.Send(t, apitest.NamingToken, http.MethodGet, "/api/v2/artifacts/"+plans[i].ID+"/versions/2?include=blocks", nil)
 			apitest.RequireTaken(t, "read the saved version", stored, http.StatusOK)
 			version := apitest.DecodeBody[apitest.VersionBlocksAnswer](t, stored)
 			if !strings.Contains(version.Markdown, newLine) || strings.Contains(version.Markdown, oldLine) {
@@ -998,16 +1003,16 @@ func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
 				t.Errorf("the saved task needs %q and names issue %q, want %q and the producer %s",
 					attributes["needs"], attributes["issue"], needs, producer)
 			}
-			refused := rig.Send(t, caller.token, http.MethodPost, "/api/v1/issues/"+consumers[i]+"/artifacts", map[string]any{
+			refused := rig.Send(t, caller.token, http.MethodPost, "/api/v2/issues/"+consumers[i]+"/artifacts", map[string]any{
 				"name": "plan.md", "content": strings.Replace(live.Markdown, oldLine, "A stale writer changes the date.", 1),
 				"precondition": map[string]any{"document": live.Token},
 			})
 			if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "PRECONDITION_FAILED" {
 				t.Errorf("save with the old document token = %d %s, want 409 PRECONDITION_FAILED", refused.Code, refused.Body)
 			}
-			current := rig.Send(t, apitest.NamingToken, http.MethodGet, "/api/v1/artifacts/"+plans[i].ID+"/text", nil)
+			current := rig.Send(t, apitest.NamingToken, http.MethodGet, "/api/v2/artifacts/"+plans[i].ID+"?include=text", nil)
 			apitest.RequireTaken(t, "read after the refused save", current, http.StatusOK)
-			if text := apitest.DecodeBody[core.ArtifactTextForTest](t, current).Markdown; text != version.Markdown {
+			if text := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, current).Markdown; text != version.Markdown {
 				t.Errorf("the refused save changed the document: %s", text)
 			}
 		})
@@ -1231,7 +1236,7 @@ func TestSearchFindsAPlanByItsTypedNeedForEveryReader(t *testing.T) {
 	t.Run("outsider-after-privacy-change", func(t *testing.T) { readsPlan(t, apitest.ScopedToken) })
 	t.Run("authorized-after-privacy-change", func(t *testing.T) {
 		readsPlan(t, apitest.NamingToken)
-		document := rig.Send(t, apitest.NamingToken, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1", nil)
+		document := rig.Send(t, apitest.NamingToken, http.MethodGet, "/api/v2/artifacts/"+plan.ID+"/versions/1", nil)
 		apitest.RequireTaken(t, "read the authorized binding", document, http.StatusOK)
 		if markdown := apitest.DecodeBody[apitest.VersionBlocksAnswer](t, document).Markdown; !strings.Contains(markdown, ref+earlier) {
 			t.Fatalf("authorized plan read lost the original binding %q", ref+earlier)

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -40,8 +41,8 @@ type fixedMessageTable struct {
 
 func fixedMessageTables() []fixedMessageTable {
 	return []fixedMessageTable{
-		{brokerFixedRows, core.BrokerFixedMessagesForTest, brokerFixedWords, brokerFixedVariants, brokerFixedAnswer},
-		{keptUpstreamRows, api.UpstreamRefusalMessagesForTest, keptUpstreamWords, nil, keptUpstreamAnswer},
+		{brokerFixedRows, access.BrokerFixedMessagesForTest, brokerFixedWords, brokerFixedVariants, brokerFixedAnswer},
+		{keptUpstreamRows, access.UpstreamRefusalMessagesForTest, keptUpstreamWords, nil, keptUpstreamAnswer},
 	}
 }
 
@@ -96,14 +97,14 @@ func declaresCode(route core.ApiRouteForTest, code apicode.Code) bool {
 	return slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == code })
 }
 
-func brokerAnswerOf(call core.BrokerCallForTest, code apicode.Code) (status int, name string, declared bool) {
+func brokerAnswerOf(call access.BrokerCallForTest, code apicode.Code) (status int, name string, declared bool) {
 	if call.Missing.Code == code {
 		return http.StatusNotFound, apicode.NotFound.Name(), true
 	}
 	if slices.ContainsFunc(call.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == code }) {
 		return code.Status(), code.Name(), true
 	}
-	for _, account := range core.BrokerAccountRefusalsForTest {
+	for _, account := range access.BrokerAccountRefusalsForTest {
 		if account.Refusal.Code == code {
 			return account.BrokerStatus, code.Name(), true
 		}
@@ -144,7 +145,7 @@ func keptUpstreamAnswer(routes []core.ApiRouteForTest, version core.ApiVersionFo
 		return "", core.VersionPrefixForTest(version) + " names no such code"
 	}
 	if !slices.ContainsFunc(routes, func(route core.ApiRouteForTest) bool {
-		return route.Version == version && core.KeyedMethodForTest(route) && (version == core.ApiV1ForTest || declaresCode(route, code))
+		return route.Version == version && usecases.KeyedMethodForTest(route) && (version == core.ApiV1ForTest || declaresCode(route, code))
 	}) {
 		return "", "no route of the version that takes an Idempotency-Key answers it"
 	}
@@ -253,27 +254,23 @@ type brokerRelayRequest struct {
 	route  string
 	target string
 	body   any
-	call   core.BrokerCallForTest
+	call   access.BrokerCallForTest
 }
 
 var brokerRelayRequests = []brokerRelayRequest{
 	{"GET /api/v1/credential-grants", "/api/v1/credential-grants?approver=me", nil, access.BrokerGrantsCallForTest},
 	{"POST /api/v1/credential-grants/{id}/revoke", "/api/v1/credential-grants/" + brokerFixedGrant + "/revoke", nil, access.BrokerRevokeGrantCallForTest},
 	{"GET /api/v1/credential-requests", "/api/v1/credential-requests?approver=me", nil, access.BrokerPendingCallForTest},
-	{"POST /api/v1/credential-requests/machine-lookup", "/api/v1/credential-requests/machine-lookup", map[string]any{"code": brokerFixedMachineCode}, core.BrokerLookupCallForTest},
+	{"POST /api/v1/credential-requests/machine-lookup", "/api/v1/credential-requests/machine-lookup", map[string]any{"code": brokerFixedMachineCode}, access.BrokerLookupCallForTest},
 	{"POST /api/v1/credential-requests/{id}/approve", "/api/v1/credential-requests/" + brokerFixedRecord + "/approve", nil, access.BrokerDecisionCallForTest},
 	{"POST /api/v1/credential-requests/{id}/deny", "/api/v1/credential-requests/" + brokerFixedRecord + "/deny", nil, access.BrokerDecisionCallForTest},
 	{"POST /api/v1/credential-requests/{id}/dismiss", "/api/v1/credential-requests/" + brokerFixedRecord + "/dismiss", nil, access.BrokerDismissalCallForTest},
-	{"GET /api/v1/machine-logins", "/api/v1/machine-logins", nil, access.BrokerMachineLoginsCallForTest},
-	{"POST /api/v1/machine-logins/{id}/revoke", "/api/v1/machine-logins/" + brokerFixedLogin + "/revoke", nil, access.BrokerRevokeMachineLoginCallForTest},
-	{"GET /api/v1/signins", "/api/v1/signins", nil, access.BrokerSignInsCallForTest},
-	{"POST /api/v1/signins/{id}/revoke", "/api/v1/signins/" + brokerFixedSignIn + "/revoke", nil, access.BrokerRevokeSignInCallForTest},
 	{"GET /api/v2/credential-grants", "/api/v2/credential-grants", nil, access.BrokerGrantsCallForTest},
 	{"DELETE /api/v2/credential-grants/{id}", "/api/v2/credential-grants/" + brokerFixedGrant, nil, access.BrokerRevokeGrantCallForTest},
 	{"GET /api/v2/credential-requests", "/api/v2/credential-requests", nil, access.BrokerPendingCallForTest},
 	{"PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/" + brokerFixedRecord + "/state", map[string]any{"state": "approved"}, access.BrokerDecisionCallForTest},
 	{"PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/" + brokerFixedRecord + "/state", map[string]any{"state": "dismissed"}, access.BrokerDismissalCallForTest},
-	{"POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": brokerFixedMachineCode}, core.BrokerLookupCallForTest},
+	{"POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": brokerFixedMachineCode}, access.BrokerLookupCallForTest},
 	{"GET /api/v2/machine-logins", "/api/v2/machine-logins", nil, access.BrokerMachineLoginsCallForTest},
 	{"DELETE /api/v2/machine-logins/{id}", "/api/v2/machine-logins/" + brokerFixedLogin, nil, access.BrokerRevokeMachineLoginCallForTest},
 	{"GET /api/v2/me/signins", "/api/v2/me/signins", nil, access.BrokerSignInsCallForTest},
@@ -355,7 +352,7 @@ func brokerRefusalBody(status int, name, words string) string {
 	return "{" + strings.Join(members, ",") + "}\n"
 }
 
-func brokerFixedRequest(routes []core.ApiRouteForTest, version core.ApiVersionForTest, code apicode.Code, call *core.BrokerCallForTest) (brokerRelayRequest, bool) {
+func brokerFixedRequest(routes []core.ApiRouteForTest, version core.ApiVersionForTest, code apicode.Code, call *access.BrokerCallForTest) (brokerRelayRequest, bool) {
 	for _, route := range routes {
 		if route.Version != version || !relaysTheBroker(route) || (version == core.ApiV2ForTest && !declaresCode(route, code)) {
 			continue
@@ -394,7 +391,7 @@ func apiBrokerFixedMessageRows(t *testing.T, rows apiRefusalRows, database *stor
 	})
 	table := fixedMessageTables()[0]
 	cases, _ := fixedMessageCases(routes, table)
-	reached := map[apicode.Code]*core.BrokerCallForTest{}
+	reached := map[apicode.Code]*access.BrokerCallForTest{}
 	for _, c := range cases {
 		words := table.upstream(c)
 		if words == "" {

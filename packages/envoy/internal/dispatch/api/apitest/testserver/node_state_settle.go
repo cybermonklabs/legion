@@ -9,7 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -37,7 +38,7 @@ func newSettleRigOn(t *testing.T, options TestServerOptions) SettleRig {
 	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.BrokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
 	}
-	created := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+	created := rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.BrokerTestProject, "title": "Settled by whom", "spec": "An opening paragraph.\n",
 	})
 	if created.Code != http.StatusCreated {
@@ -51,17 +52,6 @@ func newSettleRigOn(t *testing.T, options TestServerOptions) SettleRig {
 	rig.AsFirst = rig.Agent(t, apitest.SettleFirstSession, apitest.SettleFirstPerson, "the-first-agent's-token")
 	rig.AsSecond = rig.Agent(t, apitest.SettleSecondSession, apitest.SettleSecondPerson, "the-second-agent's-token")
 	return rig
-}
-
-func (r SettleRig) Agent(t *testing.T, session, person, token string) apitest.Sender {
-	t.Helper()
-	caller := NewBrokerCaller(t)
-	answer := apitest.LiveNamedToken(caller.Jkt)
-	answer.Session, answer.Person = session, person
-	r.Broker.Says(token, answer)
-	return func(method, path string, body any) *httptest.ResponseRecorder {
-		return r.Serve(caller.Presenting(t, method, path, token, body))
-	}
 }
 
 func (r SettleRig) Posted(t *testing.T, name, path string, as apitest.Sender, body map[string]any) *httptest.ResponseRecorder {
@@ -87,7 +77,7 @@ func (r SettleRig) Risk(t *testing.T, name string, as apitest.Sender, lens strin
 
 func StoredNodeOf(t *testing.T, database *store.Store, address string) graphstore.Node {
 	t.Helper()
-	kind, id, ok := core.DecodeNodeAddressForTest(address)
+	kind, id, ok := graphkit.DecodeNodeAddressForTest(address)
 	if !ok {
 		t.Fatalf("decode the node address %s", address)
 	}

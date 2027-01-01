@@ -2,14 +2,21 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string) error {
+// RetireObsoleteWorkAtBoot drops the outbox work no daemon runs any more, and queues the ends that
+// work owed, due at at, the boot's moment by the daemon's clock.
+func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string, at time.Time) error {
+	if at.IsZero() {
+		return errors.New("retire obsolete work at boot: the boot needs its moment, by the daemon's clock")
+	}
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return err
 	}
@@ -22,7 +29,7 @@ func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string) er
 		batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice') and payload->>'kind' = 'pod-wait-held'
 			and (payload->>'reason' like '%No path in the pod can read its workspace%'
 				or payload->>'reason' like '%The last read of its workspace%')`, project)
-		batch.Queue(queueSandboxCheckCloses, project)
+		batch.Queue(queueSandboxCheckCloses, project, at.UTC())
 		batch.Queue(retireSandboxCheckBundles, project)
 		batch.Queue(`update pod_holds set ended = true
 			where project = lower($1) and not ended and reason in (
@@ -115,4 +122,4 @@ const queueSandboxCheckCloses = `with closes as (
 	from closes b
 )
 insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-select kind, issue, payload, 0, now(), '' from effects order by id, stage, token`
+select kind, issue, payload, 0, $2::timestamptz, '' from effects order by id, stage, token`

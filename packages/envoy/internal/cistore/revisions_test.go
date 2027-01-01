@@ -231,7 +231,7 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 	at := clocktest.WithNow(timers, fake.Now)
 	revisions := NewRecordRevisions(client, at)
 	rescan, rescanned := make(chan chan struct{}, 1), make(chan struct{}, 1)
-	revisions.attaching = func() {
+	revisions.testHooks.attaching = func() {
 		select {
 		case release := <-rescan:
 			rescanned <- struct{}{}
@@ -243,7 +243,7 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 		}
 	}
 	runRevisions(t, revisions)
-	reader, err := OpenReader(client.Connection(), client.JS(), WithSettlerLookup(), WithReaderClock(clocktest.WithNow(clock.Real(), fake.Now)))
+	reader, err := OpenReader(t.Context(), client.Connection(), client.JS(), WithSettlerLookup(), WithReaderClock(clocktest.WithNow(clock.Real(), fake.Now)))
 	if err != nil {
 		t.Fatalf("open the settler's reader: %v", err)
 	}
@@ -437,8 +437,10 @@ func untilWatchScans(t *testing.T, timers *clocktest.Fake, what string, scans <-
 		default:
 			return struct{}{}, false
 		}
-	}, func(armed []time.Time) bool { return len(armed) == 1 })
+	}, retryOnly)
 }
+
+func retryOnly(armed []time.Time) bool { return len(armed) == 1 }
 
 func untilWaitsEnd[T any](t *testing.T, timers *clocktest.Fake, what string, read func() (T, bool), ends func(armed []time.Time) bool) T {
 	t.Helper()
@@ -696,17 +698,13 @@ func runRevisions(t *testing.T, revisions *RecordRevisions) *RecordRevisions {
 }
 
 func (r *RecordRevisions) attach(read map[string]revisionAt, state bus.StreamState, changed <-chan struct{}) {
-	var through uint64
-	for _, at := range read {
-		through = max(through, at.revision)
-	}
-	r.attachRead(read, state, changed, false, through)
+	r.attachRead(read, state, changed, false, 0)
 }
 
 func holdRescan(t *testing.T, revisions *RecordRevisions) (held <-chan struct{}, release chan<- struct{}) {
 	holding, releasing := make(chan struct{}), make(chan struct{})
 	scans := 0
-	revisions.attaching = func() {
+	revisions.testHooks.attaching = func() {
 		scans++
 		if scans != 2 {
 			return

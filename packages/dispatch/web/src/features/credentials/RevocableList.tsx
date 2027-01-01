@@ -2,7 +2,7 @@ import { Button } from "@legion/design/ui";
 import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import type { WriteBounds } from "../../api/client";
+import type { WriteBounds, WriteRequest } from "../../api/client";
 import { waitingForPausedReads } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
 import { holdHandOff, pressOfWrite } from "../../components/focus-place";
@@ -27,7 +27,7 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { refusedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 
 type RevocableCell =
@@ -81,6 +81,7 @@ export function RevocableList<Row>({
   noun,
   onRevoked,
   query,
+  request,
   revoke,
   rowKey,
   rowName,
@@ -96,6 +97,7 @@ export function RevocableList<Row>({
   noun: string;
   onRevoked: () => Promise<void>;
   query: UseQueryResult<readonly Row[]>;
+  request: (row: Row) => WriteRequest<void>;
   revoke: (row: Row, bounds: WriteBounds) => Promise<void>;
   rowKey: (row: Row) => string;
   rowName: (row: Row) => string;
@@ -116,7 +118,8 @@ export function RevocableList<Row>({
         answered();
       }
     },
-    method: "POST",
+    request,
+    target: () => undefined,
     write: revoke,
   });
   const refused = useRefusalOfSubject(
@@ -142,6 +145,7 @@ export function RevocableList<Row>({
       {query.isError ? (
         <div className="mt-6">
           <QueryError
+            error={query.error}
             message={`Couldn't load ${noun}.`}
             onRetry={() => query.refetch()}
             retrying={query.isFetching}
@@ -203,11 +207,12 @@ export function RevocableList<Row>({
       {}
       {refused === undefined ? null : (
         <p className={`mt-2 ${dangerText}`}>
-          {mutation.error instanceof SendStoppedError
-            ? stoppedWriteNote(`the revoke of ${rowName(refused)}`, "made", {
-                anew: "Pressing Revoke again sends a new revoke.",
-              })
-            : refusedNote(`revoke ${rowName(refused)}`, mutation.error)}
+          {doubtedNote(
+            mutation.error,
+            `the revoke of ${rowName(refused)}`,
+            "made",
+            "Pressing Revoke again sends a new revoke."
+          ) ?? refusedNote(`revoke ${rowName(refused)}`, mutation.error)}
         </p>
       )}
     </section>

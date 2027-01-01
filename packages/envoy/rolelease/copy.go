@@ -26,13 +26,18 @@ type Sender struct {
 	Session   string
 }
 
-func (s Sender) nobody() bool { return s.Kind == CallerOperator && s.Session == "" }
+func (s Sender) nobody() bool {
+	return s.Session == "" && (s.Kind == CallerOperator || s.Kind == CallerUnnamed)
+}
 
 // Mentions are the projects that a message names, by the listener's rule for a frame. NewCopy adds the role's
-// own. Placed is false for a message that this rule cannot place in any project.
+// own. Placed is false for a message that this rule cannot place in any project. Login is what the message asks
+// of its reader's login. A stored record has it only where the message asks something, so a build that does not
+// know it cannot read such a record (ErrUnreadable) and shows the copy to nobody.
 type Mentions struct {
 	Projects []string
 	Placed   bool
+	Login    native.LoginEntry
 }
 
 // Message is what a send brings about its message. If Public says that the project of To is public, the
@@ -80,7 +85,7 @@ func NewCopy(m Message) (CopyRecord, error) {
 	}
 	c := CopyRecord{
 		Origin: m.Origin, Digest: digest.String(), From: m.From, NoticeID: m.NoticeID, NoticeEventID: m.NoticeEventID,
-		Mentions: Mentions{Placed: m.Placed, Projects: slices.DeleteFunc(
+		Mentions: Mentions{Placed: m.Placed, Login: m.Login, Projects: slices.DeleteFunc(
 			distinct(append(slices.Clone(m.Projects), m.To.Project)), func(project string) bool { return project == contracts.NoProject })},
 	}
 	switch {
@@ -113,17 +118,18 @@ func digestOf(h hash.Hash, texts ...string) string {
 }
 
 type copyWire struct {
-	V             int        `json:"v"`
-	Origin        string     `json:"origin"`
-	Digest        string     `json:"digest"`
-	Projects      []string   `json:"projects"`
-	Placed        bool       `json:"placed"`
-	Kind          CallerKind `json:"sender_kind"`
-	Principal     *string    `json:"sender_principal"`
-	Session       *string    `json:"sender_session"`
-	NoticeTo      *string    `json:"notice_to"`
-	NoticeID      string     `json:"notice_id"`
-	NoticeEventID string     `json:"notice_event_id"`
+	V             int               `json:"v"`
+	Origin        string            `json:"origin"`
+	Digest        string            `json:"digest"`
+	Projects      []string          `json:"projects"`
+	Placed        bool              `json:"placed"`
+	Login         native.LoginEntry `json:"login,omitzero"`
+	Kind          CallerKind        `json:"sender_kind"`
+	Principal     *string           `json:"sender_principal"`
+	Session       *string           `json:"sender_session"`
+	NoticeTo      *string           `json:"notice_to"`
+	NoticeID      string            `json:"notice_id"`
+	NoticeEventID string            `json:"notice_event_id"`
 }
 
 var randomID = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -142,11 +148,11 @@ func (c CopyRecord) check() error {
 		return fmt.Errorf("%w: it is a %s", ErrNoReader, c.From.Kind)
 	}
 	switch c.From.Kind {
-	case CallerSession, CallerDispatch, CallerDaemon, CallerOperator:
+	case CallerSession, CallerDispatch, CallerDaemon, CallerOperator, CallerUnnamed:
 	default:
 		return fmt.Errorf("%q is no kind of sender", c.From.Kind)
 	}
-	if c.From.Principal == "" && c.From.Kind != CallerSession {
+	if c.From.Principal == "" && c.From.Kind != CallerSession && c.From.Kind != CallerUnnamed {
 		return errors.New("the sender has no principal")
 	}
 	if _, err := native.ParsePublicationDigest(c.Digest); err != nil {
@@ -160,13 +166,16 @@ func (c CopyRecord) check() error {
 			return err
 		}
 	}
+	if !c.Login.Valid() {
+		return errors.New("what it asks of the reader's login is in no known form")
+	}
 	return errors.Join(checkSubject(c.Origin), checkProjects(c.Projects))
 }
 
 // EncodeCopy is the stored text of c, one line that fits into a header.
 func EncodeCopy(c CopyRecord) ([]byte, error) {
 	return encodeRecord("the record of a copy", c.check(), copyWire{
-		V: recordVersion, Origin: c.Origin, Digest: c.Digest, Projects: c.Projects, Placed: c.Placed,
+		V: recordVersion, Origin: c.Origin, Digest: c.Digest, Projects: c.Projects, Placed: c.Placed, Login: c.Login,
 		Kind: c.From.Kind, Principal: orNull(c.From.Principal), Session: orNull(c.From.Session),
 		NoticeTo: orNull(c.NoticeTo), NoticeID: c.NoticeID, NoticeEventID: c.NoticeEventID,
 	})
@@ -176,7 +185,7 @@ func EncodeCopy(c CopyRecord) ([]byte, error) {
 func DecodeCopy(raw []byte) (CopyRecord, error) {
 	return decodeRecord("the record of a copy", raw, func(wire copyWire) CopyRecord {
 		return CopyRecord{
-			Origin: wire.Origin, Digest: wire.Digest, Mentions: Mentions{wire.Projects, wire.Placed},
+			Origin: wire.Origin, Digest: wire.Digest, Mentions: Mentions{Projects: wire.Projects, Placed: wire.Placed, Login: wire.Login},
 			From:     Sender{Kind: wire.Kind, Principal: orZero(wire.Principal), Session: orZero(wire.Session)},
 			NoticeTo: orZero(wire.NoticeTo), NoticeID: wire.NoticeID, NoticeEventID: wire.NoticeEventID,
 		}

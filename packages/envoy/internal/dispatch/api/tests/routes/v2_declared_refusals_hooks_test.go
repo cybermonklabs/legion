@@ -5,7 +5,6 @@ package routes_test
 import (
 	"cmp"
 	"crypto/rand"
-	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -25,103 +24,156 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
-const heldGroups = 4
+type heldV2Rows struct {
+	rows     map[string]core.ApiRouteForTest
+	stepless []core.ApiRouteForTest
+	first    map[string]testserver.TourStep
+	steps    []testserver.TourStep
+	refused  []string
+}
 
-// Every /api/v2 row of the table has a policy (routeRefusalPolicy) and is held to it by the
-// requests that reach it. Those of a row in the problem form are each step's own request and the refusals the tour draws of each step (a
-// query key the route does not declare, each path value naming no stored object, no credential,
-// and tourRefusals). Each request carries a receiver of the violations its writes make (sendHeld),
-// so a handler that writes a code its row does not declare, or a layer that writes one the
-// document does not name for its row, fails the request's subtest, naming the route, the scope of
-// the write and the code. A row in the problem form that no request reaches fails too. The requests
-// run in heldGroups subtests beside each other, each on a route tour of its own, which keeps the
-// case within the 60-second cap of a Bazel test case. The route tour has no step for a row in the
-// plain form, so holdPlainRow sends each of those rows its requests.
-func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
-	t.Parallel()
-	rows := map[string]core.ApiRouteForTest{}
-	var plain []core.ApiRouteForTest
+func readHeldV2Rows() heldV2Rows {
+	held := heldV2Rows{rows: map[string]core.ApiRouteForTest{}, first: map[string]testserver.TourStep{}}
 	for _, route := range apptest.ReadOnlyTable() {
-		if route.Version != core.ApiV2ForTest || !route.Columns {
+		if route.Version != core.ApiV2ForTest || !route.Columns || route.AtSecondAddress() {
 			continue
-		}
-		if api.RouteRefusalPolicyForTest(route) == nil {
-			t.Errorf("%s %s is held to no refusal policy", route.Method, route.Pattern)
 		}
 		if core.ApiRouteV2BoundForTest(route) {
-			rows[route.Method+" "+route.Pattern] = route
+			held.rows[route.Method+" "+route.Pattern] = route
 		} else {
-			plain = append(plain, route)
+			held.stepless = append(held.stepless, route)
 		}
 	}
-	first := map[string]testserver.TourStep{}
-	var steps []testserver.TourStep
 	for _, step := range testserver.TourSteps() {
-		if _, held := rows[step.Route()]; !held {
+		if _, reached := held.rows[step.Route()]; !reached {
 			continue
 		}
-		steps = append(steps, step)
-		if _, seen := first[step.Route()]; !seen {
-			first[step.Route()] = step
+		held.steps = append(held.steps, step)
+		if _, seen := held.first[step.Route()]; !seen {
+			held.first[step.Route()] = step
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {
+		if _, stepped := held.first[name]; stepped {
+			held.refused = append(held.refused, name)
+		}
+	}
+	return held
+}
+
+// Every /api/v2 row of the table has a policy (routeRefusalPolicy), and a request of these tests
+// reaches it: by its step of the route tour, which the numbered tests below send, or by
+// holdStepless.
+func TestEveryV2RowIsHeldToARefusalPolicy(t *testing.T) {
+	t.Parallel()
+	for _, route := range apptest.ReadOnlyTable() {
+		if route.Version == core.ApiV2ForTest && route.Columns && api.RouteRefusalPolicyForTest(route) == nil {
+			t.Errorf("%s %s is held to no refusal policy", route.Method, route.Pattern)
+		}
+	}
+	held := readHeldV2Rows()
 	var unreached []string
-	for _, name := range slices.Sorted(maps.Keys(rows)) {
-		if _, stepped := first[name]; !stepped {
+	for _, name := range slices.Sorted(maps.Keys(held.rows)) {
+		if _, stepped := held.first[name]; !stepped {
 			unreached = append(unreached, name)
 		}
 	}
 	if len(unreached) > 0 {
-		t.Errorf("no request of this test reaches %d /api/v2 rows in the problem form:\n\t%s\nGive each its step of the route tour.",
+		t.Errorf("no request of this test reaches %d /api/v2 rows:\n\t%s\nGive each its step of the route tour.",
 			len(unreached), strings.Join(unreached, "\n\t"))
 	}
-	var refused []string
-	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {
-		if _, held := first[name]; held {
-			refused = append(refused, name)
-		}
-	}
-	t.Logf("%d rows in the problem form, %d steps and %d routes of tourRefusals reach them", len(rows), len(steps), len(refused))
-
-	t.Run("the rows in the plain form", func(t *testing.T) {
-		t.Parallel()
-		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-		for _, route := range plain {
-			t.Run(route.Method+" "+route.Pattern, func(t *testing.T) { holdPlainRow(t, tour, route) })
-		}
-	})
-	for group := range heldGroups {
-		t.Run(fmt.Sprintf("group %d of %d", group+1, heldGroups), func(t *testing.T) {
-			t.Parallel()
-			if len(steps) == 0 {
-				return
-			}
-			tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-			for index := group; index < len(steps); index += heldGroups {
-				step := steps[index]
-				t.Run(step.NameMethod(), func(t *testing.T) { holdStep(t, tour, rows[step.Route()], step) })
-			}
-			for index := group; index < len(refused); index += heldGroups {
-				name := refused[index]
-				for _, refusal := range tourRefusals[name] {
-					t.Run(name+": "+refusal.Name, func(t *testing.T) {
-						tour, setup := first[name].SetupMethod(t, tour)
-						refuseHeld(t, tour, rows[name], refusal.Change(t, tour, setup), refusal.Code)
-					})
-				}
-			}
-		})
+	t.Logf("%d rows, %d steps and %d routes of tourRefusals reach them", len(held.rows), len(held.steps), len(held.refused))
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	for _, route := range held.stepless {
+		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) { holdStepless(t, tour, route) })
 	}
 }
 
-func holdPlainRow(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) {
+// Every /api/v2 row that the route tour reaches is held to its policy by the requests that reach
+// it: each step's own request and the refusals the tour draws of each step (a query key the route
+// does not declare, each path value naming no stored object, no credential, and tourRefusals). Each
+// request carries a receiver of the violations its writes make (sendHeld), so a handler that writes
+// a code its row does not declare, or a layer that writes one the document does not name for its
+// row, fails the request's subtest, naming the route, the scope of the write and the code. The
+// numbered tests take the steps in turn, each on a route tour of its own, which keeps each of them
+// well within the 60-second cap of a Bazel test case.
+func TestEveryV2RowsHandlerIsHeldToItsRefusals1(t *testing.T) {
+	t.Parallel()
+	holdV2Rows(t)
+}
+
+func TestEveryV2RowsHandlerIsHeldToItsRefusals2(t *testing.T) {
+	t.Parallel()
+	holdV2Rows(t)
+}
+
+func TestEveryV2RowsHandlerIsHeldToItsRefusals3(t *testing.T) {
+	t.Parallel()
+	holdV2Rows(t)
+}
+
+func TestEveryV2RowsHandlerIsHeldToItsRefusals4(t *testing.T) {
+	t.Parallel()
+	holdV2Rows(t)
+}
+
+func TestEveryV2RowsHandlerIsHeldToItsRefusals5(t *testing.T) {
+	t.Parallel()
+	holdV2Rows(t)
+}
+
+func TestEveryV2RowsHandlerIsHeldToItsRefusals6(t *testing.T) {
+	t.Parallel()
+	holdV2Rows(t)
+}
+
+func TestEveryV2RowsHandlerIsHeldToItsRefusals7(t *testing.T) {
+	t.Parallel()
+	holdV2Rows(t)
+}
+
+func TestEveryV2RowsHandlerIsHeldToItsRefusals8(t *testing.T) {
+	t.Parallel()
+	holdV2Rows(t)
+}
+
+func holdV2Rows(t *testing.T) {
+	t.Helper()
+	tests := []func(*testing.T){
+		TestEveryV2RowsHandlerIsHeldToItsRefusals1,
+		TestEveryV2RowsHandlerIsHeldToItsRefusals2,
+		TestEveryV2RowsHandlerIsHeldToItsRefusals3,
+		TestEveryV2RowsHandlerIsHeldToItsRefusals4,
+		TestEveryV2RowsHandlerIsHeldToItsRefusals5,
+		TestEveryV2RowsHandlerIsHeldToItsRefusals6,
+		TestEveryV2RowsHandlerIsHeldToItsRefusals7,
+		TestEveryV2RowsHandlerIsHeldToItsRefusals8,
+	}
+	part, held := partOfWalk(t, tests), readHeldV2Rows()
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	for index := part; index < len(held.steps); index += len(tests) {
+		step := held.steps[index]
+		t.Run(step.NameMethod(), func(t *testing.T) { holdStep(t, tour, held.rows[step.Route()], step) })
+	}
+	for index := part; index < len(held.refused); index += len(tests) {
+		name := held.refused[index]
+		for _, refusal := range tourRefusals[name] {
+			t.Run(name+": "+refusal.Name, func(t *testing.T) {
+				tour, setup := held.first[name].SetupMethod(t, tour)
+				refuseHeld(t, tour, held.rows[name], refusal.Change(t, tour, setup), refusal.Code)
+			})
+		}
+	}
+}
+
+func holdStepless(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) {
 	setup := testserver.TourRequest{Path: map[string]string{"key": tour.Project(t)}, As: testserver.TourPerson("alice")}
 	if route.Method != http.MethodGet {
 		setup.Body = map[string]any{}
 	}
 	limited := func(says func(token, jkt string)) func(*testserver.TourRequest) {
 		return func(request *testserver.TourRequest) {
-			caller, token := testserver.NewBrokerCaller(t), "a-plain-row-token-"+rand.Text()
+			caller, token := testserver.NewBrokerCaller(t), "a-stepless-row-token-"+rand.Text()
 			says(token, caller.Jkt)
 			request.As = testserver.TourCaller{Token: token, Broker: caller}
 		}

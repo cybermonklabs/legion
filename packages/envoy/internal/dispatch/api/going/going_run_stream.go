@@ -2,12 +2,13 @@ package going
 
 import (
 	"cmp"
+	"context"
+	"encoding/json"
 	"errors"
 
 	"net/http"
 	"strconv"
 	"strings"
-
 	"time"
 
 	"github.com/google/uuid"
@@ -18,9 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -78,7 +82,8 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if _, ok := s.ActingPerson(w, r); !ok {
+	asker, ok := s.ActingPersonWithCredential(w, r)
+	if !ok {
 		return
 	}
 	var input goingRunInput
@@ -134,7 +139,7 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.GoingInput, "line must be ask, do, file or empty")
 		return
 	}
-	run := goingrun.NewRun{ID: uuid.NewString(), Login: grant.Login, Words: words, Context: chip,
+	run := goingrun.NewRun{ID: uuid.NewString(), Asker: asker, Words: words, Context: chip,
 		Kind: input.Kind, Level: level, Mode: mode, Line: input.Line, Origin: searchorigin.ForAnswerRun(r)}
 	if continues := strings.TrimSpace(input.Continues); continues != "" {
 		id, err := uuid.Parse(continues)
@@ -157,6 +162,10 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
+	case errors.Is(err, goingrun.ErrProjectUnseen):
+		s.WriteHandlerError(w, r, core.ErrProjectNotFound())
+	case errors.Is(err, goingrun.ErrIssueUnseen):
+		s.WriteHandlerError(w, r, core.IssueNotFoundV2(chip.Issue))
 	case errors.Is(err, goingrun.ErrQueueFull):
 		core.WriteError(w, r, apicode.GoingRunQueueFull, "too many runs are queued; wait for one to start or stop one")
 	case errors.Is(err, goingrun.ErrNotLatest):
@@ -171,12 +180,19 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.GoingRunEvents.NotifyRunChanged(started.ID)
-		core.WriteJSON(w, http.StatusCreated, started)
+		routing.WriteJSON(w, http.StatusCreated, started)
 	}
 }
 
+const goingRunMissingWords = "run not found"
+
+func goingRunNotFound() *apicode.Refused {
+	return core.Errorf(apicode.GoingRunNotFound, "%s", goingRunMissingWords)
+}
+
 func writeGoingRunNotFound(w http.ResponseWriter, r *http.Request) {
-	core.WriteError(w, r, apicode.GoingRunNotFound, "run not found")
+	refused := goingRunNotFound()
+	core.WriteError(w, r, refused.Code, refused.Message)
 }
 
 func (s *Server) callGoingRun(w http.ResponseWriter, r *http.Request) (string, model.Actor, bool) {
@@ -192,12 +208,19 @@ func (s *Server) callGoingRun(w http.ResponseWriter, r *http.Request) (string, m
 }
 
 func parseGoingRunID(w http.ResponseWriter, r *http.Request) (string, bool) {
-	parsed, err := uuid.Parse(r.PathValue("id"))
+	id, err := pathRunID(r)
 	if err != nil {
 		writeGoingRunNotFound(w, r)
-		return "", false
 	}
-	return parsed.String(), true
+	return id, err == nil
+}
+
+func pathRunID(r *http.Request) (string, error) {
+	parsed, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		return "", goingRunNotFound()
+	}
+	return parsed.String(), nil
 }
 
 func (s *Server) getGoingRun(w http.ResponseWriter, r *http.Request) {
@@ -209,7 +232,10 @@ func (s *Server) getGoingRun(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) writeGoingRun(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) {
 	if answer, ok := s.readGoingRunWithPlan(w, r, id, caller); ok {
-		core.WriteJSON(w, http.StatusOK, answer)
+		reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+		reader.Text(&answer.WordsTree, answer.Words)
+		reader.Resolve()
+		routing.WriteJSON(w, http.StatusOK, answer)
 	}
 }
 
@@ -223,7 +249,7 @@ func (s *Server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := goingrun.WithRecordLogger(r.Context(), nil, s.Deps.BuildCommit)
-	if err := goingrun.Stop(ctx, s.Deps.Store.Pool, id, model.CanonicalLogin(caller.ID), goingStoppedByPerson); err != nil {
+	if err := goingrun.Stop(ctx, s.Deps.Store.Pool, id, caller, goingStoppedByPerson); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeGoingRunNotFound(w, r)
 		} else {
@@ -235,17 +261,55 @@ func (s *Server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 	s.writeGoingRun(w, r, id, caller)
 }
 
-func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id, login string) bool {
-	stop := core.AuthTimeOf(r.Context()).Span()
-	_, err := goingrun.Read(r.Context(), s.Deps.Store.Pool, id, login)
-	stop()
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		writeGoingRunNotFound(w, r)
-	case err != nil:
-		s.WriteHandlerError(w, r, err)
+// The kept answer of a stop holds the run's plan, with the titles of the items that it changes. A stopped run doesn't
+// change any more, so a repeat reads it anew once a row can be hidden, and the read leaves out a plan that its owner no
+// longer sees.
+func (s *Server) rereadStoppedGoingRun(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	id, caller, ok := s.callGoingRun(w, r)
+	if !ok {
+		return nil, false
 	}
-	return err == nil
+	_, hides, err := s.ViewerHidingRows(r, s.RequestReader(r))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return nil, false
+	}
+	if !hides {
+		return stored, true
+	}
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	s.writeGoingRun(w, r, id, caller)
+	return nil, false
+}
+
+func (s *Server) ownGoingRun(ctx context.Context, id string, caller model.Actor) error {
+	stop := core.AuthTimeOf(ctx).Span()
+	_, err := goingrun.Read(ctx, s.Deps.Store.Pool, id, caller)
+	stop()
+	if errors.Is(err, pgx.ErrNoRows) {
+		return goingRunNotFound()
+	}
+	return err
+}
+
+// RequireStartedRun refuses the kept answer of a start as a read of the run would, once the caller may not read it. The
+// read resolves what the caller sees itself, and leaves out nothing for a full member while every project is public.
+func (s *Server) RequireStartedRun(r *http.Request, stored []byte) error {
+	var started goingrun.Run
+	if json.Unmarshal(stored, &started) != nil || uuid.Validate(started.ID) != nil {
+		return goingRunNotFound()
+	}
+	ctx := r.Context()
+	caller, _, admitted := core.AdmittedCallerOf(r)
+	if !admitted {
+		return core.ErrNoAdmittedCaller
+	}
+	person, err := core.ActingPersonOf(ctx, s.Database(), caller, "")
+	if err != nil {
+		return err
+	}
+	person.Credential = caller.Credential
+	return s.ownGoingRun(ctx, started.ID, person)
 }
 
 func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
@@ -253,11 +317,11 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	login := model.CanonicalLogin(caller.ID)
-	if !s.requireOwnGoingRun(w, r, id, login) {
+	if err := s.ownGoingRun(r.Context(), id, caller); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	release, refusal := s.GoingReaders.Admit(id, login)
+	release, refusal := s.GoingReaders.Admit(id, model.CanonicalLogin(caller.ID))
 	if refusal != "" {
 		core.WriteError(w, r, apicode.GoingRunReadersFull, refusal)
 		return
@@ -267,6 +331,8 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	if err != nil || after < 0 {
 		after = 0
 	}
+	httpanswer.Declare(w, httpanswer.EventStream)
+	httpanswer.BeginFrame(w)
 	r = core.ObserveAndClearAuthTime(r)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -284,7 +350,7 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	pass := func() bool {
 		woken, done := s.GoingRunEvents.Wait(id)
 		defer done()
-		state, frames, err := goingrun.Frames(r.Context(), s.Deps.Store.Pool, id, login, after)
+		state, frames, err := goingrun.Frames(r.Context(), s.Deps.Store.Pool, id, caller, after)
 		if err != nil {
 			return false
 		}

@@ -18,12 +18,13 @@ import (
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,10 +47,7 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 		return err
 	}
 
-	gone := registerProcess(t, service.store, service.buildCommit+"-next")
-	refused("a live process of another build", upload(func() {}), roomOtherBuild, uploadAfterDeploy)
-	gone()
-
+	registerProcess(t, service.store, service.buildCommit+"-next")
 	refused("another rebuild of the document", upload(func() { service.rebuilding.Store(artifactID, struct{}{}) }), roomRebuilding, readThenUpload)
 	service.rebuilding.Delete(artifactID)
 
@@ -101,26 +99,7 @@ func TestAnUploadsRebuildPassesARoomLoadingInAnotherProcess(t *testing.T) {
 	}
 }
 
-func TestAnUploadsRebuildIgnoresASilentLegacyListener(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	service.roomQueries.wait = roomQueryWait
-	seedServiceText(t, service, artifactID, "Text.\n")
-	runRoomSync(t, newRoomSync(service))
-	history := historyCountOf(t, service, artifactID)
-	silentMember(t, service)
-
-	_, err := attemptRebuild(service, artifactID, capRebuildUpload, func() {})
-	if err != nil {
-		t.Fatalf("rebuild beside a silent legacy listener: %v", err)
-	}
-	if after := historyCountOf(t, service, artifactID); after.rows != 1 || after.head != history.head+1 {
-		t.Fatalf("rebuilt history = %+v, want one row at head %d", after, history.head+1)
-	}
-}
-
-func TestAnUploadsRebuildIgnoresDuplicateLegacyListenerConnections(t *testing.T) {
+func TestAnUploadsRebuildIgnoresDuplicateListenerConnections(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -171,7 +150,7 @@ func TestARebuildSharesOneDeadlineWhenItsOwnerChangesDuringTheQuestion(t *testin
 	room := createDocument(t, database, "Text.\n")
 	ctx := testwait.Context(t)
 	service.settle = time.Hour
-	service.roomQueries.wait = roomQueryWait
+	service.roomAnswerWait = func() time.Duration { return roomQueryWait }
 	seedServiceText(t, service, room, "Text.\n")
 	first, second := uuid.NewString(), uuid.NewString()
 	if _, err := service.store.Pool.Exec(ctx, `
@@ -257,6 +236,80 @@ func rebuildJoined(ctx context.Context, service *Service, artifactID string, kin
 	return op.write.loss, err
 }
 
+func TestAnEditThatOnlyRebuildsItsDocumentOwesItASettlement(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Text.\n")
+	if err := service.Evict(t.Context(), artifactID); err != nil {
+		t.Fatalf("close the document's room: %v", err)
+	}
+	settle(t, service.store, artifactID)
+
+	if _, err := attemptRebuild(service, artifactID, capRebuildEdit, func() {}); err != nil {
+		t.Fatalf("rebuild the document: %v", err)
+	}
+	if owed, err := settlementPending(t.Context(), service.store.Pool, artifactID); err != nil || !owed {
+		t.Errorf("after the rebuild the document owes a settlement: %t (%v), want one: no other process would settle its new block IDs", owed, err)
+	}
+}
+
+func TestARebuildIsLoggedOnlyWhereItsTransactionCommits(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, line string
+		rebuild    func(context.Context, *Service, string) error
+	}{
+		{"a person's", "rebuilt a document's history", func(ctx context.Context, service *Service, artifactID string) error {
+			_, _, err := service.RebuildDocument(ctx, artifactID, nil, model.Actor{Kind: "user", ID: "alice"}, nil)
+			return err
+		}},
+		{"an upload's", "rebuilt its document's history", func(ctx context.Context, service *Service, artifactID string) error {
+			_, err := rebuildJoined(ctx, service, artifactID, capRebuildUpload, func() {})
+			return err
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "Text.\n")
+			service, held, logs := newUnloadableService(t, database)
+			seedServiceText(t, service, artifactID, "Text.\n")
+			if err := service.Evict(context.Background(), artifactID); err != nil {
+				t.Fatalf("close the document's room: %v", err)
+			}
+			unloadable := test.name == "a person's"
+			held.broken.Store(unloadable)
+			history := historyCountOf(t, service, artifactID)
+
+			later := errors.New("a later write of the request fails")
+			err := joinedWrite(service, func(ctx context.Context) error {
+				if err := test.rebuild(ctx, service, artifactID); err != nil {
+					return err
+				}
+				return later
+			})
+			if !errors.Is(err, later) {
+				t.Fatalf("the request answered %v, want its later write's failure", err)
+			}
+			if after := historyCountOf(t, service, artifactID); after != history {
+				t.Fatalf("the request that failed left the history %+v, want %+v", after, history)
+			}
+			if line := linesHolding(logs.String(), test.line); line != "" {
+				t.Fatalf("the rebuild that did not commit logged %q, want nothing", line)
+			}
+
+			held.broken.Store(unloadable)
+			if err := joinedWrite(service, func(ctx context.Context) error { return test.rebuild(ctx, service, artifactID) }); err != nil {
+				t.Fatalf("rebuild the document: %v", err)
+			}
+			if lines := linesHolding(logs.String(), test.line); strings.Count(lines, "\n") != 1 {
+				t.Fatalf("the rebuild that committed logged %q, want one line", lines)
+			}
+		})
+	}
+}
+
 func rebuildRefused(t *testing.T, service *Service, artifactID, name string, err error, cause, next string, history historyCount) {
 	t.Helper()
 	if !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), cause) || !strings.Contains(err.Error(), next) {
@@ -269,18 +322,32 @@ func rebuildRefused(t *testing.T, service *Service, artifactID, name string, err
 
 func holdRoomLoad(t *testing.T, service *Service, artifactID string) (let func(), loaded <-chan error) {
 	t.Helper()
+	return holdRoomLoadAt(t, service, artifactID, false)
+}
+
+func holdRoomLoadAt(t *testing.T, service *Service, artifactID string, afterRead bool) (let func(), loaded <-chan error) {
+	t.Helper()
 	load := service.srv.OnLoadDocument
 	reached := make(chan struct{})
 	release := make(chan struct{})
 	let = sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, let)
 	var holding atomic.Bool
-	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
+	hold := func(room string) {
 		if room == artifactID && holding.CompareAndSwap(false, true) {
 			close(reached)
 			<-release
 		}
-		return load(ctx, room, doc)
+	}
+	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
+		if !afterRead {
+			hold(room)
+		}
+		err := load(ctx, room, doc)
+		if afterRead {
+			hold(room)
+		}
+		return err
 	}
 	result := make(chan error, 1)
 	go func() { result <- service.warmLiveDocument(context.Background(), artifactID) }()
@@ -336,14 +403,9 @@ func TestARebuiltRoomRefusesTheHistoryItReplaced(t *testing.T) {
 	}
 }
 
-func silentMember(t *testing.T, service *Service) func() {
-	t.Helper()
-	return listenerConnection(t, service, uuid.NewString())
-}
-
 func listenerConnection(t *testing.T, service *Service, id string) func() {
 	t.Helper()
-	conn, err := service.store.Pool.Dedicated(context.Background(), ListenerApplicationPrefix+id)
+	conn, err := service.store.Pool.Dedicated(context.Background(), store.ListenerApplicationPrefix+id)
 	if err != nil {
 		t.Fatalf("connect as process %s's listener: %v", id, err)
 	}

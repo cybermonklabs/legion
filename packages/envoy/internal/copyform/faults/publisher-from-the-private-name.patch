@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/copyform/copyform.go
++++ b/packages/envoy/internal/copyform/copyform.go
+@@ -167,7 +167,6 @@
+ }
+ 
+ func publisherOf(subject string) string {
+-	subject = contracts.PublicForm(subject)
+ 	for _, publisher := range publishersWithLanes {
+ 		if native.PublisherSourceAllowed(publisher, subject) {
+ 			return publisher

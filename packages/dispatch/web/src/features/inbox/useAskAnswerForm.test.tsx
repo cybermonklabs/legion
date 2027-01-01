@@ -6,6 +6,11 @@ import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import {
+  pressEachControlAtItsOwnPlace,
+  waitOutTheSecondOfANewVersion,
+} from "../../__tests__/press-places";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
@@ -34,6 +39,8 @@ import {
   renderCard,
   thread,
 } from "./ask-card-fixture";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -382,8 +389,8 @@ test("unknown outcome: a kept answer whose Retry Dispatch refuses shows the refu
       (within(after.view.container).getByLabelText("Your answer") as HTMLTextAreaElement).value
     ).toBe("Keep this draft.");
   } finally {
-    afterWrites.clear();
     after.view.unmount();
+    afterWrites.clear();
     realClock();
   }
 });
@@ -843,12 +850,12 @@ test("a kept answer's Retry that Dispatch refuses is said once, by the card, bes
       )
     );
     expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
-    expect(writes.rows()).toEqual([]);
+    expect(screen.getByTestId("pending-writes").textContent).toContain("ask is already answered");
+    expect(writes.rows()).toHaveLength(1);
     expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
   } finally {
-    writes.clear();
     page.unmount();
+    writes.clear();
   }
 });
 
@@ -1761,6 +1768,230 @@ function editedCard(open: Ask, edited: Ask, client: QueryClient) {
   );
 }
 
+test("an answer that may have been saved, then refused because the question changed, says both and offers no Retry", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const open = answeredAsk({ answer: null, state: "open" });
+  const answerAsk = answerAskAnswers()
+    .mockRejectedValueOnce(dropped())
+    .mockRejectedValueOnce(refusedBeforeKey())
+    .mockRejectedValueOnce(new ApiError(409, { code: "ASK_EDITED", error: "the ask was edited" }));
+  const { queryClient, view } = renderCard(
+    <AskCard
+      ask={open}
+      getAskThread={async () => thread(open, [])}
+      initialThread={thread(open, [])}
+    />,
+    signedInClient()
+  );
+  const card = within(view.container);
+
+  try {
+    await user.click(await card.findByRole("radio", { name: "Ship" }));
+    await user.click(card.getByRole("button", { name: "Answer" }));
+    await tick(2_000);
+    expect(answerAsk).toHaveBeenCalledTimes(2);
+    const doubt = "Dispatch has not confirmed your answer: it may have been saved.";
+    expect(card.getByRole("alert").textContent).toStartWith(doubt);
+
+    await user.click(card.getByRole("button", { name: "Retry" }));
+    await tick(0);
+    expect(answerAsk).toHaveBeenCalledTimes(3);
+    expect(card.getByRole("alert").textContent).toBe(
+      `${doubt} The last try was not saved, because the question changed.`
+    );
+    expect(card.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  } finally {
+    writesOf(queryClient).clear();
+    view.unmount();
+    realClock();
+  }
+});
+
+test("an answer that may have been saved names no Retry once the card shows the ask as answered", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const open = answeredAsk({ answer: null, state: "open" });
+  const saved: Ask = { ...open, answer: firstAnswer, state: "answered" };
+  answerAskAnswers().mockRejectedValueOnce(dropped()).mockRejectedValueOnce(refusedBeforeKey());
+  const { queryClient, view } = renderCard(
+    <AskCard
+      ask={open}
+      getAskThread={async () => thread(saved)}
+      initialThread={thread(open, [])}
+    />,
+    signedInClient()
+  );
+  const card = within(view.container);
+
+  try {
+    await user.click(await card.findByRole("radio", { name: "Ship" }));
+    await user.click(card.getByRole("button", { name: "Answer" }));
+    await tick(2_000);
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["ask-thread"] });
+    });
+    await tick(0);
+    expect(card.getByText(/Answered by/)).toBeInTheDocument();
+    expect(card.getByRole("alert").textContent).toBe(
+      "Dispatch has not confirmed your answer: it may have been saved. The question has closed, and the record above shows how."
+    );
+    expect(card.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  } finally {
+    writesOf(queryClient).clear();
+    view.unmount();
+    realClock();
+  }
+});
+
+const EDITED_AT = "2026-10-09T00:00:00Z";
+const ANSWER_SPOT = { clientX: 300, clientY: 200 };
+
+for (const cause of ["Dispatch refused it", "a read alone brought it"] as const) {
+  test.each([
+    "a click like an earlier press within a second",
+    "a click held down across the edit",
+    "a click held down from the older version until more than a second after the edit is drawn",
+    "an Enter like an earlier press within a second",
+    "a click more than 24 px from the earlier press at 300 ms",
+    "a click more than 24 px away after a press elsewhere at 300 ms",
+    "a click more than 24 px away after another key at 300 ms",
+    "a click more than 24 px away after typing at 300 ms",
+  ] as const)(
+    `Answer: %s, after the question's edit is drawn because ${cause}, sends nothing, and a second later answers the edit once`,
+    async (kind) => {
+      jest.useFakeTimers();
+      const refused = cause === "Dispatch refused it";
+      const open = answeredAsk({ answer: null, state: "open" });
+      const edited: Ask = {
+        ...open,
+        edited_at: EDITED_AT,
+        options: [{ label: "Ship" }, { label: "Hold" }, { label: "Later" }],
+      };
+      const answerAsk = answerAskAnswers().mockReturnValue(new Promise<never>(() => {}));
+      if (refused) {
+        answerAsk.mockRejectedValueOnce(
+          new ApiError(409, { code: "ASK_EDITED", error: "the ask was edited" })
+        );
+      }
+      const editRead = Promise.withResolvers<void>();
+      const client = signedInClient();
+      const drawn = (ask: Ask) => (
+        <AskCard
+          ask={ask}
+          getAskThread={async () => {
+            if (refused) await editRead.promise;
+            return thread(edited, []);
+          }}
+          initialThread={thread(open, [])}
+        />
+      );
+      const { rerender, view } = renderCard(drawn(open), client);
+      const card = within(view.container);
+      const user = userOnFakeClock();
+      const answer = () => card.getByRole("button", { name: ASK_FORM_WORDS.answer });
+      const enter = kind === "an Enter like an earlier press within a second";
+      const far = kind.includes("more than 24 px");
+      const farSpot = { ...ANSWER_SPOT, clientX: ANSWER_SPOT.clientX + 60 };
+      const whole = async (target = answer()) => {
+        if (enter) {
+          act(() => target.focus());
+          await user.keyboard("{Enter}");
+        } else {
+          await user.pointer([
+            { coords: far ? farSpot : ANSWER_SPOT, keys: "[MouseLeft]", target },
+          ]);
+        }
+        await tick(50);
+      };
+      const earlier = async () => {
+        if (!far) return whole();
+        await user.pointer([{ coords: ANSWER_SPOT, keys: "[MouseLeft]", target: answer() }]);
+        await tick(50);
+      };
+      const heldLong = kind.startsWith("a click held down from");
+      const held = heldLong || kind === "a click held down across the edit";
+      const sends = () => answerAsk.mock.calls.map(([, input]) => input.expected_edited_at);
+      try {
+        await user.pointer([
+          {
+            coords: { ...ANSWER_SPOT, clientX: 100 },
+            keys: "[MouseLeft]",
+            target: await card.findByRole("radio", { name: "Ship" }),
+          },
+        ]);
+        const box = card.getByLabelText(ASK_FORM_WORDS.your_answer);
+        act(() => box.focus());
+        await user.keyboard("Ship it today.");
+        if (refused) {
+          await earlier();
+          expect(sends()).toEqual([null]);
+        } else if (enter) {
+          await user.keyboard("{Shift>}{Enter}{/Shift}");
+        } else if (!held) {
+          await user.pointer([
+            {
+              coords: { ...ANSWER_SPOT, clientX: 310 },
+              keys: "[MouseLeft]",
+              target: view.container,
+            },
+          ]);
+        }
+        if (held) {
+          await user.pointer([{ coords: ANSWER_SPOT, keys: "[MouseLeft>]", target: answer() }]);
+        }
+        expect(card.queryByRole("radio", { name: /^Later/ })).toBeNull();
+        if (refused) await act(async () => editRead.resolve());
+        else rerender(drawn(edited));
+        expect(await card.findByRole("radio", { name: /^Later/ })).toBeInTheDocument();
+        const words = box instanceof HTMLTextAreaElement ? box.value : "";
+        expect(words.trim()).toBe("Ship it today.");
+        if (far) {
+          await tick(100);
+          if (kind.includes("after a press elsewhere")) {
+            await user.pointer([
+              {
+                coords: { ...ANSWER_SPOT, clientX: 900 },
+                keys: "[MouseLeft]",
+                target: view.container,
+              },
+            ]);
+          } else if (kind.includes("after another key") || kind.includes("after typing")) {
+            act(() => box.focus());
+            await user.keyboard(kind.includes("after typing") ? "x{Backspace}" : "{ArrowLeft}");
+          }
+          await tick(200);
+        } else {
+          await tick(heldLong ? 1_500 : 100);
+        }
+        if (held) {
+          await user.pointer([{ coords: ANSWER_SPOT, keys: "[/MouseLeft]", target: answer() }]);
+          await tick(50);
+        } else {
+          await whole();
+        }
+        const before = refused ? [null] : [];
+        expect(sends()).toEqual(before);
+
+        await tick(far ? 750 : 1_000);
+        const pressed = answer();
+        await whole(pressed);
+        await whole(pressed);
+        expect(sends()).toEqual([...before, EDITED_AT]);
+        expect(answerAsk.mock.calls.at(-1)?.[1]).toEqual({
+          expected_edited_at: EDITED_AT,
+          selected: ["Ship"],
+          text: words,
+        });
+      } finally {
+        writesOf(client).clear();
+        view.unmount();
+        realClock();
+      }
+    }
+  );
+}
+
 test("an answer refused because the question changed keeps the pick the edit still offers, and the action answers with it", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const edited: Ask = {
@@ -1781,6 +2012,7 @@ test("an answer refused because the question changed keeps the pick the edit sti
     expect(await card.findByRole("radio", { name: /^Later/ })).not.toBeChecked();
     expect(card.getByRole("radio", { name: "Ship" })).toBeChecked();
     answerAsk.mockImplementation(() => new Promise<never>(() => {}));
+    await waitOutTheSecondOfANewVersion();
     await userEvent.setup().click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
     expect(answerAsk.mock.calls[1]?.[1]).toEqual(
@@ -1822,6 +2054,7 @@ test("an answer refused because the question dropped its pick holds the action u
 
     answerAsk.mockImplementation(() => new Promise<never>(() => {}));
     await user.click(card.getByRole("radio", { name: /^Ship now/ }));
+    await waitOutTheSecondOfANewVersion();
     await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
     expect(answerAsk.mock.calls[1]?.[1]).toEqual(
@@ -1990,6 +2223,7 @@ test("an answer in words refused because the question gained options holds the a
 
     answerAsk.mockImplementation(() => new Promise<never>(() => {}));
     await user.click(card.getByRole("radio", { name: "Ship" }));
+    await waitOutTheSecondOfANewVersion();
     await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
     expect(answerAsk.mock.calls[1]?.[1]).toEqual(
@@ -2159,10 +2393,10 @@ test("a kept answer's refused own Retry is the card's one alert, in Dispatch's w
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain(words);
     expect(card).toContainElement(alert);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    expect(screen.getByTestId("pending-writes").textContent).toContain(words);
   } finally {
-    writes.clear();
     page.unmount();
+    writes.clear();
   }
 });
 
@@ -2190,8 +2424,8 @@ test("a kept answer's Retry refused because the question changed says so and rea
     await waitFor(() => expect(getAskThread.mock.calls.length).toBeGreaterThan(reads));
     expect(screen.getAllByRole("alert")).toHaveLength(1);
   } finally {
-    writes.clear();
     page.unmount();
+    writes.clear();
   }
 });
 
@@ -2230,8 +2464,8 @@ test("a kept approval's Retry refused for the form of The Spec picks Request cha
     expect(refusals).toHaveLength(1);
     expect(refusals[0]?.textContent).toContain(specFormRefusalBody.refusal);
   } finally {
-    writes.clear();
     page.unmount();
+    writes.clear();
   }
 });
 
@@ -2398,7 +2632,7 @@ test("a kept answer whose card is hidden while its Retry is out shows the outcom
       await act(async () => {
         retried.reject(new ApiError(409, { code: "ASK_CLOSED", error: "ask is already answered" }));
       });
-      await waitFor(() => expect(writes.rows()).toEqual([]));
+      await waitFor(() => expect(writes.rows()[0]?.status).toBe("refused"));
 
       page.rerender(renderTab(false));
       await waitFor(() =>
@@ -2408,7 +2642,7 @@ test("a kept answer whose card is hidden while its Retry is out shows the outcom
       );
       expect(screen.getAllByRole("alert")).toHaveLength(1);
       expect(screen.getByLabelText("Your answer")).toHaveValue("Keep this draft.");
-      expect(writes.rows()).toEqual([]);
+      expect(writes.rows()).toHaveLength(1);
     } finally {
       page.unmount();
       writes.clear();

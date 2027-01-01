@@ -18,7 +18,9 @@ import (
 )
 
 func TestCitedTaskApprovalAdvancesReadiness(t *testing.T) {
+	t.Parallel()
 	t.Run("named document", func(t *testing.T) {
+		t.Parallel()
 		rig := testserver.NewTaskWorkflowRig(t)
 		apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
 		apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
@@ -41,6 +43,7 @@ func TestCitedTaskApprovalAdvancesReadiness(t *testing.T) {
 	})
 
 	t.Run("older exact version", func(t *testing.T) {
+		t.Parallel()
 		rig := testserver.NewTaskWorkflowRig(t)
 		apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
 		apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})

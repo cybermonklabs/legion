@@ -12,18 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool, kind appendKind, owes bool) (persistence.Version, error) {
-	version, _, err := p.appendUpdatesTx(ctx, tx, room, []BrowserUpdate{{Update: update, ContentChanged: contentChanged}}, kind, nil, false, owes)
-	return version, err
+func (p *PgVersioned) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (persistence.Version, []BrowserUpdate, error) {
+	return p.appendUpdatesTx(ctx, tx, room, updates, appendBrowser, flush, true)
 }
 
-func (p *PgVersioned) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (persistence.Version, int, error) {
-	return p.appendUpdatesTx(ctx, tx, room, updates, appendBrowser, flush, true, true)
-}
-
-func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room string, updates []BrowserUpdate, kind appendKind, flush *RoomFlush, roomLocked, owes bool) (persistence.Version, int, error) {
+func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room string, updates []BrowserUpdate, kind appendKind, flush *RoomFlush, roomLocked bool) (persistence.Version, []BrowserUpdate, error) {
 	if err := ctx.Err(); err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	pending := pendingRoomOf(ctx, tx, room)
 	var kept *appendGateRead
@@ -37,7 +32,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	}
 	if !roomLocked && pending == nil {
 		if err := lockDocumentRoom(ctx, tx, room); err != nil {
-			return 0, 0, err
+			return 0, nil, err
 		}
 	}
 	var read appendGateRead
@@ -45,18 +40,18 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	if kept != nil {
 		read = *kept
 	} else if read, err = readAppendGate(ctx, tx, room, nil); err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	if pending == nil {
 		var recovered *int64
 		if read.pruneCeiling != nil {
 			ceiling, recovering, err := p.recoverPruneTx(ctx, tx, room)
 			if err != nil {
-				return 0, 0, err
+				return 0, nil, err
 			}
 			recovered = ceilingOf(ceiling, recovering)
 			if read, err = readAppendGate(ctx, tx, room, recovered); err != nil {
-				return 0, 0, err
+				return 0, nil, err
 			}
 		}
 		pending = recordPendingRoom(ctx, tx, room, read.historyHead(), read.deletes, recovered)
@@ -64,29 +59,32 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	read = read.after(pending)
 	cursor, err := resolvedAppendingCursor(ctx, room, flush)
 	if err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	head, admitted := read.latest, len(updates)
 	if cursor != nil {
 		var replaced bool
 		head, admitted, replaced, err = gateAppend(ctx, p.logger, tx, room, cursor, kind, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
-			return 0, 0, err
+			return 0, nil, err
 		}
 		if replaced {
 			p.markRunReplaced(room, roomCursorFrom(ctx), flush)
 		}
 	}
 	updates = updates[:admitted]
-	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
-		return 0, 0, err
+	if cursor != nil && kind == appendBrowser {
+		updates = countUnmeasured(updates, cursor, head)
 	}
-	plan, err := p.appendWrites(ctx, tx, tx, room, head, updates, owes)
+	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
+		return 0, nil, err
+	}
+	plan, err := p.appendWrites(ctx, tx, tx, room, head, updates, true)
 	if err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	if err := plan.send(ctx, tx); err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	if plan.announces {
 		handRoomSignals(ctx, tx, headSignal(room, read.generation, int64(plan.last)))
@@ -98,7 +96,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 			pending.changed = pending.changed || appended.ContentChanged
 		}
 	}
-	return persistence.Version(head + 1), len(updates), nil
+	return persistence.Version(head + 1), updates, nil
 }
 
 func (p *PgVersioned) markRunReplaced(room string, cursor *roomCursor, flush *RoomFlush) {
@@ -111,20 +109,16 @@ func (p *PgVersioned) markRunReplaced(room string, cursor *roomCursor, flush *Ro
 	p.persistenceSeams.onHistoryHeld(room)
 }
 
-var appendUpdatesStatement = `
+const appendUpdatesStatement = `
 	with appended as (
 		insert into doc_updates (artifact_id, version, update, content_changed)
-		select $2::uuid, version, update, content_changed
-		from unnest($4::bigint[], $5::bytea[], $6::boolean[]) as appended(version, update, content_changed)
+		select $1::uuid, version, update, content_changed
+		from unnest($3::bigint[], $4::bytea[], $5::boolean[]) as appended(version, update, content_changed)
 	), owed as (
-		insert into doc_compaction_owed (artifact_id) select $2::uuid where $7 on conflict do nothing
-	), state as (
-		insert into doc_room_state (artifact_id, head) values ($2::uuid, $3::bigint)
-		on conflict (artifact_id) do update set head = excluded.head
-		returning generation, head
+		insert into doc_compaction_owed (artifact_id) select $1::uuid where $6 on conflict do nothing
 	)
-	select ` + announceDocumentHead("$1::text", "state.head", "$8::text", "state.generation") + `
-	from state`
+	insert into doc_room_state (artifact_id, head) values ($1::uuid, $2::bigint)
+	on conflict (artifact_id) do update set head = excluded.head`
 
 const appendUpdatesJoinedStatement = `
 	with appended as (
@@ -182,16 +176,14 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 			if askAuthors == nil {
 				askAuthors = make(map[string]model.Actor)
 			}
-			if _, named := askAuthors[block]; !named {
-				askAuthors[block] = actor
-			}
+			askAuthors[block] = actor
 		}
 	}
 	last := versions[len(versions)-1]
 	folds := head > 0 || len(updates) > 1
 	insert := writeStatement{
 		sql:  appendUpdatesStatement,
-		args: []any{room, room, last, versions, contents, classes, folds, p.processID},
+		args: []any{room, last, versions, contents, classes, folds},
 		what: writeRoomStateWhat + " and append the document's updates",
 	}
 	ledger := ledgerFrom(ctx)
@@ -225,7 +217,7 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 		if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
 			return appendPlan{}, err
 		}
-		if err := queueAskAuthors(ctx, tx, &plan, askAuthorsStatement, room, askAuthors); err != nil {
+		if err := queueAskAuthors(ctx, tx, &plan, room, askAuthors, true); err != nil {
 			return appendPlan{}, err
 		}
 	}
@@ -246,10 +238,6 @@ func (s writeStatement) exec(ctx context.Context, tx pgx.Tx) error {
 		return fmt.Errorf("%s: %w", s.what, err)
 	}
 	return nil
-}
-
-func (s writeStatement) write(ctx context.Context, tx pgx.Tx) error {
-	return writeExec(ctx, tx, s.what, s.sql, s.args...)
 }
 
 func (s writeStatement) queueWrite(b *store.WriteBatch) {
