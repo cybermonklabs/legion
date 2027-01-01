@@ -1610,7 +1610,7 @@ func (c CapturedClaim) Answers(p ImportedTaskProcess) bool {
 }
 
 func (c CapturedClaim) resumed() bool {
-	return !c.ReleaseStopped && (c.Launching || c.Located && !c.Queued || c.Queued && c.RelaunchOwed && !c.Located)
+	return !c.ReleaseStopped && (c.Launching || c.Located && !c.Queued)
 }
 
 // ReadsReleaseEnd says a release's evidence decides the end of a captured process the claim answers for: the claim is
