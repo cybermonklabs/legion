@@ -380,7 +380,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		row := &revokeRow{name: "a personal token's revoke", bound: revokeBound, sockets: map[string]*revokeSocket{}}
 		row.sockets["live socket"] = openLiveOn(t, b, bearer)
 		row.began = time.Now()
-		revokeCall(t, a, http.MethodDelete, "/api/v1/me/agent-tokens/"+minted.ID, "", person, http.StatusNoContent)
+		revokeCall(t, a, http.MethodDelete, "/api/v2/tokens/"+minted.ID, "", person, http.StatusNoContent)
 		row.revoked = time.Now()
 		row.refused, row.code = firstRefusal(t, b, func() http.Header { return bearer })
 		await(t, row)

@@ -426,7 +426,6 @@ var sightWriteParts = map[string]int{
 }
 
 var sightUnsentWrites = map[string]string{
-	"DELETE /api/v2/agent-tokens/{id}":                                                                                  "an administrator that DISPATCH_ADMINS names alone; every other caller is refused, with one answer for every id",
 	"DELETE /api/v2/credential-grants/{id}":                                                                             "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-grants/{id}/revoke":                                                                        "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-requests/machine-lookup":                                                                   "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",

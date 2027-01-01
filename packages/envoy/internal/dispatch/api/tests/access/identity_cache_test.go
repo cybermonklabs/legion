@@ -676,7 +676,7 @@ func refused(t *testing.T, what string, response *httptest.ResponseRecorder, cod
 //     (Membership.Confirm). The row lets the refresh return once that request is answered or
 //     waits on it (waitsOnARefresh).
 //   - A revoke of a personal token that writes, and of a read-only one (DELETE
-//     /api/v2/me/agent-tokens/{id}: revokeAgentTokenOf), each then 401 TOKEN_REVOKED. The path
+//     /api/v2/tokens/{id}: revokeAgentTokenOf), each then 401 TOKEN_REVOKED. The path
 //     spells the id in upper case, which the route and Postgres read as the token's id, and the
 //     drop still finds the entry the lower-case id::text keyed.
 //   - A change of a token's scopes (PATCH /api/v2/me/agent-tokens/{id}: updateAgentTokenScopesFrom)
@@ -695,7 +695,7 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 			cookie := p.signIn(t, "google-subject-a")
 			id, secret := p.mintToken(t, asPerson(cookie), "the revoked token", scopes)
 			p.keptOnce(t, func() *http.Request { return bearer(secret) })
-			if response := p.serve(write(cookie, http.MethodDelete, "/api/v2/me/agent-tokens/"+strings.ToUpper(id), nil)); response.Code != http.StatusNoContent {
+			if response := p.serve(write(cookie, http.MethodDelete, "/api/v2/tokens/"+strings.ToUpper(id), nil)); response.Code != http.StatusNoContent {
 				t.Fatalf("revoke the token: status=%d body=%s, want 204", response.Code, response.Body.String())
 			}
 			refused(t, "the token's next request after its revoke", p.serve(bearer(secret)), "TOKEN_REVOKED")
