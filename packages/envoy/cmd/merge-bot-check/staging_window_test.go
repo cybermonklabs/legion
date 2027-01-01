@@ -522,6 +522,69 @@ func TestStagingWindowJudgesAPushAnotherFollowed(t *testing.T) {
 	}
 }
 
+// TestStagingWindowRunsAgainOnARedRun: the bot tests the commit again as runs_again only from a red
+// run (#20564 mergebot checksJudgement.State and judgeStagingChecksRun): a listed check failed,
+// whatever other listed check still runs, as the bot waits for none once one failed; or the run
+// ended at a job's time limit (the push's timed_out) where no listed check still waits and not
+// every one passed. Push 1 of staging S2 ran run 9002, whose ci ended at 02:03, and the bot tested
+// the commit again at 02:09:55.
+func TestStagingWindowRunsAgainOnARedRun(t *testing.T) {
+	t.Parallel()
+	again := "the bot tested the commit of push 1 of staging " + windowS2 + " again at 2026-12-20T02:09:55Z as runs_again"
+	// runsAgain gives push 1 a runs_again cancel at 02:09:55 and timedOut as the jobs that timed
+	// out, and push 2 the reason runs_again.
+	runsAgain := func(timedOut ...string) func(record map[string]any) {
+		return func(record map[string]any) {
+			pushes := windowJournalOf(t, record, windowS2)["pushes"].([]any)
+			first := pushes[0].(map[string]any)
+			first["cancel"] = map[string]any{"reason": "runs_again",
+				"works": []any{map[string]any{"work": "//pkg:flaky_test", "run": 9002, "observed_at": "2026-12-20T02:09:55Z"}}}
+			if len(timedOut) > 0 {
+				first["timed_out"] = timedOut
+			}
+			pushes[1].(map[string]any)["reason"] = "runs_again"
+		}
+	}
+	// timeLimit is runsAgain where run 9002 ended at its ci job's time limit: the run cancelled, the
+	// job timed_out, and the push's timed_out names it.
+	timeLimit := func(record map[string]any) {
+		runsAgain("ci")(record)
+		r := windowRunMap(t, record, 9002)
+		r["run"].(map[string]any)["conclusion"] = "cancelled"
+		r["jobs"].([]any)[0].(map[string]any)["conclusion"] = "timed_out"
+	}
+	// ciAt9002 sets the conclusion of the ci check run of run 9002.
+	ciAt9002 := func(conclusion string) func(checks map[int64]map[string]any) {
+		return func(checks map[int64]map[string]any) {
+			checks[9002]["check_runs"].([]any)[0].(map[string]any)["conclusion"] = conclusion
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		record func(record map[string]any)
+		checks func(checks map[int64]map[string]any)
+		code   int
+		want   string
+	}{
+		{"ci failed while lint still ran", runsAgain(), func(checks map[int64]map[string]any) {
+			appendRule(checks[9002], "lint", 15368)
+			appendRun(checks[9002], windowCheckRun(92, "lint", windowRedSHA, 15368, 9002, "in_progress", "", "2026-12-20T02:01:10Z", ""))
+		}, 0, "verdicts: passed 1, splits 1"},
+		{"a job's time limit where ci ended with no result", timeLimit, ciAt9002("cancelled"), 0, "verdicts: passed 1, splits 1"},
+		{"a job's time limit where every listed check passed", timeLimit, ciAt9002("success"), 1, again + ", but every listed check had passed then"},
+		{"ci ended with no result and no job's time limit", runsAgain(), ciAt9002("cancelled"), 1,
+			again + ", but no listed check had failed then: listed check ci ended with no result at staging commit " + windowRedSHA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeWindowChecksRecordOf(t, tc.record, tc.checks)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
 func TestStagingWindowReplaySelectors(t *testing.T) {
 	const since = "2026-12-20T00:00:00Z"
 	const until = "2026-12-20T12:00:00Z"
