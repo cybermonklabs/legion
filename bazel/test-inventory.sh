@@ -126,6 +126,17 @@ from go_name_lists import (  # noqa: E402
     verdict as name_list_verdict)
 
 scratch = Path(sys.argv[1])
+# Probe only (do not merge): stage times for the contention probe.
+PROBE = os.path.join(os.environ.get("RUNNER_TEMP", "/nonexistent"), "bazel-bep", "contention")
+
+
+def stamp(what):
+    if os.path.isdir(PROBE):
+        with open(os.path.join(PROBE, "stages"), "a") as f:
+            f.write(f"{time.time():.3f} {what}\n")
+
+
+stamp("read_graph start")
 BUN_RUNNER = "//bazel/bun:runner.sh"
 # Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
 # runner, deadline.sh before it, or with-tools.sh.
@@ -147,11 +158,22 @@ except QueryFailed as error:
           "whether the Go test name lists hold:", file=sys.stderr)
     print(error.stderr or error.reason, file=sys.stderr)
     sys.exit(1)
+stamp("rule graph loaded")
 names_started = time.monotonic()
 with open(scratch / "go-name-problems", "w") as names_out, open(scratch / "go-name-errors", "w") as names_err:
     go_names = subprocess.Popen([sys.executable, "bazel/go/go_name_lists.py", "--rules", sys.argv[2],
                                  "--findings", str(scratch / "go-name-records")],
                                 stdout=names_out, stderr=names_err)
+stamp("go_name_lists started")
+import threading  # noqa: E402
+
+
+def _probe_wait():
+    go_names.wait()
+    stamp(f"go_name_lists exited {go_names.returncode}")
+
+
+threading.Thread(target=_probe_wait, daemon=True).start()
 tests = graph.tests()
 go_binaries = {name for name, rule in graph.rules.items()
                if rule.kind == "go_test_binary" and graph.listed(name, "tags", r"\bci-inner\b")}
@@ -205,6 +227,7 @@ for name in test_file_targets | go_binaries:
     holders.update((path, name) for path in runs or ())
 go_held = {path for path, name in holders if graph.rules[name].kind in ("go_test", "go_test_binary")}
 (scratch / "go-held").write_text("".join(f"{path}\n" for path in sorted(go_held)))
+stamp("holders done")
 (scratch / "holders").write_text("".join(f"{path}\t{name}\n" for path, name in sorted(holders)))
 in_data = {label for name in tests for label in graph.values(name, "data")}
 inners = go_binaries | {name for name in tests
@@ -298,6 +321,7 @@ for path in sorted(manifests.rejected - set(workspace_manifest_paths)):
         problems.append(f"Bun manifests: {reason}, so no check reads it, and the other manifests stand")
 if not problems:
     print("every Bun test target that installs holds the lock inputs")
+stamp("bun lock inputs done")
 problems.extend(sorted(unjudged))
 # The test case ratchet (the Go case-cap check among it) reads no package.json and runs whatever
 # the root manifest says; the root's one UNKNOWN comes only from the Bun lock input check above.
@@ -315,6 +339,7 @@ elif all(old_lists):
         base_rules=Path(sys.argv[3]) if sys.argv[3] else None,
     )
     problems.extend(result.errors)
+    stamp("size ratchet done")
     for warning in result.warnings:
         print(f"::warning::{warning}")
 else:
@@ -331,6 +356,7 @@ elif any("--junit" in graph.values(name, "args") for name in tests):
     # no package.json is read a second time.
     check_bun_timeouts(graph, result.base, result.base_graph, bun_problems,
                        preloaded=manifests.texts(), rejected=manifests.rejected)
+    stamp("bun timeout ratchet done")
     if bun_problems:
         problems.append("Bun timeout ratchet: " + "\n".join(bun_problems))
 else:
@@ -362,7 +388,9 @@ try:
 except (OSError, ValueError):
     slow_rows = {}
 problems.extend(f"slow tests: {problem}" for problem in slow_tests.targetless_rows(graph, slow_rows))
+stamp("slow tests done")
 go_name_status = go_names.wait()
+stamp("go_name_lists waited")
 print(f"test inventory: bazel/go/go_name_lists.py ended {time.monotonic() - names_started:.0f} s after it started")
 go_name_problems, go_name_warnings = name_list_verdict(scratch / "go-name-records", go_name_status)
 wrote, log_problems, log_warnings = name_list_log(scratch / "go-name-errors")
@@ -386,6 +414,11 @@ report_errors(problems)
 PY
 
 BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" "${rules:-$scratch/rules.jsonl}" "$base_rules" || exit 1
+# Probe only (do not merge): keep the rules for the probe's runs after Build and test.
+if [[ -d ${RUNNER_TEMP:-/nonexistent}/bazel-bep/contention ]]; then
+  cp -- "${rules:-$scratch/rules.jsonl}" "$RUNNER_TEMP/probe-rules.jsonl" || :
+  printf '%s end of test-inventory.sh checks after read_graph\n' "$(date +%s.%N)" >> "$RUNNER_TEMP/bazel-bep/contention/stages"
+fi
 cut -f 1 "$scratch/holders" | LC_ALL=C sort -u > "$scratch/other-held"
 
 LC_ALL=C sort -u -o "$scratch/go" "$scratch/go"

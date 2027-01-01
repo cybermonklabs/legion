@@ -604,6 +604,7 @@ jobs:
           LEGION_INVENTORY_OWN_OUTPUT_BASES: 'true'
         run: |
           set -euo pipefail
+          bash .github/scripts/probe-contention.sh start $$
           if [[ ${LEGION_INVENTORY_BESIDE_BUILD:-} != "$TESTED_SHA" ]]; then
             echo 'The previous step checked the test inventory.'
             exit 0
@@ -621,7 +622,7 @@ jobs:
           LC_ALL=C sort -zu -- "$scratch/head-checkers" "$scratch/trusted-checkers" > "$scratch/checkers"
           tree=$scratch/source
           git worktree add --quiet --detach "$tree" "$TESTED_SHA"
-          trap 'git worktree remove --force "$tree"' EXIT
+          printf '%s\n' "$tree" > "$RUNNER_TEMP/bazel-bep/contention/tree"
           while IFS= read -r -d '' path; do
             parent="$tree/${path%/*}"
             if [[ "$(realpath -m -- "$parent")" != "$parent" ]]; then
@@ -934,6 +935,10 @@ jobs:
           ci_bazel_exit "$result" || exit "$result"
 
       - wait: inventory-beside-build
+
+      - name: Probe contention summary
+        if: always()
+        run: bash .github/scripts/probe-contention.sh post
 
       - name: Release report disk reserve
         if: &report always() && steps.package-check.outcome != 'failure'
