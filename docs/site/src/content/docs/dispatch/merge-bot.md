@@ -1416,7 +1416,15 @@ retains the collected evidence, including an unsuccessful check.
   made by hand toward the branch the chain reaches. The layer below is the pull request from the
   repository, not from a fork, whose head branch is the layer's base and that is open when the
   layer is ready. A merged or closed pull request whose branch a later one reuses is not a layer.
-  Two such open pull requests make the layer's merge target unknown.
+  Two such open pull requests make the layer's merge target unknown. As in the window, a branch
+  that two pull requests open when the layer is ready are based on, one from a fork included,
+  forks the chain: no pull request above the fork is a layer, so each counts toward its own base
+  branch. The record lists the pull requests based on the base branch of each unmerged pull
+  request in no GitHub stack whose base is not `main`. A record without that list shows a fork
+  only where two of its own pull requests are based on the branch, and otherwise leaves the
+  layer's merge target unknown. A ready pull request that closes without a merge stays among the
+  ready pull requests as one that did not merge: its wait ends at its close. A record without
+  close times counts its wait until the window's end.
 - `verdict-time` checks that Dispatch decides each event that can change a verdict within 30
   seconds at the 95th percentile, reading each event from GitHub or Dispatch, not the journal.
   A live run needs `--source-manifest <file>`, a separate capture of all source events for the

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"slices"
@@ -311,6 +312,9 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 		}
 		pr.Stack, pr.StackRead = stack, true
 	}
+	if err := c.readGoalBases(ctx, o.repo, r); err != nil {
+		return err
+	}
 	slices.SortStableFunc(r.Groups, goalJudgementOrder)
 	slices.SortStableFunc(r.Stagings, func(a, b stagingRead) int { return a.StartedAt.Compare(b.StartedAt) })
 	for _, g := range r.Groups {
@@ -465,6 +469,47 @@ func (c *apiClient) pullStack(ctx context.Context, repo string, number int) (*go
 	default:
 		return &goalStack{Number: pr.Stack.Number, Trunk: pr.Stack.BaseRefName}, nil
 	}
+}
+
+func goalReadsBase(pr pullRequest) bool {
+	return pr.MergedAt == nil && pr.Base != "" && pr.Base != goalMainBranch && pr.StackRead && pr.Stack == nil
+}
+
+func (c *apiClient) readGoalBases(ctx context.Context, repo string, r *goalRecord) error {
+	from, end := r.From, r.end()
+	branches := map[string]bool{}
+	for _, pr := range r.PullRequests {
+		if goalReadsBase(pr) {
+			branches[pr.Base] = true
+		}
+	}
+	for _, branch := range slices.Sorted(maps.Keys(branches)) {
+		rows, err := pageList[struct {
+			Number    int        `json:"number"`
+			CreatedAt time.Time  `json:"created_at"`
+			ClosedAt  *time.Time `json:"closed_at"`
+			Base      struct {
+				Ref string `json:"ref"`
+			} `json:"base"`
+		}](ctx, c, "/repos/"+repo+"/pulls?"+url.Values{"state": {"all"}, "base": {branch}}.Encode(), "")
+		if err != nil {
+			return fmt.Errorf("the pull requests based on %s not read: %w", branch, err)
+		}
+		base := goalBase{Branch: branch, PullRequests: []goalBasedPull{}}
+		for _, row := range rows {
+			switch {
+			case row.Number <= 0 || row.CreatedAt.IsZero():
+				return fmt.Errorf("GitHub lists a pull request based on %s with no number or no creation time", branch)
+			case row.Base.Ref != branch:
+				return fmt.Errorf("GitHub lists #%d among the pull requests based on %s, and its base is %q", row.Number, branch, row.Base.Ref)
+			case row.CreatedAt.After(end) || row.ClosedAt != nil && !row.ClosedAt.After(from):
+				continue
+			}
+			base.PullRequests = append(base.PullRequests, goalBasedPull{Number: row.Number, CreatedAt: row.CreatedAt, ClosedAt: row.ClosedAt})
+		}
+		r.Bases = append(r.Bases, base)
+	}
+	return nil
 }
 
 func (c *apiClient) commitPulls(ctx context.Context, repo, sha string) ([]goalCommitPull, error) {

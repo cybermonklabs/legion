@@ -17,7 +17,12 @@ body: |-
   pull request with another merge target. The layer below is the pull request
   from the repository, not from a fork, whose head branch is the layer's base and
   that is open when the layer is ready: a merged or closed pull request whose
-  branch a later one reuses is not a layer.
+  branch a later one reuses is not a layer. As in the window, a branch that two
+  pull requests open then are based on forks the chain, and no pull request
+  above the fork is a layer; the record gains `bases`, the pull requests based
+  on each branch a layer is based on, and a record without it leaves such a
+  layer's merge target unknown unless its own pull requests show the fork. A
+  ready pull request that closes without a merge stops waiting at its close.
 time: 2027-01-01T08:50:06Z
 custom:
   Issue: INFRA-7964

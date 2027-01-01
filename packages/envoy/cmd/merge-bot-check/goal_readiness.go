@@ -177,7 +177,7 @@ func (g goalReadiness) candidates(from, end time.Time) []int {
 
 func (g goalReadiness) inWindow(pr pullRequest, times []time.Time) (ready bool, at time.Time, reason string) {
 	for _, t := range times {
-		if !goalUnmerged(pr, t) {
+		if !goalUnclosed(pr, t) {
 			break
 		}
 		switch mark := g.stateAt(pr.Number, t); mark.state {
@@ -192,12 +192,12 @@ func (g goalReadiness) inWindow(pr pullRequest, times []time.Time) (ready bool, 
 	return false, at, reason
 }
 
-func goalUnmerged(pr pullRequest, at time.Time) bool {
-	return pr.MergedAt == nil || pr.MergedAt.After(at)
+func goalUnclosed(pr pullRequest, at time.Time) bool {
+	return (pr.MergedAt == nil || pr.MergedAt.After(at)) && (pr.ClosedAt == nil || pr.ClosedAt.After(at))
 }
 
 func goalOpen(pr pullRequest, at time.Time) bool {
-	return !pr.CreatedAt.After(at) && goalUnmerged(pr, at) && (pr.ClosedAt == nil || pr.ClosedAt.After(at))
+	return !pr.CreatedAt.After(at) && goalUnclosed(pr, at)
 }
 
 func goalMerged(pr pullRequest, from, end time.Time) bool {
@@ -214,9 +214,46 @@ func goalLanded(pr pullRequest, from, end time.Time, onMain map[string]int) bool
 	return goalMerged(pr, from, end) && goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain)
 }
 
-func goalTarget(pr pullRequest, at time.Time, onMain map[string]int, facts map[int]pullRequest, byHeadRef map[string][]int, seen map[int]bool) (target, unknown string) {
+type goalChains struct {
+	onMain    map[string]int
+	facts     map[int]pullRequest
+	byHeadRef map[string][]int
+	bases     map[string][]goalBasedPull
+}
+
+func newGoalChains(r *goalRecord, onMain map[string]int) goalChains {
+	c := goalChains{onMain: onMain, facts: make(map[int]pullRequest, len(r.PullRequests)), byHeadRef: map[string][]int{}, bases: map[string][]goalBasedPull{}}
+	for _, pr := range r.PullRequests {
+		c.facts[pr.Number] = pr
+		if pr.HeadRef != "" && !pr.CrossRepository {
+			c.byHeadRef[pr.HeadRef] = append(c.byHeadRef[pr.HeadRef], pr.Number)
+		}
+	}
+	for _, base := range r.Bases {
+		c.bases[base.Branch] = append(c.bases[base.Branch], base.PullRequests...)
+	}
+	return c
+}
+
+func (c goalChains) forked(branch string, at time.Time) (forked, known bool) {
+	open := map[int]bool{}
+	for _, pr := range c.facts {
+		if pr.Base == branch && goalOpen(pr, at) {
+			open[pr.Number] = true
+		}
+	}
+	listed, read := c.bases[branch]
+	for _, pr := range listed {
+		if !pr.CreatedAt.After(at) && (pr.ClosedAt == nil || pr.ClosedAt.After(at)) {
+			open[pr.Number] = true
+		}
+	}
+	return len(open) > 1, read || len(open) > 1
+}
+
+func (c goalChains) target(pr pullRequest, at time.Time, seen map[int]bool) (target, unknown string) {
 	switch {
-	case goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain):
+	case goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, c.onMain):
 		return goalMainBranch, ""
 	case pr.Base == "":
 		return "", "its base was not read"
@@ -227,9 +264,13 @@ func goalTarget(pr pullRequest, at time.Time, onMain map[string]int, facts map[i
 	case pr.Stack != nil:
 		return pr.Stack.Trunk, ""
 	}
-	below := slices.DeleteFunc(slices.Clone(byHeadRef[pr.Base]), func(n int) bool { return !goalOpen(facts[n], at) })
+	below := slices.DeleteFunc(slices.Clone(c.byHeadRef[pr.Base]), func(n int) bool { return !goalOpen(c.facts[n], at) })
+	if pr.MergedAt != nil || len(below) == 0 || slices.ContainsFunc(below, func(n int) bool { return seen[n] }) {
+		return pr.Base, ""
+	}
+	forked, known := c.forked(pr.Base, at)
 	switch {
-	case pr.MergedAt != nil || len(below) == 0 || slices.ContainsFunc(below, func(n int) bool { return seen[n] }):
+	case forked:
 		return pr.Base, ""
 	case len(below) > 1:
 		names := make([]string, len(below))
@@ -237,9 +278,11 @@ func goalTarget(pr pullRequest, at time.Time, onMain map[string]int, facts map[i
 			names[i] = fmt.Sprintf("#%d", n)
 		}
 		return "", fmt.Sprintf("its base %s is the head branch of more than one pull request: %s", pr.Base, strings.Join(names, ", "))
+	case !known:
+		return "", fmt.Sprintf("the record holds no read of the pull requests based on its base %s, so whether the chain forks there is unknown", pr.Base)
 	}
 	seen[pr.Number] = true
-	if target, unknown = goalTarget(facts[below[0]], at, onMain, facts, byHeadRef, seen); unknown != "" {
+	if target, unknown = c.target(c.facts[below[0]], at, seen); unknown != "" {
 		return "", fmt.Sprintf("its base %s is the head branch of #%d, whose merge target is unknown: %s", pr.Base, below[0], unknown)
 	}
 	return target, ""
@@ -254,18 +297,11 @@ type goalReady struct {
 
 func goalPopulation(r *goalRecord, readiness goalReadiness, onMain map[string]int, out *result) (population []goalReady, borrowed, ready int) {
 	from, end := r.From, r.end()
-	facts := make(map[int]pullRequest, len(r.PullRequests))
-	byHeadRef := map[string][]int{}
-	for _, pr := range r.PullRequests {
-		facts[pr.Number] = pr
-		if pr.HeadRef != "" && !pr.CrossRepository {
-			byHeadRef[pr.HeadRef] = append(byHeadRef[pr.HeadRef], pr.Number)
-		}
-	}
+	chains := newGoalChains(r, onMain)
 	var elsewhere []string
 	times := readiness.times(from, end)
 	for _, number := range readiness.candidates(from, end) {
-		pr, ok := facts[number]
+		pr, ok := chains.facts[number]
 		if !ok {
 			out.unread("#%d is ready in the window and has no GitHub facts", number)
 			continue
@@ -274,7 +310,7 @@ func goalPopulation(r *goalRecord, readiness goalReadiness, onMain map[string]in
 		if at.IsZero() {
 			continue
 		}
-		target, unknown := goalTarget(pr, at, onMain, facts, byHeadRef, map[int]bool{})
+		target, unknown := chains.target(pr, at, map[int]bool{})
 		switch {
 		case unknown == "" && target != goalMainBranch:
 			if in {
@@ -301,7 +337,7 @@ func goalPopulation(r *goalRecord, readiness goalReadiness, onMain map[string]in
 				seen = append(seen, s)
 			}
 		}
-		first := slices.IndexFunc(seen, func(s goalSighting) bool { return s.state == goalIsReady && goalUnmerged(pr, s.at) })
+		first := slices.IndexFunc(seen, func(s goalSighting) bool { return s.state == goalIsReady && goalUnclosed(pr, s.at) })
 		if first < 0 {
 			out.unread("#%d has no ready record from its creation", number)
 			continue
@@ -333,8 +369,10 @@ func goalPopulation(r *goalRecord, readiness goalReadiness, onMain map[string]in
 			continue
 		}
 		stop := end
-		if pr.MergedAt != nil && pr.MergedAt.Before(end) {
-			stop = *pr.MergedAt
+		for _, t := range []*time.Time{pr.MergedAt, pr.ClosedAt} {
+			if t != nil && t.Before(stop) {
+				stop = *t
+			}
 		}
 		population = append(population, goalReady{pr: pr, first: seen[first].at, rank: rank.delivery(), wait: stop.Sub(seen[first].at)})
 	}
@@ -409,7 +447,7 @@ func goalJudgeHourlyWait(from time.Time, readings int, readiness goalReadiness, 
 	for hour := range readings {
 		this, unread := reading{at: from.Add(time.Duration(hour) * time.Hour)}, reading{}
 		for _, p := range top {
-			if this.at.Before(p.first) || !goalUnmerged(p.pr, this.at) {
+			if this.at.Before(p.first) || !goalUnclosed(p.pr, this.at) {
 				continue
 			}
 			wait := this.at.Sub(p.first)
@@ -482,7 +520,7 @@ func goalJudgeMergeFloor(from, end time.Time, days int, population []goalReady, 
 func goalJudgeBacklog(from, end time.Time, readiness goalReadiness, population []goalReady, out *result) {
 	waiting := func(at time.Time, when string) (known int, unknown []string) {
 		for _, p := range population {
-			if !goalUnmerged(p.pr, at) {
+			if !goalUnclosed(p.pr, at) {
 				continue
 			}
 			switch readiness.stateAt(p.pr.Number, at).state {

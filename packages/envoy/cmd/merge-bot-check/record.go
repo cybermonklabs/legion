@@ -175,6 +175,17 @@ type goalStack struct {
 	Trunk  string `json:"trunk"`
 }
 
+type goalBase struct {
+	Branch       string          `json:"branch"`
+	PullRequests []goalBasedPull `json:"pull_requests"`
+}
+
+type goalBasedPull struct {
+	Number    int        `json:"number"`
+	CreatedAt time.Time  `json:"created_at"`
+	ClosedAt  *time.Time `json:"closed_at"`
+}
+
 type groupRecord struct {
 	ID        string        `json:"id"`
 	PassAt    time.Time     `json:"pass_at"`
@@ -272,6 +283,7 @@ type goalRecord struct {
 	Days            int              `json:"days"`
 	FirstGroupAt    time.Time        `json:"first_group_at"`
 	PullRequests    []pullRequest    `json:"pull_requests"`
+	Bases           []goalBase       `json:"bases,omitempty"`
 	Merged          []int            `json:"merged"`
 	MergedBefore    []int            `json:"merged_before"`
 	MainHistory     *goalHistory     `json:"main_history"`
