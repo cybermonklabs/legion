@@ -54,7 +54,7 @@ const (
 	marksNaming    = " of the project that names them"
 	marksNoLimited = "R3: a member who sees only the projects that name them marks nothing at /me/marks"
 	marksNamesKind = "the code names the kind of the thing that is missing"
-	marksNotSilent = "the old route answers 204 whatever it wrote, and a mark is refused where its caller reads no such thread"
+	marksNotSilent = "the old route takes it and writes nothing, and a mark is refused where its caller reads no such thread"
 )
 
 var marksDifferences = []marksDifference{
@@ -68,6 +68,8 @@ var marksDifferences = []marksDifference{
 	{"ask what was read of a document" + marksNaming, "taken", "403 RESTRICTED_MEMBER", marksInEach, marksLimited, marksNoLimited},
 	{"read a thread", "taken", "404 THREAD_NOT_FOUND", marksHidden, marksUnseen, marksNotSilent},
 	{"read a thread", "taken", "404 THREAD_NOT_FOUND", marksInEach, marksWrong, marksNotSilent},
+	{"put a thread away", "taken", "404 THREAD_NOT_FOUND", marksHidden, marksUnseen, marksNotSilent},
+	{"put a thread away", "taken", "404 THREAD_NOT_FOUND", marksInEach, marksWrong, marksNotSilent},
 	{"agree with an answer", "404 NOT_FOUND", "404 ANSWER_NOT_FOUND", marksHidden, marksUnseen, marksNamesKind},
 	{"agree with an answer", "409 ANSWER_NOT_FOUND", "404 ANSWER_NOT_FOUND", marksInEach, marksWrong, "an answer that is not there is 404, as each other thing is"},
 	{"pin an issue", "404 NOT_FOUND", "404 ISSUE_NOT_FOUND", []string{"public"}, marksWrong, marksNamesKind},
