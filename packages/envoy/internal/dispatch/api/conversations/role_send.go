@@ -40,6 +40,15 @@ func (m ResolvedMention) holder() string {
 	return core.Deref(m.SessionID)
 }
 
+// holderRead is who holds m's role by the read behind m, also a session that the read refused, empty for nobody, and
+// nil where the read had no answer.
+func (m ResolvedMention) holderRead() *string {
+	if m.attemptSessionID == "" && !m.nobodyHolds {
+		return nil
+	}
+	return &m.attemptSessionID
+}
+
 func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome {
 	role := routeRole(d.route)
 	envelope := rolePostEnvelope(d.resolvedDelivery, role)
