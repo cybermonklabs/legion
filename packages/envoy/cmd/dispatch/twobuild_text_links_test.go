@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/tablecopytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -54,18 +55,11 @@ func TestThePreviousReleaseWritesLinksWhileThisBuildCopiesThem(t *testing.T) {
 		t.Fatalf("before the fill text_links holds %d links to %s (%v), want none", copied, target, err)
 	}
 
-	run := func() error {
-		job := builds.database.NewTableCopyJob(refs.TextLinksCopy, &refs.TextLinks{}, slog.New(slog.DiscardHandler), clock.Real(), 0)
-		for more := true; more; {
-			var err error
-			if more, err = job.Step(testwait.Context(t)); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
+	steps := tablecopytest.Of(t, pool, refs.TextLinksCopy, func() tablecopytest.Job {
+		return builds.database.NewTableCopyJob(refs.TextLinksCopy, &refs.TextLinks{}, slog.New(slog.DiscardHandler), clock.Real(), 0)
+	})
 	filled := make(chan error, 1)
-	go func() { filled <- run() }()
+	go func() { filled <- steps.Run(testwait.Context(t)) }()
 	for round := range 5 {
 		write(5 + round)
 	}
@@ -75,7 +69,7 @@ func TestThePreviousReleaseWritesLinksWhileThisBuildCopiesThem(t *testing.T) {
 	if _, err := pool.Exec(testwait.Context(t), `update table_copies set place = place - 'compare_ended_at' where copy = $1`, refs.TextLinksCopy); err != nil {
 		t.Fatalf("ask for another comparison: %v", err)
 	}
-	if err := run(); err != nil {
+	if err := steps.Run(testwait.Context(t)); err != nil {
 		t.Fatalf("copy the open texts again and compare text_links: %v", err)
 	}
 	var equal bool

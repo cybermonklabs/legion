@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/tablecopytest"
 )
 
 var oldLinkTables = []string{"refs", "block_refs", "comment_block_refs", "ask_block_refs", "message_block_refs"}
@@ -24,6 +25,7 @@ var oldLinkTables = []string{"refs", "block_refs", "comment_block_refs", "ask_bl
 type linkWorld struct {
 	database *store.Store
 	links    *TextLinks
+	steps    *tablecopytest.Steps
 	texts    []linkedText
 	refKeys  map[string]string
 	events   []int64
@@ -31,9 +33,16 @@ type linkWorld struct {
 
 var linkTargets = [][2]string{{"issue", "LNK-1"}, {"artifact", "LNK/a-md"}, {"block", "LNK/a-md#b1"}, {"person", "alice"}, {"ask", "9c2a1e40-0a1b-4c3d-8e9f-a0b1c2d3e4f5"}}
 
+func linkWorldOn(t *testing.T, database *store.Store) *linkWorld {
+	t.Helper()
+	w := &linkWorld{database: database, links: &TextLinks{}, refKeys: map[string]string{}}
+	w.steps = tablecopytest.Of(t, database.Pool, TextLinksCopy, func() tablecopytest.Job { return w.newJob() })
+	return w
+}
+
 func newLinkWorld(t *testing.T) *linkWorld {
 	t.Helper()
-	w := &linkWorld{database: storetest.Open(t), links: &TextLinks{}, refKeys: map[string]string{}}
+	w := linkWorldOn(t, storetest.Open(t))
 	tx := w.begin(t)
 	createReferenceProject(t, tx, "LNK")
 	createReferenceIssue(t, tx, "LNK-1", "LNK")
@@ -247,20 +256,9 @@ func (w *linkWorld) newJob() *store.TableCopyJob {
 	return w.database.NewTableCopyJob(TextLinksCopy, w.links, slog.New(slog.DiscardHandler), clock.Real(), 0)
 }
 
-func (w *linkWorld) run(ctx context.Context) error {
-	job := w.newJob()
-	for more := true; more; {
-		var err error
-		if more, err = job.Step(ctx); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (w *linkWorld) mustRun(t *testing.T) {
 	t.Helper()
-	if err := w.run(t.Context()); err != nil {
+	if err := w.steps.Run(t.Context()); err != nil {
 		t.Fatalf("run the job of text_links: %v", err)
 	}
 }

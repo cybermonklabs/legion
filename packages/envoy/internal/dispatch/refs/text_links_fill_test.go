@@ -38,7 +38,7 @@ func TestTheFillAndTheSavesOfItsTextsLeaveNoDifference(t *testing.T) {
 	blocker := w.begin(t)
 	w.exec(t, blocker, `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values ('comment', $1, 'b1', 'mentions', 'issue', 'LNK-1', now())`, comment.ID)
 	filled := make(chan error, 1)
-	go func() { filled <- w.run(t.Context()) }()
+	go func() { filled <- w.steps.Run(t.Context()) }()
 	w.waitBlocked(t, "the batch to wait for the row that another transaction holds", 1)
 	deleted := make(chan error, 1)
 	go func() {
@@ -167,6 +167,49 @@ func TestTheFillLeavesATextToAnotherRoundWhereItCannotHoldIt(t *testing.T) {
 	}
 	w.mustRun(t)
 	w.requireEqual(t, "after both texts were copied again")
+}
+
+// A rebuild of the links of a direct message can write refs alone, and so without the row of the message.
+// It has written a row of text_links that the job writes too, and its commit waits. The job then gives the
+// message back, so that an edit of it goes on.
+//
+// Control: a job with no limit on its wait holds the message until the rebuild ends.
+func TestTheJobGivesAMessageBackThatARebuildHoldsUp(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name    string
+		prepare func(t *testing.T, w *linkWorld, id string)
+	}{
+		{"the fill", func(*testing.T, *linkWorld, string) {}},
+		{"another try of an open text", func(t *testing.T, w *linkWorld, id string) {
+			w.save(t, `update table_copies set copied_at = now(), compare_started_at = now(), place = jsonb_build_object('compare_ended_at', now()) where copy = $1`, TextLinksCopy)
+			w.save(t, `insert into table_copy_open (copy, kind, id, why, detail) values ($1, 'message', $2, 'to_build', 'locked')`, TextLinksCopy, id)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			w := newLinkWorld(t)
+			direct := w.texts[7]
+			w.withoutTriggers(t, func() {
+				w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'issue', 'LNK-1')`, direct.ID)
+			})
+			test.prepare(t, w, direct.ID)
+			rebuild := w.begin(t)
+			w.exec(t, rebuild, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'issue', 'LNK-2')`, direct.ID)
+			w.exec(t, rebuild, `set constraints all immediate`)
+			ended := make(chan error, 1)
+			go func() { ended <- w.steps.Run(t.Context()) }()
+			if err := testwait.Receive(t, "the job beside the rebuild", ended); err != nil {
+				t.Fatalf("the job beside the rebuild: %v", err)
+			}
+			if open, want := w.open(t), []string{"message " + direct.ID + " to_build locked"}; !slices.Equal(open, want) {
+				t.Errorf("beside the rebuild table_copy_open holds %q, want %q", open, want)
+			}
+			w.commit(t, rebuild)
+			w.mustRun(t)
+			w.requireEqual(t, "behind the rebuild")
+		})
+	}
 }
 
 // A direct message has no owner whose lock orders its index and the fill. Its link stands for the whole

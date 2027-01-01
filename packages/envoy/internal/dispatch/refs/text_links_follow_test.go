@@ -178,7 +178,7 @@ func TestTextLinksFollowRandomSaves(t *testing.T) {
 func TestTextLinksFollowTheWritersOfTheIndex(t *testing.T) {
 	t.Parallel()
 	seed := seedHeldShaped(t)
-	w := &linkWorld{database: seed.database, links: &TextLinks{}}
+	w := linkWorldOn(t, seed.database)
 	ctx := context.Background()
 	w.requireEqual(t, "after version 1 with an answered question that shaped a requirement")
 	commit := func(what string, write func(pgx.Tx) error) {

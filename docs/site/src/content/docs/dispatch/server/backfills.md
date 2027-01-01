@@ -338,7 +338,7 @@ At the end of each comparison it reads every text that stands as `differs` once 
 To read where a copy stands:
 
 - `select copied_at, compared_at, counts from table_copies where copy = 'text_links'`: when the fill ended, when the last comparison ended that found both places equal, and what it counted.
-  `compared_at` is empty while the last comparison found a difference or left a text out.
+  `compared_at` is empty from the moment at which a comparison finds a difference, and after one that left a text out.
 
 - `select why, detail, count(*) from table_copy_open where copy = 'text_links' group by why, detail`: the texts that the new table does not have right yet.
 
