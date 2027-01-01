@@ -379,9 +379,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - When changing Bun or a pinned release tool, update its version and digest together.
 
-- Register `pmdoc_comparison_proxy` and `skew_packs` (`bazel/skew_packs.bzl`) after the existing `use_repo_rule` declarations in `MODULE.bazel` to preserve their canonical repository names.
+- Register `pmdoc_comparison_proxy` after the existing `use_repo_rule` declarations in `MODULE.bazel` to preserve its canonical repository name.
   Bazel 8.9 assigns those names in declaration order.
-  Moving either of them ahead of other declarations can rename unrelated repositories and change the input paths of actions that use them.
+  Moving it ahead of other declarations can rename unrelated repositories and change the input paths of actions that use them.
 
 - When updating `bazel/tools/alpine-tools.lock.json`, push the proposed lock and run **Publish Alpine tools mirror** on `main` with the proposed commit SHA as `lock_sha`.
   If another change updates the lock on `main` first, combine both lock changes and publish the resulting lock before merging.
