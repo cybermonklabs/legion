@@ -961,7 +961,7 @@ const IssueTitleMax = ${ISSUE_TITLE_MAX}
 // ResultCarryReasonMax is the maximum number of Unicode characters in the reason for carrying a pass.
 const ResultCarryReasonMax = ${RESULT_CARRY_REASON_MAX}
 
-// PriorityIDMax is the longest priority id, in characters, that POST /api/v1/priorities writes:
+// PriorityIDMax is the longest priority id, in characters, that POST /api/v2/priorities writes:
 // the bound of an id the caller names and the length the id it derives from a title is cut to.
 // Generated from PRIORITY_ID_MAX in packages/contracts so the server's refusal and the server's
 // cut cannot drift apart.
