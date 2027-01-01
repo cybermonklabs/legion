@@ -127,7 +127,7 @@ func holdOutboxMarks(t *testing.T, builds *twoBuilds, issue string) (held pgx.Tx
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = held.Rollback(context.Background()) })
-	if err := held.QueryRow(t.Context(), `select pg_backend_pid() from pg_advisory_xact_lock($1)`, outboxMarkLock).Scan(&backend); err != nil {
+	if err := held.QueryRow(t.Context(), `select pg_backend_pid() from pg_advisory_xact_lock($1)`, pgx.QueryExecModeSimpleProtocol, outboxMarkLock).Scan(&backend); err != nil {
 		t.Fatal(err)
 	}
 	return held, backend
