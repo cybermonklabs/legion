@@ -26,6 +26,20 @@ const endOlderAnswersSQL = `with older as materialized (select person from proje
 const endMissingProjectSQL = `delete from project_standing
 	where person = '' and project = $1 and visibility is null and asked_at <= $2`
 
+// endOldestMissingSQL ends the oldest answers that there is no such project, past the $1 newest. It skips one
+// that is locked, which the next such answer ends: whoever holds it can wait for the rows of the project
+// that this transaction has just written.
+const endOldestMissingSQL = `with beyond as materialized (
+		select project from project_standing where person = '' and visibility is null
+		order by asked_at desc, project desc offset $1),
+	free as materialized (
+		select missing.project from project_standing missing join beyond on beyond.project = missing.project
+		where missing.person = '' and missing.visibility is null
+			and not exists (select 1 from project_standing hidden
+				where hidden.project = missing.project and hidden.person <> '' and hidden.asked_at < missing.asked_at)
+		for update of missing skip locked)
+	delete from project_standing missing using free where missing.project = free.project and missing.person = ''`
+
 // KeepProjectStanding keeps Dispatch's answer for person and project, which was asked for when their
 // counts were counts. An answer that shows the project it keeps only while they still are those: a loss
 // can have hidden the project since, by a row with an older time. Else it keeps no answer, ends the one
@@ -48,24 +62,14 @@ func (s *Store) KeepProjectStanding(ctx context.Context, person, project string,
 		if _, err := tx.Exec(ctx, endOlderAnswersSQL, project, standing.AskedAt); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `with beyond as materialized (
-				select project from project_standing where person = '' and visibility is null
-				order by asked_at desc, project desc offset $1)
-			delete from project_standing missing using beyond
-			where missing.project = beyond.project and missing.person = '' and missing.visibility is null
-				and not exists (select 1 from project_standing hidden
-					where hidden.project = missing.project and hidden.person <> '' and hidden.asked_at < missing.asked_at)`,
-			MaxKeptMissingProjects)
+		_, err := tx.Exec(ctx, endOldestMissingSQL, MaxKeptMissingProjects)
 		return err
 	})
 }
 
 // keepShownProject shares the counts before it touches a row, as a loss raises them before it does.
 func (s *Store) keepShownProject(ctx context.Context, person, project string, standing ProjectStanding, counts accesscount.Counts) error {
-	names := []accesscount.Name{accesscount.Project(project)}
-	if person != "" {
-		names = append(names, accesscount.Person(person))
-	}
+	names := accesscount.Question(project, person)
 	moved := false
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		now, err := accesscount.Share(ctx, tx, names)

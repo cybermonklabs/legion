@@ -121,6 +121,16 @@ func TestARestrictedMembersSignInSessionMustNameItsProjects(t *testing.T) {
 			dispatch := projectaccesstest.NewServer(t, nil, map[string]string{bobLogin: "guest"})
 			svc.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 		}, projectaccess.ErrUnknownMemberKind},
+		{"the kept member kind cannot be read while Dispatch is down", func(t *testing.T, svc *Service) {
+			dispatch := withProjects(t, svc)
+			dispatch.SetDown(true)
+			keeps := projectaccess.New(dispatch.URL, dispatch.Account, nil)
+			keeps.Keep(svc.Store, nil, nil)
+			if _, err := svc.Store.Pool.Exec(t.Context(), `insert into person_member_kind (person, member_kind, as_of) values ($1, 'guest', now())`, bobLogin); err != nil {
+				t.Fatal(err)
+			}
+			svc.Projects = keeps
+		}, projectaccess.ErrKeptUnread},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			svc := newService(t)
