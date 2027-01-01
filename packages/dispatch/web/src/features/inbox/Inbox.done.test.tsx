@@ -906,6 +906,11 @@ test("the record draws each answer's chosen options from their trees, its text, 
           },
           event_id: 101,
         }),
+        answerEntry({
+          answer: { ...SHIP_ANSWER, at: "2026-10-08T00:30:00Z", text: "Wait." },
+          current: false,
+          event_id: 100,
+        }),
       ]),
     marks: {
       limit: 200,
@@ -929,10 +934,12 @@ test("the record draws each answer's chosen options from their trees, its text, 
   try {
     const pane = await screen.findByTestId("inbox-pane");
     const entry = await waitFor(() => {
-      const found = pane.querySelector<HTMLElement>(
-        'li[data-answer-row="ask-1"][data-done-entry="answer"]'
-      );
-      if (found === null) throw new Error("no entry");
+      const found = [
+        ...pane.querySelectorAll<HTMLElement>(
+          'li[data-answer-row="ask-1"][data-done-entry="answer"]'
+        ),
+      ].find((each) => each.textContent?.includes("Go now."));
+      if (found === undefined) throw new Error("no entry");
       return found;
     });
     await waitFor(() => expect(entry.querySelector("strong")?.textContent).toBe("Sail"));
@@ -1011,7 +1018,7 @@ test("an answered item in Done draws the card's own head and no head above the c
         ) as DispatchReferenceRoute
       )
     );
-    expect(pane.querySelector("[data-done-record]")).not.toBeNull();
+    expect(pane.querySelector("[data-done-record]")).toBeNull();
   } finally {
     unmount();
     widthWas();
@@ -2020,7 +2027,7 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
     expect(pane().querySelector('[data-inbox-thread-body="ask"]')).not.toBeNull();
     expect(await within(pane()).findByText("Which release path?")).toBeInTheDocument();
     expect(pane().querySelector("[data-answer-card]")).toBeNull();
-    expect(pane().querySelector('[data-done-record="ask-1"]')).not.toBeNull();
+    expect(pane().querySelector('[data-done-record="ask-1"]')).toBeNull();
     expect(pane().querySelector("[data-done-act-line]")).not.toBeNull();
     const head = () => pane().querySelector("[data-ask-card-head]") as HTMLElement;
     await waitFor(() => expect(head()).not.toBeNull());
@@ -2034,7 +2041,7 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
 
     await user.click(change);
     expect(await within(thread()).findByRole("button", { name: "Save answer" })).toBeTruthy();
-    expect(pane().querySelector('[data-done-record="ask-1"]')).not.toBeNull();
+    expect(pane().querySelector('[data-done-record="ask-1"]')).toBeNull();
 
     await user.click(within(thread()).getByRole("button", { name: "Cancel" }));
     await waitFor(() =>
@@ -2063,7 +2070,7 @@ function openLinks(drawn: HTMLElement): HTMLAnchorElement[] {
   );
 }
 
-test("the drawer's card of an answered ask is one card: its one head band holds the row's checkbox, Move to Inbox and the one Open page, and the card holds the act line and the record", async () => {
+test("the drawer's card of an answered ask is one card: its one head band holds the row's checkbox, Move to Inbox and the one Open page, and the card holds the act line and no record that only repeats the result", async () => {
   const user = userEvent.setup();
   doneReads({
     answers: () =>
@@ -2095,9 +2102,6 @@ test("the drawer's card of an answered ask is one card: its one head band holds 
       ["ask-plain", "ask-plain"],
     ] as const) {
       const drawn = row(id);
-      await waitFor(() =>
-        expect(drawn.querySelector(`[data-done-record="${askId}"]`)).not.toBeNull()
-      );
       await within(drawn).findByRole("button", { name: "Change answer" });
       const card = drawerCard(drawn);
       const heads = card.querySelectorAll<HTMLElement>("[data-ask-card-head]");
@@ -2108,7 +2112,7 @@ test("the drawer's card of an answered ask is one card: its one head band holds 
         "/issues/CORE-1"
       );
       expect(card.querySelector("[data-done-act-line]")).not.toBeNull();
-      expect(card.querySelector(`[data-done-record="${askId}"]`)).not.toBeNull();
+      expect(card.querySelector(`[data-done-record="${askId}"]`)).toBeNull();
       const opens = openLinks(drawn);
       expect(opens.map((link) => link.getAttribute("href"))).toEqual([
         `/issues/CORE-1/asks/${askId}`,

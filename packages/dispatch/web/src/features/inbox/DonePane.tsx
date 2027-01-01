@@ -305,7 +305,8 @@ function saysOnlyTheResult(answered: AnsweredAsk): boolean {
 }
 
 function DoneRecord({ answered }: { answered: AnsweredAsk }): ReactNode {
-  if (saysOnlyTheResult(answered)) return null;
+  const read = useQuery({ ...askThreadQuery(answered.id), enabled: false });
+  if (read.data !== undefined && saysOnlyTheResult(answered)) return null;
   return (
     <section aria-label={WORDS.label} className="mt-4" data-done-record={answered.id}>
       <h3 className={`text-xs font-semibold ${textMutedOnCanvas}`}>

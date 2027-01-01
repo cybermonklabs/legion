@@ -153,7 +153,7 @@ export function AskAnswerResult({
           {onChangeAnswer === undefined ? null : (
             <>
               {" · "}
-              <span className="inline-flex">
+              <span className={`inline-flex ${tones.ink}`}>
                 <PaletteScope name={palette === "page" ? "page" : null}>
                   <TextButton data-ask-change-answer="" onClick={onChangeAnswer} tone="inherit">
                     {ASK_RECORD_WORDS.change_answer}
