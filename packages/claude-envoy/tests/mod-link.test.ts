@@ -533,17 +533,28 @@ test("two links at each other's sockets stay there and ask nobody, also where a 
 async function linkBetweenSockets() {
   const { passes } = heldClock({ holdsLooks: true })
   const dir = await directory()
-  const handoffFile = join(dir, "session-id")
-  await writeSessionHandoff(handoffFile, "s27")
-  const link = await startModLink({ sessionId: "s27", env: { XDG_RUNTIME_DIR: dir }, handoffFile })
+  const file = join(dir, "session-id")
+  await writeSessionHandoff(file, "s27")
+  let reads = 0
+  const link = await startModLink({
+    sessionId: "s27",
+    env: { XDG_RUNTIME_DIR: dir },
+    get handoffFile() {
+      reads += 1
+      return file
+    },
+  })
   links.push(link)
   const older = link.socketPath
   const posts = (mod: string, body: unknown) =>
     outcome(call(older, "POST", MOD_ROUTE_EVENTS, body, mod))
   await posts("mod-one", naming("s27"))
-  await writeSessionHandoff(handoffFile, "s28")
-  await asksToLeave(older, "another session")
-  await roundTrips(older)
+  await writeSessionHandoff(file, "s28")
+  for (const look of ["a look at the file", "the next look, once that one has ended"]) {
+    const before = reads
+    await asksToLeave(older, "another session")
+    await until(look, () => reads > before)
+  }
   passes(MOD_POLL_HOLD_MS)
   await asksToLeave(older, "s27")
   await until("the link at its next socket", () => link.socketPath !== older)

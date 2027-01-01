@@ -3,7 +3,7 @@
 # must fail: TestAPassEndsOnceTheLogTakesNothing
 --- a/packages/envoy/internal/catchup/duties/renewal.go
 +++ b/packages/envoy/internal/catchup/duties/renewal.go
-@@ -126,9 +126,6 @@
+@@ -140,9 +140,6 @@
  	renew := func(sessions []string) (left, open []string) {
  		reached, errs := make([]bool, len(sessions)), make([]error, len(sessions))
  		each(ctx, len(sessions), func(i int) {
@@ -11,5 +11,5 @@
 -				return
 -			}
  			_, replaced := slices.BinarySearch(replacing, sessions[i])
- 			var took bool
- 			took, errs[i] = renewOne(ctx, c, k, seen, store, sessions[i], replaced)
+ 			var got lists.Outcome
+ 			got, errs[i] = renewOne(ctx, c, k, seen, store, sessions[i], replaced)
