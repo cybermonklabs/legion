@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -626,14 +627,14 @@ func agentConversationRoots(readable, viewer string) string {
 }
 
 var (
-	agentConversationRootsCTE   = agentConversationRoots(core.AgentConversationRootClause(core.EveryRowReader, "m", "$3::text", "$4"), "")
-	openConversationRootsCTE    = agentConversationRoots(core.AgentConversationRootClause(core.OpenReader, "m", "$3::text", "$4"), "$4")
-	limitedConversationRootsCTE = agentConversationRoots(core.AgentConversationRootClause(core.LimitedReader, "m", "$3::text", "$4"), "$4")
+	agentConversationRootsCTE   = agentConversationRoots(sightkit.AgentConversationRootClause(sightkit.EveryRowReader, "m", "$3::text", "$4"), "")
+	openConversationRootsCTE    = agentConversationRoots(sightkit.AgentConversationRootClause(sightkit.OpenReader, "m", "$3::text", "$4"), "$4")
+	limitedConversationRootsCTE = agentConversationRoots(sightkit.AgentConversationRootClause(sightkit.LimitedReader, "m", "$3::text", "$4"), "$4")
 
 	agentConversationsFor = [...]agentConversationStatements{
-		core.EveryRowReader: agentConversationStatementsOf(agentConversationRootsCTE),
-		core.OpenReader:     agentConversationStatementsOf(openConversationRootsCTE),
-		core.LimitedReader:  agentConversationStatementsOf(limitedConversationRootsCTE),
+		sightkit.EveryRowReader: agentConversationStatementsOf(agentConversationRootsCTE),
+		sightkit.OpenReader:     agentConversationStatementsOf(openConversationRootsCTE),
+		sightkit.LimitedReader:  agentConversationStatementsOf(limitedConversationRootsCTE),
 	}
 )
 
@@ -699,7 +700,7 @@ func (s *Server) agentConversations(ctx context.Context, actor model.Actor, sess
 		return nil, 0, err
 	}
 	access.KeepReader(ctx, viewer)
-	statements := agentConversationsFor[core.ConversationReaderOf(viewer)]
+	statements := agentConversationsFor[sightkit.ConversationReaderOf(viewer)]
 	statement := statements.window
 	args := append(core.UnreadDirectRepliesArgs(actor.ID, &session), access.VisibilityArgument(viewer))
 	var total int

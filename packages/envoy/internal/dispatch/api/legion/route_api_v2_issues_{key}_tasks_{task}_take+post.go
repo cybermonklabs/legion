@@ -15,7 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/tasks/{task}/take", Caller: routing.Caller{Kind: routing.CallerReportDaemon}, Versions: routing.OnlyV2,
 		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}},
-		Sight:    routing.SightPath, OutsideTeam: routing.OutsideTeamOfTake, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		Sight:    routing.SightPath, FullMembersOnly: true, OutsideTeam: routing.OutsideTeamOfTake, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Description: "Take a task at its saved readiness revision. Use @plan for the issue's plan task. The proven executing daemon supplies the durable request ID. For another issue's work it names its active team issue and confirms capability for the source repository and role. An exact retry returns the current grant.",
 		Handler:     (&Server{Server: s}).takeTask, Resource: "take", Kind: routing.KindSingleton, Key: "{task}",
 		Body:         routing.RequestBody{Kind: routing.BodyJSON, Type: report.TaskTake{}},

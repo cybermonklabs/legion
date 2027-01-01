@@ -432,4 +432,3 @@ def print_summary(times, *, seed=7):
             out.line(message("The server's commit changed or could not be read after the last request"))
     for text in summary_lines(summarize(times.lines, seed=seed)):
         out.line(text)
-
