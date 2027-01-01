@@ -19,6 +19,9 @@ export const IDS = {
   reply2: "c-reply-2",
 } as const;
 
+export const nodeId = (made: number): string =>
+  `00000000-0000-4000-8000-${String(made).padStart(12, "0")}`;
+
 const parentOf = (node: ConversationNode): ConversationNode["parent"] => ({
   first_line: node.text.split("\n")[0] ?? "",
   id: node.id,
