@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -101,7 +102,6 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	}
 	var loaded []migration
 	var targets []columnChange
-	var indexes []indexCheck
 	var problems []error
 	var accepted strings.Builder
 	var lasting string
@@ -129,13 +129,16 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		if err != nil {
 			problems = append(problems, part.refuseStatements(&accepted, err))
 		}
+		for i := range part.triggers {
+			part.triggers[i].Record = recordReason(part.record, part.triggers[i].finding())
+		}
+		for i := range part.foreignKeys {
+			part.foreignKeys[i].Record = recordReason(part.record, part.foreignKeys[i].finding())
+		}
 		loaded = append(loaded, part)
 		targets = append(targets, part.changes...)
-		for _, index := range part.indexes {
-			index.Migration = filename
-			indexes = append(indexes, index)
-		}
 	}
+	catalog := catalogOf(loaded)
 	fmt.Fprintf(out, "Daemon rollback check compared %s with %s: %d new migrations, %d schema changes to check\n", previous, candidate, len(loaded), len(targets))
 	fmt.Fprint(out, accepted.String())
 	if len(targets) > 0 {
@@ -145,17 +148,104 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		if err := errors.Join(problems...); err != nil || len(loaded) == 0 {
 			return err
 		}
+		if len(catalog.Triggers)+len(catalog.ForeignKeys) > 0 {
+			sources, err := releaseSources(previous)
+			if err != nil {
+				return fmt.Errorf("read previous daemon source at %s: %w", previous, err)
+			}
+			if err := catalog.readPrevious(sources); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "The replay judges %d triggers and %d foreign keys of new tables against the previous schema, its functions and rules, "+
+				"and %d distinct writes and %d table names in the previous release's Go SQL\n",
+				len(catalog.Triggers), len(catalog.ForeignKeys), len(catalog.Writes), len(catalog.Names))
+			fmt.Fprintln(out, catalog.Bounded)
+		}
 		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
-		return replayMigrations(out, previous, release, candidate, len(loaded), indexes)
+		return runReplay(out, previous, release, candidate, len(loaded), catalog)
 	}
-	for _, index := range indexes {
+	return errors.Join(append(problems, replayRefusals(out, catalog)...)...)
+}
+
+// runReplay is replayMigrations; a test replaces it to read the catalog check hands the replay.
+var runReplay = replayMigrations
+
+// catalogOf is what the replay checks for the loaded migrations, each check naming its migration.
+func catalogOf(loaded []migration) replayCatalog {
+	var catalog replayCatalog
+	for _, part := range loaded {
+		for _, index := range part.indexes {
+			index.Migration = part.path
+			catalog.Indexes = append(catalog.Indexes, index)
+		}
+		for _, trigger := range part.triggers {
+			trigger.Migration = part.path
+			catalog.Triggers = append(catalog.Triggers, trigger)
+		}
+		for _, fk := range part.foreignKeys {
+			fk.Migration = part.path
+			catalog.ForeignKeys = append(catalog.ForeignKeys, fk)
+		}
+	}
+	return catalog
+}
+
+// readPrevious reads what the previous release's shipped code writes and which tables it names,
+// for the replay to judge: the Go SQL and embedded files of the packages its main packages import.
+func (catalog *replayCatalog) readPrevious(sources map[string]string) error {
+	code, err := shippedSources(sources)
+	if err != nil {
+		return err
+	}
+	use, err := code.use()
+	if err != nil {
+		return err
+	}
+	catalog.Writes, catalog.Names, catalog.Bounded, catalog.Outside = use.Writes, use.Names, use.Bounded, use.Outside
+	catalog.Shipped, catalog.Migrations = code.summary, code.migrations()
+	return nil
+}
+
+// recordReason is the reason of the accepted-migration record that takes finding, or "" when no
+// record does. The check still judges what a record takes, and a refusal of it prints the reason
+// in place of failing.
+func recordReason(record *recordMatch, finding string) string {
+	if !record.take(finding) {
+		return ""
+	}
+	return record.reason
+}
+
+// acceptedByRecord prints a refusal that an accepted-migration record takes, with the record's
+// reason, as the record's own refusals do.
+func acceptedByRecord(err error, reason string) string {
+	return fmt.Sprintf("%v\naccepted by record: %s", err, reason)
+}
+
+// replayRefusals refuses each check that only the replay can make, for a run without it.
+func replayRefusals(out io.Writer, catalog replayCatalog) []error {
+	var problems []error
+	for _, index := range catalog.Indexes {
 		if index.Method != "btree" {
 			problems = append(problems, index.refusal("requires PostgreSQL replay to check the previous schema"))
 			continue
 		}
 		problems = append(problems, index.refusal("requires PostgreSQL replay to prove column bounds in the previous release"))
 	}
-	return errors.Join(problems...)
+	refuse := func(err error, record string) {
+		if record == "" {
+			problems = append(problems, err)
+			return
+		}
+		fmt.Fprintln(out, acceptedByRecord(err, record))
+	}
+	for _, trigger := range catalog.Triggers {
+		refuse(trigger.refusal("requires PostgreSQL replay to check the previous schema"), trigger.Record)
+	}
+	for _, fk := range catalog.ForeignKeys {
+		refuse(fk.refusal("requires PostgreSQL replay to check the previous schema and the previous release's writes"), fk.Record)
+	}
+	return problems
 }
 
 // migrationOrder sorts migration paths by the number their file name starts with, the version in
@@ -172,11 +262,13 @@ func migrationOrder(paths []string) []string {
 }
 
 type migration struct {
-	path     string
-	record   *recordMatch
-	changes  []columnChange
-	indexes  []indexCheck
-	refusals []statementRefusal
+	path        string
+	record      *recordMatch
+	changes     []columnChange
+	indexes     []indexCheck
+	triggers    []triggerCheck
+	foreignKeys []foreignKeyCheck
+	refusals    []statementRefusal
 	// lasting names the first refused statement, other than a CREATE TRIGGER or a SET, whose effect
 	// can last into later migrations.
 	lasting string
@@ -214,7 +306,40 @@ func checkReferences(out io.Writer, previous string, loaded []migration, targets
 }
 
 func daemonSources(ref string) (map[string]string, error) {
-	archive, err := git("archive", "--format=tar", ref, daemon)
+	return treeSources(ref, daemon)
+}
+
+// releaseSources is the previous release's daemon source with the directory of each module its
+// go.mod maps to a local directory outside it, which the daemon's programs build too. A directory
+// the release does not hold is left out, and the shipped closure refuses an import that needs it.
+func releaseSources(ref string) (map[string]string, error) {
+	sources, err := daemonSources(ref)
+	if err != nil {
+		return nil, err
+	}
+	modules, ok := readGoModules(sources)
+	if !ok {
+		return sources, nil
+	}
+	for _, dir := range slices.Sorted(maps.Values(modules.dirs)) {
+		if dir == daemon || strings.HasPrefix(dir, daemon+"/") || strings.HasPrefix(dir, "/") || dir == ".." || strings.HasPrefix(dir, "../") {
+			continue
+		}
+		if _, err := git("cat-file", "-e", ref+":"+dir); err != nil {
+			continue
+		}
+		more, err := treeSources(ref, dir)
+		if err != nil {
+			return nil, fmt.Errorf("read %s, which a replace directive of %s/go.mod names: %w", dir, daemon, err)
+		}
+		maps.Copy(sources, more)
+	}
+	return sources, nil
+}
+
+// treeSources reads the files below dir at ref, except Go test files.
+func treeSources(ref, dir string) (map[string]string, error) {
+	archive, err := git("archive", "--format=tar", ref, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +353,7 @@ func daemonSources(ref string) (map[string]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if file.Typeflag != tar.TypeReg || !strings.HasSuffix(file.Name, ".go") || strings.HasSuffix(file.Name, "_test.go") {
+		if file.Typeflag != tar.TypeReg || strings.HasSuffix(file.Name, "_test.go") {
 			continue
 		}
 		content, err := io.ReadAll(reader)
