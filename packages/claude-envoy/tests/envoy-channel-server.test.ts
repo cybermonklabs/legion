@@ -378,7 +378,7 @@ async function queueRunsDry(channel: ChannelSession, recordsClosed: boolean): Pr
     },
     openDelivery,
   )
-  if (recordsClosed) await expect(quiet).rejects.toThrow("aborted")
+  if (recordsClosed) await expect(quiet).rejects.toMatchObject({ name: "AbortError" })
   else await quiet
 }
 

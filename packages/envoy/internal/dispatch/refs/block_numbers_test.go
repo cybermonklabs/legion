@@ -165,7 +165,7 @@ func TestADocumentThatGrowsAtItsEndKeepsItsNumbers(t *testing.T) {
 		blocks  []storedNumber
 		entries int
 	}{
-		{"with half of the numbers free at the end", make([]storedNumber, 2000), 400},
+		{"with half of the numbers free at the end", make([]storedNumber, 2000), 600},
 		{"with the blocks spread over all numbers", wholeRange, 200},
 	} {
 		blocks := start.blocks
@@ -180,9 +180,13 @@ func TestBlocksAddedBeforeANewLastOneLeaveTheOthersTheirNumbers(t *testing.T) {
 	t.Parallel()
 	blocks, now := make([]storedNumber, 2000), time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	keepNumbers(t, "the first version", blocks)
-	for edit, added := range []struct{ blocks, before int }{{1, 0}, {6, 1}, {6, 1}, {1, 0}, {6, 1}, {6, 1}} {
-		joined := slices.Repeat([]storedNumber{{joined: now.Add(time.Duration(edit) * time.Second)}}, added.blocks)
-		blocks = slices.Insert(blocks, len(blocks)-added.before, joined...)
+	for edit := range 9 {
+		added, before := 6, 1
+		if edit == 0 {
+			added, before = 1, 0
+		}
+		joined := slices.Repeat([]storedNumber{{joined: now.Add(time.Duration(edit) * time.Second)}}, added)
+		blocks = slices.Insert(blocks, len(blocks)-before, joined...)
 		keepNumbers(t, fmt.Sprintf("edit %d", edit), blocks)
 	}
 }

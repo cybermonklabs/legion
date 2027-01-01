@@ -3,7 +3,7 @@
 # must fail: TestWithoutAReaderTheMailboxWaits
 --- a/packages/envoy/internal/catchup/chains/page.go
 +++ b/packages/envoy/internal/catchup/chains/page.go
-@@ -93,6 +93,9 @@
+@@ -111,6 +111,9 @@
  	if len(listed) == 0 {
  		return Run{Stop: Complete}
  	}
@@ -12,4 +12,4 @@
 +	}
  	q := from.question(s, listed, whole)
  	if from.old(listed[0]) {
- 		return w.ask(ctx, q)
+ 		return w.ask(ctx, q, listed[0])

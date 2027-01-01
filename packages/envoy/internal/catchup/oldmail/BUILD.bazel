@@ -39,6 +39,7 @@ go_test(
         "rig_test.go",
     ],
     embed = [":oldmail"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
