@@ -106,7 +106,11 @@ func guardedStampLocks(t *testing.T, stamp string) []string {
 
 func TestPrimaryKeyStampReadsPreservePredecessorLocks(t *testing.T) {
 	t.Parallel()
-	up := primaryKeyStampDefinitions(t, heldMigration(t, "migrations/20261231231143_primary_key_stamp_read.up.sql"))
+	sql, err := RowSecurityPrimaryKeyReadSQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := primaryKeyStampDefinitions(t, sql)
 	down := primaryKeyStampDefinitions(t, heldMigration(t, "migrations/20261231231143_primary_key_stamp_read.down.sql"))
 	if len(up) != 72 || len(down) != 72 {
 		t.Fatalf("expected 72 stamps in each direction, got %d up and %d down", len(up), len(down))
@@ -300,6 +304,10 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityRoleFailedSQL,
 		RowSecurityPrimaryKeyReadSQL,
 		RowSecurityUnseenReadersSQL,
+		checkInRowSecuritySQL,
+		RowSecurityCheckInEventsSQL,
+		RowSecurityInsertPassSQL,
+		RowSecurityKeyFillLeavesSQL,
 	} {
 		text, err := render()
 		if err != nil {
@@ -319,7 +327,18 @@ func generatedStatements(t *testing.T) []string {
 	for _, function := range onePlanFunctions {
 		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}
-	return statements
+	return onStandingTables(statements)
+}
+
+func onStandingTables(statements []string) []string {
+	return slices.DeleteFunc(statements, func(statement string) bool {
+		for name := range droppedTables {
+			if strings.Contains(statement, name) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func definitions(t *testing.T, tx pgx.Tx) map[string]string {

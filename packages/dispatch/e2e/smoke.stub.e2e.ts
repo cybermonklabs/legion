@@ -2,9 +2,9 @@
  *  returned by the fixture. The anonymous reader's row runs on the real stack in `smoke.e2e.ts`. */
 import { expect } from "@playwright/test";
 
-import { shellEndpoints } from "./stub/fixtures/endpoints/shell";
+import { shellEndpoints } from "./fake/endpoints/shell";
+import { person } from "./fake/world";
 import { fixtured } from "./stub/fixtures/fixtured";
-import { person } from "./stub/fixtures/world";
 
 const test = fixtured(shellEndpoints, { signedInAs: person("alice") });
 
