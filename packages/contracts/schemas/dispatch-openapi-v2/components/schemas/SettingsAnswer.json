@@ -5,7 +5,7 @@
       "additionalProperties": {
         "$ref": "#/components/schemas/MergeBotSetting"
       },
-      "description": "The stop of the merge bot's landings in each repository that the merge window serves in this Dispatch, by owner/name in lower case. Present where the read names include=merge_bot, and in the answer of a write of merge_bot; absent for a restricted member.",
+      "description": "The stop of the merge bot's landings by owner/name in lower case: where the read names include=merge_bot, in each repository that the merge window serves in this Dispatch; in the answer of a write of merge_bot, in each repository that the write names, as the write left it. Absent for a restricted member.",
       "type": "object"
     },
     "write_recipients": {
