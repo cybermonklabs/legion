@@ -157,9 +157,12 @@ func TestAnEditOfHalfADocumentKeepsItsReadingOfTheWhole(t *testing.T) {
 		edit         func(*testing.T, *Node)
 		whole        bool
 	}{
-		{"a row added to a table that is most of the document", "Before.\n\n" + table(400) + "After.\n", func(t *testing.T, doc *Node) { addRow(t, doc, 1) }, true},
+		{"a row added to a table that is most of the document", "Before.\n\n" + table(400) + "After.\n", func(t *testing.T, doc *Node) { addRow(t, doc, 1) }, false},
 		{"a paragraph added beside that table", "Before.\n\n" + table(400) + "After.\n", func(t *testing.T, doc *Node) {
 			doc.Children = append(doc.Children[:2:2], parsedDoc(t, "Added.\n").Children[0], doc.Children[2])
+		}, false},
+		{"another table in the place of that table", "Before.\n\n" + table(400) + "After.\n", func(t *testing.T, doc *Node) {
+			doc.Children[1] = parsedDoc(t, table(300)).Children[0]
 		}, true},
 		{"a row added to a small table of a long document", paragraphs + table(5), func(t *testing.T, doc *Node) { addRow(t, doc, len(doc.Children)-1) }, false},
 		{"a row added to the table of a short document", "Before.\n\n" + table(5), func(t *testing.T, doc *Node) { addRow(t, doc, 1) }, true},
