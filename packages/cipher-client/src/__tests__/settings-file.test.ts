@@ -76,10 +76,16 @@ test.each([
     "key this file does not take",
   ],
   [
-    "overlong line",
-    `AGENT_SECRETS_URL=https://broker.example/${CANARY}${"x".repeat(64 * 1024)}\n`,
+    "line as long as the file's bound",
+    `AGENT_SECRETS_URL=https://broker.example/${CANARY}`.padEnd(64 * 1024, "x"),
     "",
     "token too long",
+  ],
+  [
+    "file over its bound",
+    `AGENT_SECRETS_URL=https://broker.example/${CANARY}${"x".repeat(64 * 1024)}\n`,
+    "",
+    "is over 65536 bytes; nothing was read from it",
   ],
 ] as const)(
   "refuses a settings file with %s without printing its contents",

@@ -12,6 +12,7 @@ import {
   utimes,
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { readOpenedFile } from "./bounded-file";
 import { readErrorCode } from "./error-text";
 import { sleep } from "./token-client";
 import { LockHeldError } from "./token-errors";
@@ -80,7 +81,13 @@ async function look(path: string, what: string): Promise<Seen | null> {
   try {
     const stats = await handle.stat();
     const readable = stats.isFile() && stats.size <= DEVICE_LOGIN_MOST_BYTES;
-    seen = { stats, value: readable ? await handle.readFile("utf8").catch(() => "") : "" };
+    const value = readable
+      ? await readOpenedFile(handle, DEVICE_LOGIN_MOST_BYTES).then(
+          (data) => data.toString("utf8"),
+          () => ""
+        )
+      : "";
+    seen = { stats, value };
   } catch (error) {
     await handle.close().catch(() => {});
     throw new Error(`read ${what}: ${readErrorCode(error)}`);
