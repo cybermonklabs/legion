@@ -481,24 +481,28 @@ record_samples() {
 name=TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatch
 package=github.com/sjawhar/legion/daemon/internal/daemon
 run_arm() {
-  local arm=$1 pattern=$2 rc=0 cleanup_status=0 sample_status=0 output_status=0 final_status=0 database_status=0 log file
+  local arm=$1 pattern=$2 rc=0 relay_status=0 cleanup_status=0 sample_status=0 output_status=0 final_status=0 database_status=0
+  local log file relay relay_fd
   export SKEW_ARM=$arm SKEW_ARM_PRIVATE=$work/$arm SKEW_ARM_EVIDENCE=$evidence/$arm
   export DAEMON_DISPATCH_SKEW_PG_PREFIX="skew-live-${work##*.}-$arm"
   log=$SKEW_ARM_PRIVATE/script.log
   mkdir -p "$SKEW_ARM_EVIDENCE" "$SKEW_ARM_PRIVATE/tmp" "$SKEW_ARM_PRIVATE/out"
   step "arm-$arm-start"
   [[ $interrupted == false ]] || fail "$arm arm interrupted before startup"
+  exec {relay_fd}> >(relay_script_output "$evidence/timing.txt" 3>&1 >"$log")
+  relay=$!
   TMPDIR="$SKEW_ARM_PRIVATE/tmp" bash "$repo/scripts/e2e/daemon-dispatch-skew.sh" \
     --daemon-ref "$daemon" --dispatch-ref "$dispatch" --run "$pattern" --count 1 --out "$SKEW_ARM_PRIVATE/out" \
     --test-binary "$test_binary" --prebuilt-envoy "$work/envoy" \
-    >"$log" 2>&1 &
+    >&"$relay_fd" 2>&1 {relay_fd}>&- &
   child=$!
+  exec {relay_fd}>&-
   if [[ $arm == pass ]]; then sample_database "$child" & sampler=$!; fi
   wait "$child" || rc=$?
   while [[ $interrupted == true ]] && kill -0 "$child" 2>/dev/null; do wait "$child" || rc=$?; done
   child=''
-  { grep -E '^daemon-dispatch-skew: step [a-z-]+ ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z|UNKNOWN \(date exited [0-9]+\))$' "$log" ||
-    (($? == 1)); } >>"$evidence/timing.txt" || arm_error "cannot copy the $arm arm's step times from its script log to timing.txt"
+  wait "$relay" || relay_status=$?
+  while [[ $interrupted == true ]] && kill -0 "$relay" 2>/dev/null; do wait "$relay" || relay_status=$?; done
   step "arm-$arm-script-done"
   if [[ -n $sampler ]]; then wait "$sampler" || sample_status=$?; sampler=''; fi
 
@@ -510,8 +514,9 @@ run_arm() {
     if [[ -s $SKEW_ARM_EVIDENCE/$file ]]; then cat "$SKEW_ARM_EVIDENCE/$file"; fi
   done
   { grep -E '^(postgres .*max_connections [0-9]+|test DSN .+|wal_(lsn_before|lsn_after|bytes_during)_go_test=.*|SUMMARY .+|test binary exited .+|SKEW (PASS|FAIL.*)|skew-postgres: .+|daemon-dispatch-skew: .+)$' "$log" ||
-    (($? == 1)); } | sanitize_log || arm_error "cannot read the $arm arm's script log"
+    (($? == 1)); } | { grep -vE '^daemon-dispatch-skew: step ' || (($? == 1)); } | sanitize_log || arm_error "cannot read the $arm arm's script log"
   [[ $interrupted == false ]] || arm_error "$arm arm interrupted by SIGTERM or the Job deadline"
+  ((relay_status == 0)) || arm_error "cannot copy the $arm arm's step times to timing.txt or its output to its script log"
   ((cleanup_status == 0)) || arm_error "$arm arm cleanup checks failed"
   ((output_status == 0)) || arm_error "$arm arm could not keep its test binary output in go-failures.txt and test-binary-stderr.txt"
   [[ -s $SKEW_ARM_PRIVATE/container ]] || arm_error "$arm arm did not verify a running Postgres container"

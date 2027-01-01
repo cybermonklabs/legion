@@ -6,6 +6,20 @@ sanitize_log() {
   LC_ALL=C sed -E 's#(postgres(ql)?://[^/@:]+):[^/@]+@#\1:[redacted]@#g; s/[[:xdigit:]]{32}/[redacted]/g'
 }
 
+relay_script_output() {
+  local timing=$1 line status=0
+  local form='^daemon-dispatch-skew: step ([a-z-]+) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z|UNKNOWN \(date exited [0-9]+\))$'
+  trap '' INT TERM HUP
+  while IFS= read -r line || [[ -n $line ]]; do
+    printf '%s\n' "$line" || status=1
+    [[ $line =~ $form ]] || continue
+    printf '%s\n' "$line" >&3 || status=1
+    printf '%s\n' "$line" 2>/dev/null >>"$timing" ||
+      { echo "daemon-dispatch-skew live: cannot write the step ${BASH_REMATCH[1]} to timing.txt" >&2; status=1; }
+  done
+  return "$status"
+}
+
 import_skew_pack() {
   local source=$1 repo=$2 pack=$3 commit=$4 tree=$5 sources=$6
   [[ $source == daemon || $source == dispatch ]] || fail "no pack is named $source-pack"

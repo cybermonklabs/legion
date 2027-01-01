@@ -184,7 +184,7 @@ The labels, in order, are `local-start`, once the arguments are checked;
 `tests-done`, once the tests have ended;
 and `cleanup-start` and `cleanup-done`, around the cleanup at exit, before its last `SKEW FAIL (exit <n>)` line.
 A run in a build Job, and a run that refuses its arguments, prints only the two cleanup lines.
-[The launcher](daemon-dispatch-skew-live.md#step-times) copies these lines to its test log and its `timing.txt`.
+[The launcher](daemon-dispatch-skew-live.md#step-times) passes each of these lines on to its test log and its `timing.txt` as the script prints it.
 `//scripts:daemon_dispatch_skew_test` checks that a passing group run prints the nine lines in that order, with times in order.
 
 ## Selector regression fixture

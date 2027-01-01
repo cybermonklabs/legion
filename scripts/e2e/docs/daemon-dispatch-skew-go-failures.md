@@ -19,7 +19,8 @@ The record first has one line for each failure:
 
 - when `<go-test.json>` exists, `FAILED package <package>` for each failed package, with `, at the build of <import path>` when its `fail` event names its `FailedBuild`, and `FAILED build of <import path>` for each `build-fail` event.
 
-With status 0 the record has no other line: a test's output can hold any line, go's `FAIL` summary lines included, and the package passed.
+With status 0 the record has no line for a package from the script's log: a test's output can hold any line, go's `FAIL` summary lines included, and the package passed.
+A failed test still has its `RESULT` line and its block below.
 
 With any other status, or `UNKNOWN`, the tested package must be in the record.
 When the events hold no terminal event of it (`pass`, `fail` or `skip` with no `Test`), as when the stream stopped early or there is no events file:

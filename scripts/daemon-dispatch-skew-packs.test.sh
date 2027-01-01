@@ -437,6 +437,66 @@ wal refused ceiling 23709872
 wal refused ceiling 'UNKNOWN (psql exited 2)'
 wal refused ceiling ''
 
+relay=$work/relay
+mkdir -p "$relay/timing-dir"
+cat >"$relay/script.sh" <<'BASH'
+#!/usr/bin/env bash
+echo 'go: downloading example.com/m v1.0.0'
+echo 'daemon-dispatch-skew: step local-start 2027-01-01T00:00:00.000Z'
+echo 'daemon-dispatch-skew: step no-time'
+echo 'daemon-dispatch-skew: step omp-done UNKNOWN (date exited 1)' >&2
+while [[ ! -e $RELAY_RELEASE ]]; do sleep 0.05; done
+printf 'daemon-dispatch-skew: step cleanup-done 2027-01-01T00:00:01.000Z'
+BASH
+relay_early=$'daemon-dispatch-skew: step local-start 2027-01-01T00:00:00.000Z\ndaemon-dispatch-skew: step omp-done UNKNOWN (date exited 1)'
+relay_steps=$relay_early$'\ndaemon-dispatch-skew: step cleanup-done 2027-01-01T00:00:01.000Z'
+relay_case() {
+  local timing=$1 want=$2 stderr
+  rm -rf -- "$relay/release" "$relay/test.log" "$relay/script.log" "$relay/stderr" "$relay/timing.txt" "$relay/status"
+  (
+    # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
+    fail() { printf 'fail: %s\n' "$*"; exit 1; }
+    # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
+    source "$live_go"
+    relayed() {
+      [[ -f $relay/test.log && $(<"$relay/test.log") == "$relay_early" ]] &&
+        { [[ -d $timing ]] || [[ -f $timing && $(<"$timing") == "$relay_early" ]]; }
+    }
+    exec {fd}> >(relay_script_output "$timing" 3>"$relay/test.log" >"$relay/script.log" 2>"$relay/stderr")
+    pid=$!
+    RELAY_RELEASE=$relay/release bash "$relay/script.sh" >&"$fd" 2>&1 {fd}>&- &
+    script=$!
+    exec {fd}>&-
+    for ((tries = 0; tries < 200; tries++)); do
+      ! relayed || break
+      sleep 0.05
+    done
+    relayed || { printf 'the relay did not pass the step lines on while the script still ran:\n' >&2; cat "$relay/test.log" >&2; exit 1; }
+    kill -TERM "$pid"
+    touch "$relay/release"
+    wait "$script"
+    status=0
+    wait "$pid" || status=$?
+    printf '%s\n' "$status" >"$relay/status"
+  ) || { echo "the step relay fixture failed with timing.txt at $timing" >&2; exit 1; }
+  [[ $(<"$relay/status") == "$want" ]] || { echo "the relay exited $(<"$relay/status"), want $want, with timing.txt at $timing" >&2; exit 1; }
+  [[ $(<"$relay/script.log") == $'go: downloading example.com/m v1.0.0\ndaemon-dispatch-skew: step local-start 2027-01-01T00:00:00.000Z\ndaemon-dispatch-skew: step no-time\ndaemon-dispatch-skew: step omp-done UNKNOWN (date exited 1)\ndaemon-dispatch-skew: step cleanup-done 2027-01-01T00:00:01.000Z' ]] ||
+    { echo 'the script log lacks a line of the script, or holds them out of order:' >&2; cat "$relay/script.log" >&2; exit 1; }
+  [[ $(<"$relay/test.log") == "$relay_steps" ]] ||
+    { echo 'the test log holds other lines than the three step lines after SIGTERM to the relay:' >&2; cat "$relay/test.log" >&2; exit 1; }
+  stderr=$(<"$relay/stderr")
+  if [[ $want == 0 ]]; then
+    [[ $(<"$timing") == "$relay_steps" && -z $stderr ]] ||
+      { echo 'timing.txt holds other lines than the three step lines, or the relay printed an error:' >&2; cat "$timing" "$relay/stderr" >&2; exit 1; }
+  else
+    [[ $stderr == $'daemon-dispatch-skew live: cannot write the step local-start to timing.txt\ndaemon-dispatch-skew live: cannot write the step omp-done to timing.txt\ndaemon-dispatch-skew live: cannot write the step cleanup-done to timing.txt' ]] ||
+      { printf 'the relay did not name each step it could not write to timing.txt:\n%s\n' "$stderr" >&2; exit 1; }
+  fi
+  printf 'step relay with timing.txt at %s: exit %s; test log:\n%s\n' "${timing#"$relay"/}" "$want" "$(<"$relay/test.log")"
+}
+relay_case "$relay/timing.txt" 0
+relay_case "$relay/timing-dir" 1
+
 sampler=$work/sampler
 mkdir -p "$sampler/bin" "$sampler/evidence" "$sampler/private"
 cat >"$sampler/bin/psql" <<'BASH'
@@ -591,8 +651,6 @@ skew_build() {
     git -C "$work/build" -c advice.detachedHead=false checkout -q "$mod_commit" || return 1
   (go_env "$name" "$proxy" && cd "$work/build/app" && GOFLAGS='-modcacherw -mod=readonly' "$go" build -o "$work/build/app.bin" .)
 }
-# GOPROXY of two trees: the first lacks the pinned version, so go falls back to the second, the pack's
-# own tree, which the build action names alone.
 skew_build pack "file://$work/main-like,file://$work/modtree" ||
   { echo 'the pack did not build from its own module tree' >&2; exit 1; }
 # Control: main's tree alone, as the skew test read it before.
@@ -783,6 +841,7 @@ printf 'skew launcher fixture: refused a Docker that is not the test Docker, a c
 printf 'skew event filter fixture: kept the one passing event of the named test in %s, and refused the same event in another package, events in two packages, an event with no package, a failed event and a subtest event alone\n' "$event_package"
 printf 'skew failure record fixture: listed a setup failure, a build failure and a package that failed with no failed test, each with its go output, kept the failed test block, printed nothing for a passing run or for a package that printed FAIL lines and passed, kept the FAIL line of a stream cut before its fail event, kept the FAIL line of the script log of run 3 with no events file, an empty one or one of text alone, started each record with one line for each failure, kept the first and last 30 lines of each long block, kept the FAIL line of the tested package in a killed run after a copied go test exited 0, printed nothing for a summary line alone at exit 0, listed no path but the tested package outside a test block, and named exit 2 with no terminal event\n'
 printf 'skew launcher Go fixture: imported a pack at its pin and refused a pack of another commit; kept a go-failures.txt that starts with the setup failure from the events, a test-binary-stderr.txt with no download line and no password, the first 400 lines and a count of a longer record, the exit status or UNKNOWN in test-binary.exit, a WAL floor that refuses a pass arm under 10 MiB, 105568 and 0 bytes among them, and a WAL ceiling that refuses a failure arm over 1 MiB, 23709872 bytes among them\n'
+printf 'skew step relay fixture: passed each step line of a running script on to the test log and timing.txt before the script went on, went on after SIGTERM until the script ended, kept every line in the script log, the last one without a newline too, and with timing.txt a directory still printed each step line to the test log, named each step it could not write and exited 1\n'
 printf 'skew pack fetch fixture: fetched a commit by its ID into a pack that the import accepts and a files.tar of the modules it pins, the same bytes twice; refused an absent ID, a root tree that is not the pinned tree, and a go.sum that does not match, with no output; a copy without its own tree check failed the test\n'
 printf 'skew build fixture: built a Dispatch-shaped pack from its own files.tar with a record of its kind, commit, command, unchanged sums, testhooks, vcs.revision and sha256; refused a main-like files.tar with go naming example.com/skewdep, a build that wrote go.work.sum with exit 3, and a module archive of another commit, with no output; the launcher kept the record, refused a swapped binary by sha256 and a record of another commit; a launcher without its sha256 comparison failed the test\n'
 printf 'skew pack modules fixture: took go.work, go.work.sum and the used module go.mod and go.sum from a pack commit, skipping a go.mod outside go.work; built it from that tree behind one that lacks the pinned version; failed from the main-like tree alone with v1.2.0.mod: no such file or directory; refused a go.sum that does not match the download at its pin; refused a commit with no go.work, a pack of two commits, a pack that lacks a blob of its commit, a pack of another commit than the pinned one and a pack whose commit has another tree than the pinned one, before any download; refused a go command that is not an absolute path to an executable file named go\n'

@@ -42,6 +42,8 @@ It also calls the functions of `daemon-dispatch-skew-live-go.sh` that the launch
 It checks that `import_skew_pack` imports a pack at its pin and refuses a pack of another commit by name.
 It checks that `keep_go_output` writes the exit status from the script's status file to the arm's `test-binary.exit`, or `UNKNOWN` when the script wrote none, a `go-failures.txt` that starts with the setup failure from the events, a `test-binary-stderr.txt` with no `go: downloading` line and no password, and, for 20 failed builds, the record's first 400 lines and a line that counts the rest.
 It checks that `wal_floor` accepts a pass arm of at least 10485760 bytes of WAL and refuses less, 105568 and 0 among them, that `wal_ceiling` accepts a failure arm of at most 1048576 bytes and refuses more, 23709872 among them, and that both refuse a reading that is not a count.
+It checks that `relay_script_output` passes each step line of a running stand-in script on to the test log and `timing.txt` before the script goes on, goes on after SIGTERM until the script ends, and keeps every line in the script log, the last one without a newline too;
+with `timing.txt` a directory, it still prints each step line to the test log, names each step it could not write, and exits 1.
 It checks that `check_build_record` accepts a fixture binary beside its record and refuses a changed binary by its sha256 and a record of another commit, as [the build script's page](daemon-dispatch-skew-build.md) describes.
 The launcher passes `keep_go_output` the script's `test-binary.exit`, `test-binary.json` and `test-binary.stderr.log`, and calls `failure_arm_rejected` with the name `test-binary`, so it reads the script's `test-binary.exit` and `test-binary.json`;
 `//scripts:daemon_dispatch_skew_test` runs `failure_arm_rejected` with that name on the skew script's own files.
@@ -83,9 +85,11 @@ Each step runs from the line before it to its own line.
 - `arm-<arm>-start`: the arm's directories exist and the skew script starts.
 
 - The skew script's own lines, `daemon-dispatch-skew: step <label> <time>`, as [its page](daemon-dispatch-skew.md#step-times) lists them.
-  The launcher copies them from the script's log to `timing.txt` when the script exits, also after a signal, and prints them with the script's other summary lines, whose pattern `daemon-dispatch-skew: .+` they match.
+  The script's output goes through `relay_script_output` of `daemon-dispatch-skew-live-go.sh`, which writes each line to the arm's private script log and, as each step line comes, prints it to the test log and appends it to `timing.txt`.
+  The relay ignores SIGTERM, SIGINT and SIGHUP, so the step lines of a cleanup after a signal get through until the script exits, or until the SIGKILL of [Signals](#signals) stops the group, and a deadline keeps each line printed before it.
+  A step line that the relay cannot append to `timing.txt` is in the test log all the same; the relay names it, and the arm fails.
 
-- `arm-<arm>-script-done`: the skew script has exited and its step lines are in `timing.txt`.
+- `arm-<arm>-script-done`: the skew script has exited and the relay has passed on its last line.
 
 - `arm-<arm>-done`: the arm's checks have passed; the WAL bound follows.
 
@@ -154,7 +158,7 @@ It then checks that the arm left nothing behind, and writes what it found to `cl
 
 A Docker listing that fails is UNKNOWN, and so is an arm in which the script never handed `skew-postgres` an env file;
 either fails the arm.
-The launcher prints the arm's evidence files and the script's summary lines to the test log.
+The launcher prints the arm's evidence files and the script's summary lines other than its step lines, which the relay printed as they came, to the test log.
 
 ## The pass decision
 
