@@ -1,10 +1,19 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { screen, within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { buildReferencePath } from "../../refs/routes";
-import { flush, openBar, planRowElement, planSeen, runOf, ticks } from "./plan-bar-fixture";
+import {
+  flush,
+  openBar,
+  planFoot,
+  planRowElement,
+  planSeen,
+  runOf,
+  runView,
+  ticks,
+} from "./plan-bar-fixture";
 import { changePlan, newIssueCall, planRow } from "./plan-fixture";
 import { resetKeptRun } from "./run-store";
 
@@ -196,6 +205,25 @@ test("Discard on a waiting plan sends the discard and tells that nothing changed
     expect(plan().textContent).toContain("Discarded. Nothing changed.");
     expect(plan().textContent).not.toMatch(/reject/iu);
   } finally {
+    bar.restore();
+  }
+});
+
+test("a control scrolled or tabbed to stops above the waiting plan's foot, which sticks to the bottom of the view", async () => {
+  const footHeight = 61;
+  const spy = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const height = this.hasAttribute("data-plan-foot") ? footHeight : 0;
+    return { bottom: height, height, left: 0, right: 0, top: 0, width: 0, x: 0, y: 0 } as DOMRect;
+  });
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan([planRow(0), planRow(1)]));
+    expect(planFoot()).not.toBeNull();
+    expect(runView().style.scrollPaddingBottom).toBe("85px");
+  } finally {
+    spy.mockRestore();
     bar.restore();
   }
 });

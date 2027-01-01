@@ -295,7 +295,9 @@ test("an approval refused for the sign-in shows Dispatch's own sentence, and Sta
     expect(screen.queryByRole("button", { name: "Leave this run" })).toBeNull();
     await bar.user.click(screen.getByRole("button", { name: "Start over" }));
     await flush();
-    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state")).toEqual([{ state: "stopped" }]);
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state")).toEqual([
+      { reason: "superseded", state: "stopped" },
+    ]);
     expect(
       bar.sent
         .filter((one) => one.method === "POST" && one.path === "/api/v2/going-runs")

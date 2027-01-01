@@ -9,8 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -178,5 +180,29 @@ func TestACommandBarBlockEditRowShowsTheTextOfEachBlockBeforeIt(t *testing.T) {
 		!slices.Equal(was(approved.Rows[0]), want) {
 		t.Fatalf("the approval of an unchanged document left the plan %s with its row %s showing was %s; want it approved, still showing %+v",
 			approved.State, approved.Rows[0].State, approved.Rows[0].Was, want)
+	}
+}
+
+func TestACommandBarBlockEditOfADocumentThatChangedSinceItsPlanChangesNothingAndSaysToAskAgain(t *testing.T) {
+	t.Parallel()
+	f := newCommandDocument(t)
+	path, client := f.Propose(t, testserver.CommandDocumentWords, f.EditChange(t))
+	plan := f.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve the block edit", f.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	elsewhere := apitest.DispatchRequest(t, f.Alice, http.MethodPost, "/api/v2/artifacts/"+f.Artifact+"/block-edits", map[string]any{
+		"version": 1, "edits": []map[string]string{{"block": f.Blocks[3].ID, "markdown": "Keep the tide notice by the gate."}}}, "")
+	apitest.RequireCommandStatus(t, "edit the document outside the bar", elsewhere, http.StatusOK)
+	moved := f.Document(t)
+	if moved.Version == 1 {
+		t.Fatalf("control: the edit outside the bar left the document at version 1: %+v", moved)
+	}
+	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+	row := run.Rows[0]
+	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+		Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	f.RequireDocument(t, "after the bar sent the edit it planned on version 1", moved)
+	if got := f.ReadPlan(t, path).Rows[0]; got.State != "failed" || got.Reason != core.GoingDocumentMovedWordsForTest {
+		t.Fatalf("the edit planned before the document changed left its row %s saying %q (the call answered %d %s, %v), want failed saying %q",
+			got.State, got.Reason, answer.Status, answer.Body, err, core.GoingDocumentMovedWordsForTest)
 	}
 }

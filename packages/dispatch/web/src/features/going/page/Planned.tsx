@@ -62,7 +62,11 @@ function ChangesOf({ plan, row }: { readonly plan: ChangePlan; readonly row: Pla
   const view = rowView(row, plan, NO_EDITS);
   const lines = view.changes.length === 0 ? [undefined] : view.changes;
   return (
-    <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+    <span
+      className={`inline-flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 rounded-md border border-dashed px-2 py-0.5 ${selectedCardBorder}`}
+      data-planned-row={row.row}
+    >
+      <span className="shrink-0 text-xs font-semibold">Planned</span>
       {lines.map((change, at) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a row's change lines are drawn once from the plan and never reorder
         <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1" key={at}>
@@ -202,6 +206,7 @@ export function PlannedDocument({ artifact }: { readonly artifact: string }): Re
       className={`flex flex-col gap-2 rounded-lg border border-dashed p-3 text-sm ${selectedCardBorder}`}
       data-testid="going-planned-document"
     >
+      <span className="text-xs font-semibold">Planned</span>
       {rows.map((row) => {
         const view = rowView(row, plan, NO_EDITS);
         return (
