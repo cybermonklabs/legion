@@ -3,6 +3,7 @@ package envoytools_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/envoytools"
 	"github.com/sjawhar/envoy/envoytools/envoytoolstest"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func callWithoutArguments(t *testing.T, options envoytools.Options, name string) (string, bool) {
@@ -129,6 +131,54 @@ func TestAKeptSendGivesItsKeptResult(t *testing.T) {
 		if !failed || !strings.HasPrefix(text, "INVALID_ANSWER: ") || !strings.Contains(text, "\nApplied: answer_lost\n") {
 			t.Errorf("a kept message whose receipt is %s: %q (error %t); want INVALID_ANSWER with its answer lost", body, text, failed)
 		}
+	}
+}
+
+func liveValues(path string, value any) []string {
+	switch v := value.(type) {
+	case map[string]any:
+		var out []string
+		for key, member := range v {
+			out = append(out, liveValues(path+"/"+key, member)...)
+		}
+		return out
+	case []any:
+		var out []string
+		for i, item := range v {
+			out = append(out, liveValues(fmt.Sprintf("%s/%d", path, i), item)...)
+		}
+		return out
+	case string:
+		if v == listenerwire.SessionLive {
+			return []string{path}
+		}
+	}
+	return nil
+}
+
+func TestAKeptSendNamesNoLiveRecipient(t *testing.T) {
+	if got := liveValues("", map[string]any{"a": []any{"x", map[string]any{"b": listenerwire.SessionLive}}}); !slices.Equal(got, []string{"/a/1/b"}) {
+		t.Fatalf("control: the search for a live value found %v in a value that holds one at /a/1/b", got)
+	}
+	answer, err := json.Marshal(listenerwire.KeptSendResponse{Envelope: listenerwire.Envelope{EventID: "e-9"}, Recipient: sessionB, Kept: true, KeptUntil: 1798696800000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Status: http.StatusAccepted, Body: string(answer)})
+	text := succeed(t, open(t, r), "envoy_send", map[string]any{"session_id": sessionB, "message": "hi"})
+	result := decoded(t, []byte(text))
+	if result["state"] != "kept" || result["kept_until"] != float64(1798696800000) {
+		t.Errorf("%s; want state kept and the kept_until of the listener's 202 answer (row P7)", text)
+	}
+	if state, named := result["recipient_state"]; named && state == listenerwire.SessionLive {
+		t.Errorf("%s gives recipient_state %v, which row P7 says a 202 answer never gives", text, state)
+	}
+	if found := liveValues("", result); len(found) != 0 {
+		t.Errorf("%s holds the value %q at %v; a 202 answer names no live session (row P7)", text, listenerwire.SessionLive, found)
+	}
+	if strings.Contains(text, "("+listenerwire.SessionLive+")") {
+		t.Errorf("%s holds today's text (%s), which row P7 replaces", text, listenerwire.SessionLive)
 	}
 }
 
