@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -119,6 +120,7 @@ func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, sub
 func inHolderTransactionUnderSchema(ctx context.Context, deps Deps, instance uuid.UUID, subject string, write func(context.Context, pgx.Tx) (holderWrite, error)) error {
 	var written holderWrite
 	var fenced pgx.Tx
+	var committed time.Time
 	err := deps.Store.Pool.InBackground(ctx, store.BackgroundStep{
 		Name: "role-copies", Subject: subject,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
@@ -147,7 +149,9 @@ func inHolderTransactionUnderSchema(ctx context.Context, deps Deps, instance uui
 				return nil
 			}
 			if written.commitComment != nil {
-				return written.commitComment(ctx, keepHold)
+				var err error
+				committed, err = written.commitComment(ctx, keepHold)
+				return err
 			}
 			if err := keepHold(ctx, fenced); err != nil {
 				return err
@@ -158,9 +162,7 @@ func inHolderTransactionUnderSchema(ctx context.Context, deps Deps, instance uui
 	if err != nil {
 		return err
 	}
-	for _, event := range written.appended {
-		deps.Broker.Publish(event)
-	}
+	deps.Broker.PublishAt(committed, written.appended...)
 	return nil
 }
 
@@ -333,7 +335,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		case forward.skip != "":
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
 		case held.pastRoleLimit(deps.now()):
-			cannot = append(cannot, cannotKeep{held: held, tell: rolesend.TellCopyPastLimit})
+			cannot = append(cannot, cannotKeep{held: held, tell: rolesend.TellCopyPastLimit, logged: errPastRoleLimit.Error()})
 		case forward.err != nil:
 			deps.countRoleForwardHeld(forward.heldState)
 			slog.Info("dispatch outbox: an expired copy waits for its role's holder",
@@ -394,7 +396,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 				return rolesend.TellCopyAnswer(doubt, answer)
 			}})
 		case sendPastLimit:
-			cannot = append(cannot, cannotKeep{held: item.held, tell: rolesend.TellCopyPastLimit})
+			cannot = append(cannot, cannotKeep{held: item.held, tell: rolesend.TellCopyPastLimit, logged: errPastRoleLimit.Error()})
 		case sendReleased:
 			release(item.held, verdict.delay, item.forward.failedTry(err))
 		default:
@@ -405,11 +407,12 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 }
 
 type cannotKeep struct {
-	held expiredCopy
-	tell tellCopy
+	held   expiredCopy
+	tell   tellCopy
+	logged string
 }
 
-func (c cannotKeep) why() string { return c.tell(false, "").Why }
+func (c cannotKeep) why() string { return cmp.Or(c.logged, c.tell(false, "").Why) }
 
 func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder string) (event *batchEvent, taken bool, err error) {
 	read, err := readEvents(ctx, deps, []int64{held.eventID})

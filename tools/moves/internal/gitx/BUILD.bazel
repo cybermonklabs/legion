@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "gitx",
     srcs = [
+        "edit_tree.go",
         "gitx.go",
         "patch.go",
         "patch_merge.go",

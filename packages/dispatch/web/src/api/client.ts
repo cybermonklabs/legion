@@ -539,6 +539,10 @@ export function isMissingOrForbidden(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 403 || error.status === 404);
 }
 
+export function isInvalidQuery(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 400 && error.code === "INVALID_QUERY";
+}
+
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
@@ -1127,7 +1131,7 @@ function watchBody(
   });
 }
 
-function statesOfList(
+export function statesOfList(
   agents: readonly Agent[],
   sessions: readonly string[],
   roles: readonly string[]
@@ -1147,6 +1151,7 @@ function statesOfList(
         capabilities: agent.capabilities,
         dir: agent.dir,
         ...(agent.from_record === undefined ? {} : { from_record: agent.from_record }),
+        ...(agent.held_messages === undefined ? {} : { held_messages: agent.held_messages }),
         host: agent.host,
         last_seen: unresponsive ? agent.last_seen : null,
         machine_id: agent.machine_id,
@@ -1271,7 +1276,7 @@ export class DispatchApiClient {
     const stop = new AbortController();
     const asking = AbortSignal.any([request, stop.signal]);
     const everyMs = limit / 4;
-    const path = routeUrl("/api/v1/request-keys/{key}/received", { key });
+    const path = routeUrl("/api/v2/request-keys/{key}/received", { key });
     void (async () => {
       let earlier: { readonly received: number; readonly at: number } | undefined;
       for (;;) {
@@ -1290,7 +1295,7 @@ export class DispatchApiClient {
             signal: AbortSignal.any([asking, AbortSignal.timeout(everyMs)]),
           });
           if (response.ok) {
-            const answer: Json200<Op<"/api/v1/request-keys/{key}/received", "get">> =
+            const answer: Json200<Op<"/api/v2/request-keys/{key}/received", "get">> =
               await response.json();
             received = answer.received;
           }
@@ -1831,15 +1836,6 @@ export class DispatchApiClient {
 
   getProjectLabels(key: string) {
     return this.read("/api/v2/projects/{key}/labels", { key });
-  }
-
-  listProjectPlans(key: string, offset: number, signal?: AbortSignal) {
-    return this.read(
-      "/api/v2/projects/{key}/plans",
-      { key },
-      { offset },
-      { signal, cache: "no-store" }
-    );
   }
 
   getSessionAskCounts() {
