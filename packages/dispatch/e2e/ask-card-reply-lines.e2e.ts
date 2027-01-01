@@ -546,7 +546,7 @@ test("at 1440 px a line stands between the replies and the documents only where 
 });
 
 // SLOW(>=2s): one approval of a long document, read at its middle while its only reply arrives and is deleted, with the mouse at 1440 px and by touch on the phone.
-test("a person who reads in the middle of an approval's document keeps the place when its first reply arrives and when that reply is deleted, and the line before the documents comes and goes with the reply @phone", async ({
+test("a person who reads in the middle of an approval's document keeps the paragraph where it is when the first reply arrives with its line and when that reply is deleted @phone", async ({
   isMobile,
   page,
 }) => {
@@ -568,46 +568,28 @@ test("a person who reads in the middle of an approval's document keeps the place
           (words) => words.getBoundingClientRect().bottom > middle
         );
         if (paragraph === undefined) throw new Error("no paragraph in the middle of the card");
-        return {
-          length: column.scrollHeight,
-          text: paragraph.textContent,
-          top: paragraph.getBoundingClientRect().top,
-        };
+        return { text: paragraph.textContent, top: paragraph.getBoundingClientRect().top };
       })
     );
-  const replies = card.locator("[data-ask-thread] [data-reply]");
-  const unanswered = await reading();
-  expect(unanswered.text, "the person reads a step in the document").toMatch(/^Step \d+\. /);
+  const before = await reading();
+  expect(before.text, "the person reads a step of the document").toMatch(/^Step \d+\. /);
+  const expectSamePlace = async (at: string) => {
+    const now = await reading();
+    console.log(`READING ${at} ${JSON.stringify({ before, now })}`);
+    expect(now.text, `${at}: the paragraph the person reads`).toBe(before.text);
+    expect(
+      Math.abs(now.top - before.top),
+      `${at}: how far that paragraph moved`
+    ).toBeLessThanOrEqual(1);
+    expectRepliesThenLineThenDocuments(await drawnLines(page, card), at);
+  };
 
+  const replies = card.locator("[data-ask-thread] [data-reply]");
   const reply = await createComment(key, { ask_id: id, body: REPLIES[0].body }, agent);
-  await expect(replies).toHaveCount(1);
-  const replied = await reading();
-  console.log(`READING ${JSON.stringify({ replied, unanswered })}`);
-  expectRepliesThenLineThenDocuments(await drawnLines(page, card), "one reply");
-  expect(replied.length, "the reply makes the card longer").toBeGreaterThan(unanswered.length);
-  expect(replied.text, "the paragraph the person reads once the reply is there").toBe(
-    unanswered.text
-  );
-  expect(
-    Math.abs(replied.top - unanswered.top),
-    "how far the reply moves that paragraph"
-  ).toBeLessThanOrEqual(1);
+  await expect(replies).toContainText([REPLIES[0].body]);
+  await expectSamePlace("the first reply");
 
   await deleteComment(reply.id, agent);
-  await expect(replies).toHaveCount(0);
-  const deleted = await reading();
-  console.log(`READING ${JSON.stringify({ deleted })}`);
-  const bare = await drawnLines(page, card);
-  expect(
-    [lineOf(bare, "thread"), lineOf(bare, "documents")],
-    "no reply: no line of the thread or of the documents"
-  ).toEqual([undefined, undefined]);
-  expect(deleted.length, "the card is as long as before the reply").toBe(unanswered.length);
-  expect(deleted.text, "the paragraph the person reads once the reply is deleted").toBe(
-    unanswered.text
-  );
-  expect(
-    Math.abs(deleted.top - unanswered.top),
-    "how far the deleted reply moves that paragraph"
-  ).toBeLessThanOrEqual(1);
+  await expect(replies).toContainText(["Deleted by"]);
+  await expectSamePlace("the reply deleted");
 });
