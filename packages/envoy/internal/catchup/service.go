@@ -6,6 +6,8 @@
 // An operator asks by report how the mail of a session stands, has handled mail go out again by give_again, and puts a
 // wrong place right by set_place. These calls are answered below the operator's own reply address alone, and share few
 // places, so that they keep no session waiting. A report comes also while the service may give out no mail, and says why.
+// The tool that moves a session back to the old path ends its list by move_end, and hears what of its mail stays here.
+// It is answered below its own reply address alone.
 //
 // It uses two logins. The answering one takes the calls and answers them, and has no right on any
 // store. The storage one reads and writes, and can answer nobody. Where the streams stand on two sets of

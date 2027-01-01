@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"strconv"
 	"testing"
 )
@@ -48,11 +47,12 @@ func TestWriterRejectsIdentityOverrideOnReplay(t *testing.T) {
 	checkResult(t, fixtureCase{"different App", 3, "--merge-bot-app-id"}, code, text)
 }
 
-func TestWriterLiveRequiresIdentity(t *testing.T) {
+func TestWriterReplayRejectsADifferentRef(t *testing.T) {
 	t.Parallel()
-	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"writer", "--repo", "example/gadgets", "--day", "2026-12-22"}, &stdout, &stderr)
-	checkResult(t, fixtureCase{"missing live identity", 2, "--ruleset-id"}, code, stdout.String()+stderr.String())
+	r := readFixture[writerRecord](t, "writer", "day-pass")
+	code, text := runWriter(t, r, "--main-ref=HEAD@{10 minutes ago}")
+	t.Logf("exit %d: %s", code, text)
+	checkResult(t, fixtureCase{"different ref", 3, `UNKNOWN: --main-ref="HEAD@{10 minutes ago}" differs from recorded "origin/main"`}, code, text)
 }
 
 // TestWriterLegacyDayReplay replays a record from before the writer target was recorded: the day
@@ -67,7 +67,7 @@ func TestWriterLegacyDayReplay(t *testing.T) {
 		text  string
 	}{
 		{"flags supply the target", writerTargetFlags(legionWriter), 0, legionWriter.Branch + ": 3 commits on 2026-12-22"},
-		{"no flags", nil, 3, "the record holds no writer target, so its replay needs --branch, --ruleset-id, --merge-bot-app-id, --merge-bot-check, --bot-login and --bot-user-id"},
+		{"no flags", nil, 3, "the record holds no writer target, so its replay needs --branch, --ruleset-id, --merge-bot-app-id and --merge-bot-check"},
 		{"flags stop at the ruleset", []string{"--branch", legionWriter.Branch, "--ruleset-id", strconv.FormatInt(legionWriter.RulesetID, 10)}, 3, "--merge-bot-app-id must be a positive GitHub App ID"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
