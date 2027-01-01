@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: user-event has no form for a turn of the wheel
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
@@ -219,7 +218,9 @@ const readerMoves: readonly (readonly [
   [
     "turns the wheel",
     async (_user, list) => {
-      fireEvent.wheel(list, { deltaY: 120 });
+      act(() => {
+        list.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 120 }));
+      });
     },
   ],
   ["touches the list", (user, list) => user.pointer({ keys: "[TouchA]", target: list })],
