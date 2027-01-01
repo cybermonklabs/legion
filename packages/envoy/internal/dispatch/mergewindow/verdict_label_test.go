@@ -181,8 +181,6 @@ func TestMergeWindowPeerReadKeepsHeldLabel(t *testing.T) {
 	r.requireHeld(t, "confirmed hold", 2, 1)
 	requireWrites(t, "confirmed hold", labels, "add "+mergewindowtest.Repo+" #2")
 
-	// #1 moves to a head that still edits s.txt, and the git worker gives no verdict for it: #1's
-	// conflict with main is unread, so whether #1 holds #2 is a peer read.
 	next := r.h.Commit(holder, "#1 edits s.txt again", map[string]string{"s.txt": "#1 again\n"})
 	r.h.Push(1, next)
 	r.h.Settle(1, next)

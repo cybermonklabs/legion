@@ -563,8 +563,6 @@ func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
 				if o := p.GitHubReadiness; o != nil && p.BaseRef == s.DefaultBranch {
 					o.ReadAt = stamp
 					o.Base = g.main
-					// The window's pass at the new main asks the git worker again, as the reader
-					// reads GitHub's facts again: each member's answer is at the main it lands on.
 					mergewindowtest.SetGitClean(p, g.main)
 				}
 			}
@@ -574,12 +572,6 @@ func (r *stagingRig) landSteps(t *testing.T, g *landingGitHub, n int) {
 			if _, err := r.p.Exec(t.Context(), `update merge_window_passes set completed=$2 where repo=$1`, r.group.Repo, e.InputFingerprint); err != nil {
 				t.Fatal(err)
 			}
-			// The window's repository row follows the push of main as the window applies a push
-			// that is no force push (delivery's recordWindowPush): base_sha moves from the main the
-			// row holds to the new one. The bot reads a member's stored facts only at the main that
-			// row holds (LandingObservations). A second process of the same database (sweptProcess)
-			// may hold an older snapshot, or see the push after the window applied it, so the row's
-			// own main is the one the push moves it from.
 			var before string
 			if err := r.p.QueryRow(t.Context(), `select base_sha from merge_window_repositories where repo = $1 and default_branch = $2`,
 				r.group.Repo, s.DefaultBranch).Scan(&before); err != nil {

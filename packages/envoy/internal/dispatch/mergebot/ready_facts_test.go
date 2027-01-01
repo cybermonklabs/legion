@@ -43,8 +43,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			t.Fatalf("the group holds %v and leaves out\n%s\nwant #1", botMembers(g), leftOutText(g.LeftOut))
 		}
 	})
-	// A draft is left out. A closed pull request is not in the window's snapshot, which holds the open
-	// head rows alone; every_fact_holds takes the same #1 while it is open.
 	t.Run("closed_or_draft", func(t *testing.T) {
 		t.Parallel()
 		requireFactsLeftOut(t, func(p *mergewindow.PullRequest, _ *mergebot.Input) { p.Draft = true }, mergebot.LeftOut{Reason: mergebot.LeftOutDraft})
@@ -80,7 +78,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			p.GitHubReadiness.Review = "CHANGES_REQUESTED"
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved})
 	})
-	// GitHub gives no review decision (NONE) where no rule of main requires a review: it passes.
 	t.Run("review_empty_no_rule", func(t *testing.T) {
 		t.Parallel()
 		requireFactsTaken(t, func(p *mergewindow.PullRequest, _ *mergebot.Input) {
@@ -88,7 +85,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			p.GitHubReadiness.Rules.Reviews = mergewindow.ReviewRules{}
 		})
 	})
-	// The same empty decision where a rule of main requires an approval: the decision is not read.
 	t.Run("review_empty_with_rule", func(t *testing.T) {
 		t.Parallel()
 		requireFactsLeftOut(t, func(p *mergewindow.PullRequest, _ *mergebot.Input) {
@@ -96,10 +92,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			p.GitHubReadiness.Rules.Reviews = mergewindow.ReviewRules{Approvals: 1}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactReviews})
 	})
-	// GitHub approves #1 under a rule that requires a code owner's review, and its read of #1 gives no
-	// review row: GitHub's decision alone is the review fact. Dispatch's readiness reader, run over
-	// the same fake GitHub, asks for no review, CODEOWNERS file or team (spec v190: "The reader reads
-	// no review, CODEOWNERS file or team"). The count of open review requests is none of them.
 	t.Run("no_review_rows_read", func(t *testing.T) {
 		t.Parallel()
 		w := newGitFactsWindow(t, map[string]string{"m.txt": "main\n"}, func(w *botWindow) { w.h.RequireCodeOwnerReview() })
@@ -112,12 +104,8 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			t.Fatalf("the bot's readiness of #1 is %+v and the group holds %v, leaving out\n%s\nwant #1 on GitHub's decision alone",
 				r, botMembers(g), leftOutText(g.LeftOut))
 		}
-		// The harness writes GitHub's facts itself, so the reader's queries come from a sweep of the
-		// real reader over the harness's fake GitHub. Its answer is not the question: its queries are.
 		reader := delivery.NewWindowReconcile(w.h.Store.Pool, w.h.GitHubClient(), w.h.CI, []string{mergewindowtest.Repo}, nil).
 			WithGitHubReadiness([]string{mergewindowtest.Repo})
-		// Every request of the sweep counts, a query of its own or a REST call as much as a field of
-		// the batch that reads a candidate's facts.
 		asksForAReview := func(request string) string {
 			for _, asked := range []string{"latestOpinionatedReviews", "latestReviews", "reviews(", "/reviews", "PullRequestReview",
 				"requestedReviewer", "requested_reviewers", "CODEOWNERS", "codeowners", "teams", "Team"} {
@@ -127,7 +115,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			}
 			return ""
 		}
-		// Control: the scan names a review read sent as a query of its own and as a REST call.
 		for _, planted := range []string{`query{repository(owner:"acme",name:"widgets"){pullRequest(number:1){reviews(first:1){nodes{state}}}}}`,
 			"GET /repos/acme/widgets/contents/.github/CODEOWNERS", "GET /orgs/acme/teams/owners/members"} {
 			if asksForAReview(planted) == "" {
@@ -140,7 +127,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 		}
 		reads := 0
 		for _, query := range w.h.GitHub.GraphQLQueries()[queries:] {
-			// A read of #1's facts: the batch that reads a candidate's facts names its head rollup.
 			if strings.Contains(query, "readinessHead") {
 				reads++
 			}
@@ -176,8 +162,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			observedCheck(p, "legion-verdict").Conclusion = "TIMED_OUT"
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"})
 	})
-	// The checks at the head were not read, or were read at an older head, or the rules that say which
-	// checks main requires were not read.
 	t.Run("required_unread", func(t *testing.T) {
 		t.Parallel()
 		checks := mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactChecks}
@@ -189,8 +173,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			p.GitHubReadiness.Rules.Checks.Read = false
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergewindow.UnreadReviewRules})
 	})
-	// legion-verdict's rule takes it from the Actions App: a passing run of that name from another App
-	// does not pass it, alone or beside the Actions App's failure.
 	t.Run("required_other_app", func(t *testing.T) {
 		t.Parallel()
 		out := mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"}
@@ -203,9 +185,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 				Name: "legion-verdict", App: factsOtherApp, Run: 30, State: "COMPLETED", Conclusion: "SUCCESS"})
 		}, out)
 	})
-	// The rules require merge-bot from the bot's App and the window's check, by either name, from
-	// Dispatch's App: with no run, or with a failed run of their own App, they hold nothing. The control
-	// takes the window's check from another App, where it counts as any other check.
 	t.Run("merge_bot_and_window_left_out", func(t *testing.T) {
 		t.Parallel()
 		own := func(p *mergewindow.PullRequest) {
@@ -229,9 +208,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			p.GitHubReadiness.Rules.Checks.CheckApps[checknames.MergeWindowCheck] = []int64{factsOtherApp}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: checknames.MergeWindowCheck})
 	})
-	// A rule requires Dispatch verification with no App: it counts as any other required check, from
-	// Dispatch's own App. A failed run, a run of another App alone, or no Dispatch App set leaves the
-	// pull request out.
 	t.Run("dispatch_verification_required", func(t *testing.T) {
 		t.Parallel()
 		verification := func(p *mergewindow.PullRequest, app int64, conclusion string) {
@@ -257,8 +233,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			})
 		}
 	})
-	// #8 is the upper layer of a stack on #7: main's rules apply to it, not the rules of #7's branch,
-	// its base branch.
 	t.Run("stack_layer_main_rules", func(t *testing.T) {
 		t.Parallel()
 		layers := func(ref string) (mergebot.Group, mergebot.Input) {
@@ -298,7 +272,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			in.Results[7] = mergebot.IssueResults{Read: true, AcceptanceRequired: true}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutIssueAcceptanceNotPassed})
 	})
-	// #7 is on a branch Legion made for its issue, whose design gate is not open.
 	t.Run("legion_branch_design_closed", func(t *testing.T) {
 		t.Parallel()
 		requireFactsLeftOut(t, func(p *mergewindow.PullRequest, in *mergebot.Input) {
@@ -308,8 +281,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			in.Results[7] = results
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutDesignGateNotOpen})
 	})
-	// #7 claims no issue, so an issue's acceptance does not apply. The control gives #7 its issue back
-	// with the same results, which hold no acceptance.
 	t.Run("no_issue", func(t *testing.T) {
 		t.Parallel()
 		requireFactsTaken(t, func(p *mergewindow.PullRequest, in *mergebot.Input) {
@@ -320,7 +291,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			in.Results[7] = mergebot.IssueResults{Read: true}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutIssueAcceptanceNotPassed})
 	})
-	// Dispatch cannot read whether #7 claims an issue, or cannot read its issue's results: it waits.
 	t.Run("issue_unreadable_waits", func(t *testing.T) {
 		t.Parallel()
 		requireFactsLeftOut(t, func(p *mergewindow.PullRequest, _ *mergebot.Input) {
@@ -330,8 +300,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			in.Results[7] = mergebot.IssueResults{}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactIssueResults})
 	})
-	// A check of #7's issue that only the group's run can prove has no result due at the head, so the
-	// results list no failing check and the build-service tester takes #7. The control lists it failing.
 	t.Run("group_provable_check_not_kept_out", func(t *testing.T) {
 		t.Parallel()
 		in := scopeInput(mergebot.ModeLand, readyPull(7, 1))
@@ -348,9 +316,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 				botMembers(g), leftOutText(g.LeftOut), mergebot.LeftOutIssueResultsNotPassed)
 		}
 	})
-	// #1's body says "Dispatch: ACME-2", and ACME-1's external link names #1. The link decides: the bot
-	// reads ACME-1's results, which pass, and takes #1. The control stores no link, so the line decides
-	// and ACME-2's results, which fail, leave #1 out.
 	t.Run("link_before_line", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
@@ -387,8 +352,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			})
 		}
 	})
-	// A check of #7's issue names no branch and has no result: it keeps nothing out. The control gives
-	// the same failing check a branch.
 	t.Run("unbranched_check_no_result", func(t *testing.T) {
 		t.Parallel()
 		requireFactsTaken(t, func(_ *mergewindow.PullRequest, in *mergebot.Input) {
@@ -400,8 +363,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			in.Results[7] = acceptedIssueResults("c-unbranched")
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutIssueResultsNotPassed})
 	})
-	// A comment that says READY beside a review decision that is not an approval does not make #1
-	// ready: the window reads no comment.
 	t.Run("ready_comment_alone", func(t *testing.T) {
 		t.Parallel()
 		w := newGitFactsWindow(t, map[string]string{"m.txt": "main\n"})
@@ -415,12 +376,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			t.Fatalf("the bot's readiness of #1 is %+v and the group holds %v; want #1 left out as %s", r, botMembers(g), mergebot.LeftOutNotApproved)
 		}
 	})
-	// GitHub keeps its answer on the main that a sibling's squash merge replaced, with no test merge
-	// commit at this head and main: CONFLICTING, or UNKNOWN as the collector reads a test merge commit
-	// left on the old main (live run 20270101T061747Z-7961306c2fcb-e838). The head merges clean with
-	// the new main. Its required checks passed at the head, and the rules also require merge-bot and
-	// Legion merge order, the bot's and the window's own checks, neither with a run at the head; the
-	// window posts from Dispatch's App, here the harness's App 1.
 	t.Run("git_clean_github_conflicting", func(t *testing.T) {
 		t.Parallel()
 		for _, answer := range []string{mergewindow.MergeableConflicting, "UNKNOWN"} {
@@ -448,8 +403,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			})
 		}
 	})
-	// The head conflicts with the new main in git, where GitHub still answers MERGEABLE at this head and
-	// main.
 	t.Run("git_conflict", func(t *testing.T) {
 		t.Parallel()
 		w := newGitFactsWindow(t, map[string]string{"p.txt": "main\n"})
@@ -464,7 +417,6 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			t.Fatalf("the bot's readiness of #1 is %+v; want %s", r, mergebot.LeftOutNotMergeable)
 		}
 	})
-	// The git worker gives no answer. An unknown answer is not clean, and the pull request waits.
 	t.Run("git_unknown", func(t *testing.T) {
 		t.Parallel()
 		w := newGitFactsWindow(t, map[string]string{"m.txt": "main\n"})
@@ -514,8 +466,6 @@ func TestMergeBotGroupTakesEachHeadByTheGitWorkersAnswer(t *testing.T) {
 	}
 }
 
-// requireOwnChecks has the rules require merge-bot from the bot's App and Legion merge order from
-// the window's, beside ci-ok, and has the window post from Dispatch's App, the harness's App 1.
 func requireOwnChecks(w *botWindow) {
 	w.h.RequireChecks("ci-ok", checknames.MergeBotCheck, checknames.MergeOrderCheck)
 	w.h.PinChecks(mergewindow.MergeBotApp, checknames.MergeBotCheck)
@@ -528,8 +478,6 @@ func requireOwnChecks(w *botWindow) {
 	}
 }
 
-// gitFactsWindow is newBotWindow's pull request #1, with an open design gate, on a main that a
-// sibling's squash merge moved after GitHub made #1's test merge commit.
 type gitFactsWindow struct {
 	*botWindow
 	main     string
@@ -555,9 +503,6 @@ func newGitFactsWindow(t *testing.T, files map[string]string, more ...func(*botW
 	return w
 }
 
-// judge has GitHub answer mergeable for #1, reads GitHub's facts at the current main, runs one
-// pass of the window and a step of the bot, and answers the one group the bot recorded, with #1 as
-// the pass's snapshot holds it and that snapshot.
 func (w *gitFactsWindow) judge(t *testing.T, mergeable string) (mergebot.Group, mergewindow.PullRequest, mergewindow.Snapshot) {
 	t.Helper()
 	w.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = mergeable })
@@ -585,19 +530,13 @@ func (w *gitFactsWindow) judge(t *testing.T, mergeable string) (mergebot.Group, 
 	return groups[0], s.PullRequests[i], s
 }
 
-// readyAtPass is the bot's readiness of pr in the pass whose snapshot is s, as the window would
-// free it, with its issue's results accepted.
 func readyAtPass(pr mergewindow.PullRequest, s mergewindow.Snapshot) mergebot.Readiness {
 	admission := mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free}
 	return mergebot.Ready(pr, admission, acceptedIssueResults(), s.DefaultBranch, s.BaseSHA, s.Producer.DispatchApp)
 }
 
-// factsDispatchApp and factsOtherApp are Dispatch's own App in factsInput's pass, from which the
-// window posts its check, and an App that no rule names.
 const factsDispatchApp, factsOtherApp = 555, 777
 
-// factsInput is one pass as the bot reads it over #7, which holds every fact of R1 (readyPull), with
-// Dispatch's App factsDispatchApp, after change.
 func factsInput(change func(*mergewindow.PullRequest, *mergebot.Input)) mergebot.Input {
 	in := botInput([]mergewindow.PullRequest{readyPull(7, 1)}, 50)
 	in.Snapshot.Producer.DispatchApp = factsDispatchApp
@@ -605,7 +544,6 @@ func factsInput(change func(*mergewindow.PullRequest, *mergebot.Input)) mergebot
 	return in
 }
 
-// requireFactsTaken fails t unless the bot takes #7 of factsInput after change.
 func requireFactsTaken(t *testing.T, change func(*mergewindow.PullRequest, *mergebot.Input)) {
 	t.Helper()
 	if g := mergebot.Build(factsInput(change)); !slices.Equal(botMembers(g), []int{7}) || len(g.LeftOut) != 0 {
@@ -613,7 +551,6 @@ func requireFactsTaken(t *testing.T, change func(*mergewindow.PullRequest, *merg
 	}
 }
 
-// requireFactsLeftOut fails t unless the bot leaves #7 of factsInput out after change, as want says.
 func requireFactsLeftOut(t *testing.T, change func(*mergewindow.PullRequest, *mergebot.Input), want mergebot.LeftOut) {
 	t.Helper()
 	in := factsInput(change)
@@ -622,10 +559,6 @@ func requireFactsLeftOut(t *testing.T, change func(*mergewindow.PullRequest, *me
 	requireLeftOut(t, mergebot.Build(in), want)
 }
 
-// newClaimsBotWindow is newBotWindow's #1 in a repository whose merge bot is on, so the window
-// judges it by its claim (mergewindowtest.ReadsHeads): its body says "Dispatch: ACME-2", and with
-// link ACME-1's external link names it. The bot's results pass for ACME-1 alone; the returned list
-// holds each issue the bot read results for.
 func newClaimsBotWindow(t *testing.T, link bool) (*botWindow, *[]string) {
 	t.Helper()
 	database := storetest.Open(t)

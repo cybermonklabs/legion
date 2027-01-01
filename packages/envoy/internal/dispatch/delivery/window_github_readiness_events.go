@@ -166,25 +166,6 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 	return true
 }
 
-// windowReadinessFence holds what status and review events said about a pull request until a GitHub
-// read proves it. A review event makes the review fact unread (github_readiness_invalidated_at), and
-// a read that started after it proves it (storeReadinessSubject), with one exception, as the reader
-// reads no review (spec v190): a change request stands in ChangeRequests until an event of its
-// reviewer lifts it (recordChangeRequest), and while any stands, a read that answers a review
-// decision other than CHANGES_REQUESTED leaves the review fact unread, as a decision that lags the
-// events does. No time and no read lifts one: it fails closed. Lifts keeps each reviewer's latest
-// approval or dismissal, so a change request that GitHub took no later than it, delivered after it,
-// holds nothing. GitHub keeps a change request across pushes, so ChangeRequests and Lifts outlive
-// the head (atHead). The fences of the release before this one keep change requests and dismissals
-// in another form (change_requests, dismissals): decoding such a fence seeds the change requests
-// that stand there (UnmarshalJSON), and the fence is written without those keys, so the seed runs
-// once. That release lost track of some dismissals and approvals, so a seeded change request is not
-// confirmed (Seeded) until one read of its pull request's reviews settles it (settleSeeded), the one
-// review read (settleSeededChangeRequests). Retry marks facts that a read left uncovered after an
-// invalidation, or where a Legion task subject waits for GitHub's conflict result, which the
-// readiness repair reads again with no event to come: Retries counts such reads in a row, and
-// RetryAt, on the repair's clock, is the earliest time the repair reads them again
-// (windowReadinessRetry, windowConflictRetry).
 type windowReadinessFence struct {
 	Head           string                      `json:"head,omitempty"`
 	Statuses       []windowReadinessStatus     `json:"statuses,omitempty"`
@@ -195,11 +176,6 @@ type windowReadinessFence struct {
 	RetryAt        time.Time                   `json:"retry_at,omitzero"`
 }
 
-// windowReadinessReviewMark is a review the fence keeps: a change request that stands, or a
-// reviewer's latest approval or dismissal. Its reviewer is their lowercased login and GitHub node
-// ID, and the review its ID, node ID where known, and the time GitHub took it. Seeded marks a
-// change request seeded from the fence of the release before that no read of its pull request's
-// reviews has settled yet.
 type windowReadinessReviewMark struct {
 	Reviewer   string    `json:"reviewer"`
 	ReviewerID string    `json:"reviewer_id,omitempty"`
@@ -209,8 +185,6 @@ type windowReadinessReviewMark struct {
 	Seeded     bool      `json:"seeded,omitempty"`
 }
 
-// by is whether m and o are of the same reviewer: by GitHub node ID where both have one, which a
-// rename keeps, and by login otherwise.
 func (m windowReadinessReviewMark) by(o windowReadinessReviewMark) bool {
 	if m.ReviewerID != "" && o.ReviewerID != "" {
 		return m.ReviewerID == o.ReviewerID
@@ -222,10 +196,6 @@ func (m windowReadinessReviewMark) same(o windowReadinessReviewMark) bool {
 	return m.Reviewer == o.Reviewer && m.ReviewerID == o.ReviewerID && m.Review == o.Review && m.At.Equal(o.At)
 }
 
-// notAfter is whether GitHub took m no later than l, by time and then by review ID, so l, an
-// approval or dismissal, lifts m: a review taken before a change request, such as an earlier
-// approval that a late delivery or a dismissal names, lifts nothing. A review with no time lifts
-// only a change request with none.
 func (m windowReadinessReviewMark) notAfter(l windowReadinessReviewMark) bool {
 	if m.At.IsZero() {
 		return true
@@ -233,10 +203,6 @@ func (m windowReadinessReviewMark) notAfter(l windowReadinessReviewMark) bool {
 	return !l.At.IsZero() && (l.At.After(m.At) || l.At.Equal(m.At) && l.Review >= m.Review)
 }
 
-// recordChangeRequest keeps the review event p in f: a change request stands for its reviewer, and
-// only that reviewer's approval, or the dismissal of their review, at or after it lifts it. It
-// answers whether the event changed f.ChangeRequests (holds), and whether it changed f at all
-// (kept). An event that names no reviewer keeps nothing.
 func (f *windowReadinessFence) recordChangeRequest(p map[string]string) (holds, kept bool) {
 	e := windowReadinessReviewMark{Reviewer: strings.ToLower(p["author"]), ReviewerID: p["review_author_node_id"]}
 	if e.Reviewer == "" && e.ReviewerID == "" {
@@ -256,9 +222,6 @@ func (f *windowReadinessFence) recordChangeRequest(p map[string]string) (holds, 
 	return false, false
 }
 
-// lift keeps the approval or dismissal e: it lifts each change request of its reviewer that GitHub
-// took no later than it, and stays as the reviewer's latest, so such a change request delivered
-// after it holds nothing.
 func (f *windowReadinessFence) lift(e windowReadinessReviewMark) (holds, kept bool) {
 	n := len(f.ChangeRequests)
 	f.ChangeRequests = slices.DeleteFunc(f.ChangeRequests, func(m windowReadinessReviewMark) bool { return e.by(m) && m.notAfter(e) })
@@ -279,9 +242,6 @@ func (f *windowReadinessFence) lift(e windowReadinessReviewMark) (holds, kept bo
 	return holds, holds || kept
 }
 
-// hold keeps the change request e, unless its reviewer's approval or dismissal at or after it came
-// first. It replaces an earlier change request of the same reviewer. It answers whether it changed
-// f.ChangeRequests.
 func (f *windowReadinessFence) hold(e windowReadinessReviewMark) bool {
 	if slices.ContainsFunc(f.Lifts, func(l windowReadinessReviewMark) bool { return e.by(l) && e.notAfter(l) }) {
 		return false
@@ -298,10 +258,6 @@ func (f *windowReadinessFence) hold(e windowReadinessReviewMark) bool {
 	return true
 }
 
-// windowReadinessEarlierReviewRef and windowReadinessEarlierChangeRequest are the forms in which
-// the fences of the release before this one keep dismissals (dismissals) and change requests
-// (change_requests). Of a change request's replacement, its reviewer's later approval, only
-// whether it has one counts.
 type windowReadinessEarlierReviewRef struct {
 	Node   string `json:"node"`
 	Commit string `json:"commit"`
@@ -316,7 +272,6 @@ type windowReadinessEarlierChangeRequest struct {
 	Replacement *struct{} `json:"replacement,omitempty"`
 }
 
-// mark is r as a change request this release holds, not confirmed (Seeded).
 func (r windowReadinessEarlierChangeRequest) mark() windowReadinessReviewMark {
 	return windowReadinessReviewMark{Reviewer: strings.ToLower(r.Reviewer), ReviewerID: r.ReviewerID, Review: r.ID, ReviewNode: r.Node,
 		At: r.At.UTC(), Seeded: true}
@@ -359,17 +314,10 @@ func (f *windowReadinessFence) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// seeded is whether f holds a change request seeded from the fence of the release before that no
-// read of its pull request's reviews has settled.
 func (f *windowReadinessFence) seeded() bool {
 	return slices.ContainsFunc(f.ChangeRequests, func(h windowReadinessReviewMark) bool { return h.Seeded })
 }
 
-// settleSeeded keeps what GitHub's reviews of the pull request answer of each seeded change
-// request: one that a review lifts (lifts) goes, and each other stands, confirmed, so no later read
-// asks again. Where GitHub listed only its latest reviews (all is false) and not a seeded change
-// request's own review, the reviews answer nothing of it: settleSeeded changes nothing and answers
-// false, so the next read asks again. It answers false where f holds no seeded change request.
 func (f *windowReadinessFence) settleSeeded(reviews []windowReadinessGitHubReview, all bool) bool {
 	if !f.seeded() || !all && slices.ContainsFunc(f.ChangeRequests, func(h windowReadinessReviewMark) bool {
 		return h.Seeded && !slices.ContainsFunc(reviews, func(g windowReadinessGitHubReview) bool { return g.is(h) })
@@ -385,7 +333,6 @@ func (f *windowReadinessFence) settleSeeded(reviews []windowReadinessGitHubRevie
 	return true
 }
 
-// windowReadinessGitHubReview is a review of a pull request as GitHub lists it (readSeededReviews).
 type windowReadinessGitHubReview struct {
 	Node      string     `json:"id"`
 	ID        int64      `json:"databaseId"`
@@ -397,13 +344,10 @@ type windowReadinessGitHubReview struct {
 	} `json:"author"`
 }
 
-// is whether g is the review of the change request h, by node ID or by ID.
 func (g windowReadinessGitHubReview) is(h windowReadinessReviewMark) bool {
 	return g.Node != "" && g.Node == h.ReviewNode || g.ID > 0 && g.ID == h.Review
 }
 
-// lifts is whether g lifts the change request h: g is h's review, dismissed, or an approval of h's
-// reviewer, by node ID and otherwise by login, that GitHub took after h (notAfter).
 func (g windowReadinessGitHubReview) lifts(h windowReadinessReviewMark) bool {
 	switch g.State {
 	case "DISMISSED":
@@ -418,8 +362,6 @@ func (g windowReadinessGitHubReview) lifts(h windowReadinessReviewMark) bool {
 	return false
 }
 
-// atHead moves f to head: what status events said of another head asks nothing of it. The change
-// requests and the reviewers' lifts stay, as GitHub keeps change requests across pushes.
 func (f *windowReadinessFence) atHead(head string) {
 	if f.Head != head {
 		f.Head, f.Statuses, f.Retries, f.RetryAt = head, nil, 0, time.Time{}
@@ -436,9 +378,6 @@ func (f *windowReadinessFence) applyChecks(o *mergewindow.GitHubReadiness, recen
 			f.rememberStatus(s)
 		}
 	}
-	// Required checks count at the head alone: a status the fence kept at another commit, as GitHub's
-	// test merge before they did, asks nothing of this read, nor does a result the admission counts
-	// for nothing, as a run of the window's own check.
 	remaining := f.Statuses[:0]
 	head := o.HeadChecks
 	for _, want := range f.Statuses {
@@ -464,16 +403,10 @@ func (s windowReadinessStatus) requiredBy(rules *mergewindow.GitHubReadinessRule
 	return slices.Contains(required, s.Context) && (s.Run == 0 || len(pins) == 0 || slices.Contains(pins, s.App))
 }
 
-// countsForNothing is whether the admission counts s for nothing (AdmissionProducer.CountsForNothing)
-// under apps, the Apps the rules take each required check from: such a result, as a new run of the
-// window's own check, asks nothing of the checks read at the head.
 func (s windowReadinessStatus) countsForNothing(own mergewindow.AdmissionProducer, apps map[string][]int64) bool {
 	return own.CountsForNothing(s.Context, s.App, apps[s.Context])
 }
 
-// readinessProducer is the producer whose own checks the readiness facts leave out, as the
-// admission does whichever producer judges: merge-bot from MergeBotApp, and the window's check, by
-// either name, from dispatchApp, Dispatch's own App, from which the window posts it.
 func readinessProducer(dispatchApp int64) mergewindow.AdmissionProducer {
 	return mergewindow.AdmissionProducer{DispatchApp: dispatchApp}
 }
@@ -577,10 +510,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	if number == 0 && kind != "push" && kind != "status" {
 		return nil
 	}
-	// GitHub keeps a change request across pushes (windowReadinessFence.ChangeRequests), so a review
-	// event reaches the pull request's facts whichever head it names, to keep or lift its reviewer's
-	// change request there, and to keep the reviewer's approval or dismissal, which lifts a change
-	// request delivered after it. Otherwise it makes the review fact unread only at the head it names.
 	rowsHead := sha
 	if kind == "review" {
 		rowsHead = ""
@@ -693,8 +622,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			h.o.HeadChecks = nil
 		case "status":
 			s := *source.readinessStatus
-			// The observation is held only where the status names its head (seen.head), so a
-			// verified status is one at the head, where required checks count.
 			var rules *mergewindow.GitHubReadinessRules
 			var checks *mergewindow.GitHubReadinessChecks
 			if h.verified {
@@ -708,8 +635,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if rules != nil {
 				apps = rules.Checks.CheckApps
 			}
-			// A result the admission counts for nothing, as a run of the window's own check, asks
-			// nothing of the checks read at the head: the intake keeps neither it nor a read due.
 			if s.countsForNothing(readinessProducer(source.dispatchApp), apps) {
 				continue
 			}

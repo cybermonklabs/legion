@@ -204,14 +204,9 @@ func (r *stagingRig) readMain(t *testing.T, main string, closed ...int) {
 		pr := &s.PullRequests[i]
 		if o := pr.GitHubReadiness; o != nil && pr.BaseRef == s.DefaultBranch {
 			o.ReadAt, o.Base = stamp, main
-			// The window's pass at the new main asks the git worker again, as the reader reads
-			// GitHub's facts again: each answer is at that main.
 			mergewindowtest.SetGitClean(pr, main)
 		}
 	}
-	// The window's repository row follows the push of main, as the window applies it (delivery's
-	// recordWindowPush): the bot reads a member's stored facts only at the main that row holds, as
-	// in landSteps.
 	if _, err := r.p.Exec(t.Context(), `update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp()
 		where repo = $1 and default_branch = $2 and base_sha <> $3`, stagingRepo, s.DefaultBranch, main); err != nil {
 		t.Fatalf("move the window's row of %s to %s: %v", stagingRepo, main, err)

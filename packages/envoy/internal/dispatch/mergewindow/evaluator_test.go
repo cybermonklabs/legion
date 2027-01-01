@@ -225,17 +225,11 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	h.Issue("ACME-2", "ACME", 1, "0020")
 	h.Pass()
 	w.require(t, "7. Q's issue back above P's", create(x.p, "failure", "Held by #2"), create(q2, "success", freeTitle(2)))
-	// Main takes P's own change to s.txt, so landing P lands nothing Q does not already meet. Q's
-	// own edit of s.txt now conflicts with main's, as Dispatch's git worker answers, so Q frees P,
-	// and Q's run only takes the summary of a conflict with main, which GitHub holds.
 	main2 := h.Commit(x.base, "main takes p's s", map[string]string{"s.txt": "p\n"})
 	h.PushMain(x.base, main2)
 	h.ReadGitHubSweep()
 	refreshed := h.Pass()
 	w.require(t, "7. a push to main where the conflict is gone", create(x.p, "success", freeTitle(1)), patch(q2))
-	// P's run shows, as information only, its conflict with Q as last read, at the old main. The
-	// refresh after publication reads it again at the new main, where main already holds P's change,
-	// and asks for a pass, which drops that line.
 	if !refreshed.After(h.Clock.Now()) {
 		t.Fatalf("setup: the pass after the push to main asks for its next pass at %v, not after now (%v)", refreshed, h.Clock.Now())
 	}
@@ -592,8 +586,6 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	// These heads are not commits of the origin, so the git worker's answer that each merges
-	// with main stands in for the real worker's, which cannot fetch them.
 	h.AnswerGitForEveryHead(conflicts.VerdictClean)
 	h.Evaluator.FactWait = -1
 	w := &writes{h: h}
@@ -774,8 +766,6 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := mergewindowtest.NewHarness(t, storetest.Open(t))
-			// These heads are not commits of the origin, so the git worker's answer that each merges
-			// with main stands in for the real worker's, which cannot fetch them.
 			h.AnswerGitForEveryHead(conflicts.VerdictClean)
 			h.Evaluator.FactWait = -1
 			h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
@@ -1022,8 +1012,6 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryWithoutAToken(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := mergewindowtest.NewHarness(t, storetest.Open(t))
-			// These heads are not commits of the origin, so the git worker's answer that each merges
-			// with main stands in for the real worker's, which cannot fetch them.
 			h.AnswerGitForEveryHead(conflicts.VerdictClean)
 			h.Evaluator.FactWait = -1
 			h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
@@ -1138,8 +1126,6 @@ func TestEvaluatorPostsEveryChangeBesideAnUnavailableSibling(t *testing.T) {
 				t.Run(operation, func(t *testing.T) {
 					t.Parallel()
 					h := mergewindowtest.NewHarness(t, storetest.Open(t))
-					// These heads are not commits of the origin, so the git worker's answer that each merges
-					// with main stands in for the real worker's, which cannot fetch them.
 					h.AnswerGitForEveryHead(conflicts.VerdictClean)
 					h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 					h.Evaluator.Clock = h.Clock
@@ -1827,9 +1813,6 @@ func TestPostAttemptsShareInstallationBudget(t *testing.T) {
 	}
 }
 
-// baseRequest is whether req asks only whether each head merges with the request's base itself,
-// Protected being that base: the questions of each pull request's conflict with main, which a pass
-// asks first, in requests of their own (Evaluator.askBase), not questions of two pull requests.
 func baseRequest(req conflicts.Request) bool {
 	for _, q := range req.Questions {
 		if q.Protected != req.Base {

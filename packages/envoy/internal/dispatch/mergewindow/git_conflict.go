@@ -23,22 +23,6 @@ const (
 	gitCauseOtherMethod = "the conflict worker answered by another method"
 )
 
-// askBase asks Dispatch's git worker whether each pull request's head merges with the head of the
-// default branch (spec "Readiness facts"), and answers the snapshot with each pull request's answer
-// set (PullRequest.GitConflict), the worker's answers as the window reads them, and whether the
-// worker gave a verdict for each question. The question is the one the window asks of every
-// landing: land Head on Below, the head of the layer under it ("" for none), at the snapshot's
-// base, and add no conflict to Protected, here that base itself. The worker lands the head first
-// and answers conflicts.VerdictChangeConflictsBase where that landing conflicts; a landing that
-// does not, it then merges with Protected, of which it descends, so that merge is clean. So every
-// worker of MethodVersion answers it with no change of protocol, and the window reads those answers
-// as any other: a conflict with the base (baseConflicts) and a stack not up to date (staleAnswers).
-//
-// It asks only of a pull request whose GitHub facts would otherwise have it wait for this answer
-// (UnreadMergeability): a draft, a review refused or a fact not read waits for no conflict result.
-// A pull request into another trunk gets an answer with only a cause, since the worker merges into
-// the default branch alone. The verdicts are kept for the base (workerMemo.baseAnswers), so a pass asks
-// only of a head it has no verdict for at that base.
 func (e *Evaluator) askBase(ctx context.Context, repo, token string, by time.Time, w *window, cost *passCost) (Snapshot, Answers, bool) {
 	s := w.s
 	answers := Answers{}
@@ -141,10 +125,6 @@ func (e *Evaluator) askBase(ctx context.Context, repo, token string, by time.Tim
 	return withGitAnswers(s, got), answers, failed == 0
 }
 
-// baseAsks is each question askBase asks, in the window's order, the places in w.prs of the pull
-// requests each asks of, and, by number, the answer of each pull request it cannot ask, with only
-// its cause: it asks only of a pull request whose GitHub facts would otherwise have it wait for
-// this answer (UnreadMergeability), and it cannot ask of one into another trunk.
 func (w *window) baseAsks() ([]conflicts.Question, map[conflicts.Question][]int, map[int]GitConflict) {
 	s := w.s
 	got := map[int]GitConflict{}
@@ -173,23 +153,10 @@ func (w *window) baseAsks() ([]conflicts.Question, map[conflicts.Question][]int,
 	return questions, at, got
 }
 
-// staleStackFact is whether r waits for the git worker's answer only because the stack is not up to
-// date at the pull request's head. GitHubAdmission gives that cause only from the worker's answer at
-// the pull request's head on the current head of the layer below (gitConflictAt), and no read at
-// that head and that stack gives another answer: the pull request cannot land until one of them
-// moves. So, unlike a fact a read may yet give, it makes the pull request no possible holder of
-// another (unread), no source of questions or facts that a completion tries (unstable,
-// indexCompletions), and no question for the merge bot in a completion (addPR).
 func staleStackFact(r Readiness) bool {
 	return r.Fact == UnreadMergeability && r.Cause == GitCauseStaleStack
 }
 
-// staleStackAnswer is whether r, a readiness of pull request i, is a stale-stack fact
-// (staleStackFact) whose landing the worker's answers of this pass name (staleLandings): that
-// landing is then a fact of i's run, which judgeRun adds as the stack not up to date, and not a fact
-// of the pull request itself. So it moves no other member's admission at the head: judgeRun does
-// not add it to i's own unread facts, and completion replay does not offer it as a fact that a read
-// could make ready.
 func (w *window) staleStackAnswer(i int, r Readiness) bool {
 	if !staleStackFact(r) {
 		return false
@@ -201,8 +168,6 @@ func (w *window) staleStackAnswer(i int, r Readiness) bool {
 	return w.staleLandings[landingChange{below, w.prs[i].Head}]
 }
 
-// withGitAnswers is s with each pull request's answer in got, by number, set where it was given at
-// the pull request's head.
 func withGitAnswers(s Snapshot, got map[int]GitConflict) Snapshot {
 	if len(got) == 0 {
 		return s

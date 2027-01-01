@@ -645,7 +645,6 @@ func TestWouldTakeLeavesOutAKnownRefusalWhileMergeabilityIsUnread(t *testing.T) 
 			if (answered.Take || answered.Running || answered.Unread != "") != row.pending {
 				t.Fatalf("precondition: WouldTake of a mergeable #1 = %+v, want a possible holder = %t", answered, row.pending)
 			}
-			// The git worker has not answered #1's conflict with main, whatever GitHub answers.
 			candidate.GitConflict = nil
 			got := view.WouldTake(t.Context(), s, candidate, botBaseSHA)
 			if got.Take || got.Running || got.ResultsUnread || (got.Unread != "") != row.pending {

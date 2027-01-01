@@ -395,8 +395,6 @@ func awaitsAnswer(r Readiness) bool {
 	return r.Fact == UnreadReviews || r.Fact == UnreadMergeability
 }
 
-// withBestAnswers is pull request p as the best answers would leave it, where unread waits for its
-// review or for the git worker's conflict result: approved by GitHub, with no conflict in git.
 func (p PullRequest) withBestAnswers() PullRequest {
 	best := *p.GitHubReadiness
 	best.Review = "APPROVED"

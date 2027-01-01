@@ -256,8 +256,6 @@ func (h *Harness) observeGitHub(sweep bool, numbers []int) {
 			and h.repo=f.repo and h.number=f.number and h.head_sha=$3 and h.base_ref=$4 and h.state='open'`,
 			Repo, p.Number, o.Head, o.BaseRef, o)
 		settled := o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED" || o.Rules.Ref != "main"
-		// GitHub's conflict result covers nothing: the git worker answers the conflict with main,
-		// as in the window's own reader (windowReadinessRepo.covered).
 		complete = complete && tag.RowsAffected() == 1 && o.Base != "" && o.Review != "" &&
 			(settled || o.HeadChecks != nil)
 	}
@@ -316,7 +314,6 @@ func GitHubInputCases() []GitHubInputCase {
 		{Name: "required_cancelled", Failed: "ci-ok", Change: func(p *mergewindow.PullRequest) {
 			p.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "CANCELLED"
 		}},
-		// The conflict is the git worker's answer at the current main; GitHub's is none of it.
 		{Name: "conflict", Change: func(p *mergewindow.PullRequest) { p.GitConflict.Verdict = conflicts.VerdictChangeConflictsBase }},
 		{Name: "github_conflicting_git_clean", Ready: true, Change: func(p *mergewindow.PullRequest) {
 			p.GitHubReadiness.Conflict = mergewindow.MergeableConflicting

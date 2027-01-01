@@ -339,8 +339,6 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 						p.Mergeable = mergewindow.MergeableYes
 					}
 				})
-				// The peer's conflict with main is unread where the git worker gives no verdict
-				// for its new head.
 				if name != "real_holder" {
 					r.h.AnswerGit(next, conflicts.VerdictError)
 				}
@@ -443,9 +441,6 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 				r.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
 				r.h.AnswerGit(next, conflicts.VerdictClean)
 				if name == "pending_mergeable" {
-					// The git worker gave no verdict for the peer's new head, so the window asks it
-					// again within a minute (TestMergeWindowRetriesAConflictResultTheGitWorkerDidNotGive):
-					// GitHub's new answer brings no pass, since it counts for nothing.
 					r.h.Clock.Advance(time.Minute)
 				}
 				r.pass(true)

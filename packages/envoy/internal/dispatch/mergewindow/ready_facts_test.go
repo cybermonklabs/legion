@@ -23,8 +23,6 @@ import (
 func TestMergeWindowReadyFromFacts(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	// Every fact holds: GitHub approves #1 and answers MERGEABLE, its required checks passed at its
-	// head, and the git worker answers that it merges clean with the new main. The window frees it.
 	t.Run("every_fact_holds", func(t *testing.T) {
 		t.Parallel()
 		r := newReadyFacts(t, map[string]string{"m.txt": "main\n"})
@@ -40,8 +38,6 @@ func TestMergeWindowReadyFromFacts(t *testing.T) {
 			t.Fatalf("the window judged #1 %v, freed %t; want Free", kind, r.freed())
 		}
 	})
-	// GitHub requires a review of #1, whose every other fact holds: the window does not free it, in
-	// a verdict or an admission. every_fact_holds is the control: there freed sees #1 freed.
 	t.Run("review_required", func(t *testing.T) {
 		t.Parallel()
 		r := newReadyFacts(t, map[string]string{"m.txt": "main\n"})
@@ -58,12 +54,6 @@ func TestMergeWindowReadyFromFacts(t *testing.T) {
 			t.Fatalf("the window freed #1 under GitHub's REVIEW_REQUIRED: heads %+v", r.heads())
 		}
 	})
-	// GitHub keeps its answer on the main that a sibling's squash merge replaced: CONFLICTING, or
-	// UNKNOWN where its test merge commit stays on the old main (the collector's reading of live run
-	// 20270101T061747Z-7961306c2fcb-e838), each with no test merge commit at this head and main. The
-	// head merges clean with the new main, and its required checks passed at the head; the rules
-	// also require merge-bot and Legion merge order, the bot's and the window's own checks, neither
-	// with a run at the head.
 	t.Run("git_clean_github_conflicting", func(t *testing.T) {
 		t.Parallel()
 		for _, answer := range []string{mergewindow.MergeableConflicting, "UNKNOWN"} {
@@ -90,8 +80,6 @@ func TestMergeWindowReadyFromFacts(t *testing.T) {
 			})
 		}
 	})
-	// The head conflicts with the new main in git, where GitHub still answers MERGEABLE at this head and
-	// main.
 	t.Run("git_conflict", func(t *testing.T) {
 		t.Parallel()
 		r := newReadyFacts(t, map[string]string{"p.txt": "main\n"})
@@ -105,8 +93,6 @@ func TestMergeWindowReadyFromFacts(t *testing.T) {
 				r.main, readiness)
 		}
 	})
-	// The git worker gives no answer. An unknown answer is not clean: the pull request waits, and its
-	// unread fact keeps the worker's failure as its cause.
 	t.Run("git_unknown", func(t *testing.T) {
 		t.Parallel()
 		r := newReadyFacts(t, map[string]string{"m.txt": "main\n"})
@@ -125,16 +111,12 @@ func TestMergeWindowReadyFromFacts(t *testing.T) {
 	})
 }
 
-// requireOwnChecks has the rules require merge-bot from the bot's App and Legion merge order from
-// the window's, the harness's App 1, beside ci-ok.
 func requireOwnChecks(h *mergewindowtest.Harness) {
 	h.RequireChecks("ci-ok", checknames.MergeBotCheck, checknames.MergeOrderCheck)
 	h.PinChecks(mergewindow.MergeBotApp, checknames.MergeBotCheck)
 	h.PinChecks(1, checknames.MergeOrderCheck)
 }
 
-// requireOwnChecksUnrun fails unless pr's facts require merge-bot and Legion merge order and hold no
-// run of either at the head.
 func requireOwnChecksUnrun(t *testing.T, pr mergewindow.PullRequest) {
 	t.Helper()
 	o := pr.GitHubReadiness
@@ -148,10 +130,6 @@ func requireOwnChecksUnrun(t *testing.T, pr mergewindow.PullRequest) {
 	}
 }
 
-// readyFacts is a harness whose pull request #1 holds every readiness fact but its conflict with
-// main: an approved head that passed its required checks, on a main that a sibling's squash merge
-// moved after GitHub made #1's test merge commit. It keeps the snapshot and evaluation of the
-// evaluator's last pass.
 type readyFacts struct {
 	h                *mergewindowtest.Harness
 	base, main, head string
@@ -162,7 +140,6 @@ type readyFacts struct {
 	evaluation mergewindow.Evaluation
 }
 
-// newReadyFacts builds the harness, with the sibling's merge writing files on main.
 func newReadyFacts(t *testing.T, files map[string]string) *readyFacts {
 	t.Helper()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -184,15 +161,12 @@ func newReadyFacts(t *testing.T, files map[string]string) *readyFacts {
 	return r
 }
 
-// read has GitHub answer mergeable for #1 and reads GitHub's facts at the current main.
 func (r *readyFacts) read(t *testing.T, mergeable string) {
 	t.Helper()
 	r.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = mergeable })
 	r.h.Reconcile()
 }
 
-// pass runs one pass of the evaluator and answers #1 as that pass's snapshot holds it, with the
-// window's readiness of it in that snapshot.
 func (r *readyFacts) pass(t *testing.T) (mergewindow.PullRequest, mergewindow.Readiness) {
 	t.Helper()
 	r.h.Pass()
@@ -217,9 +191,6 @@ func (r *readyFacts) pass(t *testing.T) (mergewindow.PullRequest, mergewindow.Re
 	return mergewindow.PullRequest{}, mergewindow.Readiness{}
 }
 
-// kind is the window's verdict of #1 in the last pass.
-// freed is whether the last pass frees #1 at its head, in a verdict or an admission. A pull request
-// that the window judges at no head is not freed.
 func (r *readyFacts) freed() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -12,15 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// gitAnswers stands in for the harness's conflict worker on the one question whose answer is a
-// pull request's conflict with main (mergewindow.GitConflict): whether a head merges with the
-// request's base, Protected being that base. It answers that question for each head it holds
-// with the verdict it holds, and sends every other question to the real worker, next.
 type gitAnswers struct {
 	mu    sync.Mutex
 	heads map[string]conflicts.Verdict
-	// every is the verdict for the head of a question no entry of heads names, where a test set
-	// one (AnswerGitForEveryHead): "" sends that question to next.
 	every conflicts.Verdict
 	next  http.Handler
 }

@@ -42,7 +42,6 @@ func TestAPassOvertakenByAPushOfMainDecidesNothing(t *testing.T) {
 	worker := h.GitStandIn(conflicts.NewHandler(t.TempDir(), h.Origin.URL(), 4))
 	var pushed sync.Once
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// main moves while the worker answers the pass's first question.
 		pushed.Do(func() { h.PushMain(base, next) })
 		worker.ServeHTTP(w, r)
 	}))

@@ -656,9 +656,6 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			log.Warn("dispatch: merge window: mint the worker's contents-read token", "error", err)
 		}
 	}
-	// The questions of the base come first, since the peer questions are of the pull requests the
-	// base's answers leave ready, and they may take half the worker's time at most: the peer questions
-	// keep the rest, and an unanswered question of the base is asked again at the next pass.
 	baseBy := started.Add(askTimeout / 2)
 	baseCtx, baseCancel := e.clock().WithDeadlineCause(workerCtx, baseBy, errPassDeadline)
 	s, baseAnswers, baseAsked := e.askBase(baseCtx, m.repo, fetch, baseBy, newWindow(s), &m.cost)
@@ -700,9 +697,6 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	decisions := decisionsOf(s, evaluation)
 	decisionErr := e.decide(ctx, lease, m.repo, m.loadedBase, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement)
 	if errors.Is(decisionErr, errBaseMoved) {
-		// Dispatch's git worker answered for the main the pass loaded, and main moved before the
-		// pass recorded what it judged: the pass records, hands the bot and publishes nothing, and
-		// the next pass judges the new main at once.
 		log.Info("dispatch: merge window: the default branch moved during the pass; judging again", "base", s.BaseSHA)
 		return nil, settle(e.clock().Now())
 	}
@@ -1532,8 +1526,6 @@ func (e *Evaluator) renew(p *publication) {
 	if p.stopped {
 		return
 	}
-	// The verdicts are of the main the pass loaded (member.loadedBase): where a push of the default
-	// branch moved it since, the publication stops, and the next pass judges the new main.
 	switch base, err := repositoryBase(p.ctx, p.lease, p.repo); {
 	case err != nil:
 		p.log.Error("dispatch: merge window: read the head of the default branch before a check write", "error", err)

@@ -113,8 +113,6 @@ func TestGitHubReadinessCensusConfirmsMembershipAfterChurn(t *testing.T) {
 			}
 			churnPage := 2
 			if change == "uncovered_absent_from_confirmation" {
-				// GitHub's answer omits #101's review decision, a fact that counts, so the read leaves
-				// #101 uncovered. (GitHub's conflict result counts for nothing.)
 				delete(fake.pulls[100], "reviewDecision")
 				churnPage = 4
 			}

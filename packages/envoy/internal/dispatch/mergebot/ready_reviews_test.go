@@ -71,9 +71,6 @@ func TestMergeBotReadyRequiresTheCodeOwnersApproval(t *testing.T) {
 			observedCheck(p, "legion-verdict").Conclusion = "FAILURE"
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"}},
 	})
-	// R1 leaves the window's own check out of readiness, whoever reads it: the window posts Legion
-	// merge order from Dispatch's App (Producer.DispatchApp), so a rule that takes it from that App
-	// alone holds nothing for the bot either. A check of that name pinned to another App counts.
 	t.Run("a required check named Legion merge order with no run at its head", func(t *testing.T) {
 		p := readyPull(7, 1)
 		o := p.GitHubReadiness

@@ -322,7 +322,6 @@ func TestGitHubReadinessCensusReadsNonTrunkRulesOnlyForExactTaskHead(t *testing.
 		Scan(&ref, &head, &merge, &movedHead, &movedRules); err != nil {
 		t.Fatal(err)
 	}
-	// Required checks count at the head alone: the read keeps no checks of GitHub's test merge.
 	if ref == nil || *ref != branch || head == nil || *head != "head-7" || merge {
 		t.Fatalf("exact task pull: rules ref %v, head checks %v, test merge checks kept %t; want release, head-7, none", ref, head, merge)
 	}

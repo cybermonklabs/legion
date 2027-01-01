@@ -26,12 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// gitAsGitHub is s with Dispatch's git worker's answer, at s's main, for each pull request whose
-// GitHub facts answer MERGEABLE (clean) or CONFLICTING (a conflict), as the window's pass sets it
-// (mergewindow.GitConflict): these tests' fixtures give the conflict with main as GitHub's answer,
-// and the loader leaves the worker's answer to the pass. Any other answer stays no answer. The
-// worker answers an upper layer of a stack on the head of the layer under it (Below), as the window
-// asks it.
 func gitAsGitHub(s mergewindow.Snapshot) mergewindow.Snapshot {
 	heads := mergewindow.BaseHeads(s)
 	s.PullRequests = slices.Clone(s.PullRequests)
@@ -109,8 +103,6 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 		return p
 	}
 	fake.pulls = []map[string]any{pull("3000000017", "9007199254740993")}
-	// The census reads #7's facts as a candidate's, in a direct read too: that read answers the
-	// list's IDs, and the targeted repair's read answers new ones, which it keeps.
 	fake.direct[7] = pull("3000000017", "9007199254740993")
 	fake.readinessQueryTime = func(_ string, query string) {
 		if strings.Contains(query, "reviewRequests{totalCount}") &&
@@ -353,8 +345,6 @@ func TestReadinessCensusRequiresTheExactNativeTerminalPull(t *testing.T) {
 			fake.mu.Lock()
 			confirmed, reread := confirmations, direct
 			fake.mu.Unlock()
-			// #7 is a candidate whatever GitHub's conflict result, so beside the direct terminal read the
-			// census reads its facts directly once.
 			if confirmed != 2 || reread != 2 {
 				t.Fatalf("wanted two confirmation pages, a direct read of the candidate's facts and a direct terminal read, got %d and %d", confirmed, reread)
 			}
@@ -729,7 +719,6 @@ func TestGitHubReadinessRepair(t *testing.T) {
 			if err := r.Pass(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			// A stale test merge counts for nothing: the checks count at the head alone.
 			if err := r.sweepGitHubReadiness(t.Context()); err != nil {
 				t.Fatalf("%s: unexpected sweep result %v", tc.name, err)
 			}

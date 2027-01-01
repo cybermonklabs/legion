@@ -20,13 +20,11 @@ func TestAStagingStartsOnlyOnTheMainItsGroupWasJudgedAt(t *testing.T) {
 	w.bot.Stagings, w.bot.StagingGitHub = w.store, reads
 	w.bot.Builder, w.bot.Tokens = builder, &stagingTokens{}
 	w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store}
-	// Each step claims the staging step again: the control's step is the next one.
 	w.bot.Intervals.Staging = time.Microsecond
 	judged := w.h.Origin.SHA("main")
 	moved := w.h.Commit(judged, "a sibling's squash merge", map[string]string{"q.txt": "q\n"})
 	w.h.Pass()
 
-	// The bot's step records the window's group, then starts it: main moves in between.
 	w.h.Exec(`update merge_window_repositories set base_sha = $2 where repo = $1`, mergewindowtest.Repo, moved)
 	w.bot.Step(t.Context())
 	if staged, _, active, err := w.store.InFlightStaging(t.Context(), mergewindowtest.Repo); err != nil || active {

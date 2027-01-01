@@ -29,14 +29,6 @@ func (pr PullRequest) unreadAs(fact, text string) Readiness {
 	return Readiness{Unread: text, Fact: fact, Cause: pr.UnreadCauses[fact]}
 }
 
-// gitConflictAt is pr's git answer where it holds where the caller judges pr, at base, the head of
-// pr's base branch as the caller reads it (BaseHeads); else nil. The answer must be given at pr's
-// head. For a pull request into the branch the answer merged it with, the answer must be given at
-// base with no layer below; for an upper layer of a stack, on Below, the head of the layer under
-// it, which must be base: an answer on another head of the layer under it is no answer. base is not
-// the head of the default branch for an upper layer, so GitAnswersAt checks that head for each
-// answer of a snapshot. An answer that names no branch is a best answer of a hypothetical
-// judgement (WithGitClean), and holds at any base.
 func (pr *PullRequest) gitConflictAt(base string) *GitConflict {
 	g := pr.GitConflict
 	switch {
@@ -61,8 +53,6 @@ func (pr PullRequest) GitConflictsAt(base string) bool {
 	return g != nil && g.Verdict == conflicts.VerdictChangeConflictsBase
 }
 
-// gitCleanAt is whether Dispatch's git worker answers that pr's head merges with the head of the
-// default branch without a conflict, where that answer holds at base (gitConflictAt).
 func (pr *PullRequest) gitCleanAt(base string) bool {
 	g := pr.gitConflictAt(base)
 	return g != nil && g.Verdict == conflicts.VerdictClean
@@ -76,8 +66,6 @@ func (pr PullRequest) GitStackStaleAt(base string) bool {
 	return g != nil && g.Verdict == "" && g.Cause == GitCauseStaleStack
 }
 
-// gitConflictUnread is pr waiting for the git worker's answer at base, with the cause of its
-// absence: the answer's own Cause, else the one the loader recorded.
 func (pr PullRequest) gitConflictUnread(base string) Readiness {
 	r := pr.unreadAs(UnreadMergeability, fmt.Sprintf("the git worker's conflict result for #%d", pr.Number))
 	if g := pr.gitConflictAt(base); g != nil && g.Cause != "" {

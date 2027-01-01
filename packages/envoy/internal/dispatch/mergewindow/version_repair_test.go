@@ -34,8 +34,6 @@ func cleanWorker(t *testing.T, method int) *conflicts.Client {
 	return methodWorker(t, method, method)
 }
 
-// methodWorker answers every question clean: by baseMethod the questions of each head's conflict
-// with main (baseRequest), and by method the rest.
 func methodWorker(t *testing.T, baseMethod, method int) *conflicts.Client {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -128,8 +126,6 @@ func TestAnAnswerOfAnotherMethodPostsNoSuccess(t *testing.T) {
 		h.Pass()
 		w.require(t, "answers of this method", create(x.p, "failure", "Held by #2"))
 	})
-	// The git worker's answer of a head's conflict with main by another method is no answer: the
-	// pull request waits for it, and neither posts a success.
 	t.Run("of a head's conflict with main", func(t *testing.T) {
 		t.Parallel()
 		x := newPair(t)

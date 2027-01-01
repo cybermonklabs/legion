@@ -981,8 +981,6 @@ func (g *windowOffGitHub) startBrokerWorker(t *testing.T) string {
 			http.Error(w, "invalid conflict request", http.StatusBadRequest)
 			return
 		}
-		// The window's pass first asks whether each head merges with main (the base questions, whose
-		// protected head is main itself), then asks of the peer: each in a request of its own.
 		base := len(request.Questions) > 0 && !slices.ContainsFunc(request.Questions, func(q conflicts.Question) bool {
 			return q.Below != "" || q.Protected != f.base || q.Head != f.head && q.Head != f.peer
 		})

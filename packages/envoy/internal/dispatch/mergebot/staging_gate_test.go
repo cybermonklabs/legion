@@ -369,7 +369,6 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 			}
 			r.step(t)
 			if row.merged && len(g.merges()) == 1 {
-				// The window's pass at the new main: its row, each member's facts and git answer.
 				r.landSteps(t, g, 1)
 			}
 			merged := len(g.merges()) == len(r.group.Members)

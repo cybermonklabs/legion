@@ -243,10 +243,6 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 		replaceReview("APPROVED")
 		take(0)
 	})
-	// GitHub's review decision is the whole review fact: Dispatch reads no review. APPROVED meets the
-	// branch's review rules, a code owner's among them, and NONE meets them only where no rule asks for
-	// a review. Where a rule asks for an approval after the last push, the answer stays unknown, as no
-	// source shows that GitHub's decision applies that rule.
 	t.Run("approval requires known branch policy", func(t *testing.T) {
 		at := windowTestStart.Add(5 * time.Second)
 		expect := func(t *testing.T, review string, rules *mergewindow.GitHubReadinessRules, want, why string) {

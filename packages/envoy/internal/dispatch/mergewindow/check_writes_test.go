@@ -89,8 +89,6 @@ func TestEvaluatorPostsFreeingChangesFirst(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	// These heads are not commits of the origin, so the git worker's answer that each merges
-	// with main stands in for the real worker's, which cannot fetch them.
 	h.AnswerGitForEveryHead(conflicts.VerdictClean)
 	h.Evaluator.FactWait = -1
 	w := &writes{h: h}
@@ -149,8 +147,6 @@ func postsTheClearingSuccessFirst(t *testing.T, recorded string) {
 	t.Helper()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	// These heads are not commits of the origin, so the git worker's answer that each merges
-	// with main stands in for the real worker's, which cannot fetch them.
 	h.AnswerGitForEveryHead(conflicts.VerdictClean)
 	h.Evaluator.FactWait = -1
 	w := &writes{h: h}
@@ -207,8 +203,6 @@ func TestEvaluatorPostOrderEndsTheInstallationsWritesAtARefusal(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	// These heads are not commits of the origin, so the git worker's answer that each merges
-	// with main stands in for the real worker's, which cannot fetch them.
 	h.AnswerGitForEveryHead(conflicts.VerdictClean)
 	h.Evaluator.FactWait = -1
 	base := h.Origin.SHA("main")
@@ -268,9 +262,6 @@ func unansweringWorker(t *testing.T) *conflicts.Client {
 	return conflicts.NewClient(server.URL, server.Client())
 }
 
-// baseOnlyWorker is a conflict worker that answers each head's conflict with main clean, which
-// every head here merges with, and every other request 503, so each question of two pull requests
-// a pass asks it stays unanswered.
 func baseOnlyWorker(t *testing.T) *conflicts.Client {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -438,8 +429,6 @@ func TestEvaluatorKeepsWriteBudgetForAMergeGroupAfterAnUnreadRelabel(t *testing.
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	// These heads are not commits of the origin, so the git worker's answer that each merges
-	// with main stands in for the real worker's, which cannot fetch them.
 	h.AnswerGitForEveryHead(conflicts.VerdictClean)
 	h.Evaluator.FactWait = -1
 	head, group := strings.Repeat("a", 40), strings.Repeat("f", 40)

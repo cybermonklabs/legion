@@ -245,10 +245,6 @@ func (r *WindowReconcile) readinessRetryAt(ctx context.Context, full string, sin
 // time, at least once an hour.
 var windowReadinessRetry = retry.Backoff{Base: time.Minute, Cap: time.Hour}
 
-// windowConflictRetry is how long the readiness repair waits to read again a Legion task subject
-// whose read got GitHub's UNKNOWN conflict result, by the count of such reads in a row at one base:
-// GitHub computes the result only once asked, so the first wait is short, and one that never comes
-// is asked for at most at the sweep's own interval.
 var windowConflictRetry = retry.Backoff{Base: 5 * time.Second, Cap: windowReadinessSweepInterval}
 
 // windowReadinessRetryAfter is how long the readiness repair waits to run again after a run that

@@ -255,9 +255,6 @@ func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cac
 	return value, nil
 }
 
-// workerMemo holds the conflict worker's answers at base: answers, those to the window's questions
-// of the last pass, and baseAnswers, each verdict for a head against base itself (askBase), which
-// a pass's window questions leave as they are.
 type workerMemo struct {
 	base        string
 	answers     Answers

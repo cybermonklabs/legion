@@ -31,9 +31,6 @@ var windowReadinessCheckArgs = "first:" + strconv.Itoa(windowReadinessCheckPageS
 
 var windowReadinessRollup = `{commit{oid} contexts(` + windowReadinessCheckArgs + `){` + windowReadinessRollupNodes + `}}`
 
-// windowReadinessSelection reads the checks at the head alone: required checks count at the head,
-// never at GitHub's test merge. The test merge's parents only say at which base GitHub's own
-// MERGEABLE was given, for the observation the decision journal and the task workflow read.
 var windowReadinessSelection = ` baseRef{target{oid}} readinessHead:statusCheckRollup` + windowReadinessRollup +
 	` potentialMergeCommit{oid parents(first:3){nodes{oid}}}`
 
@@ -48,8 +45,6 @@ type windowReadinessMerge struct {
 	} `json:"parents"`
 }
 
-// windowReadinessMergeProjection is GitHub's test merge of a pull request, nil where GitHub gave
-// none or an answer that does not decode: it only says at which base GitHub's MERGEABLE was given.
 type windowReadinessMergeProjection struct {
 	commit *windowReadinessMerge
 }
@@ -260,8 +255,6 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	if p.ReviewRequests != nil {
 		out.OpenReviewRequests = p.ReviewRequests.TotalCount
 	}
-	// GitHub's own conflict result, an observation that decides no admission: MERGEABLE counts as
-	// given at this base only where its test merge's parents are this base and head.
 	merge := p.ReadinessMerge.commit
 	mergeMatches := merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
 		merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
@@ -360,9 +353,6 @@ func (p windowGitHubPull) readinessPullIDs() (int64, int64) {
 	return repositoryID, pullID
 }
 
-// readinessChecksNotBehind is whether checks, read at the head, hold each required run that
-// Dispatch's CI record holds there, or a later one. A run the admission counts for nothing (own), as
-// one of the window's own check, is not behind.
 func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement, view []byte, own mergewindow.AdmissionProducer) bool {
 	if checks == nil || rules == nil {
 		return true

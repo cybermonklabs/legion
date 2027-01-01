@@ -128,8 +128,6 @@ func TestTheListMarksAReviewOfAPullItPassesOver(t *testing.T) {
 	}
 }
 
-// storeReadinessOf7 stores the readiness of #7 under GitHub's review decision, after it sets
-// review_seen back to false.
 func storeReadinessOf7(t *testing.T, r *WindowReconcile, decision string) error {
 	t.Helper()
 	ctx := t.Context()

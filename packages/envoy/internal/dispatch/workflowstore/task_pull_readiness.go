@@ -67,11 +67,6 @@ func (o *taskPullWindowReadiness) forPull(p TaskPull, configured, sameSubject, b
 	return fact
 }
 
-// reviewPolicyMet reports whether GitHub's review decision meets the target branch's review rules.
-// GitHub's decision is the whole review fact: Dispatch reads no review. APPROVED meets the rules and
-// NONE meets them only where no rule asks for a review. Where a rule asks for an approval after the
-// last push, the answer stays unknown (false here, which forPull leaves Unknown), as no source shows
-// that GitHub's decision applies that rule.
 func (o *taskPullWindowReadiness) reviewPolicyMet() bool {
 	if o.Rules == nil || !o.Rules.Checks.Read || o.Rules.Reviews == nil {
 		return false

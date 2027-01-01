@@ -356,9 +356,6 @@ func (r *stagingRig) nextGroup(t *testing.T) mergebot.Group {
 	return r.group
 }
 
-// recordWindowRow records the window's repository row at the head of the default branch s holds, as
-// the window does beside the decision it records: a staging starts only where the row still holds
-// its group's base (StartStaging).
 func (r *stagingRig) recordWindowRow(t *testing.T, repo string, s mergewindow.Snapshot) {
 	t.Helper()
 	if _, err := r.p.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)

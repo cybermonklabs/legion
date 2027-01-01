@@ -54,9 +54,6 @@ func TestAPassSendsItsDeadlineAndAsksAgainWhatTheWorkerDidNotAnswer(t *testing.T
 			return
 		}
 		mu.Lock()
-		// The pass asks each head's conflict with main first, in a request of its own: the
-		// worker answers it clean, and the deadline's error goes to the pass's first request of
-		// two pull requests.
 		first := false
 		if baseRequest(req) {
 			based = append(based, req)
@@ -149,8 +146,6 @@ func checkPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 			return
 		}
 		mu.Lock()
-		// The questions of each head's conflict with main go first, in requests of their own,
-		// answered at once: the count and the clock are of the questions of two pull requests.
 		switch {
 		case req.Deadline.IsZero():
 			undated++
@@ -366,10 +361,6 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		// Every head merges with its base without a conflict: no head edits the churn line any base
-		// edits. The server answers the pass's questions of each head's conflict with the base, which
-		// the pass asks before the others and waits for, so the paused work, the held fetch and the
-		// requests this test counts are those of the questions of two pull requests.
 		if baseRequest(req) {
 			res := conflicts.Response{Answers: []conflicts.Answer{}}
 			for _, q := range req.Questions {
@@ -708,8 +699,6 @@ func TestARequestAtTheOlderBaseThatArrivesLateIsAnsweredAndMovesNoBase(t *testin
 			worker.ServeHTTP(w, r)
 			return
 		}
-		// The pass asks each head's conflict with main at the older base first, in a request of
-		// its own, which passes at once: the request held is its first of two pull requests.
 		body, err := io.ReadAll(r.Body)
 		var req conflicts.Request
 		if err != nil || json.Unmarshal(body, &req) != nil {

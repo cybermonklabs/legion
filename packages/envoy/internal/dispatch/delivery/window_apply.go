@@ -84,9 +84,7 @@ type windowSource struct {
 	wakes []string
 	// delivery is the GUID of a ruleset delivery, which keys the wake's journal entries
 	// (writeRulesetWake).
-	delivery string
-	// dispatchApp is Dispatch's own GitHub App, as the intake that applies the source knows it
-	// (readinessProducer).
+	delivery    string
 	dispatchApp int64
 }
 

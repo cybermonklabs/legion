@@ -261,11 +261,8 @@ func (e *Evaluator) undecided(ctx context.Context, lease *pgxpool.Conn, repo str
 	return ids, rows.Err()
 }
 
-// errBaseMoved is a pass's decisions refused because the head of the default branch moved after the
-// pass loaded its snapshot (member.loadedBase).
 var errBaseMoved = errors.New("the head of the default branch moved during the pass")
 
-// repositoryBase is the head of the default branch that repo's row holds, "" with no row.
 func repositoryBase(ctx context.Context, lease *pgxpool.Conn, repo string) (string, error) {
 	var base string
 	err := lease.QueryRow(ctx, `select base_sha from merge_window_repositories where lower(repo) = lower($1)`, repo).Scan(&base)
@@ -275,11 +272,6 @@ func repositoryBase(ctx context.Context, lease *pgxpool.Conn, repo string) (stri
 	return base, err
 }
 
-// decide records a pass's decisions, the input it judged and its judgement, where the head of the
-// default branch the repository's row holds is still loadedBase, the one it held when the pass
-// loaded its snapshot; else it records nothing and answers errBaseMoved. The row stays locked
-// shared until the decisions commit, so a push of the default branch commits before them, and is
-// seen here, or after them, and the next pass judges the new head.
 func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, loadedBase, input string, decisions []decision, ids []int64, now time.Time, judgement int64) error {
 	numbers := make([]int32, len(decisions))
 	heads, verdicts, holders, mergeables := make([]string, len(decisions)), make([]string, len(decisions)), make([]string, len(decisions)), make([]string, len(decisions))

@@ -62,15 +62,13 @@ type coldConflictWorker struct {
 	passReady              chan struct{}
 	blockedAny             chan struct{}
 
-	totalRequests    int
-	requestsThisPass int
-	askedThisPass    map[mergewindow.ConflictKey]bool
-	askedByBase      map[string]map[mergewindow.ConflictKey]bool
-	answeredByBase   map[string]map[mergewindow.ConflictKey]bool
-	repeatedAnswered []mergewindow.ConflictKey
-	repeatedInPass   []mergewindow.ConflictKey
-	// baseAsked counts, by base, the questions of each head's conflict with main, which the pass
-	// asks first in requests of their own, outside the budget of questions of two pull requests.
+	totalRequests        int
+	requestsThisPass     int
+	askedThisPass        map[mergewindow.ConflictKey]bool
+	askedByBase          map[string]map[mergewindow.ConflictKey]bool
+	answeredByBase       map[string]map[mergewindow.ConflictKey]bool
+	repeatedAnswered     []mergewindow.ConflictKey
+	repeatedInPass       []mergewindow.ConflictKey
 	baseAsked            map[string]int
 	baseRequestsThisPass int
 }
@@ -219,7 +217,6 @@ func (cw *coldConflictWorker) stats(base string) (totalReqs, passReqs, passAnswe
 		slices.Clone(cw.repeatedAnswered), slices.Clone(cw.repeatedInPass)
 }
 
-// baseQuestions is the count of questions of each head's conflict with main asked at base.
 func (cw *coldConflictWorker) baseQuestions(base string) int {
 	cw.mu.Lock()
 	defer cw.mu.Unlock()

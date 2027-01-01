@@ -81,9 +81,7 @@ type IntakeDeps struct {
 	Cancels      []cancel.Entry
 	Projections  *ProjectionTimer
 	Outcomes     *EventOutcomes
-	// DispatchApp is Dispatch's own GitHub App, from which the window posts its check: a new run of
-	// that check asks nothing of the readiness facts. Zero names no App, and such a run counts as any.
-	DispatchApp int64
+	DispatchApp  int64
 }
 
 func (deps IntakeDeps) missing() []string {

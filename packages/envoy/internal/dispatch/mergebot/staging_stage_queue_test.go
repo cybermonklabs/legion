@@ -38,7 +38,6 @@ func TestStagingQueueMovementPreservesStageVerdictsOnly(t *testing.T) {
 						pr.QueueHead = "older-head"
 					}
 					if tc.movement == "queue_unread" {
-						// The window's last read of the queue failed: its stored place may be gone.
 						pr.Unread = append(pr.Unread, mergewindow.UnreadQueue)
 					}
 				}

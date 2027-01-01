@@ -56,7 +56,6 @@ func restoreChecks(p *mergewindow.PullRequest) {
 	}
 }
 
-// headCIOKPending has ci-ok still running at p's head, where required checks count.
 func headCIOKPending(p *mergewindow.PullRequest) {
 	o := p.GitHubReadiness
 	o.HeadChecks.Contexts[0].State, o.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
@@ -82,7 +81,6 @@ func atHead(head string) func(*mergewindow.PullRequest) {
 	}
 }
 
-// gitUnanswered has the git worker give no answer for p's conflict with main.
 func gitUnanswered(p *mergewindow.PullRequest) { p.GitConflict = nil }
 
 // layerOf makes a pull request a layer of stack number based on branch base, with trunk main.
@@ -111,9 +109,6 @@ func windowAt(base string, prs ...mergewindow.PullRequest) mergewindow.Snapshot 
 			copy.Base = base
 			p.GitConflict = &copy
 		}
-		// The git worker answers an upper layer of a stack on the head of the layer under it
-		// (Below), as the window asks it: an answer set before the layer was based on that layer
-		// names no layer below.
 		if g := p.GitConflict; g != nil && g.Branch != "" && g.Branch != p.BaseRef && g.Below == "" {
 			for _, lower := range prs {
 				if lower.HeadRef == p.BaseRef {
@@ -2438,8 +2433,6 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 	t.Run("a repository whose judgement fails", func(t *testing.T) {
 		t.Parallel()
 		h := mergewindowtest.NewHarness(t, storetest.Open(t))
-		// These heads are not commits of the origin, so the git worker's answer that each merges
-		// with main stands in for the real worker's, which cannot fetch them.
 		h.AnswerGitForEveryHead(conflicts.VerdictClean)
 		h.Evaluator.FactWait = -1
 		start := time.Now().UTC().Truncate(time.Second)

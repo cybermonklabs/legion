@@ -52,8 +52,6 @@ func readinessIntake(t *testing.T, r *WindowReconcile) *Intake {
 	return &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 }
 
-// approvedReadiness gives a reconcile whose first read of #7 stored GitHub's APPROVED under a rule
-// that requires one approval.
 func approvedReadiness(t *testing.T) (*WindowReconcile, *windowTestGitHub, map[string]any) {
 	t.Helper()
 	r, fake := newReadinessTestReconcile(t)
@@ -211,7 +209,6 @@ func TestTheReadAfterAReviewEventTakesGitHubsDecision(t *testing.T) {
 			if got := readGitHubReadinessTest(t, r)["review"]; got != tc.before {
 				t.Fatalf("setup: the first read stored the review %v, want %s", got, tc.before)
 			}
-			// A read of #7 that starts before the event's receipt, with GitHub's answer of then.
 			fake.mu.Lock()
 			raw, err := json.Marshal(pull)
 			fake.mu.Unlock()
@@ -256,9 +253,6 @@ func TestTheReadAfterAReviewEventTakesGitHubsDecision(t *testing.T) {
 	}
 }
 
-// readinessReviewEvent is GitHub's pull_request_review event of #7's review id by reviewer, in state
-// (approved, changes_requested, or dismissed for the review's dismissal), submitted at submittedAt,
-// where GitHub names head as #7's head. readinessReviewEventBy gives the reviewer a GitHub node ID.
 func readinessReviewEvent(t *testing.T, id int64, reviewer, state, head, submittedAt string) *contracts.Envelope {
 	t.Helper()
 	return readinessReviewEventBy(t, id, reviewer, "", state, head, submittedAt)
@@ -278,9 +272,6 @@ func readinessReviewEventBy(t *testing.T, id int64, reviewer, reviewerNode, stat
 	return windowBodyEnvelope(t, fmt.Sprintf("%s-%d-%s-%s", state, id, head, reviewer), "pr.7.review", "pull_request_review", body)
 }
 
-// reviewAfter delivers events and then runs a sweep, in which GitHub answers #7's review decision
-// APPROVED, as a decision that lags a change request does. It answers the review fact the sweep
-// stored and the sweep's error.
 func reviewAfter(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, events ...*contracts.Envelope) (any, error) {
 	t.Helper()
 	for _, e := range events {
@@ -304,8 +295,6 @@ func primedReviewReadiness(t *testing.T) (*WindowReconcile, *windowTestGitHub) {
 	return r, fake
 }
 
-// wantReviewHeld fails the test unless the sweep after a change request left the review fact
-// unread and #7 uncovered (an error).
 func wantReviewHeld(t *testing.T, step string, review any, err error) {
 	t.Helper()
 	if review != "" || err == nil {
@@ -439,7 +428,6 @@ func TestAChangeRequestStandsAcrossAPush(t *testing.T) {
 	})
 }
 
-// pushReadinessHead moves #7 to head: GitHub answers it there, and its head rows and facts name it.
 func pushReadinessHead(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, head string) {
 	t.Helper()
 	ctx := t.Context()
@@ -530,8 +518,6 @@ func TestAChangeRequestIsLiftedByItsReviewerWhateverTheirLogin(t *testing.T) {
 	wantReviewTaken(t, "after the approval of Bob, renamed Robert", review, err)
 }
 
-// The fence of the release before this one (origin/main's window_github_readiness_events.go) keeps
-// its change requests (change_requests) and dismissals in these forms.
 type mainReadinessReviewRef struct {
 	Node   string `json:"node"`
 	Commit string `json:"commit"`
@@ -642,15 +628,11 @@ func TestAChangeRequestInTheFenceOfTheReleaseBeforeHolds(t *testing.T) {
 	})
 }
 
-// earlierReleaseRequest is Bob's change request 701 at 12:03, as the fence of the release before
-// keeps it.
 func earlierReleaseRequest() mainReadinessChangeRequest {
 	return mainReadinessChangeRequest{mainReadinessReviewRef: mainReadinessReviewRef{Node: "review-701", Commit: "head-7"},
 		ID: 701, Reviewer: "bob", ReviewerID: "node-bob", At: time.Date(2026, 9, 3, 12, 3, 0, 0, time.UTC)}
 }
 
-// seedEarlierReleaseFence primes #7 and stores fence, in the form of the release before, as #7's.
-// GitHub lists reviews as #7's reviews, or where none is given, Bob's change request 701, standing.
 func seedEarlierReleaseFence(t *testing.T, fence mainReadinessFence, reviews ...any) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
 	r, fake := primedReviewReadiness(t)
@@ -671,14 +653,11 @@ func seedEarlierReleaseFence(t *testing.T, fence mainReadinessFence, reviews ...
 	return r, fake
 }
 
-// gitHubReview is review id of #7 as GitHub lists it: by login, whose node ID is node, in state,
-// submitted at clock on 2026-09-03.
 func gitHubReview(id int64, login, node, state, clock string) map[string]any {
 	return map[string]any{"id": fmt.Sprintf("review-%d", id), "databaseId": id, "state": state, "submittedAt": "2026-09-03T" + clock + "Z",
 		"author": map[string]any{"__typename": "User", "login": login, "id": node}}
 }
 
-// reviewReads is how many reads of a pull request's reviews the fake GitHub has answered.
 func reviewReads(fake *windowTestGitHub) int {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
@@ -1536,8 +1515,6 @@ func TestReadinessFenceKeepsNothingOfGitHubsTestMerge(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := readGitHubReadinessTest(t, r)
-			// The prime keeps ci-ok's run 10 at the head in the fence; the event's own status is a
-			// pending ci-ok status or queued run 20 at tc.sha.
 			kept := slices.ContainsFunc(statuses, func(s windowReadinessStatus) bool {
 				return s.SHA == tc.sha && (s.Run == 20 || strings.EqualFold(s.State, "pending"))
 			})
@@ -2200,7 +2177,6 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 		alreadyObserved           bool
 	}{
 		{"head", headSHA, "head_checks", "pr-title", 15368, true, false},
-		// Required checks count at the head alone: a new run at GitHub's test merge masks nothing.
 		{"test_merge", mergeSHA, "head_checks", "pr-title", 15368, false, false},
 		{"other_app", headSHA, "head_checks", "pr-title", 12345, false, false},
 		{"optional", headSHA, "head_checks", "not-required", 15368, false, false},

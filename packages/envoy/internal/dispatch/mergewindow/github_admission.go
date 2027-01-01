@@ -44,13 +44,6 @@ func (p AdmissionProducer) ownsName(name string) bool {
 	return p.App > 0 && p.Check != "" && name == p.Check
 }
 
-// outputApp is the App whose runs of the required check name the admission counts for nothing, and
-// where a rule takes name from that App alone, the check holds nothing; zero where name is no
-// output of Dispatch's. R1's only exceptions are merge-bot and the window's check, which the bot
-// and the window post: the caller's own check comes from App; merge-bot from MergeBotApp; and the
-// window's check, under either name (merge-window, or Legion merge order, its name under
-// INFRA-4843), from App where the caller is the window, else from DispatchApp, the App the window
-// posts from. A check of that name from any other App counts as any other check.
 func (p AdmissionProducer) outputApp(name string) int64 {
 	switch {
 	case p.ownsName(name):
@@ -165,8 +158,6 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, po
 	return Readiness{Ready: true, Basis: basis}
 }
 
-// admissionChecks reads each required check at the pull request's head, as GitHub's rules require
-// it there, and none at GitHub's test merge commit, which GitHub may keep on an older base.
 func admissionChecks(pr PullRequest, o *GitHubReadiness, producer AdmissionProducer, policy AdmissionPolicy) Readiness {
 	rules := o.Rules
 	for _, name := range rules.Required {

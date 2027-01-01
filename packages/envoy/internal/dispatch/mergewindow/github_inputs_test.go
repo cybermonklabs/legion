@@ -63,8 +63,6 @@ func TestWindowReadyFromGitHubInputs(t *testing.T) {
 			check: "merge-window", pins: []int64{ownApp, foreignApp},
 			observed: []mergewindow.GitHubCheckEvidence{{Name: "merge-window", App: foreignApp, Run: 41, State: "COMPLETED", Conclusion: "FAILURE"}},
 		},
-		// The window's check under its other name, from the window's own App, is the window's own
-		// output too (R1 leaves merge-bot and the window's check out of readiness).
 		{
 			name:  "other_window_name_exempt",
 			check: checknames.MergeOrderCheck, pins: []int64{ownApp}, want: true,
@@ -184,7 +182,6 @@ func TestLegionAdmissionRequiresCIOKAtThePullRequestHead(t *testing.T) {
 			if got.Ready != tc.ready || !tc.ready && got.Failed != "ci-ok" {
 				t.Fatalf("ci-ok %q on the PR head: readiness=%+v, want ready=%t", tc.headConclusion, got, tc.ready)
 			}
-			// The native route reads the required checks at the head too.
 			if native := mergewindow.WindowReadiness(pr, o.Base, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission); native.Ready != tc.ready {
 				t.Fatalf("ci-ok %q on the PR head: the native route's readiness=%+v, want ready=%t", tc.headConclusion, native, tc.ready)
 			}
@@ -240,8 +237,6 @@ func TestWindowReadinessFingerprintIgnoresReadTimes(t *testing.T) {
 	if reviewed == first {
 		t.Fatal("a same-head review change did not change the fingerprint")
 	}
-	// GitHub's own conflict result decides no admission, but the decision journal records it with
-	// each decision, and a pass whose input did not change fills new events from those decisions.
 	was := o.Conflict
 	o.Conflict = mergewindow.MergeableUnknown
 	if was == mergewindow.MergeableUnknown {

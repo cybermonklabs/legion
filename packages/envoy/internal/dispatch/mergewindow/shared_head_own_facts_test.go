@@ -773,8 +773,6 @@ func staleAnswer() conflicts.Answer {
 		Error: conflicts.StackNotUpToDatePrefix + " below is not an ancestor of head", Method: conflicts.MethodVersion}
 }
 
-// staleUpperLayer sets the git worker's answer for the upper layer n on the layer below: the stack
-// is not up to date at n's head, in the pull request's answer and in the worker's answers a.
 func staleUpperLayer(s *mergewindow.Snapshot, a mergewindow.Answers, n, below int) {
 	k := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == n })
 	head := s.PullRequests[k].Head
@@ -893,8 +891,6 @@ func TestAStaleStackFactKeepsTheBotsTakeOfALayerWhoseStackIsUnreadOutOfTheReplay
 	}
 }
 
-// recordingBot is a merge bot view that takes each pull request it is asked about and records the
-// numbers it was asked about.
 type recordingBot struct {
 	mu    sync.Mutex
 	asked []int

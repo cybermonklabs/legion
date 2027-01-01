@@ -130,8 +130,6 @@ func TestEvaluatorPostOrderCountsCappedPostsAsDeferred(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	// These heads are not commits of the origin, so the git worker's answer that each merges
-	// with main stands in for the real worker's, which cannot fetch them.
 	h.AnswerGitForEveryHead(conflicts.VerdictClean)
 	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Second))
 	h.Evaluator.Clock = h.Clock

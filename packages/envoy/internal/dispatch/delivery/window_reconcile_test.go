@@ -139,12 +139,9 @@ type windowTestGitHub struct {
 	app                  *fakeGitHub
 	requestID            string
 	initialReads         map[int]int
-	// reviews answers a read of a pull request's reviews (reviews(last:100)), which Dispatch sends
-	// only for a change request seeded from the fence of the release before. Where it is nil, the
-	// fake counts any review read as an error.
-	reviews       map[int][]any
-	refuseReviews int
-	reviewReads   int
+	reviews              map[int][]any
+	refuseReviews        int
+	reviewReads          int
 }
 
 func (g *windowTestGitHub) internal() string {
@@ -259,10 +256,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		if rollup && !allowRollup {
 			t.Errorf("a legacy or unconfigured reconcile read asked GitHub for a check rollup: %s", scope)
 		}
-		// Dispatch reads no review: GitHub's review decision is the whole review fact (spec v190:
-		// "The reader reads no review, CODEOWNERS file or team").
 		for _, asked := range []string{"approvalCheck:", "latestOpinionatedReviews", "latestReviews", "reviews(", "PullRequestReview", "node(id:"} {
-			// The one review read: a seeded change request's, where the test answers it.
 			if asked == "reviews(" && allowReviews && strings.Contains(body.Query, "reviews(last:100)") {
 				continue
 			}
@@ -507,7 +501,6 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		})
 	})
 	fake.handle("GET /repos/{owner}/{repo}/branches/{branch}", func(w http.ResponseWriter, req *http.Request) {
-		// Dispatch reads no classic branch protection: GitHub's review decision applies it.
 		t.Errorf("a reader asked GitHub for the branch %s", req.PathValue("branch"))
 		w.WriteHeader(http.StatusNotFound)
 	})

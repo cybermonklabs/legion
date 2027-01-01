@@ -967,11 +967,6 @@ func windowListPassesOver(pull windowGitHubPull) bool {
 	return review == "CHANGES_REQUESTED" || review == "REVIEW_REQUIRED"
 }
 
-// markReviewsSeen records, for each of pulls whose read shows GitHub's review decision approved or
-// changes requested, that Dispatch has seen a review of it, on the facts row of each spelling the
-// timeline reads. The read holds no reviews (the window counts none), so a decision of
-// REVIEW_REQUIRED shows nothing; a webhook of a review marks it (markWindowReviewSeen). Only the
-// timeline reads the mark, so a failure to write it is logged and fails nothing of the pass.
 func (r *WindowReconcile) markReviewsSeen(ctx context.Context, repo string, pulls []windowGitHubPull) {
 	var numbers []int
 	for i := range pulls {

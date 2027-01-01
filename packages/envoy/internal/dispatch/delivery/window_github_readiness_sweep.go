@@ -454,8 +454,6 @@ func (r *WindowReconcile) readReadinessFacts(ctx context.Context, repo windowRea
 	var declared, fields strings.Builder
 	for i := range numbers {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
-		// GitHub's review decision alone is the review fact: the read asks for no review
-		// (spec v190: "The reader reads no review, CODEOWNERS file or team").
 		selection := windowReadinessIdentity + windowReadinessSelection
 		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, selection)
 	}
@@ -558,18 +556,10 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 	return incomplete, nil
 }
 
-// windowSeededReviewsQuery reads a pull request's latest reviews: the one review read, for a change
-// request seeded from the fence of the release before (settleSeededChangeRequests).
 const windowSeededReviewsQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){nameWithOwner
 	pullRequest(number:$number){number reviews(last:100){pageInfo{hasPreviousPage} nodes{id databaseId state submittedAt
 	author{login ... on User{id} ... on Bot{id}}}}}}rateLimit{cost}}`
 
-// settleSeededChangeRequests reads, for each open subject whose fence holds a change request seeded
-// from the fence of the release before (windowReadinessReviewMark.Seeded), that pull request's
-// reviews from GitHub once, and keeps what they answer in its fence (settleSeeded) before the
-// subject's read is stored. A read that fails, or lists only part of the reviews, changes nothing, so
-// the next readiness read asks again; no timer asks sooner. No other subject and no other path asks
-// GitHub for a review (spec v190).
 func (r *WindowReconcile) settleSeededChangeRequests(ctx context.Context, repo windowReadinessRepo, subjects []windowReadinessSubject, cost *windowPassCost) error {
 	open := make([]int, 0, len(subjects))
 	for _, subject := range subjects {
@@ -619,7 +609,6 @@ func (r *WindowReconcile) settleSeededChangeRequests(ctx context.Context, repo w
 	return nil
 }
 
-// readSeededReviews reads the latest reviews of #number, and whether they are all its reviews.
 func (r *WindowReconcile) readSeededReviews(ctx context.Context, repo windowReadinessRepo, number int, cost *windowPassCost) ([]windowReadinessGitHubReview, bool, error) {
 	cost.readinessReviewReads++
 	var data struct {
@@ -651,7 +640,6 @@ func (r *WindowReconcile) readSeededReviews(ctx context.Context, repo windowRead
 	return pull.Reviews.Nodes, !*pull.Reviews.Page.Earlier, nil
 }
 
-// storeSeededReviews keeps in #number's fence what its reviews answer of its seeded change requests.
 func (r *WindowReconcile) storeSeededReviews(ctx context.Context, full string, number int, reviews []windowReadinessGitHubReview, all bool,
 	cost *windowPassCost) error {
 	tx, err := r.pool.Begin(ctx)
@@ -681,13 +669,6 @@ func (r *WindowReconcile) storeSeededReviews(ctx context.Context, full string, n
 	return tx.Commit(ctx)
 }
 
-// covered is whether o holds every GitHub fact the window's readiness reads of p, so the read owes
-// no other. GitHub's conflict result and its test merge commit are none of them: Dispatch's git
-// worker answers the conflict at the current main (mergewindow.GitConflict), and the required
-// checks count at the head, so a test merge commit GitHub keeps on an older base, with its checks,
-// leaves p covered, and a pull request GitHub answers CONFLICTING, UNKNOWN or nothing owes the same
-// facts as any other. A Legion task subject GitHub answers CONFLICTING is covered only where the facts also name the
-// task's own head, base and pull request, which its evidence reads.
 func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHubReadiness) bool {
 	if p.State != "OPEN" {
 		return p.State == "CLOSED" || p.State == "MERGED"
@@ -784,11 +765,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	// facts stay owed to the readiness repair. A ruleset wake also fences the repository (settled):
 	// a read must start after the wake and the settle margin past it, since GitHub's rules endpoint
 	// can answer the old rules for a while after it sends the delivery, and a pull request whose
-	// facts row did not exist at the wake has no invalidation of its own. A review event, a
-	// dismissal, an approval or a change request, invalidates the review fact the same way: a read
-	// that started after the event's receipt proves it, and the read asks for no review. A change
-	// request stands beyond that (windowReadinessFence.ChangeRequests): below, while one stands, a
-	// read's review decision other than CHANGES_REQUESTED, as one that lags the event, stays unread.
+	// facts row did not exist at the wake has no invalidation of its own.
 	read := started
 	if previous == nil && o != nil && o.Rules != nil && !o.Rules.ReadAt.IsZero() && o.Rules.ReadAt.Before(read) {
 		read = o.Rules.ReadAt
@@ -843,11 +820,6 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	// it kept no rules, as where the rules read failed, or kept them and not all else, as where the
 	// check rollup answered another commit: the repair reads it again (Retry) with no event to come,
 	// each time in a row later than the time before (windowReadinessRetry), until a read covers it.
-	// GitHub's own conflict result owes no read of a window subject: the git worker answers the
-	// conflict with main. A Legion task subject's evidence still takes it (workflowstore's forPull
-	// answers YES only on MERGEABLE), and GitHub computes it only once asked, answering UNKNOWN until
-	// then, so a task subject that could land (not NonCandidate) and got UNKNOWN is read again soon
-	// (pending, windowConflictRetry), later each time in a row at the same base.
 	owed := invalidated != nil || settled != nil
 	_, native := repo.taskSubjects[p.Number]
 	pending := native && covered && p.State == "OPEN" && o != nil && o.Conflict == "UNKNOWN" && !o.NonCandidate

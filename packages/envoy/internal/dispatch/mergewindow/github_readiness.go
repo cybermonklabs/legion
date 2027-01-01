@@ -32,7 +32,6 @@ type GitHubReadiness struct {
 	ReadAt             time.Time              `json:"read_at"`
 }
 
-// inputEvidence is o as the window's input: without the times of its reads.
 func (o GitHubReadiness) inputEvidence() GitHubReadiness {
 	o.ReadAt = time.Time{}
 	if o.Rules != nil {
@@ -43,8 +42,6 @@ func (o GitHubReadiness) inputEvidence() GitHubReadiness {
 	return o
 }
 
-// evidence is o as admission evidence: its input (inputEvidence) without GitHub's own conflict
-// result, which decides nothing.
 func (o GitHubReadiness) evidence() GitHubReadiness {
 	o = o.inputEvidence()
 	o.Conflict = ""

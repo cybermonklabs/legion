@@ -75,7 +75,6 @@ func movePullRequestHead(r *stagingRig, number int, head string) {
 		checks.Commit = head
 		readiness.Head, readiness.HeadChecks = head, &checks
 		pr.GitHubReadiness = &readiness
-		// The window's pass asks the git worker again at the new head.
 		mergewindowtest.SetGitClean(pr, readiness.Base)
 	}
 	for i := range r.readiness.Evaluation.Admissions {

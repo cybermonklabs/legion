@@ -197,8 +197,6 @@ func (x *laterHead) approvedAt(reviewer, approved string) {
 	x.ready(approved, approved)
 }
 
-// approvedConflictingAt has reviewer approve approved, a head whose edit conflicts with main's:
-// the git worker answers that conflict, and the window posts it.
 func (x *laterHead) approvedConflictingAt(reviewer, approved string) {
 	x.t.Helper()
 	x.h.Open(1, "ACME-1", approved, "b1", "main")
