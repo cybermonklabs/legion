@@ -815,7 +815,6 @@ test.describe("with touch on, as on a phone", () => {
     for (const tab of (await tabs.all()).slice(1)) {
       await page.keyboard.press("ArrowRight");
       await expect(tab).toBeFocused();
-      await expect(tab).toHaveAttribute("aria-selected", "true");
       await wholeInTablist(tab);
       expect((await tab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     }

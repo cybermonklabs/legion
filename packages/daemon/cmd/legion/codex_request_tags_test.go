@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ const codexFixtureTagsCommand = `printf 'legion-issue:%s,%s' "$LEGION_ISSUE" "$(
 func TestNativeCodexSendsTheLaunchsGatewayTags(t *testing.T) {
 	t.Parallel()
 	binary, bun := codexFixturePrograms(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	t.Cleanup(cancel)
 	root, write := codexFixtureRoot(t)
 	requireCodexSandbox(t, ctx, binary, []string{"HOME=" + root, "PATH=/usr/bin:/bin", "TMPDIR=/tmp"})
@@ -43,7 +44,7 @@ func TestNativeCodexSendsTheLaunchsGatewayTags(t *testing.T) {
 	prompt := write("instructions.md", "Answer once.\n", 0o600)
 	launch := write("launch-bridge", "#!/bin/sh\nunset "+runtime.CodexRoleEntryVariable+"\nexec "+codexFixtureQuote(legionCopy(t))+" \"$@\"\n", 0o700)
 
-	install := runtime.CodexInstall{Binary: binary, Bun: bun, RoleEntry: role, Plugin: filepath.Join(root, "plugin")}
+	install := runtime.CodexInstall{Binary: codexWithoutProjectDocs(write, binary), Bun: bun, RoleEntry: role, Plugin: filepath.Join(root, "plugin")}
 	type launchFixture struct {
 		argv   []string
 		claims string
@@ -123,6 +124,7 @@ func TestNativeCodexSendsTheLaunchsGatewayTags(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer claim.Close()
+		t.Logf("ended after the stop, as the worker shim does, with the launch lock open: %s", signalProcessesWithFileOpen(t, claim, syscall.SIGKILL))
 		awaitNativeClaimUnlock(t, ctx, claim)
 		thread := readNativeBridgeMarker(t, filepath.Join(f.claims, "1", "thread-1.json"))
 		resumed := runtime.SpawnSpec{Generation: 2, Issue: "INFRA-4045", Repository: repository,
