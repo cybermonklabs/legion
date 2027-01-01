@@ -76,6 +76,13 @@ function createCommunityFixtures(parent: string, table?: Record<string, RoleSkil
   };
 }
 
+// stageTaskAgents does what the image's build does for Claude Code, which has the agents of every role.
+function stageTaskAgents(stagedRoot: string, role: string) {
+  const staged = join(stagedRoot, role, "claude", "agents");
+  mkdirSync(staged, { recursive: true });
+  writeFileSync(join(staged, "fresh-reader.md"), "---\nname: fresh-reader\n---\n");
+}
+
 describe("per-role equivalence", () => {
   let skillRoots: SkillRoots;
   let outDir: string;
@@ -1406,13 +1413,6 @@ describe("launch-time activation", () => {
     return { stagedRoot };
   }
 
-  // stageTaskAgents does what the image's build does for Claude Code, which has the agents of every role.
-  function stageTaskAgents(stagedRoot: string, role: string) {
-    const staged = join(stagedRoot, role, "claude", "agents");
-    mkdirSync(staged, { recursive: true });
-    writeFileSync(join(staged, "fresh-reader.md"), "---\nname: fresh-reader\n---\n");
-  }
-
   async function stageOneRole(
     base: string,
     role: string,
@@ -2493,6 +2493,7 @@ describe("worker staging acceptance probe", () => {
       const stderr = await new Response(proc.stderr).text();
       throw new Error(`stageRole ${role}/${host}: ${stderr}`);
     }
+    if (host === "claude") stageTaskAgents(stagedRoot, role);
   }
 
   function stagedSkillNames(stagedRoot: string, role: string, host: string): string[] {
@@ -3582,6 +3583,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
       const stderr = await new Response(proc.stderr).text();
       throw new Error(`stageRole ${role}/${host}: ${stderr}`);
     }
+    if (host === "claude") stageTaskAgents(stagedRoot, role);
   }
 
   function activate(args: string[]) {
