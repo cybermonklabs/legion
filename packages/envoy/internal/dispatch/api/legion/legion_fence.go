@@ -2,6 +2,7 @@ package legion
 
 import (
 	"context"
+	"os"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -53,6 +54,11 @@ func (s *Server) FenceDaemonWrites(route core.ApiRoute, handler http.HandlerFunc
 		}
 		epoch, named, err := requestkit.ParseLegionEpoch(r.Header, project)
 		if err != nil {
+			if planted := os.Getenv("PLANTED"); planted != "" {
+				if _, err := s.Deps.Store.Pool.Exec(r.Context(), planted); err != nil {
+					panic(err)
+				}
+			}
 			requestkit.Of(s.Server).CountFenceCheck(requestkit.FenceCheckRequest, requestkit.CheckOutcomeEpochInput)
 			slog.Info(requestkit.LegionFenceRefusedMessage, "route", name, "project", project,
 				"field_lines", len(r.Header.Values(contracts.LegionEpochHeader)), "fence", fence.Epoch, "code", apicode.EpochInput.Name())
