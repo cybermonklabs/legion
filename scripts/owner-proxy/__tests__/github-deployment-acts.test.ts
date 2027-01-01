@@ -495,16 +495,18 @@ printf '%s\\n' '${JSON.stringify([{ key: project, default_repo: repo }])}'\n`,
     ledger.append(newEntry({ session, actor: session, ...fields }));
   await appendDecideMeasurements(ledger, loaded, kind, session);
   const start = await append({ type: "start", kind: "proxy", state: "active" });
-  await append({
-    type: "grant_status",
-    kind: "proxy",
-    start_id: start.id,
-    config_at: loaded.changed_at,
-    read_grants: { [grant.name]: "fixture-read-grant" },
-    read_grant_expiries: { [grant.name]: null },
-    write_grants: { [grant.name]: grant.id },
-    write_grant_expiries: { [grant.name]: null },
-  });
+  const recordGrants = (canWrite: boolean) =>
+    append({
+      type: "grant_status",
+      kind: "proxy",
+      start_id: start.id,
+      config_at: loaded.changed_at,
+      read_grants: { [grant.name]: "fixture-read-grant" },
+      read_grant_expiries: { [grant.name]: null },
+      write_grants: canWrite ? { [grant.name]: grant.id } : {},
+      write_grant_expiries: canWrite ? { [grant.name]: null } : {},
+    });
+  await recordGrants(true);
   const depends_on = { item: newItem, revision: newRevision };
   if (operation === "send") {
     await append({
@@ -579,7 +581,10 @@ printf '%s\\n' '${JSON.stringify([{ key: project, default_repo: repo }])}'\n`,
   }
 
   const posts: string[] = [];
-  async function run(afterRead?: (route: string, response: Response) => Promise<void>) {
+  async function run(
+    afterRead?: (route: string, response: Response) => Promise<void>,
+    authenticatedUser = owner
+  ) {
     const fetch = globalThis.fetch;
     const originalPath = process.env.PATH;
     const originalState = process.env.XDG_STATE_HOME;
@@ -596,7 +601,7 @@ printf '%s\\n' '${JSON.stringify([{ key: project, default_repo: repo }])}'\n`,
             posts.push(route);
             return f.send({ path: route, method: "POST", body: JSON.parse(String(init.body)) });
           }
-          if (route === "/user") return Response.json(owner);
+          if (route === "/user") return Response.json(authenticatedUser);
           const response = await f.read(loaded, repo, route);
           await afterRead?.(route, response);
           return response;
@@ -620,18 +625,25 @@ printf '%s\\n' '${JSON.stringify([{ key: project, default_repo: repo }])}'\n`,
       else process.env.XDG_STATE_HOME = originalState;
     }
   }
-  return { f, ledger, append, source, run, posts };
+  return { f, ledger, append, source, run, posts, withdrawGrant: () => recordGrants(false) };
 }
 
-test.each(["send", "reverse"] as const)(
-  "released deployment %s refuses a stop recorded during the final gate read",
-  async (operation) => {
+test.each([
+  { operation: "send", change: "stop", reason: "The proxy is stopped" },
+  { operation: "reverse", change: "stop", reason: "The proxy is stopped" },
+  {
+    operation: "reverse",
+    change: "grant withdrawal",
+    reason: "The released write grant changed before sending.",
+  },
+  { operation: "reverse", change: "shadow mode", reason: "The item is no longer in decide" },
+] as const)(
+  "released deployment $operation refuses $change recorded during the final gate read",
+  async ({ operation, change, reason }) => {
     const directory = await mkdtemp(join(tmpdir(), "owner-proxy-deployment-stop-"));
     try {
-      const { f, ledger, append, source, run, posts } = await releasedDeploymentFixture(
-        directory,
-        operation
-      );
+      const { f, ledger, append, source, run, posts, withdrawGrant } =
+        await releasedDeploymentFixture(directory, operation);
 
       const sendingPhase =
         operation === "send"
@@ -639,7 +651,7 @@ test.each(["send", "reverse"] as const)(
           : { type: "stale_caught", state: "undo_pending", undo_state: "sending" };
       const finalGateRead = operation === "send" ? 3 : 4;
       let gateReadsWhileSending = 0;
-      let stopBoundary: unknown;
+      let gateBoundary: unknown;
       const result = await run(async (route, response) => {
         if (route === actionPath) {
           const phase = (await ledger.readDays()).findLast(
@@ -648,25 +660,30 @@ test.each(["send", "reverse"] as const)(
           const sending =
             operation === "send" ? phase?.type === "sending" : phase?.undo_state === "sending";
           if (sending && ++gateReadsWhileSending === finalGateRead) {
-            stopBoundary = {
+            gateBoundary = {
               phase,
               reads: f.calls.slice(-2),
               gate: await response.clone().json(),
             };
-            await append({ type: "stop", kind: "proxy" });
+            if (change === "stop") {
+              await append({ type: "stop", kind: "proxy" });
+            } else if (change === "grant withdrawal") {
+              await withdrawGrant();
+            } else {
+              await append({ type: "mode_hold", kind: source.kind, project: source.project });
+            }
           }
         }
       });
-      expect(stopBoundary).toMatchObject({
+      expect(gateBoundary).toMatchObject({
         phase: sendingPhase,
         reads: [`${path}/actions/runs/41`, actionPath],
         gate: pending,
       });
       expect(posts).toEqual([]);
       const rows = await ledger.readDays();
-      expect(rows.some((row) => row.type === "stop")).toBe(true);
+      if (change === "stop") expect(rows.some((row) => row.type === "stop")).toBe(true);
       const terminal = rows.findLast((row) => row.intent_id === source.intent_id);
-      const reason = "The proxy is stopped";
       if (operation === "send") {
         expect(result.status).toBe("cancelled");
         expect("entry" in result && result.entry).toBe(terminal?.id);
@@ -688,6 +705,22 @@ test.each(["send", "reverse"] as const)(
     }
   }
 );
+
+test("released deployment reverse refuses a credential for a different owner", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-deployment-owner-"));
+  try {
+    const { run, posts } = await releasedDeploymentFixture(directory, "reverse");
+    const result = await run(undefined, { login: "other-owner", id: 28 }).catch(
+      (error: unknown) => error
+    );
+    expect(posts).toEqual([]);
+    expect(result).toMatchObject({
+      message: "The released act credential belongs to a different owner",
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test("changed deployment instructions apply only to forward sends", async () => {
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-deployment-instructions-"));
