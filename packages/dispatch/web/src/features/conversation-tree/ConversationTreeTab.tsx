@@ -53,6 +53,7 @@ import { IN_ANSWER } from "./TreeAnswer";
 import { TreeBlankLine } from "./TreeBlankLine";
 import type { BulletAct, BulletItem } from "./TreeBulletMenu";
 import { TreeCrumbs } from "./TreeCrumbs";
+import { TreeDropLine } from "./TreeDropLine";
 import { TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
@@ -93,6 +94,7 @@ import { blockMoves, reachStep, rowsTaken, topRows } from "./tree-several";
 import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
+import { useBulletDrag } from "./useBulletDrag";
 import { useConversationTree } from "./useConversationTree";
 import { useFieldThroughMove } from "./useFieldThroughMove";
 import { useLineHands } from "./useLineHands";
@@ -1154,7 +1156,15 @@ function ReadersTree({
 
   const pressed = useRef<{ readonly selected: string | null; readonly touch: boolean }>(undefined);
   const pressedRow = useRef<string | null>(null);
+  const drag = useBulletDrag({
+    acts,
+    ground: { issueKey, mayWrite, reader, tree, zoom },
+    items,
+    list,
+    select,
+  });
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    drag.press(event);
     pressed.current = {
       selected: pressedRow.current === selected ? selected : null,
       touch: event.pointerType === "touch",
@@ -1187,6 +1197,7 @@ function ReadersTree({
     if (id == null) return;
     const bullet = target.closest("[data-tree-bullet]");
     if (bullet !== null) {
+      if (drag.dragged()) return;
       setSelected(id);
       if (menuRow === id) (isLineKey(id) ? lineHands : hands).closeMenu(id);
       else if (!isLineKey(id) || lineHands.menuItems(id).length > 0) setMenuRow(id);
@@ -1370,7 +1381,7 @@ function ReadersTree({
                       onClick={onClick}
                       onFocus={onFocus}
                       onPointerDown={onPointerDown}
-                      className="[overflow-anchor:none]"
+                      className="relative [overflow-anchor:none]"
                       ref={setList}
                       role="tree"
                     >
@@ -1453,6 +1464,7 @@ function ReadersTree({
                           );
                         })}
                       </KeptSelection>
+                      <TreeDropLine line={drag.line} />
                     </div>
                     {mayPostLast ? <TreeBlankLine depth={blankDepth} onWrite={writeLast} /> : null}
                     <div aria-hidden data-tree-room="" ref={room} />

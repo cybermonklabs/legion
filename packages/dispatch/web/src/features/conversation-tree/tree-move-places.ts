@@ -130,3 +130,40 @@ function stepPlace(
   if (at === -1 || (way === "up" ? at === 0 : at === beside.length - 1)) return undefined;
   return placeIn(row.parent, way === "up" ? (beside[at - 2] ?? null) : (beside[at + 1] ?? null));
 }
+
+function checksFirst(
+  tree: AssembledTree,
+  row: TreeRow,
+  under: string | null,
+  above: string | null
+): boolean {
+  const parent = under === null ? undefined : tree.rows.get(under);
+  if (parent?.kind !== "requirement") return true;
+  const isCheck = (id: string) => tree.rows.get(id)?.kind === "check";
+  const checks = parent.children.filter((id) => id !== row.id && isCheck(id));
+  if (isCheck(row.id)) return above === null || isCheck(above);
+  return above === null ? checks.length === 0 : !isCheck(above) || above === checks.at(-1);
+}
+
+export function dropPlaces(
+  ground: MoveGround,
+  row: TreeRow,
+  parent: string | null,
+  above: string | null
+): MovePlaces | undefined {
+  const { issueKey, tree } = ground;
+  const mover = moverOf(ground, row);
+  if (typeof mover === "string") return undefined;
+  const under = nodeAbove(tree, parent);
+  const holder = under === null ? undefined : tree.rows.get(under);
+  if ((under !== null && holder === undefined) || !mover.takes(holder)) return undefined;
+  if (above !== null && tree.rows.get(above)?.kind === "answer") return undefined;
+  if (!checksFirst(tree, row, under, above)) return undefined;
+  const beside = row.parent === null ? tree.roots : (tree.rows.get(row.parent)?.children ?? []);
+  const at = beside.indexOf(row.id);
+  const back = placeAmong(issueKey, tree, row.parent, at > 0 ? (beside[at - 1] ?? null) : null);
+  const to = placeAmong(issueKey, tree, under, above);
+  if (back === undefined || to === undefined) return undefined;
+  if (to.under === back.under && to.after === back.after) return undefined;
+  return { address: mover.address, back, to };
+}
