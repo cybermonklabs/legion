@@ -3,7 +3,7 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { holdNotifications } from "../../__tests__/commits";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -11,7 +11,6 @@ import { pressHeld } from "../../__tests__/held-press";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { pressLive, pressOfWrite } from "../../components/focus-place";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import * as push from "./browser-push";
 import { PhoneNotifications } from "./PhoneNotifications";

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { MessageDeliveryMode } from "../../api/types";
+import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { oneOrMany } from "./composer-delivery";
 import { COMPOSER_WORDS, type ComposerWords } from "./composer-words";
 import { MODE_LABELS, noDeliveryReasons, TITLES_JOINER } from "./delivery";
@@ -24,37 +25,33 @@ function alternativeDeliveryText(
   return `${instead.before}${commands}${instead.between}${labels.join(instead.or)}${instead.after}`;
 }
 
+const {
+  deaf: deafWords,
+  plain: plainWords,
+  unsupported: unsupportedWords,
+} = COMPOSER_WORDS.delivery;
+
 export function ComposerDeliveryNotices({
   alternatives,
   deaf,
-  deafOutlineMessage,
-  failedTone,
-  hasOutlineAnswers,
-  mutedTone,
   outboundMode,
   plainMode,
   plainNotice,
   unsupported,
   unsupportedOptions,
-  words: { plain: plainWords, unsupported: unsupportedWords },
 }: {
   readonly alternatives: readonly AlternativeMode[];
   readonly deaf: boolean;
-  readonly deafOutlineMessage: string | undefined;
-  readonly failedTone: string;
-  readonly hasOutlineAnswers: boolean;
-  readonly mutedTone: string;
   readonly outboundMode: MessageDeliveryMode | undefined;
   readonly plainMode: MessageDeliveryMode;
   readonly plainNotice: readonly NamedSession[];
   readonly unsupported: boolean;
   readonly unsupportedOptions: readonly DeliverySession[];
-  readonly words: Pick<ComposerWords["delivery"], "plain" | "unsupported">;
 }): ReactNode {
   return (
     <>
       {plainNotice.length > 0 ? (
-        <p className={`text-sm ${mutedTone}`}>
+        <p className={`text-sm ${textMutedOnSurface}`}>
           {plainWords.before}
           {MODE_LABELS[plainMode]}
           {plainWords.between}
@@ -63,24 +60,17 @@ export function ComposerDeliveryNotices({
         </p>
       ) : null}
       {deaf ? (
-        <p className={`text-sm ${failedTone}`}>
+        <p className={`text-sm ${dangerText}`}>
           {titlesOf(unsupportedOptions)}
-          {hasOutlineAnswers ? (
-            deafOutlineMessage
-          ) : (
-            <>
-              {COMPOSER_WORDS.delivery.deaf[oneOrMany(unsupportedOptions)]}
-              {noDeliveryReasons(unsupportedOptions)}
-            </>
-          )}
+          {deafWords[oneOrMany(unsupportedOptions)]}
+          {noDeliveryReasons(unsupportedOptions)}
         </p>
       ) : unsupported ? (
-        <p className={`text-sm ${failedTone}`}>
+        <p className={`text-sm ${dangerText}`}>
           {titlesOf(unsupportedOptions)}
           {unsupportedWords.before[oneOrMany(unsupportedOptions)]}
           {outboundMode === undefined ? null : MODE_LABELS[outboundMode]}
-          {}
-          {hasOutlineAnswers && alternatives.length > 0 ? null : unsupportedWords.after}
+          {unsupportedWords.after}
           {alternativeDeliveryText(alternatives, unsupportedWords.instead)}
         </p>
       ) : null}

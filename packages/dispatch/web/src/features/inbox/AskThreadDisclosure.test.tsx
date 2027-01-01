@@ -2,10 +2,9 @@ import { beforeAll, expect, test } from "bun:test";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
+import { framesByHand } from "../../__tests__/held-frames";
 import type { AskRead } from "../../api/types";
 import { NoTooltips } from "../issue-page/NoTooltips";
-import { framesByHand } from "../issue-page/outline-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";

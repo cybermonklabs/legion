@@ -22,6 +22,7 @@ import {
   showColumnEnd,
 } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
@@ -67,7 +68,6 @@ import {
   fixtureAnswer,
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { agentsQuery } from "../refs/agent-registry-data";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";

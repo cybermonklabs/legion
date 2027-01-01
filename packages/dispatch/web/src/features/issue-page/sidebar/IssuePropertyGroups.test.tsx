@@ -23,11 +23,12 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
+import { emulateChromiumFocusFixup } from "../../../__tests__/chromium-focus-fixup";
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { displayTree } from "../../../__tests__/display-trees";
 import { realClock } from "../../../__tests__/fake-clock";
 import { nextFrame } from "../../../__tests__/frames";
+import { framesByHand } from "../../../__tests__/held-frames";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { lateEndings } from "../../../__tests__/late-endings";
@@ -64,7 +65,6 @@ import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { stoppedWriteNote } from "../../writes/keyed-write";
-import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { blockedByControlName } from "../details-names";
 import { emptyDetailsReads } from "../details-reads-fixture";
 import {
@@ -91,7 +91,6 @@ import {
   useMarginSlotFill,
 } from "../margin-slot";
 import { NoTooltips } from "../NoTooltips";
-import { framesByHand } from "../outline-fixtures";
 import { HELP_LINES, PROPERTY_GROUP_NAMES, type PropertyGroupName } from "../page-structure";
 import {
   ANSWER_LINES,

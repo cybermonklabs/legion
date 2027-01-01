@@ -21,6 +21,8 @@ import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import {
   handoffsQuery,
   issueAsksQuery,
+  issueCommentsQuery,
+  issueMessagesQuery,
   issueResultsQuery,
   issueStepsQuery,
 } from "../../api/queries";
@@ -72,7 +74,6 @@ import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 const PAGE = 200;
 
