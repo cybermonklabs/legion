@@ -101,8 +101,9 @@ if (
 /** How long a copy may take to reach its session's consumer. A copy this process relays arrives
  *  within a second; one its successor relays waits for that successor to take the outbox hold the
  *  killed process still held, which it reports lost within six seconds of its last renewal
- *  (packages/envoy/internal/dispatch/outbox/lease.go), and then for its intent pass. */
-const copyWaitMs = 60_000;
+ *  (packages/envoy/internal/dispatch/outbox/lease.go), and then for its intent pass. The wait is
+ *  shorter than the limit of a case's test, so a case that gets no copy still says what it read. */
+const copyWaitMs = 30_000;
 /** How long the run keeps listening once every copy it expects has arrived: the window a second
  *  copy of the same write would show in. */
 const repeatWaitMs = 4_000;
