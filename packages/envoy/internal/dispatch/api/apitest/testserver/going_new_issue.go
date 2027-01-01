@@ -92,6 +92,19 @@ func (w CommandWitness) Ends(t *testing.T, path string) apiMoveGoing.GoingRunWit
 	})
 }
 
+func (w CommandWitness) StoredEnd(t *testing.T, path string) (state, reason string) {
+	t.Helper()
+	ended := testwait.Until(t, "the stored run to end", func() ([2]string, bool) {
+		var stored [2]string
+		if err := w.Db.Pool.QueryRow(t.Context(), `select state, coalesce(stop_reason, '') from going_runs where id = $1::uuid`, apitest.RunIDOf(path)).
+			Scan(&stored[0], &stored[1]); err != nil {
+			t.Fatalf("read the stored run %s: %v", path, err)
+		}
+		return stored, stored[0] == "done" || stored[0] == "failed" || stored[0] == "stopped"
+	})
+	return ended[0], ended[1]
+}
+
 func (w CommandWitness) FailWrites(fails func(*http.Request) bool) {
 	routes, intercept := GoingWritesOf(w.Server).Handler(), http.NewServeMux()
 	intercept.HandleFunc("/", func(out http.ResponseWriter, req *http.Request) {

@@ -863,16 +863,7 @@ func requireRunGoneTo(t *testing.T, reader http.Handler, path string, ended bool
 		reads = append(reads, path+"/events")
 	}
 	for _, read := range reads {
-		answer := apitest.DispatchRequest(t, reader, http.MethodGet, read, nil, "")
-		body := answer.Body.String()
-		if answer.Code != http.StatusNotFound || !strings.Contains(body, `"GOING_RUN_NOT_FOUND"`) {
-			t.Errorf("%s: GET %s answers %d %s; want 404 GOING_RUN_NOT_FOUND, as for a run that nobody made", what, read, answer.Code, body)
-		}
-		for _, words := range lost {
-			if strings.Contains(body, words) {
-				t.Errorf("%s: GET %s answers %s; want no %q in it", what, read, body, words)
-			}
-		}
+		requireRunNotFoundWithout(t, what+": GET "+read, apitest.DispatchRequest(t, reader, http.MethodGet, read, nil, ""), lost...)
 	}
 }
 
