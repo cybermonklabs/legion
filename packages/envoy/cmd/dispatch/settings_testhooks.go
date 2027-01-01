@@ -178,7 +178,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_PROCESS_HEARTBEAT", Default: "`" + processes.HeartbeatInterval.String() + "`", Required: "no",
 		Description: "How often a test process stamps its row in the registry of live server processes, in place of the heartbeat a deployment runs it at. The live window stays three heartbeat intervals long. A process refused at boot waits that window and one heartbeat for the process that refused it to stop counting as live. A positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL", Default: "the live window, `" + processes.LiveWindow.String() + "`", Required: "no",
-		Description: "How often a test process re-checks its writable document sockets against the live fleet, in place of a deployment's period, the live window. A positive Go duration at most the live window, for an end-to-end test only and never a real deployment."},
+		Description: "How often a test process re-checks its document sockets against the live fleet, in place of a deployment's period, the live window. A positive Go duration at most the deployment's live window, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", Default: "`10s`", Required: "no",
 		Description: "The statement_timeout of a test process's `GET /api/v1/search/coverage` read, in place of the 10 seconds a deployment holds it to; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", Default: "`5s`", Required: "no",
