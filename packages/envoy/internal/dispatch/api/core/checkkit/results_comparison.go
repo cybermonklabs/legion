@@ -3,6 +3,7 @@ package checkkit
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -79,6 +80,7 @@ type ComparisonReader struct {
 	*core.GitHubFacts `dispatch:"private"`
 	Used              core.UsedAnswers `json:"-" dispatch:"private"`
 	server            *core.Server
+	storeReads        *delivery.StoreReads
 	words             CheckWordsMemo
 	ReadOnly          bool `json:"-" dispatch:"private"`
 	resultBases       bool
@@ -995,6 +997,13 @@ func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{cancelled: true}
 	}
+	if errors.Is(readErr, delivery.ErrCommitPullPaced) {
+		// The budget refused the read: it sent nothing and stores nothing, and the claim goes back for
+		// the next read. The commit's pull requests stay undiscovered, so the read answers as after a
+		// failed discovery wherever a head it missed could change a check's answer.
+		claims.Release(repo, sha, claimed)
+		return commitDiscovery{failed: true}
+	}
 	written, storeErr := delivery.StoreCommitPulls(ctx, c.server.Deps.Store.Pool, c.server.Deps.Events, pulls)
 	if storeErr != nil && ctx.Err() != nil {
 		claims.Release(repo, sha, claimed)
@@ -1074,6 +1083,9 @@ func (c *ComparisonReader) answerAlone(ctx context.Context, repo, sha, issue str
 	pulls, readErr := c.pullsOf(ctx, repo, sha, now, read)
 	if ctx.Err() != nil {
 		return commitDiscovery{cancelled: true}
+	}
+	if errors.Is(readErr, delivery.ErrCommitPullPaced) {
+		return commitDiscovery{failed: true}
 	}
 	c.Answers.Add(pulls)
 	learned := len(pulls.Heads) > 0

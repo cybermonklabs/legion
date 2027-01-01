@@ -43,7 +43,7 @@
 // It also judges NATS header blocks, as maps and raw bytes so it takes no NATS client:
 // CheckMoveBackSender a move-back request's decoded header against its raw length, and
 // ParseStoredHeaderBlock, CheckStoredHeaderBlock and CheckOperatorEndKey a block as a stream stores
-// it (bus.Client.StoredHeaderBlock reads one whole), since nats.go's decoder stops at a block's
+// it (bus.ReadExactValue reads one whole), since nats.go's decoder stops at a block's
 // first empty line, past which nats-server appends a direct get's headers.
 //
 // It also holds GET /v1/sessions's query (SessionsQuery), which a client sends with
@@ -61,8 +61,9 @@ import (
 )
 
 // IsDeliveryMode reports whether value is one of the targeted delivery modes - aside, btw and
-// steer - which a frame's delivery.mode names and a session's capabilities declare. The listener
-// reads the modes that a session's record declares with it (DeclaresDeliveryMode).
+// steer - which a frame's delivery.mode names and a session's capabilities declare. Dispatch judges
+// the delivery that a message or a mention names with it, and the listener the modes that a session's
+// record declares (DeclaresDeliveryMode). native.DeliveryMode reads a frame's mode.
 // DELIVERY_CAPABILITIES in packages/contracts/src/dispatch-api-constants.ts names the same three
 // for the TypeScript clients.
 func IsDeliveryMode(value string) bool {

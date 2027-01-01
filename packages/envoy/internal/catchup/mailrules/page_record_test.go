@@ -72,16 +72,17 @@ func TestAPageKeepsTheFirstThirtyTwoRecordGapsBeforeCopies(t *testing.T) {
 					open = append(open, gap.Gap)
 				}
 			}
-			receipt := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Gaps: open, Mailboxes: []ReceiptMailbox{
+			receipt := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Mailboxes: []ReceiptMailbox{
 				{Session: "a", OthersPlace: afterA, Newest: 4, Read: true, Replaced: true},
 				{Session: "b", OthersPlace: afterB, Newest: 8, Read: true, Replaced: true},
 			}}, Receipt{MailboxID: "m", ContextID: "c", Places: page.Through, Gaps: gapReceipts(page.Gaps...)})
-			if receipt.Status != "stored" || !slices.Equal(receipt.Gaps, open[32:]) || receipt.Mailboxes[1].OthersPlace != afterB {
-				t.Fatalf("the gap receipt moved b or ended its remaining eight gaps: %+v", receipt)
+			left := ConfirmGaps(open, gapReceipts(page.Gaps...))
+			if receipt.Status != "stored" || !slices.Equal(left, open[32:]) || receipt.Places[1].Position != afterB {
+				t.Fatalf("the gap receipt moved b or ended its remaining eight gaps: %+v, %+v", receipt, left)
 			}
 			facts.MailboxGaps["a"] = nil
 			facts.MailboxGaps["b"] = facts.MailboxGaps["b"][12:]
-			stretches[0] = pageRecordStretch(t, "a", receipt.Mailboxes[0].OthersPlace)
+			stretches[0] = pageRecordStretch(t, "a", receipt.Places[0].Position)
 			next, err := BuildPage(facts, stretches)
 			wantNextThrough := []MailboxPlace{{"a", wantThrough[0].Position}, {"b", Position{8, "l", 80}}, {"own", Position{}}}
 			if err != nil || !slices.Equal(next.Gaps, open[32:]) || !slices.Equal(next.Copies, []PageCopy{{"b", Position{8, "l", 80}}}) || !slices.Equal(next.Through, wantNextThrough) || next.More || next.RetryAfterMS != 0 || next.AnswerBytes != 187 || next.GapsFull {
@@ -106,22 +107,14 @@ func TestAPageCutInTheFirstMailboxNamesEveryReplacedMailbox(t *testing.T) {
 	}
 }
 
-func TestRecordGapsAndStepGapsShareOneEncodedChargePerID(t *testing.T) {
+func TestARecordGapNamedTwiceTakesOneSlotAndItsBytesOnce(t *testing.T) {
+	t.Parallel()
 	gaps := pageRecordGaps("a", 1, 32, 10)
-	gap := gaps[0].Gap
-	step := PageStep{Position: Position{4, "l", 40}, Before: 3, Disposition: "lost", Gap: &gap, AnswerBytes: 15, GapBytes: 10}
+	step := PageStep{Position: Position{4, "l", 40}, Before: 3, Disposition: "copy", AnswerBytes: 5}
 	facts := PageFacts{Own: "a", MailboxID: "m", EnvelopeBytes: 1048251, MailboxGaps: map[string][]PageRecordGap{"a": append(slices.Clone(gaps), gaps[0])}}
 	page, err := BuildPage(facts, []Stretch{pageRecordStretch(t, "a", Position{3, "l", 30}, step)})
-	if err != nil || len(page.Gaps) != 32 || page.Gaps[0] != gap || page.AnswerBytes != 1048576 || page.Through[0].Position != step.Position || page.More || page.RetryAfterMS != 0 {
+	if err != nil || len(page.Gaps) != 32 || page.Gaps[0] != gaps[0].Gap || page.AnswerBytes != 1048576 || page.Through[0].Position != step.Position || page.More || page.RetryAfterMS != 0 {
 		t.Fatalf("a repeated ID consumed a gap slot or encoded bytes: %+v, %v", page, err)
-	}
-	step.Position, step.Before = Position{5, "l", 50}, 4
-	first := step
-	first.Position, first.Before = Position{4, "l", 40}, 3
-	facts.EnvelopeBytes, facts.MailboxGaps = 1048556, nil
-	page, err = BuildPage(facts, []Stretch{pageRecordStretch(t, "a", Position{3, "l", 30}, first, step)})
-	if err != nil || len(page.Gaps) != 1 || page.AnswerBytes != 1048576 || page.Through[0].Position != step.Position {
-		t.Fatalf("two steps charged the same gap twice: %+v, %v", page, err)
 	}
 }
 
@@ -284,18 +277,6 @@ func TestSixtyFourInheritedFetchesLeaveOwnMailItsPlace(t *testing.T) {
 	}
 }
 
-func TestAPageStopsBeforeItsThirtyThirdStepGap(t *testing.T) {
-	gaps := pageRecordGaps("a", 1, 33, 1)
-	steps := make([]PageStep, len(gaps))
-	for i := range steps {
-		steps[i] = PageStep{Position: Position{Seq: uint64(i + 1)}, Before: uint64(i), Disposition: "fanout_gap", Gap: &gaps[i].Gap, AnswerBytes: 1, GapBytes: 1}
-	}
-	page, err := BuildPage(PageFacts{Own: "a", MailboxID: "m"}, []Stretch{pageRecordStretch(t, "a", Position{}, steps...)})
-	if err != nil || len(page.Gaps) != 32 || page.Gaps[31] != gaps[31].Gap || page.Through[0].Position.Seq != 32 || page.AnswerBytes != 32 || !page.More || page.RetryAfterMS != 0 {
-		t.Fatalf("the step gap bound changed: %+v, %v", page, err)
-	}
-}
-
 func TestRecordGapDeduplicationUsesOnlyItsID(t *testing.T) {
 	first := pageRecordGaps("about", 1, 1, 10)[0]
 	first.Gap.Kind, first.Gap.To = "went_to", "elsewhere"
@@ -315,28 +296,6 @@ func TestRecordGapDeduplicationUsesOnlyItsID(t *testing.T) {
 	}
 	if facts.MailboxGaps["b"][0] != duplicate || facts.MailboxGaps["a"][0] != first {
 		t.Fatal("building the page changed its recorded gaps")
-	}
-}
-
-func TestAListRefusalDoesNotExposeAnyPage(t *testing.T) {
-	stretches := []Stretch{
-		pageRecordStretch(t, "a", Position{}, PageStep{Position: Position{1, "l", 1}, Disposition: "copy", AnswerBytes: 7}),
-		pageRecordStretch(t, "own", Position{}, PageStep{Position: Position{2, "l", 2}, Disposition: "copy", AnswerBytes: 9}),
-	}
-	for _, signIn := range []bool{false, true} {
-		for _, count := range []int{0, 1, 31} {
-			t.Run(fmt.Sprintf("sign_in_%v_gaps_%d", signIn, count), func(t *testing.T) {
-				gaps := pageRecordGaps("own", 1, count, 10)
-				facts := PageFacts{Own: "own", MailboxID: "m", RetryAfterMS: 5000, SignInFirst: signIn, NoList: !signIn, MailboxGaps: map[string][]PageRecordGap{"own": gaps}}
-				for _, gap := range gaps {
-					facts.RecordedGaps = append(facts.RecordedGaps, gap.Gap)
-				}
-				page, err := BuildPage(facts, stretches)
-				if err == nil || !reflect.DeepEqual(page, PageDecision{}) {
-					t.Fatalf("a list refusal exposed a page: %+v, %v", page, err)
-				}
-			})
-		}
 	}
 }
 

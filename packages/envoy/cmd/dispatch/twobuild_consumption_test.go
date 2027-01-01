@@ -39,7 +39,7 @@ type twoBuildExecutable struct {
 }
 
 func (b previousBuild) executable() twoBuildExecutable {
-	return twoBuildExecutable{path: b.path("envoy-dispatch"), stamp: b.commit, earlier: b.commit != os.Getenv(currentCommitVariable), input: twoBuildInput{
+	return twoBuildExecutable{path: b.path("envoy-dispatch"), stamp: b.commit, earlier: b.earlier, input: twoBuildInput{
 		Variable: b.variable, Directory: b.dir, DirectoryCommit: b.commit,
 	}}
 }
@@ -85,6 +85,17 @@ func twoBuildCurrentSource(t *testing.T) (directory, commit string) {
 		return os.Getenv("TEST_SRCDIR"), commit
 	}
 	return testcheckout.Dir(t), commit
+}
+
+func isCurrentCommit(t *testing.T, commit string) bool {
+	t.Helper()
+	_, declared := os.LookupEnv(currentCommitVariable)
+	if _, bazel := os.LookupEnv("TEST_SRCDIR"); bazel && !declared {
+		t.Logf("%s is unset and a Bazel sandbox has no checkout to read it from, so the build of %s counts as an earlier one", currentCommitVariable, commit)
+		return false
+	}
+	_, current := twoBuildCurrentSource(t)
+	return commit == current
 }
 
 func twoBuildServersDeclared() bool {

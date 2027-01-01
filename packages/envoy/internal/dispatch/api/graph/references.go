@@ -368,7 +368,7 @@ func (s *Server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 	last := &pgx.Batch{}
 	if mapMeta.HasPendingCopies() {
 		s.QuestionMapHooks.RunBeforeCopy()
-		refs.QueueQuestionMapCopies(last, who, &mapMeta)
+		refs.QueueQuestionMapCopies(last, viewer, who, &mapMeta)
 	}
 	if err := snapshot.Commit(ctx, last); err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
