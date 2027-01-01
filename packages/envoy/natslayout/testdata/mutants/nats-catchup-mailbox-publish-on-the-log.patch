@@ -1,0 +1,15 @@
+# nats-catchup-mailbox-publish-on-the-log: the placement of the storage grant's publishes does not know the mailbox stream's families, so a mailbox publish goes to the notification stream.
+# package: ./natslayout/
+# must fail: TestEachCatchupPublishGoesToTheStreamWhoseCaptureHoldsIt/a-mailbox-family
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -19,9 +19,6 @@
+ 		CatchupStreamSubjects: map[string][]string{},
+ 	}
+ 	captures := declaredCaptures(Inputs{})
+-	for _, f := range writerFamilies() {
+-		captures[f.stream] = append(captures[f.stream], f.subject)
+-	}
+ 	targets := catchupTargets()
+ 	for _, subject := range publish {
+ 		response, err := catchupResponseType(subject)
