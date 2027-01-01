@@ -367,7 +367,9 @@ func TestTheJudgeTokenIsRefusedOnEveryRouteButItsReadsAndCallerIntrospection(t *
 	f := newJudgeDispatchFixture(t)
 	issue := f.rig.Issue(t, apitest.BrokerTestProject, "Judge route walk", map[string]any{"spec": "# Walk"})
 	ask := f.answeredAsk(t, issue, "Which routes answer this token?")
-	requireServiceTokenHeldToItsRoutes(t, f, judgeFixtureService, judgeReads(issue, ask))
+	reads := judgeReads(issue, ask)
+	reads["GET /api/v2/issues/{key}/listed-artifacts"] = "/api/v2/issues/" + issue + "/listed-artifacts?slug=spec&include=text"
+	requireServiceTokenHeldToItsRoutes(t, f, judgeFixtureService, reads)
 	text := testserver.IntrospectionRoute(t, apptest.ReadOnlyTable(), "GET /api/v1/issues/{key}/artifacts/{slug}/text")
 	mux := http.NewServeMux()
 	mux.Handle(text.Method+" "+text.Pattern, api.ServerRouteHandlerForTest(f.rig.Served, text))

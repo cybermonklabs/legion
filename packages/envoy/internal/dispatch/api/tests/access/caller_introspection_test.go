@@ -205,7 +205,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 
 	t.Run("mark-removed", func(t *testing.T) {
-		unmarked := slices.Clone(table)
+		unmarked := core.RoutesAndEntries(table)
 		at := slices.IndexFunc(unmarked, func(route core.ApiRouteForTest) bool {
 			return route.Method+" "+route.Pattern == apitest.IntrospectionDocument
 		})
