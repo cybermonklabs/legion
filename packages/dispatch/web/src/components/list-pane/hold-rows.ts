@@ -1,7 +1,6 @@
 import type { RefObject } from "react";
 import { askMovedTo, changedAskOf } from "../../features/inbox/answer-changes";
 import { LATER_GROUP_KEY } from "../../features/inbox/grouping";
-import { buildInboxPath, type InboxRoute } from "../../features/inbox/inbox-route";
 import { matchesInboxSearch } from "../../features/inbox/inbox-search";
 import { inboxRowOf } from "../../features/inbox/list-row";
 import type { OwnSendHold } from "./own-send-landing";
@@ -59,14 +58,13 @@ export function holdRows<Row extends ListRow>({
   bulkSnoozing,
   byId,
   candidates,
-  done,
-  filter,
   focusInPane,
-  groupBy,
   heldUnder,
+  layoutKey,
   idOf,
   inInbox,
   leavingNow,
+  listKey,
   mode,
   ownSend,
   paneSelection,
@@ -84,14 +82,13 @@ export function holdRows<Row extends ListRow>({
   bulkSnoozing: ReadonlySet<string>;
   byId: ReadonlyMap<string, Row>;
   candidates: readonly Row[];
-  done: boolean;
-  filter: InboxRoute;
   focusInPane: () => boolean;
-  groupBy: NonNullable<InboxRoute["group"]>;
   heldUnder: RefObject<{ readonly id: string; readonly words: string } | undefined>;
+  layoutKey: string;
   idOf: (row: Row) => string;
   inInbox: (id: string) => boolean;
   leavingNow: (id: string) => boolean;
+  listKey: string;
   mode: InboxMode;
   ownSend: Pick<OwnSendHold<Row>, "hasNewerPress" | "holdPastRead" | "leaving" | "reviewLanded">;
   paneSelection: PaneSelection<Row>;
@@ -135,14 +132,7 @@ export function holdRows<Row extends ListRow>({
     handId !== undefined &&
     !byId.has(handId) &&
     typeof writtenHere.current.get(handId) === "number";
-  const listQuery = buildInboxPath({
-    agent: filter.agent,
-    answeredBy: filter.answeredBy,
-    assignees: filter.assignees,
-    filters: filter.filters,
-    section: filter.section,
-    show: filter.show,
-  });
+  const listQuery = listKey;
   const sameQuery = presentedBands.current.query === listQuery;
   // A row an approval's Request changes has reviewed is no row to hold for the hand either, as a
   // row the reader answered is not (`ownSend.reviewLanded`).
@@ -173,7 +163,7 @@ export function holdRows<Row extends ListRow>({
   // Under the same layout, `keptBands` keeps the band a write or the hand holds a row in,
   // whether the row moved to another band or dropped from the list. The band stays even
   // when no other row is left in it, so the held row and its focused control stay drawn.
-  const layout = done ? "done" : groupBy;
+  const layout = layoutKey;
   const sameLayout = presentedBands.current.layout === layout;
   const held: PlacedRow<Row>[] = [];
   const keptBands = new Set<string>();
@@ -235,4 +225,28 @@ export function holdRows<Row extends ListRow>({
   }
   heldUnder.current = handHeld === undefined ? undefined : { id: idOf(handHeld.row), words: typed };
   return { cardsLeft, handHeld, held, keptBands, layout, listQuery, replying };
+}
+
+export function withHeld<Row extends ListRow>(
+  rows: readonly Row[],
+  held: readonly Row[],
+  previous: readonly PlacedRow<Row>[],
+  idOf: (row: Row) => string
+): readonly Row[] {
+  let banded = rows;
+  for (const row of held) {
+    const heldId = idOf(row);
+    const ids = banded.map((each) => idOf(each));
+    let at = -1;
+    for (
+      let index = previous.findIndex((placed) => idOf(placed.row) === heldId) - 1;
+      index >= 0 && at === -1;
+      index -= 1
+    ) {
+      const above = previous[index];
+      at = above === undefined ? -1 : ids.indexOf(idOf(above.row));
+    }
+    banded = [...banded.slice(0, at + 1), row, ...banded.slice(at + 1)];
+  }
+  return banded;
 }

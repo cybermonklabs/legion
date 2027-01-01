@@ -16,7 +16,6 @@ import {
   type InboxOpenSelection,
   useInboxOpenTiming,
 } from "../../features/inbox/inbox-open-timing";
-import type { InboxRoute } from "../../features/inbox/inbox-route";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "../../features/inbox/inbox-row";
 import { inboxRowOf } from "../../features/inbox/list-row";
 import type { InboxDismissRow } from "../../features/inbox/useInboxDismiss";
@@ -24,7 +23,7 @@ import { type KeyBinding, type KeymapScope, useKeymap } from "../../features/she
 import { ViewportAnchor } from "../../features/shell/ViewportAnchor";
 import { focusLost, scrollToNearest } from "../focus-place";
 import { landMarkedControl, type MarkedPlace, useLastMarkedPlace } from "../SelectionBar";
-import { holdRows } from "./hold-rows";
+import { holdRows, withHeld } from "./hold-rows";
 import { changeEndAfterKeep } from "./keep-start";
 import { ListPaneFrame, type ShownItem } from "./ListPaneFrame";
 import { type OwnSendHold, useInboxOwnSend } from "./own-send-landing";
@@ -78,10 +77,9 @@ export interface ListSearch {
 export interface HoldInput<Row extends ListRow> {
   readonly askWriteOut: (id: string, own: OwnSendHold<Row>) => boolean;
   readonly bands: readonly { readonly key: string; readonly rows: readonly Row[] }[];
-  readonly done: boolean;
-  readonly filter: InboxRoute;
-  readonly groupBy: NonNullable<InboxRoute["group"]>;
   readonly heldUnder: RefObject<{ readonly id: string; readonly words: string } | undefined>;
+  readonly layoutKey: string;
+  readonly listKey: string;
   readonly presentedBands: RefObject<{
     readonly layout: string | undefined;
     readonly query: string | undefined;
@@ -213,7 +211,7 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
   readonly candidates: readonly Row[];
   readonly composing: boolean;
   readonly dismissRows?: (rows: readonly InboxDismissRow[]) => void;
-  readonly documentAddress?: (row: Row) => string | undefined;
+  readonly documentAddress?: (row: Row | undefined) => string | undefined;
   readonly drawn?: RefObject<readonly PlacedRow<Row>[]>;
   readonly facts: (row: Row) => RowFacts;
   readonly handle?: RefObject<ListPaneState<Row> | null>;
@@ -227,6 +225,7 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
     readonly phone: HTMLSpanElement | null;
   };
   readonly keymapScope: KeymapScope;
+  readonly label: string;
   readonly keys?: (list: ListPaneState<Row>) => readonly KeyBinding[];
   // biome-ignore lint/plugin/free-element-prop: the list column, which the page draws from its placed rows and the handle
   readonly list?: (
@@ -333,6 +332,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   hold,
   itemControlsHosts = NO_HOSTS,
   keymapScope,
+  label,
   keys: pageKeys = allKeys,
   list: listContent,
   marks = NO_MARKS,
@@ -870,6 +870,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
       columns={columns}
       forgetPaneReturn={forgetPaneReturn}
       head={columns ? head?.(list) : null}
+      label={label}
       holdPane={holdPane}
       listColumn={listColumn}
       listWidth={listWidth}
@@ -911,13 +912,12 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
       bulkSnoozing: acts.barSnoozing,
       byId: rowsById,
       candidates,
-      done: hold.done,
-      filter: hold.filter,
       focusInPane,
-      groupBy: hold.groupBy,
       heldUnder: hold.heldUnder,
+      layoutKey: hold.layoutKey,
       inInbox: stillListed,
       leavingNow: hold.leavingNow,
+      listKey: hold.listKey,
       mode,
       ownSend,
       paneSelection,
@@ -938,12 +938,17 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     list.replying = replying;
   }
   const inOrder = (): Placement<Row, undefined> => {
-    const rows = candidates.map((row) => ({
-      group: ALL_GROUP_KEY,
-      row,
-      section: "human" as const,
-    }));
+    const heldIds = new Set(list.held.map((placed) => idOf(placed.row)));
+    const rows = withHeld(
+      candidates.filter((row) => !heldIds.has(idOf(row))),
+      list.held.map((placed) => placed.row),
+      drawn.current,
+      idOf
+    ).map((row) => ({ group: ALL_GROUP_KEY, row, section: "human" as const }));
     drawn.current = rows;
+    if (hold !== undefined) {
+      hold.presentedBands.current = { layout: list.layout, query: list.listQuery };
+    }
     return { bands: undefined, drawn: rows, listed: rows };
   };
   const placed: Placement<Row, Bands | undefined> = place === undefined ? inOrder() : place(list);

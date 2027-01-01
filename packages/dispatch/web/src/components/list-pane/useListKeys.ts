@@ -82,7 +82,7 @@ export function useListKeys<Row extends ListRow>({
   BULK_PICKER_SELECTOR: string;
   bulkBarShown: boolean;
   composing: boolean;
-  documentAddress: (row: Row) => string | undefined;
+  documentAddress: (row: Row | undefined) => string | undefined;
   done: boolean;
   facts: (row: Row) => RowFacts;
   focusInList: () => boolean;
@@ -354,10 +354,7 @@ export function useListKeys<Row extends ListRow>({
     backFromText: true,
     copyControl: COPY_REF_SELECTOR,
     copyOpensRow: () => mode === "list" && handFacts()?.copyOpens === true,
-    documentAddress: () => {
-      const row = handRow();
-      return row === undefined ? undefined : documentAddress(row);
-    },
+    documentAddress: () => documentAddress(handRow()),
     focusInList,
     focusedRow,
     hand,

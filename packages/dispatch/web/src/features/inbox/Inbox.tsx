@@ -48,6 +48,7 @@ import {
   pickEntry,
   ROW_OWNER_SELECTOR,
   type RowFacts,
+  withHeld,
 } from "../../components/list-pane";
 import type { ListMarks } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
@@ -618,29 +619,6 @@ function AnsweredCardRow({
  *  after the nearest row above it that is still drawn here, so it does not move while they
  *  finish. `held` is in the order the reader last saw the rows, so of two held rows the lower is
  *  kept after the upper. */
-function withHeld(
-  rows: readonly InboxListRow[],
-  held: readonly InboxListRow[],
-  previous: readonly PlacedRow<InboxListRow>[]
-): readonly InboxListRow[] {
-  let banded = rows;
-  for (const row of held) {
-    const heldId = rowId(row);
-    const ids = banded.map((each) => rowId(each));
-    let at = -1;
-    for (
-      let index = previous.findIndex((placed) => rowId(placed.row) === heldId) - 1;
-      index >= 0 && at === -1;
-      index -= 1
-    ) {
-      const above = previous[index];
-      at = above === undefined ? -1 : ids.indexOf(rowId(above.row));
-    }
-    banded = [...banded.slice(0, at + 1), row, ...banded.slice(at + 1)];
-  }
-  return banded;
-}
-
 type InboxListPane = ListPaneState<InboxListRow>;
 
 function inboxAddress(
@@ -687,7 +665,7 @@ interface DrawnBands {
   readonly sectionDrawn: (row: InboxListRow) => InboxSection;
 }
 
-function inboxRowFacts(row: InboxListRow): RowFacts {
+export function inboxRowFacts(row: InboxListRow): RowFacts {
   const answers = row.kind === "ask" && row.ask.kind !== "approval";
   return {
     answers,
@@ -2368,18 +2346,24 @@ function InboxBody({
     candidates,
     composing,
     dismissRows,
-    documentAddress: (row: InboxListRow) => rowDocumentAddress(row, undefined),
+    documentAddress: (row: InboxListRow | undefined) => rowDocumentAddress(row, undefined),
     drawn: presented,
     facts: inboxRowFacts,
     handle,
     hold: {
       askWriteOut,
       bands,
-      done,
-      filter,
-      groupBy,
       heldUnder,
+      layoutKey: done ? "done" : groupBy,
       leavingNow,
+      listKey: buildInboxPath({
+        agent: filter.agent,
+        answeredBy: filter.answeredBy,
+        assignees: filter.assignees,
+        filters: filter.filters,
+        section: filter.section,
+        show: filter.show,
+      }),
       presentedBands,
       repliesOut,
       takeLanded,
@@ -2390,6 +2374,7 @@ function InboxBody({
     itemControlsHosts: { column: barItemControlsHost, phone: phoneItemControlsHost },
     keymapScope,
     keys: inboxKeys,
+    label: "Inbox",
     marks: {
       bar: bulkBarRef,
       lastMarked,
@@ -3206,7 +3191,8 @@ function InboxBody({
         const banded = withHeld(
           band.rows.filter((row) => !heldById.has(rowId(row))),
           list.held.flatMap((placed) => (placed.group === band.key ? [placed.row] : [])),
-          presented.current
+          presented.current,
+          rowId
         );
         return { band: { ...band, rows: banded }, rows: drawnIn(band.key, banded) };
       })

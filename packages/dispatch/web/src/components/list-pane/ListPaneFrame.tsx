@@ -29,6 +29,7 @@ export function ListPaneFrame<Row extends ListRow>({
   forgetPaneReturn,
   head,
   holdPane,
+  label,
   listColumn,
   listWidth,
   mode,
@@ -63,6 +64,7 @@ export function ListPaneFrame<Row extends ListRow>({
   // biome-ignore lint/plugin/free-element-prop: the head line over the columns, which the Inbox builds from its controls
   head: ReactNode;
   holdPane: (node: HTMLDivElement | null) => void;
+  label: string;
   // biome-ignore lint/plugin/free-element-prop: the list column, which the Inbox draws from its rows
   listColumn: ReactNode;
   listWidth: number;
@@ -91,7 +93,7 @@ export function ListPaneFrame<Row extends ListRow>({
   const section = (
     <section
       {...pressHandlers}
-      aria-label="Inbox"
+      aria-label={label}
       className={`focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
         mode === "columns"
           ? "grid min-h-0 flex-1 grid-rows-[auto_auto_minmax(0,1fr)]"

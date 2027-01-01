@@ -185,6 +185,7 @@ function ThreadsTabStub({
       idOf={threadsRowId}
       itemQuery={() => undefined}
       keymapScope="threads"
+      label="Issue threads"
       list={listBody}
       opensUnlisted={opensUnlisted}
       overList={jumpToLatestOf}
