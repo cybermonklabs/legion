@@ -716,6 +716,16 @@
           }
         }
       }
+    },
+    {
+      "includes": ["packages/envoy-client/**"],
+      "linter": {
+        "rules": {
+          "complexity": {
+            "useLiteralKeys": "off"
+          }
+        }
+      }
     }
   ]
 }
