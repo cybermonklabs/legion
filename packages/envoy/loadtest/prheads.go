@@ -157,7 +157,7 @@ func (k copyHeadKeys) Issues(keys []string) (map[string]bool, error) {
 	return held, nil
 }
 
-func (copyHeadKeys) Questions() (map[string]text.Ref, error) { return nil, nil }
+func (copyHeadKeys) Questions() (mentions.Questions, error) { return mentions.Questions{}, nil }
 
 func (copyHeadKeys) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
 

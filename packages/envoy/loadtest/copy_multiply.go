@@ -2212,7 +2212,7 @@ func (x *copyRemapper) Issues(keys []string) (map[string]bool, error) {
 
 // Questions is mentions.Resolver's: the copy rewrites no `#id`, which names a block of the text's own
 // document and so stays inside the replica as written.
-func (x *copyRemapper) Questions() (map[string]text.Ref, error) { return nil, nil }
+func (x *copyRemapper) Questions() (mentions.Questions, error) { return mentions.Questions{}, nil }
 
 // Items is mentions.Resolver's: a short id stays as written.
 func (x *copyRemapper) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
