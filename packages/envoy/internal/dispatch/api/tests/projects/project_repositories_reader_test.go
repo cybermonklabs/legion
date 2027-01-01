@@ -139,11 +139,13 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 				}
 			}
 			refused, admitted := 0, 0
-			visits := apptest.VisitsOf(t, true, apptest.EveryRoute)
-			for _, route := range testserver.ServedRoutes(served) {
+			visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
+			table := testserver.ServedRoutes(served)
+			for _, route := range core.RoutesAndEntries(table) {
 				name := route.Method + " " + route.Pattern
-				target := walkTarget(route.Pattern)
-				response := apitest.AgentRequest(t, handler, route.Method, target, nil, caller.token)
+				asked := testserver.AtPublicAddress(t, table, route, walkTarget(route.Pattern), nil)
+				target := asked.Target
+				response := apitest.AgentRequest(t, handler, asked.Method, target, asked.Body, caller.token)
 				visits.Add(route)
 				code := apitest.RefusalCode(response.Body.Bytes())
 				if slices.Contains(caller.admitted, name) {

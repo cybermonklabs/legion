@@ -127,7 +127,9 @@ func TestTheTwoRefusalChecksReadEveryV2Row(t *testing.T) {
 		}
 		documents[path] = document
 	}
-	ofV2 := func(route core.ApiRouteForTest) bool { return route.Version == core.ApiV2ForTest }
+	ofV2 := func(route core.ApiRouteForTest) bool {
+		return route.Version == core.ApiV2ForTest && !testserver.MadeUp(route)
+	}
 	visits := apptest.VisitsOf(t, true, ofV2)
 	read := map[string]int{}
 	for _, route := range apptest.Table(true) {

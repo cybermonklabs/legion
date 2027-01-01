@@ -23,7 +23,7 @@ func NamesApprove(route core.ApiRouteForTest) bool {
 
 func ApproveRows(served *api.ServerForTest) []core.ApiRouteForTest {
 	var rows []core.ApiRouteForTest
-	for _, route := range ServedRoutes(served) {
+	for _, route := range core.RoutesAndEntries(ServedRoutes(served)) {
 		if NamesApprove(route) {
 			rows = append(rows, route)
 		}

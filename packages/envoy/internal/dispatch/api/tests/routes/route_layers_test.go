@@ -43,8 +43,8 @@ func TestEachRouteIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 		})
 	}
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
-	routes := apptest.Table(true)
-	visits := apptest.VisitsOf(t, true, apptest.EveryRoute)
+	routes := core.RoutesAndEntries(apptest.Table(true))
+	visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		var want []int
@@ -150,8 +150,8 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 	judgedForItsCaller := func(route core.ApiRouteForTest) bool {
 		return route.Version == core.ApiV2ForTest && route.Method != http.MethodGet && slices.Contains(writers, route.Caller.Kind)
 	}
-	visits := apptest.VisitsOf(t, false, judgedForItsCaller)
-	for _, route := range apptest.Table(false) {
+	visits := apptest.VisitsOfEntries(t, false, judgedForItsCaller)
+	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
 		name := route.Method + " " + route.Pattern
 		if !judgedForItsCaller(route) {
 			continue

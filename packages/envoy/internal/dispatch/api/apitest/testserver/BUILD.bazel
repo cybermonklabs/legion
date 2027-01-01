@@ -186,6 +186,7 @@ go_library(
         "live_socket_build.go",
         "live_subscriptions.go",
         "live_write_lock_order.go",
+        "made_up_cases.go",
         "maintenance.go",
         "markdown_round_trip.go",
         "message_accept_hooks.go",
@@ -453,6 +454,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver",
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/apptest:__pkg__",
         "//packages/envoy/internal/dispatch/apptest/callerfixture:__pkg__",
     ],
     deps = [

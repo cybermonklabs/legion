@@ -153,7 +153,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	walked, refused, undeclared, answered := 0, 0, 0, 0
 	table := apptest.ReadOnlyTable()
 	rows := core.RoutesAndEntries(table)
-	visits := apptest.VisitsOf(t, true, apptest.EveryRoute)
+	visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
 	for _, route := range rows {
 		name := route.Method + " " + route.Pattern
 		recorder := &apitest.CutRecorder{}

@@ -70,6 +70,7 @@ type RouteTour struct {
 	DocumentsDown               *atomic.Bool
 	EventStore                  *SightEventStore
 	Note                        func(state sidebyside.State)
+	beside                      []core.ApiRouteForTest
 }
 
 func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequest {

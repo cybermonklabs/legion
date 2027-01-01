@@ -35,9 +35,11 @@ func (token ReadOnlyWalkToken) Presenting(t *testing.T, caller *BrokerCaller, me
 	return caller.Presenting(t, method, path, token.Token, body)
 }
 
-func (token ReadOnlyWalkToken) Probe(t *testing.T, caller *BrokerCaller, route core.ApiRouteForTest) *http.Request {
+// Probe asks for route where table serves it (AtPublicAddress).
+func (token ReadOnlyWalkToken) Probe(t *testing.T, caller *BrokerCaller, table []core.ApiRouteForTest, route core.ApiRouteForTest) *http.Request {
 	t.Helper()
-	request := token.Presenting(t, caller, route.Method, ReadOnlyProbePath(route.Pattern), RouteProbePayload(route))
+	asked := AtPublicAddress(t, table, route, ReadOnlyProbePath(route.Pattern), RouteProbePayload(route))
+	request := token.Presenting(t, caller, asked.Method, asked.Target, asked.Body)
 	if slices.Contains(core.PatternWildcards(route.Pattern), "session_id") {
 		request.SetPathValue("session_id", apitest.RouteProbePath("{session_id}"))
 	}

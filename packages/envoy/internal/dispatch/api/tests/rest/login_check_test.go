@@ -114,10 +114,11 @@ func TestAReadMarkRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	handler = testserver.BesideRows(served, handler, testserver.MadeUpRows(served)...)
 	bob := "bob"
-	writes := 0
-	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool { return route.Method != http.MethodGet })
-	for _, route := range testserver.ServedRoutes(served) {
+	visits := apptest.VisitsOfEntries(t, false, func(route core.ApiRouteForTest) bool { return route.Method != http.MethodGet })
+	writes, table := 0, append(testserver.ServedRoutes(served), testserver.MadeUpRoutes()...)
+	for _, route := range core.RoutesAndEntries(table) {
 		if route.Method == http.MethodGet {
 			continue
 		}
@@ -132,12 +133,13 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 			}
 			path = append(path, segment)
 		}
+		asked := testserver.AtPublicAddress(t, table, route, strings.Join(path, "/"), map[string]any{})
 		callers := []string{"alice"}
 		if len(requestkit.CallerRuleScopesForTest(route.Caller)) == 0 {
 			callers = append(callers, "agent-token")
 		}
 		for _, caller := range callers {
-			refused := apitest.PressedAs(t, handler, route.Method, strings.Join(path, "/"), map[string]any{}, caller, &bob, "")
+			refused := apitest.PressedAs(t, handler, asked.Method, asked.Target, asked.Body, caller, &bob, "")
 			var refusal struct {
 				Code string `json:"code"`
 			}
@@ -151,7 +153,9 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 					route.Method, route.Pattern, caller, refused.Code, refused.Body.String(), status, code)
 			}
 		}
-		visits.Add(route)
+		if !testserver.MadeUp(route) {
+			visits.Add(route)
+		}
 	}
 	if writes == 0 {
 		t.Fatal("the routes table holds no write route")
