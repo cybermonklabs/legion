@@ -1696,7 +1696,10 @@ class WorkflowRun:
                                                    "FIXTURE_RUNNER": string(rendered(job.get("runs-on"), ctx))} | values)
             self.job_path += [line for line in github_path.read_text().splitlines() if line]
             if proc.returncode:
-                self.record("failure", scoped, key, repr(proc.stderr))
+                # What the failed step reports: the ::error:: workflow commands it printed, which GitHub reads
+                # from standard output, and its standard error.
+                errors = "".join(line + "\n" for line in proc.stdout.splitlines() if line.startswith("::error"))
+                self.record("failure", scoped, key, repr(errors + proc.stderr))
             result = proc.returncode == 0, dict(line.split("=", 1) for line in output.read_text().splitlines() if "=" in line)
             if guard_key is not None and result[0]:
                 self.world.fixtures.guards[guard_key] = result
