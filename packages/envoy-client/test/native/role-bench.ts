@@ -172,7 +172,7 @@ export class Bench {
 
   #host(): MailHost {
     return {
-      give: (given) => {
+      give: (given): void | Promise<void> => {
         this.given.push(given);
         const what = nameOf(given);
         const answer = given.answer as (word: HostWord) => void;

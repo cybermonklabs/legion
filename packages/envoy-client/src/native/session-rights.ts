@@ -18,7 +18,7 @@ type OtherList = Omit<Extract<SessionListResult, { readonly status: "changed" }>
 
 export interface HeardList extends OtherList {
   readonly heardAt: number;
-  readonly own?: SessionUnder;
+  readonly own?: SessionUnder | undefined;
 }
 
 export interface ListRights {

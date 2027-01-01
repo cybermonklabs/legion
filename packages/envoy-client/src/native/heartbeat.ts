@@ -36,7 +36,7 @@ export interface Heartbeat {
   readonly endsFrom: number;
   readonly nextAt: number;
   readonly againAt: number | undefined;
-  readonly mailAt?: number;
+  readonly mailAt?: number | undefined;
   readonly notBefore: number;
   readonly tries: number;
   readonly since: number | undefined;
