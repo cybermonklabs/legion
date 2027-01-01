@@ -9,15 +9,15 @@ import type {
   UndoLine,
 } from "@legion/contracts/dispatch-api-v2";
 
-import { ApiError, api, isRefusal, type WriteMethod, writeRequest } from "../../../api/client";
+import { ApiError, api, type WriteMethod, writeRequest } from "../../../api/client";
 import { readEventStream, type StreamEvent } from "../../../api/event-stream";
 import type { GoingBlockData } from "../../../api/types";
 import { ACTION_BOUND_MS } from "../../../components/focus-place";
 import { SignInEndedError, WriteBoundError } from "../../writes/keyed-write";
 import { type Attempt, plainWrite, type Writes } from "../../writes/write-store";
 import { goingBounds } from "../going-store";
-import type { ApprovalMode, RunLevel } from "../RunControls";
-import { markGone, owesStop } from "./run-store";
+import type { ApprovalMode } from "../RunControls";
+import type { RunLevel } from "../run-states";
 
 export type PlanRow = GoingPlanRow;
 export type ChangePlan = Omit<GoingPlan, "rows"> & { readonly rows: PlanRow[] | null };
@@ -146,47 +146,6 @@ export function readChangeRun(id: string, signal?: AbortSignal): Promise<ChangeR
     undefined,
     signal === undefined ? undefined : { signal }
   );
-}
-
-export type StopReason = "superseded";
-
-export async function stopChangeRun(
-  id: string,
-  login: string | undefined,
-  reason?: StopReason
-): Promise<ChangeRun | undefined> {
-  const body =
-    reason === undefined ? { state: "stopped" as const } : { reason, state: "stopped" as const };
-  const stop = (): Promise<ChangeRun> =>
-    api.send(
-      writeRequest("put", "/api/v2/going-runs/{id}/state", { id }, body),
-      goingBounds(login)
-    );
-  let ended: ChangeRun;
-  try {
-    ended = await stop();
-  } catch (error) {
-    if (runGone(error)) {
-      markGone(id);
-      return undefined;
-    }
-    if (isRefusal(error)) {
-      owesStop(id, true);
-      throw error;
-    }
-    try {
-      ended = await stop();
-    } catch (again) {
-      if (runGone(again)) {
-        markGone(id);
-        return undefined;
-      }
-      owesStop(id, true);
-      throw again;
-    }
-  }
-  owesStop(id, false);
-  return ended;
 }
 
 function boundedPress<T>(

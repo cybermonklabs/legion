@@ -3,10 +3,10 @@ import { type CSSProperties, type ReactNode, useCallback } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueSummary } from "../../api/types";
-import { PlannedChanges } from "../../features/going/page/Planned";
 import { issuePriority } from "../../features/issue/issue-priority";
 import { ProgressChips } from "../../features/issue/ProgressChips";
 import { UnreachableRouteMarker } from "../../features/issue/RouteReach";
+import { PlannedChanges } from "../../features/refs/Planned";
 import { buildIssuePath } from "../../features/refs/page-routes";
 import { referenceTriggerProps } from "../../features/refs/reference-trigger";
 import { cardHoverBorder, textPrimaryOnSurface } from "../../theme/classes";

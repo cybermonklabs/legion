@@ -1,12 +1,12 @@
 import { createContext, type ReactNode, useContext, useEffect, useId } from "react";
 
-import { badgeMed, diffAddedText, selectedCardBorder } from "../../../theme/classes";
-import { textMutedOnSurface } from "../../../theme/shell-classes";
-import { ChangeLine, Chip, DocumentChange, Parts, Spinner } from "../plan-card/plan-parts";
-import { type RowView, rowView } from "../plan-card/plan-rows";
-import type { PlanRow } from "../plan-card/run-api";
-import { drewRows, type PagePlan, usePagePlan } from "./page-plan";
-import { drawnRows, rowPlace } from "./plan-places";
+import { badgeMed, diffAddedText, selectedCardBorder } from "../../theme/classes";
+import { textMutedOnSurface } from "../../theme/shell-classes";
+import { drewRows, type PagePlan, usePagePlan } from "../going/page/page-plan";
+import { drawnRows, rowPlace } from "../going/page/plan-places";
+import { ChangeLine, Chip, DocumentChange, Parts, Spinner } from "../going/plan-card/plan-parts";
+import { type RowView, rowView } from "../going/plan-card/plan-rows";
+import type { PlanRow } from "../going/plan-card/run-api";
 
 const NO_ROWS: readonly PlanRow[] = [];
 

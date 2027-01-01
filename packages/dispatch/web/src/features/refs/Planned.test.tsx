@@ -1,14 +1,19 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
-import type { ValueEdits } from "../plan-card/call-values";
-import type { RowEdits } from "../plan-card/plan-edits";
-import { callRow, changePlan, fieldRow, newIssueCall, planRow } from "../plan-card/plan-fixture";
-import type { Ticks } from "../plan-card/plan-review";
-import type { ChangePlan } from "../plan-card/run-api";
+import { drawnOnPage, resetPagePlan, setPagePlan } from "../going/page/page-plan";
+import type { ValueEdits } from "../going/plan-card/call-values";
+import type { RowEdits } from "../going/plan-card/plan-edits";
+import {
+  callRow,
+  changePlan,
+  fieldRow,
+  newIssueCall,
+  planRow,
+} from "../going/plan-card/plan-fixture";
+import type { Ticks } from "../going/plan-card/plan-review";
+import type { ChangePlan } from "../going/plan-card/run-api";
 import { PlanDrawingPage, PlannedChanges, PlannedDocument, PlannedNewIssues } from "./Planned";
-import { drawnOnPage, resetPagePlan, setPagePlan } from "./page-plan";
 
 afterEach(() => {
   act(() => {

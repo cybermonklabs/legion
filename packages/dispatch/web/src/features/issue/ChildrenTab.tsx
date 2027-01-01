@@ -13,8 +13,8 @@ import {
   pressClearanceMore,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { PlannedChanges, PlannedNewIssues } from "../going/page/Planned";
 import { statusText } from "../project/board-model";
+import { PlannedChanges, PlannedNewIssues } from "../refs/Planned";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { GitHubLink } from "./GitHubLink";

@@ -16,7 +16,6 @@ import {
   signInEnded,
 } from "../run-states";
 import type { ValueEdits } from "./call-values";
-import type { RunBusy, RunPhase } from "./PlanCard";
 import {
   approveHeld,
   type Choices,
@@ -40,15 +39,25 @@ import {
   runEnded,
   runGone,
   signInLost,
-  stopChangeRun,
   type UndoAnswer,
   type UndoLine,
   unanswered,
   undoChangeRun,
 } from "./run-api";
 import { CONVERSATION_READS, RUN_READS, runQuery } from "./run-reads";
-import { keepChoices, keptChoices, subscribeKeptRuns } from "./run-store";
+import { keepChoices, keptChoices, stopChangeRun, subscribeKeptRuns } from "./run-store";
 import { type RunStep, stepKind } from "./step-words";
+
+export type RunPhase =
+  | "working"
+  | "review"
+  | "landing"
+  | "result"
+  | "rejected"
+  | "question"
+  | "failure";
+
+export type RunBusy = "approve" | "reject" | "undo" | "follow" | "stop";
 
 export interface RunningStep {
   readonly label: string;
