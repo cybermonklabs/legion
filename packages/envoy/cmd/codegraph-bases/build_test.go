@@ -213,3 +213,27 @@ func writeDiskProfile(t *testing.T, mode, class string) string {
 	}
 	return path
 }
+
+// Ruling 213 item 6: on the direct route the scoped broker runs `build resolve-source <id>`
+// before the Job knows its target commit, so the command takes the repository ID alone, as well
+// as the ID and a commit. With one argument it reaches the Airlock lookup, which here refuses the
+// missing placeholder and writes that reason; with no argument or three it refuses its arity
+// and writes nothing.
+//
+// Not parallel: the lookup reads its broker variable from the process environment.
+func TestResolveSourceCommandTakesTheRepositoryIDAlone(t *testing.T) {
+	t.Setenv("GITHUB_CODEGRAPH_BASES_READ", "")
+	for _, args := range [][]string{{"1800000202"}, {"1800000202", strings.Repeat("3", 40)}} {
+		var out bytes.Buffer
+		err := runBuild(t.Context(), append([]string{"resolve-source"}, args...), &out, io.Discard)
+		if err == nil || !strings.Contains(out.String(), `"reason":"placeholder"`) {
+			t.Errorf("resolve-source %q = %v with output %q, want the Airlock lookup's placeholder refusal", args, err, out.String())
+		}
+	}
+	for _, args := range [][]string{nil, {"1800000202", strings.Repeat("3", 40), "extra"}} {
+		var out bytes.Buffer
+		if err := runBuild(t.Context(), append([]string{"resolve-source"}, args...), &out, io.Discard); err == nil || out.Len() != 0 {
+			t.Errorf("resolve-source %q = %v with output %q, want an arity refusal and no output", args, err, out.String())
+		}
+	}
+}

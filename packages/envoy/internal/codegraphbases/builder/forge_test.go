@@ -166,6 +166,87 @@ FORGE_TEST_CHILD=1 GITHUB_CODEGRAPH_BASES_READ=%q HTTPS_PROXY=%q SSL_CERT_FILE=%
 	}
 }
 
+// Ruling 213 item 6: on the direct route the Job resolves the repository ID before it fetches
+// the default branch, when no commit is known yet. ResolveSource then binds the sealed ID to its
+// current name with no commit, through the public lookup and through the scoped broker child,
+// whose command line carries no commit. A lookup that answers another repository ID still fails.
+//
+// Not parallel: the test replaces http.DefaultTransport and sets PATH and broker variables in the
+// process environment.
+func TestResolveSourceWithoutACommitKeepsTheRepositoryIDBinding(t *testing.T) {
+	want := SourceResolution{RepositoryID: forgeFixtureID, ResolvedName: forgeFixtureName, ResolvedRepositoryID: forgeFixtureID}
+	for _, test := range []struct {
+		name, body, wantFailure string
+	}{
+		{name: "renamed", body: forgeFixtureJSON},
+		{name: "wrong ID", body: `{"id":1800000203,"full_name":"Example/New-Name"}`, wantFailure: "different repository ID"},
+	} {
+		t.Run("public "+test.name, func(t *testing.T) {
+			base := http.DefaultTransport
+			var calls atomic.Int32
+			http.DefaultTransport = forgeTestTransport(func(req *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				if req.URL.String() != "https://api.github.com/repositories/"+strconv.FormatInt(forgeFixtureID, 10) {
+					return nil, fmt.Errorf("unexpected source lookup %s", req.URL)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(test.body))}, nil
+			})
+			t.Cleanup(func() { http.DefaultTransport = base })
+			resolution, err := ResolveSource(t.Context(), SourceInputs{Repo: "github.com/example/old-name", RepositoryID: forgeFixtureID})
+			if calls.Load() != 1 {
+				t.Fatalf("ResolveSource sent %d lookups, want one (returned %+v, %v)", calls.Load(), resolution, err)
+			}
+			if test.wantFailure != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantFailure) || resolution != (SourceResolution{}) {
+					t.Fatalf("ResolveSource = %+v, %v; want an error containing %q", resolution, err, test.wantFailure)
+				}
+				return
+			}
+			if err != nil || resolution != want {
+				t.Fatalf("ResolveSource = %+v, %v; want %+v", resolution, err, want)
+			}
+		})
+	}
+	t.Run("broker", func(t *testing.T) {
+		var calls atomic.Int32
+		origin, proxyURL, ca := forgeTestAirlock(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			calls.Add(1)
+			if req.RequestURI != "/repositories/"+strconv.FormatInt(forgeFixtureID, 10) {
+				t.Error("the broker child did not send the exact GitHub repository lookup")
+			}
+			_, _ = io.WriteString(w, forgeFixtureJSON)
+		}))
+		defer origin.CloseClientConnections()
+		bin := t.TempDir()
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := fmt.Sprintf(`#!/bin/sh
+set -eu
+[ "$#" -eq 12 ]
+[ "$1 $2 $3 $4" = 'GITHUB_CODEGRAPH_BASES_READ --target example/old-name --reason' ]
+shift 8
+[ "$1" = %q ]
+[ "$2 $3 $4" = 'build resolve-source %d' ]
+FORGE_TEST_CHILD=1 GITHUB_CODEGRAPH_BASES_READ=%q HTTPS_PROXY=%q SSL_CERT_FILE=%q exec "$1" -test.run='^TestForgeBrokerLookupChild$' -- "$4" ''
+`, self, forgeFixtureID, forgeFixturePlaceholder, proxyURL, ca)
+		if err := os.WriteFile(filepath.Join(bin, "agent-secrets"), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Setenv("GITHUB_CODEGRAPH_BASES_READ", "")
+		t.Setenv("HTTPS_PROXY", "")
+		t.Setenv("NO_PROXY", "")
+		resolution, err := ResolveSource(t.Context(), SourceInputs{
+			Repo: "github.com/example/old-name", RepositoryID: forgeFixtureID, BrokerURL: "https://broker.invalid",
+		})
+		if err != nil || calls.Load() != 1 || resolution != want {
+			t.Fatalf("broker ResolveSource = %+v, %v with %d lookups; want %+v from one lookup", resolution, err, calls.Load(), want)
+		}
+	})
+}
+
 func TestForgeBrokerLookupChild(t *testing.T) {
 	if os.Getenv("FORGE_TEST_CHILD") != "1" {
 		return
