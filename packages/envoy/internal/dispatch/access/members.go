@@ -235,6 +235,18 @@ func RemoveRegistration(ctx context.Context, tx pgx.Tx, email string, unregister
 	return member, nil
 }
 
+// RegistrationKeepsItsMember reports whether RemoveRegistration of email would keep its people row:
+// an admin registered the email, and a sign-in stamped the row (UnstampedSQL). It takes no lock, so
+// a caller that acts on the answer reads the removal's own answer again.
+func RegistrationKeepsItsMember(ctx context.Context, q store.Queryer, email string) (bool, error) {
+	var stays bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from people where email = $1 and registered_at is not null and not `+UnstampedSQL+`)`, email).
+		Scan(&stays); err != nil {
+		return false, fmt.Errorf("read a member's registration: %w", err)
+	}
+	return stays, nil
+}
+
 // refuseOwnerOfNoKind refuses, with a *MemberOwns, a write that leaves login no member while they
 // own a project or a group.
 func refuseOwnerOfNoKind(ctx context.Context, tx pgx.Tx, login string) error {

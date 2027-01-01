@@ -127,6 +127,10 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 		{"PersonAnswer", func(tx pgx.Tx) error { _, err := PersonAnswer(ctx, tx, hiddenEmail); return err }},
 		{"Answer", func(tx pgx.Tx) error { _, err := Answer(ctx, tx, "PRIV", hiddenEmail); return err }},
 		{"Invited", func(tx pgx.Tx) error { _, err := Invited(ctx, tx, hiddenEmail); return err }},
+		{"RegistrationKeepsItsMember", func(tx pgx.Tx) error {
+			_, err := RegistrationKeepsItsMember(ctx, tx, hiddenEmail)
+			return err
+		}},
 		{"RemoveRegistration", func(tx pgx.Tx) error {
 			// The person is registered, and stamped by a request, on the real transaction, so this
 			// step's counted statements are RemoveRegistration's alone, and it keeps their row.

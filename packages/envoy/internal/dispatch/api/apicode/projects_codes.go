@@ -34,7 +34,7 @@ var (
 
 	MemberInput = both("MEMBER_INPUT", http.StatusBadRequest, "A member write names a person by no email, or a kind other than full or restricted.")
 
-	MemberNotFound = both("MEMBER_NOT_FOUND", http.StatusNotFound, "Nobody has signed in with the email the member write names.")
+	MemberNotFound = both("MEMBER_NOT_FOUND", http.StatusNotFound, "No administrator registered the email the member removal names.")
 	// MemberOwns refuses making a person restricted while they own a project or an access group,
 	// since only a full member owns one.
 	MemberOwns = both("MEMBER_OWNS", http.StatusConflict, "The person owns a project or an access group, and only a full member owns one, so they are not made restricted.")

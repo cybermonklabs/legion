@@ -12,6 +12,9 @@ type PersonMembership struct {
 	PasskeyConfirmed    bool
 	PasskeyConfirmedAge time.Duration
 	Subject             string
+	// InvitedSignIn is whether the person's last Google sign-in was admitted by an invitation
+	// rather than by the Workspace's hd, so a confirmation reads that invitation again.
+	InvitedSignIn bool
 }
 
 type PeopleStore interface {

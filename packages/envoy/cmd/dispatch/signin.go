@@ -258,7 +258,9 @@ func refuseTakenHost(name string, index, count int, origin *url.URL, held []take
 func signInRule(boot bootConfig) identity.SignInRule {
 	switch {
 	case boot.SignInDomain != "":
-		return identity.DomainRule{Domain: boot.SignInDomain, WorkspaceDomains: boot.SignInWorkspaceDomains}
+		// Only Google sign-in admits an invitation; IAP identity names the Workspace alone.
+		return identity.DomainRule{Domain: boot.SignInDomain, WorkspaceDomains: boot.SignInWorkspaceDomains,
+			InvitedSignIn: boot.SignInIssuer != "" && boot.invitedSignInAvailable()}
 	case boot.SignInGroup != "":
 		return identity.GroupRule{Group: boot.SignInGroup}
 	default:

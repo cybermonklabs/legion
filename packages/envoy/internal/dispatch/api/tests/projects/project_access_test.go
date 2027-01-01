@@ -980,7 +980,135 @@ func TestAnAdminListsARestrictedMemberAndMakesThemFull(t *testing.T) {
 	if kind := kindOf("/api/v2/me"); kind != "full" {
 		t.Errorf("/api/v2/me answers member_kind %q for the person made full again, want full", kind)
 	}
-	apitest.WantAccess(t, "a person nobody signed in as", mark(apitest.AccessAdmin, "nobody@example.com", "full"), http.StatusNotFound, apicode.MemberNotFound)
+	registered := mark(apitest.AccessAdmin, "nobody@example.com", "full")
+	apitest.WantAccess(t, "the administrator registers a person nobody signed in as", registered, http.StatusOK, apicode.Code{})
+	if member := apitest.DecodeBody[model.Member](t, registered); member != (model.Member{Email: "nobody@example.com", MemberKind: "full"}) {
+		t.Errorf("the registration of a new email answers %+v, want nobody@example.com full", member)
+	}
+}
+
+// An administrator removes a registration (DELETE /api/v2/members/{email}): a person no sign-in
+// stamped goes with it, a person who signed in stays and takes the kind a sign-in gives with no
+// registration, the person's unused enrollment links go once nothing invites them, and the
+// removal that would leave an owner with no kind, or a restricted member in this release, changes
+// nothing.
+func TestAnAdminRemovesARegistration(t *testing.T) {
+	t.Parallel()
+	const outside, stamped, owner = "outside@elsewhere.example", "stamped@example.com", "owner2@example.com"
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{ProjectsTestOptions: testserver.ProjectsTestOptions{
+		PasskeyLinksAvailable:  true,
+		UnregisteredRestricted: func(email string) bool { return strings.HasSuffix(email, "@elsewhere.example") },
+	}})
+	ctx := context.Background()
+	register := func(email string) {
+		t.Helper()
+		apitest.WantAccess(t, "register "+email, f.Send(t, http.MethodPut, "/api/v2/members/"+email, map[string]any{"member_kind": "full"}, apitest.AccessAdmin),
+			http.StatusOK, apicode.Code{})
+	}
+	remove := func(login, email string) *httptest.ResponseRecorder {
+		return f.Send(t, http.MethodDelete, "/api/v2/members/"+email, nil, login)
+	}
+	type row struct {
+		kind       string
+		registered bool
+	}
+	read := func(email string) (row, bool) {
+		t.Helper()
+		var got row
+		err := f.Database.Pool.QueryRow(ctx, `select member_kind, registered_at is not null from people where email = $1`, email).Scan(&got.kind, &got.registered)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return row{}, false
+		}
+		if err != nil {
+			t.Fatalf("read %s: %v", email, err)
+		}
+		return got, true
+	}
+	removal := func(response *httptest.ResponseRecorder) (string, *string) {
+		t.Helper()
+		answer := apitest.DecodeBody[struct {
+			Email      string  `json:"email"`
+			MemberKind *string `json:"member_kind"`
+		}](t, response)
+		return answer.Email, answer.MemberKind
+	}
+
+	register(outside)
+	apitest.WantAccess(t, "a full member removes a registration", remove(apitest.AccessOwner, outside), http.StatusForbidden, apicode.AdminRequired)
+	apitest.WantAccess(t, "an email no row holds", remove(apitest.AccessAdmin, "nobody@example.com"), http.StatusNotFound, apicode.MemberNotFound)
+	apitest.WantAccess(t, "a member no administrator registered", remove(apitest.AccessAdmin, apitest.AccessFull), http.StatusNotFound, apicode.MemberNotFound)
+	apitest.WantAccess(t, "an email that names nobody", remove(apitest.AccessAdmin, "no-email"), http.StatusBadRequest, apicode.MemberInput)
+	if got, ok := read(apitest.AccessFull); !ok || got != (row{kind: "full"}) {
+		t.Errorf("the member no administrator registered reads %+v (%t) after the refused removal, want full and unregistered", got, ok)
+	}
+
+	// The unstamped outside person goes with the registration, and their unused link with them.
+	apitest.WantAccess(t, "mint the registered person's link", f.Send(t, http.MethodPost, "/api/v2/members/"+outside+"/passkey-links", nil, apitest.AccessAdmin),
+		http.StatusCreated, apicode.Code{})
+	gone := remove(apitest.AccessAdmin, outside)
+	apitest.WantAccess(t, "the administrator removes an unstamped registration", gone, http.StatusOK, apicode.Code{})
+	if email, kind := removal(gone); email != outside || kind != nil {
+		t.Errorf("the removal answers %s %v, want %s with a null member_kind", email, kind, outside)
+	}
+	if got, ok := read(outside); ok {
+		t.Errorf("the unstamped person's row stays as %+v, want it gone", got)
+	}
+	var open int
+	if err := f.Database.Pool.QueryRow(ctx, `select count(*) from passkey_links where email = $1 and used_at is null and not withdrawn`, outside).Scan(&open); err != nil || open != 0 {
+		t.Errorf("%d unused links of the person stand after the removal (%v), want none", open, err)
+	}
+	apitest.WantAccess(t, "a second removal", remove(apitest.AccessAdmin, outside), http.StatusNotFound, apicode.MemberNotFound)
+
+	// A stamped person in the Workspace stays, full and unregistered.
+	register(stamped)
+	apitest.SeedExec(t, f.Database, "stamp "+stamped, `update people set last_request_at = now() where email = $1`, stamped)
+	kept := remove(apitest.AccessAdmin, stamped)
+	apitest.WantAccess(t, "the administrator removes a stamped registration", kept, http.StatusOK, apicode.Code{})
+	if email, kind := removal(kept); email != stamped || kind == nil || *kind != "full" {
+		t.Errorf("the removal answers %s %v, want %s full", email, kind, stamped)
+	}
+	if got, ok := read(stamped); !ok || got != (row{kind: "full"}) {
+		t.Errorf("the stamped person reads %+v (%t), want full and unregistered", got, ok)
+	}
+
+	// A stamped outside person would stay restricted, which this release refuses before any change.
+	register(outside)
+	apitest.SeedExec(t, f.Database, "stamp "+outside, `update people set last_request_at = now() where email = $1`, outside)
+	apitest.WantAccess(t, "a removal that leaves a restricted member", remove(apitest.AccessAdmin, outside), http.StatusConflict, apicode.RestrictedMemberUnavailable)
+	if got, ok := read(outside); !ok || got != (row{kind: "full", registered: true}) {
+		t.Errorf("the stamped outside person reads %+v (%t) after the refused removal, want full and registered", got, ok)
+	}
+
+	// An unstamped owner would go with no kind, so the removal changes nothing.
+	register(owner)
+	f.Project(t, "OWNED")
+	apitest.AccessWrite(t, f.Database, "give OWNED to "+owner, func(tx pgx.Tx) error {
+		_, _, err := access.SetOwner(ctx, tx, f.Deps.Events, "OWNED", owner, model.Actor{Kind: "user", ID: apitest.AccessAdmin})
+		return err
+	})
+	apitest.WantAccess(t, "the removal of an owner's registration", remove(apitest.AccessAdmin, owner), http.StatusConflict, apicode.MemberOwns)
+	if got, ok := read(owner); !ok || got != (row{kind: "full", registered: true}) {
+		t.Errorf("the owner reads %+v (%t) after the refused removal, want full and registered", got, ok)
+	}
+}
+
+// With restricted removals available, as the testhooks build's DISPATCH_TEST_INVITED_SIGNIN_AVAILABLE
+// makes them, a stamped outside person stays as a restricted member.
+func TestARemovedRegistrationLeavesASignedInOutsiderRestricted(t *testing.T) {
+	t.Parallel()
+	const outside = "outside@elsewhere.example"
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{ProjectsTestOptions: testserver.ProjectsTestOptions{
+		UnregisteredRestricted:     func(email string) bool { return strings.HasSuffix(email, "@elsewhere.example") },
+		RestrictedRemovalAvailable: true,
+	}})
+	apitest.WantAccess(t, "register the outside person", f.Send(t, http.MethodPut, "/api/v2/members/"+outside, map[string]any{"member_kind": "full"}, apitest.AccessAdmin),
+		http.StatusOK, apicode.Code{})
+	apitest.SeedExec(t, f.Database, "stamp the outside person", `update people set last_request_at = now() where email = $1`, outside)
+	removed := f.Send(t, http.MethodDelete, "/api/v2/members/"+outside, nil, apitest.AccessAdmin)
+	apitest.WantAccess(t, "the removal", removed, http.StatusOK, apicode.Code{})
+	if kind, err := access.MemberKind(context.Background(), f.Database.Pool, outside); err != nil || kind != model.MemberRestricted {
+		t.Errorf("the outside person reads %q (%v) after the removal, want restricted", kind, err)
+	}
 }
 
 // A restricted member's token lists the projects it reads, each one they see, and reads one of them

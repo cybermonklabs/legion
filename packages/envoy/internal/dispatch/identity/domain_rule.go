@@ -14,9 +14,14 @@ import (
 // DomainRule signs in the Google Workspace whose ID tokens carry hd Domain. WorkspaceDomains are
 // the Workspace's other domains (DISPATCH_SIGNIN_WORKSPACE_DOMAINS, as A-labels): an address on
 // Domain, on one of them or on a subdomain of either is the Workspace's, and only hd admits it.
+//
+// Beside the Workspace, Admit admits an invited email outside it. InvitedSignIn is whether this
+// build lets that sign-in through: the production build holds it back while restricted members are
+// unavailable, and still reads the invitation, so its refusal keeps its reason.
 type DomainRule struct {
 	Domain           string
 	WorkspaceDomains []string
+	InvitedSignIn    bool
 }
 
 var _ SignInRule = DomainRule{}

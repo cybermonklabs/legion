@@ -31,6 +31,12 @@ func RefusalReason(err error) string {
 		return "no-email"
 	case errors.Is(err, ErrNoPerson):
 		return "no-person"
+	case errors.Is(err, ErrNotInvited):
+		return "not-invited"
+	case errors.Is(err, ErrInvitedSignInUnavailable):
+		return "invited-unavailable"
+	case errors.Is(err, ErrInvitedMemberOwns):
+		return "invited-owner"
 	default:
 		return "refused"
 	}

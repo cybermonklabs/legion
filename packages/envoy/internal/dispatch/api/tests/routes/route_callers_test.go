@@ -662,6 +662,15 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "an administrator's personal token that holds person alone", caller: personToken, viewer: alice, path: email, body: memberKind,
 				refusal: apicode.OAuthScopeRequired, challenge: approveChallenge},
 		}},
+		{"DELETE /api/v2/members/{email}", []callerCase{
+			{why: "an administrator at a browser", caller: person, viewer: alice, path: email, admitted: true},
+			{why: "a full member at a browser whom the administrators do not list", caller: outsider, viewer: outside, path: email,
+				refusal: apicode.AdminRequired},
+			{why: "an administrator's personal token that holds person and approve", caller: approveToken, viewer: alice, path: email,
+				refusal: apicode.AdminRequired},
+			{why: "an administrator's personal token that holds person alone", caller: personToken, viewer: alice, path: email,
+				refusal: apicode.OAuthScopeRequired, challenge: approveChallenge},
+		}},
 	}
 	issueCreatorRules := []struct {
 		on    bool
