@@ -28,10 +28,16 @@
       },
       "type": "array"
     },
+    "outage_renewal_off": {
+      "type": "boolean"
+    },
     "owner_closed": {
       "type": "boolean"
     },
     "reread_off": {
+      "type": "boolean"
+    },
+    "reread_ticks_off": {
       "type": "boolean"
     }
   },
