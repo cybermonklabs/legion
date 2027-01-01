@@ -606,11 +606,17 @@ func stopLandingTx(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUI
 	return true, revokeStagingTx(ctx, tx, repo, staging, reason)
 }
 
-// RecordLandingDepartures records, in one transaction, that members left their landing: a member
-// and the stack layers above it leave together or not at all.
+// RecordLandingDepartures records, in one transaction, that members left their landing, and ends the
+// landing's wait: a member and the stack layers above it leave together or not at all. Every entry
+// names the same landing; departures of two landings are refused whole.
 func (s *Store) RecordLandingDepartures(ctx context.Context, left []mergebot.StagingLeft) error {
 	if len(left) == 0 {
 		return nil
+	}
+	for _, l := range left[1:] {
+		if l.Repo != left[0].Repo || l.Staging != left[0].Staging {
+			return fmt.Errorf("departures of %s staging %s and %s staging %s are of two landings", left[0].Repo, left[0].Staging, l.Repo, l.Staging)
+		}
 	}
 	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
 		for _, l := range left {
