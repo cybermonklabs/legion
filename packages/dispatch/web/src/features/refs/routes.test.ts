@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts/dispatch-text-references";
 
 import { artifactVersionPath } from "../../api/client";
-import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
+import { AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
 import {
   buildAgentLivePath,
   buildIssuePath,
@@ -16,7 +16,7 @@ import {
   routeIsInbox,
   routeProjectOf,
 } from "./page-routes";
-import type { DispatchReferenceRoute, PagedReferenceRoute } from "./routes";
+import type { DispatchReferenceRoute, ItemReference, PagedReferenceRoute } from "./routes";
 import {
   buildDispatchReference,
   buildMachinePath,
@@ -614,6 +614,19 @@ test("a document is referenced as the spec, an issue artifact, or a project docu
   expect(buildDispatchReference(documentRoute(projectDocument, 2))).toBe(
     "dispatch://CORE/artifact/design%20notes@v2"
   );
+});
+
+test("the reference of an issue's own page is no item's reference, so the unpaged list does not take it", () => {
+  const document: ItemReference = buildDispatchReference({ key: "CORE-1", kind: "spec" });
+  // @ts-expect-error an issue's list is read page by page, with IssueReferencedBy
+  const issue: ItemReference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
+  // @ts-expect-error the same address, written out
+  const written: ItemReference = "dispatch://CORE-1";
+  expect<readonly string[]>([document, issue, written]).toEqual([
+    "dispatch://CORE-1/spec",
+    "dispatch://CORE-1",
+    "dispatch://CORE-1",
+  ]);
 });
 
 test("an ask or comment is referenced under its issue, else under the named project document", () => {

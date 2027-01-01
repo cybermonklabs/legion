@@ -227,6 +227,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",

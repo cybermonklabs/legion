@@ -204,7 +204,10 @@ func (w *sightWalk) documents(writer sightCaller) {
 			w.t.Errorf("seed a decision of the visible issue: %d %.400s", chosen.Code, chosen.Body.String())
 		}
 
-		lens := ask("a lens whose verdict cites a hidden issue", post, v+"/issues/{key}/lenses", on+"/lenses", map[string]any{"on": "dispatch://" + visible + "/spec", "kind": graphstore.LensKindPreMortem,
+		if !first {
+			pair("a lens on a hidden issue's spec", post, v+"/issues/{key}/lenses", on+"/lenses", map[string]any{"on": "dispatch://" + w.routed.above.Key + "/spec", "kind": graphstore.LensKindPreMortem})
+		}
+		lens := ask("a lens whose verdict cites a hidden issue, for "+v+"'s writes", post, "/api/v2/issues/{key}/lenses", "/api/v2/issues/"+visible+"/lenses", map[string]any{"on": "dispatch://" + visible + "/spec", "kind": graphstore.LensKindPreMortem,
 			"verdict": "It holds." + cite, "findings": []string{"It takes an hour." + cite}})
 		address := sightMadeAt(lens, "address")
 		if address != "" {

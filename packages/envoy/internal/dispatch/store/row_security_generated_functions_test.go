@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -225,27 +227,30 @@ new.parties := k.key_parties;`
 
 func requireDirectStampProject(t *testing.T, name, migrationStamp, lookup, values string) {
 	t.Helper()
-	stamp, err := RowSecurityClasses.stampSQL(name)
+	// 20261231231143_primary_key_stamp_read renders these classes: a table of one comment has copied its keys only since the
+	// direct posts.
+	classes := beforeDirectPosts(RowSecurityClasses)
+	stamp, err := classes.stampSQL(name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache, err := newStampSourceCache(RowSecurityClasses, name)
+	cache, err := newStampSourceCache(classes, name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys, err := RowSecurityClasses.keysOfRowFrom(name, false, true, false, false, cache)
+	keys, err := classes.keysOfRowFrom(name, false, true, false, false, cache)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(cache.sources) != 1 || len(cache.sources[0].facts) != 1 || cache.sources[0].facts[0].kind != stampHome {
 		t.Fatal("expected exactly one parent home for a direct project assignment")
 	}
-	table, fact := RowSecurityClasses[name], cache.sources[0].facts[0]
+	table, fact := classes[name], cache.sources[0].facts[0]
 	project := stampFactName(fact, "project")
 	onlyParent := "select 0 as place, (" + project + ")::text as project, (" +
 		stampFactName(fact, "owner") + ")::text as owner, (" + stampFactName(fact, "parties") +
 		")::text[] as parties where " + stampFactName(fact, "present")
-	if missing := RowSecurityClasses.missingSource(table.Parents, cache); missing != "" {
+	if missing := classes.missingSource(table.Parents, cache); missing != "" {
 		onlyParent += " union all select 1 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties where " + missing
 		project = "case when " + missing + " then '!' else " + project + " end"
 	}
@@ -303,6 +308,14 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityLeftToFillSQL,
 		RowSecurityRoleFailedSQL,
 		RowSecurityPrimaryKeyReadSQL,
+		RowSecurityUnseenReadersSQL,
+		checkInRowSecuritySQL,
+		RowSecurityCheckInEventsSQL,
+		RowSecurityInsertPassSQL,
+		RowSecurityDirectPostStampsSQL,
+		RowSecurityDirectPostLookupsSQL,
+		RowSecurityClosedRowsSQL,
+		RowSecurityReplyPreviewsSQL,
 	} {
 		text, err := render()
 		if err != nil {

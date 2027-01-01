@@ -13,7 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -294,6 +294,29 @@ func TestAVerifiedCloseUsesFinalPullHeadInclusionAndTheExactSquashForProduction(
 	testserver.WantCloseRefused(t, rig.requestClose(t), apicode.CloseCheckPending, check)
 	testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", squash)
 	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
+}
+
+// TestAVerifiedCloseJudgesALaterBuildAtTheMergeItLearns closes in one request: that request itself learns that the
+// merge includes the reported commit. The only pass is of a build after that merge, and after a newer merge of no task.
+func TestAVerifiedCloseJudgesALaterBuildAtTheMergeItLearns(t *testing.T) {
+	t.Parallel()
+	const check, newer = "c-later", inclusionPull + 1
+	later, newest := strings.Repeat("e2", 20), strings.Repeat("e3", 20)
+	rig := newInclusionCloseRigWithCompare(t, func(base, head string) (int, string) {
+		if base == "main" || base == apitest.NearHeadCommit && head == apitest.HeadCommit || base == later {
+			return http.StatusOK, "behind"
+		}
+		return http.StatusOK, "diverged"
+	})
+	attempt := rig.Setup(t, apitest.CloseRepo, apitest.NearHeadCommit, apitest.MergeCommit, inclusionPull)
+	rig.ProtectedMergeAt(t, newer, apitest.IntegrationCommit, newest)
+	apitest.SeedExec(t, rig.Database, "a pull request of no task merged last", `update pull_request_heads set merged_at = merged_at + interval '1 hour'
+		where repo = $1 and number = $2`, apitest.CloseRepo, newer)
+	rig.ApproveVerification(t, apitest.CiCheckBlock(check, `when="after_merge"`))
+	testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", later)
+	rig.requireDelivered(t, attempt, false)
+	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
+	rig.requireDelivered(t, attempt, true)
 }
 
 func TestAVerifiedCloseDoesNotReuseAnotherPullRequestsInclusion(t *testing.T) {

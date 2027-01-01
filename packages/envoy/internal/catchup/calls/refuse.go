@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -132,21 +131,17 @@ func (c *refuseCall) mailbox(ctx context.Context, own lists.State) (at lists.Sta
 }
 
 func (c *refuseCall) look(ctx context.Context, own, at lists.State, facts *mailrules.RefusalFacts) (copies.Entry, error) {
-	page := c.store.OpenMailboxPage(own.Mailboxes)
-	entry, found := c.settings.Walker.One(ctx, page, at.Session, c.request.Seq)
-	closed, err := page.Close(ctx)
-	if errors.Is(err, bus.ErrStreamIdentityChanged) {
-		err = fmt.Errorf("%w: %w", lists.ErrChanged, err)
-	}
+	got, err := c.copyAt(ctx, c.store, own, at, c.request.Seq)
+	entry := got.Entry
 	if err != nil {
 		return entry, err
 	}
 	facts.CopyState = ""
-	switch found {
+	switch got.Found {
 	case chains.Foreign:
 		facts.CopyState = "present"
 	case chains.Below:
-		if ended, _ := hasEnded(c.settings.Clock.Now().UnixMilli(), c.request.Seq, chains.Index(at.Row, at.Mailboxes), at.Row, closed.Info); ended {
+		if got.ended {
 			facts.CopyState = "ended"
 		}
 	case chains.Here:
@@ -173,7 +168,7 @@ func (c *refuseCall) visibility(ctx context.Context, own, at lists.State, entry 
 		here = []string{at.Session}
 	}
 	return accessOf(copies.Judge(copies.Viewer{
-		Reader: readerOf(own, scope, known, here), Private: c.settings.Private.List(ctx, c.conns, c.store), Move: valueOf(at.NewestList.CameBy), MayFollow: c.settings.MayFollow,
+		Reader: readerOf(own, scope, known, here), Private: c.settings.Private.List(ctx, c.conns), Move: valueOf(at.NewestList.CameBy), MayFollow: c.settings.MayFollow,
 	}, entry)), nil
 }
 

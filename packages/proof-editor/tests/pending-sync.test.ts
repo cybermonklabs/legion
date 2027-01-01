@@ -3394,6 +3394,39 @@ test("an unrefused edit whose write failed is sent by the next admission in this
   }
 });
 
+test("what a recovery row holds beside refused content is sent by the next admission in this tab when the refusal's store transaction fails", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const refused = browserDoc(9691, server);
+    appendParagraph(refused, "refused");
+    const earlier = browserDoc(9692, server);
+    appendParagraph(earlier, "own");
+    Y.applyUpdate(earlier, Y.encodeStateAsUpdate(refused));
+    await storedRecovery(artifact, 9692, Y.encodeStateAsUpdate(earlier));
+    const page = await writerPage(artifact, 9693, server, abortingReplace);
+    await admit(page.sync, false);
+    expect(shown(page.doc)).toContain(">own<");
+    expect(shown(page.doc)).toContain(">refused<");
+    await refuseStep2(page, server);
+
+    expect(await refuse(page.sync, [[9691, 0]])).toEqual(outcome(0, true));
+
+    const next = await writerPage(artifact, 9694, server);
+    const provided = sentByProvider(next.doc);
+    await admit(next.sync, false);
+
+    const sent = [...provided, ...next.sent];
+    expect(sent.some((update) => carries(update, 9692))).toBe(true);
+    expect(sent.some((update) => carries(update, 9691))).toBe(false);
+    expect(shown(next.doc)).toContain(">own<");
+    expect(shown(next.doc)).not.toContain(">refused<");
+  } finally {
+    logged.mockRestore();
+  }
+});
+
 test("an edit whose write failed asks no clear of the store at its answer 1, and the repair made while it was unanswered is sent", async () => {
   const logged = quietConsoleError();
   try {

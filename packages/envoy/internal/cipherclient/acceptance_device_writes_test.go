@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -207,7 +209,7 @@ func TestDeviceLoginWriterChild(t *testing.T) {
 		return
 	}
 	transport := ownTransport(t)
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		r = r.Clone(r.Context())
 		r.Header.Set("X-Test-Writer", writer)
 		return transport.RoundTrip(r)

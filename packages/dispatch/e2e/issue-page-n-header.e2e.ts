@@ -594,8 +594,17 @@ test("by touch the title's top edge opens the title and each button above it wor
       expect(edge.names, `the buttons above the title, ${where}`).toEqual([
         "Open navigation",
         expect.stringMatching(/^Copy /),
-        "Issue actions",
+        "Pin issue",
+        "Close issue",
         ...(width >= 480 ? ["Details"] : []),
+        "Issue actions",
+        ...(width <= 760
+          ? [
+              expect.stringMatching(/^Status /),
+              "P1",
+              expect.stringMatching(/^Waiting on you · \d+$/),
+            ]
+          : []),
       ]);
       expect.soft(edge.taken, `above the title a button takes its press, ${where}`).toEqual([]);
       expect.soft(edge.lost, `a button's lowest pixel misses it, ${where}`).toEqual([]);
@@ -603,7 +612,7 @@ test("by touch the title's top edge opens the title and each button above it wor
       expect.soft(edge.low, `a button's press area is under 44 px high, ${where}`).toEqual([]);
       expect
         .soft(edge.gap, `the room over the title, ${where}`)
-        .toBeCloseTo(width > 760 ? 12 : 11, 0);
+        .toBeCloseTo(width > 760 ? 12 : 7, 0);
     };
     for (const width of [IPHONE_13.width, 760, 761]) await readAt(width, "a short title", []);
     await patchIssue(seeded.key, { labels: [...HEADER_LABELS], title: MEASURED_TITLE });
@@ -660,7 +669,7 @@ test("the title block draws its lower line from the first pixel scrolled", async
           "the properties line holds no label"
         ).toBeVisible();
         await expect(
-          propertiesLine(page).locator("[data-initial]"),
+          propertiesLine(page).locator("[data-person-avatar]"),
           "the properties line holds no photo"
         ).toBeVisible();
       }

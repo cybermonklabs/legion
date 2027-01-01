@@ -425,6 +425,7 @@ func machineChainSource(revision string) signerSource {
 
 var noLauncherCredential = map[string]string{
 	cipherclient.IdentityKubernetes:    "the broker mints no launcher credential for a Kubernetes identity, so no session could be registered under it",
+	cipherclient.IdentityOIDC:          "the broker mints no launcher credential for an OIDC token, so no session could be registered under it",
 	cipherclient.IdentityGitHubActions: "the broker mints no launcher credential for a GitHub Actions run, so no session could be registered under it",
 	cipherclient.IdentityPane:          "a pane's key is a session key that its launcher enrolled, and the broker mints no launcher credential for it",
 	cipherclient.IdentityDeviceLogin:   "a device login is the launcher credential that dispatch login --device keeps in its own file, and agent-secrets trades only an identity the broker mints its own launcher credential for",

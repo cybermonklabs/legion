@@ -15,6 +15,17 @@ import (
 // TransactionTimeout is transaction_timeout's SQLSTATE, for which pgerrcode has no name.
 const TransactionTimeout = "25P04"
 
+// The SQLSTATEs with which the trigger of migration 20261208055908 refuses the registration of a
+// process of a build that does not check the Legion fence (one that registered no row in
+// server_process_fence_protocols at 1), in the class LF, which none of PostgreSQL's takes:
+// FenceActivationIsolation for one at an isolation level other than read committed, whatever the
+// fences, and FenceActivationBesideAFence for one while any fence stands, its message naming the
+// first fence by project.
+const (
+	FenceActivationIsolation    = "LF001"
+	FenceActivationBesideAFence = "LF002"
+)
+
 type State struct {
 	code string
 	err  *pgconn.PgError

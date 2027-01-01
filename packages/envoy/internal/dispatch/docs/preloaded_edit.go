@@ -125,6 +125,7 @@ func (s *Service) readPreloaded(edit *preloadedEdit) {
 	}
 	edit.read = read
 	if rendered, err := renderedDocumentOf(read.schema, read.tree); err == nil {
+		rendered.Layout = rendered.Layout.WithReading(edit.loaded.reading.Of(rendered.Markdown))
 		edit.rendered = rendered
 	}
 }

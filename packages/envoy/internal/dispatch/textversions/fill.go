@@ -144,9 +144,10 @@ type progress struct {
 }
 
 // NewFiller is a fill on pool, up to horizon, with this build's rules, no hold, no pause and the
-// production bounds, which reads its times from c and waits with rest after each batch for as long
-// as the batch ran, and whose batches compute the reach with reachMargin (zero is the store's 1 s)
-// and read document versions in form, the database's (versionReadsOf).
+// production bounds, which reads its times from c. After each batch it hands rest the time that the
+// batch ran, and rest decides how long the fill waits. Its batches compute the reach with
+// reachMargin (zero is the store's 1 s) and read document versions in form, the database's
+// (versionReadsOf).
 func NewFiller(
 	pool txBeginner,
 	horizon *events.Horizon,
@@ -654,8 +655,8 @@ func lockNotAvailable(err error) bool {
 // 20261202072449), the row a reset of the log writes again included, a reset of an earlier
 // build's fill too, which knows no mark and leaves the marks of the table it emptied. Each mark of
 // the pass carries the token of the row it was written under, so a mark that carries another one
-// names a row of a table since emptied, and the relation (store.TextVersions), the pass and the
-// restore read it as no mark.
+// names a row of a table since emptied, and the relation (store.TextVersions) and the pass read it
+// as no mark.
 type lockedCursor struct {
 	event          int64
 	eventAt, reach *time.Time

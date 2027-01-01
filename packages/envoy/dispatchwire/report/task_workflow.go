@@ -241,6 +241,7 @@ type TaskAttempt struct {
 	Definition        AttemptPlanTask        `json:"definition"`
 	RoleType          string                 `json:"role_type,omitempty"`
 	Previous          string                 `json:"previous_attempt,omitempty"`
+	HeldWork          *string                `json:"held_work,omitempty" description:"For a merger's attempt: the attempt id of the work that the merger holds from a separate CI fix now, or empty when it holds none. Absent for any other attempt."`
 	CustodyPrevious   *string                `json:"custody_previous,omitempty"`
 	StartedAt         *time.Time             `json:"started_at,omitempty"`
 	FixCheck          string                 `json:"fix_check,omitempty"`
@@ -248,7 +249,6 @@ type TaskAttempt struct {
 	Launches          []AttemptLaunch        `json:"launches" nullable:"false"`
 	PreparedPlacement *Placement             `json:"prepared_placement,omitempty"`
 	LegacyReviewID    int64                  `json:"legacy_review_id,omitempty"`
-	Imported          bool                   `json:"-"`
 	Report            *Receipt               `json:"report,omitempty"`
 	Decision          TaskDecision           `json:"decision,omitempty"`
 	CheckSerial       int64                  `json:"check_serial,omitempty"`

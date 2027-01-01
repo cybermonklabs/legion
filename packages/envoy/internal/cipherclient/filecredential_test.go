@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -170,7 +172,7 @@ func TestDispatchFileCredentialReadsBothFilesAndSignsThePublicOrigin(t *testing.
 	key := testKey(t)
 	wantAuthorization := "DPoP example-one"
 	count := 0
-	base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	base := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		count++
 		if r.URL.Host != "dispatch.namespace.svc.cluster.local" || r.Header.Get("Authorization") != wantAuthorization {
 			t.Error("transport did not send to the service with the current token")
@@ -207,7 +209,7 @@ func TestDispatchFileCredentialRefusesMalformedFilesAndForeignOrigin(t *testing.
 	if err != nil {
 		t.Fatal("could not generate fixture key")
 	}
-	base := roundTripFunc(func(*http.Request) (*http.Response, error) {
+	base := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		t.Error("an invalid credential or foreign request reached the base transport")
 		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 	})

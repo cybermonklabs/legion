@@ -119,7 +119,7 @@ func (p *RecordingOutboxPublisher) QuietOf(t *testing.T, id int64) map[string]bo
 func PublishedDestinations(t *testing.T, database *store.Store, id int64) []string {
 	t.Helper()
 	var topics []string
-	if err := database.Pool.QueryRow(context.Background(), `select published_destinations from events where id = $1`, id).Scan(&topics); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select published_destinations from event_delivery where id = $1`, id).Scan(&topics); err != nil {
 		t.Fatalf("read the destinations of event %d: %v", id, err)
 	}
 	return topics

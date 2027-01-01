@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -176,7 +178,7 @@ func TestACommentBlockWithoutItsStampLockKeepsTheFormerProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const lock = "perform 1 from public.comments p where (p.id = t.comment_id) order by p.id for key share;"
+	const lock = "perform 1 from public.comments p where p.id = new.comment_id for key share;"
 	if strings.Count(stamp, lock) != 1 {
 		t.Fatal("expected one parent lock in the comment_blocks stamp")
 	}

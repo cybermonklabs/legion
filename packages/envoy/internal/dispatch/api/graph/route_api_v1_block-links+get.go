@@ -5,13 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/block-links",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightOpenOnlyForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightOpenOnly,
 	Description: "Links from blocks of one document to blocks of another: ?from=<document ref>&to=<document ref>; both block nodes, the edge kind, and when and in which version the source wrote each, newest first." +
 		" from and to accept a reference to an issue spec, another issue document or a project document. Both " +
 		"parameters can name the same document. Dispatch parses the reference without applying the text index " +
@@ -27,6 +28,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).getBlockLinks(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/block-links"),
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: model.BlockLinks{}, Params: blockLinksQuery{}},
 })

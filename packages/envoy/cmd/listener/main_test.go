@@ -39,6 +39,72 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
+func TestCIWaitReturnsUnavailableWhenListenerStops(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "ci-wait-shutdown")
+	listener.waitHealthy(t)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const subject = "notifications.github.example.repo.pr.42.checks"
+	const path = "/v1/github/checks/wait?repo=example%2Frepo&pr=42&sha=1234567890abcdef1234567890abcdef12345678&timeout=1m"
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, listenerOrigin(listener.port)+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
+	type answer struct {
+		status int
+		body   string
+		err    error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			answered <- answer{err: err}
+			return
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		answered <- answer{status: response.StatusCode, body: string(body), err: err}
+	}()
+	consumer := testwait.Until(t, "the HTTP wait to have a pending JetStream pull", func() (string, bool) {
+		select {
+		case got := <-answered:
+			t.Fatalf("HTTP wait answered before shutdown: %+v\n%s", got, listener.Output.String())
+		default:
+		}
+		for info := range js.ConsumersInfo(bus.Stream, natsgo.Context(ctx)) {
+			if info.Config.FilterSubject == subject && info.NumWaiting > 0 {
+				return info.Name, true
+			}
+		}
+		return "", false
+	})
+
+	listener.Terminate(t)
+	got := testwait.Receive(t, "the pending HTTP response after SIGTERM", answered)
+	listener.WaitExit(t, "SIGTERM")
+	output := listener.Output.String()
+	if got.err != nil || got.status != http.StatusServiceUnavailable || strings.TrimSpace(got.body) != `{"code":"listener_stopping","error":"check subscription unavailable"}` {
+		t.Errorf("HTTP wait after SIGTERM returned %+v, want HTTP 503 listener_stopping with check subscription unavailable\n%s", got, output)
+	}
+	if strings.Contains(output, "http shutdown error") || !strings.Contains(output, "envoy-listener shutdown complete") {
+		t.Errorf("listener did not finish HTTP shutdown within its grace period:\n%s", output)
+	}
+	if _, err := js.ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx)); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Errorf("JetStream consumer %s after shutdown: got %v, want consumer not found", consumer, err)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestStartingGate_Closed_Returns503(t *testing.T) {
 	t.Parallel()
@@ -2372,7 +2438,7 @@ func TestListenerDeliveryHandler_RoleForwardPublishErrorEmitsDeliveryFailed(t *t
 	assertDeliveryException(t, probe, item, "delivery_failed")
 
 	if got := forwards.Load(); got != 2 {
-		t.Fatalf("forward attempts = %d, want 2: a failed forward must clear the attempt cache", got)
+		t.Fatalf("forward attempts = %d, want 2: a failed forward must clear its ledger attempt", got)
 	}
 	if logs := harness.logs.String(); !strings.Contains(logs, `"msg":"listener role forward failed"`) {
 		t.Fatalf("a forward publish error must log as a failed forward:\n%s", logs)
@@ -2597,7 +2663,7 @@ func TestListenerDeliveryHandler_FanoutRefusesUnadvertisedDeliveryMode(t *testin
 		incapable = "ses_incapable"
 	)
 	harness.registerConsumerTarget(t, capable, topic, []string{"btw"})
-	harness.registerConsumerTarget(t, incapable, topic, nil)
+	harness.registerFanoutTarget(t, incapable, topic, nil)
 	item := listenerTestEnvelope(topic, "fanout-refuse-unadvertised-mode")
 	item.Payload = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"btw"}}`
 	probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + item.Topic)
@@ -2620,10 +2686,11 @@ func TestListenerDeliveryHandler_FanoutRefusesUnadvertisedDeliveryMode(t *testin
 		t.Fatalf("flush delivery exception: %v", err)
 	}
 
-	for _, target := range []string{capable, incapable} {
-		if harness.config.dedupeCache.Seen(bus.MsgIDKey(item), target) || harness.config.attemptCache.Seen(bus.MsgIDKey(item), target) {
-			t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", target)
-		}
+	if ledgerDelivered(t, harness.config, bus.MsgIDKey(item).String(), capable) || ledgerAttempted(t, harness.config, bus.MsgIDKey(item).String(), capable) {
+		t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", capable)
+	}
+	if !ledgerAttempted(t, harness.config, bus.MsgIDKey(item).String(), incapable) {
+		t.Fatalf("the fan-out did not keep %s's attempt beside the exception it reported", incapable)
 	}
 	if recipient := exceptionRecipient(t, assertDeliveryException(t, probe, item, "delivery_failed")); recipient != incapable {
 		t.Fatalf("exception recipient = %q, want %q", recipient, incapable)
@@ -2726,7 +2793,7 @@ func TestListenerDeliveryHandler_FanoutAllowsUntaggedPayload(t *testing.T) {
 	}
 	noException(t, probe)
 	for _, target := range []string{firstTarget, nextTarget} {
-		if harness.config.dedupeCache.Seen(bus.MsgIDKey(item), target) || harness.config.attemptCache.Seen(bus.MsgIDKey(item), target) {
+		if ledgerDelivered(t, harness.config, bus.MsgIDKey(item).String(), target) || ledgerAttempted(t, harness.config, bus.MsgIDKey(item).String(), target) {
 			t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", target)
 		}
 	}
@@ -2763,7 +2830,7 @@ func TestListenerDeliveryHandler_FanoutRefusesUnreadableOrAmbiguousDeliveryMode(
 			harness.coreHandler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
 
 			for _, target := range []string{firstTarget, nextTarget} {
-				if harness.config.dedupeCache.Seen(bus.MsgIDKey(item), target) {
+				if ledgerDelivered(t, harness.config, bus.MsgIDKey(item).String(), target) {
 					t.Fatalf("%s was given a message whose delivery mode cannot be read", target)
 				}
 			}
@@ -2881,6 +2948,17 @@ func newListenerDeliveryHarnessAt(t *testing.T, client *bus.Client, now func() t
 
 func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests *natsgo.Conn, now func() time.Time, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
 	t.Helper()
+	return newListenerDeliveryHarnessLedger(t, client, interests, now, stores, testDeliveryLedger(t, client.Conn, "test-machine", "boot-test"), sessionOptions...)
+}
+
+func newEdgeListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
+	t.Helper()
+	ledger, _ := newDeliveryLedger(nil, "test-machine", deliveryHandlingLimit)
+	return newListenerDeliveryHarnessLedger(t, client, client.Conn, nil, nil, ledger, sessionOptions...)
+}
+
+func newListenerDeliveryHarnessLedger(t *testing.T, client *bus.Client, interests *natsgo.Conn, now func() time.Time, stores []store.OpenOption, ledger dedupe.Ledger, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
+	t.Helper()
 	sessionClock := clocktest.New(time.Now())
 	if now == nil {
 		now = sessionClock.Now
@@ -2902,10 +2980,6 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 	}
 	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
-	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
-	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
-	t.Cleanup(dedupeCache.Stop)
-	t.Cleanup(attemptCache.Stop)
 	met := metrics.New()
 	logs := &cmdtest.LockedBuffer{}
 	t.Cleanup(func() {
@@ -2922,8 +2996,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		registry:              registry,
 		sessions:              sessions,
 		machineID:             "test-machine",
-		dedupeCache:           dedupeCache,
-		attemptCache:          attemptCache,
+		ledger:                ledger,
 		logger:                logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug)),
 		messagesReceived:      met.NewCounter("test_messages_received", "test"),
 		messagesDelivered:     met.NewCounter("test_messages_delivered", "test"),
@@ -2972,6 +3045,27 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 	}
 }
 
+func testDeliveryLedger(t testing.TB, conn *natsgo.Conn, machineID, boot string) *dedupe.KV {
+	t.Helper()
+	return testDeliveryLedgerOn(t, conn, machineID, boot, nil)
+}
+
+const testLedgerTakeoverAfter = 5*time.Second + ledgerTakeoverMargin
+
+func testDeliveryLedgerOn(t testing.TB, conn *natsgo.Conn, machineID, boot string, now func() time.Time) *dedupe.KV {
+	t.Helper()
+	kv, err := openListenerState(t.Context(), conn, 1, listenerStateRequestWait)
+	if err != nil {
+		t.Fatalf("open the listener state bucket: %v", err)
+	}
+	return dedupe.NewKV(func() bus.KeyValue { return kv }, dedupe.KVConfig{
+		Durable:       bus.ListenerDurable(machineID),
+		Boot:          boot,
+		TakeoverAfter: testLedgerTakeoverAfter,
+		Now:           now,
+	})
+}
+
 func uncancelled(handler durableHandler) natsgo.MsgHandler {
 	return func(msg *natsgo.Msg) { handler(context.Background(), msg) }
 }
@@ -2986,6 +3080,44 @@ func startListenerSubscription(ctx context.Context, client *bus.Client, consumer
 		return nil, err
 	}
 	return subscription, client.Conn.Flush()
+}
+
+func ledgerVerdict(t *testing.T, cfg listenerDeliveryHandlerConfig, dedupeKey, sessionID string) dedupe.Verdict {
+	t.Helper()
+	attempt, err := cfg.ledger.Attempt(dedupeKey, sessionID)
+	if err != nil {
+		t.Fatalf("read (%s, %s) from the delivery ledger: %v", dedupeKey, sessionID, err)
+	}
+	if attempt.Verdict == dedupe.Proceed {
+		if clearErr := cfg.ledger.Clear(attempt); clearErr != nil {
+			t.Fatalf("give the read's own claim up: %v", clearErr)
+		}
+	}
+	return attempt.Verdict
+}
+
+func ledgerAttempted(t *testing.T, cfg listenerDeliveryHandlerConfig, dedupeKey, sessionID string) bool {
+	t.Helper()
+	verdict := ledgerVerdict(t, cfg, dedupeKey, sessionID)
+	return verdict == dedupe.InFlight || verdict == dedupe.Deferred
+}
+
+func ledgerDelivered(t *testing.T, cfg listenerDeliveryHandlerConfig, dedupeKey, sessionID string) bool {
+	t.Helper()
+	return ledgerVerdict(t, cfg, dedupeKey, sessionID) == dedupe.Delivered
+}
+
+func recordTestForward(t *testing.T, ledger dedupe.Ledger, item, forward contracts.Envelope, holder string, sequence uint64) {
+	t.Helper()
+	key := bus.MsgIDKey(item).String()
+	recorded := dedupe.Forward{Digest: forwardDigest(holder, forward.SourceSession, item.DedupeKey, forward), Holder: holder, Sequence: sequence}
+	if err := ledger.RecordForward(key, holder, recorded); err != nil {
+		t.Fatalf("UNKNOWN: record the forward of %s to %s at %d: %v", item.EventID, holder, sequence, err)
+	}
+	attempt, err := ledger.Attempt(key, holder)
+	if err != nil || attempt.Verdict != dedupe.Delivered || !slices.Contains(attempt.Forwards, recorded) {
+		t.Fatalf("UNKNOWN: the delivery ledger answers %v with forwards %+v (%v) for %s to %s, want it delivered with the forward at %d", attempt.Verdict, attempt.Forwards, err, item.EventID, holder, sequence)
+	}
 }
 
 func durableTestHandler(t *testing.T, cfg listenerDeliveryHandlerConfig) natsgo.MsgHandler {

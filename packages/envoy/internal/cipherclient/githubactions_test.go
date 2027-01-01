@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const actionsRequestToken = "example-actions-request-token"
@@ -331,7 +332,7 @@ func TestGitHubActionsIdentityRefusesAPlainHTTPRequestURLOffLoopback(t *testing.
 	t.Parallel()
 	fixture := readActionsFixture(t)
 	var sent atomic.Int64
-	recording := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+	recording := &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		sent.Add(1)
 		return nil, context.Canceled
 	})}

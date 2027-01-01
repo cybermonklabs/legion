@@ -193,7 +193,7 @@ func TestIssueStateRefusalRollsBackItsWholePlan(t *testing.T) {
 	}
 
 	t.Run("a real child authority refusal leaves the allowed named step untouched", func(t *testing.T) {
-		rig := childStatusRig(t)
+		rig := testserver.ChildStatusRig(t)
 		root := rig.Issue(t, []string{"legion"}, "", "triage")
 		child := rig.Issue(t, nil, root, "triage")
 		rig.PublishRoles(t, root, testserver.ArchitectOf(apitest.ChildStatusArchitect))
@@ -843,7 +843,7 @@ func judgePendingVerification(t *testing.T, stamped bool, refused string) {
 	response := rig.AsPerson(t, http.MethodPut, apitest.IssueStatePath(parent), map[string]any{
 		"state": "done", "include_children": true, "reason": "This must wait for the new check.",
 	})
-	apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing,
+	apitest.RequireRefused(t, response, http.StatusConflict, apitest.CloseCheckNotPassing,
 		refused, "dispatch results --issue "+child)
 	apitest.AssertUnchanged(t, "the pending Verification's refused atomic close", before, apitest.DatabaseFingerprint(t, rig.Database))
 	if after := versionHashes(t, rig.Database, artifact); !slices.Equal(after, versions) {
@@ -987,7 +987,7 @@ func requireMovingCloseRefused(
 	}
 	refused := send()
 	reads.armed.Store(false)
-	apitest.CloseCheckRefusal(t, refused, status, code, named)
+	apitest.RequireRefused(t, refused, status, code, named)
 	for issue, seq := range *held {
 		if now := apitest.IssueLastSeq(t, rig.Database, issue); now != seq {
 			t.Errorf("the refused close moved the last event of %s from %d to %d", issue, seq, now)

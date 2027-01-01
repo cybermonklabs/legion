@@ -173,17 +173,20 @@ func (f *agentRoutesFixture) plantPosts(t *testing.T, sight *testserver.SightFix
 		), said as (
 			insert into comments (issue_key, artifact_id, author, body)
 			values ($1, $2::uuid, '{"kind":"user","id":"alice"}', $4::text || ' comment') returning *
+		), written as (
+			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify)
+			select $1, $2::uuid, coalesce((select max(seq) from events where issue_key = $1 or artifact_id = $2::uuid), 0) + number, kind,
+				'{"kind":"user","id":"alice"}', payload, true
+			from (
+				select 1000 as number, 'ask.answered' as kind, to_jsonb(answered) as payload from answered
+				union all
+				select 1001, 'ask.resolved', to_jsonb(declined) from declined
+				union all
+				select 1002, 'comment.created', to_jsonb(said) from said
+			) written
+			returning id
 		)
-		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
-		select $1, $2::uuid, coalesce((select max(seq) from events where issue_key = $1 or artifact_id = $2::uuid), 0) + number, kind,
-			'{"kind":"user","id":"alice"}', payload, true, now(), array[$5::text]
-		from (
-			select 1000 as number, 'ask.answered' as kind, to_jsonb(answered) as payload from answered
-			union all
-			select 1001, 'ask.resolved', to_jsonb(declined) from declined
-			union all
-			select 1002, 'comment.created', to_jsonb(said) from said
-		) written`, issue, artifact, agent, words, contracts.LegacyAgentSubject(agent))
+		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$5::text] from written`, issue, artifact, agent, words, contracts.LegacyAgentSubject(agent))
 }
 
 func (f *agentRoutesFixture) get(t *testing.T, path, login string) *httptest.ResponseRecorder {
@@ -377,8 +380,10 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 
 	t.Run("a token with the person scope reads the answers while no session's owner can be read", func(t *testing.T) {
 		token := apitest.MintPersonalToken(t, f.Rig.Handler, apitest.SightOutsider, "answers-without-owners", []string{model.ScopePerson}).Token
-		apitest.SeedExec(t, f.Rig.Database, "take the owners' times away", `alter table session_owners rename column first_at to first_at_taken`)
-		defer apitest.SeedExec(t, f.Rig.Database, "give the owners' times back", `alter table session_owners rename column first_at_taken to first_at`)
+		apitest.SeedExec(t, f.Rig.Database, "take the read of the owners away",
+			`alter function public.dispatch_session_of_another(text, text) rename to dispatch_session_of_another_away`)
+		defer apitest.SeedExec(t, f.Rig.Database, "give the read of the owners back",
+			`alter function public.dispatch_session_of_another_away(text, text) rename to dispatch_session_of_another`)
 		for _, path := range []string{"/api/v1/agents/%s/answers", "/api/v1/agents/%s/answers?after=" + f.cursor, "/api/v2/agents/%s/answers"} {
 			get := func(agent string) *httptest.ResponseRecorder {
 				t.Helper()

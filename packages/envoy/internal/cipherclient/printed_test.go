@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const printedSecret = "hunter2pwPRINTED"
@@ -163,7 +164,7 @@ func TestARefusedSettingIsNamedAndNotEchoed(t *testing.T) {
 		t.Fatal("MachineIdentity took an identity kind it does not know")
 	}
 	holdsNoSecret(t, "MachineIdentity's error", err.Error())
-	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
 
 	run := map[string]string{
 		ActionsIDTokenRequestURLVar:   "https://token.actions.example/idtoken?api-version=" + printedSecret,
@@ -329,7 +330,7 @@ func TestDiscoveryGoesThroughTheClientEveryOtherCallDoes(t *testing.T) {
 	const issuer = "https://issuer.invalid"
 	document := `{"issuer":"` + issuer + `","device_authorization_endpoint":"` + issuer + `/device","token_endpoint":"` + issuer + `/token","authorization_endpoint":"` + issuer + `/auth","jwks_uri":"` + issuer + `/jwks"}`
 	asked := 0
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		asked++
 		if r.URL.String() != issuer+"/.well-known/openid-configuration" {
 			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Request: r}, nil
@@ -415,7 +416,7 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		flow := exampleFlowWithNoHTTP("https://stalled-issuer.example")
 		readHalf := make(chan struct{})
-		flow.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		flow.HTTP = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			reader, writer := io.Pipe()
 			go func() {
 				if _, err := io.WriteString(writer, half); err == nil {
@@ -511,10 +512,6 @@ func TestATradeWhoseBrokerRefusesTheConnectionKeepsTheDialForCallers(t *testing.
 		t.Errorf("Token = %q, want it to name %s and to hold none of the dial's own text", err, closed)
 	}
 }
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestAnIdentityTokenThatDoesNotParseIsNotQuoted(t *testing.T) {
 	t.Parallel()

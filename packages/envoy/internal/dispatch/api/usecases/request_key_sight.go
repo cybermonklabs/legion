@@ -33,12 +33,14 @@ const (
 	keptDryRun
 	KeptRun
 	keptAgent
+	keptReminder
 )
 
 // keptAnswers says what the kept success of a write names, for each keyed write whose path names no row of a project
 // and whose sight class lets it answer one. KeptQuestion names the project that a question was asked of, or none.
 // keptNoProject is a write whose answer holds the caller's own things, what the request sent, or rows that every full
-// member reads. keptBroadcast is one of these whose refusal names sessions by their titles. keptMarks is one whose request
+// member reads. keptReminder holds a receipt or refusal for its writer even when the issue is public.
+// keptBroadcast is one of these whose refusal names sessions by their titles. keptMarks is one whose request
 // names targets that its caller can lose sight of, so each kept answer, a refusal too, goes only to a caller who still
 // sees them. keptRun is the caller's own command run, which can be about a project that they no longer see. The path of a
 // result names the issue alone, and its check can stand on the issue's parent, in another project: keptCheck names that
@@ -54,6 +56,7 @@ var keptAnswers = map[string]keptAnswer{
 	"POST /issues/{key}/results/dry-run":        keptDryRun,
 	"POST /issues/{key}/result-carries":         KeptCheck,
 	"POST /issues/{key}/result-carries/dry-run": keptDryRun,
+	"POST /issues/{key}/check-in/reminders":     keptReminder,
 
 	"POST /agents/{session_id}/interrupts":     keptAgent,
 	"POST /agents/{session_id}/messages":       keptNoProject,
@@ -121,10 +124,10 @@ func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	notThere := (missing != nil || ofResult) && held.Status != nil && *held.Status == http.StatusNotFound
 	var err error
 	switch {
-	case notThere, route.JudgesStoredSuccess(held):
+	case notThere && names != keptReminder, route.JudgesStoredSuccess(held):
 	case ofResult && (refused || names == keptDryRun):
 		err = s.refuseUnplacedCheck(r)
-	case requestkit.SightReadsPathRow(mounted.Sight) && (refused || names == KeptUnstated):
+	case requestkit.SightReadsPathRow(mounted.Sight) && (names == KeptUnstated || refused && names != keptReminder):
 	default:
 		err = s.refuseKept(w, r, names, held)
 	}
@@ -155,6 +158,14 @@ func hidesPathTarget(r *http.Request) bool {
 // A refusal can name what its caller saw then, such as a parent or an agent, so it goes back to whoever got it.
 // A lost answer has no words to hold back (recoveredNamingWrites).
 func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names keptAnswer, held core.HeldRequestKey) error {
+	if names == keptReminder {
+		caller, _, admitted := core.AdmittedCallerOf(r)
+		// A shared token has no writer mark. Its matching request body names the same actor.
+		if !admitted || access.WriterMark(caller) != held.Writer {
+			return ErrKeptForAnother
+		}
+		return nil
+	}
 	refused := held.Status != nil && !held.Succeeded()
 	if refused && names == keptBroadcast {
 		return s.refuseTitles(r)
@@ -210,10 +221,6 @@ func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names keptAn
 	case KeptQuestion:
 		if named.Project == "" {
 			return s.RefuseOtherWriter(r, held)
-		}
-		// A private project's daemon asks by its list, so its repeat is judged by it too, whoever its person is.
-		if err := s.HoldOwnListedProject(r); err != nil {
-			return err
 		}
 		project = named.Project
 	}
