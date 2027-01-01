@@ -688,6 +688,7 @@ _DISPATCH_TEST_PARTS = [
             "TestTheProductionServerRefusesToStartWithATestSetting",
             "TestTheProductionServerServesNoHook",
             "TestTheProductionSettingsTableHoldsNoTestSetting",
+            "TestTheProductionWorkerRetiresTheWholeOlderSearchUpkeep",
         ],
         rule = dict(
             name = "dispatch_production_build_test",
