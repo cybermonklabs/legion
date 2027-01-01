@@ -90,10 +90,14 @@
       "$JS.API.STREAM.UPDATE.KV_envoy_listener",
       "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-__MACHINE_ID__",
       "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-__MACHINE_ID__.*",
+      "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.standby.listener-__MACHINE_ID__.*",
       "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-__MACHINE_ID__.*.*",
+      "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.renewal.listener-__MACHINE_ID__.*",
       "$KV.envoy_listener.lease.listener-__MACHINE_ID__",
       "$KV.envoy_listener.handback.listener-__MACHINE_ID__.*",
+      "$KV.envoy_listener.standby.listener-__MACHINE_ID__.*",
       "$KV.envoy_listener.delivery.listener-__MACHINE_ID__.*.*",
+      "$KV.envoy_listener.renewal.listener-__MACHINE_ID__.*",
       "$JS.API.STREAM.INFO.KV_envoy_refusals",
       "$JS.API.STREAM.CREATE.KV_envoy_refusals",
       "$JS.API.STREAM.UPDATE.KV_envoy_refusals",
@@ -131,8 +135,14 @@
       "$KV.envoy_waiting_items.>",
       "$JS.API.STREAM.MSG.DELETE.KV_envoy_waiting_items",
       "_INBOX_envoy._waiting_edge.*.>",
+      "$JS.API.STREAM.INFO.KV_envoy_presence",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
+      "$KV.envoy_presence.*.*",
       "envoy.private.direct_send.origin.*.*.*",
-      "envoy.private.direct_send.handled.*.*.*.*.*.*"
+      "envoy.private.direct_send.handled.*.*.*.*.*.*",
+      "$JS.API.STREAM.INFO.KV_envoy_transfers",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
+      "envoy.roles.v1.successors.listener.__MACHINE_ID__"
     ],
     "deny": [
       "notifications.dispatch.>",
@@ -149,6 +159,7 @@
       "notifications.role.> envoy-roles",
       "_INBOX_envoy._session_access.>",
       "_INBOX_envoy._privacy_answer.>",
+      "_INBOX_envoy._transfers.>",
       "_INBOX_envoy._waiting_items.>",
       "envoy.waiting.edge.*.v1 envoy-waiting-edge",
       "_INBOX_envoy.listener.__MACHINE_ID__.notifications.>",
@@ -158,9 +169,9 @@
       "_INBOX_envoy.listener.__MACHINE_ID__.cistate.>",
       "_INBOX_envoy.listener.__MACHINE_ID__.roleleases.>",
       "_INBOX_envoy.listener.__MACHINE_ID__.rolesuccession.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.store.>",
       "_INBOX_envoy.listener.__MACHINE_ID__.presence.>",
-      "_INBOX_envoy.listener.__MACHINE_ID__.redelivery.>",
-      "_INBOX_envoy.listener.__MACHINE_ID__.store.>"
+      "_INBOX_envoy.listener.__MACHINE_ID__.redelivery.>"
     ],
     "deny": [
       "notifications.ci.>"

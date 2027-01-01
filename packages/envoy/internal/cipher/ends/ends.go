@@ -1,7 +1,8 @@
 // Package ends holds the records that have ended and whose connections at the NATS hub have to go, in the
 // login's own database (internal/cipher/logindb), and the pods and accounts that the operator ended.
 //
-// The transaction that ends a record writes a row with Write or WriteAll. The row is open until each
+// The transaction that ends a record writes a row with Write. A token, a credential and a binding stand in
+// the broker's own database, so a look of the broker writes theirs with WriteAll. The row is open until each
 // server of the hub has answered that it holds none of the record's connections, however long that takes.
 // Each end is a row of its own, also of a record whose last row is still open, since a connection can
 // begin between two ends. A kind is spelled as natscallout spells it on a connection's label, and nothing
@@ -61,23 +62,17 @@ func (s Store) Write(ctx context.Context, tx pgx.Tx, kind, record, cause string)
 	return s.write(ctx, tx, kind, record, cause, nil)
 }
 
-// WriteAll writes the row of each of ends in tx with one statement, however many there are. It answers the
-// numbers of the rows, and no order says which one is whose.
-func (s Store) WriteAll(ctx context.Context, tx pgx.Tx, ends []End) ([]int64, error) {
+// WriteAll writes the row of each of ends in tx with one statement, however many there are.
+func (s Store) WriteAll(ctx context.Context, tx pgx.Tx, ends []End) error {
 	kinds, records, causes := make([]string, len(ends)), make([]string, len(ends)), make([]string, len(ends))
 	for i, end := range ends {
 		kinds[i], records[i], causes[i] = end.Kind, end.Record, end.Cause
 	}
-	rows, err := tx.Query(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause)
-		select kind, record, cause from unnest($1::text[], $2::text[], $3::text[]) as ended (kind, record, cause) returning number`, kinds, records, causes)
-	if err != nil {
-		return nil, fmt.Errorf("ends: write the rows of %d ends: %w", len(ends), err)
+	if _, err := tx.Exec(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause)
+		select kind, record, cause from unnest($1::text[], $2::text[], $3::text[]) as ended (kind, record, cause)`, kinds, records, causes); err != nil {
+		return fmt.Errorf("ends: write the rows of %d ends: %w", len(ends), err)
 	}
-	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return nil, fmt.Errorf("ends: write the rows of %d ends: %w", len(ends), err)
-	}
-	return numbers, nil
+	return nil
 }
 
 // WritePath is Write for a link of session's path that is replaced. The row names the session for

@@ -172,13 +172,13 @@ func TestAConditionalClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeClean
 		{
 			name: "leaderless", err: bus.ErrNoLeaderAnswer, reads: 4,
 			answers: map[string][]string{
-				claimStreamInfo: {`{"config":{"num_replicas":3},"state":{"messages":0},"cluster":{}}`},
+				claimStreamInfo: {`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + stream + `","num_replicas":3},"state":{"messages":0},"cluster":{}}`},
 			},
 		},
 		{
 			name: "initial guard API failure", detail: "initial guard unavailable", reads: 1,
 			answers: map[string][]string{
-				claimStreamInfo: {`{"error":{"code":503,"err_code":10008,"description":"initial guard unavailable"}}`},
+				claimStreamInfo: {`{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"initial guard unavailable"}}`},
 			},
 		},
 		{
@@ -191,14 +191,14 @@ func TestAConditionalClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeClean
 		{
 			name: "10164 followed by reread API failure", detail: "guard reread unavailable", reads: 2, writes: 1,
 			answers: map[string][]string{
-				claimStreamInfo: {claimToServer, `{"error":{"code":503,"err_code":10008,"description":"guard reread unavailable"}}`},
+				claimStreamInfo: {claimToServer, `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"guard reread unavailable"}}`},
 			},
 		},
 		{
 			name: "10071 above zero followed by reread API failure", detail: "guard reread unavailable", reads: 2, writes: 1,
 			refusal: &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 7"},
 			answers: map[string][]string{
-				claimStreamInfo: {claimToServer, `{"error":{"code":503,"err_code":10008,"description":"guard reread unavailable"}}`},
+				claimStreamInfo: {claimToServer, `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"guard reread unavailable"}}`},
 			},
 		},
 		{
@@ -379,7 +379,7 @@ func TestARefusedClaimsCleanupKeepsAnUncertainSameSessionWinnersTopic(t *testing
 								case "read error":
 									wrapped.readErr = errors.New("the cleanup value read failed")
 								case "leaderless guard":
-									fixture.answers[claimStreamInfo] = []string{`{"config":{"num_replicas":3},"state":{"messages":0},"cluster":{}}`}
+									fixture.answers[claimStreamInfo] = []string{`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + stream + `","num_replicas":3},"state":{"messages":0},"cluster":{}}`}
 									cleanupInfoBefore = fixture.askedFor(claimStreamInfo)
 									cleanupGetBefore = fixture.askedFor(claimMessageGet)
 								}

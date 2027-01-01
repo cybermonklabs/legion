@@ -9,9 +9,11 @@ export interface PanelDismissOptions {
   readonly open: boolean;
   readonly panelRef: RefObject<HTMLElement | null>;
   readonly triggerRef: RefObject<HTMLElement | null>;
+  readonly dialogScope?: string;
 }
 
 export function usePanelDismiss({
+  dialogScope,
   onOpenChange,
   open,
   panelRef,
@@ -32,14 +34,17 @@ export function usePanelDismiss({
   useLayoutEffect(() => {
     const panel = panelRef.current;
     if (!open || panel === null) return;
-    return closeUnderDialogs(panel, triggerRef, inner, () => close.current(false));
-  }, [inner, open, panelRef, triggerRef]);
+    const scope = dialogScope === undefined ? null : panel.closest(dialogScope);
+    return closeUnderDialogs(panel, triggerRef, inner, () => close.current(false), scope);
+  }, [dialogScope, inner, open, panelRef, triggerRef]);
   useEffect(() => {
     if (!open) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (inputMethodKey(event)) return;
       if (event.key !== "Escape") return;
-      if (dialogOpenWithin([panelRef.current, ...inner])) return;
+      const panel = panelRef.current;
+      const scope = dialogScope === undefined ? null : (panel?.closest(dialogScope) ?? null);
+      if (dialogOpenWithin([panel, scope, ...inner])) return;
       event.stopPropagation();
       onOpenChange(false);
       triggerRef.current?.focus();
@@ -57,6 +62,6 @@ export function usePanelDismiss({
       document.removeEventListener("keydown", closeOnEscape);
       document.removeEventListener("pointerdown", closeOnOutsidePointerDown);
     };
-  }, [inner, onOpenChange, open, panelRef, triggerRef]);
+  }, [dialogScope, inner, onOpenChange, open, panelRef, triggerRef]);
   return hold;
 }

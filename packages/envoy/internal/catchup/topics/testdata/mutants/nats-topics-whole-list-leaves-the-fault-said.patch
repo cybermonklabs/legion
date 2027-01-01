@@ -1,0 +1,13 @@
+# nats-topics-whole-list-leaves-the-fault-said: a fault that comes back after a whole list brings no line.
+# package: ./internal/catchup/topics/
+# must fail: TestAListThatDispatchDidNotWriteIsLoggedOncePerFault
+--- a/packages/envoy/internal/catchup/topics/private.go
++++ b/packages/envoy/internal/catchup/topics/private.go
+@@ -106,7 +106,6 @@
+ 	switch {
+ 	case err == nil:
+ 		r.list = visible.PrivateList{State: visible.ListWhole, Projects: got.Projects}
+-		p.unfinished(nil)
+ 	case errors.Is(err, stores.ErrPrivateProjectsProvenance):
+ 		r.list.State = visible.ListPartial
+ 		p.unfinished(err)

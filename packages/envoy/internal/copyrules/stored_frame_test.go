@@ -13,6 +13,7 @@ func TestStoredFrameDoor(t *testing.T) {
 	}{
 		{"agent_names_role", "notifications.agent.INFRA.ses_reader", `{"topic":"notifications.role.INFRA.reviewer"}`, "", ForgedTopic},
 		{"agent_no_project_names_role", "notifications.agent._.ses_reader", `{"topic":"notifications.role.reviewer"}`, "", ForgedTopic},
+		{"role_names_agent", "notifications.role.INFRA.reviewer", `{"topic":"notifications.agent.ses_reader"}`, "", ForgedTopic},
 		{"team_unreadable_role", "notifications.team.a", `{"topic":"notifications.team.b","role":7}`, "", ForgedTopic},
 		{"same_team_unreadable_role", "notifications.team.a", `{"topic":"notifications.team.a","role":7}`, "", ForgedTopic},
 		{"role_unreadable_mark", "notifications.role.INFRA.reviewer", `{"topic":"notifications.role.INFRA.reviewer","role":7}`, "", ForgedTopic},

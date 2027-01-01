@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -43,7 +44,7 @@ func TestAContainersPrefixIsWhatItsLeadWritesBeforeEachLaterLine(t *testing.T) {
 		{"a lead holding a byte no container writes", "x ", "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			prefix, ok := core.ContainerPrefixForTest(row.lead)
+			prefix, ok := graphkit.ContainerPrefixForTest(row.lead)
 			if prefix != row.prefix || ok != row.ok {
 				t.Fatalf("containerPrefix(%q) = %q, %t, want %q, %t", row.lead, prefix, ok, row.prefix, row.ok)
 			}
@@ -53,7 +54,7 @@ func TestAContainersPrefixIsWhatItsLeadWritesBeforeEachLaterLine(t *testing.T) {
 
 func placedPrefix(outer, text string) (prefix string, ambiguous bool) {
 	unlimited := math.MaxInt
-	prefix, ambiguous, _ = core.ContainerIndexPlaceForTest(core.NewContainerIndexForTest(outer), text, &unlimited)
+	prefix, ambiguous, _ = graphkit.ContainerIndexPlaceForTest(graphkit.NewContainerIndexForTest(outer), text, &unlimited)
 	return prefix, ambiguous
 }
 
@@ -147,7 +148,7 @@ func mebibyteListOfParagraphs() (list string, texts []string) {
 	return strings.Join(items, "\n"), texts
 }
 
-func requestPlacements(outer string, texts []string) []core.BlockPlacementForTest {
+func requestPlacements(outer string, texts []string) []graphkit.BlockPlacementForTest {
 	holder := refs.DocumentBlock{ArtifactID: "document", BlockID: "list"}
 	outermost := refs.Outermost{
 		Holders: make(map[refs.DocumentBlock]refs.DocumentBlock, len(texts)),
@@ -158,15 +159,15 @@ func requestPlacements(outer string, texts []string) []core.BlockPlacementForTes
 		blocks[index] = refs.DocumentBlock{ArtifactID: holder.ArtifactID, BlockID: "paragraph-" + strconv.Itoa(index)}
 		outermost.Holders[blocks[index]] = holder
 	}
-	left := core.PlacementWorkMaxForTest
-	return core.ContainerPlacementsForTest(outermost, blocks, texts, &left)
+	left := graphkit.PlacementWorkMaxForTest
+	return graphkit.ContainerPlacementsForTest(outermost, blocks, texts, &left)
 }
 
 func placeRequest(outer string, texts []string) (prefixes []string, ambiguous []bool) {
 	placed := requestPlacements(outer, texts)
 	prefixes, ambiguous = make([]string, len(texts)), make([]bool, len(texts))
 	for index, placement := range placed {
-		prefixes[index], ambiguous[index] = core.BlockPlacementPrefixForTest(&placement), core.BlockPlacementAmbiguousForTest(&placement)
+		prefixes[index], ambiguous[index] = graphkit.BlockPlacementPrefixForTest(&placement), graphkit.BlockPlacementAmbiguousForTest(&placement)
 	}
 	return prefixes, ambiguous
 }
@@ -338,14 +339,14 @@ func placeRequestAsDocument(markdown, outer string, texts []string) []string {
 	var nested [][2]int
 	parsed := false
 	for index, placement := range placed {
-		prefixes[index] = core.BlockPlacementPrefixForTest(&placement)
-		if !core.BlockPlacementAmbiguousForTest(&placement) && !core.BlockPlacementUnplacedForTest(&placement) {
+		prefixes[index] = graphkit.BlockPlacementPrefixForTest(&placement)
+		if !graphkit.BlockPlacementAmbiguousForTest(&placement) && !graphkit.BlockPlacementUnplacedForTest(&placement) {
 			continue
 		}
 		if !parsed {
-			nested, parsed = core.FootnoteParseOfForTest(markdown, "document", true).Nested, true
+			nested, parsed = graphkit.FootnoteParseOfForTest(markdown, "document", true).Nested, true
 		}
-		if prefix, found := core.RangedPrefixForTest(markdown, nested, texts[index]); found {
+		if prefix, found := graphkit.RangedPrefixForTest(markdown, nested, texts[index]); found {
 			prefixes[index] = prefix
 		}
 	}
@@ -383,10 +384,10 @@ func TestARequestPlacesBlocksWithManyCopiesAsTheirDocumentDoes(t *testing.T) {
 				t.Fatalf("the document is %d bytes and %d elements (counted %t), past the %d bytes and %d elements one upload may send",
 					size.Bytes, size.Elements, size.Counted, pmdoc.MaxDocumentBytes, pmdoc.MaxDocumentElements)
 			}
-			nested := core.FootnoteParseOfForTest(markdown, "document", true).Nested
+			nested := graphkit.FootnoteParseOfForTest(markdown, "document", true).Nested
 			parsed := make([]string, len(texts))
 			for index, text := range texts {
-				prefix, found := core.RangedPrefixForTest(markdown, nested, text)
+				prefix, found := graphkit.RangedPrefixForTest(markdown, nested, text)
 				if !found || prefix != "  " {
 					t.Fatalf("the parse gives paragraph %d, %q, the prefix %q (found %t), want %q, its item's two columns",
 						index, text, prefix, found, "  ")
@@ -415,10 +416,10 @@ func BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer(b *testing.B) {
 				shape.document = shape.list + "\n"
 				shape.size = pmdoc.MeasureDocument(shape.document)
 				b.Logf("the document is %d bytes and %d elements (counted %t)", shape.size.Bytes, shape.size.Elements, shape.size.Counted)
-				nested := core.FootnoteParseOfForTest(shape.document, "document", true).Nested
+				nested := graphkit.FootnoteParseOfForTest(shape.document, "document", true).Nested
 				shape.parsed = make([]string, len(shape.texts))
 				for index, text := range shape.texts {
-					prefix, found := core.RangedPrefixForTest(shape.document, nested, text)
+					prefix, found := graphkit.RangedPrefixForTest(shape.document, nested, text)
 					if !found {
 						shape.unranged++
 					}
@@ -432,7 +433,7 @@ func BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer(b *testing.B) {
 			if shape.unranged > 0 {
 				b.Fatalf("the parse of the document gives %d of its %d paragraphs no range", shape.unranged, len(shape.texts))
 			}
-			core.FootnoteParseOfForTest(shape.document, "document", true)
+			graphkit.FootnoteParseOfForTest(shape.document, "document", true)
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
@@ -502,10 +503,10 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 	unplaced := make([]bool, len(texts))
 	placedCount, unplacedCount := 0, 0
 	for index, placement := range placements {
-		if core.BlockPlacementAmbiguousForTest(&placement) {
+		if graphkit.BlockPlacementAmbiguousForTest(&placement) {
 			t.Fatalf("the request's placement answers paragraph %d, %q, ambiguous, want every place's lead to write `  > `", index, texts[index])
 		}
-		if unplaced[index] = core.BlockPlacementUnplacedForTest(&placement); unplaced[index] {
+		if unplaced[index] = graphkit.BlockPlacementUnplacedForTest(&placement); unplaced[index] {
 			unplacedCount++
 		} else {
 			placedCount++
@@ -526,13 +527,13 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 		}
 	}
 
-	nested := core.FootnoteParseOfForTest(document, uploaded.ID, true).Nested
+	nested := graphkit.FootnoteParseOfForTest(document, uploaded.ID, true).Nested
 	for index, text := range texts {
 		what := "placed"
 		if unplaced[index] {
 			what = "unplaced"
 		}
-		prefix, found := core.RangedPrefixForTest(document, nested, text)
+		prefix, found := graphkit.RangedPrefixForTest(document, nested, text)
 		if !found || prefix != "  > " {
 			t.Fatalf("the parse gives paragraph %d, %q, the prefix %q (found %t), want %q, its item's and its quote's", index, text, prefix, found, "  > ")
 		}
@@ -541,7 +542,7 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 		if content != number+"\\\nb" {
 			t.Fatalf("paragraph %d, %q, with %q taken off is %q, want %q", index, text, prefix, content, number+"\\\nb")
 		}
-		want := pmdoc.DisplayJSON(content, pmdoc.DisplayLatest)
+		want := pmdoc.DisplayJSONWithout(content, pmdoc.DisplayLatest, nil)
 		var root apitest.FootnotedTreeNode
 		if err := json.Unmarshal(want, &root); err != nil {
 			t.Fatalf("decode the tree %s: %v", want, err)
