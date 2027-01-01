@@ -119,7 +119,12 @@ describe("under Codex's shared app server", () => {
         subject: legacyAgentSubject(A),
         seq,
         reply: `_INBOX.card${seq}`,
-        payload: personPostFrame({ session: A, eventId: `evt-card-${seq}`, postId: messageId, body }),
+        payload: personPostFrame({
+          session: A,
+          eventId: `evt-card-${seq}`,
+          postId: messageId,
+          body,
+        }),
       })
     const queuedRun = async (body: string): Promise<{ text: string; clientId: string }> => {
       const argument = (): string | undefined =>

@@ -407,6 +407,7 @@ async function paneSendHarness(
   const idleWaiters: (() => void)[][] = []
   const answerWaits: number[] = []
   const routers: ClaudeUserTurnRouter[] = []
+  const openedRecords: ClaudeRecordRuntime[] = []
   const notifier = {
     async notification(notification: ChannelNotification): Promise<"taken"> {
       switch (writes.push(notification)) {
@@ -515,6 +516,7 @@ async function paneSendHarness(
         records?: ClaudeRecordRuntime,
       ) => {
         const takeHold = options.takeHold
+        if (records !== undefined) openedRecords.push(records)
         const router = createUserTurnRouter({
           ...NO_TRANSCRIPT,
           ...(records === undefined ? {} : { records }),
@@ -565,6 +567,7 @@ async function paneSendHarness(
     return {
       accepts,
       answerWaits,
+      areRecordsClosed: () => openedRecords.every((records) => records.isClosed()),
       channel,
       firstWrite,
       nextIdleOf: (index: number): Promise<void> => {
@@ -2119,10 +2122,19 @@ for (const stop of ["shutdown", "a return to the same session id"] as const) {
 
 test("shutdown unregisters while Dispatch holds an accept and starts no queued work", async (optionsOn) => {
   const accept = Promise.withResolvers<void>()
-  const { accepts, channel, firstWrite, nats, registrations, replies, stop, writes } =
-    await paneSendHarness(optionsOn, {
-      acceptGate: { messageId: FIRST_SEND, waiting: accept.promise },
-    })
+  const {
+    accepts,
+    areRecordsClosed,
+    channel,
+    firstWrite,
+    nats,
+    registrations,
+    replies,
+    stop,
+    writes,
+  } = await paneSendHarness(optionsOn, {
+    acceptGate: { messageId: FIRST_SEND, waiting: accept.promise },
+  })
   const recipient = "ses_claude"
   let shutdown: Promise<void> | undefined
   try {
@@ -2150,6 +2162,7 @@ test("shutdown unregisters while Dispatch holds an accept and starts no queued w
 
     accept.resolve()
     firstWrite.resolve()
+    await waitFor(async () => areRecordsClosed(), "the records to close after the moved reply")
     await queueRunsDry(channel, optionsOn === optionsWithRecords)
     expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
     expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])

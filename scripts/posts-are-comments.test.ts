@@ -43,7 +43,9 @@ test("no script posts at a message route, but those that start an older build", 
 });
 
 for (const step of [
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the row's text is source that writes a template.
   "const path = `/api/v1/messages/${encodeURIComponent(String((created as Json).id))}`;",
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the row's text is source that writes a template.
   "return asPerson('POST', `/api/v1/agents/${encodeURIComponent(session)}/messages`, {",
   'dispatch_human POST "issues/$issue/messages" "$body" >/dev/null',
   '("Send", "POST", "/api/v1/agents/{session_id}/messages", True),',

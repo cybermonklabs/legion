@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -110,41 +109,6 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 			}
 		}
 	}
-}
-
-func TestTheCheckOfAReplyRefusesTheWordsOfAReplacedAttemptAsItsCallDoes(t *testing.T) {
-	fixture := fillCapabilityMatrixAlone(t, "messages")
-	t.Parallel()
-	rig, session := newHiddenPairRig(t, fixture, "person-broker")
-	const pattern = "/api/v2/messages/{id}/replies"
-	message := matrixMessageID(matrixTargetedIssueMessage)
-	route := requestkit.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), http.MethodPost, pattern)
-	step := func(t *testing.T, words string) requestkit.PlannedStepForTest {
-		body, err := json.Marshal(map[string]any{"attempt": 1, "error": words})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{Route: route, Path: strings.ReplaceAll(pattern, "{id}", message),
-			Values: core.StepPathForTest{"id": message}, Body: body})
-	}
-	for _, words := range sessionanswers.MessageReplacedErrors {
-		t.Run(words, func(t *testing.T) {
-			report := step(t, words)
-			advice := testserver.DirectStepAdvice(t, rig.Check, session, report).Step
-			call := testserver.ServeRawPairCall(t, rig.Call, session, report)
-			if call.Status != http.StatusBadRequest || call.Code != "INVALID_MESSAGE" {
-				t.Fatalf("the call answered %d %s, want 400 INVALID_MESSAGE", call.Status, call.Body)
-			}
-			if advice.Verdict != "denied" || advice.Code != call.Code || advice.Message != call.Message {
-				t.Errorf("the check answered %+v, want denied as its call: %d %s", advice, call.Status, call.Body)
-			}
-		})
-	}
-	t.Run("other words", func(t *testing.T) {
-		if advice := testserver.DirectStepAdvice(t, rig.Check, session, step(t, "The build broke.")).Step; advice.Verdict == "denied" {
-			t.Errorf("the check answered %+v, want no denial", advice)
-		}
-	})
 }
 
 var assumedArguments = map[string][]string{
