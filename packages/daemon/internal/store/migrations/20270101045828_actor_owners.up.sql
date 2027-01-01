@@ -1,4 +1,4 @@
--- 20261231153345_actor_owners.up.sql — the daemon's record of each Agent Substrate actor that it owns.
+-- 20270101045828_actor_owners.up.sql — the daemon's record of each Agent Substrate actor that it owns.
 --
 -- The daemon writes a row before each call to Agent Substrate that changes the actor. A row is keyed by
 -- its atespace and name, because it exists before CreateActor gives the actor its UID; actor_uid is
@@ -31,24 +31,41 @@
 -- the rollback if, for any live row, you are not sure which actor the row owns, that the actor's work
 -- is saved, or that the actor is gone.
 -- 1. Stop every daemon that shares the database. Note the time when the last one stopped.
--- 2. Wait at least 10 minutes after the last daemon stopped, and note the time when the wait ended. A
---    CreateActor that a daemon sent before it stopped can still make its actor after the daemon
---    stopped, until Agent Substrate ends the call, and Agent Substrate ends each call after 10 minutes
---    (maxRPCDeadline, sjawhar/substrate 7da0180f cmd/ateapi/internal/server/server.go:56).
--- 3. Confirm that each such create has settled. The end of the call does not stop the create at
---    once: CreateActor writes the actor with one insert into actors (atepg/actor.go:48 at the same
---    commit), and the driver sends the database's cancel of that insert asynchronously, so an insert
---    that waits on a lock can still commit after the wait. The read reaches back to the end of the
---    wait, not only to the stop, because the insert can begin after the daemon stopped, while the
---    call lasts (for example after a wait for a connection of the pool), but not after the call ended.
---    So confirm on Agent Substrate's database that no transaction that began before the end of the
---    wait of step 2 is still open. As a role that can read every session of pg_stat_activity
---    (pg_read_all_stats), with <end> the time when the wait of step 2 ended, this read must return no
---    row:
---      select pid, state, xact_start, left(query, 120) from pg_stat_activity where datname = current_database() and xact_start <= '<end>';
---    If it returns a row, wait for that transaction to end and read again. If you cannot run the
---    read, keep each row with no actor_uid open and stop the rollback. Read Agent Substrate's actors
---    only after this confirmation.
+-- 2. Wait at least 10 minutes after the last daemon stopped. A CreateActor that a daemon sent before it
+--    stopped can still run in Agent Substrate after the daemon stopped, until Agent Substrate ends the
+--    call, and Agent Substrate ends each call after 10 minutes (maxRPCDeadline, sjawhar/substrate
+--    7da0180f cmd/ateapi/internal/server/server.go:56). After the wait, no such call can send a new
+--    statement to the database.
+-- 3. End each session that was open on Agent Substrate's database at the end of the wait, and confirm
+--    that each one has exited. The end of a call does not end its insert into actors (atepg/actor.go:48
+--    at the same commit): the insert can still wait on a lock, or still be on its way to the database
+--    while its session is idle, and commit later. A read of open transactions does not show an insert
+--    that is still on its way. But an insert commits only in the session that it was sent on, so once
+--    each of those sessions has exited, each such insert has committed or can never commit.
+--    Do this step only if Agent Substrate reaches PostgreSQL with no connection pooler between them (no
+--    PgBouncer, and Cloud SQL's Managed Connection Pooling off), because a pooler can send an old insert
+--    on a new session. Do it when no ate-api-server replica is starting. Each call that Agent Substrate
+--    serves at that moment can fail, also for other users; its pools open new sessions by themselves.
+--    Connect to Agent Substrate's database as a role with pg_read_all_stats and pg_signal_backend. Run
+--    each statement on its own, not in one transaction: a transaction keeps its first view of
+--    pg_stat_activity.
+--    a. After the wait of step 2, read the database's name and clock. The name must be the database of
+--       ate-api-server's connection string (atepg on Cloud SQL). Note the clock as <end>:
+--         select current_database(), clock_timestamp();
+--    b. End each client session that began at or before <end>, whatever its state and its role. It
+--       leaves out superusers' sessions, which pg_signal_backend cannot end: Agent Substrate never logs
+--       in as a superuser (sjawhar/substrate 7da0180f pkg/postgressetup/setup.sql:50-57).
+--         select pid, usename, state, backend_start, pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid() and usesysid not in (select oid from pg_roles where rolsuper) and backend_start <= '<end>';
+--       It must end at least one session, because each ate-api-server replica keeps one open
+--       (watchPoolMinConns, atepg/atepg.go:53). If it ends none, you are not on Agent Substrate's
+--       database, or your role cannot see its sessions.
+--    c. Confirm that each of them has exited. This read must return no row:
+--         select pid, usename, state, backend_start from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and usesysid not in (select oid from pg_roles where rolsuper) and (backend_start is null or (backend_type = 'client backend' and backend_start <= '<end>'));
+--       pg_terminate_backend only sends a signal, so a session can stay for a moment: read again. If a
+--       row stays, run b again. A row with no backend_start is a session that your role cannot see. If
+--       there is a pooler, if b ends no session, if you cannot run these statements, or if a session
+--       does not exit, keep each row with no actor_uid open and stop the rollback. Read Agent
+--       Substrate's actors only after this read returns no row.
 -- 4. List the live rows:
 --      select project, owner_kind, owner_key, atespace, actor_name, actor_uid, template, created_at from actor_owners where deleted_at is null;
 -- 5. For each live row, save the actor's work first: push it, or copy it to a rescue copy. Then check
@@ -61,8 +78,8 @@
 --    Substrate with that UID as the guard. Never delete an actor by its name alone.
 -- 7. Confirm that the actor is gone, and then close its row. For an actor that you deleted:
 --      update actor_owners set actor_uid = '<uid>', intended_state = 'deleted', delete_reason = case delete_reason when '' then 'rescued' else delete_reason end, deleted_at = clock_timestamp() where atespace = '<atespace>' and actor_name = '<actor_name>' and coalesce(actor_uid, '<uid>') = '<uid>' and deleted_at is null;
---    For a row with no actor_uid where GetActor, read after the confirmation of step 3, finds no
---    actor, CreateActor never made the actor:
+--    For a row with no actor_uid where GetActor, called after the read of step 3c returned no row,
+--    finds no actor, CreateActor never made the actor:
 --      update actor_owners set intended_state = 'deleted', delete_reason = 'unbound', deleted_at = clock_timestamp() where atespace = '<atespace>' and actor_name = '<actor_name>' and actor_uid is null and deleted_at is null;
 --    If the outcome of a create of the row's actor is still unknown, keep the row open and stop the
 --    rollback. Each update must change one row.
@@ -78,7 +95,7 @@
 --     end if;
 -- end $way_back$;
 -- drop table actor_owners;
--- delete from schema_version where version = 20261231153345;
+-- delete from schema_version where version = 20270101045828;
 -- commit;
 create table actor_owners (
     atespace              text        not null,

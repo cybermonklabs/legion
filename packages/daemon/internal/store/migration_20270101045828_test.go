@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-const actorOwnersVersion = 20261231153345
+const actorOwnersVersion = 20270101045828
 
 func TestTheActorOwnersMigrationKeepsOneLiveActorForEachOwnerAndItsWayBackDropsTheTable(t *testing.T) {
 	t.Parallel()
@@ -131,20 +131,9 @@ func TestTheActorOwnersMigrationKeepsOneLiveActorForEachOwnerAndItsWayBackDropsT
 // CreateActor never made.
 func closeStatements(t *testing.T) (deleted, unbound string) {
 	t.Helper()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatal(err)
-	}
-	i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == actorOwnersVersion })
-	if i < 0 {
-		t.Fatalf("no embedded migration has the version %d", actorOwnersVersion)
-	}
-	for line := range strings.SplitSeq(all[i].SQL, "\n") {
-		comment, isComment := strings.CutPrefix(line, "--")
-		if !isComment {
-			break
-		}
-		switch statement := strings.TrimSpace(comment); {
+	name, lines := headerLines(t)
+	for _, statement := range lines {
+		switch {
 		case !strings.HasPrefix(statement, "update actor_owners "):
 		case strings.Contains(statement, "'unbound'"):
 			unbound = statement
@@ -153,9 +142,32 @@ func closeStatements(t *testing.T) (deleted, unbound string) {
 		}
 	}
 	if deleted == "" || unbound == "" {
-		t.Fatalf("the header of %s gives the close of a deleted actor's row %q and of a row with no actor %q, want both", all[i].Name, deleted, unbound)
+		t.Fatalf("the header of %s gives the close of a deleted actor's row %q and of a row with no actor %q, want both", name, deleted, unbound)
 	}
 	return deleted, unbound
+}
+
+// headerLines returns the name of the actor_owners migration and each line of its header, the comment before its first
+// statement, with the comment's dashes and the indent taken off.
+func headerLines(t *testing.T) (string, []string) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == actorOwnersVersion })
+	if i < 0 {
+		t.Fatalf("no embedded migration has the version %d", actorOwnersVersion)
+	}
+	var lines []string
+	for line := range strings.SplitSeq(all[i].SQL, "\n") {
+		comment, isComment := strings.CutPrefix(line, "--")
+		if !isComment {
+			break
+		}
+		lines = append(lines, strings.TrimSpace(comment))
+	}
+	return all[i].Name, lines
 }
 
 // Each rule below is a check constraint of actor_owners, so plain SQL cannot write a row that breaks it. These rules

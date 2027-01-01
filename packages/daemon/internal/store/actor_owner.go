@@ -418,7 +418,9 @@ func (s *Store) MarkActorDeleted(ctx context.Context, project, uid string) (Acto
 // holds a UID is refused with ErrActorUIDBound: its actor may exist, so it is closed by MarkActorDeleted once Agent
 // Substrate has deleted the actor. So it never writes over the reason cleanup or rescued: only a record that holds a
 // UID holds either one (the table's constraint actor_owners_bound). An actor that no record of project names is
-// refused with ErrNoActorOwner. Closing it again changes nothing.
+// refused with ErrNoActorOwner. Closing it again changes nothing. A NotFound from Agent Substrate alone does not show
+// that CreateActor never created the actor, because its insert can still commit after the call ended: the caller must
+// know that no create of the actor can still commit, as step 3 of the way back of the actor_owners migration shows.
 func (s *Store) CloseUnboundActorOwner(ctx context.Context, project, atespace, name string) (ActorOwner, error) {
 	closed, err := s.closeActorOwner(ctx, true, namedActorOwner, project, atespace, name)
 	if err != nil {
