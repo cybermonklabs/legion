@@ -10,12 +10,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -118,7 +122,7 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: issueReadPlanningScopeTracer{}})
 	ctx := context.Background()
 	apitest.CreateReferenceAPIProject(t, handler, "PARITY")
 	apitest.SeedPeople(t, database, "carol")
@@ -136,6 +140,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		{name: "author", login: "alice"},
 		{name: "unrelated person", login: "carol"},
 	}
+	var present, historical int
 	read := func(who viewer, target string, trees bool, rewrite refs.CountStatement) string {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, who.login)
@@ -148,8 +153,28 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		if rewrite != nil {
 			request = request.WithContext(refs.WithCountStatement(request.Context(), rewrite))
 		}
+		baselineCtx := issues.WithIssueReadPlanningBaselineProbe(request.Context())
+		baselineCount := 0
+		baseline := httptest.NewRecorder()
+		handler.ServeHTTP(baseline, request.WithContext(context.WithValue(baselineCtx, issueReadPlanningScopeKey{}, &baselineCount)))
+		candidateCount := 0
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
+		handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), issueReadPlanningScopeKey{}, &candidateCount)))
+		if baseline.Code != response.Code || baseline.Body.String() != response.Body.String() {
+			t.Fatalf("GET %s as %s (trees %t): planner change returned %d\n%s\n baseline returned %d\n%s",
+				target, who.name, trees, response.Code, response.Body.String(), baseline.Code, baseline.Body.String())
+		}
+		wantCount := 0
+		if request.URL.Query().Has("as_of") {
+			historical++
+			wantCount = 1
+		} else {
+			present++
+		}
+		if baselineCount != 0 || candidateCount != wantCount {
+			t.Fatalf("GET %s as %s (trees %t): planner setting executed baseline=%d candidate=%d, want 0/%d",
+				target, who.name, trees, baselineCount, candidateCount, wantCount)
+		}
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s as %s (trees %v): status=%d body=%s", target, who.name, trees, response.Code, response.Body.String())
 		}
@@ -284,4 +309,22 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 			}
 		}
 	}
+	if present != 160 || historical != 144 {
+		t.Fatalf("planner comparison saw %d present and %d historical issue GETs", present, historical)
+	}
+	t.Logf("planner comparison matched %d present and %d historical issue GETs byte for byte and observed exactly one local setting per candidate historical GET", present, historical)
+}
+
+type issueReadPlanningScopeKey struct{}
+
+type issueReadPlanningScopeTracer struct{}
+
+func (issueReadPlanningScopeTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if count, ok := ctx.Value(issueReadPlanningScopeKey{}).(*int); ok && data.SQL == store.LocalSettingSQL && len(data.Args) == 2 && data.Args[0] == "join_collapse_limit" && data.Args[1] == "1" {
+		*count++
+	}
+	return ctx
+}
+
+func (issueReadPlanningScopeTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
 }

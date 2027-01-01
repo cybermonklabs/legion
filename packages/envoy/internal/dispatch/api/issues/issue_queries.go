@@ -1018,7 +1018,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 
 	first := &pgx.Batch{}
 	boundIssueReadAtCut(ctx, first)
-	if atCut {
+	if atCut && ctx.Value(issueReadPlanningBaselineProbe{}) == nil {
 		store.QueueLocalSetting(first, "join_collapse_limit", "1")
 	}
 	form, arguments := issueRowReadForm(ctx, key, parts.Progress)
@@ -1714,4 +1714,10 @@ type IssuePullRequest struct {
 type IssueOpenAsk struct {
 	displaymodel.ShapedAsk
 	LastReply *model.AskLastReply `json:"last_reply"`
+}
+
+type issueReadPlanningBaselineProbe struct{}
+
+func WithIssueReadPlanningBaselineProbe(ctx context.Context) context.Context {
+	return context.WithValue(ctx, issueReadPlanningBaselineProbe{}, struct{}{})
 }
