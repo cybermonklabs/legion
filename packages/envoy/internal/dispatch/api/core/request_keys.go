@@ -565,8 +565,11 @@ func BindRequestKeyRecovery[T RecoveryPoint](ctx context.Context, tx pgx.Tx, poi
 	if err != nil || !keyed {
 		return err
 	}
-	tag, err := tx.Exec(ctx, requestKeyRecoveryUpdate, args...)
-	if err != nil {
+	var tag pgconn.CommandTag
+	if err := store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) (err error) {
+		tag, err = tx.Exec(ctx, requestKeyRecoveryUpdate, args...)
+		return err
+	}); err != nil {
 		return fmt.Errorf("commit a recovery point: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
@@ -580,11 +583,13 @@ func QueueRequestKeyRecovery[T RecoveryPoint](ctx context.Context, b *store.Writ
 	if err != nil || !keyed {
 		return err
 	}
-	b.Queue("commit a recovery point", requestKeyRecoveryUpdate, args...).Exec(func(tag pgconn.CommandTag) error {
-		if tag.RowsAffected() == 0 {
-			return ErrRequestKeyTakenOver
-		}
-		return nil
+	store.QueueAsOwner(b, store.OwnerMaintainsRequestKeys, func(b *store.WriteBatch) {
+		b.Queue("commit a recovery point", requestKeyRecoveryUpdate, args...).Exec(func(tag pgconn.CommandTag) error {
+			if tag.RowsAffected() == 0 {
+				return ErrRequestKeyTakenOver
+			}
+			return nil
+		})
 	})
 	return nil
 }
@@ -753,11 +758,14 @@ func (s *Server) BeforeOutsideWrite(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, `
-		update request_keys set recovery = coalesce(recovery, jsonb_build_object('`+PointOutside+`', attempt))
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
-	if err != nil {
+	var tag pgconn.CommandTag
+	if err := store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) (err error) {
+		tag, err = tx.Exec(ctx, `
+			update request_keys set recovery = coalesce(recovery, jsonb_build_object('`+PointOutside+`', attempt))
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+		`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
+		return err
+	}); err != nil {
 		return fmt.Errorf("store the recovery point of a write outside the database: %w", err)
 	}
 	if tag.RowsAffected() == 0 {

@@ -25,8 +25,6 @@ var rowSecurityClosedLater = map[string]string{
 	"reference_excerpt_backoff":     "a document's removal forgets its excerpts there",
 	"request_invocation_steps":      "a command claims the keys of its steps there",
 	"request_invocations":           "a command claims its id there",
-	"request_key_steps":             "a write with an Idempotency-Key records its steps there",
-	"request_keys":                  "a write with an Idempotency-Key claims its key and keeps its answer there",
 	"route_roster_session_projects": "the lists of agents read it",
 	"search_coverage_counts":        "the search's coverage report reads it",
 	"search_coverage_deltas":        "the search's coverage report reads it",
