@@ -5,7 +5,7 @@ body: |-
   before an agent finished a turn, the daemon starts nothing of that issue, and tells the project's controller
   once. The issue goes on when the controller or a person retries one of its agents, or when the controller
   calls the new `POST /legion/v1/issues/retry` with `issue`, or with `all` for each stopped issue of the
-  project. The contract entry is `20270101052700` (`issue-retry`). An update whose old pod does not go is
+  project. The contract entry is `20270101132127` (`issue-retry`). An update whose old pod does not go is
   counted and told too.
 time: 2027-01-01T05:38:18Z
 custom:
