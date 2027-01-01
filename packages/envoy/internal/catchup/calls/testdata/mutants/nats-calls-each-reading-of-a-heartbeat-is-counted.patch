@@ -1,0 +1,16 @@
+# nats-calls-each-reading-of-a-heartbeat-is-counted: one heartbeat counts an unread session once for each try.
+# package: ./internal/catchup/calls/
+# must fail: TestAWayThatChangesBetweenItsReadingsIsReadAnew
+--- a/packages/envoy/internal/catchup/calls/stands.go
++++ b/packages/envoy/internal/catchup/calls/stands.go
+@@ -31,7 +31,9 @@
+ 			return got, err
+ 		}
+ 		got, err = c.inherited(ctx, store, at)
+-		unread = err != nil
++		if unread = err != nil; unread {
++			c.settings.Found(ReplacedUnread, session)
++		}
+ 		return got, err
+ 	})
+ 	if unread {

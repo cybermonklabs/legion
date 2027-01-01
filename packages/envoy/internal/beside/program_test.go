@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -37,14 +38,17 @@ const (
 	natsVar     = "BESIDE_TEST_NATS"
 	dispatchVar = "BESIDE_TEST_DISPATCH"
 	stateVar    = "BESIDE_TEST_STATE"
+	agentVar    = "BESIDE_TEST_AGENT"
+	roleVar     = "BESIDE_TEST_ROLE"
 )
 
 // TestMain runs the program instead of the tests in a process that a test started for it.
 func TestMain(m *testing.M) {
+	firstTurnWait = 10 * time.Second
 	if os.Getenv(socketVar) != "" {
 		err := Run(context.Background(), Settings{
 			Socket: os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
-			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test",
+			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), AgentSocket: os.Getenv(agentVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test", Role: os.Getenv(roleVar),
 			Login: func(string) (http.RoundTripper, []bus.DialOption, error) { return bearer{}, nil, nil },
 			Log:   slog.New(slog.NewTextHandler(os.Stderr, nil)),
 		})
@@ -64,13 +68,15 @@ func (bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 
 type pod struct {
 	*hub
-	server   *listenerservertest.Server
-	wire     *testnats.Proxy
-	dispatch *httptest.Server
-	socket   string
-	state    string
-	program  *cmdtest.Process
-	sent     []string
+	server      *listenerservertest.Server
+	wire        *testnats.Proxy
+	dispatch    *httptest.Server
+	socket      string
+	state       string
+	role        string
+	agentSocket string
+	program     *cmdtest.Process
+	sent        []string
 }
 
 func startPod(t *testing.T, dispatch http.Handler) *pod {
@@ -82,11 +88,16 @@ func startPod(t *testing.T, dispatch http.Handler) *pod {
 
 func newPod(t *testing.T, dispatch http.Handler, change func(*hub)) *pod {
 	t.Helper()
-	p := &pod{hub: startHub(t), server: listenerservertest.Start(t), dispatch: httptest.NewServer(dispatch)}
+	return newPodAs(t, "", dispatch, change)
+}
+
+func newPodAs(t *testing.T, role string, dispatch http.Handler, change func(*hub)) *pod {
+	t.Helper()
+	p := &pod{hub: startHub(t), role: role, server: listenerservertest.Start(t), dispatch: httptest.NewServer(dispatch)}
 	t.Cleanup(p.dispatch.Close)
 	p.wire = testnats.StartProxy(t, p.server.NATSURL())
 	change(p.hub)
-	p.socket, p.state = p.listen(), t.TempDir()
+	p.socket, p.state, p.agentSocket = p.listen(), t.TempDir(), testtmp.Socket(t, "agent")
 	p.startProgram(t)
 	return p
 }
@@ -137,7 +148,7 @@ func (p *pod) startProgram(t *testing.T) {
 	self, err := os.Executable()
 	require.NoError(t, err)
 	cmd := exec.Command(self)
-	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.server.URL, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state)
+	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.server.URL, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state, agentVar+"="+p.agentSocket, roleVar+"="+p.role)
 	p.program = cmdtest.Start(t, "the program", cmd)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -344,9 +355,9 @@ func TestADroppedMessageWaitsForTheNextTurnAlsoAfterARestartOfThePod(t *testing.
 			p.killProgram(t)
 			p.stop()
 			p.start()
-			before := p.registered(t).ClientInstanceID
+			before := p.registered(t).LastSeen
 			p.startProgram(t)
-			testwait.Eventually(t, "the new program to be registered", func() bool { return p.registered(t).ClientInstanceID != before })
+			testwait.Eventually(t, "the new program to be registered", func() bool { return p.registered(t).LastSeen > before })
 			testwait.Span(t, 2*time.Second, "the message comes again within a second of the registration, and nothing says that it starts no turn")
 			p.mu.Lock()
 			turns := p.turns

@@ -1,0 +1,14 @@
+# nats-catchup-list-waits-for-a-place-before-it-is-read: a call of list waits for a place of the sign-ins before it is read, so sign-ins that wait hold up each end and each change.
+# package: ./internal/catchup/
+# must fail: TestSignInsThatWaitHoldUpNoEndAndNoChange
+--- a/packages/envoy/internal/catchup/list_turns.go
++++ b/packages/envoy/internal/catchup/list_turns.go
+@@ -83,6 +83,8 @@
+ func (s *Service) takeList(p *logins, msg *nats.Msg) {
+ 	ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), callLimit)
+ 	s.countDroppedCalls(p, msg.Sub)
++	s.signIns.places <- struct{}{}
++	<-s.signIns.places
+ 	var list readList
+ 	list.request, list.unread = native.DecodeSessionListRequest(msg.Data)
+ 	size := msg.Size()

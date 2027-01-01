@@ -900,7 +900,7 @@ func (s *Server) ScanIssuePage(ctx context.Context, listQuery string, arguments 
 
 func (s *Server) getIssue(w http.ResponseWriter, r *http.Request) {
 	if !core.DeclareReadBoundAtCut(w, r, IssueReadAtCutReadBound) {
-		httpanswer.DeclareReadBound(w, issueReadReadBound)
+		httpanswer.DeclareReadBound(w, IssueReadReadBound)
 	}
 	who, ok := s.ActingReader(w, r)
 	if !ok {
