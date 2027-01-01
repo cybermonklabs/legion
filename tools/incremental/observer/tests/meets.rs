@@ -9,6 +9,8 @@ use observer::{Ask, Settings, Way};
 use std::collections::{BTreeMap, BTreeSet};
 
 const ROUNDS: usize = 100;
+/// So often the work runs at most until both orders came.
+const TIMES: usize = 10;
 
 /// What the record says of a directory that the unit gave another name. Then the unit is never kept.
 const MOVED: &str = ": the work moved a directory that it did not make";
@@ -84,10 +86,18 @@ fn each_is_named(shape: &str, named: &dyn Fn(&str) -> Vec<&'static str>) {
     let ways = if observer::can_notify() { vec![Way::Notify, Way::Trace] } else { vec![Way::Trace] };
     let mut all = Vec::new();
     for way in ways {
-        let (bad, saw) = not_named(shape, named, way);
-        println!("{shape}, {way:?}: {} of {ROUNDS} are wrong; it saw {saw:?}", bad.len());
-        assert!(saw.len() > 1, "{shape}, {way:?}: the order was always the same, so this shows nothing");
-        all.extend(bad);
+        let mut orders = BTreeSet::new();
+        // On a busy machine one of the two threads can come first in each round of a run.
+        for _ in 0..TIMES {
+            let (bad, saw) = not_named(shape, named, way);
+            println!("{shape}, {way:?}: {} of {ROUNDS} are wrong; it saw {saw:?}", bad.len());
+            all.extend(bad);
+            orders.extend(saw.into_keys());
+            if orders.len() > 1 {
+                break;
+            }
+        }
+        assert!(orders.len() > 1, "{shape}, {way:?}: the order was always the same, so this shows nothing");
     }
     assert!(all.is_empty(), "{} are wrong: {:#?}", all.len(), &all[..all.len().min(5)]);
 }
