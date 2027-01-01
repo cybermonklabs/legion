@@ -736,20 +736,38 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 		filter := filters[key.filter]
 		parameters := parametersOf(key.project, key.filter)
 		live := statement.selectText(searchkit.SearchKindsStatementsOfForTest((*searchkit.SearchParametersKindsForTest(&parameters)), oneList))
+		// The keyword preparation reads the settled corpus by search form. Page size
+		// and offset are arguments of the whole and paged statements that use it.
+		var preparedSuffix []any
+		var snippetQuery any
+		prepare := func(t *testing.T, page searchkit.SearchParametersForTest) []any {
+			t.Helper()
+			arguments := bind(page)
+			if preparedSuffix == nil {
+				finish := timeSearchOraclePhase(t, "prepare-live-bm25")
+				prepared := testserver.Bm25ReadAnswered(t, ctx, fixture.database, page, arguments)
+				finish()
+				preparedSuffix = prepared[len(arguments):]
+				snippetQuery = prepared[0]
+				return prepared
+			}
+			arguments[0] = snippetQuery
+			return append(arguments, preparedSuffix...)
+		}
 		var added []string
 		var addedRead bool
 		for _, offset := range offsetsOf(filter) {
 			t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
 				page := parameters
 				(*searchkit.SearchParametersOffsetForTest(&page)) = offset
-				arguments := testserver.Bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
+				arguments := prepare(t, page)
 				original := reference(t, key)
 				if !addedRead {
 					whole := parameters
 					(*searchkit.SearchParametersLimitForTest(&whole)) = 1 << 20
 					finishWhole := timeSearchOraclePhase(t, "read-whole-live-answer")
 					reachable := apitest.ReadStatementAnswer(t, ctx, fixture.database, live,
-						testserver.Bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole)), settings)
+						prepare(t, whole), settings)
 					finishWhole()
 					finishMembership := timeSearchOraclePhase(t, "compare-added-issues")
 					requireWholeAnswer(t, reachable)
