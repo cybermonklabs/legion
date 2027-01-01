@@ -171,7 +171,7 @@ type TaskSlot struct {
 	CancelReason           *string                `json:"cancel_reason" description:"The reason for the most recent cancellation. It stays on the slot when a plan restores the task. Null means no reason is stored. Use cancelled for the current status."`
 	Ready                  bool                   `json:"ready"`
 	LaunchReady            bool                   `json:"launch_ready"`
-	Child                  *TaskChild             `json:"child" nullable:"true"`
+	Child                  *TaskChild             `json:"child"`
 	Archive                *TaskArchive           `json:"archive,omitempty"`
 	DependencyInputs       []TaskDependencyResult `json:"dependency_inputs,omitempty"`
 	DelegatedResult        *TaskDependencyResult  `json:"delegated_result,omitempty"`

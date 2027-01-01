@@ -3,19 +3,17 @@
 package routes_test
 
 import (
-	"maps"
-	"net/http"
-	"slices"
-	"strings"
-	"testing"
-
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
 )
 
 // The recorder sends nothing to a hook of sideBySideUnsettled, at /api/v1 or /api/v2, and names the

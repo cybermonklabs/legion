@@ -5,12 +5,6 @@ package routes_test
 import (
 	"encoding/json"
 	"fmt"
-	"log/slog"
-	"net/http"
-	"slices"
-	"strings"
-	"testing"
-
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -23,6 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
 )
 
 // The compaction queue folds a document's updates on a timer, minutes after they were written, during whichever request
