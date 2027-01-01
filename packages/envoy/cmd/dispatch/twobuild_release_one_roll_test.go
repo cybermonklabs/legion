@@ -35,6 +35,24 @@ func openReleaseOneBaseBuild(t *testing.T) previousBuild {
 	return openPinnedBuild(t, releaseOneBaseBuildVariable, releaseOneRelease, "release-one-base", "RELEASE_ONE_BASE_COMMIT")
 }
 
+const coveredMigrationsBuildVariable = "DISPATCH_COVERED_MIGRATIONS_BUILD"
+
+// coveredMigrationsRelease is the commit of @dispatch_covered_migrations_source in MODULE.bazel.
+const coveredMigrationsRelease = "a2ce8e9a73cfafd1d0c033bc0190cd841fd06939"
+
+// migrateByTheCoveredRelease brings the base's database to every migration that the baseline covers, since this tree
+// refuses a database that lacks one.
+func migrateByTheCoveredRelease(t *testing.T, url string, covered previousBuild) {
+	t.Helper()
+	database, err := store.Open(testwait.Context(t), url)
+	if err != nil {
+		t.Fatalf("open the template that the covered release migrates: %v", err)
+	}
+	defer database.Pool.Close()
+	page := lanePage(t)
+	requireLaneMigrate(t, database, page, startLaneMigrate(t, covered.executable(), url, page, nil))
+}
+
 const releaseOneTemplateRowsVariable = "DISPATCH_RELEASE_ONE_TEMPLATE_ROWS"
 
 func releaseOneTemplates(t *testing.T, build previousBuild, current twoBuildExecutable) (alone, migrated storetest.Built) {
@@ -43,9 +61,11 @@ func releaseOneTemplates(t *testing.T, build previousBuild, current twoBuildExec
 	if err != nil {
 		t.Fatalf("digest this tree's migration set: %v", err)
 	}
-	key := "release one's base alone at " + build.commit
+	covered := openPinnedBuild(t, coveredMigrationsBuildVariable, coveredMigrationsRelease, "covered-migrations", "@dispatch_covered_migrations_source in MODULE.bazel")
+	key := "release one's base alone at " + build.commit + ", migrated by the covered release " + covered.commit
 	alone = storetest.Built{Key: key, From: storetest.Template1, Build: func(ctx context.Context, url string) error {
 		bootAndSeedReleaseOneBase(t, url, build)
+		migrateByTheCoveredRelease(t, url, covered)
 		return forgetReleaseOneTemplateProcesses(ctx, url)
 	}}
 	migrated = storetest.Built{Key: key + ", migrated by " + current.stamp + " over the migration set " + migrations, From: &alone,

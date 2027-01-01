@@ -59,17 +59,6 @@ func (f refsGrammarFixture) twin() owedSource { return owedSource{"comment", f.m
 
 func (f refsGrammarFixture) directTwin() owedSource { return owedSource{"comment", f.direct} }
 
-func migrateAndCopy(t *testing.T, store *Store) {
-	t.Helper()
-	ctx := context.Background()
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	if _, err := CopyMovedPosts(ctx, store.Pool, MovedPostsCopy{}); err != nil {
-		t.Fatalf("copy the moved posts: %v", err)
-	}
-}
-
 func writeRefsGrammarFixture(t *testing.T, store *Store) refsGrammarFixture {
 	t.Helper()
 	seedBlockIndexIssue(t, store)
