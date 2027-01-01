@@ -25,8 +25,7 @@ Many of today's routes do not follow these rules, so take none of them as a patt
 
 - These are parameters and not routes: a count, many things at once, another order, a part of a thing, an earlier moment, a try that writes nothing, and a live stream.
 
-- What only a program of ours calls, such as the daemon or the secrets broker, is no public route: it goes under `/api/internal`, and its row names that program.
-  Until `/api/internal` is there, ask a person where the call goes.
+- What only a program of ours calls, such as the daemon or the secrets broker, is no public route: it goes under `/api/internal`, and its row names that program in `Internal.Programs`.
 
 - A new field needs no new route.
   Where its loss would change what a write does, follow `docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once".
@@ -44,4 +43,5 @@ Both must hold.
 - In what runs: no copy that runs makes the call, and nothing starts or wakes a copy that does, such as a pinned image or the image of a stopped session.
   Production's access log of the last 24 hours names the programs to check.
 
-For a route of `/api/v2`, make its address answer `410` and name the route that takes its place, or say that none does.
+When the route goes, move its file from `going/` to `ended/` beside it: its address then answers `410` with what the line in that file says, and each route that the line names must be served already.
+The file of an `/api/v1` route moves from `testdata/v1-routes/` to `testdata/v1-ended/` and stays empty.
