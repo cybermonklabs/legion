@@ -69,6 +69,10 @@ func (b *LargeBodies) Kept() int64 { return b.kept.Load() }
 func (b *LargeBodies) Enter(ctx context.Context, size int64) (leave func(), err error) {
 	b.once.Do(func() { b.room = semaphore.NewWeighted(LargeBodyRoom) })
 	size = min(size, LargeBodyRoom)
+	// Acquire refuses free room too once the limit has passed, and the limit is for the wait alone.
+	if b.room.TryAcquire(size) {
+		return func() { b.room.Release(size) }, nil
+	}
 	bounded, cancel := context.WithTimeout(ctx, cmp.Or(b.Wait, LargeBodyWait))
 	defer cancel()
 	if err := b.room.Acquire(bounded, size); err != nil {

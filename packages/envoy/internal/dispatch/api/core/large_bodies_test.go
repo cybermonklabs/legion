@@ -58,6 +58,12 @@ func TestLargeBodiesShareOneRoom(t *testing.T) {
 	})
 }
 
+func TestFreeRoomIsTakenHoweverShortTheWait(t *testing.T) {
+	t.Parallel()
+	bodies := LargeBodies{Wait: time.Nanosecond}
+	enterLargeBody(t, &bodies, LargeBodyRoom)()
+}
+
 func TestALargeBodyLongerThanTheRoomTakesAllOfIt(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
