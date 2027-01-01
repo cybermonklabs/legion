@@ -6,9 +6,8 @@ import (
 	"cmp"
 	"net/http"
 	"net/url"
-	"os"
+	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type reservableRow struct{ kind, id, nodeKind, nodeID string }
@@ -57,12 +55,8 @@ func (w *vectorArmWorld) reservableRows(t *testing.T, name string, issueVector [
 // the one kind whose test every build keeps.
 func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 	t.Parallel()
-	if os.Getenv(refs.GateKeepsKindsEnvForTest) == "" {
-		kinds := append(slices.Clone(searchkit.SearchRowNodeKinds), refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind())
-		stdout, stderr, err := testwait.RunChild(t, os.Args[0], 3*time.Minute, "^"+t.Name()+"$", refs.GateKeepsKindsEnvForTest+"="+strings.Join(kinds, " "))
-		if err != nil {
-			t.Fatalf("the reads of a process whose gate keeps %q: %v\nstdout:\n%s\nstderr:\n%s", kinds, err, stdout, stderr)
-		}
+	kinds := append(slices.Clone(searchkit.SearchRowNodeKinds), refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind())
+	if !testserver.InAProcessWhoseGateKeeps(t, 3*time.Minute, kinds...) {
 		return
 	}
 	const project, other = "KEPT", "OTHR"
@@ -161,10 +155,12 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 	w.served.Deps.SearchOneKeywordList, w.served.Deps.MeaningVectorArms = false, true
 
 	t.Run("by its key", func(t *testing.T) {
-		for login, want := range map[string]int{"alice": 1, "bob": 0} {
-			if answer := search(t, login, url.Values{"q": {reserved[0].id}, "kind": {"issue"}}); answer.Total != want || len(answer.Results) != want {
-				t.Errorf("the key of the issue that alice reserved answers %s %d results of %d, want %d", login, len(answer.Results), answer.Total, want)
-			}
+		key, absent := issuesAlone(reserved[0].id), issuesAlone(project+"-999")
+		requireAnsweredByKeyAlone(t, "the key of the issue that alice reserved, as alice,", searchForIssueKey(t, w.searchAtCutWorld, "alice", issueKeySearchPath, key), 1, reserved[0].id)
+		his, never := searchForIssueKey(t, w.searchAtCutWorld, "bob", issueKeySearchPath, key), searchForIssueKey(t, w.searchAtCutWorld, "bob", issueKeySearchPath, absent)
+		requireAnsweredByKeyAlone(t, "the key of the issue that alice reserved, as bob,", his, 0)
+		if !reflect.DeepEqual(his.whole, never.whole) {
+			t.Errorf("the key of the issue that alice reserved answers bob %v, want what the key of no issue answers, %v", his.whole, never.whole)
 		}
 	})
 	t.Run("the blocks of a comment, of a message and of a document", func(t *testing.T) {
