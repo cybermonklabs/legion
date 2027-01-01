@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -208,6 +209,77 @@ func TestAReportBetweenTheSendersWaitAndItsRetryWriteKeepsTheRowDue(t *testing.T
 	}
 	if comments := issueMessages(t, pool); len(comments) != 1 {
 		t.Fatalf("comments on the issue = %q, want the one that names the prompt Envoy dropped", comments)
+	}
+}
+
+type failingUndecidedRead struct {
+	*reportAtRetry
+	failing atomic.Bool
+	reads   atomic.Int32
+}
+
+func (s *failingUndecidedRead) UndecidedBefore(ctx context.Context, tx pgx.Tx, id int64) (bool, error) {
+	if !s.failing.Load() {
+		return s.reportAtRetry.UndecidedBefore(ctx, tx, id)
+	}
+	s.reads.Add(1)
+	return false, errors.New("the store did not answer the read")
+}
+
+func TestAReportedRowWhoseEndFailsBacksOffLikeAnyFailedRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		atRetry bool
+	}{
+		{name: "a report recorded between runs"},
+		{name: "a report recorded as the sender retries", atRetry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			records := &failingUndecidedRead{reportAtRetry: &reportAtRetry{Store: record.NewStore()}}
+			if tc.atRetry {
+				records.report = func(ctx context.Context, tx pgx.Tx, id int64) error {
+					_, _, err := record.EndKeptCopy(ctx, tx, id, rowKey(t, tx, id), keptCopyNoHolderCause, time.Now().UTC())
+					return err
+				}
+			}
+			runner, pool, key := keptHookRunner(t, records, keepingPublisher(t))
+			runOutbox(t, runner, "run the prompt")
+			if !tc.atRetry {
+				settleReport(t, runner, intake.KeptCopyEnded{Key: key, Dropped: keptCopyNoHolderCause})
+			}
+			id, _, _, _ := record.ParseOutboxKey(key)
+			kept, err := store.ReadOnly(t.Context(), pool, "read the row's report", func(ctx context.Context, tx pgx.Tx) (record.KeptCopy, error) {
+				return record.KeptCopyOf(ctx, tx, id)
+			})
+			if err != nil || kept.Dropped != keptCopyNoHolderCause {
+				t.Fatalf("UNKNOWN: the row's report is %+v (%v), want the dead letter recorded before the runs under test", kept, err)
+			}
+
+			at := time.Now().Add(time.Minute)
+			runner.now = func() time.Time { return at }
+			records.failing.Store(true)
+			for range 2 {
+				runOutbox(t, runner, "run the prompt while the store fails a read of its end")
+			}
+			if reads := records.reads.Load(); reads != 1 {
+				t.Fatalf("two runs at one time tried to end the reported row %d times, want 1: a failed run of a row with a report backs off like any failed run", reads)
+			}
+
+			records.failing.Store(false)
+			later := at.Add(time.Minute)
+			runner.now = func() time.Time { return later }
+			runOutbox(t, runner, "run the prompt once the store answers")
+			if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
+				t.Fatalf("hook prompt rows left = %d once the store answers, want the reported row ended", left)
+			}
+			comments := issueMessages(t, pool)
+			if len(comments) != 1 {
+				t.Fatalf("comments on the issue = %q, want the one that names the prompt Envoy dropped", comments)
+			}
+			requireSays(t, comments[0], "dropped it: "+keptCopyNoHolderCause, firedHook.Prompt)
+		})
 	}
 }
 
