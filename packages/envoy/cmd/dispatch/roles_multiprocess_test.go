@@ -1501,6 +1501,8 @@ const resumingSettleDelay = 500 * time.Millisecond
 
 const shortestWorkerHold = 6 * time.Second
 
+const unpacedWALBytesPerSecond = int64(1) << 40
+
 // TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne freezes C before the work that it has to leave
 // undone is committed, and kills it once that work is in place. A frozen process renews no hold, so the
 // test renews C's in its place just before the kill. D then meets what a worker killed at its work
@@ -2025,6 +2027,7 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	r.exec(tx, `insert into legion_settings (project, state_url, created_by) values ('TAKE', $1, '{"kind":"user","id":"alice"}')`, legion.URL)
 	r.exec(tx, `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
 	r.exec(tx, `update anchor_artifact_spelling_fill set done = false, started_at = null`)
+	r.exec(tx, `update key_fill_control set duty = 1, wal_bytes_per_second = $1`, unpacedWALBytesPerSecond)
 	r.exec(tx, `insert into check_states_owed (issue_key) values ('TAKE-1')`)
 	r.exec(tx, `insert into text_tree_rebuild (version, through, done) values ($1, now(), false)
 		on conflict (version) do update set through = excluded.through, done = false`, pmdoc.DisplayTreeVersion)
