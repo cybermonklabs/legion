@@ -14,6 +14,13 @@ import { sendsFromFocus } from "./ask-card";
 import type { AskPress } from "./ask-writes";
 import { LIST_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 
+export interface RowLanding {
+  readonly list: HTMLElement;
+  readonly ordinal: number;
+  readonly row: Element;
+  readonly stop: HTMLElement | null;
+}
+
 export interface InboxOwnSend {
   readonly canLand: (form: HTMLFormElement) => boolean;
   readonly settling: (press: AskPress) => boolean;
@@ -23,6 +30,7 @@ export interface InboxOwnSend {
   readonly onAskSendHandedOn: (press: AskPress) => void;
   readonly composerHold: (thread: string) => WritePress | undefined;
   readonly viewStop: () => HTMLElement | null;
+  readonly landOnceRowLeaves: (landing: RowLanding) => void;
 }
 
 export const InboxOwnSendContext = createContext<InboxOwnSend | null>(null);
@@ -79,7 +87,7 @@ export function focusEmptyList(list: HTMLElement | null, readerLoss: boolean): v
 function landAfterOwnSend(
   form: HTMLElement,
   oldOrdinal: number | undefined,
-  viewStop: () => HTMLElement | null
+  { landOnceRowLeaves, viewStop }: InboxOwnSend
 ): void {
   const lost = document.activeElement;
   if (lost === null || answerFormOf(lost) !== form || !causedByReader(lost)) return;
@@ -96,11 +104,12 @@ function landAfterOwnSend(
   const list = row.closest<HTMLElement>(`[${LIST_ATTRIBUTE}]`);
   if (list === null) return;
   const ordinal = oldOrdinal ?? placeAmongRows(list, row);
-  const own = form.parentElement?.closest<HTMLElement>("[tabindex]");
+  const stop = form.parentElement?.closest<HTMLElement>("[tabindex]") ?? null;
   queueMicrotask(() => {
     if (!focusLost()) return;
     if (row.isConnected) {
-      own?.focus({ preventScroll: true });
+      stop?.focus({ preventScroll: true });
+      landOnceRowLeaves({ list, ordinal, row, stop });
       return;
     }
     if (list.isConnected) landWhereRowStood(list, ordinal, "controls");
@@ -134,7 +143,7 @@ export function useSendFormRef({
     return () => {
       const { host, onOtherRemoval } = latest.current;
       if (host?.canLand(form)) {
-        landAfterOwnSend(form, ordinal.current, host.viewStop);
+        landAfterOwnSend(form, ordinal.current, host);
       } else {
         onOtherRemoval?.(form);
       }

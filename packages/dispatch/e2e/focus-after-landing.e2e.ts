@@ -491,6 +491,43 @@ for (const verdict of ["Approve", "Request changes"] as const) {
   });
 }
 
+// SLOW(>=2s): an approval and a question seeded, and the Inbox read after the answer held until the answered card's form is gone.
+test("Approve answered in the Inbox drawer hands the focus to the next card's Select box when the card leaves the list later than its form", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await seedProject();
+  const next = await seedAsk("Replay mirror", "Which mirror?");
+  const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+  const { ask } = withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, asSession()));
+  await page.goto("/agents");
+  await peekTrigger(page).click();
+  const card = drawer(page).locator(`[data-inbox-row="${ask.id}"]`);
+  const answer = card.getByRole("button", { exact: true, name: "Answer" });
+  await card.getByRole("radio", { name: /^Approve/ }).check();
+  const read = await holdInboxRead(page);
+  try {
+    await pressAndRelease(
+      answer,
+      "POST",
+      new RegExp(`/api/v1/(asks/${ask.id}/answer|artifacts/[^/]+/reviews)$`)
+    );
+    await expect.poll(read.count).toBeGreaterThan(0);
+    await expect(answer, "the answered card's form goes").toHaveCount(0);
+    await expect(card, "the held read still lists the approval").toHaveCount(1);
+    await expect(drawer(page), "the focus waits on the drawer").toBeFocused();
+  } finally {
+    await read.release();
+  }
+  await expect(card, "the approval leaves the drawer").toHaveCount(0);
+  await expectHandoff(
+    drawer(page)
+      .locator(`[data-inbox-row="${next.ask.id}"]`)
+      .getByRole("checkbox", { name: `Select ${next.issue.key}: Which mirror?` }),
+    "the next card's Select box"
+  );
+});
+
 async function expectInboxLanding(
   page: Page,
   askId: string,

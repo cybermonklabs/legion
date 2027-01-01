@@ -2,7 +2,7 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import { type Context, type RefObject, useContext, useLayoutEffect, useRef, useState } from "react";
 
 import { useReadBound } from "../../api/read-bound";
-import type { WritePress } from "../../components/focus-place";
+import { focusLost, type WritePress } from "../../components/focus-place";
 import type { PlacedRow } from "../../components/list-pane/selection-place";
 import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
 import { type AskPress, useInboxWrites } from "./ask-writes";
@@ -21,7 +21,12 @@ import {
   AskReplyWritesContext,
   type OutstandingAnswerWrites,
 } from "./outstanding-answers";
-import { type InboxOwnSend, InboxOwnSendContext } from "./send-form-landing";
+import {
+  type InboxOwnSend,
+  InboxOwnSendContext,
+  landWhereRowStood,
+  type RowLanding,
+} from "./send-form-landing";
 
 export function useInboxAskForm() {
   const host = useContext(InboxOwnSendContext);
@@ -121,6 +126,15 @@ export function useInboxOwnSend({
   const committedHost = useRef<InboxOwnSend | null>(null);
   useLayoutEffect(() => {
     committedHost.current = renderedHost.current;
+  });
+  const landing = useRef<RowLanding | null>(null);
+  useLayoutEffect(() => {
+    const kept = landing.current;
+    if (kept === null) return;
+    const waits = focusLost() || document.activeElement === kept.stop;
+    if (waits && kept.row.isConnected) return;
+    landing.current = null;
+    if (waits && kept.list.isConnected) landWhereRowStood(kept.list, kept.ordinal, "controls");
   });
   const keptHost = useRef<{ readonly host: InboxOwnSend; readonly state: string } | null>(null);
   const objectIds = useRef({ next: 1, of: new WeakMap<object, number>() });
@@ -369,6 +383,9 @@ export function useInboxOwnSend({
           return undefined;
         },
         viewStop,
+        landOnceRowLeaves: (row) => {
+          landing.current = row;
+        },
       };
       const pending = [...pendingAsks.current].map(
         ([askId, { ask }]) => `${askId}:${objectId(ask.press)}`
@@ -392,6 +409,7 @@ export function useInboxOwnSend({
         onAskSendHandedOn: (press) => committed().onAskSendHandedOn(press),
         composerHold: (thread) => rendered().composerHold(thread),
         viewStop: () => committed().viewStop(),
+        landOnceRowLeaves: (row) => committed().landOnceRowLeaves(row),
       };
       keptHost.current = { host, state };
       return host;

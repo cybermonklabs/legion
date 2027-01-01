@@ -1635,7 +1635,7 @@ const ownP2Child = issue({
   status: "todo",
 });
 
-async function pickIntoP3Lane(others: readonly IssueSummary[]) {
+async function pickIntoP3Lane(others: readonly IssueSummary[], p1 = Promise.resolve()) {
   const list = [
     ...others,
     issue({ key: "CORE-1", priority: 0, rank: "z", status: "todo", title: "P0 card" }),
@@ -1671,7 +1671,7 @@ async function pickIntoP3Lane(others: readonly IssueSummary[]) {
     if (level === "0" || level === "3") {
       asked.add(level);
       await reads[level].promise;
-    }
+    } else if (level === "1") await p1;
     return list.map((row) => (row.key === "CORE-1" ? { ...row, ...picked } : row));
   });
   await act(async () => answer.resolve({ ...patched, ...picked, key: "CORE-1" }));
@@ -1705,7 +1705,7 @@ async function pickIntoP3Lane(others: readonly IssueSummary[]) {
     async othersLeave() {
       list.splice(0, others.length);
       await act(async () => {
-        await client.invalidateQueries({ queryKey: boardProjectKey("CORE") });
+        void client.invalidateQueries({ queryKey: boardProjectKey("CORE") });
         await settle();
       });
       await afterFrameAndTasks();
@@ -1735,28 +1735,28 @@ for (const order of [
   });
 }
 
+const fullP3Lane = Array.from({ length: 55 }, (_, at) =>
+  issue({
+    key: `CORE-${at + 100}`,
+    priority: 3,
+    rank: `b${String(at).padStart(3, "0")}`,
+    status: "todo",
+    title: `P3 card ${at}`,
+  })
+);
+
 for (const order of [
   ["0", "3"],
   ["3", "0"],
 ] as const) {
   test(`Priority of CORE-1, picked into a lane that draws its first 50 cards and not this one, leaves the focus on the lane's column, also once a later refresh draws it, the P${order[0]} lane answering first`, async () => {
-    const board = await pickIntoP3Lane(
-      Array.from({ length: 55 }, (_, at) =>
-        issue({
-          key: `CORE-${at + 100}`,
-          priority: 3,
-          rank: `b${String(at).padStart(3, "0")}`,
-          status: "todo",
-          title: `P3 card ${at}`,
-        })
-      )
-    );
+    const board = await pickIntoP3Lane(fullP3Lane);
     try {
       for (const level of order) await board.laneAnswers(level);
       expect(board.triggerInP3()).toBeNull();
       expect(document.activeElement === board.todoInP3(), `Focus was ${boardFocus()}`).toBe(true);
       await board.othersLeave();
-      expect(board.triggerInP3()).not.toBeNull();
+      await waitFor(() => expect(board.triggerInP3()).not.toBeNull());
       expect(document.activeElement === board.todoInP3(), `Focus was ${boardFocus()}`).toBe(true);
     } finally {
       board.cleanup();
@@ -1764,11 +1764,13 @@ for (const order of [
   });
 }
 
-test("guard: a reader who moves on while the picked card is away keeps the focus when the card is drawn again", async () => {
+test("guard: a reader who moves on before the picked card's lane answers keeps the focus once it does", async () => {
   const board = await pickIntoP3Lane([laneIssues[1] as IssueSummary]);
   try {
     await board.laneAnswers("0");
-    expect(document.activeElement === board.todoInP3(), `Focus was ${boardFocus()}`).toBe(true);
+    const trigger = board.triggerInP3();
+    expect(trigger, "the picked card stays in its lane").not.toBeNull();
+    expect(document.activeElement === trigger, `Focus was ${boardFocus()}`).toBe(true);
     const other = within(board.todoInP3()).getByRole("article", { name: "CORE-2 P3 card" });
     act(() => other.focus());
     await board.laneAnswers("3");
@@ -1780,17 +1782,18 @@ test("guard: a reader who moves on while the picked card is away keeps the focus
 });
 
 for (const paused of [false, true]) {
-  test(`Priority of the one card on the board leaves the focus on the empty board while no lane draws the card, then on the card${paused ? ", also where a lost network paused its lane's read" : ""}`, async () => {
+  test(`the one card on the board, picked into another lane, stays drawn with the focus on its Priority until that lane answers${paused ? ", also where a lost network pauses the lane's read" : ""}`, async () => {
     const board = await pickIntoP3Lane([]);
     try {
-      await board.laneAnswers("0");
-      if (paused) await board.lanePauses("3");
-      const empty = screen.getByRole("region", { name: "Empty project board" });
-      expect(empty).toHaveAttribute("tabindex", "-1");
-      expect(document.activeElement === empty, `Focus was ${boardFocus()}`).toBe(true);
-      await board.laneAnswers("3");
       const trigger = board.triggerInP3();
       expect(trigger).not.toBeNull();
+      await board.laneAnswers("0");
+      if (paused) await board.lanePauses("3");
+      expect(screen.queryByRole("region", { name: "Empty project board" })).toBeNull();
+      expect(board.triggerInP3() === trigger, "the same control").toBe(true);
+      expect(document.activeElement === trigger, `Focus was ${boardFocus()}`).toBe(true);
+      await board.laneAnswers("3");
+      expect(board.triggerInP3() === trigger, "the same control").toBe(true);
       expect(document.activeElement === trigger, `Focus was ${boardFocus()}`).toBe(true);
     } finally {
       board.cleanup();
@@ -1804,7 +1807,7 @@ for (const [way, leave] of [
     "by Escape, then to another card",
     async (user) => {
       await user.keyboard("{Escape}");
-      act(() => screen.getByRole("article", { name: "CORE-2 P3 card" }).focus());
+      act(() => screen.getByRole("article", { name: "CORE-100 P3 card 0" }).focus());
     },
   ],
   [
@@ -1818,22 +1821,24 @@ for (const [way, leave] of [
   string,
   (user: UserEvent, outside: HTMLElement) => Promise<void>,
 ])[]) {
-  test(`guard: a reader who leaves the lane's column ${way}, and comes back while the picked card is away, keeps the focus there when the card is drawn again`, async () => {
-    const board = await pickIntoP3Lane([
-      { ...(laneIssues[1] as IssueSummary), status: "in_progress" },
-    ]);
+  test(`guard: a reader who leaves the column of a lane that does not draw the picked card ${way}, and comes back while another lane is still read, keeps the focus there when the card is drawn`, async () => {
+    const p1 = Promise.withResolvers<void>();
+    const board = await pickIntoP3Lane(fullP3Lane, p1.promise);
     const outside = document.body.appendChild(document.createElement("button"));
     try {
       await board.laneAnswers("0");
+      await board.laneAnswers("3");
+      expect(board.triggerInP3()).toBeNull();
       const todo = board.todoInP3();
       expect(document.activeElement === todo, `Focus was ${boardFocus()}`).toBe(true);
       await leave(userEvent.setup(), outside);
       expect(document.activeElement === todo, `Focus was ${boardFocus()}`).toBe(false);
       act(() => todo.focus());
-      await board.laneAnswers("3");
-      expect(board.triggerInP3()).not.toBeNull();
+      await board.othersLeave();
+      await waitFor(() => expect(board.triggerInP3()).not.toBeNull());
       expect(document.activeElement === todo, `Focus was ${boardFocus()}`).toBe(true);
     } finally {
+      p1.resolve();
       outside.remove();
       board.cleanup();
     }
@@ -2004,7 +2009,7 @@ test.each([
   }
 );
 
-test("with lanes on, the focus stays with a card that a refused pick put back when the reads after it take it out of its old lane before its own lane has it", async () => {
+test("with lanes on, a card that a refused pick put back stays drawn with the focus when the reads after it take it out of its old lane before its own lane has it", async () => {
   const user = userEvent.setup();
   const save = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches()
@@ -2045,11 +2050,11 @@ test("with lanes on, the focus stays with a card that a refused pick put back wh
     await waitFor(() => expect(back, `Focus was ${boardFocus()}`).toHaveFocus());
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
     await act(async () => oldLanes.resolve());
-    await waitFor(() => expect(back).not.toBeInTheDocument());
-    await act(async () => ownLane.resolve());
-    const again = await controlIn("P0 lane");
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(again, `Focus was ${boardFocus()}`).toHaveFocus();
+    expect(back, `Focus was ${boardFocus()}`).toHaveFocus();
+    await act(async () => ownLane.resolve());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(back, `Focus was ${boardFocus()}`).toHaveFocus();
   } finally {
     cleanup();
     patchIssue.mockRestore();

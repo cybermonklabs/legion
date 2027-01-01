@@ -51,8 +51,13 @@ interface CellSnapshot {
   readonly error: Error | null;
 }
 
-function rehomeLaneCards(snapshot: Record<string, CellSnapshot>): void {
-  const moved: { card: IssueSummary; to: string }[] = [];
+interface LaneMove {
+  readonly card: IssueSummary;
+  readonly to: string;
+}
+
+function takeMovedCards(snapshot: Record<string, CellSnapshot>): LaneMove[] {
+  const moved: LaneMove[] = [];
   for (const cell of LANE_CELLS) {
     const from = boardCellId(cell);
     const window = snapshot[from];
@@ -78,6 +83,10 @@ function rehomeLaneCards(snapshot: Record<string, CellSnapshot>): void {
       };
     }
   }
+  return moved;
+}
+
+function placeMovedCards(snapshot: Record<string, CellSnapshot>, moved: readonly LaneMove[]): void {
   for (const { card, to } of moved) {
     const target = snapshot[to];
     if (target === undefined || target.cards.some(({ key }) => key === card.key)) continue;
@@ -116,13 +125,22 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
     page: hashKey(boardPageQuery(project, filters, cell).queryKey),
   }));
   const hashes = new Set(cells.flatMap(({ count, page }) => [count, page]));
+  const pageOf = new Map(cells.map(({ id, page }) => [id, page]));
+  const owesAnswer = ({ to }: LaneMove): boolean => {
+    const query = cache.get(pageOf.get(to) ?? "");
+    if (query?.isActive() !== true) return false;
+    const { fetchStatus, isInvalidated, status } = query.state;
+    return fetchStatus !== "idle" || isInvalidated || status === "error";
+  };
   let previous: BoardProjection | undefined;
+  let moved: readonly LaneMove[] = [];
+  let between: readonly LaneMove[] = [];
   const states = new Map<
     string,
     { readonly active: boolean; readonly data: unknown; readonly error: Error | null }
   >();
   const read = () => {
-    let changed = previous === undefined;
+    let changed = previous === undefined || !between.every(owesAnswer);
     let reading = false;
     for (const hash of hashes) {
       const query = cache.get(hash);
@@ -138,7 +156,6 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
     }
     if (!changed && previous !== undefined && previous.reading === reading) return previous;
     const snapshot: Record<string, CellSnapshot> = {};
-    let total = 0;
     let awaiting = 0;
     let error: Error | null = null;
     let claimWarning: BoardClaimWarning | undefined;
@@ -151,12 +168,17 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
       const size = latest?.total ?? counted?.total;
       claimWarning ??= page?.active ? latest?.claimWarning : counted?.claimWarning;
       const failure = (page?.active ? page.error : count?.error) ?? null;
-      total += size ?? 0;
       awaiting += Number(size === undefined && failure === null);
       error ??= failure;
       snapshot[cell.id] = { cards: cardsInPages(pages), count: size, error: failure };
     }
-    if (scope.lanes) rehomeLaneCards(snapshot);
+    if (scope.lanes) {
+      const held = new Set(Object.values(snapshot).flatMap(({ cards }) => cards.map((c) => c.key)));
+      between = moved.filter((move) => !held.has(move.card.key) && owesAnswer(move));
+      moved = [...takeMovedCards(snapshot), ...between];
+      placeMovedCards(snapshot, moved);
+    }
+    const total = Object.values(snapshot).reduce((sum, { count }) => sum + (count ?? 0), 0);
     previous = {
       snapshot,
       loading: awaiting > 0,
