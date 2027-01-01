@@ -301,7 +301,7 @@ export function requestErrors(
   if (requestBody === undefined) {
     return body === undefined ? errors : [...errors, "the route takes no body"];
   }
-  const schema = (requestBody.content as Record<string, { schema: Schema }>)["application/json"]
+  const schema = (requestBody["content"] as Record<string, { schema: Schema }>)["application/json"]
     ?.schema;
   if (schema === undefined) throw new Error(`${route} declares no JSON request body`);
   const stray = undeclaredMember(schema, body, "", versionOf(route).document);
