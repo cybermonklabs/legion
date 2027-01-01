@@ -95,6 +95,28 @@ func TestQualifiedCodeUsesTheSameRenamedDeliveryAsVerifiedClose(t *testing.T) {
 	}
 }
 
+func TestExpectedTaskCloseMergeRequiresPullIdentity(t *testing.T) {
+	t.Parallel()
+	const repo = "example-org/source"
+	const head = "2222222222222222222222222222222222222222"
+	w, pull := joinedDeliveryWorkflow(repo, repo, head, head)
+	top := w.Attempt("top-run")
+	slot := w.Slot(top.TaskKey)
+	w.setSlotResultAttempt(slot, top.ID)
+	top.Delivered = false
+	if got := w.ExpectedTaskCloseMerge(slot); got != pull.Merge || got == "" {
+		t.Fatalf("the selected report has an anchored delivery merge %q, got %q", pull.Merge, got)
+	}
+
+	w.byAttempt[top.ID] = taskAttemptState{index: 1}
+	if reported, delivery := w.ReportedPull(top), w.DeliveryPull(top); reported != pull || delivery != nil {
+		t.Fatalf("the unanchored report must name the pull without establishing delivery: reported %+v, delivery %+v", reported, delivery)
+	}
+	if got := w.ExpectedTaskCloseMerge(slot); got != "" {
+		t.Fatalf("the unanchored report supplied an unexpected delivery merge %q", got)
+	}
+}
+
 func TestInclusionOnlyJoinedDeliveryAsksForItsInputsPostMergeProof(t *testing.T) {
 	const repo = "example-org/source"
 	const head = "2222222222222222222222222222222222222222"

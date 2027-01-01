@@ -228,14 +228,11 @@ func (w *TaskWorkflow) TaskCloseMerge(slot *TaskSlot) string {
 // include the reports of its tasks. A verified close can record that itself, after it read the issue's checks.
 func (w *TaskWorkflow) ExpectedTaskCloseMerge(slot *TaskSlot) string {
 	attempt := w.TaskResultAttempt(slot)
-	if attempt == nil {
-		return ""
-	}
 	if pull := w.DeliveryPull(attempt); pull != nil {
 		return w.DeliveryMerge(pull)
 	}
-	if pull := w.ReportedPull(attempt); pull != nil && pull.Protected && pull.State == "merged" {
-		return pull.Merge
+	if len(w.checkedPullDeliveryBasisAt(attempt, true)) != 0 {
+		return w.ReportedPull(attempt).Merge
 	}
 	return ""
 }
@@ -262,26 +259,21 @@ func readTaskRows(ctx context.Context, q store.Queryer, issue, statement string,
 
 // ReadTaskWorkflow reads the attempt graph and derives its standings from stored evidence.
 func ReadTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (*TaskWorkflow, error) {
-	return readTaskWorkflow(ctx, q, issue, nil)
+	return readTaskWorkflow(ctx, q, issue, nil, nil)
+}
+
+// ReadTaskWorkflowForCloseComparison derives standings with the merge inclusions the Close request has read.
+func ReadTaskWorkflowForCloseComparison(ctx context.Context, q store.Queryer, issue string, answers map[MergeInclusion]bool) (*TaskWorkflow, error) {
+	return readTaskWorkflow(ctx, q, issue, answers, nil)
 }
 
 func ReadTaskWorkflowForClose(ctx context.Context, tx pgx.Tx, issue string, answers map[MergeInclusion]bool) (*TaskWorkflow, error) {
-	var recordInclusions func(*TaskWorkflow) error
-	if len(answers) != 0 {
-		recordInclusions = func(w *TaskWorkflow) error {
-			for i := range w.Tasks {
-				slot := &w.Tasks[i]
-				inclusion, _, _ := w.ReportMergeInclusion(w.TaskResultAttempt(slot))
-				if included, ok := answers[inclusion]; ok && !slot.Cancelled && inclusion.CanCompare() {
-					if err := inclusion.record(ctx, tx, included); err != nil {
-						return fmt.Errorf("record whether %s was delivered by the protected merge %s: %w", inclusion.Reported, inclusion.Merge, err)
-					}
-				}
-			}
-			return nil
+	w, err := readTaskWorkflow(ctx, tx, issue, answers, func(inclusion MergeInclusion, included bool) error {
+		if err := inclusion.record(ctx, tx, included); err != nil {
+			return fmt.Errorf("record whether %s was delivered by the protected merge %s: %w", inclusion.Reported, inclusion.Merge, err)
 		}
-	}
-	w, err := readTaskWorkflow(ctx, tx, issue, recordInclusions)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -291,19 +283,29 @@ func ReadTaskWorkflowForClose(ctx context.Context, tx pgx.Tx, issue string, answ
 	return w, nil
 }
 
-func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, recordInclusions func(*TaskWorkflow) error) (*TaskWorkflow, error) {
+func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, answers map[MergeInclusion]bool,
+	recordInclusion func(MergeInclusion, bool) error,
+) (*TaskWorkflow, error) {
 	w, err := readTaskWorkflowFacts(ctx, q, issue)
 	if err != nil {
 		return nil, err
 	}
 	if w.Plan.TaskForm() {
-		if recordInclusions != nil {
-			if err := recordInclusions(w); err != nil {
-				return nil, err
+		if recordInclusion != nil {
+			for inclusion, included := range w.selectedCloseInclusions(answers) {
+				if err := recordInclusion(inclusion, included); err != nil {
+					return nil, err
+				}
 			}
 		}
 		if err := w.readMergeInclusions(ctx, q); err != nil {
 			return nil, err
+		}
+		if recordInclusion == nil && len(answers) != 0 {
+			if w.mergeInclusions == nil {
+				w.mergeInclusions = make(map[MergeInclusion]bool)
+			}
+			maps.Insert(w.mergeInclusions, w.selectedCloseInclusions(answers))
 		}
 		if err := w.ResolveDependencies(ctx, q); err != nil {
 			return nil, err
@@ -323,6 +325,21 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
 	}
 	w.PlanCustody.Ready = w.Open && w.PlanCustody.ClosedAt == nil && !w.PlanCustody.Cancelled && w.PlanCustody.Attempt == ""
 	return w, nil
+}
+
+func (w *TaskWorkflow) selectedCloseInclusions(answers map[MergeInclusion]bool) iter.Seq2[MergeInclusion, bool] {
+	return func(yield func(MergeInclusion, bool) bool) {
+		if len(answers) == 0 {
+			return
+		}
+		for i := range w.Tasks {
+			slot := &w.Tasks[i]
+			inclusion, _, _ := w.ReportMergeInclusion(w.TaskResultAttempt(slot))
+			if included, ok := answers[inclusion]; ok && inclusion.CanCompare() && !yield(inclusion, included) {
+				return
+			}
+		}
+	}
 }
 
 func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (*TaskWorkflow, error) {
@@ -2036,7 +2053,11 @@ func reviewsExistingPull(task PlanTask) bool {
 }
 
 func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
-	if !reviewsExistingPull(PlanTask(a.Definition)) || !a.PassStands || a.Report.Commit == "" {
+	return w.checkedPullDeliveryBasisAt(a, false)
+}
+
+func (w *TaskWorkflow) checkedPullDeliveryBasisAt(a *TaskAttempt, beforeInclusion bool) []*TaskAttempt {
+	if a == nil || a.Report == nil || !reviewsExistingPull(PlanTask(a.Definition)) || !a.PassStands || a.Report.Commit == "" {
 		return nil
 	}
 	task := w.Plan.TaskByKey(a.TaskKey)
@@ -2048,7 +2069,7 @@ func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
 	if pull == nil || !pull.Protected || pull.State != "merged" || pull.Merge == "" ||
 		pull.Number != task.PullRequest || !w.taskBindsRepository(*task, pull.Repository) ||
 		pull.Head != a.Report.Commit || w.JoinedDeliveryOwed(pull, a.Report) ||
-		!w.checkStandsAtPull(a, *task, pull, true) {
+		!w.checkStandsAtPull(a, *task, pull, true, beforeInclusion) {
 		return nil
 	}
 	contributions, plannedChecks := mergePlanTasks(w.Plan, *task)
@@ -2081,7 +2102,7 @@ func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
 		if !required && !acceptance {
 			continue
 		}
-		if !w.checkStandsAtPull(check, other, pull, false) {
+		if !w.checkStandsAtPull(check, other, pull, false, beforeInclusion) {
 			return nil
 		}
 		basis = append(basis, check)
@@ -2125,9 +2146,9 @@ func (w *TaskWorkflow) taskBindsRepository(task PlanTask, repo string) bool {
 	return strings.EqualFold(w.TaskSourceRepository(task), repo)
 }
 
-func (w *TaskWorkflow) checkStandsAtPull(a *TaskAttempt, task PlanTask, pull *TaskPull, bound bool) bool {
+func (w *TaskWorkflow) checkStandsAtPull(a *TaskAttempt, task PlanTask, pull *TaskPull, bound, beforeInclusion bool) bool {
 	if a == nil || !a.PassStands || a.Report.Verdict == "fail" && !task.Testing() || checkedCommit(a) != pull.Head ||
-		!w.localDeliveryBasisMatches(a, task) {
+		!w.localDeliveryBasisMatches(a, task, beforeInclusion) {
 		return false
 	}
 	launch := a.LatestLaunch()
@@ -2140,7 +2161,7 @@ func (w *TaskWorkflow) checkStandsAtPull(a *TaskAttempt, task PlanTask, pull *Ta
 		(placement.PullRequest == pull.Number || !bound && placement.PullRequest == 0)
 }
 
-func (w *TaskWorkflow) localDeliveryBasisMatches(attempt *TaskAttempt, task PlanTask) bool {
+func (w *TaskWorkflow) localDeliveryBasisMatches(attempt *TaskAttempt, task PlanTask, beforeInclusion bool) bool {
 	checked := make(map[string]bool)
 	var matches func(*TaskAttempt, PlanTask) bool
 	matches = func(attempt *TaskAttempt, task PlanTask) bool {
@@ -2163,7 +2184,7 @@ func (w *TaskWorkflow) localDeliveryBasisMatches(attempt *TaskAttempt, task Plan
 				if !w.SeparatelyMerges(*selected) {
 					return false
 				}
-				if input.Delivered {
+				if input.Delivered || beforeInclusion {
 					continue
 				}
 			}

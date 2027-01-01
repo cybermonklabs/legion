@@ -371,7 +371,7 @@ func closeUnknownDefaultBranches(ctx context.Context, q core.Queryer, repositori
 // CheckDefectChecks reads the issue's checks as its verified close compares them, the checks that
 // OpenCheckDefects judges from. A closed issue answers none.
 func (s *Server) CheckDefectChecks(ctx context.Context, issue string) ([]displaymodel.CheckBlock, error) {
-	read, err := s.compareChecksAsClose(ctx, issue, false, "")
+	read, err := s.compareChecksAsClose(ctx, issue, false, "", nil)
 	if err != nil || read == nil {
 		return nil, err
 	}
@@ -458,15 +458,17 @@ type verifiedCloseCheckRead struct {
 // requests than tasks, and each pair with no stored answer costs a GitHub call, so it asks about no other merge.
 // The close can itself record that a merge includes its task's report, so that merge counts here before that.
 func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (*verifiedCloseCheckRead, error) {
-	return s.compareChecksAsClose(ctx, issueKey, true, "")
+	return s.compareChecksAsClose(ctx, issueKey, true, "", nil)
 }
 
 // ReadCloseChecksWithVerification also reads coverage for the requested Verification deliveries.
 func (s *Server) ReadCloseChecksWithVerification(ctx context.Context, issueKey, selection string) (*verifiedCloseCheckRead, error) {
-	return s.compareChecksAsClose(ctx, issueKey, true, selection)
+	return s.compareChecksAsClose(ctx, issueKey, true, selection, nil)
 }
 
-func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDeliveries bool, selection string) (*verifiedCloseCheckRead, error) {
+func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDeliveries bool, selection string,
+	inclusions map[workflowstore.MergeInclusion]bool,
+) (*verifiedCloseCheckRead, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, err
@@ -540,7 +542,7 @@ func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDe
 		}
 	}
 	if atDeliveries && slices.ContainsFunc(checks, judgedAtDelivery) {
-		read.merges, err = s.readCloseCheckMerges(ctx, issueKey, selection)
+		read.merges, err = s.readCloseCheckMerges(ctx, issueKey, selection, inclusions)
 		if err != nil {
 			return nil, err
 		}
@@ -743,10 +745,12 @@ func mergesJudging(check displaymodel.CheckBlock, merges []closeCheckMerge) []cl
 	})
 }
 
-func (s *Server) readCloseCheckMerges(ctx context.Context, issueKey, selection string) ([]closeCheckMerge, error) {
+func (s *Server) readCloseCheckMerges(ctx context.Context, issueKey, selection string,
+	inclusions map[workflowstore.MergeInclusion]bool,
+) ([]closeCheckMerge, error) {
 	var merges []closeCheckMerge
 	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issueKey)
+		workflow, err := workflowstore.ReadTaskWorkflowForCloseComparison(ctx, tx, issueKey, inclusions)
 		if err != nil {
 			return err
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -149,6 +150,157 @@ func TestAVerifiedCloseAcceptsAnEarlierCommitOfTheMergedPullRequest(t *testing.T
 	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 	rig.requireDelivered(t, attempt, true)
 	rig.requireCompares(t, 1)
+}
+
+func TestAVerifiedCloseChecksAReviewDeliveredByTheSameRequest(t *testing.T) {
+	t.Parallel()
+	const (
+		reviewTask, failedTask, owedTask = "review", "failed-review", "owed-review"
+		reviewPull                       = inclusionPull + 1
+		workHead, workMerge              = apitest.NearHeadCommit, apitest.MergeCommit
+		reviewHead, reviewMerge          = apitest.NewHeadCommit, apitest.IntegrationCommit
+		check                            = "delivered"
+	)
+	var inclusionReads atomic.Int32
+	rig := testserver.NewCloseRigWithComparison(t, "VCINCR", func(base, head string) (int, string) {
+		switch {
+		case base == workHead && head == apitest.HeadCommit:
+			inclusionReads.Add(1)
+			return http.StatusOK, "behind"
+		case base == "main" && (head == workMerge || head == reviewMerge), base == reviewMerge && head == workMerge:
+			return http.StatusOK, "behind"
+		default:
+			return http.StatusOK, "diverged"
+		}
+	})
+	work := apitest.CloseTask(inclusionTask, map[string]any{"merges": true})
+	review := apitest.CloseTask(reviewTask, map[string]any{
+		"role": "reviewer", "needs": []string{inclusionTask}, "merges": true,
+		"repository": apitest.CloseRepo, "pull_request": reviewPull,
+	})
+	attester := func(task string) map[string]any {
+		return apitest.CloseTask(task, map[string]any{"role": "reviewer", "attests": []string{inclusionTask}, "merges": false})
+	}
+	failedReview, owedReview := attester(failedTask), attester(owedTask)
+	apitest.WriteHeadOnBase(t, rig.Database, apitest.CloseRepo, reviewPull, reviewHead, "open", rig.Issue, "main")
+	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, reviewPull)
+	planID := uuid.NewString()
+	apitest.WantStatus(t, "register the separately merging work and review", rig.PutPlan(t, planID,
+		map[string]any{"tasks": []any{work, review, failedReview, owedReview}}), http.StatusOK)
+	rig.ProtectedMergeAt(t, inclusionPull, workHead, workMerge)
+	rig.ProtectedMergeAt(t, reviewPull, reviewHead, reviewMerge)
+	apitest.SeedExec(t, rig.Database, "order the two protected merges", `update pull_request_heads
+		set merged_at = merged_at - interval '1 hour' where repo = $1 and number = $2`, apitest.CloseRepo, inclusionPull)
+	rig.ApproveVerification(t, apitest.CiCheckBlock(check, `when="after_merge"`))
+	testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", workMerge)
+	testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", reviewMerge)
+
+	seed := func(task map[string]any, commit, pull string) (string, string) {
+		attempt, receipt := uuid.NewString(), uuid.NewString()
+		rig.SeedAttemptAt(t, task["id"].(string), attempt, receipt, pull, commit)
+		apitest.SeedExec(t, rig.Database, "record the task definition at take", `update workflow_task_attempts
+			set plan_id = $3, task = $4::jsonb where issue_key = $1 and id = $2`, rig.Issue, attempt, planID, task)
+		return attempt, receipt
+	}
+	workRun, workReceipt := seed(work, apitest.HeadCommit, fmt.Sprintf(`{"repository":%q,"number":%d}`, apitest.CloseRepo, inclusionPull))
+	reviewRun, reviewReceipt := seed(review, reviewHead, `null`)
+	failedRun, failedReceipt := seed(failedReview, "", `null`)
+	owedRun, owedReceipt := seed(owedReview, "", `null`)
+	apitest.SeedExec(t, rig.Database, "retain the accepted passes", `update workflow_run_reports set task_decision = 'pass'
+		where id in ($1, $2)`, workReceipt, reviewReceipt)
+	apitest.SeedExec(t, rig.Database, "restore the review receipt from before it recorded pull identities", `update workflow_run_reports
+		set result_pull_request = null, pull_repository_id = null, pull_request_id = null where id = $1`, reviewReceipt)
+	apitest.SeedExec(t, rig.Database, "record the review's exact legacy launch placement", `update workflow_run_launches
+		set placement = $3::jsonb where issue_key = $1 and run_id = $2`, rig.Issue, reviewRun,
+		report.Placement{Workspace: "worktree", Repository: apitest.CloseRepo, PullRequest: reviewPull, Revision: reviewHead})
+	apitest.SeedExec(t, rig.Database, "capture the review and attesters' input", `insert into workflow_task_attempt_inputs
+		(issue_key, attempt, input_attempt, attests) values ($1, $2, $5, false), ($1, $3, $5, true), ($1, $4, $5, true)`,
+		rig.Issue, reviewRun, failedRun, owedRun, workRun)
+	apitest.SeedExec(t, rig.Database, "close the work's custody with its result still selected", `update workflow_task_slots
+		set closed_at = now(), release_id = gen_random_uuid() where issue_key = $1 and attempt = $2`, rig.Issue, workRun)
+	apitest.SeedExec(t, rig.Database, "record one attester's failure", `update workflow_run_reports
+		set verdict = 'fail', task_decision = 'fail', failed_tasks = array[$2::text], result_pull_request = null,
+			pull_repository_id = null, pull_request_id = null where id = $1`, failedReceipt, inclusionTask)
+	apitest.SeedExec(t, rig.Database, "leave the second attester owing a report", `delete from workflow_run_reports
+		where id = $1`, owedReceipt)
+	apitest.SeedExec(t, rig.Database, "record the failure round while the work is closed", `insert into workflow_task_failure_rounds
+		(issue_key, inputs, members, failed, reports)
+		values ($1, array[$2::uuid], array[$3::uuid, $4::uuid], array[$2::uuid], array[$5::uuid])`,
+		rig.Issue, workRun, failedRun, owedRun, failedReceipt)
+
+	ctx := t.Context()
+	read := func() *workflowstore.TaskWorkflow {
+		t.Helper()
+		workflow, err := workflowstore.ReadTaskWorkflow(ctx, rig.Database.Pool, rig.Issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return workflow
+	}
+	before := read()
+	workSlot, reviewSlot := before.Slot("default/"+inclusionTask), before.Slot("default/"+reviewTask)
+	workAttempt, reviewAttempt := before.TaskResultAttempt(workSlot), before.TaskResultAttempt(reviewSlot)
+	if workAttempt == nil || workAttempt.ID != workRun || workSlot.ClosedAt == nil || workAttempt.Current ||
+		workAttempt.Report == nil || workAttempt.Report.ID != workReceipt || workAttempt.Decision != report.TaskPass ||
+		workAttempt.PassStands || workAttempt.Delivered || before.TaskCloseMerge(workSlot) != "" {
+		t.Fatalf("want the selected closed work with its accepted pass blocked by the failure round, got %+v", workAttempt)
+	}
+	if reviewAttempt == nil || reviewAttempt.ID != reviewRun || reviewAttempt.Report == nil ||
+		reviewAttempt.Report.ID != reviewReceipt || reviewAttempt.Decision != report.TaskPass ||
+		len(reviewAttempt.Inputs) != 1 || reviewAttempt.Inputs[0].Attempt != workRun ||
+		reviewAttempt.PassStands || reviewAttempt.Delivered || before.TaskCloseMerge(reviewSlot) != "" {
+		t.Fatalf("want the selected review's accepted pass blocked by its undelivered input, got %+v", reviewAttempt)
+	}
+	if pull := before.ReportedPull(reviewAttempt); pull == nil || !pull.Protected || pull.State != "merged" ||
+		pull.Repository != apitest.CloseRepo || pull.Number != reviewPull || pull.Head != reviewHead || pull.Merge != reviewMerge ||
+		before.DeliveryPull(reviewAttempt) != nil || !before.UnanchoredLegacyPull(reviewAttempt) {
+		t.Fatalf("want the review's exact protected pull available only through the legacy fallback, got %+v", pull)
+	}
+	repoID, pullID := apitest.TestPullIDs(apitest.CloseRepo, inclusionPull)
+	inclusion := workflowstore.MergeInclusion{
+		Repository: apitest.CloseRepo, Reported: apitest.HeadCommit, Head: workHead, Merge: workMerge,
+		AcceptedAttempt: workRun, AcceptedReport: workReceipt, RepositoryID: repoID, PullNumber: inclusionPull, PullRequestID: pullID,
+	}
+	if key, included, known := before.ReportMergeInclusion(workAttempt); key != inclusion || !key.CanCompare() || included || known {
+		t.Fatalf("work inclusion = %+v, included=%t known=%t, want unknown for %+v", key, included, known, inclusion)
+	}
+
+	wantDeliveries := func(workflow *workflowstore.TaskWorkflow) {
+		t.Helper()
+		work := workflow.TaskCloseMerge(workflow.Slot(workSlot.Key))
+		review := workflow.TaskCloseMerge(workflow.Slot(reviewSlot.Key))
+		if work != workMerge || review != reviewMerge || !workflow.Attempt(reviewRun).PassStands {
+			t.Fatalf("after the exact inclusion, got work merge %q and review merge %q, want %q and %q with a standing review pass",
+				work, review, workMerge, reviewMerge)
+		}
+	}
+	tx, err := rig.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withInclusion, err := workflowstore.ReadTaskWorkflowForClose(ctx, tx, rig.Issue, map[workflowstore.MergeInclusion]bool{inclusion: true})
+	if rollbackErr := tx.Rollback(ctx); rollbackErr != nil {
+		t.Fatal(rollbackErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDeliveries(withInclusion)
+
+	response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+	if got := inclusionReads.Load(); got != 1 {
+		t.Errorf("compared the work's final head with its reported commit %d times, want 1", got)
+	}
+	if response.Code != http.StatusOK {
+		t.Logf("before inclusion, preflight selected work merge %q and review merge %q",
+			before.ExpectedTaskCloseMerge(workSlot), before.ExpectedTaskCloseMerge(reviewSlot))
+	}
+	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+	after := read()
+	wantDeliveries(after)
+	if key, included, known := after.ReportMergeInclusion(after.Attempt(workRun)); key != inclusion || !included || !known {
+		t.Fatalf("Close did not record the exact positive inclusion: key=%+v included=%t known=%t", key, included, known)
+	}
 }
 
 func TestAHeadThatIsNotAGitHubCommitIsNotComparedForClose(t *testing.T) {
