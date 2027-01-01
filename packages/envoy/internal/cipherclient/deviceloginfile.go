@@ -75,8 +75,12 @@ func deviceLoginParent(path string) string {
 	return dir
 }
 
+func deviceLoginSystemFile(path string) ([]byte, error) {
+	return os.ReadFile(path)
+}
+
 func deviceLoginSystemRecords(path string, fields int, numeric ...int) [][]string {
-	data, err := os.ReadFile(path)
+	data, err := deviceLoginSystemFile(path)
 	if err != nil {
 		return nil
 	}
@@ -148,7 +152,7 @@ func deviceLoginSafeOwner(uid, mine int) bool {
 	if uid == mine || uid == 0 {
 		return true
 	}
-	data, err := os.ReadFile("/proc/self/uid_map")
+	data, err := deviceLoginSystemFile("/proc/self/uid_map")
 	if err != nil {
 		return false
 	}
@@ -156,7 +160,7 @@ func deviceLoginSafeOwner(uid, mine int) bool {
 	if mapping == "" || mapping == "0 0 4294967295" {
 		return false
 	}
-	overflow, _ := os.ReadFile("/proc/sys/kernel/overflowuid")
+	overflow, _ := deviceLoginSystemFile("/proc/sys/kernel/overflowuid")
 	value, err := strconv.Atoi(strings.TrimSpace(string(overflow)))
 	if err != nil {
 		value = 65534
