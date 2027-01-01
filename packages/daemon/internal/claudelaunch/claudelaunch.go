@@ -430,3 +430,19 @@ func ResumeSession(configDir, file string) (string, error) {
 	}
 	return session, nil
 }
+
+var projectName = regexp.MustCompile("[^a-zA-Z0-9]")
+
+// TranscriptPath is where Claude Code keeps the transcript of a session that runs in directory, which
+// must be the directory with its symbolic links resolved, as Claude Code sees its working directory.
+func TranscriptPath(configDir, directory, session string) string {
+	return filepath.Join(configDir, "projects", projectName.ReplaceAllString(directory, "-"), session+".jsonl")
+}
+
+// Resolved is directory with its symbolic links resolved, or directory itself when they cannot be.
+func Resolved(directory string) string {
+	if resolved, err := filepath.EvalSymlinks(directory); err == nil {
+		return resolved
+	}
+	return directory
+}

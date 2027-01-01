@@ -98,6 +98,8 @@ go_test(
         "//packages/daemon/internal/agentrun/claudecode",
         "//packages/daemon/internal/agentrun/codex",
         "//packages/daemon/internal/agentrun/journal",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/acpclient",

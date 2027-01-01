@@ -185,6 +185,52 @@ func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t 
 	}
 }
 
+func TestAClaudeResumeNamedByTheLinkOfItsWorkspaceRestoresTheTranscriptOfTheRealDirectory(t *testing.T) {
+	t.Parallel()
+	real := realTempDir(t)
+	link := filepath.Join(t.TempDir(), "workspace")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	saved := "{\"n\":1}\n{\"n\":2}\n"
+	for generation, tc := range []struct {
+		name  string
+		saved bool
+	}{
+		{"a saved conversation", true},
+		{"a conversation no store holds", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := newClaudeRig(t, Config{})
+			transcript := claudelaunch.TranscriptPath(c.configDir, real, claudeSession)
+			if tc.saved {
+				c.seed(transcript, saved, time.Now())
+			}
+			told := filepath.Join(t.TempDir(), "seen")
+			command := c.command(uint64(generation+1), seeing(transcript, told), false, "LEGION_WORKSPACE="+link)
+			command.ResumeFile = claudelaunch.TranscriptPath(c.configDir, link, claudeSession)
+			got := c.start(command)
+			if !tc.saved {
+				if got.OK || got.Session != shimwire.SessionGone {
+					t.Fatalf("the start that resumes %s, which no store holds = %#v, want its refusal as %q", command.ResumeFile, got, shimwire.SessionGone)
+				}
+				return
+			}
+			if !got.OK {
+				t.Fatalf("the start that resumes %s through the link %s of its workspace = %#v", command.ResumeFile, link, got)
+			}
+			if found := seen(t, told); semanticTranscript(found) != semanticTranscript(saved) {
+				t.Errorf("the child found %q at %s, where Claude Code reads the conversation of %s; want %q", found, transcript, real, saved)
+			}
+			c.stopSaving(uint64(generation + 1))
+			if row, _ := c.row(transcript); semanticTranscript(row) != semanticTranscript(saved) {
+				t.Errorf("after the stop's last save the table holds %q at %s, want %q", row, transcript, saved)
+			}
+		})
+	}
+}
+
 func TestAClaudeSaveEndsAtANewline(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
@@ -992,7 +1038,7 @@ func TestAnOrderedConversationIsRestoredBeforeAnythingOfTheRunStartsAndNeverShor
 	if err != nil {
 		t.Fatal(err)
 	}
-	transcript := filepath.Join(r.state, agentConfigDir, "projects", projectOf(real), claudeSession+".jsonl")
+	transcript := claudelaunch.TranscriptPath(filepath.Join(r.state, agentConfigDir), real, claudeSession)
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
@@ -1628,13 +1674,6 @@ func TestALauncherWhoseClaimWasTakenWritesNothingOfEitherConversation(t *testing
 	}
 }
 
-func TestClaudeCodesDirectoryOfAWorkingDirectory(t *testing.T) {
-	t.Parallel()
-	if got, want := projectOf("/legion/workspaces/acme_co/widget.js/ACME-208"), "-legion-workspaces-acme-co-widget-js-ACME-208"; got != want {
-		t.Errorf("the conversations of the working directory lie in %q, want %q", got, want)
-	}
-}
-
 func semanticTranscript(body string) string {
 	return strings.Join(strings.FieldsFunc(body, func(r rune) bool { return r == '\n' }), "\n")
 }
@@ -1656,11 +1695,10 @@ func newClaudeStarts(t *testing.T, ordered bool) *claudeStarts {
 		slot:     filepath.Join(realTempDir(t), "scratch", "state", "slot"),
 		roleText: filepath.Join(t.TempDir(), "role.md"), installer: filepath.Join(t.TempDir(), "activate-role")}
 	s.configDir = filepath.Join(s.slot, agentConfigDir)
-	project := "-legion-workspaces-legion-208"
+	s.transcript = filepath.Join(s.configDir, "projects", "-legion-workspaces-legion-208", claudeSession+".jsonl")
 	if ordered {
-		project = projectOf(directory)
+		s.transcript = claudelaunch.TranscriptPath(s.configDir, directory, claudeSession)
 	}
-	s.transcript = filepath.Join(s.configDir, "projects", project, claudeSession+".jsonl")
 	s.sources = ompsessions.KeeperSourcesPath(s.transcript)
 	s.record = filepath.Join(s.configDir, "legion-phase-stall-"+claudeSession+".json")
 	write(t, s.roleText, "the role", time.Now())

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -170,6 +171,40 @@ func TestTranscript(t *testing.T) {
 	} {
 		if got, ok := Transcript(file); ok {
 			t.Errorf("Transcript(%s) = %q, true; want no transcript", file, got)
+		}
+	}
+}
+
+func TestTheTranscriptOfARunLiesInTheFolderOfItsDirectory(t *testing.T) {
+	t.Parallel()
+	const id = "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
+	got := TranscriptPath("/legion/scratch/state/tester/claude/", "/legion/workspaces/acme_co/widget.js/ACME-208", id)
+	if want := "/legion/scratch/state/tester/claude/projects/-legion-workspaces-acme-co-widget-js-ACME-208/" + id + ".jsonl"; got != want {
+		t.Errorf("the transcript of a run in the workspace lies at %q, want %q", got, want)
+	}
+	if session, err := ResumeSession("/legion/scratch/state/tester/claude", got); err != nil || session != id {
+		t.Errorf("the resume of %s = %q, %v; want the session %s", got, session, err, id)
+	}
+}
+
+func TestResolvedFollowsTheLinksOfADirectoryItCanRead(t *testing.T) {
+	t.Parallel()
+	real, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(real, "missing")
+	for _, tc := range []struct{ name, directory, want string }{
+		{"a link", link, real},
+		{"a directory with no link", real, real},
+		{"a directory that is not there", missing, missing},
+	} {
+		if got := Resolved(tc.directory); got != tc.want {
+			t.Errorf("%s: Resolved(%s) = %q, want %q", tc.name, tc.directory, got, tc.want)
 		}
 	}
 }

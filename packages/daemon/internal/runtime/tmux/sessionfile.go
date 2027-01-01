@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -224,6 +225,9 @@ func (r *Runtime) resumedSession(ctx context.Context, spec runtime.SpawnSpec, la
 	if err != nil {
 		return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
+	if runtime.Of(spec.Backend) == runtime.BackendClaude {
+		return r.resumeClaudeByID(ctx, spec, dirs, workDir)
+	}
 	return r.resumeByID(ctx, spec, dirs)
 }
 
@@ -295,6 +299,26 @@ func (r *Runtime) resumeByID(ctx context.Context, spec runtime.SpawnSpec, dirs r
 	r.warnOlder(spec, dirs, found)
 	r.log.Info("tmux runtime: resuming a "+harness+" session the claim recorded no file of, from the file found by its id",
 		append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("session", id, "sessionFile", found)...)...)
+	return found, nil
+}
+
+func (r *Runtime) resumeClaudeByID(ctx context.Context, spec runtime.SpawnSpec, dirs resumeDirs, workDir string) (string, error) {
+	id := spec.ResumeSession
+	fixed := claudelaunch.TranscriptPath(ClaudeConfigDir(r.stateDir, spec.Claim), claudelaunch.Resolved(workDir), id)
+	found, searched, skipped, err := r.searchForSession(ctx, paneuser.FindSessionRequest{Recorded: fixed, Dirs: dirs.searched})
+	r.warnSkipped(spec, skipped)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
+	case found == "" && len(skipped) > 0:
+		return "", fmt.Errorf("resume %s: no Claude Code session %s at %s, and the search %s could not read %d of its entries, so it cannot tell that the session is gone",
+			spec.Claim, id, fixed, searchedIn(searched), len(skipped))
+	case found == "":
+		return "", fmt.Errorf("resume %s: %w: no Claude Code session %s at %s, and no other folder %s holds it",
+			spec.Claim, runtime.ErrSessionFileMissing, id, fixed, searchedIn(searched))
+	}
+	r.log.Info("tmux runtime: resuming a Claude Code session the claim recorded no file of, from its transcript",
+		append([]any{"claim", spec.Claim, "backend", runtime.BackendClaude}, paneuser.CutAttrs("session", id, "sessionFile", found)...)...)
 	return found, nil
 }
 

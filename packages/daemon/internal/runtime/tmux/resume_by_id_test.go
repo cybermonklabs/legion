@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
@@ -340,4 +342,71 @@ func TestTmuxResumeRefusesAResumeByAgent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func claudeHomed(t *testing.T) *fakeServerRuntime {
+	t.Helper()
+	return newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
+		o.Environ = append(o.Environ, "HOME="+filepath.Join(o.StateDir, "home"))
+		o.Launchers[runtime.BackendClaude] = NewClaudeLauncher(testClaude)
+	})
+}
+
+func claudeByID(t *testing.T, f *fakeServerRuntime) (runtime.SpawnSpec, string) {
+	t.Helper()
+	spec := f.spec(t, claim.RoleTester)
+	spec.Backend, spec.ResumeSession = runtime.BackendClaude, resumeSessionID
+	located, err := workspace.Location(f.stateDir, spec.Repository, spec.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, err := filepath.EvalSymlinks(located.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return spec, claudelaunch.TranscriptPath(ClaudeConfigDir(f.stateDir, spec.Claim), real, resumeSessionID)
+}
+
+func TestAClaudeCodeResumeByIDAloneFindsTheTranscriptOfItsWorkspace(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	t.Run("the transcript of the workspace", func(t *testing.T) {
+		t.Parallel()
+		f := claudeHomed(t)
+		spec, transcript := claudeByID(t, f)
+		writeSession(t, transcript, time.Now())
+		if _, err := f.Resume(ctx, nil, spec); err != nil {
+			t.Fatalf("Resume of Claude Code session %s by its id, with its transcript at %s = %v", resumeSessionID, transcript, err)
+		}
+		if command := openedCommand(f); !strings.Contains(command, " --resume "+resumeSessionID+" ") || strings.Contains(command, "--session-id") {
+			t.Errorf("the pane's command = %q, want --resume %s and no --session-id", command, resumeSessionID)
+		}
+	})
+	t.Run("no transcript of the session", func(t *testing.T) {
+		t.Parallel()
+		f := claudeHomed(t)
+		spec, transcript := claudeByID(t, f)
+		writeSession(t, filepath.Join(filepath.Dir(transcript), resumeSessionID[:30]+"28aa01.jsonl"), time.Now())
+		_, err := f.Resume(ctx, nil, spec)
+		if !errors.Is(err, runtime.ErrSessionFileMissing) || !strings.Contains(err.Error(), resumeSessionID) || !strings.Contains(err.Error(), transcript) {
+			t.Errorf("Resume of Claude Code session %s with no transcript = %v, want runtime.ErrSessionFileMissing naming the id and %s", resumeSessionID, err, transcript)
+		}
+		if opened(f.argvs) {
+			t.Error("a resume of a Claude Code session found nowhere opened a pane")
+		}
+	})
+	t.Run("a folder the search cannot read", func(t *testing.T) {
+		t.Parallel()
+		f := claudeHomed(t)
+		spec, transcript := claudeByID(t, f)
+		writeSession(t, transcript, time.Now())
+		unreadable(t, filepath.Dir(transcript))
+		_, err := f.Resume(ctx, nil, spec)
+		if err == nil || errors.Is(err, runtime.ErrSessionFileMissing) {
+			t.Errorf("Resume of Claude Code session %s whose folder %s cannot be read = %v, want an error that is not runtime.ErrSessionFileMissing", resumeSessionID, filepath.Dir(transcript), err)
+		}
+		if opened(f.argvs) {
+			t.Error("a resume whose folder cannot be read opened a pane")
+		}
+	})
 }
