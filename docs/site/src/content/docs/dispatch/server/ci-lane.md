@@ -200,8 +200,10 @@ When the copies are to carry every delivery again, and every Dispatch process ru
    A head whose status list passes 10 pages, a lost earlier attempt of a run, or a receipt that the repair could not read keeps its head not whole on every run.
    The run names such a head and is complete without it, and Dispatch permits no merge by that head's checks.
 
-5. Verify every Dispatch replica runs the release that supports `ci-lane serve`.
-   Verify every webhook receiver runs the listener's suite-completeness guard, and `listener-ci-repairs` is bound and has folded applicable backfill answers.
+5. Verify every Dispatch replica runs a release whose changelog says that the CI verify loop goes on after `ci-lane serve`.
+   An older one stops that loop, and the listeners then hold their result events.
+   Before a roll back to an older release, run `envoy-dispatch ci-lane legacy`.
+   Verify every webhook receiver runs the listener's suite-completeness guard with `ENVOY_CI_VERIFY` on, and `listener-ci-repairs` is bound and has folded applicable backfill answers.
    An unguarded listener can announce an incomplete head.
 
 6. Run `envoy-dispatch ci-lane serve --generation <N>` for the activation the full backfill covered.
@@ -217,15 +219,18 @@ The copies alone fill the CI record, and from about 31,000 commits the repair's 
 Before that release, each pass of the repair looks for needs at every commit in its scope, and a full backfill gives all of these commits rows.
 
 `ci-lane serve` stops the CI reconcile.
-Leave `ENVOY_CI_VERIFY` on at the listeners, through the switch and after a return to legacy: the CI verify loop, which answers the listeners' verify and read requests, runs in both serving modes.
+Keep `ENVOY_CI_VERIFY` on at every listener, through the switch and after a return to legacy, and turn it on where it is off: the CI verify loop, which answers the listeners' verify and read requests, runs in both serving modes.
 
-Two limits hold while the lane serves:
+Three limits hold while the lane serves:
 
 - A commit gets no result event from the listener if it stopped being its pull request's head while its CI ran (the pull request was closed, or a push moved it on), became the head again, and no new check arrives there.
   A new CI run at the commit brings the event.
 
 - A commit of which no CI message arrived at all gets no event from the listener.
   Start a new CI run at that commit, or start the work that waits for it again by hand.
+
+- A new commit of a pull request from a fork gets no result event from the listener, because GitHub's CI messages for it name no pull request.
+  A new CI run does not change that: read its checks on GitHub.
 
 Before the first serve in a deployment, once the full backfill of the activation is complete, compare the record with GitHub:
 
