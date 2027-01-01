@@ -116,7 +116,7 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		store := openTestStore(t)
 		ctx := t.Context()
 		wantDropped := withNarrowIndexes(retiredGraph)
-		covering := []string{"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order"}
+		covering := []string{"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order", "public.comments_artifact_created", "public.user_threads_login_thread_part"}
 		checkNarrowIndexes := func(wantNarrow bool) {
 			t.Helper()
 			for _, name := range narrowIndexes {
@@ -164,15 +164,15 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 
 	for _, pair := range []struct {
 		name, table, otherKey, narrow, replacement, otherNarrow, otherReplacement string
-		dropped, retryDrops                                                       []string
 	}{
-		{"unread", "user_threads", "thread_id", "public.user_threads_unread", "user_threads_unread_covering", "public.user_threads_dismissed", "public.user_threads_dismissed_covering",
-			[]string{retiredGraph}, narrowIndexes},
-		{"dismissed", "user_threads", "thread_id", "public.user_threads_dismissed", "user_threads_dismissed_covering", "public.user_threads_unread", "public.user_threads_unread_covering",
-			[]string{retiredGraph, "public.user_threads_unread"}, []string{"public.user_threads_dismissed", "public.issues_rank_order"}},
-		{"rank", "issues", "key", "public.issues_rank_order", "issues_rank_list_order", "public.user_threads_dismissed", "public.user_threads_dismissed_covering",
-			[]string{retiredGraph, "public.user_threads_unread", "public.user_threads_dismissed"}, []string{"public.issues_rank_order"}},
+		{"unread", "user_threads", "thread_id", "public.user_threads_unread", "user_threads_unread_covering", "public.user_threads_dismissed", "public.user_threads_dismissed_covering"},
+		{"dismissed", "user_threads", "thread_id", "public.user_threads_dismissed", "user_threads_dismissed_covering", "public.user_threads_unread", "public.user_threads_unread_covering"},
+		{"rank", "issues", "key", "public.issues_rank_order", "issues_rank_list_order", "public.user_threads_dismissed", "public.user_threads_dismissed_covering"},
+		{"comments of a document", "comments", "created_at", "public.comments_artifact_id", "comments_artifact_created", "public.issues_rank_order", "public.issues_rank_list_order"},
+		{"marks of a thread", "user_threads", "thread_id", "public.user_threads_login_thread_project", "user_threads_login_thread_part", "public.comments_artifact_id", "public.comments_artifact_created"},
 	} {
+		at := slices.Index(narrowIndexes, pair.narrow)
+		droppedBefore, retryDrops := append([]string{retiredGraph}, narrowIndexes[:at]...), narrowIndexes[at:]
 		t.Run(pair.name, func(t *testing.T) {
 			for _, failure := range []struct {
 				name    string
@@ -232,8 +232,8 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 
 					dropped, err := store.RetireIndexes(ctx)
 					if !errors.Is(err, ErrIndexRetirementDeferred) || !strings.Contains(err.Error(), covering) ||
-						!slices.Equal(dropped, pair.dropped) {
-						t.Fatalf("RetireIndexes dropped %q, error %v; want %q and a deferral naming %s", dropped, err, pair.dropped, covering)
+						!slices.Equal(dropped, droppedBefore) {
+						t.Fatalf("RetireIndexes dropped %q, error %v; want %q and a deferral naming %s", dropped, err, droppedBefore, covering)
 					}
 					wantChecks := 0
 					if failure.atCheck {
@@ -243,7 +243,7 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 						t.Fatalf("checks on the drop session: got %d, want %d", checks, wantChecks)
 					}
 					requireIndexState(t, store, pair.narrow, true, true)
-					otherStillStands := !slices.Contains(pair.dropped, pair.otherNarrow)
+					otherStillStands := !slices.Contains(droppedBefore, pair.otherNarrow)
 					requireIndexState(t, store, pair.otherNarrow, otherStillStands, otherStillStands)
 					requireIndexState(t, store, pair.otherReplacement, true, true)
 					requireIndexState(t, store, covering, wantPresent, wantReadable)
@@ -256,8 +256,8 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 						t.Fatalf("rebuild %s: %v", covering, err)
 					}
 					requireIndexState(t, store, covering, true, true)
-					if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, pair.retryDrops) {
-						t.Fatalf("RetireIndexes after the rebuild dropped %q, error %v; want %q and no error", dropped, err, pair.retryDrops)
+					if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, retryDrops) {
+						t.Fatalf("RetireIndexes after the rebuild dropped %q, error %v; want %q and no error", dropped, err, retryDrops)
 					}
 					for _, name := range narrowIndexes {
 						requireIndexState(t, store, name, false, false)
