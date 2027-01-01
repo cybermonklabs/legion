@@ -393,7 +393,7 @@ func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *News
 // wait for it, as QueueDesignNews waits for no look that has begun.
 func NewsStartWaits(run RoleRun) bool {
 	return slices.ContainsFunc(run.Queued, func(queued QueuedSupervise) bool {
-		return queued.Request.Op == "start" && queued.Request.News && !queued.Running
+		return queued.Request.Op == "start" && queued.Request.News
 	})
 }
 
