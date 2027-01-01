@@ -66,6 +66,7 @@ func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store) {
 		unpublished    = "an agent's event still unpublished, created before the window"
 		publishing     = "an agent's event created before the window and published while the pass runs"
 		recent         = "an agent's event published inside the window"
+		late           = "an agent's event created before the window and published inside it"
 		personsComment = "a person's comment published before the window"
 		agentsEdited   = "an agent's edit of a comment published before the window"
 	)
@@ -73,27 +74,30 @@ func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store) {
 	events := map[string]int64{}
 	for _, event := range []struct {
 		name, kind, actor, payload string
-		createdAt                  time.Time
-		published                  bool
+		createdAt, publishedAt     time.Time
 	}{
-		{personsOld, "ask.answered", recipientsPerson, `{}`, old, true},
-		{agentsOld, "issue.updated", recipientsAgent, `{}`, old, true},
-		{unpublished, "issue.updated", recipientsAgent, `{}`, old, false},
-		{publishing, "issue.updated", recipientsAgent, `{}`, old, false},
-		{recent, "issue.updated", recipientsAgent, `{}`, inside, true},
-		{personsComment, "comment.created", recipientsPerson, `{"id": "` + uuid.NewString() + `"}`, old, true},
-		{agentsEdited, "comment.edited", recipientsAgent, `{"id": "` + uuid.NewString() + `"}`, old, true},
+		{personsOld, "ask.answered", recipientsPerson, `{}`, old, old},
+		{agentsOld, "issue.updated", recipientsAgent, `{}`, old, old},
+		{unpublished, "issue.updated", recipientsAgent, `{}`, old, time.Time{}},
+		{publishing, "issue.updated", recipientsAgent, `{}`, old, time.Time{}},
+		{recent, "issue.updated", recipientsAgent, `{}`, inside, inside},
+		{late, "issue.updated", recipientsAgent, `{}`, old, inside},
+		{personsComment, "comment.created", recipientsPerson, `{"id": "` + uuid.NewString() + `"}`, old, old},
+		{agentsEdited, "comment.edited", recipientsAgent, `{"id": "` + uuid.NewString() + `"}`, old, old},
 	} {
 		id := appendRecipientsEvent(t, store, event.kind, event.actor, event.payload, event.createdAt)
-		if event.published {
-			execFixture(t, ctx, store, "publish "+event.name, `update event_delivery_state set published_at = $2 where id = $1`, id, event.createdAt)
+		if !event.publishedAt.IsZero() {
+			execFixture(t, ctx, store, "publish "+event.name, `update event_delivery_state set published_at = $2 where id = $1`, id, event.publishedAt)
 		}
 		ids[id], events[event.name] = event.name, id
 	}
 	written := []deletionRow{
 		{personsOld, "role", "reviewer"},
 		{personsOld, "session", "session-reader"},
+		{agentsOld, "role", "reviewer"},
 		{agentsOld, "session", "session-reader"},
+		{late, "role", "reviewer"},
+		{late, "session", "session-reader"},
 		{unpublished, "role", "reviewer"},
 		{unpublished, "session", "session-reader"},
 		{publishing, "role", "reviewer"},
@@ -152,6 +156,7 @@ func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store) {
 
 	want := map[deletionRow]bool{
 		{personsOld, "session", "session-reader"}:     true,
+		{late, "role", "reviewer"}:                    true,
 		{unpublished, "role", "reviewer"}:             true,
 		{unpublished, "session", "session-reader"}:    true,
 		{publishing, "role", "reviewer"}:              true,

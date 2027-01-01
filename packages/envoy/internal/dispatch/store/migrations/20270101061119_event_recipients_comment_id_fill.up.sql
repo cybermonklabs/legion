@@ -13,9 +13,9 @@
 -- The value comes from a subquery for each row, and not from a join of events: with a join, the
 -- planner can read the whole of events, which holds millions of rows.
 --
--- It locks the rows that it changes. An insert that meets one of them waits until this statement
--- ends, and only the outbox and the catch-up pass make such an insert. The down file of
--- 20270101061117 deletes this file's version row.
+-- It locks the rows that it changes. A write that meets one of them waits until this statement ends:
+-- an insert of the outbox or of the catch-up pass, or the outbox's update of a role's row before and
+-- after it tries to send. The down file of 20270101061117 deletes this file's version row.
 update public.event_recipients r
 set comment_id = (select public.event_comment_id(e.type, e.payload) from public.events e where e.id = r.event_id)
 where (r.addressee_kind = 'role' or not r.person_words)

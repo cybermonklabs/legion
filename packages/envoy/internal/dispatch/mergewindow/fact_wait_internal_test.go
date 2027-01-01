@@ -88,3 +88,40 @@ func TestAFactIsMissingFromTheFirstJudgementOfAnUnbrokenRun(t *testing.T) {
 		})
 	}
 }
+
+func TestTheWindowWakesWhenAnOwedReadPassesTheBound(t *testing.T) {
+	t.Parallel()
+	read := time.Unix(1_700_000_000, 0).UTC()
+	now := read.Add(time.Minute)
+	pull := func(number int, owed *time.Time) SnapshotPullRequest {
+		return SnapshotPullRequest{PullRequest: PullRequest{Number: number}, ReadOwedAt: owed}
+	}
+	early, late := read.Add(-5*time.Minute), read.Add(-2*time.Minute)
+	past := now.Add(-GitHubReadBound - time.Second)
+	for _, row := range []struct {
+		name  string
+		pulls []SnapshotPullRequest
+		wake  time.Time
+		since []int
+	}{
+		{name: "no read owed", pulls: []SnapshotPullRequest{pull(1, nil)}, wake: read.Add(GitHubReadBound + time.Nanosecond)},
+		{name: "a read owed since before the window's read", pulls: []SnapshotPullRequest{pull(1, &late)}, wake: late.Add(GitHubReadBound + time.Nanosecond)},
+		{name: "two reads owed", pulls: []SnapshotPullRequest{pull(1, &late), pull(2, &early)}, wake: early.Add(GitHubReadBound + time.Nanosecond)},
+		{name: "a read owed past the bound", pulls: []SnapshotPullRequest{pull(1, &past), pull(2, nil)}, wake: read.Add(GitHubReadBound + time.Nanosecond), since: []int{1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := BuildSnapshot(SnapshotInput{Repo: "o/r", ReadAt: &read, GitHubReadinessCompleteAt: &read, PullRequests: row.pulls}, now)
+			var since []int
+			for _, p := range s.PullRequests {
+				if p.ReadOwedSince != nil {
+					since = append(since, p.Number)
+				}
+			}
+			if got := giveWayAt(s, time.Time{}); s.GiveWay || !got.Equal(row.wake) || !slices.Equal(since, row.since) {
+				t.Errorf("the window gives way %t, wakes at %s, owes reads past the bound of %v; want a wake at %s and %v",
+					s.GiveWay, got, since, row.wake, row.since)
+			}
+		})
+	}
+}

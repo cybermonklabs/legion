@@ -61,6 +61,10 @@ const MergeBotShadowWorkflowForTest = mergeBotShadowWorkflow
 
 type MergeBotStagingCancelV2ForTest = mergeBotStagingCancelV2
 
+var MergeBotStagingDayForTest = mergeBotStagingDay
+
+var MergeBotBuildRunOfForTest = mergeBotBuildRunOf
+
 type MergeBotStagingLeftV2ForTest = mergeBotStagingLeftV2
 
 type MergeBotStagingsV2ForTest = mergeBotStagingsV2

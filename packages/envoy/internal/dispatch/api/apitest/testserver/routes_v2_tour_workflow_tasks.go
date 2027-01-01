@@ -37,10 +37,16 @@ func taskWorkflowTourSteps() []TourStep {
 			project := tour.Project(t)
 			return TourRequest{Path: map[string]string{"key": project}, As: OutageByItsDaemon(t, tour, project, nil).As}
 		}})
+	steps = append(steps, TourStep{Method: http.MethodGet, Pattern: "/agents/{session_id}/task", Internal: true, Status: http.StatusOK,
+		Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+			issue, session := tour.Issue(t), "session-"+uuid.NewString()
+			SeedAgentTask(t, tour, issue, session)
+			return TourRequest{Path: map[string]string{"session_id": session}, As: TaskWorkflowRig{RouteTour: tour, Issue: issue}.Worker(t, session)}
+		}})
 	for _, operation := range []struct{ method, path string }{
 		{http.MethodPost, task + "/take"}, {http.MethodPost, task + "/release/close"},
 		{http.MethodPost, task + "/release/open"}, {http.MethodGet, launch},
-		{http.MethodPut, launch + "/execution"}, {http.MethodPost, launch + "/task-text"},
+		{http.MethodPut, launch + "/execution"},
 	} {
 		missing := TourMissing{Param: "task", Value: "unwritten", Code: apicode.RunReportMissing}
 		onLaunch := strings.HasPrefix(operation.path, launch)
@@ -65,10 +71,6 @@ func taskWorkflowTourSteps() []TourStep {
 					switch operation.path {
 					case launch:
 						request.As, request.Query = worker, url.Values{"task": {"work"}}
-					case launch + "/task-text":
-						request.As = worker
-						text := TaskTextRig{TaskWorkflowRig: rig, Attempt: attempt, Team: team, Binding: binding, Bound: worker}
-						text.Saved(t, "save the toured task's text", worker.Token, map[string]any{"text": "Work.", "plan_id": text.PlanID(t)})
 					default:
 						request.Body = map[string]any{"team_run": team, "binding_id": binding, "execution_model": "anthropic/claude-opus-5-5"}
 					}
