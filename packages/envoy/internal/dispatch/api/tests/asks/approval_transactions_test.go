@@ -227,7 +227,7 @@ func (f approvalTransactionFixture) correctionReceipts(t *testing.T) asking.Appr
 
 func (f approvalTransactionFixture) plantUnsettledSibling(t *testing.T) {
 	t.Helper()
-	peer := apitest.ConnectBrowserPeer(t, f.uses.Docs.(*docs.Service), f.sibling)
+	peer := apitest.ConnectBrowserPeer(t, testserver.DocumentServiceIn(t, f.uses.Docs), f.sibling)
 	stored := apitest.StoredUpdateCount(t, f.db, f.sibling)
 	peer.AppendParagraph(t, "An edit after the reviewed version.")
 	peer.Barrier(t)
