@@ -145,7 +145,6 @@ func (s *Server) readsSessionContent(ctx context.Context, viewer model.Viewer, s
 func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStreamer, sub, sessionID string) string {
 	source := s.Deps.AgentStream
 	queue := newAgentStreamQueue()
-	lost := source.Disconnected()
 	dropped := make(chan struct{})
 	var droppedOnce sync.Once
 	unsubscribe, err := source.Subscribe(sessionID, func(frame agentstream.Frame) {
@@ -161,6 +160,7 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 	var stopRelayOnce sync.Once
 	stopRelay := func() { stopRelayOnce.Do(unsubscribe) }
 	defer stopRelay()
+	lost := source.Disconnected(sessionID)
 	if err := source.Watch(sessionID); err != nil {
 		stopRelay()
 		return s.agentViewFailed(ctx, "tell the session a viewer is attached", err)
