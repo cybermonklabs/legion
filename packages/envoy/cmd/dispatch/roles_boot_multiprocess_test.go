@@ -206,7 +206,7 @@ func rolesBootJobs(set roles.Set) []string {
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
 			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
-			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm:
+			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm, jobSearchPagesWarm:
 			continue
 		}
 		if set&job.roles != 0 {
@@ -642,12 +642,10 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 	p.createProject(t, project, "Pool floors")
 	nc := testnats.Connect(t, natsURL)
 	t.Cleanup(nc.Close)
-	expected := contracts.TopicForms(contracts.DispatchIssueTopicPrefix + project + "-1.issue.created")
-	publication := make(chan *natsgo.Msg, len(expected))
-	for _, subject := range expected {
-		if _, err := nc.ChanSubscribe(subject, publication); err != nil {
-			t.Fatalf("subscribe to %s: %v", subject, err)
-		}
+	subject := contracts.DispatchIssueSubject(project, project+"-1", "issue.created")
+	publication := make(chan *natsgo.Msg, 1)
+	if _, err := nc.ChanSubscribe(subject, publication); err != nil {
+		t.Fatalf("subscribe to %s: %v", subject, err)
 	}
 	if err := nc.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the NATS subscriptions: %v", err)
