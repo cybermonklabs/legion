@@ -2101,17 +2101,6 @@ func TestLeaseK4EleventhAHolderWithoutANameGivesWayToOneClaimByForce(t *testing.
 	h.heardLast(heardHeld, leaseHolder{})
 }
 
-func TestLeaseK4EleventhAnEpochWithoutAnAnswerLetsNoSecondForceFollowALostOne(t *testing.T) {
-	h := newLeaseHand(t)
-	h.claim(true, scriptTime(0))
-	h.blindAt(0, 0.25)
-	h.answered(h.goesAt(5.25, "read"), leaseAnswer{result: "unavailable", wait: 5 * time.Second, epoch: 7}, scriptTime(5.5))
-	claim, _ := h.nextClaim(5.5)
-	if call := h.tried(claim).call; call.mode != "soft" {
-		t.Errorf("after a claim by force whose answer was lost %+v goes for the holder of 7", call)
-	}
-}
-
 func TestLeaseK4EleventhAForceThatCannotGoAtOnceLooksAgain(t *testing.T) {
 	for name, run := range map[string]struct {
 		look leaseAnswer

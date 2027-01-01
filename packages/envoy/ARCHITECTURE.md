@@ -4008,7 +4008,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A call that could not be sent is not among the calls, and holds back only the next try of sending.
 
 - Only a definite answer for the present rights, or a page that ends the epoch it was asked under, changes what a session of `nativeclient` knows of a role: no answer, `unavailable` and an answer that cannot be read change nothing.
-  One thing an `unavailable` can say: the epoch of a holder of whom nobody knows if it still runs or if the session may see it (`findsEpoch`), and a claim by force goes at once and names it, unless the last claim of this wish went by force without an epoch.
+  One thing an `unavailable` can say: the epoch of a holder of whom nobody knows if it still runs or if the session may see it (`findsEpoch`), and a claim by force goes at once and names it.
   A claim by force names the epoch that the look before it gave, also that of a free role, since the service refuses a claim that comes after somebody else has taken the role.
   Where that look finds nobody, the claim goes softly first, since one that names no epoch and is held up on its way would take the role from a session that has got it meanwhile.
   Only the refusal of that soft claim without a name shows that a session which the caller may not see has the role, and then one claim by force goes without an epoch, in that moment or not at all.
