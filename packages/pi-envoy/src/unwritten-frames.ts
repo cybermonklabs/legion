@@ -69,6 +69,7 @@ export interface HandedTurn extends StoppedFrame {
 
 interface UnwrittenTurn extends HandedTurn {
   handedAt: number | undefined;
+  typeAgain: (() => Promise<unknown>) | undefined;
   stop: StopState;
 }
 
@@ -227,6 +228,7 @@ export class UnwrittenFrames {
     this.#turns.set(messageID, {
       ...turn,
       handedAt: turn.via === "text" ? this.#moments : undefined,
+      typeAgain: undefined,
       stop: undefined,
     });
   }
@@ -244,9 +246,11 @@ export class UnwrittenFrames {
     return tagged;
   }
 
-  turnSubmitted(messageID: string): void {
+  turnSubmitted(messageID: string, typeAgain?: () => Promise<unknown>): void {
     const turn = this.#turns.get(messageID);
-    if (turn !== undefined) turn.handedAt = this.#moments;
+    if (turn === undefined) return;
+    turn.handedAt = this.#moments;
+    turn.typeAgain = typeAgain;
   }
 
   async turnStopped(tag: string, save: (turn: HandedTurn) => Promise<void>): Promise<void> {
@@ -453,9 +457,13 @@ export class UnwrittenFrames {
         continue;
       }
       try {
-        const isAsked = givesBack && turn.isCommand !== true;
-        if (isAsked && this.#host.withdraw(messageID, false) === "taken") continue;
-        this.releaseTurn(messageID);
+        const { typeAgain } = turn;
+        const isAsked = givesBack && (turn.isCommand !== true || typeAgain !== undefined);
+        const answer = isAsked ? this.#host.withdraw(messageID, false) : "gone";
+        if (answer === "taken") continue;
+        if (answer === "given-back" && typeAgain !== undefined) {
+          void this.#typeAgain(messageID, turn, typeAgain);
+        } else this.releaseTurn(messageID);
       } catch (error) {
         this.#host.handBackFailed(turn.identity, error);
       }
@@ -569,6 +577,22 @@ export class UnwrittenFrames {
       this.#stopAwaitingWrite(handed);
       throw error;
     }
+  }
+
+  async #typeAgain(
+    messageID: string,
+    turn: UnwrittenTurn,
+    typeAgain: () => Promise<unknown>
+  ): Promise<void> {
+    turn.handedAt = undefined;
+    turn.typeAgain = undefined;
+    try {
+      this.#host.turnWithdrawn(turn.sessionID, messageID);
+      await typeAgain();
+    } catch (error) {
+      this.#host.handBackFailed(turn.identity, error);
+    }
+    turn.handedAt ??= this.#moments;
   }
 
   #tellUnplaced(messageID: string, turn: UnwrittenTurn): Promise<void> {
