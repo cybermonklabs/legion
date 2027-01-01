@@ -1,4 +1,6 @@
 import {
+  Badge,
+  Kbd,
   Listbox,
   ListboxAction,
   ListboxGroup,
@@ -72,6 +74,8 @@ export function Page() {
               {rows.map((row) => (
                 <ListboxRow active={row === hit} key={row} onClick={() => setHit(row)}>
                   {row}
+                  <Badge>issue</Badge>
+                  <Kbd>o</Kbd>
                 </ListboxRow>
               ))}
             </ListboxGroup>

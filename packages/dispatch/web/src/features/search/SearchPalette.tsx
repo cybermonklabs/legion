@@ -225,7 +225,7 @@ function ResultOption({
             wholeText
           />
         ) : (
-          <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
+          <DeletedBody className="mt-1 block text-sm" deleted={deleted} onGrey />
         )}
         {result.ask === undefined ? null : (
           <AskHitStatus

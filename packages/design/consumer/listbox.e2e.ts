@@ -27,7 +27,11 @@ async function groupedRows(page: Page) {
         const reached = [-21, 0, 21].filter((dy) =>
           row.contains(document.elementFromPoint(x, y + dy))
         );
-        return { face: Math.round(box.height), reached: reached.length, row: row.textContent };
+        return {
+          face: Math.round(box.height),
+          reached: reached.length,
+          row: row.firstChild?.textContent,
+        };
       })
     );
 }
@@ -56,8 +60,35 @@ test("with a mouse a grouped list's rows are 28 px, and the chosen one is the ro
   );
   const results = page.getByRole("listbox", { name: "Search results" });
   await results.getByRole("option", { name: "Core" }).click();
-  await expect(results.getByRole("option", { selected: true })).toHaveText(["Core"]);
+  await expect(results.getByRole("option", { selected: true })).toHaveText([/^Core/]);
 });
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`in the ${colorScheme} theme a label and a key cap keep their outline on the chosen row and under the mouse`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme });
+    await open(page, 390);
+    const results = page.getByRole("listbox", { name: "Search results" });
+    await results.getByRole("option", { name: "Core" }).hover();
+    const rows = await results
+      .getByRole("option", { name: /^(Open issue|Core)/ })
+      .evaluateAll((all) =>
+        all.map((row) => ({
+          ground: getComputedStyle(row).backgroundColor,
+          lines: [...row.querySelectorAll("span, kbd")].map(
+            (part) => getComputedStyle(part).borderTopColor
+          ),
+        }))
+      );
+    expect(rows).toHaveLength(2);
+    for (const { ground, lines } of rows) {
+      expect(ground).not.toBe("rgba(0, 0, 0, 0)");
+      expect(lines).toHaveLength(2);
+      expect(lines).not.toContain(ground);
+    }
+  });
+}
 
 test.describe("with a finger", () => {
   test.use({ hasTouch: true });
