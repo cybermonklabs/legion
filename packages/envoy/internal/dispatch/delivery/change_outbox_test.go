@@ -31,7 +31,7 @@ const (
 const (
 	drainStatement    = "select delivery_changes_drain("
 	runJobsWrite      = "insert into delivery_run_jobs ("
-	deployedMark      = "update delivery_pull_requests set deployed_event_at"
+	deployedMark      = "update delivery_pull_requests pr set deployed_event_at"
 	pullRequestLock   = "select pg_advisory_xact_lock(" + store.PullRequestHeadAdvisoryKey + ")"
 	runInsert         = "insert into delivery_runs ("
 	sessionsRead      = "select distinct unnest(sessions) from delivery_pull_requests"

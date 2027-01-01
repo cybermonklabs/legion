@@ -313,6 +313,9 @@ func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest
 	if err := lockRowsAheadOfDeliveries(ctx, tx, []string{pr.Repo}, []int{pr.Number}); err != nil {
 		return err
 	}
+	if err := lockPullRequestRows(ctx, tx, pr.Repo, pr.Number); err != nil {
+		return err
+	}
 	var forgotten bool
 	err := tx.QueryRow(ctx, `
 		insert into delivery_pull_requests (
@@ -359,10 +362,7 @@ func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest
 		pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, pr.IssueKey, sessions, pr.Partial,
 		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo, stale, inputs[6], mergeEventAt,
 	).Scan(&forgotten)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	if forgotten && pr.Attribution != nil {
@@ -371,7 +371,8 @@ func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest
 			return err
 		}
 	}
-	return nil
+	_, err = writeAttributions(ctx, tx, deployOfAnotherMergeQuery, pr.Repo, pr.Number)
+	return err
 }
 
 func nonNil(list []string) []string {
