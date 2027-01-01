@@ -950,27 +950,11 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 		claim = `merge_bot_claimed_issue(h), exists (select from merge_bot_pull_request_claims k
 				where k.repo = h.repo and k.number = h.number and k.body_issue_key <> '')`
 	}
-	// Select current heads in the active lane before looking inside settlements,
-	// since an obsolete settlement can contain malformed evidence.
+	// Each active lane has a unique exact-head settlement. Finish that lookup before
+	// testing freshness because an unrelated settlement can contain malformed evidence.
 	return `
 		with mode as materialized (
 			select serving from ci_lane_serving
-		), open_keys as materialized (
-			select number, head_sha from pull_request_heads
-			where lower(repo) = lower($1) and state = 'open'
-		), candidate as materialized (
-			select c.number, c.head_sha, c.settlement, c.unread, mode.serving
-			from pull_request_window_checks c cross join mode
-			where not mode.serving and c.repo = $1 and exists (
-				select from open_keys h where h.number = c.number and h.head_sha = c.head_sha)
-			union all
-			select c.number, c.head_sha, c.settlement, c.unread, mode.serving
-			from pull_request_event_window_checks c cross join mode
-			where mode.serving and c.repo = $1 and exists (
-				select from open_keys h where h.number = c.number and h.head_sha = c.head_sha)
-		), settled as materialized (
-			select c.number, c.head_sha, c.settlement, c.unread from candidate c
-			where case when c.serving then ci_window_evidence_current($1, c.head_sha, c.settlement) else true end
 		)
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
 			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
@@ -1008,7 +992,18 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 		) f on true
 		left join merge_window_repositories w on w.repo = f.repo
 		cross join mode
-		left join settled c on c.number = h.number and c.head_sha = h.head_sha
+		left join lateral (
+			select head_sha, settlement, unread
+			from (
+				select head_sha, settlement, unread from pull_request_window_checks
+				where not mode.serving and repo = $1 and number = h.number and head_sha = h.head_sha
+				union all
+				select head_sha, settlement, unread from pull_request_event_window_checks
+				where mode.serving and repo = $1 and number = h.number and head_sha = h.head_sha
+				limit 1
+			) selected
+			where case when mode.serving then ci_window_evidence_current($1, head_sha, settlement) else true end
+		) c on true
 		left join pull_request_window_check_first_reads first on first.repo = $1 and first.number = h.number and first.head_sha = c.head_sha
 		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`
 }

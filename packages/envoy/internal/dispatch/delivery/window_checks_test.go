@@ -966,7 +966,7 @@ func TestFirstRequiredCheckStartOfOwnCIAfterCutover(t *testing.T) {
 	expect(2, now)
 }
 
-func TestWindowSnapshotMaterializesSelectedSettlementsOnce(t *testing.T) {
+func TestWindowSnapshotBoundsSettlementWork(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const repo = "acme/widgets"
@@ -1018,7 +1018,8 @@ func TestWindowSnapshotMaterializesSelectedSettlementsOnce(t *testing.T) {
 	}
 	plan := explaintest.OnePlan(t, raw)
 	var touched bool
-	for _, node := range explaintest.Nodes(t, plan) {
+	nodes := explaintest.Nodes(t, plan)
+	for _, node := range nodes {
 		touched = touched || node.Relation == "pull_request_event_window_checks" && node.Rows > 0 && node.Loops > 0
 		if node.Loops > 1 && (node.SubplanName == "CTE candidate" ||
 			node.CTE == "candidate" && strings.Contains(node.Filter, "ci_window_evidence_current")) {
@@ -1029,5 +1030,9 @@ func TestWindowSnapshotMaterializesSelectedSettlementsOnce(t *testing.T) {
 	if !touched {
 		t.Fatalf("the snapshot plan read no event settlements:\n%s", explaintest.Outline(t, plan))
 	}
-	t.Logf("snapshot read %d open heads and materialized the selected settlements once", count)
+	work := explaintest.RowsHandled(nodes)
+	if work > count*100 {
+		t.Fatalf("snapshot read %d open heads and handled %.0f rows, want at most %d:\n%s", count, work, count*100, explaintest.Outline(t, plan))
+	}
+	t.Logf("snapshot read %d open heads and handled %.0f plan rows", count, work)
 }
