@@ -271,6 +271,7 @@ func (w *waits) count(holds func(begun *wait, due time.Time) bool) (waits int) {
 type replica struct {
 	service *catchup.Service
 	clock   *clocktest.Fake
+	list    *clocktest.Fake
 	waits   *waits
 	logs    *logtest.Buffer
 	token   string
@@ -295,8 +296,9 @@ func runReplicaWith(t *testing.T, url string, c *clocktest.Fake, token string) *
 
 func runReplicaSet(t *testing.T, c *clocktest.Fake, settings catchup.Values) *replica {
 	t.Helper()
-	r := &replica{clock: c, waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: settings.TokenFile, ended: make(chan error, 1)}
+	r := &replica{clock: c, list: clocktest.New(time.Now()), waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: settings.TokenFile, ended: make(chan error, 1)}
 	r.service = catchup.New(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits)
+	r.service.ListPrivateBy(r.list)
 	ctx, end := context.WithCancel(context.Background())
 	r.end = end
 	go func() { r.ended <- r.service.Run(ctx) }()

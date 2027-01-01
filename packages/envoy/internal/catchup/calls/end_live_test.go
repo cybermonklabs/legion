@@ -3,15 +3,18 @@
 package calls
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -67,6 +70,27 @@ func TestAnEndReadsBesideTheSignIns(t *testing.T) {
 
 	r.takesEachRead(stores.Change)
 	require.False(t, r.refuses(session, ending(list)).Crowded, "an end waits as a change does")
+}
+
+func TestAProjectThatTurnsPrivateCountsBesideTheSignIns(t *testing.T) {
+	r := startRig(t)
+	const changes, beats = "ses_changes", "ses_beats"
+	r.listsPrivate()
+	list := r.signIn(changes, ownTopic)
+	r.signIn(beats, ownTopic, publicTopic)
+	r.takesEachRead(stores.SignIn)
+	r.put("$KV."+bus.PrivateProjectsBucket+".BETA", []byte("123 committed"))
+	for range 3 {
+		r.listClock.AwaitArmedAt(t, "the next question", r.listClock.Now().Add(time.Second))
+		r.listClock.Advance(time.Second)
+	}
+	testwait.Until(t, "the key to show three seconds later", func() (visible.PrivateList, bool) {
+		got := r.calls.settings.Private.List(testnats.Context(t), r.conn)
+		return got, slices.Equal(got.Projects, []string{"BETA"})
+	})
+	got := r.ask(changes, native.SessionListStatusStored, native.SessionListRequest{Base: &list.SessionListBase, Add: []string{publicTopic}})
+	require.Equal(t, []native.SessionTopicRefusal{{Topic: publicTopic, Reason: native.SessionTopicReasonPrivateProject}}, got.Refused)
+	require.Equal(t, map[string][]string{native.SessionTopicReasonPrivateProject: {publicTopic}}, r.stands(beats).TakenOff)
 }
 
 func TestNoOtherCallWaitsBehindTheSignIns(t *testing.T) {
