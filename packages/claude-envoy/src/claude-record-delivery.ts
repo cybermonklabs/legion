@@ -912,6 +912,7 @@ export interface ClaudeRecordDeliveryOptions {
   readonly waits?: (handled: Promise<unknown>) => void
   readonly markStarted?: (attemptKey: string) => Promise<void>
   readonly runningTurns?: Set<ActiveDelivery>
+  readonly endsOnNative?: (identity: HandledIdentity) => Promise<void> | undefined
 }
 
 type DeliveryMessage = Parameters<ChannelDeliveryPath["enqueue"]>[0]
@@ -1486,7 +1487,8 @@ export function createClaudeRecordDelivery(
       const earlier = [...own, ...left]
       const joined = own.some(isJoined)
       const isRunning = left.some(isJoined)
-      const waits = left.length > 0 || !own.every(isJoined)
+      const onNative = input.endsOnNative?.(identity)
+      const waits = onNative !== undefined || left.length > 0 || !own.every(isJoined)
       const full =
         entry !== undefined &&
         [...people].filter((other) => other.recipient === recipient && other.open()).length >=
@@ -1500,7 +1502,8 @@ export function createClaudeRecordDelivery(
       ) {
         madeSinceStop.add(handledAttemptKey(candidate.id, candidate.attempt))
       }
-      const ahead = earlier.length === 0 ? preparing.then(prepare) : undefined
+      const isFree = onNative === undefined && earlier.length === 0
+      const ahead = isFree ? preparing.then(prepare) : undefined
       if (ahead !== undefined) preparing = ahead.catch(() => undefined)
 
       if (target !== undefined && !isLateQuestion && input.router() !== undefined) {
@@ -1535,7 +1538,7 @@ export function createClaudeRecordDelivery(
         }
         const endMoved = async (): Promise<"done" | "nak"> => {
           if (withdrawn()) return await withdrawalSaved()
-          if (joined) return "nak"
+          if (joined || onNative !== undefined) return "nak"
           if (target.mode === "btw") {
             return (await isUnhandled().catch(() => false))
               ? await refuseMoved({ error: MOVED_BTW_REFUSAL })
@@ -1569,7 +1572,7 @@ export function createClaudeRecordDelivery(
         if (waits) {
           admitted.resolve()
           runtime.endWaitOfLost(identity)
-          await Promise.all(earlier.map((other) => other.settled))
+          await Promise.all([onNative, ...earlier.map((other) => other.settled)])
         }
         let prepared = joined ? undefined : await (ahead ?? prepare())
         for (;;) {

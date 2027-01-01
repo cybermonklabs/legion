@@ -1275,6 +1275,12 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       }
     }
 
+    const holdQueueRemovals = (): (() => void) => {
+      const { removalHold } = holdFiles(queue)
+      writeFileSync(removalHold, "")
+      return () => rmSync(removalHold)
+    }
+
     const holdSideQuestions = (): (() => void) => {
       const { forkHold } = holdFiles(queue)
       writeFileSync(forkHold, "")
@@ -1293,6 +1299,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
 
     return {
       holdQueueReads,
+      holdQueueRemovals,
       holdSideQuestions,
       sideQuestions,
       breakQueueReads,
