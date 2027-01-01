@@ -15,7 +15,7 @@ import {
 } from "react";
 
 import { ApiError, answerAskRequest, api, isSpecFormRefusal } from "../../api/client";
-import { inboxThreadsKey, whoAmIQuery } from "../../api/queries";
+import { inboxKey, inboxThreadsKey, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { holdReadThrough, readWithinBound } from "../../api/read-bound";
 import type {
@@ -31,12 +31,12 @@ import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/f
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
-import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
+import { compareTimestamps } from "../../lib/timestamps";
 import { TIMING_MARK } from "../../lib/timing-contract";
-import { type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
+import { type DraftUpload, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { mayChangeAnswer } from "../ask-body/answer-change";
-import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import {
   type MentionFieldHandle,
@@ -65,6 +65,7 @@ import { markAnswerChange, recordChangeEnd } from "./answer-changes";
 import {
   type AnswerPick,
   type AnswerWords,
+  answerDraft,
   clearAnswerDraft,
   clearAnswerQuestionBack,
   dropAnswerDraft,
@@ -76,12 +77,19 @@ import {
   useAnswerPick,
   useAnswerQuestionBack,
 } from "./answer-drafts";
-import { type AskAnswerFailure, answerFailure, withRefusalReason } from "./answer-failure";
+import {
+  type AskAnswerFailure,
+  answerFailure,
+  QUESTION_CHANGED,
+  withRefusalReason,
+} from "./answer-failure";
 import { formPlaceAtPress } from "./answer-form-press";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { clarificationSubject, keptClarificationText } from "./clarification-write";
-import { emptyDraftRefusal } from "./draft-store";
+import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "./draft-store";
+import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
+import { drawnVersions } from "./held-press-words";
 import { readInboxAfterSend } from "./inbox-read-back";
 import {
   AskAnswerWritesContext,
@@ -93,10 +101,15 @@ import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-la
 import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
+import { clearReplyDraft, useReplyDraftSelected } from "./reply-drafts";
+import { type AskSubmitGuard, useAskSubmitGuard } from "./second-press";
 import { useAskThreadRead } from "./useAskThreadRead";
+import { heldForVersion, type VersionsRead } from "./version-hold";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
+  drawsRequest?: boolean;
+  findingsSend?: string;
   getAskThread: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
@@ -105,10 +118,12 @@ interface UseAskAnswerFormOptions {
   takeInitialChangeFocus?: () => boolean;
   onChangeEnd?: () => void;
   readThread?: boolean;
+  versionsRead?: VersionsRead | undefined;
 }
 
 interface AnswerPress extends AskPress {
   readonly inboxSend: boolean;
+  readonly review: boolean;
   readonly input: AnswerAskInput;
   readonly at: FormRefusalPress;
   readonly questionWords: string;
@@ -147,6 +162,7 @@ export interface AskAnswerForm {
   readonly answerOut: boolean;
   readonly canChangeAnswer: boolean;
   readonly cancelChanging: () => void;
+  readonly clearChoice: () => void;
   readonly changing: boolean;
   readonly choiceShown: boolean;
   readonly clarification: OutstandingAnswerWrite<ClarificationPress>;
@@ -164,6 +180,7 @@ export interface AskAnswerForm {
   readonly mutation: OutstandingAnswerWrite<AnswerPress>;
   readonly otherSelected: boolean;
   readonly pickHeld: boolean;
+  readonly approveRefusal: string | null;
   readonly questionBackOut: boolean;
   readonly questionLabel: () => string;
   readonly questionReads: ReactNode;
@@ -179,20 +196,27 @@ export interface AskAnswerForm {
   readonly sharedDraft: SharedDraft | undefined;
   readonly startChanging: () => void;
   readonly submit: (event: FormEvent<HTMLFormElement>, press?: Event) => void;
-  readonly submitGuard: SubmitGuard;
+  readonly submitGuard: AskSubmitGuard;
   readonly takeChangeFocus: () => boolean;
   readonly takeChoiceFocus: () => boolean;
   readonly takeFormRefusalFocus: (root: Element | null, restoreDisabled: boolean) => boolean;
   readonly toggleOther: () => void;
   readonly threadQuery: UseQueryResult<AskRead, Error>;
   readonly unsettled: string | undefined;
+  readonly unsentAfterAnswer: boolean;
   readonly unsentAnswer: string;
   readonly upload: DraftUpload<string>;
+  readonly versionHold: string | null;
+  readonly versionHeldNow: boolean;
   readonly words: AnswerWords;
 }
 
 function answerSubject(askId: string): string {
   return `answer:${askId}`;
+}
+
+function withStrandedReply(note: string, reply: string): string {
+  return note.trim() === "" ? reply : `${note}\n\n${reply}`;
 }
 
 export function useAnswerWords(words: AnswerWords): string {
@@ -228,6 +252,8 @@ function changeAnswerWords(): AnswerWords {
 
 export function useAskAnswerForm({
   ask,
+  drawsRequest = false,
+  findingsSend,
   getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -236,6 +262,7 @@ export function useAskAnswerForm({
   onChangeEnd,
   readThread = true,
   takeInitialChangeFocus,
+  versionsRead,
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
   const { host: inboxHost, inInbox, onAttach: onFormAttached } = useInboxAskForm();
@@ -259,6 +286,7 @@ export function useAskAnswerForm({
     readonly error: Error;
   } | null>(null);
   const [askChanged, setAskChanged] = useState(false);
+  const [movedRead, setMovedRead] = useState<"reading" | "read" | "missed">("read");
   const [changing, setChanging] = useState(false);
   const [cancelled, setCancelled] = useState(false);
   const [backLanded, setBackLanded] = useState(false);
@@ -305,7 +333,6 @@ export function useAskAnswerForm({
     [formRefusalKey, refusalSurface]
   );
   const initialChangeConsumed = useRef(false);
-  const submitGuard = useSubmitGuard();
   const threadQuery = useAskThreadRead({
     ask,
     enabled: readThread,
@@ -313,6 +340,31 @@ export function useAskAnswerForm({
     initialThread,
     initialThreadUpdatedAt,
   });
+  const threadAsk = threadQuery.data?.ask;
+  const readsThread = askChanged && !drawsRequest;
+  const threadBehind =
+    threadAsk !== undefined &&
+    ask.edited_at !== null &&
+    (threadAsk.edited_at === null || compareTimestamps(ask.edited_at, threadAsk.edited_at) > 0);
+  const displayedAsk =
+    threadAsk !== undefined && ((readsThread && !threadBehind) || threadAsk.state !== "open")
+      ? threadAsk
+      : ask;
+  const askedNow =
+    askChanged && movedRead !== "missed" && !threadBehind
+      ? (threadAsk ?? displayedAsk)
+      : displayedAsk;
+  const versionHold =
+    movedRead === "reading"
+      ? QUESTION_CHANGED
+      : (heldForVersion(askedNow.approval, versionsRead) ??
+        heldForVersion(ask.approval, versionsRead));
+  const submitGuard = useAskSubmitGuard(
+    ask.id,
+    false,
+    versionHold === null ? displayedAsk.edited_at : undefined,
+    drawnVersions(displayedAsk.approval)
+  );
   const edits = threadQuery.data?.edits ?? [];
   const answers = threadQuery.data?.answers ?? [];
   const drawnFor = (press: AskPress) => press.ask.id === ask.id;
@@ -328,6 +380,10 @@ export function useAskAnswerForm({
         : sharedDraftKey({ askId, store: "answer" }),
       ""
     );
+  const holdsOnlySent = (press: AskPress, sent: string) => {
+    const held = (drawnFor(press) ? words.read() : answerDraft(press.ask.id)).trim();
+    return held === "" || held === sent.trim();
+  };
   const question = useQuestionLabel(ask);
   const changeMark = useRef<symbol | null>(null);
   const endChange = (press: WritePress) => {
@@ -359,7 +415,24 @@ export function useAskAnswerForm({
           held: current.held || ownWords(words.read()).trim() !== "",
         }));
       }
-      void queryClient.invalidateQueries({ queryKey: ["ask-thread", targetAsk.id] });
+      const asked = Date.now();
+      if (isCurrent) setMovedRead("reading");
+      const threadKey = ["ask-thread", targetAsk.id];
+      const threadRead = queryClient
+        .invalidateQueries({ queryKey: threadKey })
+        .then(() => (queryClient.getQueryState(threadKey)?.dataUpdatedAt ?? 0) >= asked);
+      const listRead = queryClient.invalidateQueries({ queryKey: inboxKey }).then(() => {
+        const lists = queryClient.getQueryCache().findAll({ queryKey: inboxKey });
+        if (lists.some(({ state }) => state.errorUpdatedAt >= asked)) return "missed";
+        return lists.some(({ state }) => state.dataUpdatedAt >= asked) ? "read" : "none";
+      });
+      const readAfter = (next: "read" | "missed") =>
+        setMovedRead((now) => (now === "reading" || next === "missed" ? next : now));
+      void threadRead.then((landed) => landed && readAfter("read"));
+      void listRead.then((list) => list !== "none" && readAfter(list));
+      void Promise.all([threadRead, listRead]).then(
+        ([landed, list]) => !landed && list === "none" && readAfter("missed")
+      );
       settlePress(at);
     }
     if (
@@ -470,9 +543,11 @@ export function useAskAnswerForm({
         setJustAnswered(updatedAsk);
         if (!changed) setLandedOn(press.ask.id);
       }
-      resetLandedAnswer(press.ask.id);
-      setAnswerTextOf(press.ask.id, "");
-      if (!drawnFor(press) && !changed) dropAnswerDraft(press.ask.id);
+      if (holdsOnlySent(press, press.input.text ?? "")) {
+        resetLandedAnswer(press.ask.id);
+        setAnswerTextOf(press.ask.id, "");
+        if (!drawnFor(press) && !changed) dropAnswerDraft(press.ask.id);
+      }
       if (changed || updatedAsk === null) {
         if (updatedAsk?.answer != null) {
           const changedAnswer = updatedAsk.answer;
@@ -513,13 +588,16 @@ export function useAskAnswerForm({
       for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
       const readBack = holdReadThrough(
         queryClient,
-        askSendReadKey("answer", press.ask.id),
+        askSendReadKey(press.review ? "review" : "answer", press.ask.id),
         readInboxAfterSend(queryClient),
         focus
       );
       if (!changed) {
         if (inboxHost === null) onAnswered?.(press.ask.id);
-        else inboxHost.onAskSendLanded(press, readBack);
+        else if (press.review) {
+          inboxHost.onAskSendHandedOn(press);
+          onAnswered?.(press.ask.id);
+        } else inboxHost.onAskSendLanded(press, readBack);
       }
     },
   });
@@ -544,11 +622,13 @@ export function useAskAnswerForm({
       submitGuard.release();
     },
     onSuccess: (_comment, press, focus) => {
-      resetLandedAnswer(press.ask.id);
-      setAnswerTextOf(press.ask.id, "");
-      if (drawnFor(press)) {
-        setQuestionChoice(false);
-        setBackLanded(true);
+      if (holdsOnlySent(press, press.text)) {
+        resetLandedAnswer(press.ask.id);
+        setAnswerTextOf(press.ask.id, "");
+        if (drawnFor(press)) {
+          setQuestionChoice(false);
+          setBackLanded(true);
+        }
       }
       const drawn = pressWriteOut(focus);
       void readWithinBound(
@@ -562,9 +642,6 @@ export function useAskAnswerForm({
     subject: (press: ClarificationPress) => clarificationSubject(press.ask.id),
   });
 
-  const threadAsk = threadQuery.data?.ask;
-  const displayedAsk =
-    threadAsk !== undefined && (askChanged || threadAsk.state !== "open") ? threadAsk : ask;
   const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersionsOf(displayedAsk));
   const pickedFor = useRef<ApiError | undefined>(undefined);
   useLayoutEffect(() => {
@@ -604,6 +681,19 @@ export function useAskAnswerForm({
       return seed;
     });
   }, [ask.id, keptAnswerBody, offeredOptions]);
+  const openApproval = displayedAsk.kind === "approval" && displayedAsk.state === "open";
+  const strandedReply = useReplyDraftSelected(ask.id, (draft) =>
+    openApproval && !draft.writtenSettled ? draft.text : ""
+  );
+  const strandedReplyKept = useWordsFact(
+    draftWords,
+    (note) => withStrandedReply(note, strandedReply).length <= DRAFT_KEPT_UNITS
+  );
+  useLayoutEffect(() => {
+    if (strandedReply.trim() === "" || !strandedReplyKept) return;
+    if (!clearReplyDraft(ask.id, strandedReply)) return;
+    setAnswerDraft(ask.id, (current) => withStrandedReply(current, strandedReply));
+  }, [ask.id, strandedReply, strandedReplyKept]);
   useEffect(() => {
     if (formRefusal === undefined || !takeFormRefusalReason(formRefusalKey)) return;
     const reason = formRefusal.changesReason ?? "";
@@ -635,6 +725,7 @@ export function useAskAnswerForm({
     mutation.reset();
     setChanging(false);
     setCancelled(true);
+    submitGuard.cancelled();
   };
   useEffect(() => {
     if (!initiallyChanging || initialChangeConsumed.current) return;
@@ -722,11 +813,17 @@ export function useAskAnswerForm({
       draftQuestionBack !== "" &&
       text.trim() === draftQuestionBack.trim()
   );
-  const answerRefusal = holdsFailedQuestionBack
-    ? ASK_FORM_WORDS.refused.question_back
+  const refused = isApproval ? ASK_APPROVAL_WORDS.refused : ASK_FORM_WORDS.refused;
+  const questionBackRefusal = holdsFailedQuestionBack
+    ? refused.question_back
     : holdsDraftQuestionBack
-      ? ASK_FORM_WORDS.refused.question_back_no_retry
-      : (submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer));
+      ? refused.question_back_no_retry
+      : null;
+  const answerRefusal =
+    versionHold ??
+    questionBackRefusal ??
+    submitHint ??
+    (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
     : isApproval && selected.includes("Approve")
@@ -736,7 +833,7 @@ export function useAskAnswerForm({
         : ASK_FORM_WORDS.placeholder.own_words;
   const sendAnswer = (text: string, event?: Event) => {
     if (answerRefusal !== null) return;
-    submitGuard.guard(() => {
+    submitGuard.guard("answer", () => {
       setKeptRefusal(null);
       setFormRefusal(formRefusalKey, undefined);
       const answerSelection = isApproval || hasOptions ? selected : [];
@@ -746,6 +843,7 @@ export function useAskAnswerForm({
         inboxSend: inInbox,
         input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
         questionWords: question.line(),
+        review: inInbox && reasonRequired,
         timing: beginNamedPress(TIMING_MARK.askAnswer, event, displayedAsk.issue_key),
       });
     });
@@ -763,6 +861,15 @@ export function useAskAnswerForm({
     }
     setSelected([label]);
     setOtherSelected(false);
+  };
+
+  const clearChoice = () => {
+    submitGuard.cancelled();
+    setQuestionChoice(false);
+    setSelected([]);
+    setOtherSelected(false);
+    if (mutation.error !== null && mutation.variables !== undefined) mutation.reset();
+    setKeptRefusal(null);
   };
 
   const toggleOther = () => {
@@ -792,7 +899,7 @@ export function useAskAnswerForm({
   const sendClarification = () => {
     if (clarificationRefusal !== null) return;
     const text = words.read();
-    submitGuard.guard(() => {
+    submitGuard.guard("ask back", () => {
       markAnswerQuestionBack(ask.id, text);
       clarification.mutate({ ask, questionWords: question.line(), text });
     });
@@ -819,16 +926,24 @@ export function useAskAnswerForm({
   useEffect(() => {
     if (completed !== null && answerReadAgain) spendAnswer();
   }, [answerReadAgain, completed, spendAnswer]);
+  const answeredText = justAnswered?.answer?.text ?? "";
   const unsentAnswer = useWordsFact(words, (text) =>
-    completed !== null && justAnswered === null ? text : ""
+    completed !== null && (justAnswered === null || text.trim() !== answeredText.trim()) ? text : ""
   );
   const reasonFieldShownBefore = useRef(false);
-  const upload = useDraftUpload((text: string, askId: string) => {
-    const field = askId === ask.id ? (answerFieldRef.current?.textarea() ?? null) : null;
-    appendUploadText(field, words.read(), text, () => {
-      setAnswerTextOf(askId, (current) => appendToDraft(current, text));
-      if (askId === ask.id) setQuestionChoice(false);
-    });
+  const upload = useDraftUploadWithCounter<string>({
+    add: (count, askId) => startDraftUploads(`answer:${askId}`, count),
+    pending: useDraftUploads(`answer:${ask.id}`),
+    settle: (text, askId) => {
+      if (text !== undefined) {
+        const field = askId === ask.id ? (answerFieldRef.current?.textarea() ?? null) : null;
+        appendUploadText(field, words.read(), text, () => {
+          setAnswerTextOf(askId, (current) => appendToDraft(current, text));
+          if (askId === ask.id) setQuestionChoice(false);
+        });
+      }
+      settleDraftUpload(`answer:${askId}`);
+    },
   });
   const tooltips = useTooltips();
   const waitsForRead = !tooltips;
@@ -852,7 +967,13 @@ export function useAskAnswerForm({
     setLanding({ readAfter, write: Math.max(landedWrite, landing.write) });
   }
   const refusing = isSubmitting || awaitingRead;
-  const formNow = { answerRefusal, choice: questionChoice, clarificationRefusal };
+  const formNow = {
+    answerRefusal,
+    approveRefusal: versionHold ?? questionBackRefusal,
+    choice: questionChoice,
+    clarificationRefusal,
+    versionHold,
+  };
   const [heldForm, setHeldForm] = useState<typeof formNow | null>(null);
   const held = refusing ? (heldForm ?? formNow) : null;
   if (held !== heldForm) setHeldForm(held);
@@ -860,13 +981,17 @@ export function useAskAnswerForm({
   if (questionChoice && backLanded) setBackLanded(false);
   const askedBack = useRef(false);
   askedBack.current = !shown.choice && backLanded;
+  const findingsChoice =
+    findingsSend === undefined || reasonRequired
+      ? findingsSend
+      : ASK_APPROVAL_WORDS.request_changes;
   const pressFailure =
-    mutation.error === null || isSpecFormRefusal(mutation.error)
+    mutation.error === null || mutation.variables === undefined || isSpecFormRefusal(mutation.error)
       ? null
-      : answerFailure({ error: mutation.error, method: mutation.method });
+      : answerFailure({ error: mutation.error, method: mutation.method }, findingsChoice);
   const keptFailure =
     keptRefusal !== null && keptRefusal.askId === ask.id
-      ? answerFailure({ error: keptRefusal.error, method: undefined })
+      ? answerFailure({ error: keptRefusal.error, method: undefined }, findingsChoice)
       : null;
   const keptAnswer = mutation.kept;
   const answerMutation =
@@ -876,28 +1001,32 @@ export function useAskAnswerForm({
           ...mutation,
           kept: {
             ...keptAnswer,
-            retry: () => {
-              keptRetryPress.current =
-                pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress(), {
-                  id: keptAnswer.id,
-                  queryClient,
-                }).handOff ?? null;
-              keptAnswer.retry();
-            },
+            retry: () =>
+              submitGuard.press("answer", () => {
+                keptRetryPress.current =
+                  pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress(), {
+                    id: keptAnswer.id,
+                    queryClient,
+                  }).handOff ?? null;
+                keptAnswer.retry();
+              }),
           },
         };
+
+  const keptQuestionBack = clarification.kept;
 
   return {
     answerFailure:
       pressFailure ??
       (formRefusal === undefined
         ? null
-        : answerFailure({ error: formRefusal, method: undefined })) ??
+        : answerFailure({ error: formRefusal, method: undefined }, findingsChoice)) ??
       (keptFailure === null ? null : { ...keptFailure, retryable: false }),
     answerFieldRef,
     answerOut,
     answerPlaceholder,
     answerRefusal: shown.answerRefusal,
+    approveRefusal: shown.approveRefusal,
     answers,
     askChanged,
     askedBack,
@@ -905,7 +1034,16 @@ export function useAskAnswerForm({
     cancelChanging,
     changing,
     choiceShown: shown.choice,
-    clarification,
+    clarification:
+      keptQuestionBack === undefined
+        ? clarification
+        : {
+            ...clarification,
+            kept: {
+              ...keptQuestionBack,
+              retry: () => submitGuard.press("ask back", keptQuestionBack.retry),
+            },
+          },
     clarificationRefusal: shown.clarificationRefusal,
     closedByReader,
     completed,
@@ -927,6 +1065,7 @@ export function useAskAnswerForm({
     requiresReason,
     refusing,
     selectRealOption,
+    clearChoice,
     selected,
     sendAnswer,
     sendClarification,
@@ -941,8 +1080,12 @@ export function useAskAnswerForm({
     toggleOther,
     threadQuery,
     unsettled: inInbox ? inboxHold?.unsettled : undefined,
+    unsentAfterAnswer:
+      completed?.answer != null && (justAnswered !== null || completed.answer.user === viewer),
     unsentAnswer,
     upload,
+    versionHold: shown.versionHold,
+    versionHeldNow: versionHold !== null,
     words,
   };
 }

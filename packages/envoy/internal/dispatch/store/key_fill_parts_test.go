@@ -27,6 +27,7 @@ func openCrowdedBlock(t *testing.T) (*Store, keyFill) {
 	database.locking.Clock = clock
 	changeRow(t, database, `create table crowded_block (id int primary key, fills int not null default 0, padding text);
 		alter table crowded_block alter column padding set storage plain;
+		grant select on crowded_block to dispatch_reader;
 		create function fill_crowded_block(first tid, past tid) returns bigint language plpgsql as $$
 		declare changed bigint;
 		begin
@@ -337,7 +338,7 @@ func TestARowThatRanOutOfTimeGetsItsTablesLongerLimitAndASaveThatWaitsForItSucce
 			}()
 			testwait.Until(t, "the save to wait for the row that the fill holds", func() (waits, met bool) {
 				if err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_stat_activity where $1::int = any(pg_blocking_pids(pid)))`,
-					tx.Conn().PgConn().PID()).Scan(&waits); err != nil {
+					BackendPID(tx)).Scan(&waits); err != nil {
 					t.Fatal(err)
 				}
 				return waits, waits
@@ -369,11 +370,11 @@ func TestARowThatRanOutOfTimeGetsItsTablesLongerLimitAndASaveThatWaitsForItSucce
 
 func TestARowThatAnotherTransactionHoldsGetsNoLongerLimit(t *testing.T) {
 	t.Parallel()
-	const heldFor = 3
+	const heldFor, deadlock = 3, time.Minute
 	database, fill := openCrowdedBlock(t)
-	deadlock := keyFillDeadlockTimeout(t, database)
 	usual := tryLimits{deadlock / 2, deadlock / 4}
 	walk := crowdedBlockWalk(t, database, fill)
+	walk.settings = fmt.Sprintf(`; set local deadlock_timeout = %d`, deadlock.Milliseconds())
 	walk.rowLimit = 2 * deadlock
 	holder, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -386,10 +387,14 @@ func TestARowThatAnotherTransactionHoldsGetsNoLongerLimit(t *testing.T) {
 	run := walk.run
 	var tries []tryLimits
 	walk.run = func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error) {
+		limits := readTryLimits(t, tx)
+		if _, err := tx.Exec(ctx, `set local lock_timeout = '50ms'`); err != nil {
+			return 0, err
+		}
 		if first != "(0,40)" {
 			return run(ctx, tx, first, past)
 		}
-		if tries = append(tries, readTryLimits(t, tx)); len(tries) > heldFor {
+		if tries = append(tries, limits); len(tries) > heldFor {
 			if err := holder.Rollback(ctx); err != nil {
 				return 0, err
 			}

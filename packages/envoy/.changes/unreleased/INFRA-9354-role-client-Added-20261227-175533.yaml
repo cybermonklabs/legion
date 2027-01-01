@@ -3,7 +3,6 @@ body: |-
   `envoybus.RoleService` asks Envoy's role service for Dispatch on a NATS connection of its own. It
   probes on each new connection whether the server admits its reply subscriptions, fails a request
   at once with the server's words where it does not, and publishes each request at most once.
-  Nothing starts it yet.
 time: 2026-12-27T17:55:33Z
 custom:
   Issue: INFRA-9354

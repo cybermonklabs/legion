@@ -267,8 +267,10 @@ func TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration(t *testing.T) 
 				for _, run := range []store.LegacyTaskRun{newest, olderDocs} {
 					requireReason802HistoricalAttempt(t, imported.Attempts, run, true)
 					kept := findImportAttempt(imported.Attempts, run.Record.ID)
-					if len(kept.Launches) != 1 || kept.Launches[0].Placement == nil || kept.Launches[0].Placement.PlaceKey != run.BlockID {
-						t.Fatalf("selected task %s launches = %+v, want placement on original block %s", run.Task, kept.Launches, run.BlockID)
+					wantPlace := report.Placement{Workspace: "issue", PlaceKey: "legion/" + twoGenerationIssue,
+						Repository: run.PRRepo, PullRequest: run.PRNumber, Revision: run.StartCommit}
+					if len(kept.Launches) != 1 || kept.Launches[0].Placement == nil || *kept.Launches[0].Placement != wantPlace {
+						t.Fatalf("selected task %s launches = %+v, want original issue placement %+v", run.Task, kept.Launches, wantPlace)
 					}
 				}
 				for _, run := range olderDefault {
@@ -870,11 +872,139 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 	})
 	t.Run("selected-earlier-pass", func(t *testing.T) {
 		issue, input := produce(t, passed)
-		if attempt := input.Attempts[0]; !attempt.Result || attempt.Decision != "pass" || attempt.Report.Verdict != "pass" {
+		attempt := input.Attempts[0]
+		if !attempt.Result || attempt.Decision != "pass" || attempt.Report.Verdict != "pass" {
 			t.Fatalf("expected the unique earlier pass to be selected by the converter: %+v", attempt)
 		}
-		refuse(t, issue, input)
+		other := input.Plan.Tasks[0]
+		other.ID, other.BlockID = "docs", "b-docs"
+		input.Plan.Tasks = append(input.Plan.Tasks, other)
+		input.CompletedWithoutCommit = append(input.CompletedWithoutCommit, "docs")
+		body, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := client.ImportTaskWorkflow(t.Context(), issue, body)
+		if err != nil || receipt.ID != input.ID || receipt.Plan != input.Plan.ID {
+			t.Fatalf("the original import with carried completion and an earlier pass: receipt %+v, error %v", receipt, err)
+		}
+		replay, err := client.ImportTaskWorkflow(t.Context(), issue, body)
+		if err != nil || replay != receipt {
+			t.Fatalf("the original saved import replay: receipt %+v, error %v, want %+v", replay, err, receipt)
+		}
+		snapshot, err := client.WorkflowSnapshot(t.Context(), issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !completed(snapshot, "docs") || completed(snapshot, "default") || !slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
+			return a.ID == attempt.ID && !a.Current && a.PassStands && !a.Delivered && a.Report != nil &&
+				a.Report.ID == attempt.Report.ID && a.Report.HandoffID == attempt.Report.HandoffID && a.Report.Commit == passed.head &&
+				len(a.Launches) == 1 && a.Launches[0].Retired && a.Launches[0].Session == passed.session
+		}) {
+			t.Fatalf("the earlier pass should stand, with only the independent completion carried: %+v", snapshot)
+		}
 	})
+	for _, tc := range []struct {
+		name   string
+		change func(*report.ResultPullRequest, *report.Placement)
+	}{
+		{"malformed-repository", func(p *report.ResultPullRequest, _ *report.Placement) { p.Repository = "not-a-repository" }},
+		{"different-repository", func(p *report.ResultPullRequest, _ *report.Placement) { p.Repository = "acme/other" }},
+		{"different-number", func(p *report.ResultPullRequest, _ *report.Placement) { p.Number = 43 }},
+		{"missing-launch-repository", func(p *report.ResultPullRequest, l *report.Placement) {
+			p.Repository, l.Repository = "acme/other", ""
+		}},
+		{"missing-launch-number", func(p *report.ResultPullRequest, l *report.Placement) {
+			p.Number, l.PullRequest = 43, 0
+		}},
+		{"padded-repository", func(p *report.ResultPullRequest, _ *report.Placement) { p.Repository = " acme/widgets " }},
+		{"git-suffixed-repository", func(p *report.ResultPullRequest, _ *report.Placement) { p.Repository = "acme/widgets.git" }},
+		{"non-ascii-launch-repository", func(_ *report.ResultPullRequest, l *report.Placement) { l.Repository = "acme/widget\u017f" }},
+	} {
+		t.Run("selected-earlier-pull-"+tc.name, func(t *testing.T) {
+			issue, input := produce(t, passed)
+			attempt := input.Attempts[0]
+			pull, placement := attempt.Report.PullRequest, attempt.Launches[0].Placement
+			originalPull, originalPlacement := *pull, *placement
+			tc.change(pull, placement)
+			receipt, err := send(t, issue, input)
+			var refusal *dispatch.Error
+			if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || refusal.Code != "RUN_REPORT_CONFLICT" {
+				t.Fatalf("expected 409 RUN_REPORT_CONFLICT for report pull %s#%d and launch pull %s#%d, got receipt %+v, error %v",
+					pull.Repository, pull.Number, placement.Repository, placement.PullRequest, receipt, err)
+			}
+			*pull, *placement = originalPull, originalPlacement
+			accept(t, issue, input)
+		})
+	}
+	for _, tc := range []struct {
+		name         string
+		changeLaunch bool
+		standingPull *report.ResultPullRequest
+		conflict     bool
+	}{
+		{name: "different-launch", changeLaunch: true, conflict: true},
+		{name: "different-pull", standingPull: &report.ResultPullRequest{Repository: "acme/widgets", Number: 43}, conflict: true},
+		{name: "non-ascii-repository", standingPull: &report.ResultPullRequest{Repository: "acme/widget\u017f", Number: 41}, conflict: true},
+		{name: "matching-pull", standingPull: &report.ResultPullRequest{Repository: "ACME/Widgets", Number: 41}},
+		{name: "use-the-launch-pull"},
+	} {
+		t.Run("selected-earlier-standing-report-"+tc.name, func(t *testing.T) {
+			issue, input := produce(t, passed)
+			attempt := &input.Attempts[0]
+			launch := attempt.Launches[0]
+			standingID := uuid.NewString()
+			conn, err := pgx.Connect(t.Context(), board.database)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close(context.Background()) })
+			if _, err := conn.Exec(t.Context(), `with prior_launch as (
+				insert into workflow_run_launches
+				(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement, retired)
+				values ($1, $2::uuid, $3, 'default', 'step', 1, 1, $4, $5::uuid, $6, true)
+				returning issue_key, run_id, launch
+			)
+			insert into workflow_run_reports
+			(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, handoff_id, result_pull_request)
+			select $7::uuid, issue_key, run_id, launch, 'Original accepted report', 'pass', $8, '{}', $9::uuid, $10
+			from prior_launch`,
+				issue, attempt.ID, int64(launch.Number), launch.Session, launch.BindingID, launch.Placement,
+				standingID, attempt.Report.Commit, attempt.Report.HandoffID, tc.standingPull); err != nil {
+				t.Fatalf("keep the original standing report and launch: %v", err)
+			}
+			attempt.Report.Summary = ""
+			if tc.changeLaunch {
+				next := launch
+				next.Number++
+				next.BindingID = uuid.NewString()
+				attempt.Launches = append(attempt.Launches, next)
+				attempt.Report.Launch = uint64(next.Number)
+			}
+			if tc.conflict {
+				receipt, err := send(t, issue, input)
+				var refusal *dispatch.Error
+				if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || refusal.Code != "RUN_REPORT_CONFLICT" {
+					t.Fatalf("expected 409 RUN_REPORT_CONFLICT when adopting the standing report, got receipt %+v, error %v", receipt, err)
+				}
+				var state string
+				if err := conn.QueryRow(t.Context(), `select state from workflow_run_reports where id = $1::uuid`, standingID).Scan(&state); err != nil || state != "accepted" {
+					t.Fatalf("the refused import changed the standing report, state %q, error %v", state, err)
+				}
+				return
+			}
+			snapshot := accept(t, issue, input)
+			if !slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
+				return a.ID == attempt.ID && a.PassStands && a.Report != nil && a.Report.ID == standingID &&
+					a.Report.Launch == uint64(launch.Number) && a.Report.Status == report.Applied
+			}) {
+				t.Fatalf("the selected earlier result lost its standing report and launch: %+v", snapshot.Attempts)
+			}
+			if replay, err := send(t, issue, input); err != nil || replay.ID != input.ID || replay.Plan != input.Plan.ID {
+				t.Fatalf("standing-report replay lost the original import receipt: %+v, %v", replay, err)
+			}
+		})
+	}
 	t.Run("unselected-earlier-pass", func(t *testing.T) {
 		issue, input := produce(t, passed, failed)
 		earlier, later := input.Attempts[0], input.Attempts[1]

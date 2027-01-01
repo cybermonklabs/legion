@@ -60,6 +60,7 @@ const (
 	OutboxKindGatewayClass             OutboxKind = "gateway_class"
 	OutboxKindGoalCheckDue             OutboxKind = "goal_check_due"
 	OutboxKindSelectedClaimRefresh     OutboxKind = "selected_claims_refresh"
+	OutboxKindRoleFailure              OutboxKind = "role_failure"
 )
 
 type OutboxLane string
@@ -83,7 +84,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage, OutboxKindReportReturn},
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindGoalCheckDue, OutboxKindReportRead},
-	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution},
+	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution, OutboxKindRoleFailure},
 	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 	LaneWorker:       {OutboxKindWorkerEvent},
 	LaneCorePoint:    {OutboxKindCorePoint},
@@ -107,12 +108,12 @@ func OutboxLanes() []OutboxLane {
 	return slices.Sorted(maps.Keys(laneKinds))
 }
 
-func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
+func HeldByProjectRelease(payload OutboxPayload) bool {
 	switch value := payload.(type) {
 	case SuperviseRequest:
 		return value.Op == "start"
 	case UpdateAsk:
-		return releaseRound == "" || value.Round != releaseRound
+		return true
 	case ControllerNotice:
 		class, _ := ControllerNoticeClass(value.Kind)
 		return class != ClassAlert
@@ -132,6 +133,12 @@ var roleWaitKinds = []OutboxKind{
 
 func (k OutboxKind) WaitsForRole() bool {
 	return slices.Contains(roleWaitKinds, k)
+}
+
+// KeptForRole reports whether a row of kind k is a message about the work of one role that waits an hour for a session
+// to hold it.
+func (k OutboxKind) KeptForRole() bool {
+	return k == OutboxKindHookPrompt || k == OutboxKindPhaseEnded || k == OutboxKindCapPrompt
 }
 
 type LaneKey struct {
@@ -201,7 +208,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "held",
-	"pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
+	"pr-merged", "pr-closed-unmerged", "pull-request-missing", MessageRefusedNotice,
 	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
@@ -214,7 +221,7 @@ var validNoticeKinds = []NoticeKind{
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace", "worker-restarts-stopped",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
-	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice,
+	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice, TreeStalledNotice,
 	HookPromptUndeliveredNotice,
 	ClosedCheckFailedNotice,
 	OwnerStepNotice, VerificationBranchEntryNotice,
@@ -226,17 +233,10 @@ const VerificationBranchEntryNotice NoticeKind = "verification-branch-entry"
 var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested"}
 
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
-	TriageNotice:                   ClassWake,
-	SlotFreeNotice:                 ClassWake,
-	TodoNotice:                     ClassWake,
 	TickNotice:                     ClassWake,
-	ParkedDecisionNotice:           ClassWake,
-	ProjectPausedNotice:            ClassWake,
-	ProjectResumedNotice:           ClassWake,
 	PodWaitHeldNotice:              ClassWake,
-	ArchitectStalledNotice:         ClassWake,
 	TreeStalledNotice:              ClassWake,
-	IntakeGaveUpNotice:             ClassWake,
+	ArchitectStalledNotice:         ClassWake,
 	CoreObligationControllerNotice: ClassWake,
 	"worker-died":                  ClassWake,
 	UpdateStalledNotice:            ClassWake,
@@ -331,10 +331,7 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		}
 		payload = value
 	case OutboxKindNotice:
-		value := struct {
-			Notice
-			Proof *ClosedChildNoticeProof `json:"closed_child,omitempty"`
-		}{}
+		value := StoredNotice{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
@@ -542,6 +539,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindTaskLaunchExecution:
 		value := TaskLaunchExecution{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindRoleFailure:
+		value := RoleFailure{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

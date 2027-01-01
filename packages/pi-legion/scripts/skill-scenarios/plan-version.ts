@@ -65,7 +65,7 @@ async function dispatchRead<T>(url: string, route: string, schema: z.ZodType<T>)
   return parsed.data;
 }
 
-const documentRoute = (artifactId: string) => `/api/v1/artifacts/${encodeURIComponent(artifactId)}`;
+const documentRoute = (artifactId: string) => `/api/v2/artifacts/${encodeURIComponent(artifactId)}`;
 
 async function versionAsked(
   url: string,
@@ -73,7 +73,7 @@ async function versionAsked(
   asked: number,
   latest: number
 ): Promise<PlanRequest> {
-  const route = `${documentRoute(artifactId)}/versions/${asked}?blocks=true`;
+  const route = `${documentRoute(artifactId)}/versions/${asked}?include=blocks`;
   const cut = cutBlocks(await dispatchRead(url, route, DispatchVersion), asked);
   if ("error" in cut) throw new Error(`version ${asked} of ${artifactId}: ${cut.error}`);
   return PlanRequest.parse({
