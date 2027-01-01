@@ -143,7 +143,12 @@ func TestVerifiedCloseRequiresBuildCoverageForEachDelivery(t *testing.T) {
 						rig.Record(t, "k1", "pass", earlier)
 						verdict = "fail"
 					}
-					rig.Record(t, "k1", verdict, result)
+					recorded := apitest.DecodeBody[struct{ Result struct{ ID string } }](t,
+						apitest.WantStatus(t, "record the result", testserver.RecordResult(t, rig.Handler, rig.Issue,
+							apitest.ResultBody("k1", verdict, result, nil)), http.StatusCreated))
+					if recorded.Result.ID == "" {
+						t.Fatal("the recorded check has no result ID")
+					}
 					if tc.live {
 						rig.PassStands(t, "k1", model.PassStandsYes)
 						testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
@@ -162,6 +167,8 @@ func TestVerifiedCloseRequiresBuildCoverageForEachDelivery(t *testing.T) {
 					}
 					if tc.fails {
 						want = apicode.CloseCheckFailed
+						earlierDelivery.ResultID, laterDelivery.ResultID = recorded.Result.ID, recorded.Result.ID
+						subjects[0] = earlierDelivery
 						subjects = append(subjects, laterDelivery)
 					}
 					testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), want, "k1")
@@ -184,8 +191,24 @@ func TestVerifiedCloseRequiresBuildCoverageForEachDelivery(t *testing.T) {
 						if compareCalls.Load() == 0 {
 							t.Fatal("the configured failure of the containment read did not run")
 						}
+						route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
+							Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.Issue + "/close",
+						}})
+						projection := func() *http.Request {
+							request := rig.Request(t, route, testserver.TourRequest{As: rig.Daemon}, "")
+							request.URL.RawQuery = "verification=" + recorded.Result.ID
+							return request
+						}
+						apitest.WantStatus(t, "retry unread verification coverage", rig.Serve(projection()), http.StatusInternalServerError)
 						apitest.SeedExec(t, rig.Database, "the recovered containment proof", `insert into commit_holds
 							(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`, apitest.CloseRepo, later, earlier)
+						recovered := apitest.DecodeBody[struct {
+							Verification issuekit.IssueCloseVerification
+						}](t,
+							apitest.WantStatus(t, "read recovered verification coverage", rig.Serve(projection()), http.StatusOK))
+						if len(recovered.Verification.Deliveries) != 2 {
+							t.Fatalf("recovered coverage: %+v, want both deliveries", recovered.Verification)
+						}
 						testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 					}
 				})

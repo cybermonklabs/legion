@@ -229,6 +229,220 @@ func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
 	}
 }
 
+func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const project, repo, first, second = "LEGION", "acme/widgets", "merge-smoke", "merge-storage"
+	merge := fmt.Sprintf("%040x", 1000)
+	laterMerge := fmt.Sprintf("%040x", 1001)
+	unmerged := fmt.Sprintf("%040x", 42)
+	github := newDoneByChecksGitHub(t)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{github: github.url})
+	issue := createScratchDispatchIssue(t, board.base, "legion")
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"default_repository": repo}, nil)
+	setDispatchStatus(t, board.base, issue, "in_progress")
+	github.open(42, claim.IssueBranch(issue), unmerged)
+	github.merge(42, merge)
+	failedBuild := github.commitOnMain(fmt.Sprintf("%040x", 1044))
+	repairedBuild := github.commitOnMain(fmt.Sprintf("%040x", 1045))
+	repeatedFailureBuild := github.commitOnMain(fmt.Sprintf("%040x", 1047))
+	secondRepairBuild := github.commitOnMain(fmt.Sprintf("%040x", 1048))
+	github.open(43, claim.IssueBranch(issue), fmt.Sprintf("%040x", 43))
+	github.merge(43, laterMerge)
+	retainedBuild := github.commitOnMain(fmt.Sprintf("%040x", 1046))
+	recordScratchProtectedMerges(t, board.database, scratchProtectedMerge{issue: issue}, scratchProtectedMerge{issue: issue})
+	token := mustClaimToken(t, issue, claim.RoleArchitect)
+	mail := newRealServiceRigFor(t, project, nil, string(token))
+	session, epoch := mail.claims(t, string(token))
+	conn := mail.daemon(t, tokenAccount, true)
+	service, err := notify.NewRoleService(project, func() *nats.Conn { return conn })
+	if err != nil {
+		t.Fatal(err)
+	}
+	publisher := notify.BySide(service, notify.New(mail.listener.url, mail.listener.bearer))
+	st := openOutboxStore(t, isolatedOutboxPool(t))
+	pool, records := st.Pool(), record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{
+		Key: issue, Project: project, Tree: issue, Title: issue, Repo: repo, GitHubRepo: repo, DefaultBranch: "main",
+		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Phase: phase.Verifying, Rank: "U",
+	})
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, issue, supervise.StateWorking, session)
+	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+	if err := client.PutRoleHolders(ctx, issue, []dispatch.RoleHolder{{Role: string(claim.RoleArchitect), Session: session, Claim: string(token)}}); err != nil {
+		t.Fatalf("publish the architect's role: %v", err)
+	}
+	signed := &provenSessionsRun{stepRecordsRig: &stepRecordsRig{liveProof: liveProof{t: t, cfg: config.Config{Project: project}}, dispatch: board}}
+	engine := func() *workflow.Engine {
+		return workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	}
+	runner := func() *outbox {
+		return &outbox{pool: pool, records: records, project: "legion", dispatchProject: project, supervisor: sup,
+			notices: publisher, dispatch: client, closeState: client.ReadCloseState, log: quietLogger(),
+			now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	}
+	recordResult := func(check, verdict, commit string) intake.IssueHint {
+		t.Helper()
+		before, err := client.ReadCloseState(ctx, issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, answer := signed.provenAs(session, http.MethodPost, "/api/v2/issues/"+issue+"/results",
+			map[string]any{"check": check, "verdict": verdict, "commit": commit, "observed": "The approved procedure ran on the named build.",
+				"negative_control": "Remove the storage round-trip and verify that the build no longer returns the stored widgets."})
+		var recorded struct {
+			Result struct{ ID, Role string }
+		}
+		if status != http.StatusCreated || json.Unmarshal(answer, &recorded) != nil || recorded.Result.ID == "" || recorded.Result.Role != "architect" {
+			t.Fatalf("the signed %s of %s by %s at %s answered %d %s", verdict, check, session, commit, status, answer)
+		}
+		events, err := client.EventsAfter(ctx, issue, before.Revision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range events {
+			var event dispatch.Event
+			var payload struct {
+				Result string `json:"result_id"`
+			}
+			if json.Unmarshal(raw, &event) != nil || event.Type != "result.recorded" ||
+				json.Unmarshal(event.Payload, &payload) != nil || payload.Result != recorded.Result.ID {
+				continue
+			}
+			if event.Actor.ID != session || !event.Actor.Proven {
+				t.Fatalf("stored result %s has actor %+v, want the proved architect %s", payload.Result, event.Actor, session)
+			}
+			return intake.IssueHint{Issue: issue, Event: event.ID, Revision: event.Seq, Kind: event.Type}
+		}
+		t.Fatalf("Dispatch recorded result %s without publishing its fact", recorded.Result.ID)
+		return intake.IssueHint{}
+	}
+	apply := func(fact intake.Fact, id string) {
+		t.Helper()
+		if result, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, engine()); err != nil || result.Refusal != nil {
+			t.Fatalf("apply %s: %+v, %v", id, result, err)
+		}
+	}
+	applyResult := func(hint intake.IssueHint) {
+		t.Helper()
+		fact, err := intake.ReadTaskIssueFact(ctx, client.IssueEvent, hint)
+		if err != nil {
+			t.Fatalf("decode stored result event %d: %v", hint.Event, err)
+		}
+		if result, err := intake.ApplyFact(ctx, pool, "direct-verification-result", intake.DispatchEventID(hint.Event), fact, engine()); err != nil || result.Refusal != nil {
+			t.Fatalf("apply stored result event %d: %+v, %v", hint.Event, result, err)
+		}
+	}
+	retained := func(label string, pull int, commit string, boot int64) {
+		t.Helper()
+		opened := time.Now().UTC().Add(-time.Hour)
+		putProductionCheck(t, pool, records, record.ProductionCheck{
+			Issue: issue, Project: project, Tree: issue, Repo: repo, Number: pull, MergeSHA: commit,
+			Role: claim.RoleTester, OpenedAt: opened, BoundAt: opened.Add(2 * time.Hour), Looks: 1, Generation: 1, OpenedGeneration: 1,
+		})
+		apply(intake.DaemonBooted{Boot: boot}, label)
+		if check := readProductionCheck(t, pool, records, issue); check.Open() || check.Outcome != record.CheckNotRun {
+			t.Fatalf("the boot did not finish retained production for %s#%d: %+v", repo, pull, check)
+		}
+	}
+	reason := func(pull int, commit, check string) string {
+		return fmt.Sprintf("%s#%d at %s still needs a passing result for %s.", repo, pull, commit, check)
+	}
+	var after uint64
+	await := func(label string, expected ...string) {
+		t.Helper()
+		r := runner()
+		for range 2 {
+			if err := r.RunOnce(ctx); err != nil {
+				t.Fatalf("deliver notices after %s: %v", label, err)
+			}
+		}
+		barrier := "after " + label
+		if sent, err := publisher.Publish(ctx, notify.RoleTopicPrefix+string(token), barrier, nil, "check-notice-"+label); err != nil || sent.Holder != session {
+			t.Fatalf("send barrier to %s: %+v, %v", session, sent, err)
+		}
+		request, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{
+			HeldRole: native.HeldRole{Role: string(token), Project: project, HolderEpoch: epoch}, After: after})
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := native.DecodeRoleCatchupAnswer(mail.calls(t, session, native.RoleCallVerbCatchup, request))
+		if err != nil || page.Result != native.RoleCatchupResultPage || page.More || page.GapAt != 0 || len(page.Copies) == 0 {
+			t.Fatalf("read %s's mailbox after %s: %+v, %v", session, label, page, err)
+		}
+		var reasons []string
+		barrierSeen := false
+		for i, copy := range page.Copies {
+			var envelope idleRigEnvelope
+			if err := json.Unmarshal([]byte(copy.Body), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			if i == len(page.Copies)-1 && envelope.PayloadSummary == barrier {
+				barrierSeen = true
+				break
+			}
+			var notice record.Notice
+			if err := json.Unmarshal([]byte(envelope.Payload), &notice); err != nil || notice.Kind != "production-verification-ended" {
+				t.Fatalf("unexpected notice in %s's mailbox after %s: %v %s", session, label, err, copy.Body)
+			}
+			reasons = append(reasons, notice.Reason)
+		}
+		if !barrierSeen {
+			t.Fatalf("%s's mailbox did not contain the barrier after %s", session, label)
+		}
+		after = page.Next
+		if !slices.Equal(reasons, expected) {
+			close, err := client.ReadVerificationCloseState(ctx, issue, "")
+			_, results := signed.provenAs(session, http.MethodGet, "/api/v2/issues/"+issue+"/checks", nil)
+			t.Fatalf("%s's mailbox after %s has %d notices %q, want %d notices %q. Dispatch's deliveries: %+v (%v). Results: %s",
+				session, label, len(reasons), reasons, len(expected), expected, close.Verification, err, results)
+		}
+		t.Logf("%s after %s received %d notices %q", session, label, len(reasons), reasons)
+	}
+
+	retained("boot-without-required-checks", 42, merge, 1)
+	await("no-required-checks")
+	fixture := &personHandoverRig{t: t, baseURL: board.base}
+	document := fixture.uploadDocument(issue, "verification.md", fmt.Sprintf(
+		":::check{#%s when=\"after_merge\"}\nVerify the smoke path on the build.\n:::\n\n:::check{#%s when=\"after_merge\"}\nVerify storage on the build.\n:::\n", first, second))
+	fixture.approve(document)
+	applyResult(recordResult(second, "pass", unmerged))
+	await("unmerged-build")
+	passed := recordResult(first, "pass", merge)
+	applyResult(passed)
+	apply(intake.DaemonBooted{Boot: 2}, "boot-before-first-receipt")
+	applyResult(passed)
+	await("first-pass", reason(42, merge, second))
+	applyResult(passed)
+	await("replay-after-restart")
+	applyResult(recordResult(first, "pass", merge))
+	await("same-outstanding-list")
+	applyResult(recordResult(second, "pass", merge))
+	await("last-pass")
+	failed := recordResult(second, "fail", failedBuild)
+	applyResult(failed)
+	await("failure-after-all-passed", reason(42, merge, second))
+	applyResult(failed)
+	await("replayed-failure")
+	applyResult(recordResult(second, "pass", repairedBuild))
+	applyResult(recordResult(second, "fail", repeatedFailureBuild))
+	await("pass-and-failure-before-the-outbox-drains", reason(42, merge, second))
+	applyResult(recordResult(second, "pass", secondRepairBuild))
+	await("earlier-delivery-repaired")
+	applyResult(recordResult(first, "pass", laterMerge))
+	await("later-delivery", reason(43, laterMerge, second))
+	applyResult(recordResult(second, "pass", laterMerge))
+	await("later-delivery-complete")
+	recordResult(second, "fail", retainedBuild)
+	retained("boot-with-retained-production", 43, laterMerge, 3)
+	await("retained-production-ended", reason(43, laterMerge, second))
+	apply(intake.DaemonBooted{Boot: 4}, "boot-after-retained-production")
+	await("retained-production-restart")
+	if state, err := client.ReadCloseState(ctx, issue); err != nil || state.State != "open" || state.Request != nil {
+		t.Fatalf("the architect's notices must arrive before a close request: %+v, %v", state, err)
+	}
+}
+
 func TestTheDaemonsCloseRequestIsAskedAgainOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

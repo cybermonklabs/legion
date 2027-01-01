@@ -144,3 +144,14 @@ type CheckBound struct {
 }
 
 func (CheckBound) OutboxKind() OutboxKind { return OutboxKindCheckBound }
+
+type OutstandingDeliveryCheckRead struct {
+	Result      string `json:"result,omitempty"`
+	Repository  string `json:"repository,omitempty"`
+	PullRequest int    `json:"pullRequest,omitempty"`
+	MergeCommit string `json:"mergeCommit,omitempty"`
+}
+
+func (OutstandingDeliveryCheckRead) OutboxKind() OutboxKind {
+	return OutboxKindOutstandingDeliveryCheckRead
+}

@@ -219,8 +219,14 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.CheckBound:
 		return e.checkBound(ctx, tx, fact)
 	case intake.DispatchResultChanged:
-		// A result reopens and starts no production look (SAMI-1).
-		return intake.Result{}, nil
+		if !fact.DirectVerification || !fact.RecordsOwnCheck() || fact.ResultID == "" {
+			return intake.Result{}, nil
+		}
+		issue, err := e.store.Issue(ctx, tx, fact.Key)
+		if err != nil || issue == nil || issue.Project != e.cfg.Project || record.OutOfWorkflow(issue.Status) {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.enqueue(ctx, tx, fact.Key, record.OutstandingDeliveryCheckRead{Result: fact.ResultID})
 	case intake.RetroReport:
 		return e.retroReported(ctx, tx, fact)
 	case intake.ListenerWake:

@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/components/schemas/IssueOutstandingCheck"
+      },
+      "type": "array"
+    },
+    "merge_commit": {
+      "type": "string"
+    },
+    "pull_request": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "repository": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repository",
+    "merge_commit",
+    "checks"
+  ],
+  "type": "object"
+}

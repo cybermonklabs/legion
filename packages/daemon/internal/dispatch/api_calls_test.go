@@ -361,6 +361,12 @@ var documentedCalls = map[string]documentedCall{
 		},
 		routes: []string{"GET /api/v2/issues/{key}/close"},
 	},
+	"ReadVerificationCloseState": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.ReadVerificationCloseState(ctx, callIssue, callUUID))
+		},
+		routes: []string{"GET /api/v2/issues/{key}/close"},
+	},
 	"FoldCloseSequence": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			_, _, err := c.FoldCloseSequence(ctx, callIssue)
@@ -785,6 +791,14 @@ var fieldExceptions = map[exception]map[string][]string{
 			"WorkflowWaitRead acknowledged_event_id attempt deadline disposition task_key task_wait",
 		},
 		"only an answer at a past time leaves it out, and the daemon asks for none": {"ArtifactBlock id"},
+		"only a close read that asks for verification returns the projection":       {"IssueCloseState verification"},
+		"only delivery-specific blockers name checks":                               {"IssueCloseBlocker checks"},
+		"Dispatch may know the merge without its pull request": {
+			"IssueCloseCheckDelivery pull_request", "IssueCloseVerificationDelivery pull_request",
+		},
+		"an outstanding check may have no result for the delivery": {
+			"IssueCloseCheckDelivery result_id", "IssueOutstandingCheck result_id",
+		},
 		"one of the two answers of the route has it": {
 			"DeliveryRankDecision|DeliveryRankUnread bands first hidden_inputs holders rank_order rank_revisions read_set unread",
 			"ProjectRankOrderAnswer|ProjectRankOrderUnread keys unread",
@@ -936,9 +950,14 @@ var ownStructs = map[string][]string{
 	},
 	untilExported: {
 		"dispatch.Caller",
+		"dispatch.CloseBlocker",
+		"dispatch.CloseCheck",
+		"dispatch.CloseOutstandingCheck",
 		"dispatch.CloseRecord",
 		"dispatch.CloseRequest",
 		"dispatch.CloseState",
+		"dispatch.CloseVerification",
+		"dispatch.CloseVerificationDelivery",
 		"dispatch.IssuePullRequest",
 		"dispatch.OutsideTaskGrant",
 		"dispatch.PreparedPull",

@@ -693,6 +693,8 @@ type DispatchResultChanged struct {
 	Commit     string    `json:",omitempty"`
 	RecordedAt time.Time `json:",omitzero"`
 	Retracted  bool      `json:",omitempty"`
+
+	DirectVerification bool `json:",omitempty"`
 }
 
 func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }

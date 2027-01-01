@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +20,93 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+func (r *outbox) readOutstandingDeliveryChecks(ctx context.Context, issue string, trigger record.OutstandingDeliveryCheckRead) error {
+	client, ok := r.dispatch.(interface {
+		ReadVerificationCloseState(context.Context, string, string) (dispatch.CloseState, error)
+	})
+	if !ok {
+		return errors.New("Dispatch client cannot read verification deliveries")
+	}
+	state, err := client.ReadVerificationCloseState(ctx, issue, trigger.Result)
+	if err != nil {
+		return fmt.Errorf("read outstanding Verification checks of %s: %w", issue, err)
+	}
+	if state.Issue != issue || state.State != "open" {
+		return nil
+	}
+	if state.Verification == nil {
+		return wait.Errorf("Dispatch has not yet supplied the verification deliveries of %s", issue)
+	}
+	for _, delivery := range state.Verification.Deliveries {
+		if trigger.Result == "" && (delivery.MergeCommit != trigger.MergeCommit ||
+			!strings.EqualFold(delivery.Repository, trigger.Repository) || delivery.PullRequest != trigger.PullRequest) {
+			continue
+		}
+		if err := queueOutstandingDeliveryChecks(ctx, r.pool, r.records, state, delivery, r.now(), r.wake); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *workflowRuntime) tellOutstandingDeliveryChecks(ctx context.Context, state dispatch.CloseState, repository string, pullRequest int, mergeCommit string) error {
+	delivery := dispatch.CloseVerificationDelivery{Repository: repository, PullRequest: pullRequest, MergeCommit: mergeCommit}
+	for _, blocker := range state.Blockers {
+		if blocker.Rule != "CLOSE_CHECK_PENDING" && blocker.Rule != "CLOSE_CHECK_FAILED" {
+			continue
+		}
+		for _, check := range blocker.Checks {
+			if check.MergeCommit == mergeCommit && check.PullRequest == pullRequest && strings.EqualFold(check.Repository, repository) {
+				delivery.Checks = append(delivery.Checks, dispatch.CloseOutstandingCheck{Check: check.Check, ResultID: check.ResultID})
+			}
+		}
+	}
+	return queueOutstandingDeliveryChecks(ctx, w.pool, w.records, state, delivery, w.clockNow(), w.wakeOutbox)
+}
+
+func queueOutstandingDeliveryChecks(ctx context.Context, pool *store.Pool, records record.Store, state dispatch.CloseState,
+	delivery dispatch.CloseVerificationDelivery, now time.Time, wake func(string, record.OutboxKind),
+) error {
+	if state.State != "open" || delivery.Repository == "" || delivery.MergeCommit == "" || len(delivery.Checks) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(delivery.Checks))
+	keys := make([]string, 0, len(delivery.Checks))
+	for _, check := range delivery.Checks {
+		names = append(names, check.Check)
+		keys = append(keys, check.Check+"\x00"+check.ResultID)
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	slices.Sort(keys)
+	const kind = record.ProductionVerificationEndedNotice
+	source := fmt.Sprintf("%s/%s/%s/%d/%s", kind, state.Issue, strings.ToLower(delivery.Repository), delivery.PullRequest, delivery.MergeCommit)
+	mark := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(slices.Compact(keys), "\x00"))))
+	var queued bool
+	err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := records.MarkProcessed(ctx, tx, source, mark)
+		if err != nil || !fresh {
+			return err
+		}
+		pull := delivery.Repository
+		if delivery.PullRequest > 0 {
+			pull = fmt.Sprintf("%s#%d", pull, delivery.PullRequest)
+		}
+		notice := record.Notice{Kind: kind, Role: claim.RoleArchitect,
+			Reason: fmt.Sprintf("%s at %s still needs a passing result for %s.", pull, delivery.MergeCommit, strings.Join(names, ", "))}
+		row, err := record.NewOutboxRow(state.Issue, notice, now)
+		if err != nil {
+			return err
+		}
+		queued = true
+		return records.Enqueue(ctx, tx, row)
+	})
+	if err == nil && queued {
+		wake(state.Issue, record.OutboxKindNotice)
+	}
+	return err
+}
 
 func noticeSummary(kind record.NoticeKind, issue string) string {
 	return string(kind) + noticeSummarySeparator + issue
@@ -283,7 +372,7 @@ func (r *outbox) waitForEarlierNotice(row record.OutboxRow, tree treeSnapshot, a
 
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice ||
-		notice.Kind == record.RefreshHeldNotice {
+		notice.Kind == record.RefreshHeldNotice || notice.Kind == record.ProductionVerificationEndedNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
 	if (record.LaunchesFailing(notice) || record.DiesWithWork(notice)) && issue.Parent != nil {

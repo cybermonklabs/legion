@@ -781,6 +781,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Commit         string `json:"commit_sha"`
 			CheckIssue     string `json:"check_issue"`
 			RecordingIssue string `json:"issue"`
+			Role           string `json:"role"`
+			When           string `json:"when"`
 		}
 		if err := json.Unmarshal(event.Payload, &result); err != nil {
 			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
@@ -798,6 +800,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 				*unread = append(*unread, "result.recorded has no verdict")
 			}
 			changed.Verdict = result.Verdict
+			changed.DirectVerification = event.Actor.Proven && event.Actor.Kind == "session" && result.Role == string(claim.RoleArchitect) &&
+				(result.When == dispatch.CheckAfterMerge || result.When == dispatch.CheckDefaultBranch)
 		}
 		return changed, nil
 	default:
