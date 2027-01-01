@@ -442,8 +442,8 @@ var ServerReadIssueWorkflowForTest = func(apiMoveServer *server, arg0 apiMoveCon
 	return (&apidelivery.Server{Server: apiMoveServer.Server}).ReadIssueWorkflow(arg0, arg1)
 }
 
-var ServerReadPrioritiesForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 []string, arg2 bool) (displaymodel.Priorities, int, error) {
-	return (&apiissues.Server{Server: apiMoveServer.Server}).ReadPriorities(arg0, arg1, arg2)
+var ServerReadPrioritiesForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveHttp.ResponseWriter, arg2 []string, arg3 bool) (displaymodel.Priorities, int, error) {
+	return (&apiissues.Server{Server: apiMoveServer.Server}).ReadPriorities(arg0, arg1, arg2, arg3)
 }
 
 func ServerReadWorkersForTest(v *server) *duty.Work { return &v.ReadWorkers }
