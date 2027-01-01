@@ -106,7 +106,7 @@ def _data_faults(name, data, files, tests, named):
             label = native.package_relative_label(item)
             if str(label) in reviewed:
                 continue
-            path = label.name if label.repo_name == "" and label.package == native.package_name() else None
+            path = label.name if label.repo_name == """x""" and label.package == native.package_name() else None
         if path != None and native.existing_rule(path) != None:
             faults.append("%s has %s in its data, which names a rule of this package" % (name, item))
         elif path not in files:
