@@ -53,15 +53,14 @@ func Follow(ctx context.Context, u *Unsent, lock store.OwnerLock, id, session st
 	if err != nil {
 		return Following{}, err
 	}
-	plan := plannedFollow{
-		askID: row.ask.ID, sessionID: session, who: who, at: at,
-		marks: row.named && !row.held && graphstore.AddressFits(session), since: row.since,
-	}
 	following := row.following(u, session, who, true)
-	following.Changed = !row.held
+	following.Changed = !row.held && graphstore.AddressFits(session)
+	if !following.Changed {
+		return following, nil
+	}
 	return following, u.queue(ctx, func(b *store.WriteBatch) error {
 		var err error
-		*following.facts, err = plan.queue(b)
+		*following.facts, err = queueFollow(b, row.ask.ID, who, session, at, row.now)
 		return err
 	})
 }
@@ -83,17 +82,14 @@ func Unfollow(ctx context.Context, u *Unsent, lock store.OwnerLock, id, session 
 	}
 	following := row.following(u, session, who, false)
 	following.facts.Tuples = []graphstore.UncausedTuple{{Tuple: followChange(row.ask.ID, session, false, who, at, graphstore.NoEvent)}}
-	return following, u.queue(ctx, func(b *store.WriteBatch) error {
-		b.Queue(fmt.Sprintf("unfollow ask %q", id), `delete from ask_followers where ask_id = $1 and session_id = $2`, row.ask.ID, session)
-		return nil
-	})
+	return following, nil
 }
 
 type followerRow struct {
-	ask         Ask
-	scope       *string
-	named, held bool
-	since       time.Time
+	ask   Ask
+	scope *string
+	held  bool
+	now   time.Time
 }
 
 func (r followerRow) following(u *Unsent, session string, who model.Actor, follows bool) Following {
@@ -111,13 +107,12 @@ func (u *Unsent) follower(ctx context.Context, lock store.OwnerLock, id, session
 	var row followerRow
 	if err := u.writes.Tx().QueryRow(ctx, `
 		select a.id::text, a.issue_key, a.artifact_id::text, `+refs.AskScopeColumn("a", "sp")+`::text,
-		       exists (select 1 from graph_nodes node where node.kind = $3 and node.id = a.id::text),
-		       f.ask_id is not null, coalesce(f.since, now())
+		       f.ask_id is not null, now()
 		from asks a
 		`+refs.AskScopeJoin("a", "sp")+`
 		left join ask_follows f on f.ask_id = a.id and f.session_id = $2
 		where a.id = $1::uuid
-	`, id, session, graphstore.KindAsk).Scan(&row.ask.ID, &row.ask.IssueKey, &row.ask.ArtifactID, &row.scope, &row.named, &row.held, &row.since); err != nil {
+	`, id, session).Scan(&row.ask.ID, &row.ask.IssueKey, &row.ask.ArtifactID, &row.scope, &row.held, &row.now); err != nil {
 		return followerRow{}, fmt.Errorf("read the follow of ask %q: %w", id, err)
 	}
 	if err := lock.Covers(u.writes.Tx(), ownerOf(row.ask)); err != nil {
@@ -126,57 +121,16 @@ func (u *Unsent) follower(ctx context.Context, lock store.OwnerLock, id, session
 	return row, nil
 }
 
-type plannedFollow struct {
-	askID, sessionID string
-	who              model.Actor
-	at               time.Time
-	marks            bool
-	since            time.Time
-}
-
-func planFollowNewAsk(askID string, author model.Actor, at time.Time) plannedFollow {
-	if author.Kind != "session" || author.ID == "" {
-		return plannedFollow{}
+func queueFollow(b *store.WriteBatch, askID string, who model.Actor, session string, at, since time.Time) (graphstore.Uncaused, error) {
+	arms, params, facts, err := graphstore.WriteArmsUncaused(1,
+		[]graphstore.Node{graphstore.SessionNode(session, who, at, graphstore.NoEvent)})
+	if err != nil {
+		return graphstore.Uncaused{}, fmt.Errorf("follow ask %q: %w", askID, err)
 	}
-	return plannedFollow{
-		askID: askID, sessionID: author.ID, who: author, at: at,
-		marks: graphstore.AddressFits(author.ID), since: at,
-	}
-}
-
-func (p plannedFollow) queue(b *store.WriteBatch) (graphstore.Uncaused, error) {
-	if p.sessionID == "" {
-		return graphstore.Uncaused{}, nil
-	}
-	var facts graphstore.Uncaused
-	fits := graphstore.AddressFits(p.sessionID)
-	if fits {
-		session := []graphstore.Node{graphstore.SessionNode(p.sessionID, p.who, p.at, graphstore.NoEvent)}
-		arms, params, stated, err := graphstore.WriteArmsUncaused(1, session)
-		if err != nil {
-			return graphstore.Uncaused{}, fmt.Errorf("follow ask %q: %w", p.askID, err)
-		}
-		facts = stated
-		store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) {
-			b.Queue(fmt.Sprintf("record the session that follows ask %q", p.askID), "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
-		})
-	}
-	b.Queue(fmt.Sprintf("follow ask %q", p.askID), `
-		insert into ask_followers (ask_id, session_id, node_kind, node_address, since)
-		values ($1, $2,
-			(select node.kind from graph_nodes node where $4 and node.kind = $3 and node.id = $1::uuid::text),
-			(select node.id from graph_nodes node where $4 and node.kind = $3 and node.id = $1::uuid::text),
-			$5)
-		on conflict (ask_id, session_id) do update
-			set node_kind = excluded.node_kind, node_address = excluded.node_address, since = excluded.since
-			where (ask_followers.node_kind, ask_followers.node_address, ask_followers.since)
-				is distinct from (excluded.node_kind, excluded.node_address, excluded.since)`,
-		p.askID, p.sessionID, graphstore.KindAsk, fits, p.since)
-	if p.marks {
-		facts.Tuples = append(facts.Tuples, graphstore.UncausedTuple{
-			Tuple: followChange(p.askID, p.sessionID, true, p.who, p.since, graphstore.NoEvent),
-		})
-	}
+	store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) {
+		b.Queue(fmt.Sprintf("record the session that follows ask %q", askID), "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
+	})
+	facts.Tuples = []graphstore.UncausedTuple{{Tuple: followChange(askID, session, true, who, since, graphstore.NoEvent)}}
 	return facts, nil
 }
 

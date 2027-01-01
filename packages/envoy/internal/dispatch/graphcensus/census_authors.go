@@ -205,7 +205,9 @@ var goneRunsAuthored = currentAuthors(`held.kind = '` + graphstore.KindInteracti
 // decision) writes the keeper's node beside it, and a person whose only act is a Keep is held to
 // that node by it alone. So is every person an ask's answered_by or decided_by ever named
 // (answeredHistory): a person whose answer a reopen took off the row is still the person that
-// answer named.
+// answer named. And so is every session an ask's followed_by ever named (followedHistory): a
+// session that follows by renewing another session's request for approval has no event of its own
+// that names it a follower, so the tie is the only record that it owes a node.
 //
 // The census reads it once for its run (readStoredAuthors) and binds what it read into the names
 // of the person and session kinds (censusAuthors), so its two reads of the log cost one statement
@@ -231,7 +233,9 @@ var storedAuthors = `
 	union all
 	` + writtenHistory + `
 	union all
-	` + answeredHistory
+	` + answeredHistory + `
+	union all
+	` + followedHistory
 
 // censusAuthors is storedAuthors as the census binds it into the names of the person and session
 // kinds, the kinds, ids and times readStoredAuthors read as $1, $2 and $3 (projection.authored),
@@ -253,6 +257,19 @@ var answeredHistory = `select answered.kind, answered.id, answered.made_at from 
 			where t.to_kind = answered.kind and t.to_kind <> '` + graphstore.KindValue + `' and t.to_id = answered.id
 			  and t.kind in ('` + graphstore.TupleAnsweredBy + `', '` + graphstore.TupleDecidedBy + `', '` + graphstore.TupleRemovedBy + `')
 			  and t.from_kind = '` + graphstore.KindAsk + `')`
+
+// followedHistory is every session an ask's followed_by ever named, asserted or ended since, as
+// (kind, id, at) (storedAuthors). It is read from the asks and not from the sessions' nodes, as
+// the other histories are read from their people's: a session whose node is missing is what the
+// census looks for here.
+var followedHistory = `select followed.to_kind, followed.to_id, followed.at
+	from graph_nodes held
+	cross join lateral (
+		select t.to_kind, t.to_id, t.at from graph_tuples t
+		where t.from_kind = held.kind and t.from_id = held.id and t.kind = '` + graphstore.TupleFollowedBy + `'
+		  and t.to_kind = '` + graphstore.KindSession + `'
+	) followed
+	where held.kind = '` + graphstore.KindAsk + `'`
 
 // writtenHistory is every person and session a block's decided_by or authored_by ever named, and
 // every person a decision's kept_by ever named, asserted or retracted since, as (kind, id, at)

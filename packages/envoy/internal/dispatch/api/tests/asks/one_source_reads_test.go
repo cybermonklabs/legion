@@ -86,9 +86,8 @@ func withNoTrigger(t *testing.T, database *store.Store, statements ...statement)
 
 var (
 	wrongCopies = []statement{
-		{`update asks set answer = $1 where answer is not null`, []any{wrongAnswer}},
-		{`update asks set resolution = $1 where resolution is not null`, []any{wrongResolution}},
-		{`delete from ask_followers where session_id = $1`, []any{followsInTheGraphAlone}},
+		{`update asks set answer = $1 where state = 'answered'`, []any{wrongAnswer}},
+		{`update asks set resolution = $1 where state = 'resolved'`, []any{wrongResolution}},
 		{`insert into ask_followers (ask_id, session_id, node_kind, node_address) select id, $1, 'ask', id::text from asks`, []any{followsInTheTableAlone}},
 		{`update ask_followers set since = $1::text::timestamptz`, []any{wrongCopyAt}},
 	}
