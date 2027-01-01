@@ -5186,7 +5186,9 @@ The comment is stored once for everybody who reads its issue or document, so it 
 another project. A role whose name holds one is not named, nor is an event about an issue of one. For
 such a role the reason stands only where it is Dispatch's own sentence (`rolesend.Account.Own`), since
 a text of Envoy or of the listener can hold the role's name. The line in the log that goes with the
-comment has the role, the event's id and the reason.
+comment has the role, the event's id and the reason. While somebody who wrote what was sent, or who
+asked for an ended attempt of it, may not see a project of the role, no comment is written and the log
+alone tells of it (`roleHiddenFromASender`): the comment would tell them whether anybody holds the role.
 
 A Retry of a mention stores a key of its own, so the session can receive it even after an earlier
 attempt reached that same session.
