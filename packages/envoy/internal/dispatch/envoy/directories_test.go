@@ -261,21 +261,44 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 	}
 }
 
-func TestASendAtEitherValueIsStoredOnce(t *testing.T) {
-	t.Parallel()
-	server := listenerservertest.Start(t, listenerservertest.WithDispatchEndpoints())
-	client := New(server.URL, WithAccountTokenFile(server.AccountTokenFile(t)))
+func connectPublisher(t *testing.T, server *listenerservertest.Server) *envoybus.Publisher {
+	t.Helper()
 	publisher, err := envoybus.ConnectPublisher(t.Name(), []string{server.NATSURL()}, testnats.SeedOnly(""),
 		natsgrant.DispatchPublisherReplyPrefix("dispatch-test"), envoybus.PublisherClocks{})
 	if err != nil {
 		t.Fatalf("connect Dispatch's publisher: %v", err)
 	}
 	t.Cleanup(publisher.Close)
-	direct := NewDirect(client, server.DispatchSessions(t), publisher)
+	return publisher
+}
+
+func connectStream(t *testing.T, server *listenerservertest.Server) nats.JetStreamContext {
+	t.Helper()
 	stream, err := testnats.Connect(t, server.NATSURL()).JetStream()
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
+	return stream
+}
+
+// storedFor counts what the stream holds on each subject that ends with the id of the session: its copies,
+// and the hand-offs to its Legion daemon.
+func storedFor(t *testing.T, stream nats.JetStreamContext, id string) map[string]uint64 {
+	t.Helper()
+	info, err := stream.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: ">"})
+	if err != nil {
+		t.Fatalf("read what the stream holds: %v", err)
+	}
+	maps.DeleteFunc(info.State.Subjects, func(subject string, _ uint64) bool { return !strings.HasSuffix(subject, "."+id) })
+	return info.State.Subjects
+}
+
+func TestASendAtEitherValueIsStoredOnce(t *testing.T) {
+	t.Parallel()
+	server := listenerservertest.Start(t, listenerservertest.WithDispatchEndpoints())
+	client := New(server.URL, WithAccountTokenFile(server.AccountTokenFile(t)))
+	direct := NewDirect(client, server.DispatchSessions(t), connectPublisher(t, server))
+	stream := connectStream(t, server)
 	for id, row := range map[string]struct {
 		ways   [2]Directory
 		stored string
@@ -294,13 +317,62 @@ func TestASendAtEitherValueIsStoredOnce(t *testing.T) {
 				t.Errorf("try %d to send to %s is %+v (%v), want it sent, and a duplicate: %t", try+1, id, sent, err, try == 1)
 			}
 		}
-		info, err := stream.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: ">"})
-		if err != nil {
-			t.Fatalf("read what the stream holds: %v", err)
+		if stored, want := storedFor(t, stream, id), map[string]uint64{row.stored + id: 1}; !maps.Equal(stored, want) {
+			t.Errorf("after both tries the stream holds %v of %s, want %v", stored, id, want)
 		}
-		maps.DeleteFunc(info.State.Subjects, func(subject string, _ uint64) bool { return !strings.HasSuffix(subject, "."+id) })
-		if want := map[string]uint64{row.stored + id: 1}; !maps.Equal(info.State.Subjects, want) {
-			t.Errorf("after both tries the stream holds %v of %s, want %v", info.State.Subjects, id, want)
-		}
+	}
+}
+
+// losesFirstAcknowledgement stores each message, and does not tell that it stored the first one.
+type losesFirstAcknowledgement struct {
+	PublisherClient
+	lost bool
+}
+
+func (p *losesFirstAcknowledgement) PublishStoredAck(ctx context.Context, subject string, item listenerwire.Envelope, id string) (envoybus.StoredAck, error) {
+	ack, err := p.PublisherClient.PublishStoredAck(ctx, subject, item, id)
+	if err == nil && !p.lost {
+		p.lost = true
+		return envoybus.StoredAck{}, fmt.Errorf("%w: the answer was lost", envoybus.ErrUnacknowledged)
+	}
+	return ack, err
+}
+
+func TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry(t *testing.T) {
+	t.Parallel()
+	const agent, command = "ses_agent_stops_between_tries", "ses_command_stops_between_tries"
+	server := listenerservertest.Start(t, listenerservertest.WithDispatchEndpoints())
+	sessions, publisher, stream := server.DispatchSessions(t), connectPublisher(t, server), connectStream(t, server)
+	server.RecordLegionAgent(t, agent, "TEST-4", "implementer")
+	for id, connectedOnly := range map[string]bool{agent: false, command: true} {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+			direct := NewDirect(New(server.URL), sessions, &losesFirstAcknowledgement{PublisherClient: publisher})
+			server.Register(t, id, "The session "+id, "steer")
+			input := SendInput{
+				TargetSession: id, Message: "please look", IdempotencyKey: "comment:" + id, Project: "TEST", ConnectedOnly: connectedOnly,
+				Payload: json.RawMessage(`{"event":{"id":0,"issue_key":"TEST-1"},"delivery":{"attempt":1,"mode":"steer"}}`),
+			}
+			if sent, err := direct.Send(t.Context(), input); !errors.Is(err, ErrStoreUnconfirmed) {
+				t.Fatalf("control: the first try is %+v (%v), want %v", sent, err, ErrStoreUnconfirmed)
+			}
+			// The listener hands off each copy that it takes from the stream for a stopped agent, so it takes this one first.
+			testwait.Until(t, "the listener to take the copy while the session runs", func() (string, bool) {
+				taken, err := stream.ConsumerInfo(bus.Stream, bus.ListenerDurable("test-machine"))
+				if err != nil {
+					return err.Error(), false
+				}
+				return fmt.Sprintf("%d not taken and %d not settled", taken.NumPending, taken.NumAckPending), taken.NumPending == 0 && taken.NumAckPending == 0
+			})
+			server.EndSession(t, id)
+
+			sent, err := direct.Send(t.Context(), input)
+			if err != nil || sent.Recipient != id || sent.State != SendStateStopped || !sent.Duplicate {
+				t.Errorf("the next try is %+v (%v), want it sent to the stopped session %s as a duplicate", sent, err, id)
+			}
+			if stored, want := storedFor(t, stream, id), map[string]uint64{"notifications.dispatch.agent.TEST." + id: 1}; !maps.Equal(stored, want) {
+				t.Errorf("after both tries the stream holds %v, want %v", stored, want)
+			}
+		})
 	}
 }
