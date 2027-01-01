@@ -39,6 +39,7 @@ import (
 
 func TestNativeParentResumesBothWaitsInItsOriginalSlot(t *testing.T) {
 	ctx := t.Context()
+	clock := new(hourClock)
 	natsURL := testnats.URL(t)
 	github := blockersGitHub(t)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github})
@@ -58,7 +59,7 @@ func TestNativeParentResumesBothWaitsInItsOriginalSlot(t *testing.T) {
 				return
 			}
 			select {
-			case sent <- acceptedWaitDelivery{request: message, at: time.Now()}:
+			case sent <- acceptedWaitDelivery{request: message, at: clock.Now()}:
 			case <-r.Context().Done():
 				return
 			}
@@ -104,6 +105,7 @@ func TestNativeParentResumesBothWaitsInItsOriginalSlot(t *testing.T) {
 	o := fakeRuntime(rt, built)
 	o.githubAPI, o.workflowTokens = github, &workflowTokenRecorder{}
 	o.outboxSweep = 100 * time.Millisecond
+	o.outboxNow = clock.Now
 	d := startDaemon(t, cfg, o)
 	setDispatchStatus(t, board.base, parent, "todo")
 
@@ -200,7 +202,7 @@ func TestNativeParentResumesBothWaitsInItsOriginalSlot(t *testing.T) {
 		}
 	}
 
-	deadline := time.Now().UTC().Truncate(time.Second).Add(25 * time.Second)
+	deadline := clock.Now().UTC().Truncate(time.Second).Add(25 * time.Second)
 	status, body = d.request(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{
 		ClaimToken: started.Claim, SessionID: session, Secret: secret, WaitingOn: "the native test's retry time", WakeAt: deadline.Format(time.RFC3339),
 	}, false)
@@ -239,7 +241,12 @@ func TestNativeParentResumesBothWaitsInItsOriginalSlot(t *testing.T) {
 	}
 	assertRetained("while the declared wait stands beside both contenders")
 
-	waitForWake := time.NewTimer(max(time.Until(deadline), 0) + taskCutoverObservation)
+	remaining := deadline.Sub(clock.Now())
+	if remaining <= 0 {
+		t.Fatal("the declared wait reached its deadline before both contenders were observed")
+	}
+	clock.pass(remaining)
+	waitForWake := time.NewTimer(taskCutoverObservation)
 	defer waitForWake.Stop()
 waitNotice:
 	for {
