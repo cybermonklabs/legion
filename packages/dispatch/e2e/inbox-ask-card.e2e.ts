@@ -37,6 +37,7 @@ import {
   inboxPane,
   inboxRow,
   openCardMore,
+  openFootConversation,
   readingView,
   selectRow,
 } from "./inbox-pane";
@@ -910,7 +911,7 @@ for (const { covers, width } of [
 ] as const) {
   const two = covers !== "one document";
   // SLOW(>=2s): one approval request seeded, its document reads held while the card is drawn, then let go.
-  test(`at ${width} px the request, conversation and Approve of an approval of ${covers} stay where they are drawn while its documents land${width < 1024 ? " @phone" : ""}`, async ({
+  test(`at ${width} px the request, the conversation's line and Approve of an approval of ${covers} stay where they are drawn while its documents land${width < 1024 ? " @phone" : ""}`, async ({
     page,
   }) => {
     const firstApproved = covers === "two documents, the first approved,";
@@ -926,7 +927,9 @@ for (const { covers, width } of [
     const document = card
       .locator("[data-ask-documents]")
       .getByRole("heading", { level: 1, name: firstApproved ? "Verification" : SPEC_HEADING });
-    await expect(card.getByText(ALICE_ASKS)).toBeVisible();
+    const room = card.locator("[data-held-foot] [data-foot-line-room]");
+    await expect(room, "the conversation's line keeps its room while the item draws").toBeVisible();
+    const roomPlace = await boxOf(room, "the line's room");
     await expect(named.first().getByText("spec.md")).toBeVisible();
     await expect
       .poll(async () => Object.keys(await drawnParts(page)), {
@@ -936,8 +939,6 @@ for (const { covers, width } of [
         expect.arrayContaining([
           "Approve",
           "a document's name",
-          "a reply's words",
-          "a reply's words 2",
           "question",
           ...(two
             ? ["a document's name 2", "a document's tab", "a document's tab 2", "the document tabs"]
@@ -948,6 +949,12 @@ for (const { covers, width } of [
     await twoFrames(page);
     release();
     await expect(document).toBeVisible();
+    const line = card.locator("[data-held-foot] [data-foot-line]");
+    await expect(line, "the conversation's line once the item has drawn").toBeVisible();
+    expect(
+      Math.abs((await boxOf(line, "the line")).bottom - roomPlace.bottom),
+      "the line stands in the room kept for it"
+    ).toBeLessThanOrEqual(1);
     if (two) {
       await expect(named).toHaveText([
         `spec.md v1 · ${firstApproved ? "Approved" : "Awaiting approval"}`,
@@ -1019,8 +1026,8 @@ for (const width of [1440, 390]) {
 }
 
 for (const width of [1440, 1024, 390]) {
-  // SLOW(>=2s): one approval request with two replies seeded, then read at one width.
-  test(`at ${width} px an approval reads its request, its conversation, then its document, with Approve, Request changes, Reply and the note inside the card`, async ({
+  // SLOW(>=2s): one approval request with two replies seeded, then read at one width and its replies opened.
+  test(`at ${width} px an approval reads its request, then its document, with its conversation at the foot above the note, and Approve, Request changes, Reply and the note inside the card`, async ({
     page,
   }) => {
     const { id } = await seedApproval();
@@ -1028,10 +1035,13 @@ for (const width of [1440, 1024, 390]) {
     const documents = card.locator("[data-ask-documents]");
     await expect(documents.getByRole("heading", { name: SPEC_HEADING })).toBeVisible();
     const request = await boxOf(card.locator("[data-ask-question]"), "the request");
-    const reply = await boxOf(card.getByText(ALICE_ASKS), "the conversation");
     const document = await boxOf(documents, "the document");
-    expect(reply.top, "the conversation under the request").toBeGreaterThan(request.bottom);
-    expect(document.top, "the document under the conversation").toBeGreaterThan(reply.bottom);
+    expect(document.top, "the document under the request").toBeGreaterThan(request.bottom);
+    const foot = card.locator("[data-held-foot]").last();
+    await openFootConversation(foot);
+    const reply = await boxOf(foot.getByText(ALICE_ASKS), "the conversation");
+    const note = await boxOf(card.getByRole("textbox", { name: "Note (optional)" }), "the note");
+    expect(reply.bottom, "the conversation above the note").toBeLessThanOrEqual(note.top);
 
     const frame = await boxOf(card, "the card");
     const controls = [
@@ -2104,11 +2114,11 @@ async function openType(page: Page, width: number, seeded: Seeded): Promise<Loca
   return card;
 }
 
-async function setOrder(card: Locator, order: "oldest" | "newest"): Promise<void> {
+async function readInOrder(page: Page, order: "oldest" | "newest"): Promise<void> {
   if (order === "oldest") return;
-  const toggle = card.getByRole("button", { name: /^Thread order/ }).first();
-  await toggle.click();
-  await expect(toggle).toHaveAccessibleName("Thread order: Newest first");
+  await page.addInitScript(() => {
+    window.localStorage.setItem("dispatch.inbox.thread-order:alice", "newest");
+  });
 }
 
 async function scrollTo(page: Page, part: number): Promise<number> {
@@ -2126,8 +2136,8 @@ for (const type of CARD_TYPES) {
         page,
       }) => {
         const seeded = await seedType(type);
+        await readInOrder(page, order);
         const card = await openType(page, width, seeded);
-        await setOrder(card, order);
         const overflow = await scroller(page).evaluate(
           (column) => column.scrollHeight - column.clientHeight
         );
@@ -2433,9 +2443,9 @@ async function footRow(foot: Locator): Promise<{ box: number; buttons: number[] 
     box: held.querySelector("textarea")?.getBoundingClientRect().top ?? Number.NaN,
     buttons: [
       ...new Set(
-        [...held.querySelectorAll("button")].map((one) =>
-          Math.round(one.getBoundingClientRect().top)
-        )
+        [...held.querySelectorAll("button")]
+          .filter((one) => one.closest("[data-foot-replies]") === null)
+          .map((one) => Math.round(one.getBoundingClientRect().top))
       ),
     ].sort((a, b) => a - b),
   }));
@@ -2508,8 +2518,8 @@ for (const type of CARD_TYPES) {
     }) => {
       await countScrollWrites(page);
       const seeded = await seedType(type);
+      await readInOrder(page, order);
       const card = await openType(page, width, seeded);
-      await setOrder(card, order);
       const foot = heldFoot(card);
       const replies = "li[data-reply], [data-inbox-thread] > div > [data-inbox-reply]";
       if (inDocument) {
