@@ -7,17 +7,13 @@
 # inventory at the same priority and 200 s beside it at the lowest priority; the inventory took 346 s and
 # 240 s. This lowers the CPU and disk priority of the step's shell, which its inventory and the
 # inventory's Bazel servers inherit. After SECONDS, while the step's shell still runs, it gives normal
-# priority back to the threads it lowered: every thread of this user at nice 19 that was not at nice 19
-# before it started, since the Bazel servers leave the step's process tree. It works on threads, not
-# processes, because Linux keeps CPU and disk priority for each thread. So a long, busy Build and test
-# holds the inventory back by SECONDS at most, the inventory's time limit keeps its meaning, and no
-# process of Build and test changes. Only root can raise a priority again, so without sudo it changes
-# nothing. It never fails the step.
+# priority back to the processes it lowered: every process of this user at nice 19, since the Bazel
+# servers leave the step's process tree, and no other process of the job runs at nice 19. So a long, busy
+# Build and test holds the inventory back by SECONDS at most, the inventory's time limit keeps its meaning,
+# and no process of Build and test changes. Only root can raise a priority again, so without sudo it
+# changes nothing. It never fails the step.
 set -uo pipefail
 step=$1 seconds=$2
-# Threads of this user at nice 19 before this helper lowers anything; it leaves them alone.
-niced() { ps -L -u "$UID" -o lwp=,ni= | awk -v skip=" $* " '$2 == 19 && !index(skip, " " $1 " ") { print $1 }'; }
-mapfile -t before < <(niced)
 # The start time of a process, so that a later process with the step shell's PID does not pass for it.
 started() {
   local stat fields
@@ -37,16 +33,13 @@ ionice -c 2 -n 7 -p "$step" || echo '::warning::The test inventory could not low
     alive || exit 0
     sleep 1
   done
-  # A thread can start from a lowered one while a pass runs, so each pass reads them again.
+  # A process can start from a lowered one while a pass runs, so each pass reads them again.
   for _ in 1 2 3; do
-    mapfile -t lowered < <(niced "${before[@]}")
-    (( ${#lowered[@]} > 0 )) || exit 0
-    # Checked after the list is read, so that a step shell that ended meanwhile is seen. If it ends
-    # after this check, the restore still touches only threads that this helper lowered.
     alive || exit 0
-    # One sudo for the pass, and each thread on its own, so that a thread that has ended, or a failed
-    # CPU change, does not stop the others.
-    sudo -n bash -c 'for tid; do renice --priority 0 -p "$tid"; ionice -c 0 -p "$tid"; done' restore "${lowered[@]}"
+    mapfile -t lowered < <(ps -u "$UID" -o pid=,ni= | awk '$2 == 19 { print $1 }')
+    (( ${#lowered[@]} > 0 )) || exit 0
+    sudo -n renice --priority 0 -p "${lowered[@]}"
+    sudo -n ionice -c 0 -p "${lowered[@]}"
   done
 # The watcher holds none of the step's pipes, so the step's output ends when its shell does.
 ) < /dev/null > /dev/null 2>&1 &
