@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package rights_test
+package agentview_test
 
 import (
 	"bufio"
