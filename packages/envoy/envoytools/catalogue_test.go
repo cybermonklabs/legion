@@ -14,12 +14,14 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
 	"github.com/sjawhar/envoy/envoyops"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
 	"github.com/sjawhar/envoy/envoytools"
 	"github.com/sjawhar/envoy/envoytools/envoytoolstest"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/slackpost/slackposttest"
 )
 
 func everyTool(t *testing.T) []string {
@@ -415,6 +417,83 @@ func TestTheStandalonePathBesideARegisteredTerminalRegistersNothing(t *testing.T
 	}
 	if got := control.Listener.Requests(); len(registrations(got)) != 3 || slices.ContainsFunc(got, allowedListenerRoute) {
 		t.Errorf("control: the registration requests %v pass the checks", got)
+	}
+}
+
+type unknownMemberOutcome struct {
+	text     string
+	failed   bool
+	requests []string
+	bodies   []string
+}
+
+func callOnEveryRoute(t *testing.T, name string, args map[string]any) unknownMemberOutcome {
+	t.Helper()
+	slack := slackposttest.NewSlack(t, slackposttest.Fixed(slackposttest.Posted()), nil)
+	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
+	r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: added})
+	r.Socket.Script(http.MethodPost, "/unsubscribe", agentsockettest.Answer{Body: `{"removed":["notifications.team.example"],"kept":[]}`})
+	r.Socket.Script(http.MethodPost, "/role", agentsockettest.Answer{Body: `{"role":"lead","released":"","warnings":[]}`})
+	r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[]}`})
+	scriptListenerWrites(r)
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionB, envoyopstest.Machine, envoyopstest.Machine, "")))
+	r.Listener.Script(http.MethodGet, "/v1/roles/lead", listenerclienttest.Answer{Body: `{"role":"lead","holder":"` + sessionB + `","host":"h","last_seen":1762000000000,"state":"live","holder_state":"live"}`})
+	options, broker := slackOptions(t, r, slack.URL)
+	options.Config.Transport = sessionPages{}
+	var got unknownMemberOutcome
+	got.text, got.failed = call(t, connect(t, options), name, args)
+	for _, request := range r.Listener.Requests() {
+		got.requests = append(got.requests, "listener "+request.Method+" "+request.Path+"?"+request.Query.Encode())
+		got.bodies = append(got.bodies, string(request.Body))
+	}
+	for _, request := range r.Socket.Requests() {
+		got.requests = append(got.requests, "socket "+request.Method+" "+request.Target)
+		got.bodies = append(got.bodies, string(request.Body))
+	}
+	for _, asked := range broker.Calls(t) {
+		got.requests = append(got.requests, "agent-secrets "+strings.Join(asked, " "))
+	}
+	for _, read := range slack.Reads() {
+		got.requests = append(got.requests, "Slack read ?"+read.RawQuery)
+	}
+	for _, post := range slack.Calls() {
+		got.requests = append(got.requests, "Slack "+post.Method+" "+post.Path)
+		got.bodies = append(got.bodies, string(post.Body))
+	}
+	return got
+}
+
+func TestAValidCallWithAMemberItsSchemaDoesNotNameWorksAsTheCallWithout(t *testing.T) {
+	const member = "capture_unknown_member"
+	recorded := 0
+	for _, name := range everyTool(t) {
+		valid, ok := standaloneArguments[name]
+		if !ok {
+			t.Errorf("the test has no valid call of %s: UNKNOWN", name)
+			continue
+		}
+		extra := maps.Clone(valid)
+		extra[member] = "capture"
+		without, with := callOnEveryRoute(t, name, valid), callOnEveryRoute(t, name, extra)
+		if without.failed {
+			t.Errorf("%s with %v: %q; want it to work, so the member's case has a call to compare", name, valid, without.text)
+			continue
+		}
+		if with.failed || with.text != without.text {
+			t.Errorf("%s with the member %s: %q (error %t); want today's result of capture (e), the result without it: %q", name, member, with.text, with.failed, without.text)
+		}
+		if !slices.Equal(with.requests, without.requests) {
+			t.Errorf("%s with the member %s made\n%s\nwithout it\n%s", name, member, strings.Join(with.requests, "\n"), strings.Join(without.requests, "\n"))
+		}
+		for _, text := range append(slices.Clone(with.requests), with.bodies...) {
+			if strings.Contains(text, member) {
+				t.Errorf("%s passed on the member %s, which today's server drops: %s", name, member, text)
+			}
+		}
+		recorded += len(with.requests)
+	}
+	if recorded == 0 {
+		t.Fatal("no call made a request, so no request was checked for the member: UNKNOWN")
 	}
 }
 
