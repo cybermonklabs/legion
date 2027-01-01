@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -746,6 +747,52 @@ func TestLandingWaitsWhenWhatTheGateReadsChangesAtSend(t *testing.T) {
 			record.Runs(cieventstest.Run{Repo: stagingRepo, SHA: head, Name: checknames.MergeBotCheck, ID: 301, SuiteID: 31, AppID: app, Conclusion: "success"})
 			assertLandingWaitsAtPublisher(t, r, g, false, func() { tc.change(t, r, record, head) })
 		})
+	}
+}
+
+// A pull request known only from a fork's commit read-through is keyed under the parent with no
+// read_via, and its CI repair names the fork (delivery.CIOrdinaryRecordRepo): the results read
+// reads the fork's record at its head, as it reads a read_via's record. A change of the fork's
+// record must stop the write as the read_via row's does, though delivery.CIRecordRepo names the
+// parent for it: the guard digests every repository delivery.CIRecordRepos names. The digest is a
+// store read: the guard makes the same CI record reads and the same GitHub calls as for the
+// read_via row, and no more.
+func TestLandingWaitsWhenTheForkRecordOfAPullRequestKnownOnlyFromTheForkChangesAtSend(t *testing.T) {
+	const app = 4242
+	land := func(t *testing.T, forkOnly bool) ([]string, int) {
+		t.Helper()
+		r, g, record, head := issueCILanding(t)
+		if forkOnly {
+			tag, err := r.p.Exec(t.Context(), `update pull_request_heads set read_via = null, pull_request_id = 606,
+				ci_fork_repair = jsonb_build_object('repo', lower($2::text), 'spelling', $2::text, 'sha', head_sha,
+					'pull_id', 606, 'only_fork', true)
+				where repo = $1 and number = 6`, parentRepo, forkRepo)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("key %s#6 under the parent with only %s's read-through: %d rows, %v", parentRepo, forkRepo, tag.RowsAffected(), err)
+			}
+			var readVia *string
+			var named string
+			if err := r.p.QueryRow(t.Context(), `select h.read_via, lower(`+delivery.CIRecordRepo+`)
+				from pull_request_heads h where h.repo = $1 and h.number = 6`, parentRepo).Scan(&readVia, &named); err != nil ||
+				readVia != nil || named != parentRepo {
+				t.Fatalf("fixture premise: %s#6 has read_via %v and CIRecordRepo %q (%v), want no read_via and %s", parentRepo, readVia, named, err, parentRepo)
+			}
+		}
+		record.Runs(cieventstest.Run{Repo: stagingRepo, SHA: head, Name: checknames.MergeBotCheck, ID: 301, SuiteID: 31, AppID: app, Conclusion: "success"})
+		reads := &ciReadHook{landingStore: r.b.Stagings.(landingStore)}
+		r.b.Stagings = reads
+		assertLandingWaitsAtPublisher(t, r, g, false, func() {
+			record.Head(cieventstest.Run{Repo: forkRepo, SHA: head, Name: issueCICheck, ID: 401, SuiteID: 41, Conclusion: "failure"})
+		})
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return slices.Clone(g.calls), reads.reads
+	}
+	viaCalls, viaReads := land(t, false)
+	forkCalls, forkReads := land(t, true)
+	if !slices.Equal(forkCalls, viaCalls) || forkReads != viaReads || forkReads == 0 {
+		t.Fatalf("the row known only from the fork made GitHub calls %v and %d CI record reads, want the read_via row's %v and %d",
+			forkCalls, forkReads, viaCalls, viaReads)
 	}
 }
 

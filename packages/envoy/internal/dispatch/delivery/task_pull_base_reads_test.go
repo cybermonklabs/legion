@@ -256,7 +256,7 @@ func assertTaskBoundMergedPullBaseRetry(t *testing.T, repo string, number int, r
 	assertLegacyAcknowledgment(legacyAt, 3)
 	if readVia == "" {
 		if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_rule = $3 where repo = $1 and number = $2`,
-			repo, number, AttributionRuleVersion-1); err != nil {
+			repo, number, AttributionGitHubReadRule-1); err != nil {
 			t.Fatalf("prepare the former ordinary attribution rule: %v", err)
 		}
 		assertLegacyAcknowledgment(legacyAt.Add(2*time.Second), 4)

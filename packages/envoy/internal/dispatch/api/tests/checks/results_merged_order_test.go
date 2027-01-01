@@ -88,8 +88,8 @@ func writeMergeWithNoTime(t *testing.T, database *store.Store, number int, head,
 	}
 	if _, err := database.Pool.Exec(context.Background(),
 		`update pull_request_heads set attribution_rule = $3 where repo = $1 and number = $2`,
-		"acme/widgets", number, delivery.AttributionRuleVersion-1); err != nil {
-		t.Fatalf("judge acme/widgets#%d by the rule before this build's: %v", number, err)
+		"acme/widgets", number, delivery.AttributionGitHubReadRule-1); err != nil {
+		t.Fatalf("judge acme/widgets#%d by a rule before the GitHub read rule: %v", number, err)
 	}
 }
 
@@ -474,5 +474,35 @@ func TestAMergeGitHubNoLongerAnswersLeavesTheOrderNotKnown(t *testing.T) {
 	wantMergeNotKnown(t, "#5 stamped with no time", rig.Read(t, issue)["a1"], pass)
 	if reads := rig.Github.PullReadsOf(5); reads != 0 {
 		t.Fatalf("the read asked GitHub for #5 %d times, want none: the current rule already offered it", reads)
+	}
+}
+
+// A merge with no time that the rule before this build's judged is not asked of GitHub. That rule
+// is the GitHub read rule (delivery.AttributionGitHubReadRule): this build's rule raises a row
+// from it with no read, so a results read asks GitHub no more for the row than main does, whose
+// current rule the read rule is (main's TestAMergeGitHubNoLongerAnswersLeavesTheOrderNotKnown
+// asks nothing for such a row). A gate at this build's rule would ask GitHub for #5 on each read.
+// If this test fails because it is brittle, delete it.
+func TestAMergeTheGitHubReadRuleJudgedIsNotAskedOfGitHub(t *testing.T) {
+	t.Parallel()
+	if delivery.AttributionRuleVersion-1 != delivery.AttributionGitHubReadRule {
+		t.Fatalf("fixture premise: the rule before this build's is %d, want the GitHub read rule %d",
+			delivery.AttributionRuleVersion-1, delivery.AttributionGitHubReadRule)
+	}
+	rig, issue := newMergeOrderBranchRig(t)
+	writeMergeWithNoTime(t, rig.Database, 5, mergeOrderF5, issue)
+	writeMergeWithNoTime(t, rig.Database, 6, mergeOrderF6, issue)
+	if err := delivery.MarkPullRequestHeadChecked(context.Background(), rig.Database.Pool, "acme/widgets", 5, 0, time.Now()); err != nil {
+		t.Fatalf("stamp #5 at this build's rule: %v", err)
+	}
+	if tag, err := rig.Database.Pool.Exec(context.Background(),
+		`update pull_request_heads set attribution_rule = $3 where repo = $1 and number = $2`,
+		"acme/widgets", 5, delivery.AttributionGitHubReadRule); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("judge acme/widgets#5 by the GitHub read rule: %d rows, %v", tag.RowsAffected(), err)
+	}
+	pass := rig.Record(t, issue, "a1", "tester", "pass", mergeOrderP)
+	wantMergeNotKnown(t, "#5 judged by the GitHub read rule with no time", rig.Read(t, issue)["a1"], pass)
+	if reads := rig.Github.PullReadsOf(5); reads != 0 {
+		t.Fatalf("the read asked GitHub for #5 %d times, want none: rule %d is the GitHub read rule", reads, delivery.AttributionGitHubReadRule)
 	}
 }

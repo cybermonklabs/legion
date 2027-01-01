@@ -648,7 +648,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 				values ($1, 51, $2, 'legion/work', 'main', 'merged', $3, $5, $5, $6, null, $7, false),
 					($1, 52, $4, 'legion/more', 'main', 'merged', $3, $5, $5, $6, $5, $8, true)
 			`, parityRepo, apitest.HeadCommit, issue, apitest.NewHeadCommit, learned, apitest.MergeCommit,
-				delivery.AttributionRuleVersion-1, delivery.AttributionRuleVersion); err != nil {
+				delivery.AttributionGitHubReadRule-1, delivery.AttributionRuleVersion); err != nil {
 				t.Fatalf("store the merged heads on the stack of %s: %v", stack.who, err)
 			}
 		})
