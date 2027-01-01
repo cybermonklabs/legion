@@ -117,6 +117,7 @@ A search of the present ranks a keyword list for each kind: the best 100 of the 
 One kind of search keeps the lists of each kind also then: that of a restricted member which names no project.
 A restricted member is a person whose member kind is `restricted`, who sees only the projects that they own or that name them.
 `DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=one` gives that search the one list too.
+The search takes its lists by the same reading of the person's access as its rows.
 The choice rests on who asks and on whether the search names a project (`everyProjectOfARestrictedMember`), so no project that is added or made private changes it.
 A server that ranks without pg_textsearch, or that has no index over every kind yet, reads as without the setting.
 Until the fill of the stored terms is done (`search_items_bm25_terms_fill`), a server with `one` makes a list for each kind too, because the score of a long text rests on its stored terms.
@@ -129,6 +130,7 @@ Equal scores go to the row written last, then to the lower id.
 A search that names no project reads the list from the index over every kind, but for a restricted member's.
 So does a search that names projects which together hold at least `SearchKeywordListWideRows` rows of `search_items`.
 A search of fewer rows, one with a condition, one with a status, author or time filter, and a restricted member's that names no project read the own index of each kind instead, take the best 100 of each and keep the best 300 of those.
+A status comment is one of the 100 comments.
 A search that names kinds takes the best 100 of each kind, with no cut at 300.
 A search without a word to rank by, such as `-ferry`, takes the newest 100 of each kind in place of the best, and keeps the newest 300 of those where it names no kinds.
 A search that names all five kinds is read as one that names none.
@@ -304,6 +306,10 @@ After an identity change, meaning search finds only text embedded under the new 
 During such a change, with the roles in processes of their own, no queued item is embedded from the stop of the last old `worker` process to that of the last old process: the work waits in the queue.
 An `api` process still embeds search queries with its own embedder.
 The holder of the embedding queue's hold gives it up once its own identity is no longer active, so that a process of the active identity can take it.
+It reads its identity and the search upkeep gate each second, and one failed read does not end the hold, because the model calls in flight would be lost and paid for again.
+It gives the hold up when no such read has passed for 15 seconds, which is as long as a hold lives without renewal.
+A failed model call that the holder cannot record at once stays in its memory, and it records the failure before it sends that text to the model again.
+That memory ends with the hold, so the next holder can send such a text once more with no record of the failure.
 
 A model change on Azure takes a new deployment name or endpoint host, since the embedder's identity names the host and the deployment, not the model behind them.
 Background embedding shares one token bucket across processes because a provider's quota belongs to the account or deployment, not one process; a call whose reservation fails goes out without it.
@@ -354,6 +360,12 @@ Some documents cannot be repaired from what they store at that moment:
 The repair then stores the cause as the owner's `reason`, leaves the windows as they are and does not try that owner again.
 A later edit of such a document writes its windows as usual.
 Such an owner keeps its old block IDs until ordinary indexing writes its windows again.
+
+A document whose latest version an older renderer wrote is not one of these where its content has not changed since that version.
+The two texts can then differ in blank space, and ordinary indexing, the window pass and the repair all take the live text for the latest version.
+An earlier release refused such documents for one of three reasons, and the repair tries each owner with one of those three once more.
+While an open room in the repair's own process gives the text, nothing proves the document unchanged, so the owner stays listed without a reason until the room closes.
+Where that release had already ended the repair, `completed_at` is null again until those owners are decided.
 
 `20261230225100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.
 None of these migrations changes the older trigger functions or the compatibility probe, `search_upkeep_kept_triggers_stand()`, so the record alone does not stop their work.
@@ -461,6 +473,14 @@ The cause says which part, and where several apply, the first in this order is n
 - `filter_budget`: in a search filtered by status, author or date, a large project's comments or documents ran past their time, or their walk may have missed some that pass the filter.
 
 A comment or document that the keyword half finds takes its meaning from its own windows where its meaning arm cannot find it yet, such as one whose text changed after it was embedded, so that it does not rank on its words alone until its new vector is written.
+Those windows can hold the vector of its older text, so until the new vector is stored such a hit can still rank by that text.
+Once the fill is done, a search with the setting on, or with the header, finds no item by a vector whose new text is queued.
+Any other search does not make that test, so it can find an issue, an ask or a message by its older text until the new vector is stored.
+The edit of a comment, message, ask or document does not queue its new text itself: a background pass does, and until it reaches the item, a search by meaning can still find the item by its older text.
+That pass runs every 30 seconds, and every 2 seconds while it has more items than one run takes.
+On a switched database the edit of an issue does not queue its new text either: search upkeep does, which the edit wakes and which also looks for edits once a second.
+Where a comment or document holds the same text twice and the first place is edited, a search by meaning can miss the second until the first has its new vector and the next maintenance pass has run, usually within about a minute.
+A text that failed 10 times gets no vector, and then the second place stays missed: `select count(*) from embedding_queue where dead` counts such texts.
 
 ### Meaning slots
 
@@ -601,7 +621,7 @@ On the graphs of `meaning_vectors`, a search of either time makes that check for
 A search at a past time that reads `embeddings` needs no such check, because it walks no graph of `embeddings`.
 Its window arms look up each owner by primary key, so that the join does not compare every window with every owner.
 Score a ranking change on runs against production with `scripts/search-measure/score_set.py` ([Measuring Dispatch search](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md)).
-Compare the reads of two checkouts on a disposable corpus database, seeded or restored, with `packages/envoy/scripts/search-reads-compare.sh`, and their latency on one restored from production data with `search-latency-compare.sh`.
+Compare the reads of two checkouts on a disposable corpus database, seeded or restored, with `packages/envoy/scripts/search-reads-compare.sh`.
 The API test's synthetic corpus does not measure production scale.
 
 ### Ranking without pg_textsearch

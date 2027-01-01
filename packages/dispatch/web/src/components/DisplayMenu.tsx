@@ -92,22 +92,21 @@ export function DisplayMenu(props: DisplayMenuProps): ReactNode {
     triggerClassName,
   } = props;
   const fields = layout === "fields";
+  const look =
+    appearance ??
+    (triggerClassName === undefined
+      ? undefined
+      : ({ className: triggerClassName, kind: "class" } as const));
   const face =
-    appearance?.kind === "bar"
+    look === undefined || look.kind === "bar"
       ? {
-          appearance: fields
-            ? { ...appearance, look: { ...appearance.look, trailing: "chevron-down" as const } }
-            : appearance,
+          appearance:
+            fields && look?.kind === "bar"
+              ? { ...look, look: { ...look.look, trailing: "chevron-down" as const } }
+              : look,
           label,
         }
-      : {
-          appearance:
-            appearance ??
-            (triggerClassName === undefined
-              ? undefined
-              : ({ className: triggerClassName, kind: "class" } as const)),
-          label: children ?? label,
-        };
+      : { appearance: look, label: children ?? label };
   return (
     <PanelTrigger
       align={fields || appearance?.kind === "item" ? "right" : "left"}

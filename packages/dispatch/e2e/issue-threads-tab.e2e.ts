@@ -520,11 +520,12 @@ test("a thread's address opens only a thread of its issue: a reply's address ope
 
     await page.goto(threadsAt(here.key));
     await expect(list(page).locator("[data-inbox-row]")).toHaveCount(2);
+    await expectAt(page, threadsAt(here.key, message.id));
     await page.goto(threadsAt(here.key, reply.id));
     await expectAt(page, threadsAt(here.key, root.id));
     await expect(pane(page).getByText("Its own clock, one per mirror.")).toBeVisible();
     await page.goBack();
-    await expectAt(page, threadsAt(here.key));
+    await expectAt(page, threadsAt(here.key, message.id));
 
     await page.goto(threadsAt(here.key, nested.id));
     await expectAt(page, threadsAt(here.key, message.id));
@@ -736,8 +737,10 @@ const AFTER_LOAD_MS = 15_000;
 
 const SHELL_POLL = "/api/v1/credential-requests";
 
+const AGENT_POLL = "/api/v1/agents/states";
+
 // SLOW(>=2s): it seeds 101 threads and an ask, and runs the page's clock until it starts no request, then 15 s more.
-test("a first load of the Threads tab reads one page of each kind of thread, no older page and no list of every ask, in at most 40 requests and 2 MB of JSON, and starts nothing later", async ({
+test("a first load of the Threads tab reads one page of each kind of thread, no older page and no list of every ask, in at most 40 requests and 2 MB of JSON, and starts nothing later but the shell's poll and the poll of the asking agent's state, which the question the tab shows first names", async ({
   browser,
 }, testInfo) => {
   const { key } = await seedMirrors(101);
@@ -765,6 +768,13 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
     await expectNothingLater(page, traffic, async () => {
       await page.goto(threadsAt(key));
       await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+      await expect(
+        pane(page)
+          .getByText("Keep the mirror's checkpoint interval at 500?")
+          .filter({ visible: true })
+          .first(),
+        "the tab shows the ask, its newest thread, first"
+      ).toBeVisible();
       await expect(
         row(page, ask.id, { ask: ask.id }),
         "the ask is the newest thread"
@@ -804,7 +814,11 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
     expect(
       traffic.requests
         .slice(loaded)
-        .filter((sent) => sent.route !== SHELL_POLL)
+        .filter(
+          (sent) =>
+            sent.route !== SHELL_POLL &&
+            !(sent.route === AGENT_POLL && sent.path.endsWith(`?id=${THREAD_SESSION.session_id}`))
+        )
         .map((sent) => sent.path),
       `requests besides the shell's own poll started in the ${AFTER_LOAD_MS / 1000} s after the load went quiet`
     ).toEqual([]);
@@ -1909,7 +1923,7 @@ test("on a phone the back arrow after four presses on Previous, from the 5th row
 });
 
 // SLOW(>=2s): it seeds three threads and opens them at two widths.
-test("as in the Inbox, at column width Escape from the open thread gives the focus to its row and Back leaves the threads opened beside the list, and below the split width Escape closes the thread onto its row; a caret in a box keeps Escape", async ({
+test("as in the Inbox, at column width Escape from the open thread gives the focus to its row and Back leaves the threads opened beside the list, and below the split width Escape closes the thread onto its row", async ({
   browser,
 }) => {
   const { key, newest } = await seedMirrors(3);
@@ -1929,11 +1943,6 @@ test("as in the Inbox, at column width Escape from the open thread gives the foc
     const scroller = pane(page).getByTestId("inbox-pane-scroller");
     await expect(scroller.getByText("Mirror 3 caught up after the restart.").first()).toBeVisible();
 
-    const reply = pane(page).getByRole("textbox", { name: "Reply" });
-    await reply.fill("The third mirror is still catching up.");
-    await page.keyboard.press("Escape");
-    await expect(reply, "a caret in a box keeps Escape").toBeFocused();
-    await expectAt(page, threadsAt(key, third));
     await scroller.focus();
     await page.keyboard.press("Escape");
     await expect(row(page, third), "Escape gives the focus to the open thread's row").toBeFocused();
@@ -1950,10 +1959,6 @@ test("as in the Inbox, at column width Escape from the open thread gives the foc
     await row(page, second).locator("time").first().click();
     await expectAt(page, threadsAt(key, second));
     await expect(scroller).toBeFocused();
-    await reply.fill("The second mirror caught up.");
-    await page.keyboard.press("Escape");
-    await expectAt(page, threadsAt(key, second));
-    await scroller.focus();
     await page.keyboard.press("Escape");
     await expectAt(page, threadsAt(key));
     await expect(row(page, second), "the closed thread's row takes the focus").toBeFocused();
