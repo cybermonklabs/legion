@@ -343,9 +343,6 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 	})
 }
 
-// leaderGet runs get, a read of stream's messages from its leader on conn, open to refusals of
-// STREAM.MSG.GET (refusedByContext). A read that a refusal left uncertain runs again as repeat, the
-// same read on a connection of its own (answeredDefinitely).
 func leaderGet[T any](owner *Client, ctx context.Context, wait time.Duration, conn *nats.Conn, stream string, get func(ctx context.Context) (T, error), repeat func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc

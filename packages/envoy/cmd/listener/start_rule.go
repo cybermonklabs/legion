@@ -669,10 +669,6 @@ func refusedSubject(err error) string {
 	return ""
 }
 
-// bucketRefusal is the bucket of buckets whose refusal err is, and err, where err is a definite refusal
-// of a publish to one of the bucket's subjects (bus.ErrPublishDenied): a refusal that reaches the
-// connection beside the open, or one that another send could have drawn (bus.ErrPublishUncertain),
-// starts no grant backoff.
 func bucketRefusal(buckets []string, err error) (string, error) {
 	if !errors.Is(err, bus.ErrPublishDenied) {
 		return "", nil

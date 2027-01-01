@@ -1167,9 +1167,6 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again t
 	}
 }
 
-// requestedDefinitely gives a request whose outcome is uncertain its definite answer, where msg is
-// safe to send twice (sendsSafelyTwice): owner sends it again on a connection of its own
-// (answeredDefinitely, askDefinitely).
 func requestedDefinitely(ctx context.Context, owner *Client, msg *nats.Msg, reply *nats.Msg, err error) (*nats.Msg, error) {
 	if !sendsSafelyTwice(msg) {
 		if denial := probedRefusal(ctx, owner, msg, err); denial != nil {
@@ -1344,8 +1341,6 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 			}
 		}
 		if err != nil {
-			// A reply that came before the send ended wins over what ended it. A refusal of the subject
-			// that the flush read, or that ended the send, ends the request as it arrives.
 			if reply, refused := readyReply(replies); reply != nil || refused != nil {
 				replied = reply != nil
 				return reply, refused
@@ -1459,8 +1454,6 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, request *na
 	defer endReplies(subscription, false)
 	err = publish(requestCtx, request)
 	if err != nil {
-		// A reply that came before the send ended wins over what ended it. A refusal of the subject
-		// that the flush read, or that ended the send, ends the request as it arrives.
 		select {
 		case answer := <-replies:
 			if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {

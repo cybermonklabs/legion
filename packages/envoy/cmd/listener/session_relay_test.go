@@ -3181,10 +3181,6 @@ func grantConfigBeforeSessionConsumers(public string) string {
 		public, strings.Join(quoted, ", "))
 }
 
-// refusedReadSends is how many times one JetStream read that the server refuses reaches it. The refusal on
-// the shared connection leaves the read uncertain (bus.ErrPublishUncertain), since the refusal names its
-// subject alone. A read is safe to send twice, so the bus sends it again on a connection of its own that
-// carries it alone, and the refusal there is the read's definite answer (bus.ErrPublishDenied).
 const refusedReadSends = 2
 
 func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {

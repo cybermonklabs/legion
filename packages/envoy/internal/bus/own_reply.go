@@ -20,10 +20,6 @@ func repliesUnder(prefix string) replyPrefix { return func(*nats.Conn) string { 
 
 func repliesOnOwnInbox(conn *nats.Conn) string { return conn.NewInbox() + "." }
 
-// askOnOwnReply sends request on client's connection with a reply subject under prefix and returns the
-// first reply. A refusal of request's subject while it waits makes it uncertain (refusedByContext); a
-// request that is safe to send twice (sendsSafelyTwice) then goes out again on a connection of its own
-// for the definite answer.
 func askOnOwnReply(ctx context.Context, client *Client, prefix replyPrefix, request *nats.Msg) (*nats.Msg, error) {
 	if client == nil {
 		return nil, ErrReconnecting

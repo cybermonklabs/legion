@@ -173,8 +173,6 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 			t.Fatalf("the dispatch user's delivery answered %t, %v; want no grant", holds, err)
 		}
 	}
-	// Each probe goes alone on a connection of its own, and a refused ask returns only after the answer
-	// to the PING behind its probe, so the server's log holds the line of each refused probe by then.
 	if refused := refusedProbes(server); refused != 1 {
 		t.Fatalf("three asks inside one episode were refused %d times by the server, want once:\n%s", refused, server.Log())
 	}

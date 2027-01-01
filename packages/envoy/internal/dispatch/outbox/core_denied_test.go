@@ -394,10 +394,6 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 	}
 }
 
-// holdPassingDuringAcknowledgement passes its deadline once the bus has answered each of sends
-// sends and before the outbox reads any of those answers. The bus knows a refusal as the send's own
-// only from a second send, which the window sends only inside its deadline, so the deadline passes
-// after the bus's answers, while the outbox is still to read them.
 type holdPassingDuringAcknowledgement struct {
 	unfenced
 	*envoybustest.Client

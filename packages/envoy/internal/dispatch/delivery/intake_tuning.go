@@ -52,11 +52,6 @@ func newIntakeTuning() *intakeTuning {
 	return tuning
 }
 
-// addDurable creates config's durable on the stream as the one create of a consumer the take-over
-// has read as missing or deleted: bus.Client.CreateConsumer sends it under the action "create", which
-// never updates a consumer, so the bus settles a refusal that another send could have drawn with a
-// second send of the create on a connection of its own, and a grant that refuses the create is
-// bus.ErrPublishDenied.
 func addDurable(ctx context.Context, client *bus.Client, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
 	return client.CreateConsumer(ctx, bus.Stream, *config)
 }

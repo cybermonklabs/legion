@@ -463,8 +463,6 @@ func drawRefusal(t *testing.T, conn *nats.Conn, subject string) {
 	}
 }
 
-// refusalOfSubject reports whether err is the server's refusal of a publish to subject, as nats.go
-// reports it.
 func refusalOfSubject(err error, subject string) bool {
 	refused, ok := publishRefusalOf(err)
 	return ok && refused == subject
@@ -539,7 +537,6 @@ func TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish(t *testing.
 			held := p.hold.Hold(p.subject)
 			answered := p.publish(t)
 			testwait.Receive(t, "the hold to withhold the stream's acknowledgement", held.Withheld())
-			// The hold keeps the first send's acknowledgement and no later one.
 			p.hold.Release()
 			handleReconnect()
 			older.handle(t)
@@ -639,9 +636,6 @@ func TestARefusedStoredPublishAfterASlowConsumerGetsItsDefiniteRefusal(t *testin
 	t.Parallel()
 	p := startRefusedStoredPublisher(t, "", WithPublishAcknowledgementClock(clocktest.New(time.Unix(0, 0))))
 	slowConsumer(t, p.client.Connection())
-	// Nothing on the shared connection tells the publish's refusal from an earlier one, so the publish
-	// sends again as the one publish of a connection of its own, whose refusal is its own: it ends
-	// denied at once, though its limit runs on a clock that stands still. So does the next one.
 	requireDenied(t, p.publishRefused(t))
 	requireDenied(t, p.publishRefused(t))
 }

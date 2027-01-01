@@ -2569,11 +2569,6 @@ func (c *Client) publishJetStreamAs(ctx context.Context, subject string, item co
 
 var ErrUnacknowledged = errors.New("the stream did not acknowledge the publish, so it may hold the message")
 
-// storedBeside reports whether err, the outcome of a stored publish that a refusal made uncertain, says
-// that the stream may hold the message for another reason than the refusal: the send also ended
-// without its answer at a timeout or the loss of its connection (endedBesideUncertain). A definite
-// refusal of the publish's second send then answers the first one maybe stored (ErrUnacknowledged), not
-// denied.
 func storedBeside(err error) bool {
 	ended := endedBesideUncertain(err)
 	return ended != nil && sendUnanswered(ended)
@@ -3042,9 +3037,6 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 	return StoredAck{}, ErrForwardNotStored
 }
 
-// definitely is the outcome of a forward that heard a refusal of its subject and has no answer: a
-// forward that is safe to send twice goes out again on a connection of its own (answeredDefinitely),
-// and the rest stay uncertain.
 func (f *PendingForward) definitely(ctx context.Context, heard error) (StoredAck, error) {
 	if !sendsSafelyTwice(f.msg) {
 		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, heard)

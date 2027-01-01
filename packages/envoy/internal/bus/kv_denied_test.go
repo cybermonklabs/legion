@@ -38,8 +38,6 @@ func TestADeniedBucketLookupIsSentOnceMoreForItsDefiniteAnswer(t *testing.T) {
 		t.Fatalf("the refused lookup was reported as %q, which does not carry the server's violation of %s",
 			err, openSubject(bucket))
 	}
-	// The lookup goes once on the shared connection, where the refusal can be another send's, and once
-	// more as the one publish of a connection of its own, which gives the definite answer; no more.
 	if sends := relay.Sent(); sends != 2 {
 		t.Fatalf("lookups sent = %d, want 2: one on the shared connection and one for the definite answer", sends)
 	}
@@ -218,10 +216,6 @@ func TestAConsumerCreateAndDeleteTheGrantRefusesEndAtOnceNamingTheRefusal(t *tes
 
 const refusedWait = 500 * time.Millisecond
 
-// refusedInTime runs call, whose own request to subject the grant refuses, until it ends on that
-// refusal rather than at its own wait. It wants want: ErrPublishDenied where the bus sends the request
-// again as the one publish of a connection of its own (definiteCall), which the relay counts as a second
-// send, and ErrPublishUncertain, after the one send, where the request is not safe to send twice.
 func refusedInTime(t *testing.T, relay *testnats.UnansweredRelay, what, subject string, want error, call func() error) error {
 	t.Helper()
 	sends := 1

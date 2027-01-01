@@ -420,11 +420,6 @@ func listenerTries(t *testing.T, server *testnats.Server) []*natsserver.ConnInfo
 	return tries
 }
 
-// startTries splits the listener's connections that the server recorded into the start's tries, in the
-// order they opened, and, for each try, the count of connections that opened while it was open. A try
-// whose read of the stream the grant refuses holds one: the refusal on the try's connection leaves the
-// read uncertain, and the bus sends the read again on a connection of its own for the definite answer,
-// dialed with the client's settings and so under the try's name.
 func startTries(connections []*natsserver.ConnInfo) (tries []*natsserver.ConnInfo, within []int) {
 	ordered := slices.SortedFunc(slices.Values(connections), func(a, b *natsserver.ConnInfo) int { return a.Start.Compare(b.Start) })
 	for _, connection := range ordered {

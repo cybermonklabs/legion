@@ -524,17 +524,11 @@ func (w *window) sendJetStream(msg *nats.Msg) (sendOutcome, error) {
 	}, nil
 }
 
-// definitely is the outcome of a window's send of msg that heard a refusal of its subject and has no
-// answer: a send that is safe to send twice (sendsSafelyTwice) goes out again on a connection of its
-// own until deadline (answeredDefinitely), and the rest stay uncertain, under ErrNotAcknowledged.
 func (w *window) definitely(msg *nats.Msg, heard error, deadline time.Time) (*nats.Msg, error) {
 	uncertain := fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, heard)
 	if !sendsSafelyTwice(msg) {
 		return nil, uncertain
 	}
-	// The second send is a write of the window like the first: a stopped, fenced or expired window
-	// dials no connection for it and publishes none (askAdmitted admits the write as its publish goes
-	// out), and none runs past the window's deadline.
 	written, err := w.admit()
 	if err != nil {
 		return nil, uncertain
@@ -881,9 +875,6 @@ func (w *window) ackFailed(err error, msg *nats.Msg, sentAt time.Time, sent *ope
 	return StoredAck{}, streamFull(err)
 }
 
-// definiteAck is the stream's acknowledgement of msg, a window's JetStream send that heard a refusal
-// of its subject: the definite answer (definitely) read as acknowledged reads the future's. The answer
-// is due when the first send's acknowledgement was due.
 func (w *window) definiteAck(msg *nats.Msg, heard error, sentAt time.Time) (StoredAck, error) {
 	reply, err := w.definitely(msg, heard, sentAt.Add(publishAcknowledgementTimeout))
 	if err != nil {

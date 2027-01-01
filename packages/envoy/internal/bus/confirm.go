@@ -61,8 +61,6 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 	armOpenPublish(ctx)
 	if err := publish(msg); err != nil {
 		if _, behind := errors.AsType[flushFailed](err); !behind {
-			// nats.go took nothing, so no refusal after this is the publish's. A publish left behind
-			// on nats.go's lock (publishUnder) can still go out.
 			openPublishIn(ctx).settle()
 		}
 		if c == nil {
@@ -204,17 +202,12 @@ func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
 	return readWithin(ctx, func() connState { return observe(conn) })
 }
 
-// confirmPublished reads conn's state after the flush of a publish to subject, tells the send open in
-// ctx what it showed (flushRead), and judges the publish by it (confirmedAcross).
 func confirmPublished(ctx context.Context, conn *nats.Conn, subject string, before connState) error {
 	after, answered := observeWithin(ctx, conn)
 	after.connected = after.connected && answered
 	flushRead(ctx, conn, subject, before, after, nil)
 	err := confirmedAcross(subject, before, after)
 	if err == nil && reusedError(before.lastError) {
-		// nats.go sets this error as the same value each time, so it can stand over a refusal that came
-		// between the two reads: the flush proves nothing, and a refusal of the subject that the send
-		// heard makes it uncertain.
 		if p := openPublishIn(ctx); p != nil && p.conn == conn {
 			if heard := p.uncertain(); heard != nil {
 				return heard
@@ -224,11 +217,6 @@ func confirmPublished(ctx context.Context, conn *nats.Conn, subject string, befo
 	return err
 }
 
-// confirmedAcross judges a publish to subject by conn's state before it and after the answer to a
-// flush behind it. No new error between the two means that the server took the publish. A new refusal
-// of subject is uncertain (ErrPublishUncertain): the connection carries other sends, and the refusal
-// can be an earlier one's of the same subject. Any other new error is unconfirmed, since it can hide a
-// refusal.
 func confirmedAcross(subject string, before, after connState) error {
 	if !after.connected || after.reconnects != before.reconnects {
 		return fmt.Errorf("bus: %w: NATS disconnected during the publish to %q", ErrPublishUnconfirmed, subject)

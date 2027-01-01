@@ -343,7 +343,6 @@ func TestListenerStateBucketRefusalClassification(t *testing.T) {
 		{name: "another bucket", err: denied("$JS.API.STREAM.INFO.KV_envoy_listener_other")},
 		{name: "another bucket's keys", err: denied("$KV.envoy_listeners.x")},
 		{name: "a subscription refusal", err: fmt.Errorf("%w: Permissions Violation for Subscription to %q", natsgo.ErrPermissionViolation, "$KV.envoy_listener.>")},
-		// The connection's own refusal of a subject names no send: any send on it could have drawn it.
 		{name: "a raw refusal of the bucket on the connection", err: violation("$JS.API.STREAM.INFO.KV_envoy_listener")},
 		{name: "a timeout alone", err: natsgo.ErrTimeout},
 		{name: "a refusal another send could have drawn", err: fmt.Errorf("%w: %w: %w", bus.ErrPublishUncertain, bus.ErrPublishUnconfirmed, violation("$JS.API.STREAM.INFO.KV_envoy_listener"))},

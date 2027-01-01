@@ -133,8 +133,6 @@ func TestStartRequestStoredToReportsAForwardNATSDenies(t *testing.T) {
 	started := time.Now()
 	forward, err := client.StartRequestStoredTo(deniedRole, roleEnvelope(deniedRole), bus.ForwardMsgID("denied-forward", deniedRole), 2*time.Second, bus.Keep{})
 	if err == nil {
-		// A refusal heard on the shared connection leaves the start uncertain; the forward's wait sends
-		// it again, under its message id, on a connection of its own.
 		_, err = forward.Wait()
 	}
 	if !errors.Is(err, bus.ErrPublishDenied) {

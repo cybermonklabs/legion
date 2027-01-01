@@ -42,22 +42,14 @@ func refusedAfterOn[T any](kv KeyValue, subjects func() []string, call func() (T
 	return refusedAfter(kv.owner, kv.Conn(), subjects, call)
 }
 
-// refusedReadOn is refusedReadAfter on kv's connection, for a read that readDefinitely repeats.
 func refusedReadOn[T any](kv KeyValue, subjects func() []string, call func() (T, error)) (T, error) {
 	return refusedReadAfter(kv.owner, kv.Conn(), subjects, call)
 }
 
-// readDefinitely gives a read of kv that a refusal left uncertain its definite answer: read runs again
-// as the one request of a connection of its own (answeredDefinitely). A handle with no client keeps the
-// uncertain outcome.
 func readDefinitely[T any](ctx context.Context, kv KeyValue, value T, err error, read func(ctx context.Context, nc *nats.Conn) (T, error)) (T, error) {
 	return answeredDefinitely(ctx, kv.owner, value, err, read)
 }
 
-// readOn reads key of kv's bucket on nc as nats.go's handle reads it, with one request: the newest
-// message of the key's subject, or the message at revision, as a direct get where the handle reads
-// directly (readsDirect) and as a stream message get otherwise. A delete or purge marker and a message
-// of another key are nats.ErrKeyNotFound.
 func (kv KeyValue) readOn(ctx context.Context, nc *nats.Conn, key string, revision uint64) (nats.KeyValueEntry, error) {
 	js, err := JetStreamOn(nc)
 	if err != nil {
@@ -90,15 +82,11 @@ func (kv KeyValue) readOn(ctx context.Context, nc *nats.Conn, key string, revisi
 	return leaderEntry{bucket: bucket, key: key, value: message.Data, revision: message.Sequence, created: message.Time}, nil
 }
 
-// readsItsOwnDefinitely reports whether kv's reads give their own definite answer: a handle that reads
-// from its stream's leader does (streamMessageReads, leaderGet).
 func (kv KeyValue) readsItsOwnDefinitely() bool {
 	_, reads := kv.legacy.(streamMessageReads)
 	return reads
 }
 
-// bucketStatus is the status of a bucket that one stream info read on a connection of its own gave,
-// as nats.go's KeyValueBucketStatus reads it.
 type bucketStatus struct {
 	bucket string
 	info   *nats.StreamInfo
@@ -255,10 +243,6 @@ func (kv KeyValue) StreamGone(ctx context.Context) bool {
 	)
 }
 
-// streamListedOnce is the definite answer of StreamGone's list: one STREAM.NAMES request of the streams
-// that capture subject, the one publish of nc (askDefinitely), in place of nats.go's lister, which
-// sends a request for each page. A list whose first page does not name stream and that runs past that
-// page gives no definite answer.
 func streamListedOnce(ctx context.Context, nc *nats.Conn, stream, subject string) (bool, error) {
 	request, err := json.Marshal(struct {
 		Offset  int    `json:"offset"`

@@ -60,13 +60,6 @@ func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalRe
 	})
 }
 
-// refusedVia runs send, a call on r's connection, open to refusals of subjects (refusedByMatch). A
-// call that is safe to send twice (sendsSafelyTwice) and that nats.go makes as one request passes
-// repeat, the same call on a JetStream context of the same options on another connection: where a
-// refusal left the call uncertain, the repeat on a connection that carries its one publish gives the
-// definite answer (answeredDefinitely), also on a connection that Dial opened (definiteOwner). ctx
-// bounds the repeat. A stream create or update, a delete, a purge, and nats.go's AddConsumer, which
-// reads the consumer before it creates it, pass none.
 func refusedVia[T any](r refusalReads, ctx context.Context, subjects []string, send func() (T, error), repeat func(servedJetStream) (T, error)) (T, error) {
 	value, err := refusedByMatch(r.owner, r.conn, subjectIn(subjects), send, nil, subjects...)
 	if repeat == nil {
@@ -89,10 +82,6 @@ func refusedVia[T any](r refusalReads, ctx context.Context, subjects []string, s
 	})
 }
 
-// jetStreamLike opens a JetStream context on nc with the options js was opened with. A context that
-// keeps no options, one its caller opened, gets nats.go's defaults: the bus hears refusals of the
-// default API subjects ($JS.API) alone, so a call that heard one sent to them, and a wait of its own
-// ends no later than the definite call's context (definiteCall).
 func jetStreamLike(js nats.JetStreamContext, nc *nats.Conn) (servedJetStream, error) {
 	switch wrapped := js.(type) {
 	case namedRequests:
@@ -132,8 +121,6 @@ func (r refusalReads) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*na
 	})
 }
 
-// createStream sends cfg's create on r's connection, open to refusals of its subject (refusedVia). A
-// stream create is not sent twice (sendsSafelyTwice).
 func (r refusalReads) createStream(cfg *nats.StreamConfig) (streamCreateOutcome, error) {
 	return refusalCall(r, context.Background(), func(r refusalReads) (streamCreateOutcome, error) {
 		return refusedVia(r, context.Background(), []string{jsAPI("STREAM.CREATE", cfg.Name)}, func() (streamCreateOutcome, error) {
@@ -448,10 +435,6 @@ func (c *Client) CreateConsumer(ctx context.Context, stream string, config nats.
 	return info, nil
 }
 
-// consumerSubject is the create subject of config's consumer of stream as the version of the
-// client's server picks it (consumerCreateSubject). The version is read once the client has a
-// connection that can take the request (connForRequest): a connection nats.go is reconnecting
-// reports none, which reads as a server older than 2.9.0, whose create subject a grant can refuse.
 func (c *Client) consumerSubject(ctx context.Context, stream string, config *nats.ConsumerConfig) (string, error) {
 	if err := c.connForRequest(ctx); err != nil {
 		return "", err
