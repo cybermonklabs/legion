@@ -46,7 +46,7 @@ This package has no `AGENTS.md`.
   `CardHeader` draws the parts of the Dispatch Inbox card's head in the card's order, on one line from 768 px.
   The theme names each width at which a part of that head gives way as a `--container-card-head-*` size.
   `CardHeader` reads these sizes against its `cardhead` container and the Dispatch card's own head against its `askhead` container, so the two heads give way at the same widths.
-  The Dispatch app renders the few it needs: `CardHeaderIssueTitle`, `useFittedTitle` and `watchCompactKind`, the kind's width measure on a phone.
+  The Dispatch app renders the few it needs: the empty state, `CardHeaderIssueTitle`, `useFittedTitle` and `watchCompactKind`, the kind's width measure on a phone.
 
 - `@legion/design/checks` exports functions that read source and built CSS so consumers can test their own code against the design rules.
   The checks flag text whose contrast against its background is too low, and classes or theme tokens missing from the build.

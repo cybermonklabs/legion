@@ -1,4 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { EmptyState } from "@legion/design/compositions";
 import {
   Button,
   Checkbox,
@@ -34,7 +35,6 @@ import type {
   MessageWithTrees,
 } from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
-import { EmptyState } from "../../components/EmptyState";
 import type { MenuField } from "../../components/field-menu";
 import {
   ARM_ON_PRESS,
