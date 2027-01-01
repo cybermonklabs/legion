@@ -378,6 +378,9 @@ func (s BuildSettings) platforms() BuildPlatforms {
 }
 
 func (s BuildSettings) command(req buildJobRequest) string {
+	if req.Role == BuildRolePart {
+		req.Platforms = s.platforms()
+	}
 	vars := [][2]string{
 		{"MB_ROLE", req.Role}, {"MB_JOB", req.Name}, {"MB_COMMIT", req.Commit}, {"MB_BASE", req.Base},
 		{"MB_PART", fmt.Sprint(req.Part)}, {"MB_PARTS", fmt.Sprint(req.Parts)}, {"MB_ARCH", req.Arch},
