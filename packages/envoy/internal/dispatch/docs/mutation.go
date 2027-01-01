@@ -1880,7 +1880,7 @@ func modelBlockPath(path pmdoc.BlockPath) model.BlockPath {
 	return out
 }
 
-func (s *Service) joinWrite(ctx context.Context, artifactID string) error {
+func (s *Service) JoinWrite(ctx context.Context, artifactID string) error {
 	if s.shuttingDown(artifactID) {
 		return ErrServiceUnavailable
 	}
