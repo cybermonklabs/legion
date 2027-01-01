@@ -273,6 +273,53 @@ func TestAHandedBackStartAnsweredAgainWhileItsLaunchWaitsIsMadeOnce(t *testing.T
 	}
 }
 
+// A start that the roster's pass handed back to the machine (AnswerTaskStart) ends when an end that the machine makes
+// on its own ends the launch that waits for it (INFRA-10393). Here the launch waits for its pod's update round, and the
+// tree's cleanup is reserved before the retry: the retry's launch check refuses it, and the machine ends the claim's
+// session for the tree's close (relaunchRefused), which queues the claim and arms nothing. Such an end does not drop the
+// start (dropTaskStartAsk is for an end that a request makes), so the end of the machine's section drops it
+// (endHandedBackStart): the start no longer stands, and a later pass of the roster over the issue finds no ask and
+// answers nothing. The test fails while the machine keeps the start after that end: the later pass's answer then tries
+// the launch again, and the machine keeps the start for the pass after it.
+func TestAHandedBackStartEndsWithTheWaitingLaunchThatTheMachineEnds(t *testing.T) {
+	t.Parallel()
+	store := &lifecycleStore{}
+	h, _ := refusingHarness(t, queuedClaim(), func(h *harness) {
+		store.memStore = h.store
+		h.deps.Store = store
+		h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
+		h.deps.TaskStartDue = func(Claim) {}
+	})
+	h.rt.ScriptSpawn(fake.SpawnResult{Err: fmt.Errorf("launch %s: %w", testToken, runtime.ErrAwaitingPodRound)})
+	h.m.mu.Lock()
+	h.m.taskStartAsked = &askedTaskStart{requested: true, cause: "a by-command start row's retry"}
+	h.m.mu.Unlock()
+
+	still, err := h.m.AnswerTaskStart(h.ctx, false)
+	if c := h.claim(); launchesOf(h) != 1 || c.State != StateLaunching || c.Locator != nil || h.m.TaskStartWait() == nil {
+		t.Fatalf("the premise: the handed-back start = (%t, %v) made %d launch attempts, and the claim is %s over %+v, and TaskStartWait = %v; "+
+			"want 1 attempt, launching with no process and the start standing", still, err, launchesOf(h), c.State, c.Locator, h.m.TaskStartWait())
+	}
+
+	store.reserved = true
+	h.advance(podRoundRetry)
+	closed := len(h.records.of("supervise: the tree's cleanup is reserved and the retired process is stopped; ending the claim's session for the tree's close"))
+	if c := h.claim(); launchesOf(h) != 1 || c.State != StateQueued || c.Locator != nil || closed != 1 {
+		t.Fatalf("the premise: after the retry over the reserved cleanup the claim made %d launch attempts in all, is %s over %+v, and logged "+
+			"%d ends for the tree's close; want no new attempt, queued with no process, and one end", launchesOf(h), c.State, c.Locator, closed)
+	}
+
+	h.m.mu.Lock()
+	kept := h.m.taskStartAsked
+	h.m.mu.Unlock()
+	still, err = h.m.AnswerTaskStart(h.ctx, false)
+	if kept != nil || still || err != nil || launchesOf(h) != 1 || h.m.TaskStartWait() != nil {
+		t.Fatalf("after the machine ended the waiting launch it keeps the start %+v, a later pass's answer = (%t, %v), the claim made %d "+
+			"launch attempts in all, and TaskStartWait = %v; want no start kept, (false, nil), no new attempt and no start standing",
+			kept, still, err, launchesOf(h), h.m.TaskStartWait())
+	}
+}
+
 // A start that the roster's pass handed back to the machine (AnswerTaskStart) is made exactly once when the wake pacing
 // holds its launch, also for a task worker whose process died (INFRA-10393). The death of an exact task claim's process
 // queues the claim over its ended process for the roster (taskProcessDied); a start row's retry then asks the roster for
