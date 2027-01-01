@@ -890,7 +890,7 @@ func TestAListJudgesALegionAgentByWhatHoldsOnceItHasProbed(t *testing.T) {
 		{name: "its_project_turns_private_and_no_other_was", agent: onPRIV, meanwhile: turnsPrivate, status: http.StatusOK},
 		{name: "its_project_turns_private_as_another_was", agent: onPRIV, private: "OTHER", meanwhile: turnsPrivate, status: http.StatusOK},
 		{name: "its_project_turns_private_and_the_probe_fails", agent: onPRIV, private: "OTHER", probe: bus.ErrReconnecting, meanwhile: turnsPrivate, status: http.StatusOK},
-		{name: "its_issue_moves_to_a_private_project", agent: onPUB, private: "PRIV", meanwhile: func(t *testing.T, _ *privateRig, agents *legionagents.Store) {
+		{name: "it_is_recorded_for_a_private_project_only_now", agent: legionAgentEntry("ses_another_agent", "INFRA-7", "tester"), private: "PRIV", meanwhile: func(t *testing.T, _ *privateRig, agents *legionagents.Store) {
 			t.Helper()
 			putLegionAgent(t, agents, onPRIV)
 		}, status: http.StatusOK},
