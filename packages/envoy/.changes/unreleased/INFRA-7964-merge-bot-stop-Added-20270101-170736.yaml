@@ -14,16 +14,21 @@ body: |-
   `503 MERGE_BOT_STOP_UNCONFIRMED`, the stop is saved all the same, and the answer names each reason
   with its count: a send still pending 65 seconds after the stop read it, a send cut off before its
   answer, a send whose process is gone, a process of an earlier release (as during a rolling
-  release or a rollback below this release), records that the stop could not read in time, or a
-  request that ended. Dispatch keeps that answer under the request's key: read the settings, check
-  the sends in the journal and on GitHub, and send a new stop under a new key. The command fails
-  where Dispatch's answer holds no state for the repository. A call sent before the stop is not
-  taken back; the bot still settles the merges it sent and takes back each success that no merge
-  holds. The stop blocks the bot's new sends only: before relying on the branch ruleset to block
-  other merges, check that the journal has no merge call without its result and that no open head
+  release or a rollback below this release), records that the stop could not read in time, records
+  that another stop removed after this stop was saved, or a request that ended. Dispatch keeps that
+  answer under the request's key: read the settings, check the sends in the journal and on GitHub,
+  and send a new stop under a new key. The stop removes the records of the cut-off sends and the
+  gone processes that it reported, and `removed_sends` on the repository's latest stop or resume
+  counts them, with the time of the last removal; both commands print these counts. A process
+  records a send only while the process registry holds it, and a save of a send record that fails
+  is tried again with waits that grow from one second to one minute. The command fails where
+  Dispatch's answer holds no state for the repository. A call sent before the stop is not taken
+  back; the bot still settles the merges it sent and takes back each success that no merge holds.
+  The stop blocks the bot's new sends only: before relying on the branch ruleset to block other
+  merges, check that the journal has no merge call without its result and that no open head
   carries a passing `merge-bot` check. `GET /api/v2/settings?include=merge_bot` shows each served
   repository's stop, and `dispatch merge-bot-stops` (`GET /api/internal/merge-bot/stops`) lists the
-  stops, newest first.
+  stops and the send records that they removed, newest first.
 time: 2027-01-01T17:07:36Z
 custom:
     Issue: INFRA-7964
