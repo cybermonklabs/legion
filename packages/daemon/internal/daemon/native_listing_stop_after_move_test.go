@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"os"
 	"slices"
 	"sync"
 	"testing"
@@ -251,6 +253,9 @@ func TestAListingLeavesAStopAfterTheMoveItProvesToTheIssueWorker(t *testing.T) {
 				roots = append(roots, liveProofRoot())
 			}
 			r := newListedProofRig(t, log, child, roots...)
+			if !tc.failRead {
+				r.w.log = slog.New(slog.NewTextHandler(os.Stderr, nil)).With("shape", tc.name)
+			}
 			if tc.failRead {
 				requireNoticeRetriedByEvent(t, r, child, tc.retry)
 				return
@@ -269,6 +274,13 @@ func TestAListingLeavesAStopAfterTheMoveItProvesToTheIssueWorker(t *testing.T) {
 			}
 			r.listing(7, false)
 			if tc.notice > 5 {
+				child := r.child()
+				processed, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{intake.DispatchEventID(1006)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				reads, applied := r.snaps.counts(writeChild)
+				t.Logf("after listing: tree=%s parent=%v local=%s shown=%s phase=%s cursor=%d generation=%d readmission=%d hold=%s notice1006=%t reads=%d applied=%d owesRetry=%t", child.Tree, child.Parent, child.Status, child.DispatchStatus, child.Phase, child.LastDispatchSeq, child.Generation, child.ReadmittedSeq, child.StoppedBy, processed[intake.DispatchEventID(1006)], reads, applied, r.queue.owesRetry())
 				testwait.WithinPolling(t, 30*time.Second, 20*time.Millisecond, "the issue worker takes the notice at 6 the listing found after the move at 5", func() bool {
 					return r.child().StoppedBy == listedProofSource
 				})
