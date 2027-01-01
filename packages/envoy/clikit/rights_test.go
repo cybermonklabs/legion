@@ -28,9 +28,6 @@ func holding(rights ...clikit.Right) func() ([]clikit.Right, bool) {
 
 func unknownRights() ([]clikit.Right, bool) { return nil, false }
 
-// runRightsTool runs a fresh tool whose item group holds leaves, with held as its HeldRights. The
-// reader looks a setting up first, so a testhooks build panics when help reads the rights before
-// parsing ends.
 func runRightsTool(t *testing.T, leaves []rightsLeaf, held func() ([]clikit.Right, bool), args ...string) string {
 	t.Helper()
 	root := &cobra.Command{Use: "tool", Short: "A test tool"}

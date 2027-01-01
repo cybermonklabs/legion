@@ -28,6 +28,16 @@
 // empty list for a program with no table, so a reader of the catalogue sees which old forms the
 // program refuses and the new forms it names. A flag named in Declaration.RefusedFlags exits 2
 // before the command runs and names the command that takes it.
+//
+// Each leaf declares Declaration.Right, the right that it needs, or NoRight; Check refuses a leaf
+// that declares neither and names it. Program.HeldRights reads the rights that the caller holds,
+// with no request: help and completion call it after parsing ends, and only when a command
+// declares a right. The root and group help, and completion, leave out each command whose right the
+// caller does not hold, and the help ends with "N more commands need the rights R: PROGRAM help
+// --all". help --all lists every command. When HeldRights answers that the rights cannot be known,
+// the help lists every command; a nil HeldRights holds no right. A left-out command still runs when
+// it is typed. help --json prints the same bytes for every caller and names the right of each
+// command.
 package clikit
 
 import (

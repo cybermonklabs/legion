@@ -166,6 +166,9 @@ func (d Declaration) validate(cmd *cobra.Command) error {
 	default:
 		return fmt.Errorf("%s: command kind %q is missing or unrecognized", cmd.CommandPath(), d.Kind)
 	}
+	if d.Right == "" {
+		return fmt.Errorf("%s: declares no right; declare the right it needs, or NoRight", cmd.CommandPath())
+	}
 	for _, section := range []struct{ name, text string }{
 		{"summary", cmd.Short}, {"usage", cmd.Use}, {"description", d.Description}, {"input", d.Input},
 		{"output", d.Output}, {"errors", d.Errors}, {"authority", d.Authority}, {"source", d.Source},

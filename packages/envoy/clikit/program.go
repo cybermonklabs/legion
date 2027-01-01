@@ -28,6 +28,7 @@ type Program struct {
 	HeldRights  func() (held []Right, known bool)
 	decls       map[*cobra.Command]Declaration
 	prepared    bool
+	showAll     bool
 }
 
 // Declare registers metadata for a command already in the tree or about to be added to it.
@@ -282,6 +283,9 @@ func (p *Program) Run(ctx context.Context, args []string) int {
 	p.Prepare()
 	if exit, handled := p.versionCall(args); handled {
 		return exit
+	}
+	if len(args) > 0 && (args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd) {
+		defer hide(p.leftOut(p.Root))()
 	}
 	if p.Before != nil {
 		cmd, err := p.Before(args)

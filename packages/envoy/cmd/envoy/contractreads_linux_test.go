@@ -548,6 +548,25 @@ func verdict(name, kind string, dryRun bool, run traceRun, baseline map[string]b
 	if run.exit != wantExit {
 		add("exit %d, want %d; stderr %q", run.exit, wantExit, run.stderr)
 	}
+	if kind == "help" {
+		var extra []string
+		tried := false
+		for _, call := range run.after {
+			switch {
+			case baseline[call.String()]:
+			case mayTry != "" && call.subject == mayTry:
+				tried = true
+			default:
+				extra = append(extra, call.String())
+			}
+		}
+		if len(extra) != 0 {
+			add("after the marker, beyond the baseline: %s", strings.Join(extra, "; "))
+		}
+		if mayTry != "" && !tried {
+			add("after the marker, no open or try of %s", mayTry)
+		}
+	}
 	switch kind {
 	case "help", "ordinary":
 		if !run.marked {
