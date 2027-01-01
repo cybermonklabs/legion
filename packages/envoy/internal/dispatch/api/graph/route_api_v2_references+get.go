@@ -23,8 +23,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"dependency_kind=build or runtime " +
 			"keeps the depends_on edges of that kind alone, under either name, and each of them between components answers its " +
 			"kind as dependency_kind. within=true with to=<issue> reads the edges that end at the issue or at a document, an ask, a comment " +
-			"or a message of it, or at a block of one, and at names the node such an edge ends at, left out where it ends at the issue itself " +
-			"or at a retired document of it. " +
+			"or a message of it, or at a block of one, and at names the node such an edge ends at, left out where it ends at the issue itself. " +
+			"An edge that ends at a retired document of the issue names the issue there. " +
 			"It takes kind=prevented_by,part_of or one of the two, where part_of is the place of a lens or a constraint and not that of a " +
 			"block, a document or a child issue; no kind, another kind, dependency_kind, from, or a to that is no issue is 400 INVALID_REFERENCE. " +
 			"With no kind, an ask's backlinks " +

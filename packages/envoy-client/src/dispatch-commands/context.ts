@@ -82,6 +82,18 @@ export function textWithStored(before: string, stored: string, after = ""): Disp
   };
 }
 
+export function withLineAbove<T extends DispatchText>(line: string, result: T): T {
+  const above = `${line}\n`;
+  const { stored, text } = result;
+  if (stored === undefined) return { ...result, text: `${above}${text}` };
+  const { start, end } = stored;
+  return {
+    ...result,
+    text: `${above}${text}`,
+    stored: { start: start + above.length, end: end + above.length },
+  };
+}
+
 export interface DispatchToolResult extends DispatchText {
   readonly details: Record<string, unknown>;
   readonly body?: Uint8Array;

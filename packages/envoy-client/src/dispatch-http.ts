@@ -564,6 +564,15 @@ export function answeredByOlderBuild(error: unknown): boolean {
   return error instanceof DispatchNoRouteError || isNoRoute(error);
 }
 
+export function queryKeyUnknown(error: unknown, key: string): boolean {
+  return (
+    error instanceof DispatchServiceError &&
+    error.status === 400 &&
+    error.code === "QUERY_KEY_UNKNOWN" &&
+    error.queryKey === key
+  );
+}
+
 export function referencesTimedOut(error: unknown): boolean {
   return error instanceof DispatchServiceError && error.code === "REFERENCES_TIMEOUT";
 }
@@ -811,7 +820,10 @@ export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: s
 export type PlacedLink = GraphEdge & { readonly at?: GraphNode };
 
 interface LinkHolder {
-  readonly links: readonly Omit<PlacedLink, "direction">[] | null;
+  readonly node: GraphNode;
+  readonly links:
+    | readonly (Omit<PlacedLink, "direction" | "node"> & { readonly node?: GraphNode })[]
+    | null;
 }
 
 interface LinksPage {
@@ -822,7 +834,7 @@ interface LinksPage {
 
 function linksOf(item: PlacedLink | LinkHolder): readonly PlacedLink[] {
   if (!("links" in item)) return [item];
-  return (item.links ?? []).map((link) => ({ ...link, direction: "in" }));
+  return (item.links ?? []).map((link) => ({ node: item.node, ...link, direction: "in" }));
 }
 
 export interface IssueMentionsQuery {
@@ -1870,14 +1882,7 @@ export class DispatchClient {
       try {
         return await this.#projectDocuments(project, includeDeleted, reference);
       } catch (error) {
-        if (
-          !(error instanceof DispatchServiceError) ||
-          error.status !== 400 ||
-          error.code !== "QUERY_KEY_UNKNOWN" ||
-          error.queryKey !== "reference"
-        ) {
-          throw error;
-        }
+        if (!queryKeyUnknown(error, "reference")) throw error;
         this.#referenceRefused = true;
       }
     }

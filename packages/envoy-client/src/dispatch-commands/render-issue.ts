@@ -44,6 +44,7 @@ import {
   graphReferences,
   graphSectionLines,
   inboundWords,
+  referenceLines,
 } from "./render-graph";
 
 function componentsLine(components: IssueComponents, asOf: string | undefined): string {
@@ -450,9 +451,12 @@ function referenceSections(
 ): { readonly references: readonly string[]; readonly referencedBy?: readonly string[] } {
   const incoming = read.incoming;
   if ("refusal" in read) {
-    if (typeof incoming === "string") return { references: [`- ${read.refusal}`] };
+    const references = [`- ${read.refusal}`];
+    if (typeof incoming === "string") {
+      return { references, referencedBy: [...referenceLines(incoming, "in"), ...inside] };
+    }
     return {
-      references: [`- ${read.refusal}`],
+      references,
       referencedBy: [
         ...(incoming.edges ?? []).map((edge) => edgeLine(edge, "in")),
         ...inside,

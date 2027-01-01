@@ -21907,7 +21907,7 @@ describe("executeDispatchTool", () => {
 
     async function readIssue(
       references: Readonly<Record<string, Response>>,
-      edgesInto: readonly EdgeIn[] = edgesIn,
+      edgesInto: readonly EdgeIn[] | Response = edgesIn,
       args: Record<string, unknown> = {},
       inside: (asked: URLSearchParams) => Response | undefined = () => undefined
     ) {
@@ -21995,7 +21995,10 @@ describe("executeDispatchTool", () => {
         if (target.pathname === "/api/v2/references" && target.searchParams.has("within")) {
           return (
             inside(target.searchParams) ??
-            response({ code: "QUERY_KEY_UNKNOWN", error: "within is no key of this read" }, 400)
+            response(
+              { code: "QUERY_KEY_UNKNOWN", error: "within is no key of this read", key: "within" },
+              400
+            )
           );
         }
         if (
@@ -22004,6 +22007,7 @@ describe("executeDispatchTool", () => {
         ) {
           const kinds = target.searchParams.get("kind");
           graphIn.push(kinds ?? "");
+          if (edgesInto instanceof Response) return edgesInto;
           const asked = kinds?.split(",");
           const edges = edgesInto.filter(
             (edge) => asked === undefined || asked.includes(edge.kind)
@@ -22341,8 +22345,8 @@ describe("executeDispatchTool", () => {
             total: placed.length,
           }),
         holders: (query: URLSearchParams) => {
-          const [first, ...rest] = placed.map(({ direction: _, ...link }) => ({
-            node: link.node,
+          const [first, ...rest] = placed.map(({ direction: _, node, ...link }) => ({
+            node,
             name: link.excerpt.text,
             links: [link],
           }));
@@ -22372,6 +22376,47 @@ describe("executeDispatchTool", () => {
           ].join("\n")
         );
       }
+    });
+
+    test("the links that end inside an issue stand where its summary and the links to it both fail", async () => {
+      const failed = (error: string) => response({ code: "REFERENCES_TIMEOUT", error }, 503);
+      const { sections } = await readIssue(
+        { [summaryPath]: failed(refusal), [`${summaryPath}?mentions=false`]: failed(refusal) },
+        failed("the links to it took too long"),
+        {},
+        () =>
+          response({ node: issueNode, items: [{ ...partOfIn, at: nodes.spec }], total: 1 })
+      );
+
+      expect(sections).toContain(
+        [
+          "Referenced by:",
+          "- unavailable: REFERENCES_TIMEOUT: the links to it took too long",
+          `${partOfInLine} · at artifact ${nodes.spec.ref}`,
+          ...linksSection,
+        ].join("\n")
+      );
+    });
+
+    test("a failed read of the links that end inside an issue costs one line, and the rest of the summary stands", async () => {
+      const { sections } = await readIssue(
+        { [summaryPath]: response(EMPTY_SUMMARY) },
+        [partOfIn],
+        {},
+        () => response({ code: "INVALID_REFERENCE", error: "within takes no such kind" }, 400)
+      );
+
+      expect(sections).toBe(
+        [
+          "References:",
+          "- none",
+          ...between,
+          "Referenced by:",
+          partOfInLine,
+          "- links that end at a part of this issue: unavailable: INVALID_REFERENCE: within takes no such kind",
+          ...linksSection,
+        ].join("\n")
+      );
     });
 
     test.each([["mentions"], ["serves"]])(

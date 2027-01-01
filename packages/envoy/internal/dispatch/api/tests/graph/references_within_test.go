@@ -32,7 +32,7 @@ func TestTheReferencesReadNamesWhereInTheIssueEachLinkEnds(t *testing.T) {
 	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", "The plan before this one.").Artifact
 	onRetired := rig.Invoke("dispatch://"+rig.Issue+"/artifact/"+notes.Slug, "trade-off", "alice", nil)
 	apitest.RetireTestDocument(t, rig.Database, notes.ID)
-	want = append(want, "part_of "+onRetired.Address+" at no place named")
+	want = append(want, "part_of "+onRetired.Address+" at "+issue)
 	rig.Invoke(rig.Spec, "trade-off", "alice", map[string]any{"visibility": graphstore.VisibilityAuthor})
 	premortem := rig.Invoke(rig.Spec, graphstore.LensKindPreMortem, "alice", nil)
 	want = append(want, "part_of "+premortem.Address+" at "+rig.Spec)

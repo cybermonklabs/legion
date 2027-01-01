@@ -115,7 +115,7 @@ func edgesWithin(ctx context.Context, q BatchQueryer, who model.Actor, query Que
 			continue
 		}
 		edge := edgeOf(row.edgeRow, node, query)
-		if at.Kind != query.Kind {
+		if row.atKind != query.Kind {
 			edge.At = &at.GraphNode
 		}
 		edges = append(edges, edge)
