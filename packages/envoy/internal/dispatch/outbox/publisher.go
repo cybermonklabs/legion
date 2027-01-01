@@ -228,12 +228,6 @@ type Deps struct {
 	// relays an intent the other relays. New makes it; a batch run with none - one by itself,
 	// as this package's tests run it - guards nothing.
 	relaying *relayingIntents
-	// copyHolders is, at service alone, who holds each role that the copy decisions of one batch asked
-	// for (copyHolder), read once for all copies of the batch, whose loop alone uses it (sendChains). At
-	// listener, as outside a batch, it is nil and each decision reads anew: there the relay sends to the
-	// holder that it reads itself, so a session that took the role within the batch would get the mention
-	// and its copy.
-	copyHolders map[string]roleResolution
 	// wakeIntents wakes the holder's intent pass (Outbox.signalIntents): a batch calls it once
 	// it has recorded, whatever it recorded (publishBatch, whose doc holds what such a record
 	// frees for the pass). A batch run with none - one by itself, as this package's tests run

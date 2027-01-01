@@ -55,6 +55,7 @@ type DeliveryTarget struct {
 	sessionID, title, resolveError string
 	redirect                       *handoffRedirect[DeliveryTarget]
 	unheldRole                     string
+	nobodyHolds                    bool
 }
 
 type handoffRedirect[A any] struct {
@@ -71,14 +72,14 @@ func unknownSessionTarget(sessionID string, err error) DeliveryTarget {
 }
 
 func unheldRoleTarget(roleToken string, err error) DeliveryTarget {
-	answer := DeliveryTarget{resolveError: deliveryErrorText(err)}
+	answer := DeliveryTarget{resolveError: deliveryErrorText(err), nobodyHolds: true}
 	if !dispatchenvoy.RoleAnswers(err) {
 		if _, _, _, ok := legionclaim.CutClaimToken(roleToken); ok {
 			answer.unheldRole = roleToken
 		}
 		return answer
 	}
-	return DeliveryTarget{redirect: &handoffRedirect[DeliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
+	return DeliveryTarget{nobodyHolds: true, redirect: &handoffRedirect[DeliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
 }
 
 const listenerNotConfiguredText = "envoy listener: ENVOY_URL is not configured"
