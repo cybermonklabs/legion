@@ -24,11 +24,13 @@ Path('query').write_text('\n'.join(sys.argv[1:]) + '\n')
 with Path('queries').open('a') as log:
     log.write(json.dumps(sys.argv[1:]) + '\n')
 pool = re.search(r'set\(([^)]*)\)', sys.argv[-1])[1]
-for package in re.findall(r'//([^\s:]*):\*', pool):
-    print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
+for package, target in re.findall(r'//([^\s:]*):(\S+)', pool):
+    if target == '*':
+        print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
     for kind, name, tags in rules.get(package, []):
-        print(json.dumps({'type': 'RULE', 'rule': {'name': f'//{package}:{name}', 'ruleClass': kind,
-                                                   'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
+        if target in ('*', name):
+            print(json.dumps({'type': 'RULE', 'rule': {'name': f'//{package}:{name}', 'ruleClass': kind,
+                                                       'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
 for label, name, sizes in (('//:gazelle_test', 'gazelle', 'attr(size, "^small$"'),
                            ('//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test', 'notes',
                             'attr(size,')):
@@ -492,14 +494,16 @@ class RequiredTest(RequiredFixture):
         server = 'packages/envoy/cmd/dispatch'
         dead_code = 'packages/envoy/checks/dead-code'
         order = 'packages/envoy/checks/subject-order'
-        for package in (server, dead_code, order):
+        kinds = 'packages/envoy/checks/graph-kinds'
+        for package in (server, dead_code, order, kinds):
             self.write(package + '/BUILD.bazel')
         self.base = self.commit()
         self.write(server + '/main.go')
         head = self.commit()
-        tests = [f'//{dead_code}:deadcode_test', f'//{dead_code}:unused_test', f'//{order}:subject_order_test']
+        tests = [f'//{dead_code}:deadcode_test', f'//{dead_code}:unused_test', f'//{kinds}:graph-kinds_test',
+                 f'//{order}:subject_order_test']
         added = f'//{order}:a_run_that_the_base_lacks_test'
-        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (server, dead_code, order))
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (server, dead_code, order, kinds))
         rows += ''.join(f'sh_test rule {label}\n' for label in tests)
         self.comparison(rows)
         result = self.select(head, rows + f'sh_test rule {added}\n')
@@ -624,7 +628,8 @@ class RequiredTest(RequiredFixture):
         ):
             with self.subTest(path=path):
                 self.assertEqual([rendered] * expected,
-                                 [tests for pattern, tests in readers.items() if pattern.fullmatch(path)])
+                                 [tests for pattern, tests in readers.items()
+                                  if rendered.keys() & tests.keys() and pattern.fullmatch(path)])
 
     def test_a_change_of_dispatchs_routes_selects_the_test_of_the_served_ones(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
@@ -913,6 +918,16 @@ class NativeVetTest(RequiredFixture):
         result = self.select(with_go, build, fails=True)
         self.assertIn("Go module 'scripts/new-module' needs vet coverage", result.stderr)
         self.assertIn('scripts/new-module/real.go', result.stderr)
+
+    def test_a_root_module_asks_for_the_vets_of_the_go_trees_that_the_tree_holds(self):
+        self.write('go.mod', 'module example.com/root\n')
+        (self.root / 'go.work').unlink()
+        head = self.commit()
+        rows = 'source file //:BUILD.bazel\n'
+        self.comparison(rows)
+        labels = self.select(head, rows).stdout.splitlines()
+        self.assertIn('//packages/envoy:go_vet_linux', labels)
+        self.assertEqual([], [label for label in labels if label.startswith('//dispatch/')])
 
 
 class KeptGraphTest(RequiredFixture):

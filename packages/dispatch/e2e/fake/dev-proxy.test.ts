@@ -1,10 +1,3 @@
-/**
- * The Vite dev server's proxy (`web/dev-proxy.ts`) in front of a service on a port the OS chose,
- * with the guards of a Dispatch server started with dev sign-in (the fake of `server.ts`): the
- * `Host` it answers, the `Origin` it takes a write and a live socket from, and the absolute
- * redirect of dev sign-in. Each request goes through a real Vite server, as the page's does.
- */
-
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { type IncomingMessage, request } from "node:http";
@@ -189,8 +182,6 @@ test("only the Vite page's own Origin, on a host Vite serves by default, becomes
   expect(
     presentedHeaders(incoming({ host: "[::1]:5173", origin: "http://[::1]:5173" }), service)
   ).toEqual({ origin: service });
-  // A DNS-rebinding site names its own host in both; Vite checks the Host of a request, not of a
-  // socket upgrade, so the proxy must not vouch for it.
   expect(
     presentedHeaders(incoming({ host: "evil.test:5173", origin: "http://evil.test:5173" }), service)
   ).toEqual({});

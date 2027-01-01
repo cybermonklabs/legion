@@ -441,9 +441,13 @@ func readTaskLaunch(row pgx.Row) (SavedTaskLaunch, error) {
 }
 
 func (s *Store) LatestTaskLaunch(ctx context.Context, issue, task, attempt string) (SavedTaskLaunch, bool, error) {
-	launch, err := ReadOnly(ctx, s.pool, "read the latest task launch", func(ctx context.Context, tx pgx.Tx) (SavedTaskLaunch, error) {
-		return readTaskLaunch(tx.QueryRow(ctx, taskLaunchRows+`where l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid
-			order by l.launch desc limit 1`, issue, task, attempt))
+	return LatestTaskLaunch(ctx, s.pool, issue, task, attempt)
+}
+
+// LatestTaskLaunch reads the launch an outbox row can address for the named attempt.
+func LatestTaskLaunch(ctx context.Context, pool *Pool, issue, task, attempt string) (SavedTaskLaunch, bool, error) {
+	launch, err := ReadOnly(ctx, pool, "read the latest task launch", func(ctx context.Context, tx pgx.Tx) (SavedTaskLaunch, error) {
+		return readLatestTaskLaunch(ctx, tx, issue, task, attempt)
 	})
 	return launch, launch.BindingID != "", err
 }
@@ -464,6 +468,45 @@ func (s *Store) FirstSandboxTaskWorktree(ctx context.Context, launch claim.TaskL
 		}
 		return &name, err
 	})
+}
+
+func readLatestTaskLaunch(ctx context.Context, tx pgx.Tx, issue, task, attempt string) (SavedTaskLaunch, error) {
+	return readTaskLaunch(tx.QueryRow(ctx, taskLaunchRows+`where l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid
+		order by l.launch desc limit 1`, issue, task, attempt))
+}
+
+// TaskLaunchCanReleaseNotice locks the addressed launch until the outbox settles its notice.
+// The notice can move when the process ended or the launch retired and another launch took its process.
+func TaskLaunchCanReleaseNotice(ctx context.Context, tx pgx.Tx, sent SavedTaskLaunch) (bool, error) {
+	var released bool
+	err := tx.QueryRow(ctx, `select sent.execution_ended_at is not null or
+		(sent.ended_at is not null and sent.process_generation > 0 and exists (
+			select 1 from task_agent_launches successor
+			where successor.claim_token = sent.claim_token
+			  and successor.process_generation = sent.process_generation
+			  and successor.process_locator = sent.process_locator
+			  and successor.session <> sent.session
+			  and (successor.ended_at is null or
+				(successor.issue = sent.issue and successor.attempt = sent.attempt and successor.launch > sent.launch))
+		))
+		from task_agent_launches sent
+		where sent.issue = $1 and sent.task_key = $2 and sent.attempt = $3::uuid and sent.launch = $4
+		  and sent.binding_id = $5::uuid and sent.session = $6 for update of sent`,
+		sent.Issue, sent.Task, sent.Attempt, sent.Launch, sent.BindingID, sent.Session).Scan(&released)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return released, err
+}
+
+// ReportedTaskNoticeEnded checks the launches of the exact role and session the notice targeted.
+func ReportedTaskNoticeEnded(ctx context.Context, tx pgx.Tx, issue string, role claim.Token, session string, reported []string, requireExecutionEnd bool) (bool, error) {
+	var ended bool
+	err := tx.QueryRow(ctx, `select coalesce(bool_or(attempt::text = any($4::text[]))
+		and bool_and(execution_ended_at is not null or (not $5 and ended_at is not null)), false)
+		from task_agent_launches where issue = $1 and claim_token = $2 and session = $3`,
+		issue, role, session, reported, requireExecutionEnd).Scan(&ended)
+	return ended, err
 }
 
 func (s *Store) TaskLaunches(ctx context.Context, issue, task string) ([]SavedTaskLaunch, error) {
@@ -660,14 +703,18 @@ func (s *Store) FollowTaskSession(ctx context.Context, saved SavedTaskLaunch) (S
 }
 
 // EndLostTaskSession ends a launch whose session its claim gave up, at the time the claim gave it up.
-// It ends although its claim runs, since Dispatch refuses a second session on a launch.
+// Dispatch may be the only record of that session. In that case the launch must still be unbound and
+// the claim must have no live process. The end records the session so retirement can be retried.
 func (s *Store) EndLostTaskSession(ctx context.Context, saved SavedTaskLaunch, at time.Time) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `update task_agent_launches l set ended_at = $5
-			from claims c where c.token = l.claim_token and c.issue = l.issue and l.session <> '' and l.session <> c.session
-			and l.session = c.abandoned_session->>'session' and l.ended_at is null
+		tag, err := tx.Exec(ctx, `update task_agent_launches l set ended_at = $5, session = $6
+			from (select token, issue, session, abandoned_session, `+claimMayRun+` as may_run
+				from claims where token = $7 for update) c
+			where c.token = l.claim_token and c.issue = l.issue and $6 <> '' and $6 <> c.session
+			and $6 = c.abandoned_session->>'session' and l.ended_at is null
+			and (l.session = $6 or (l.session = '' and l.process_generation = 0 and l.process_locator is null and not c.may_run))
 			and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid`,
-			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, at)
+			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, at, saved.Session, saved.Claim)
 		if err == nil && tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
@@ -844,6 +891,17 @@ func (s *Store) RecordTaskSession(ctx context.Context, saved SavedTaskLaunch, se
 
 func (s *Store) BindTaskProcess(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
 	return s.bindTaskProcess(ctx, saved, generation, nil)
+}
+
+// BindTaskProcessSeen binds the launch to generation and to the process seen at that generation before the
+// caller confirmed the launch, where the launch holds none yet. An end that clears the claim's locator after
+// that read leaves the launch the process it confirmed, which a probe of the launch then ends. A nil seen
+// binds as BindTaskProcess does.
+func (s *Store) BindTaskProcessSeen(ctx context.Context, saved SavedTaskLaunch, generation uint64, seen *runtime.Locator) error {
+	if seen != nil && seen.Claim != saved.Claim {
+		return ErrTaskCustodyChanged
+	}
+	return s.bindTaskProcess(ctx, saved, generation, seen)
 }
 
 func (s *Store) BindTaskProcessAt(ctx context.Context, saved SavedTaskLaunch, loc runtime.Locator) error {

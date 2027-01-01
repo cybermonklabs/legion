@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var realCallerClientPrefixes = []string{"dispatch/", "pi-envoy/", "claude-envoy/", "codex-envoy/", "Bun/"}
@@ -56,7 +57,7 @@ func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
 	}
 	everyProject := access.EveryProjectClause(viewerParam)
 	directKey := alias + `.shape = ` + store.QuoteLiteral(searchkit.SearchShapeIssueKey)
-	keyProjects := SearchKeyProjectsSQL(alias + ".words")
+	keyProjects := text.WrittenKeyProjectsSQL(alias + ".words")
 	caller, kind := alias+".caller_id", alias+".caller_kind"
 	ownPerson := caller + ` = (` + access.ViewerPerson(viewerParam) + `)`
 	ownSession := caller + ` = (` + viewerParam + `::jsonb->>'session')`

@@ -30,7 +30,7 @@ import (
 )
 
 // A settlement whose room a close retires while the settlement holds the document's lock to catch
-// that room up to the head, a close that moves no room generation - ygo's idle sweep, the close of
+// that room up to the head, a close that moves no room generation - the idle pass, the close of
 // the room at its issue's reopen, a repeated close of a record that already reads closed; the test
 // closes the room through ygo (CloseRoom), which moves none - finds the room gone (catchUpGone),
 // and no load of the document follows to arm its settlement again: the timer that ran it was its
@@ -381,7 +381,7 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 // let go only once each read's own goroutine is blocked on that lock and has not answered; the
 // reads then read the room once its run has landed. A read that answered inside the window would
 // have read a room behind the head, and held the keystroke only through the merge of what only the
-// room holds into the stored document (storedWithUpdates). Once the room's appends have landed the
+// room holds into the stored document (treeBehindHeadWithin). Once the room's appends have landed the
 // stored document holds both paragraphs by itself.
 func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 	t.Parallel()
@@ -581,7 +581,8 @@ func TestAnEditInFlightOnARoomBehindTheHeadIsListedOnlyOnceItIsStored(t *testing
 	}
 }
 
-// A transaction whose own write takes the cold path because its room is behind the head lists none
+// A transaction whose own write takes the cold path, because the document was closed at its load and
+// its room, opened since, is behind the head, lists none
 // of that room's in-flight credits on the version it writes: the version is rendered from the
 // stored document and the transaction's write, neither of which holds the in-flight edit, and that
 // edit's append, admitted from the room behind the head, records its author for the next version.
@@ -593,6 +594,8 @@ func TestAColdWritesVersionListsNoneOfItsRoomsEditsInFlight(t *testing.T) {
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
+	closeDocumentRoom(t, pair.taskA, pair.artifactID)
+	loaded := loadBeforeLock(context.Background(), t, pair.taskA, pair.artifactID)
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 
 	room := pair.taskA.srv.GetDoc(pair.artifactID)
@@ -601,7 +604,7 @@ func TestAColdWritesVersionListsNoneOfItsRoomsEditsInFlight(t *testing.T) {
 	release := holdObserver(t, pair.taskA, pair.artifactID, &pair.taskA.afterCreditUpdate, func() error {
 		return crdt.ApplyUpdateV1(room, update, "peer")
 	})
-	writeThroughLedger(t, pair.taskA, pair.artifactID, agent, "Agent's paragraph.\n", withNamedVersion)
+	writeThroughLedgerIn(loaded, t, pair.taskA, pair.artifactID, agent, "Agent's paragraph.\n", withNamedVersion)
 	release()
 	pair.taskA.removeConnection(pair.artifactID, 2)
 	markdown, cursor := latestVersionOf(t, pair.database, pair.artifactID)

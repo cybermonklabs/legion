@@ -85,6 +85,15 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 	return marked, nil
 }
 
+func (s *Postgres) PreparedTaskBrief(ctx context.Context, tx pgx.Tx, binding string) (string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return "", err
+	}
+	var text string
+	err := tx.QueryRow(ctx, `select coalesce(prepared_task_brief->>'text', '') from task_agent_launches where binding_id = $1::uuid`, binding).Scan(&text)
+	return text, err
+}
+
 func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, eventIDs []string) ([]string, error) {
 	rows, err := tx.Query(ctx, `select event_id from processed_events where source = $1 and event_id = any($2::text[])`, source, eventIDs)
 	if err != nil {

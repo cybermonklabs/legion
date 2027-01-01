@@ -32,7 +32,7 @@ func TestBM25ReadRejectsPrivateCandidatesOnTheOneKeywordList(t *testing.T) {
 	bm25ReadRejectsPrivateCandidates(t, oneList)
 }
 
-func bm25ReadRejectsPrivateCandidates(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func bm25ReadRejectsPrivateCandidates(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	f := testserver.SeedProjectAccess(t, true)
 	document := testserver.CreateProjectDocument(t, f.Handler, "VAULT", apitest.ProjectAccessWord+" handbook", "The "+apitest.ProjectAccessWord+" handbook.")
@@ -60,11 +60,11 @@ func bm25ReadRejectsPrivateCandidates(t *testing.T, lists searchkit.SearchKeywor
 }
 
 func requireBM25ReadRejectsPrivate(t *testing.T, f testserver.ProjectAccessFixture, document string, viewer model.Viewer,
-	text, list string, kinds []string, rankedTitle bool, path searchkit.SearchBM25PathForTest, lists searchkit.SearchKeywordListsForTest,
+	text, list string, kinds []string, rankedTitle bool, path searchkit.SearchBM25PathForTest, lists searchkit.SearchKeywordLists,
 ) {
 	t.Helper()
 	ctx := context.Background()
-	parameters := onLists(t, f.Database, authorOnItsPath(*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Limit: searchkit.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}), path, "alice"), lists)
+	parameters := onLists(t, f.Database, authorOnItsPath(*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Limit: searchkit.SearchDefaultLimit, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}), path, "alice"), lists)
 	statement := testserver.Bm25ReadOn(parameters, path)
 	if rankedTitle {
 		statement = rankedTitleScansAlone(t, statement, parameters, "issue", "document")
@@ -112,7 +112,7 @@ func TestBM25PrivateCrowdTakesNoCandidatePlaceOnTheOneKeywordList(t *testing.T) 
 	bm25PrivateCrowdTakesNoCandidatePlace(t, oneList)
 }
 
-func bm25PrivateCrowdTakesNoCandidatePlace(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func bm25PrivateCrowdTakesNoCandidatePlace(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	crowd, states := contracts.SearchKindDepth+1, []string{"as they were saved"}
 	if lists == oneList {
@@ -156,7 +156,7 @@ func bm25PrivateCrowdTakesNoCandidatePlace(t *testing.T, lists searchkit.SearchK
 }
 
 func requirePublicCommentKept(t *testing.T, ctx context.Context, f testserver.ProjectAccessFixture, statement string, path searchkit.SearchBM25PathForTest,
-	parameters searchkit.SearchParametersForTest, publicComment string) {
+	parameters searchkit.SearchParameters, publicComment string) {
 	t.Helper()
 	without := bm25ReadWithoutOwnerFilter(t, statement)
 	control := bm25ReadAnswerOf(t, ctx, f.Database, without, path, parameters)
@@ -186,14 +186,14 @@ func TestBM25NamedKeyChecksAccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve bob: %v", err)
 	}
-	p := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "VAULT-1", OwnKeys: []string{"VAULT-1"}, Limit: searchkit.SearchDefaultLimitForTest,
+	p := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "VAULT-1", OwnKeys: []string{"VAULT-1"}, Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer})
-	for _, lists := range []searchkit.SearchKeywordListsForTest{kindLists, oneList} {
+	for _, lists := range []searchkit.SearchKeywordLists{kindLists, oneList} {
 		requireNamedKeyChecksAccess(t, ctx, f, p, searchkit.SearchStatementsKeywordForTest(searchkit.SearchKindsStatementsOfForTest((*searchkit.SearchParametersKindsForTest(&p)), lists)))
 	}
 }
 
-func requireNamedKeyChecksAccess(t *testing.T, ctx context.Context, f testserver.ProjectAccessFixture, p searchkit.SearchParametersForTest, statement string) {
+func requireNamedKeyChecksAccess(t *testing.T, ctx context.Context, f testserver.ProjectAccessFixture, p searchkit.SearchParameters, statement string) {
 	t.Helper()
 	predicate := searchkit.SearchProjectScopeOfReadableForTest(searchkit.SearchOneProjectForTest, "i.project_key")
 	if !strings.Contains(statement, predicate) {

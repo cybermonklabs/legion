@@ -1,6 +1,7 @@
 package sessionanswers
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -43,8 +44,7 @@ func recipientsArm(atCut bool, bound string) string {
 		  and (r.event_at >= ` + windowStart + ` or e.type = 'comment.created')`
 	if atCut {
 		return arm + ` and r.event_at <= $3::timestamptz
-		  and (r.at_commit or (select case when d.id is not null then d.published_at else e.published_at end
-		      from (select 1) one left join event_delivery_state d on d.id = e.id) <= $3::timestamptz)`
+		  and (r.at_commit or (select d.published_at from event_delivery_state d where d.id = e.id) <= $3::timestamptz)`
 	}
 	if bound == "" {
 		return arm
@@ -174,7 +174,7 @@ var asOfFilter = sourceFilter{movedPosts: "$5::text[]"}
 // bound is not empty, its sources narrowed by filter.
 func presentQuery(commandOutcomes bool, bound string, filter sourceFilter) string {
 	return `
-	with reached_by_destination as (` + recipientsArm(false, bound) + `
+	with ` + access.LimitedPeopleCTE + `, reached_by_destination as (` + recipientsArm(false, bound) + `
 	), ` + itemSources(presentAnswerEvents, commandOutcomes, false, filter, bound) + itemRows("$3", false, bound) + itemOrder
 }
 
@@ -190,7 +190,7 @@ var commandCutQuery = queryAtCut(true)
 
 func queryAtCut(commandOutcomes bool) string {
 	return `
-	with reached_by_destination as (` + recipientsArm(true, "") + `
+	with ` + access.LimitedPeopleCTE + `, reached_by_destination as (` + recipientsArm(true, "") + `
 	), ` + itemSources(cutAnswerEvents, commandOutcomes, true, cutSources, "") + itemRows("$4", true, "") + itemOrder
 }
 

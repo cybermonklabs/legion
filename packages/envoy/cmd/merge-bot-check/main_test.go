@@ -127,9 +127,15 @@ func TestRecordedInputCanBeRecordedAgain(t *testing.T) {
 			if sub == "goal" {
 				args = append(args, "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml")
 			}
+			// The goal week's one group GitHub tested, so outcome (a) fails: Dispatch records no run
+			// of main for it. The record and its replay give that same FAIL.
+			want, verdict := 0, "PASS: "+sub
+			if sub == "goal" {
+				want, verdict = 1, "FAIL: after staging 019b0234-1234-7000-8000-000000000001's last merge, commit landed-c, no full run tested the new main"
+			}
 			code := run(t.Context(), args, &stdout, &stderr)
-			if code != 0 {
-				t.Fatalf("exit=%d: %s", code, &stderr)
+			if code != want {
+				t.Fatalf("exit=%d, want %d: %s", code, want, &stderr)
 			}
 			if data, err := os.ReadFile(path); err != nil || len(data) == 0 {
 				t.Fatalf("no recording: %s %v", data, err)
@@ -138,7 +144,7 @@ func TestRecordedInputCanBeRecordedAgain(t *testing.T) {
 				recordedOutput := stdout.String() + stderr.String()
 				stdout.Reset()
 				stderr.Reset()
-				if code := run(t.Context(), []string{sub, "--from-file", path}, &stdout, &stderr); code != 0 || stdout.String()+stderr.String() != recordedOutput || !strings.Contains(recordedOutput, "PASS: "+sub) {
+				if code := run(t.Context(), []string{sub, "--from-file", path}, &stdout, &stderr); code != want || stdout.String()+stderr.String() != recordedOutput || !strings.Contains(recordedOutput, verdict) {
 					t.Fatalf("new record: exit=%d %s%s; replay must give the same verdict as %q", code, &stdout, &stderr, recordedOutput)
 				}
 			}
@@ -157,7 +163,7 @@ func TestTopLevelHelpListsEverySubcommand(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit=%d, want 0: %s", code, text)
 			}
-			for _, want := range []string{"usage:", "staging", "github-stack", "required-set", "writer", "goal", "verdict-time"} {
+			for _, want := range []string{"usage:", "staging", "github-stack", "required-set", "writer", "goal", "verdict-time", "build-shadow"} {
 				if !strings.Contains(text, want) {
 					t.Errorf("help omits %q: %s", want, text)
 				}
@@ -171,7 +177,7 @@ func TestTopLevelHelpListsEverySubcommand(t *testing.T) {
 
 func TestSubcommandHelpSucceeds(t *testing.T) {
 	t.Parallel()
-	for _, sub := range []string{"staging", "required-set", "writer", "goal", "github-stack", "verdict-time"} {
+	for _, sub := range []string{"staging", "required-set", "writer", "goal", "github-stack", "verdict-time", "build-shadow"} {
 		t.Run(sub, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			if code := run(t.Context(), []string{sub, "--help"}, &stdout, &stderr); code != 0 {

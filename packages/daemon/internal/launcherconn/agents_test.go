@@ -233,6 +233,10 @@ func (a *tellingAgentRuns) TurnEnded(context.Context, claim.Token, string, shimw
 	return nil
 }
 
+func (a *tellingAgentRuns) CallLimits() shimwire.LauncherCallLimits {
+	return shimwire.LauncherCallLimits{}
+}
+
 func (a *tellingAgentRuns) AgentStateTold(_ claim.Token, _ string, _ uint64, child shimwire.LauncherChild) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // TestEachDecoderTellsAWrongKindOfValueWithNoGoName sends a value of the wrong kind to a route of each
@@ -78,6 +77,8 @@ func TestEachDecoderTellsAWrongKindOfValueWithNoGoName(t *testing.T) {
 			"INVALID_JSON", "invalid JSON body: parent block link must be a string"},
 		{"a parent approval's links", token("words-session"), http.MethodPost, v2Issue + "/parent-approvals", `{"spec_version":1,"divides":[]}`,
 			"INVALID_JSON", "invalid JSON body: parent block links must be a JSON object"},
+		{"a markdown of the wrong kind", person, http.MethodPost, "/api/v2/markdown-round-trips", `{"markdown":1234}`,
+			"INVALID_JSON", "invalid JSON body: markdown takes a string, not a number"},
 		{"a file of the wrong kind", person, http.MethodPost, "/api/v2/markdown-file-round-trips", `{"file":1234}`,
 			"INVALID_JSON", "invalid JSON body: file takes base64 text, not a number"},
 		{"a file that is no base64", person, http.MethodPost, "/api/v2/markdown-file-round-trips", `{"file":"aGVsbG8!"}`,
@@ -88,7 +89,7 @@ func TestEachDecoderTellsAWrongKindOfValueWithNoGoName(t *testing.T) {
 			"ARTIFACT_INPUT", "prevented_by entry 1 is no entry " + premortemEntryWords + ": risk takes a whole number in its range, with no fraction and no exponent"},
 	} {
 		response := row.send(row.method, row.path, row.body)
-		got := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+		got := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 		if response.Code != http.StatusBadRequest || got.Code != row.code || got.Error != row.want {
 			t.Errorf("%s, %s %s of %s: answered %d %s %q, want 400 %s %q",
 				row.decoder, row.method, row.path, row.body, response.Code, got.Code, got.Error, row.code, row.want)
