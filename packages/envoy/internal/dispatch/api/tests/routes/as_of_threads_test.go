@@ -1118,8 +1118,7 @@ func unindexedWrites(tables []string, writes ...apitest.CutBulkStatement) []apit
 		}
 		return statements
 	}
-	finishDeferredWrites := []apitest.CutBulkStatement{{Text: "set constraints all immediate"}}
-	return slices.Concat(toggle("disable"), writes, finishDeferredWrites, toggle("enable"))
+	return slices.Concat(toggle("disable"), writes, toggle("enable"))
 }
 
 // TestAnAnswersPollWithASinceAfterTheCutAnswersNothing: an agent's answers poll whose since is
