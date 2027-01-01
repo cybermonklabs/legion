@@ -54,6 +54,9 @@
       "format": "int64",
       "type": "integer"
     },
+    "merged_work": {
+      "type": "string"
+    },
     "pass_stands": {
       "type": "boolean"
     },

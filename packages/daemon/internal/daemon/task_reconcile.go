@@ -2487,21 +2487,33 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 }
 
 // taskMergeOrRetroRuns reports whether a launched retro, or a running merger of the pull request, decides the response
-// to a CI failure on it. A merger holds the failure as Dispatch's mergerHolds does: while its latest launch has a
-// session and is not retired, also after a release closed its task or the launch's end was recorded, since Dispatch
-// starts the held fix only when it retires the launch. A merger whose launch names another pull request decides
+// to a CI failure on it. A merger holds the failure as Dispatch's mergerHolds does. It holds only work that Dispatch
+// names as the work it merges (merged_work), or, from a Dispatch that names none, the work of a task its slot serves: a
+// merger that a plan names merges no work that Dispatch holds. It holds while its latest launch has a session and is
+// not retired, also after a release closed its task, and after the launch's end was recorded while its report can
+// still return the work. A merger whose pass stands, or whose task a plan cancelled, stops holding at that recorded
+// end, and a merger that returned the work holds nothing. A merger whose launch names another pull request decides
 // nothing for this one.
 func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull) bool {
 	return slices.ContainsFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool {
-		if attempt.Report != nil || len(attempt.Launches) == 0 {
+		if len(attempt.Launches) == 0 {
 			return false
 		}
 		launch := attempt.Launches[len(attempt.Launches)-1]
 		switch claim.Role(attempt.Definition.Role) {
 		case claim.RoleRetro:
-			return attempt.Current
+			return attempt.Report == nil && attempt.Current
 		case claim.RoleMerger:
-			return !launch.Retired && launch.Session != "" && taskPlacementOnPull(launch.Placement, pull)
+			if launch.Retired || launch.Session == "" || !taskPlacementOnPull(launch.Placement, pull) ||
+				attempt.Report != nil && attempt.Report.Verdict == "fail" {
+				return false
+			}
+			slot := slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == attempt.TaskKey })
+			if attempt.MergedWork == "" && (slot < 0 || snapshot.Tasks[slot].Serves == nil || *snapshot.Tasks[slot].Serves == "") {
+				return false
+			}
+			ended := launch.EndedAt != nil || launch.ScopeEndedAt != nil
+			return !ended || attempt.Report == nil && (slot < 0 || !snapshot.Tasks[slot].Cancelled)
 		}
 		return false
 	})

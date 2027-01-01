@@ -1267,6 +1267,21 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
+		// A closed issue starts no CI fix, so a failure that a merger held, or that came while the
+		// issue was closed, starts its fix when the issue and each reopened ancestor open again.
+		reopened := above.keys()
+		if reopening {
+			reopened = append([]string{key}, reopened...)
+		}
+		for _, issue := range reopened {
+			released, err := s.settleReopenedTaskCI(ctx, tx, issue, call.Writer.CallerProject, actor)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			for i := range released {
+				appended = append(appended, &released[i])
+			}
+		}
 		after, err := s.LoadIssue(ctx, tx, key)
 		if err != nil {
 			return IssueWriteResult{}, err

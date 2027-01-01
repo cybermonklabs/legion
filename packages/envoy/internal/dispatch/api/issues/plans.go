@@ -380,7 +380,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	var selected *workflowstore.Plan
 	if err == nil && len(set) != 0 {
 		selected, eligibility, err = s.syncSelectedPlan(r, tx, planSelection{
-			issue: key, project: project, actor: input.Actor, written: &written, previous: previous,
+			issue: key, project: project, actor: input.Actor, writer: actor, caller: writer.CallerProject, written: &written, previous: previous,
 			taskForm: taskForm, trees: dependencies.Trees, reasons: reasons, archives: archives, pullReads: pullReads,
 		}, eligibility)
 	} else {
@@ -528,6 +528,8 @@ func (s *Server) refusePositionalPlan(r *http.Request, issue, project string, ac
 type planSelection struct {
 	issue, project string
 	actor          *model.Actor
+	writer         model.Actor
+	caller         core.ProjectTie
 	written        *workflowstore.Plan
 	previous       *workflowstore.Plan
 	taskForm       bool
@@ -571,6 +573,11 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 			return nil, nil, err
 		}
 	}
+	released, err := s.releaseCancelledMergers(ctx, tx, write, selected)
+	if err != nil {
+		return nil, nil, err
+	}
+	eligibility = append(eligibility, released...)
 	if write.previous.TaskForm() {
 		if err := endChangedPlanApprovals(ctx, tx, write.issue, write.previous, selected); err != nil {
 			return nil, nil, err
@@ -583,6 +590,39 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		}
 	}
 	return selected, eligibility, nil
+}
+
+// A plan write does not stop a worker, so a merger it cancels keeps holding the work it merges
+// until the end of its launch is recorded. When that end came first, the cancel ends the hold.
+func (s *Server) releaseCancelledMergers(ctx context.Context, tx pgx.Tx, write planSelection, selected *workflowstore.Plan) ([]model.Event, error) {
+	if !write.previous.TaskForm() {
+		return nil, nil
+	}
+	kept := make(map[string]bool, len(selected.Tasks))
+	for _, task := range selected.Tasks {
+		kept[task.TaskKey()] = true
+	}
+	var released []model.Event
+	for _, task := range write.previous.Tasks {
+		if kept[task.TaskKey()] || task.Role != "merger" {
+			continue
+		}
+		var run string
+		err := tx.QueryRow(ctx, `select coalesce(attempt::text, '') from workflow_task_slots
+			where issue_key = $1 and task_key = $2 and cancelled`, write.issue, task.TaskKey()).Scan(&run)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && run == "" {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		events, err := s.ReleaseMergerCI(ctx, tx, write.issue, run, write.caller, write.writer)
+		if err != nil {
+			return nil, err
+		}
+		released = append(released, events...)
+	}
+	return released, nil
 }
 
 func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor,

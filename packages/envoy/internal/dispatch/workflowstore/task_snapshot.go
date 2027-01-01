@@ -1999,6 +1999,11 @@ func (w *TaskWorkflow) derive() {
 			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && w.ReadyToTake(slot, *task)
 		}
 	}
+	for i := range w.Attempts {
+		if merged := w.MergedWork(&w.Attempts[i]); merged != nil {
+			w.Attempts[i].MergedWork = merged.ID
+		}
+	}
 }
 
 func (w *TaskWorkflow) deriveHeldTaskSlot(slot *TaskSlot, held *TaskAttempt) {

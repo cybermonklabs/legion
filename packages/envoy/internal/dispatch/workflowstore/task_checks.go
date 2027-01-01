@@ -602,6 +602,33 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
 	return nil
 }
 
+// SettleHeldCI settles the CI of each producer's work when the issue opens again: a required check
+// that failed while the issue was closed, or while a merger held the work, starts its fix
+// (SettleProducerCI). It returns the slugs of the tasks whose fix started.
+func (w *TaskWorkflow) SettleHeldCI(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	ids := make([]string, len(w.Attempts))
+	for i, a := range w.Attempts {
+		ids[i] = a.ID
+	}
+	var fixed []string
+	for _, id := range ids {
+		source := w.Attempt(id)
+		before := len(w.CIFailures)
+		task, key := source.Task, source.TaskKey
+		if err := w.SettleProducerCI(ctx, tx, source); err != nil {
+			return nil, err
+		}
+		if len(w.CIFailures) == before {
+			continue
+		}
+		if err := TaskReadinessChanged(ctx, tx, w.Plan, []string{w.Slot(key).ID}); err != nil {
+			return nil, err
+		}
+		fixed = append(fixed, task)
+	}
+	return fixed, nil
+}
+
 func (w *TaskWorkflow) producerCIChecks(pull *TaskPull) (*TaskCheckSet, []string, bool) {
 	set := w.checkSet(w.pullCheckRepository(pull), pull.Head)
 	ids, known := w.taskPullChecks(set, w.checkFacts(set), pull, pull.Number)

@@ -914,11 +914,19 @@ The four share one module, which pins their dependency versions, and one image; 
   The import decides an undecided failing report of a live converted merger by the same rule: when the rule refuses the return, only the merger's own attempt fails, and the producer keeps its pass.
   An attempt that follows a converted merger's attempt of the same task, after a return, a retake or a release, is a converted merger too.
 
-- A generated merger holds the work it merges, and a merger that the import converted holds the work of the producer whose result binds its pull request, from the merger's launch until Dispatch retires that launch.
+- A generated merger holds the work it merges, and a merger that the import converted holds the work of the producer whose result binds its pull request, from the merger's launch until its worker has stopped.
   While the hold lasts, a required check that fails on that work starts no separate fix of it, unless the merger returns the work.
   The hold does not end when a release closes the merger's task, because the release closes the task before it stops the merger's worker, and that worker can still write to the branch.
-  A recorded end of the launch does not end the hold either, so a failing report that the merger sends before the retirement still returns the work.
-  A failure that the merger held starts its fix when Dispatch retires the launch, or when the daemon opens the merger's closed task with its end proof, which retires the launch.
+  A merger's pass does not end the hold while its worker runs either, because a converted merger can pass with no merge commit and still push to the branch.
+  A merger with no report holds the work until Dispatch retires its launch, also after a recorded end of the launch, so a failing report that the merger sends before the retirement still returns the work.
+  When the merger's pass stands, or a plan cancelled its task, no report of the merger can return the work, and the recorded end of its launch (its `ended_at` or its scope end) ends the hold too.
+  The daemon retires no launch whose report stands, and a plan write does not stop a worker, so for such a merger only that recorded end tells Dispatch that the worker stopped.
+  A merger that returned the work holds nothing.
+  A failure that the merger held starts its fix at the write that ends the hold: the retirement of the launch, the open of the merger's closed task with its end proof, the record of the launch's end, the merger's pass after that end, or the plan write that cancels the merger after that end.
+  That write tells each running task that depends on the work which fix is active, as a failure that starts its fix at once does.
+  A closed issue starts no fix, so a failure that a merger held, or that came while the issue was closed, starts its fix when the issue, or an ancestor that the write reopens, opens again.
+  The workflow read names the work that each generated or converted merger merges (`merged_work`).
+  The daemon holds back its CI notice for a pull request by the same rules, and only for a merger that names merged work or whose slot serves a task.
 
 - A write of the wait graph (a parent, a blocker, a plan's needs, a create, a close, a reopen, a priority) locks the issue trees that it reads, shared, and those that it changes, exclusive (`internal/dispatch/treelocks`).
   A tree is a root issue and every issue below it, and its lock is keyed by the root.

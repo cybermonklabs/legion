@@ -111,11 +111,12 @@ func TaskWriteError(err error) error {
 }
 
 // ReleaseMergerCI settles the CI of the work that the attempt run of issue merges after a write
-// retired the attempt's launch, when run is a merger: a required check that failed while the
-// merger held that work starts its fix (workflowstore.ReleaseMergerCI). Only a generated merger or
-// a merger that the import converted merges such work (workflowstore.MergedWork). It reads the
+// ended the merger's hold of that work, when run is a merger: a required check that failed while
+// the merger held that work starts its fix (workflowstore.ReleaseMergerCI). Only a generated merger
+// or a merger that the import converted merges such work (workflowstore.MergedWork). It reads the
 // workflow as callerProject's dependencies show it, and it returns the event, by actor, of the
-// task whose fix started.
+// task whose fix started, with the notices that tell the running dependents of that work which fix
+// is active.
 func (s *Server) ReleaseMergerCI(ctx context.Context, tx pgx.Tx, issue, run string, callerProject ProjectTie, actor model.Actor) ([]model.Event, error) {
 	var key, role string
 	err := tx.QueryRow(ctx, `select task_key, coalesce(task->>'role', '') from workflow_task_attempts
@@ -130,6 +131,7 @@ func (s *Server) ReleaseMergerCI(ctx context.Context, tx pgx.Tx, issue, run stri
 	if err != nil {
 		return nil, err
 	}
+	basis := workflow.TaskNoticeBasis()
 	task, err := workflow.ReleaseMergerCI(ctx, tx, run)
 	if err != nil || task == "" {
 		return nil, err
@@ -138,7 +140,39 @@ func (s *Server) ReleaseMergerCI(ctx context.Context, tx pgx.Tx, issue, run stri
 	if err != nil {
 		return nil, err
 	}
-	return []model.Event{event}, nil
+	notices, err := AppendTaskDependentNotices(ctx, tx, s.Deps.Events, issue, basis)
+	if err != nil {
+		return nil, err
+	}
+	return append([]model.Event{event}, notices...), nil
+}
+
+func (s *Server) settleReopenedTaskCI(ctx context.Context, tx pgx.Tx, issue string, callerProject ProjectTie, actor model.Actor) ([]model.Event, error) {
+	if tasks, err := workflowstore.HasTaskSlots(ctx, tx, issue); err != nil || !tasks {
+		return nil, err
+	}
+	workflow, err := workflowstore.ReadTaskWorkflow(TaskDependencyContext(ctx, callerProject), tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	basis := workflow.TaskNoticeBasis()
+	fixed, err := workflow.SettleHeldCI(ctx, tx)
+	if err != nil || len(fixed) == 0 {
+		return nil, err
+	}
+	events := make([]model.Event, 0, len(fixed))
+	for _, task := range fixed {
+		event, err := s.AppendEvent(ctx, tx, model.WorkflowTaskChanged.New(IssueOwner(issue).Event(actor), actor, report.TaskChanged{Task: task}))
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	notices, err := AppendTaskDependentNotices(ctx, tx, s.Deps.Events, issue, basis)
+	if err != nil {
+		return nil, err
+	}
+	return append(events, notices...), nil
 }
 
 func RequireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target RunReportTarget, number int64, teamIssue string) error {
