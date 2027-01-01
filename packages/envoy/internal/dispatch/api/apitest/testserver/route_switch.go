@@ -350,7 +350,7 @@ func caseFault(served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) s
 	sent := core.NewCaseFields(len(values) > 0, values, texts)
 	if len(served.By.Finds) > 0 {
 		given := slices.Collect(maps.Values(entry.Path))
-		by := slices.DeleteFunc(slices.Clone(served.By.Fields), func(field string) bool { return slices.Contains(given, field) })
+		by := slices.Clone(served.By.Fields)
 		if len(by) == 0 {
 			by = served.By.Fields
 		}
