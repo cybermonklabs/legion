@@ -350,6 +350,33 @@ describe("a person's message at a Stop on the native path", () => {
   );
 
   test(
+    "one that the run had taken as the session moved to the relay is taken back by a later Stop",
+    inRow(async () => {
+      const { host, envoy, raw } = await queuedInATurn("stop-after-the-move");
+      host.takeIntoRun(RECORDED_MESSAGE);
+      await envoy.moveToRelay();
+      await until(
+        "the registration at the listener",
+        rowProbe(() => host.registrations.length > 0)
+      );
+      const inbox = host.relay(1, raw);
+      await settle();
+      const withdrawn = await host.pressStop();
+      await host.abortTurn();
+      await until(
+        "the Stop's answer",
+        rowProbe(() => host.stopAnswers().length > 0)
+      );
+      await settlement(host, inbox);
+      expect(withdrawn()).toEqual([RECORDED_MESSAGE]);
+      expect(recorded(host.journal())).toBe("withdrawn");
+      expect(host.settled(inbox)).toEqual(["done"]);
+      expect(reached(host)).toBe(0);
+      expect(told(host)).toEqual([]);
+    })
+  );
+
+  test(
     "one that is taken back while the session moves to the native path stays away, and its person is told once",
     inRow(async () => {
       const envoy = new StandInEnvoy("legacy");
