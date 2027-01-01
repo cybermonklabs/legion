@@ -172,6 +172,23 @@ func TestARetryAfterDateNamesTheEndAndItsWaitIsReadOnTheReadersClockAsOnMain(t *
 	}
 }
 
+// A Retry-After date with a fraction of a second, which http.ParseTime accepts though
+// http.TimeFormat names none (time/format.go:1169-1184 in Go's source), waits to the nanosecond,
+// as main's max(date.Sub(now), 0) did (githubrate/limits.go:153-154 at 7b982267): 250 ms for a
+// date 750 ms past its whole second, read 500 ms past it. Fails at bc018dd4, which read the date's
+// whole seconds and waited 0, and with the control that does so again
+// (controls/fb12/fb12-4-date-seconds.patch).
+func TestARetryAfterDateWithAFractionOfASecondWaitsAsOnMain(t *testing.T) {
+	const date = "Fri, 01 Jan 2027 12:02:00.750 GMT"
+	if parsed, err := http.ParseTime(date); err != nil || parsed.Nanosecond() != 750*int(time.Millisecond) {
+		t.Fatalf("UNKNOWN: http.ParseTime(%q) = %v, %v, want the date with its 750 ms", date, parsed, err)
+	}
+	now := time.Date(2027, time.January, 1, 12, 2, 0, 500*int(time.Millisecond), time.UTC)
+	if got, want := LimitWait(http.Header{"Retry-After": {date}}, now), 250*time.Millisecond; got != want {
+		t.Errorf("LimitWait = %s for a Retry-After of %s read at %s, want %s, as main's", got, date, now.Format(time.RFC3339Nano), want)
+	}
+}
+
 // GitHub's stated end is its Date plus its wait, or the end it names, on GitHub's own clock, so a
 // reader hands on an end no clock of its own enters: Retry-After in seconds, a Retry-After date,
 // X-RateLimit-Reset with no requests left, and a secondary limit with no Retry-After (a minute),

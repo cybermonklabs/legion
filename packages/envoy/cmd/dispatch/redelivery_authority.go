@@ -68,8 +68,8 @@ func (a redeliveryAuthority) handle(ctx context.Context, request bus.DispatchRed
 		case !request.Recorded.IsZero():
 			carried.End, carried.Wait = request.Recorded, 0
 		}
-		recorded, err := recordAppHold(ctx, a.limits, carried, a.report)
-		answer.Recorded = recorded
+		record, err := recordAppHold(ctx, a.limits, carried, a.report)
+		answer.Recorded = record.end
 		return answer, err
 	case bus.RedeliveryAttempt:
 		return answer, a.recordAttempt(ctx, request)
@@ -117,8 +117,9 @@ func (a redeliveryAuthority) recordAttempt(ctx context.Context, request bus.Disp
 // (limitstate.HoldOf names a hold by its start); main read them on the database's clock. A limit
 // with no start (an earlier build) is reported as begun at its end. For a limit with no End it
 // answers the end it recorded on the database's clock, which a limit left owed keeps, so that every
-// later record of it holds until that end (redeliver.CarryAppHolds); zero for a limit with an End.
-func recordAppHold(ctx context.Context, limits *ratelimit.Store, carried redeliver.CarriedAppHold, report func(limitstate.Limit)) (time.Time, error) {
+// later record of it holds until that end (redeliver.CarryAppHolds); and for every limit the wait
+// the database had left on it at the record (appHoldRecord).
+func recordAppHold(ctx context.Context, limits *ratelimit.Store, carried redeliver.CarriedAppHold, report func(limitstate.Limit)) (appHoldRecord, error) {
 	cause := githubrate.CauseSecondaryLimit
 	if carried.Primary {
 		cause = githubrate.CausePrimaryLimit
@@ -136,11 +137,15 @@ func recordAppHold(ctx context.Context, limits *ratelimit.Store, carried redeliv
 		recorded, err = limits.Record(ctx, githubapp.AppScope, carried.Wait, cause)
 	}
 	if err != nil {
-		return time.Time{}, err
+		return appHoldRecord{}, err
 	}
-	var end time.Time
+	// The row's end and its wait come from one statement's now() (ratelimit's columns), so the
+	// database's now at the record is the one less the other.
+	record := appHoldRecord{left: carried.Wait}
 	if carried.End.IsZero() {
-		end = recorded.Until
+		record.end = recorded.Until
+	} else {
+		record.left = carried.End.Sub(recorded.Until.Add(-recorded.Wait))
 	}
 	switch {
 	case report == nil:
@@ -153,5 +158,15 @@ func recordAppHold(ctx context.Context, limits *ratelimit.Store, carried redeliv
 		}
 		report(limitstate.Limit{Scope: githubapp.AppScope, Until: carried.Until, StartedAt: start, Cause: cause, RESTOnly: carried.Primary})
 	}
-	return end, nil
+	return record, nil
+}
+
+// appHoldRecord is what recordAppHold recorded. end is, for a limit with no End, the end it
+// recorded on the database's clock; zero for a limit with an End. left is how long the database
+// holds the carried limit from its now() at the record: its End less that now, or its Wait, which
+// a process holds from when its record began, on its own monotonic clock
+// (listenerAppHolds.recorded). A later end the row already held holds the App as long as it does.
+type appHoldRecord struct {
+	end  time.Time
+	left time.Duration
 }

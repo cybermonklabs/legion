@@ -108,7 +108,8 @@ func (c *holdCarry) carryWith(ctx context.Context, kv bus.KeyValue) (redeliver.H
 	// only where it reports it (c.report), so a process that cannot report it leaves it owed for the
 	// server's carry.
 	if err := redeliver.CarryAppHolds(ctx, kv, c.hook, func(carried redeliver.CarriedAppHold) (time.Time, error) {
-		return recordAppHold(ctx, c.limits, carried, c.report)
+		record, err := recordAppHold(ctx, c.limits, carried, c.report)
+		return record.end, err
 	}, c.report != nil); err != nil {
 		return redeliver.Hold{}, err
 	}
@@ -132,23 +133,30 @@ func (c *holdCarry) carryWith(ctx context.Context, kv bus.KeyValue) (redeliver.H
 //
 // It also keeps the end of each App limit the process met or carried (held), and holds every App
 // call of the process until then, whether or not the limit's record in the rate limits landed: a
-// carried limit until its end (carried), and a refusal GitHub answered any App call of the process
-// with for GitHub's wait from when the answer came (refused), before the client records it in the
-// rate limits, which may be slow or fail.
+// carried limit until its end on the database's clock (carried, recorded), and a refusal GitHub
+// answered any App call of the process with for GitHub's wait from when the answer came (refused,
+// refusedBlind), before the client records it in the rate limits, which may be slow or fail. Each
+// end runs on the process's monotonic clock from a moment the process read, so no offset of the
+// process's wall clock from the database's or GitHub's moves it; only a carried limit whose record
+// has not landed holds until its end read on the process's wall clock (carriedLimit).
 //
 // It keeps the bucket's handle it opened until a read of it fails. While it cannot read what the
 // bucket owes (the process has no NATS client, NATS is not connected, no bucket is there, or a read
-// fails), it lets this process's App calls go out one at a time (blind): each waits until the call
-// ahead of it has ended, every trip of it answered and any limit GitHub gave recorded in the rate
-// limits, before it reads them (githubapp.AppHolds), so a refusal the call ahead met holds it. The
-// wait has no deadline of its own: it lasts until the call ahead releases the slot, which the
-// client does by that call's own deadline and the record's even while it hangs, or until the
-// caller ends, and then the call is not sent (githubapp.ErrAppCallNotAdmitted), as main's call
-// ended with its caller. The limit that leaves (A1): while Dispatch cannot read the bucket, its
-// App-JWT calls go one at a time per process; a call waits at most until the call ahead of it is
-// answered, and a caller whose remaining deadline is shorter than that wait plus GitHub's answer
-// time can fail where main's would succeed; at most 1 refused App-JWT request per process per
-// GitHub-stated wait. While the bucket can be read, App calls go out together, as main's did.
+// fails), it lets this process's App calls go out one at a time (blind): each waits until GitHub
+// has answered every trip of the call ahead of it and the App holds have taken any limit in that
+// answer (refusedBlind), before it reads them (githubapp.AppHolds), so a refusal the call ahead met
+// holds it. The wait has no deadline of its own: it lasts until the call ahead releases the slot,
+// which the client does as GitHub answers, before it records a limit, and by that call's own
+// deadline even while it hangs, or until the caller ends, and then the call is not sent
+// (githubapp.ErrAppCallNotAdmitted), as main's call ended with its caller. The limit that leaves
+// (A1): while Dispatch cannot read the bucket, its App-JWT calls go one at a time per process; a
+// call waits at most until the call ahead of it is answered, and a caller whose remaining deadline
+// is shorter than that wait plus GitHub's answer time can fail where main's would succeed; at most
+// 1 refused App-JWT request per process per GitHub-stated wait: a refusal holds the process from
+// GitHub's answer, on its monotonic clock, for GitHub's stated end less its Date, plus 1 s, which
+// ends up to 2 s plus the answer's transit after GitHub's end, where main's hold on a correct
+// clock ended at it; with no Date, for the wait on the reader's clock, as main's. While the bucket
+// can be read, App calls go out together, as main's did.
 type listenerAppHolds struct {
 	open   func(context.Context) (bus.KeyValue, error)
 	limits *ratelimit.Store
@@ -157,7 +165,9 @@ type listenerAppHolds struct {
 	// slot holds the one App call of this process that may be in flight while the bucket cannot be
 	// read.
 	slot chan struct{}
-	// now is the process's clock for the ends it keeps; time.Now outside tests.
+	// now is the process's clock for the ends it keeps; time.Now outside tests. Each end is a
+	// reading of it plus a wait no clock offset changes, but a carried limit's before its record
+	// lands (carriedLimit).
 	now func() time.Time
 	// queued, where set, is called as an App call begins to wait for the slot; nil outside tests.
 	queued func()
@@ -167,12 +177,12 @@ type listenerAppHolds struct {
 	opened bool
 
 	ends sync.Mutex
-	// heldUntil is the latest end of an App limit the process met or carried; heldAt is when the
-	// process learned it. Every App call of the process is held until heldUntil.
+	// heldUntil is the latest end of a refusal GitHub answered an App call of the process with, or
+	// of a carried limit a later one of its cause replaced; heldAt is when the process learned it.
+	// Every App call of the process is held until heldUntil, and until each end in carriedUntil.
 	heldUntil, heldAt time.Time
 	// carriedUntil is, for each cause (primary or not), the latest limit a carry handed the
-	// process: its end on the sweep's clock, which names it, and the end the process holds it until
-	// on its own clock, so that a limit the bucket still owes, carried again, holds no longer.
+	// process, so that a limit the bucket still owes, carried again, holds no longer.
 	carriedUntil map[bool]carriedLimit
 	// recordedUntil is, for each cause, the latest end on the sweep's clock of a carried limit the
 	// process recorded in the rate limits, so that a limit the bucket still owes is recorded once.
@@ -183,8 +193,15 @@ type listenerAppHolds struct {
 	owner, taken uint64
 }
 
-// carriedLimit is a limit a carry handed the process (listenerAppHolds.carriedUntil).
-type carriedLimit struct{ until, end time.Time }
+// carriedLimit is a limit a carry handed the process (listenerAppHolds.carriedUntil): until, its
+// end on the sweep's clock, which names it; end, the end the process holds it until; at, when the
+// process learned it. Once the process recorded it in the rate limits, end is when that record
+// began on the process's clock plus the wait the database had left on the limit as it wrote it
+// (recorded), so the process holds it as the database does, at most the record's own time
+// earlier, when the record has committed and the rate limits hold the call. Until then, or where
+// the record failed, end is the limit's End read on the process's clock, or its Wait from when
+// the process read it (carried).
+type carriedLimit struct{ until, end, at time.Time }
 
 // newListenerAppHolds answers the App holds of githubapp.WithAppHolds for the listener's sweep of
 // hook, over natsClient and limits; nil where limits is nil, which holds nothing, as a client with
@@ -226,7 +243,7 @@ func newBucketAppHolds(open func(context.Context) (bus.KeyValue, error), limits 
 // (*githubapp.RateLimitError, Held) until the latest end of an App limit the process met or
 // carried. Past it, where it read the bucket, it admits the call with no slot. Where it could not,
 // it waits for the slot as long as ctx allows (take). Each admission takes a refusal GitHub answers
-// the call with (refused).
+// the call with (refused, or refusedBlind where it takes the slot).
 func (h *listenerAppHolds) read(ctx context.Context) (githubapp.AppAdmission, error) {
 	bounded, cancel := context.WithTimeout(ctx, githubapp.AppHoldsTimeout)
 	err := h.carry(bounded)
@@ -266,7 +283,7 @@ func (h *listenerAppHolds) take(ctx context.Context, err error) (githubapp.AppAd
 		release()
 		return githubapp.AppAdmission{}, held
 	}
-	return githubapp.AppAdmission{Release: release, Refused: h.refused}, err
+	return githubapp.AppAdmission{Release: release, Refused: h.refusedBlind}, err
 }
 
 // release frees the slot for the App call of generation, where that call still holds it: a
@@ -287,8 +304,14 @@ func (h *listenerAppHolds) release(generation uint64) {
 func (h *listenerAppHolds) held() *githubapp.RateLimitError {
 	h.ends.Lock()
 	defer h.ends.Unlock()
-	if wait := h.heldUntil.Sub(h.now()); wait > 0 {
-		return &githubapp.RateLimitError{Wait: wait, Scope: githubapp.AppScope, Held: true, Recorded: h.heldAt}
+	end, at := h.heldUntil, h.heldAt
+	for _, primary := range []bool{true, false} {
+		if carried := h.carriedUntil[primary]; carried.end.After(end) {
+			end, at = carried.end, carried.at
+		}
+	}
+	if wait := end.Sub(h.now()); wait > 0 {
+		return &githubapp.RateLimitError{Wait: wait, Scope: githubapp.AppScope, Held: true, Recorded: at}
 	}
 	return nil
 }
@@ -302,9 +325,30 @@ func (h *listenerAppHolds) holdLocked(at, end time.Time) {
 }
 
 // refused takes a refusal GitHub answered an App call of the process with, as the answer came
-// (githubapp.AppAdmission.Refused): it holds every App call of the process for GitHub's wait from
-// then, whether or not the refusal's record in the rate limits lands, and however long it takes.
-func (h *listenerAppHolds) refused(wait time.Duration) {
+// (githubapp.AppAdmission.Refused), while the process reads the bucket: it holds every App call of
+// the process for GitHub's wait from then, read as main read it (Wait), whether or not the
+// refusal's record in the rate limits lands, and however long it takes.
+func (h *listenerAppHolds) refused(limited *githubapp.RateLimitError) {
+	h.refusedFor(limited.Wait)
+}
+
+// refusedBlind is refused for an App call that took the slot (take), while the process cannot read
+// the bucket, where its hold is what holds the call queued behind it (A1). It holds for GitHub's
+// wait as GitHub's own clock reads it, the end GitHub stated less GitHub's Date, plus
+// redeliver.StatedEndMargin for the Date's whole second, from when the answer came, so a process
+// whose clock is ahead of GitHub's sends no App call before GitHub's end. An answer with no Date
+// holds for Wait, as refused does.
+func (h *listenerAppHolds) refusedBlind(limited *githubapp.RateLimitError) {
+	wait := limited.Wait
+	if !limited.Date.IsZero() && !limited.Stated.IsZero() {
+		wait = limited.Stated.Sub(limited.Date) + redeliver.StatedEndMargin
+	}
+	h.refusedFor(wait)
+}
+
+// refusedFor holds every App call of the process for wait from now, on the process's monotonic
+// clock.
+func (h *listenerAppHolds) refusedFor(wait time.Duration) {
 	h.ends.Lock()
 	defer h.ends.Unlock()
 	now := h.now()
@@ -312,32 +356,41 @@ func (h *listenerAppHolds) refused(wait time.Duration) {
 }
 
 // carried takes an App limit a carry handed the process, and answers whether the process recorded
-// it in the rate limits already. It holds the process's App calls until the limit's End, or, where
-// GitHub stated no end, for its Wait from when the process first read it; a limit the bucket still
-// owes, carried again, holds no longer than the first time, and a limit that has ended holds
-// nothing.
+// it in the rate limits already. Until the process records it (recorded), it holds the process's
+// App calls until the limit's End read on the process's clock, or, where GitHub stated no end, for
+// its Wait from when the process first read it; a limit the bucket still owes, carried again,
+// holds no longer than the first time, and a limit that has ended holds nothing. A later limit of
+// the cause replaces the one before, whose end the process still holds.
 func (h *listenerAppHolds) carried(carried redeliver.CarriedAppHold) bool {
 	h.ends.Lock()
 	defer h.ends.Unlock()
 	if seen := h.carriedUntil[carried.Primary]; carried.Until.After(seen.until) {
 		now := h.now()
-		end := carried.End
-		if end.IsZero() {
-			end = now.Add(carried.Wait)
+		end := now.Add(carried.Wait)
+		if !carried.End.IsZero() {
+			end = now.Add(carried.End.Sub(now))
 		}
 		if h.carriedUntil == nil {
 			h.carriedUntil = make(map[bool]carriedLimit)
 		}
-		h.carriedUntil[carried.Primary] = carriedLimit{until: carried.Until, end: end}
-		h.holdLocked(now, end)
+		h.holdLocked(seen.at, seen.end)
+		h.carriedUntil[carried.Primary] = carriedLimit{until: carried.Until, end: end, at: now}
 	}
 	return !carried.Until.After(h.recordedUntil[carried.Primary])
 }
 
-// recorded notes that the process recorded the carried limit in the rate limits (carried).
-func (h *listenerAppHolds) recorded(carried redeliver.CarriedAppHold) {
+// recorded notes that the process recorded the carried limit in the rate limits (carried), in a
+// record that began at start on the process's clock and found left of the limit's wait at the
+// database's now() (appHoldRecord). The process then holds the limit from start for left, on its
+// monotonic clock, as the database holds it from its own now(), whatever the process's wall clock
+// reads; where a later limit of the cause replaced it meanwhile, it holds as carried left it.
+func (h *listenerAppHolds) recorded(carried redeliver.CarriedAppHold, start time.Time, left time.Duration) {
 	h.ends.Lock()
 	defer h.ends.Unlock()
+	if seen, ok := h.carriedUntil[carried.Primary]; ok && seen.until.Equal(carried.Until) {
+		seen.end = start.Add(left)
+		h.carriedUntil[carried.Primary] = seen
+	}
 	if carried.Until.After(h.recordedUntil[carried.Primary]) {
 		if h.recordedUntil == nil {
 			h.recordedUntil = make(map[bool]time.Time)
@@ -371,9 +424,10 @@ func (h *listenerAppHolds) forget() {
 
 // carry carries what the bucket owes into the rate limits, and clears it where it reports it
 // (h.report). It holds the process's App calls for each limit it read (carried) before it stores
-// it, so a store that fails still holds them for the limit read, and stores a limit it recorded
-// before no more. It answers errNATSNotConnected, errNoNATSClient or errNoRedeliveryBucket where
-// it cannot read the bucket for those reasons.
+// it, so a store that fails still holds them for the limit read, then holds them as the database
+// holds the limit it recorded (recorded), and stores a limit it recorded before no more. It
+// answers errNATSNotConnected, errNoNATSClient or errNoRedeliveryBucket where it cannot read the
+// bucket for those reasons.
 func (h *listenerAppHolds) carry(ctx context.Context) error {
 	kv, err := h.bucket(ctx)
 	switch {
@@ -388,12 +442,13 @@ func (h *listenerAppHolds) carry(ctx context.Context) error {
 		if h.carried(carried) {
 			return time.Time{}, nil
 		}
-		end, err := recordAppHold(ctx, h.limits, carried, h.report)
+		start := h.now()
+		record, err := recordAppHold(ctx, h.limits, carried, h.report)
 		if err != nil {
 			return time.Time{}, err
 		}
-		h.recorded(carried)
-		return end, nil
+		h.recorded(carried, start, record.left)
+		return record.end, nil
 	}, h.report != nil)
 	if err != nil {
 		h.forget()
