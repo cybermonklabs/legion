@@ -133,7 +133,7 @@ var heldStreams = []string{
 	"KV_envoy_dpop_proofs", "KV_envoy_webhook_redelivery", "KV_envoy_role_leases", "KV_envoy_listener",
 	"KV_legion_tasks", "KV_envoy_private_projects", "KV_envoy_privacy_answer", "ENVOY_CI_EVENTS", "ENVOY_INTAKE_DELIVERIES",
 	"OBJ_envoy_intake_bodies", "KV_envoy_webhook_handled", "KV_envoy_presence", "KV_envoy_session_records", "ENVOY_CI_COPIES",
-	"ENVOY_CI_RECEIPTS",
+	"ENVOY_CI_RECEIPTS", "KV_envoy_fanout", "KV_envoy_fanout_liveness",
 }
 
 var operatorHeldShared = []string{
