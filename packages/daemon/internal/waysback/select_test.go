@@ -289,17 +289,30 @@ func TestTheRunnerReadsWhetherAWayBackChangesWhatEveryProjectShares(t *testing.T
 // TestTheRunnerReadsTheTablesAWayBackOfOneProjectsRowsChangesByName reads what each statement of a
 // way back of one project's rows changes, for the runner to ask the database what else the change
 // reaches: the table by its name, which the database knows, not by the alias the statement reads it
-// by. A way back that is not one project's rows by its text changes nothing the runner asks about.
+// by; and the names in the statement that the database finds by the search path, a type and a
+// relation with the schema the text gives them. A way back that is not one project's rows by its
+// text changes nothing the runner asks about.
 func TestTheRunnerReadsTheTablesAWayBackOfOneProjectsRowsChangesByName(t *testing.T) {
 	t.Parallel()
 	block := "begin;\n" +
 		"delete from outbox as o where o.project = '<PROJECT>';\n" +
 		"update issues i set hold_reason = null where i.project = '<PROJECT>';\n" +
 		"update design_gates g set approved_version = 1 from issues j where g.issue = j.key and j.project = '<PROJECT>';\n" +
+		"update outbox set payload = payload - 'x'::public.review_key where project = '<PROJECT>' and exists (select 1 from public.review_reads r where r.project = '<PROJECT>');\n" +
 		"commit;\n"
-	want := []change{{table: "outbox", delete: true}, {table: "issues"}, {table: "design_gates"}}
-	if changes, local := localChanges(block); !local || !slices.Equal(changes, want) {
-		t.Errorf("localChanges = %+v, %t; want %+v, true", changes, local, want)
+	want := []change{{table: "outbox", delete: true}, {table: "issues"}, {table: "design_gates"}, {table: "outbox"}}
+	changes, local := localChanges(block)
+	if !local || !slices.EqualFunc(changes, want, func(got, want change) bool { return got.table == want.table && got.delete == want.delete }) {
+		t.Fatalf("localChanges = %+v, %t; want the tables and deletes of %+v, true", changes, local, want)
+	}
+	if reads := changes[2].reads; !slices.Equal(reads, []string{"issues"}) {
+		t.Errorf("the update of design_gates reads %q, want issues: the table it changes is no read", reads)
+	}
+	last := changes[3]
+	if !slices.Equal(last.calls, []string{"exists"}) || !slices.Contains(last.operators, "-") || !slices.Contains(last.operators, "~~") ||
+		!slices.Equal(last.types, []string{"public.review_key"}) || !slices.Equal(last.reads, []string{"public.review_reads"}) {
+		t.Errorf("the last update calls %q, uses %q, names the types %q and reads %q; want exists, - and the operators PostgreSQL finds by name, public.review_key and public.review_reads",
+			last.calls, last.operators, last.types, last.reads)
 	}
 	if changes, local := localChanges("update outbox o set payload = '{}' where o.project <> '<PROJECT>';"); local || changes != nil {
 		t.Errorf("localChanges of an update of every other project = %+v, %t; want nil, false", changes, local)

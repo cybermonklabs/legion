@@ -6,10 +6,17 @@ import (
 )
 
 // change is what one statement of a way back that localChanges reads does: it deletes rows of the
-// table, or updates them.
+// table, or updates them. It also holds the names in the statement that the database finds by the
+// search path (names), for the runner to ask whether one of them finds code it cannot read
+// (widens): the functions it calls, the operators it uses, the types it names, and the relations
+// it reads other than table.
 type change struct {
-	table  string
-	delete bool
+	table     string
+	delete    bool
+	calls     []string
+	operators []string
+	types     []string
+	reads     []string
 }
 
 // localChanges says whether a way back, run once for a project with the project's key in place of
@@ -163,8 +170,9 @@ var calls = []string{"split_part", "jsonb_set", "coalesce", "now", "in", "any", 
 // join it to a table issues of the FROM and hold that to the project: <table>.issue = <issues>.key
 // and <issues>.project = '<PROJECT>'. An UPDATE does not set a project or an issue key, or a column
 // to its DEFAULT, and the statement calls no function but those that write nothing (calls). It
-// returns the table the statement changes, by its name, not its alias. Every other statement may
-// change what every project shares.
+// returns the table the statement changes, by its name, not its alias, and the names in it that the
+// database finds by the search path (names). Every other statement may change what every project
+// shares.
 func oneProjectsRows(statement string) (change, bool) {
 	tokens, ok := lex(statement)
 	if !ok {
@@ -249,19 +257,18 @@ func oneProjectsRows(statement string) (change, bool) {
 	if !from {
 		refs = append(refs, "")
 	}
-	for _, ref := range refs {
-		if slices.ContainsFunc(keyTerms(ref), holds) {
-			return changed, true
-		}
-	}
+	local := slices.ContainsFunc(refs, func(ref string) bool { return slices.ContainsFunc(keyTerms(ref), holds) })
 	for _, i := range issues {
 		joined := holds(slices.Concat(column(table, "issue"), []lexeme{word("=")}, column(i, "key"))) ||
 			holds(slices.Concat(column(i, "key"), []lexeme{word("=")}, column(table, "issue")))
-		if joined && holds(slices.Concat(column(i, "project"), []lexeme{word("="), quoted("<PROJECT>")})) {
-			return changed, true
-		}
+		local = local || joined && holds(slices.Concat(column(i, "project"), []lexeme{word("="), quoted("<PROJECT>")}))
 	}
-	return change{}, false
+	if !local {
+		return change{}, false
+	}
+	changed.calls, changed.operators, changed.types, changed.reads = names(tokens)
+	changed.reads = slices.DeleteFunc(changed.reads, func(read string) bool { return read == changed.table })
+	return changed, true
 }
 
 // fromItem reads a table at the start of tokens, as name, name alias or name AS alias, and returns

@@ -45,6 +45,10 @@ var checks = []check{
 	{rangeCheck, ofTable},
 	{castCheck, ofTable},
 	{indexCheck, ofTable},
+	{callCheck, func(c change, _ fenceText) []any { return []any{c.calls} }},
+	{operatorCheck, func(c change, _ fenceText) []any { return []any{c.operators} }},
+	{typeCheck, func(c change, _ fenceText) []any { return []any{c.types} }},
+	{readCheck, func(c change, _ fenceText) []any { return []any{c.reads} }},
 }
 
 // ofTable gives a check the table a change changes, its one parameter.
@@ -251,6 +255,52 @@ var indexCheck = `select coalesce(
 		where i.indrelid = to_regclass($1::text) and (` + userCode("i.indexprs") + ` or ` + userCode("i.indpred") + `)
 		order by ic.relname limit 1),
 	'')`
+
+// callCheck says why a statement of a way back that calls functions by the names $1 (a text[]) can
+// run code the runner cannot read: a schema of the search path but pg_catalog holds a function by
+// one of those names, which PostgreSQL chooses where its arguments match closer than pg_catalog's,
+// as jsonb_set(jsonb, text, text) takes jsonb_set(payload, '{kind}', '"x"') from pg_catalog's
+// jsonb_set(jsonb, text[], jsonb, boolean).
+var callCheck = `select coalesce(
+	(select format('the way back calls %s, and %s, a function outside pg_catalog, has that name', f.proname, ` + functionName + `)
+		from pg_proc f join pg_namespace n on n.oid = f.pronamespace
+		where f.proname = any ($1::text[]) and ` + onThePath + `
+		order by 1 limit 1),
+	'')`
+
+// operatorCheck says why a statement of a way back that uses the operators $1 (a text[], their
+// names) can run code the runner cannot read: a schema of the search path but pg_catalog holds an
+// operator by one of those names, which PostgreSQL chooses where its operands match closer than
+// pg_catalog's, or where pg_catalog has none for them.
+var operatorCheck = `select coalesce(
+	(select format('the way back uses the operator %s, and %s, an operator outside pg_catalog, has that name', o.oprname, ` + operatorName + `)
+		from pg_operator o join pg_namespace n on n.oid = o.oprnamespace
+		where o.oprname = any ($1::text[]) and ` + onThePath + `
+		order by 1 limit 1),
+	'')`
+
+// typeCheck says why a statement of a way back that names the types $1 (a text[], each with the
+// schema its text gives it) in a cast or a typed string can run code the runner cannot read: a
+// name finds a type outside pg_catalog, whose input, domain checks or casts can. A name with no
+// schema finds pg_catalog's type where pg_catalog has one, as pg_catalog comes first in the search
+// path.
+var typeCheck = `select coalesce(
+	(select format('the way back names the type %s, which is outside pg_catalog, and the runner cannot tell what its input or casts write', w.name)
+		from unnest($1::text[]) w (name)
+		cross join lateral (select string_to_array(w.name, '.') as parts) q
+		cross join lateral (select q.parts[cardinality(q.parts)] as type_name, q.parts[cardinality(q.parts) - 1] as schema_name) x
+		where exists (select from pg_type t join pg_namespace n on n.oid = t.typnamespace
+				where t.typname = x.type_name and n.nspname <> 'pg_catalog'
+					and (n.nspname = x.schema_name or x.schema_name is null and n.nspname = any (current_schemas(false))))
+			and (x.schema_name is not null or not exists (select from pg_type t
+				where t.typname = x.type_name and t.typnamespace = 'pg_catalog'::regnamespace))
+		order by 1 limit 1),
+	'')`
+
+// readCheck says why a statement of a way back that reads the relations $1 (a text[], each by the
+// name its text gives it), other than the table it changes, can run code the runner cannot read
+// (readsReason).
+var readCheck = `select coalesce(` + readsReason("$1", "'the way back'") + `, '')`
 
 // onThePath holds for a schema n (pg_namespace) of the search path other than pg_catalog: one whose
 // function, operator or type PostgreSQL can find by name in place of pg_catalog's.
