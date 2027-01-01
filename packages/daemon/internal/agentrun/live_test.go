@@ -212,7 +212,8 @@ func (r *liveRun) stopsBeforeTheFirstWord(t *testing.T, file string, before *int
 // itself. After its death it says nothing of the jobs that ran, so the launcher does.
 //
 // Its shell runs sleep, tee and ls in Oh My Pi's own process, so its rows show which commands run, not the
-// process list. The result of a job that ends while the model writes goes into that turn.
+// process list. The result of a job that ends while the model writes goes into that turn. After a stop, the end of
+// a job starts no turn: Oh My Pi keeps the result for the next prompt.
 func TestOwnTurnsOnOhMyPi(t *testing.T) {
 	program, gateway, token := liveSettings(t, "LEGION_TEST_OMP_ACP")
 	command := liveJob{"a command", "Call your tool bash once, with exactly the command `%s` and with async true. "}
@@ -235,8 +236,9 @@ func TestOwnTurnsOnOhMyPi(t *testing.T) {
 		asked: func(t *testing.T, r *rig) []string {
 			return slices.DeleteFunc(ohMyPiRows(t, dsn, r.opened), func(row string) bool { return !strings.Contains(row, `"role":"user"`) })
 		},
-		runs:               func(t *testing.T, text string) bool { return ohMyPiRuns(t, dsn, r.opened, text) },
-		resultJoinsTheTurn: true,
+		runs:                 func(t *testing.T, text string) bool { return ohMyPiRuns(t, dsn, r.opened, text) },
+		resultJoinsTheTurn:   true,
+		resultWaitsAfterStop: true,
 	}
 	for _, job := range []liveJob{command, subagent} {
 		for _, ends := range []string{whileIdle, inLastAnswer, inLaterTurn, afterStop, afterLateStop} {
@@ -468,12 +470,13 @@ func (r *liveRun) tellsOfTheDeath(t *testing.T, program liveProgram, ends int, p
 }
 
 type liveProgram struct {
-	waits              string
-	writes             string
-	results            func(t *testing.T, r *rig, command, output string) int
-	asked              func(t *testing.T, r *rig) []string
-	runs               func(t *testing.T, text string) bool
-	resultJoinsTheTurn bool
+	waits                string
+	writes               string
+	results              func(t *testing.T, r *rig, command, output string) int
+	asked                func(t *testing.T, r *rig) []string
+	runs                 func(t *testing.T, text string) bool
+	resultJoinsTheTurn   bool
+	resultWaitsAfterStop bool
 }
 
 func anyProcess(_ *testing.T, text string) bool { return runs(text) }
@@ -547,9 +550,24 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 			if answer, ok := stop(r.daemon.ends()[before].Turn).(launcherwire.StopResult); !ok || answer.State != launcherwire.StopOutcomeNothing {
 				t.Errorf("the stop of a turn that is over got the answer %+v", answer)
 			}
+		case afterStop:
+			if program.resultWaitsAfterStop {
+				// After a person's stop nothing starts by itself: the end of the job starts no turn, and its result
+				// comes with the next prompt.
+				eventually(t, 2*time.Minute, "the job did not end", func() bool { made, _ := os.ReadFile(kept); return len(made) > 0 })
+				time.Sleep(time.Minute)
+				if ended := len(r.daemon.ends()) - before; ended != 1 || !free() {
+					t.Fatalf("after the stop, the end of the job started a turn: %d turns ended, and the turn %q runs", ended, r.daemon.last().Turn)
+				}
+				made, _ := os.ReadFile(kept)
+				if got := program.results(t, r, command, strings.TrimSpace(string(made))); got != 1 {
+					t.Fatalf("before the next prompt, the conversation has the job's result %d times, want 1", got)
+				}
+				r.liveTurn(t, "Do now what is left of the work that I gave you before, and then end your turn.")
+			}
 		}
 		eventually(t, 4*time.Minute, "the agent did not write the job's output", func() bool {
-			if tc.ends == afterStop {
+			if tc.ends == afterStop && !program.resultWaitsAfterStop {
 				return len(r.daemon.ends()) > before+1
 			}
 			got, _ := os.ReadFile(file)
@@ -560,7 +578,12 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	}
 	time.Sleep(quiet)
 	eventually(t, 2*time.Minute, "a second turn did not end", free)
-	wantNoGap(t, gap)
+	if tc.ends == afterStop && program.resultWaitsAfterStop {
+		longest, reads, err := gap()
+		t.Logf("the longest time in which the journal had neither a turn nor a job: %s, while the agent waited for the next prompt (%d reads, %v)", longest, reads, err)
+	} else {
+		wantNoGap(t, gap)
+	}
 	ends := r.daemon.ends()[before:]
 	for _, end := range ends {
 		t.Logf("the turn %s: %s", end.Turn, end.Reason)
