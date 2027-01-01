@@ -150,10 +150,13 @@ interface FixtureOptions {
     | "document content"
     | "persistent document content"
     | "lost part response"
+    | "old document replay refused"
     | "document refused";
   ledger?: string;
   dueCommit?: boolean;
   documentByteLimit?: number;
+  loseFirstMovedNotice?: boolean;
+  loseFirstMovedNoticeRead?: boolean;
 }
 interface Judgment {
   item: string;
@@ -221,6 +224,11 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
         if (options.fault === "document refused") {
           return Response.json({ status: "refused", code: "CAP_EXCEEDED" }, { status: 413 });
         }
+        if (options.fault === "old document replay refused" && path === artifactPath) {
+          return original === calls.at(-1)
+            ? Response.json({ error: "Lost response" }, { status: 502 })
+            : Response.json({ status: "refused", code: "CAP_EXCEEDED" }, { status: 413 });
+        }
         if (typeof body.content === "string" && body.content.includes("\0")) {
           return Response.json({ status: "refused", code: "NUL_CHARACTER" }, { status: 400 });
         }
@@ -274,6 +282,13 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
         });
       }
       if (
+        request.method === "GET" &&
+        options.fault === "old document replay refused" &&
+        path.startsWith(`${artifactPath}/`)
+      ) {
+        return new Response("ARTIFACT_NOT_FOUND: missing old document", { status: 404 });
+      }
+      if (
         options.fault === "known commit" &&
         request.method === "GET" &&
         path === commentPath &&
@@ -304,11 +319,13 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
         if (options.fault === "lost notice response" && original === calls.at(-1)) {
           return Response.json({ error: "Lost response" }, { status: 502 });
         }
+        const firstMovedComment =
+          path === nextPath &&
+          calls.filter((call) => call.path === path && call.method === "POST").length === 1;
         if (
-          options.fault === "lost replacement response" &&
-          (firstComment === calls.at(-1) ||
-            (path === nextPath &&
-              calls.filter((call) => call.path === path && call.method === "POST").length === 1))
+          (options.fault === "lost replacement response" &&
+            (firstComment === calls.at(-1) || firstMovedComment)) ||
+          (options.loseFirstMovedNotice && firstMovedComment)
         ) {
           return Response.json({ error: "Lost response" }, { status: 502 });
         }
@@ -321,7 +338,15 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
       if (
         request.method === "GET" &&
         path === nextPath &&
-        options.fault === "lost replacement response"
+        options.loseFirstMovedNoticeRead &&
+        calls.filter((call) => call.method === "GET" && call.path === path).length === 1
+      ) {
+        return Response.json({ error: "Lost receipt read" }, { status: 502 });
+      }
+      if (
+        request.method === "GET" &&
+        path === nextPath &&
+        (options.fault === "lost replacement response" || options.loseFirstMovedNotice)
       )
         return Response.json([]);
       return Response.json({ error: "Unexpected fixture route" }, { status: 404 });
@@ -760,7 +785,7 @@ test("R13 links a complete bounded Dispatch list from its one comment", async ()
   );
 });
 
-test("R13 recovers a begun part before its entry on the original issue after cutover", async () => {
+test("R13 resumes a begun part on the same issue after a temporary file destination", async () => {
   await withFixture(
     "dispatch://REPORTS-8",
     async (rig) => {
@@ -804,8 +829,8 @@ test("R13 recovers a begun part before its entry on the original issue after cut
       expect(rig.calls).toHaveLength(2);
 
       const [next] = incidents(1, true, 51);
-      if (!next) throw new Error("Expected a failure for the new issue");
-      await rig.configureReportTo("dispatch://REPORTS-9");
+      if (!next) throw new Error("Expected a failure for the next wake");
+      await rig.configureReportTo("dispatch://REPORTS-8");
       await rig.coldWake([next], 10);
       const replay = rig.calls.slice(2);
       const posts = replay.filter(({ method }) => method === "POST");
@@ -836,11 +861,189 @@ test("R13 recovers a begun part before its entry on the original issue after cut
       await rig.wake([], 15);
       const newest = rig.calls.filter(({ method }) => method === "POST").at(-1);
       expect(newest).toMatchObject({
-        path: nextPath,
+        path: commentPath,
         body: { body: expect.stringContaining(next.message) },
       });
     },
     { ceiling: 1, documentByteLimit: 512, fault: "lost part response" }
+  );
+});
+
+test("R13 starts no new writes on the old issue after a partial document moves", async () => {
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      const batch = incidents(3, true);
+      const first = batch[0];
+      if (!first) throw new Error("Expected the first diagnostic");
+      first.message += `\n${"🙂界".repeat(75)}`;
+      await rig.coldWake(batch);
+      expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([
+        ["POST", artifactPath],
+        ["GET", expect.stringContaining(`${artifactPath}/`)],
+      ]);
+      const begun = rig.calls[0];
+      const before = rig.calls.length;
+      await rig.configureReportTo("dispatch://REPORTS-9");
+      await rig.coldWake([], 5);
+
+      const recovery = rig.calls.slice(before);
+      const posts = recovery.filter(({ method }) => method === "POST");
+      expect(posts.filter(({ path }) => path === artifactPath || path === commentPath)).toEqual([]);
+      expect(recovery.slice(0, 2)).toMatchObject([
+        { method: "GET", path: expect.stringContaining(`${artifactPath}/`) },
+        { method: "GET", path: versionPath },
+      ]);
+      const documents = posts.filter(({ path }) => path === nextArtifactPath);
+      expect(documents.length).toBeGreaterThan(1);
+      expect(documents.every(({ key }) => key !== begun?.key)).toBe(true);
+      expect(documents.find(({ body }) => body.name === begun?.body.name)?.body.content).toBe(
+        begun?.body.content
+      );
+      const notice = posts.at(-1);
+      if (!notice || notice.path !== nextPath) throw new Error("Expected the notice on REPORTS-9");
+      const entry = String(notice.body.body).match(
+        /Full list: dispatch:\/\/REPORTS-9\/artifact\/([a-z0-9-]+)@v1/
+      )?.[1];
+      if (!entry) throw new Error("The notice did not link its list on the configured issue");
+      const pending = [entry];
+      const visited = new Set<string>();
+      const diagnostics = [];
+      while (pending.length) {
+        const slug = pending.pop();
+        if (!slug || visited.has(slug)) throw new Error("Expected a distinct linked document");
+        visited.add(slug);
+        const linked = await fetch(`${rig.origin}${nextArtifactPath}/${slug}`);
+        expect(linked.status).toBe(200);
+        const { id } = (await linked.json()) as { id: string };
+        const version = `/api/v1/artifacts/${id}/versions/1`;
+        const verifiedAt = recovery.findIndex(({ path }) => path === version);
+        expect(verifiedAt).toBeGreaterThan(0);
+        expect(verifiedAt).toBeLessThan(recovery.indexOf(notice));
+        const { markdown } = (await (await fetch(`${rig.origin}${version}`)).json()) as {
+          markdown: string;
+        };
+        expect(markdown).not.toContain("](dispatch://REPORTS-8/artifact/");
+        diagnostics.push(markdown);
+        for (const match of markdown.matchAll(
+          /\]\(dispatch:\/\/REPORTS-9\/artifact\/([a-z0-9-]+)@v1\)/g
+        )) {
+          if (match[1]) pending.push(match[1]);
+        }
+      }
+      expect(visited.size).toBe(documents.length);
+      for (const { message } of batch) {
+        expect(diagnostics.join("\n")).toContain(message.split("\n", 1)[0] ?? message);
+      }
+      expect((await rig.ledger.readDays()).some(({ owner_delivered }) => owner_delivered)).toBe(
+        false
+      );
+
+      await rig.configureReportTo("dispatch://REPORTS-8");
+      const retry = rig.calls.length;
+      await rig.coldWake([], 10);
+      const [check, replay, uncertainty] = rig.calls.slice(retry);
+      expect(check).toEqual({ method: "GET", path: nextPath, key: null, body: {} });
+      expect(replay).toEqual(notice);
+      expect(uncertainty).toMatchObject({
+        method: "POST",
+        path: commentPath,
+        body: {
+          body: expect.stringContaining("The owner proxy could not confirm a Dispatch create"),
+        },
+      });
+      expect(uncertainty?.key).not.toBe(notice.key);
+      expect(rig.calls.slice(retry)).toHaveLength(3);
+      const allPosts = [begun, ...posts, notice, uncertainty];
+      expect(rig.calls.filter(({ method }) => method === "POST")).toEqual(allPosts);
+      expect(
+        (await rig.ledger.readDays()).filter(({ owner_delivered }) => owner_delivered)
+      ).toMatchObject([
+        { delivery_key: notice.key, delivery_destination: "dispatch://REPORTS-9" },
+        { delivery_key: uncertainty?.key, delivery_destination: "dispatch://REPORTS-8" },
+      ]);
+      await rig.wake([], 15);
+      expect(rig.calls.filter(({ method }) => method === "POST")).toEqual(allPosts);
+    },
+    { ceiling: 1, documentByteLimit: 512, fault: "lost part response", loseFirstMovedNotice: true }
+  );
+});
+
+test("R13 sends at the current issue after the old artifact replay is refused", async () => {
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      const [failure] = incidents(1, true);
+      if (!failure) throw new Error("Expected a failure for the full list");
+      await rig.coldWake([{ ...failure, message: "🙂".repeat(16_001) }]);
+      const [firstPost, firstRead] = rig.calls;
+      expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([
+        ["POST", artifactPath],
+        ["GET", expect.stringContaining(`${artifactPath}/`)],
+      ]);
+      const pending = (await rig.ledger.readDays()).find(
+        ({ state }) => state === "delivery_failed"
+      );
+      expect(pending?.owner_delivered).toBe(false);
+      expect(pending?.delivery_key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
+
+      await rig.configureReportTo("dispatch://REPORTS-9");
+      await rig.coldWake([], 5);
+      const recovery = rig.calls.slice(2);
+      expect(recovery.slice(0, 2)).toEqual([firstRead, firstPost]);
+      const newWrites = recovery.slice(2).filter(({ method }) => method === "POST");
+      expect(newWrites.map(({ path }) => path)).toEqual([nextArtifactPath, nextPath]);
+      expect(newWrites[0]?.key).not.toBe(firstPost?.key);
+      expect(newWrites[0]?.body.content).toBe(firstPost?.body.content);
+      expect(newWrites[1]).toMatchObject({
+        key: pending?.delivery_key,
+        body: { body: expect.stringContaining("Full list: dispatch://REPORTS-9/artifact/") },
+      });
+      expect(
+        (await rig.ledger.readDays()).filter(({ owner_delivered }) => owner_delivered)
+      ).toMatchObject([
+        { delivery_key: pending?.delivery_key, delivery_destination: "dispatch://REPORTS-9" },
+      ]);
+    },
+    { ceiling: 1, fault: "old document replay refused" }
+  );
+});
+
+test("R13 identifies the moved notice's issue when its receipt cannot be read", async () => {
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      const [failure] = incidents(1, true);
+      if (!failure?.item) throw new Error("Expected a failure for the full list");
+      await rig.coldWake([{ ...failure, message: "🙂".repeat(16_001) }]);
+
+      await rig.configureReportTo("dispatch://REPORTS-9");
+      await rig.coldWake([], 5);
+      const notice = rig.calls.find(({ method, path }) => method === "POST" && path === nextPath);
+      if (!notice) throw new Error("Expected the moved notice's first POST");
+      expect(notice.key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
+      expect(
+        (await rig.ledger.readDays()).find(
+          ({ delivery_key, state }) => delivery_key === notice.key && state === "unknown"
+        )
+      ).toMatchObject({ owner_delivered: false });
+
+      const before = rig.calls.length;
+      await rig.coldWake([], 10);
+      const writes = rig.calls.slice(before).filter(({ method }) => method === "POST");
+      expect(writes).toHaveLength(2);
+      expect(writes[0]).toEqual(notice);
+      expect(writes[1]).toMatchObject({ path: nextPath });
+      expect(writes[1]?.body.body).toContain(
+        "The owner proxy could not confirm a Dispatch create for dispatch://REPORTS-9."
+      );
+    },
+    {
+      ceiling: 1,
+      fault: "lost part response",
+      loseFirstMovedNotice: true,
+      loseFirstMovedNoticeRead: true,
+    }
   );
 });
 
@@ -879,21 +1082,23 @@ test.each(["document author", "document content"] as const)(
         const pending = incidents(1, true, 51);
         await rig.coldWake(pending, 5);
         const resumed = rig.calls.filter(({ method }) => method === "POST");
-        expect(resumed.map(({ path }) => path)).toEqual([artifactPath, commentPath]);
-        expect(resumed[1]?.key).toBe(failureKey);
-        const comment = String(resumed[1]?.body.body);
+        expect(resumed.map(({ path }) => path)).toEqual([artifactPath, nextArtifactPath, nextPath]);
+        expect(resumed[1]?.key).not.toBe(document?.key);
+        expect(resumed[1]?.body.content).toBe(document?.body.content);
+        expect(resumed[2]?.key).toBe(failureKey);
+        const comment = String(resumed[2]?.body.body);
         expect(comment).toMatch(/1 cause, 1 item/);
         expect(comment).toContain(failure.item);
-        expect(comment).toContain("dispatch://REPORTS-8/artifact/");
+        expect(comment).toContain("dispatch://REPORTS-9/artifact/");
         expect(comment.length).toBeLessThanOrEqual(32_000);
         expect(
           (await rig.ledger.readDays()).filter(({ owner_delivered }) => owner_delivered)
         ).toMatchObject([
-          { delivery_key: failureKey, delivery_destination: "dispatch://REPORTS-8" },
+          { delivery_key: failureKey, delivery_destination: "dispatch://REPORTS-9" },
         ]);
         await rig.wake([], 10);
         expect(rig.calls.filter(({ method }) => method === "POST").map(({ path }) => path)).toEqual(
-          [artifactPath, commentPath, nextPath]
+          [artifactPath, nextArtifactPath, nextPath, nextPath]
         );
       },
       { fault, ceiling: 1 }
@@ -901,7 +1106,7 @@ test.each(["document author", "document content"] as const)(
   }
 );
 
-test("R13 lets a healthy destination send while the old document stays unreadable", async () => {
+test("R13 lets a healthy notice send while its sibling's documents stay unreadable", async () => {
   await withFixture(
     "dispatch://REPORTS-8",
     async (rig) => {
@@ -917,12 +1122,13 @@ test("R13 lets a healthy destination send while the old document stays unreadabl
       await rig.configureReportTo("dispatch://REPORTS-9");
       await rig.coldWake([next], 5);
       const writes = rig.calls.filter(({ method }) => method === "POST");
-      expect(writes.map(({ path }) => path)).toEqual([artifactPath, nextPath]);
-      expect(writes[1]?.body.body).toContain(next.message);
+      expect(writes.map(({ path }) => path)).toEqual([artifactPath, nextArtifactPath, nextPath]);
+      expect(writes[1]?.body.content).toBe(writes[0]?.body.content);
+      expect(writes[2]?.body.body).toContain(next.message);
       expect(rig.calls.filter(({ path }) => path === versionPath)).toHaveLength(2);
       const records = await rig.ledger.readDays();
       expect(records.filter(({ owner_delivered }) => owner_delivered)).toMatchObject([
-        { delivery_key: writes[1]?.key, delivery_destination: "dispatch://REPORTS-9" },
+        { delivery_key: writes[2]?.key, delivery_destination: "dispatch://REPORTS-9" },
       ]);
       expect(
         records.filter(({ delivery_key }) => delivery_key === failed?.delivery_key).at(-1)

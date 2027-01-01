@@ -1,5 +1,5 @@
 import { captureCommand, dispatchApiAnswer, dispatchCreateKey } from "./commands.ts";
-import { recoverDispatchCreate } from "./dispatch-create-attempt.ts";
+import { priorReportArtifactAttempts, recoverDispatchCreate } from "./dispatch-create-attempt.ts";
 import { DispatchCreateRefused, matchesDispatchCreateActor } from "./dispatch-create-outcome.ts";
 import { postReportCreate, savedFailurePost } from "./failure-delivery.ts";
 import type { ReportAttempt, ReportConfig } from "./failure-report.ts";
@@ -55,7 +55,8 @@ async function readDocument(path: string) {
 async function ensureReportDocument(
   config: ReportConfig,
   destination: string,
-  document: ReportDocumentPart
+  document: ReportDocumentPart,
+  retired = false
 ): Promise<void> {
   assertFailureReportDestination(destination);
   const issue = REPORT_ISSUE.exec(destination)?.[1];
@@ -67,6 +68,7 @@ async function ensureReportDocument(
     key,
     { name, content },
     {
+      reconcileOnly: retired,
       post: (attempt) => postReportCreate(path, attempt),
       async readReceipt({ body, actor }) {
         const artifact = await readDocument(`${path}/${encodeURIComponent(slug)}`);
@@ -110,10 +112,34 @@ async function ensureReportDocument(
       key,
       target,
       committed: result.committed,
-      destination,
+      destination: retired ? config.report_to : destination,
     });
   }
-  if ("detail" in result) throw new Error(`${target}: ${result.detail}`);
+  if (!retired && "detail" in result) throw new Error(`${target}: ${result.detail}`);
+}
+
+export async function reconcilePriorReportDocuments(
+  config: ReportConfig,
+  destination: string,
+  entryName: string
+): Promise<void> {
+  const issue = REPORT_ISSUE.exec(destination)?.[1];
+  if (!issue) throw new Error("A full-list document requires a Dispatch issue");
+  for (const { issue: previous, key, name, content } of await priorReportArtifactAttempts(
+    issue,
+    entryName
+  )) {
+    try {
+      await ensureReportDocument(
+        config,
+        `dispatch://${previous}`,
+        { key, name, content, slug: name.replace(/\.md$/, "-md") },
+        true
+      );
+    } catch (error) {
+      if (!(error instanceof DispatchCreateRefused)) throw error;
+    }
+  }
 }
 
 export async function deliverReportDocument(
