@@ -198,7 +198,8 @@ type Service struct {
 	roomGenerations     atomic.Uint64
 	timerMu             sync.Mutex
 	timers              map[uint64]clock.Timer
-	settleLines         settleLines
+	settleLines         *settleLines
+	closeLines          *settleLines
 	settleIssueWait     time.Duration
 	serving             context.Context
 	leave               context.CancelFunc
@@ -628,7 +629,8 @@ func New(deps Deps) *Service {
 		now:               time.Now,
 		markTimer:         markTimerOn(deps.Clock),
 		timers:            make(map[uint64]clock.Timer),
-		settleLines:       settleLines{lines: make(map[string]*settleLine), waiting: make(map[string]int), reading: make(chan struct{}, 1)},
+		settleLines:       newSettleLines(1),
+		closeLines:        newSettleLines(deletedRoomClosePlaces),
 		settleIssueWait:   settleIssueWait,
 		unrecordedMarkTTL: unrecordedMarkTTL,
 		editNoticeQuiet:   editNoticeQuiet,
@@ -1769,6 +1771,11 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 // missingRoomCloseTimeout bounds the close of a document that has no row, which holds no lock.
 const missingRoomCloseTimeout = time.Minute
 
+// deletedRoomClosePlaces is how many closes of one issue's deleted rooms stand in the order of this
+// process's writes at once. That order is worked out again at each turn, over all that wait. With one
+// place, the times that the closes give way to other writes would add up.
+const deletedRoomClosePlaces = 8
+
 // CloseDeletedRoom waits for a deleted document's room to be free only for as long as a background
 // step may keep its locks. The reread of the stored rooms asks again for a room that it left. A close
 // that has begun runs to its end and may outlive the document's lock. It closes only the room that it
@@ -1781,8 +1788,13 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 		return nil
 	}
 	return roomwork.Wait(ctx, func() error {
+		leave, err := s.takeIssueLine(ctx, s.closeLines, artifactID)
+		if err != nil {
+			return err
+		}
+		defer leave()
 		missing := true
-		err := s.underDocumentLock(ctx, "deleted-room", artifactID, func(ctx context.Context, tx pgx.Tx, owner artifactOwner, _ bool) (bool, error) {
+		err = s.underDocumentLock(ctx, "deleted-room", artifactID, func(ctx context.Context, tx pgx.Tx, owner artifactOwner, _ bool) (bool, error) {
 			missing = false
 			if !owner.Removed && !owner.Retired {
 				return true, nil

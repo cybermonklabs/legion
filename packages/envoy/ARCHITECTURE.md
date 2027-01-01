@@ -831,6 +831,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Where that read fails or takes too long, the document is armed again, because a settlement outside its issue's line would bring the connections back.
   Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one before an accept or a reject of a suggestion, the one after the last browser leaves a document, and those of a shutdown.
   A shutdown does not open a document that still waits in the line: it refuses the write into the room that most of them need, so opening them would only use up the time of the other documents, and the next process settles them.
+  The closes of deleted documents' rooms have a line of their own (`closeLines`), with eight places for each issue: a close is a step of the server, and the order of the process's writes, in which each step that waits stands, is worked out again at each turn.
+  With one place, the times that the closes give way to other writes would add up.
 
 - Before an accept or a reject of a suggestion opens its transaction, the API runs the settlement that the document owes (`Service.SettleDocument`).
   It does so before the step that a block schema install repeats, because a repeat keeps its place in the line of writers, and an edit that the settlement waits for would stand behind that place.
