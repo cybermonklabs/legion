@@ -131,6 +131,71 @@ func TestALateYesKeepsOnlyThatTheProjectExists(t *testing.T) {
 	}
 }
 
+func TestALossEndsThatThereIsNoSuchProject(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		loss wire.AccessLoss
+		late bool
+	}{
+		{"a person loses it once that is kept", wire.AccessLoss{Person: keptAda, Project: "NEWP"}, false},
+		{"a person loses it while that is on its way", wire.AccessLoss{Person: keptAda, Project: "NEWP"}, true},
+		{"it becomes private once that is kept", wire.AccessLoss{Project: "NEWP"}, false},
+		{"it becomes private while that is on its way", wire.AccessLoss{Project: "NEWP"}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			st := storetest.Open(t)
+			dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
+			r, other := keepingClientOf(dispatch, st), keepingClientOf(dispatch, st)
+			lose := func() { loses(context.WithoutCancel(t.Context()), t, st, row.loss) }
+			if row.late {
+				dispatch.WhileOnItsWay("NEWP", lose)
+			}
+			if answer, err := r.client.Access(t.Context(), "NEWP", keptAda); !errors.Is(err, projectaccess.ErrProjectNotFound) {
+				t.Fatalf("Access(NEWP, ada) = %+v, %v; want Dispatch's answer that there is no such project", answer, err)
+			}
+			if !row.late {
+				lose()
+			}
+			if lines := r.warned("broker: Dispatch's answer of whether a person may see a project could not be kept", keptAda); len(lines) != 0 {
+				t.Errorf("the answer is logged as a failed write: %v", lines)
+			}
+			dispatch.SetDown(true)
+			r.clock.advance(projectaccess.CacheTTL)
+			for _, person := range []string{keptAda, keptBob, ""} {
+				r.hidden(t, "NEWP", person, "while Dispatch is down, after the loss")
+				other.hidden(t, "NEWP", person, "at another copy, after the loss")
+			}
+		})
+	}
+}
+
+func TestALateNoSuchProjectShutsNobodyOutPastItsLife(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
+	r, other := keepingClientOf(dispatch, st), keepingClientOf(dispatch, st)
+	other.clock.advance(time.Second)
+	dispatch.WhileOnItsWay("NEWP", func() {
+		dispatch.SetRow("NEWP", projectaccesstest.Row{Visibility: "private", Owner: keptCarol, Listed: []string{keptAda}})
+		if answer, err := other.client.Access(context.WithoutCancel(t.Context()), "NEWP", keptAda); err != nil || !answer.Visible {
+			t.Errorf("Access(NEWP, ada) at another copy once NEWP is made = %+v, %v; want Dispatch's yes", answer, err)
+		}
+	})
+	if answer, err := r.client.Access(t.Context(), "NEWP", keptAda); !errors.Is(err, projectaccess.ErrProjectNotFound) {
+		t.Fatalf("Access(NEWP, ada), asked before NEWP was made, = %+v, %v; want no such project", answer, err)
+	}
+	dispatch.SetDown(true)
+	r.clock.advance(projectaccess.CacheTTL)
+	r.shown(t, "NEWP", keptAda, "private", "while Dispatch is down, once the late answer is no longer remembered")
+	dispatch.SetDown(false)
+	r.clock.advance(projectaccess.CacheTTL)
+	if answer, err := r.client.Access(t.Context(), "NEWP", keptAda); err != nil || !answer.Visible {
+		t.Errorf("Access(NEWP, ada) once Dispatch answers again = %+v, %v; want its yes", answer, err)
+	}
+}
+
 // keeperWithoutCounts cannot read how often access was lost.
 type keeperWithoutCounts struct{ projectaccess.Keeper }
 
