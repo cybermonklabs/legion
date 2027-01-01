@@ -106,7 +106,7 @@ func (n *taskwayNotices) shorten(token claim.Token) {
 // start it and got no leave yet (Agents.WantsTask): it waits for this message.
 func (n *taskwayNotices) reached(session string) {
 	for token := range n.registry.Runs() {
-		n.bringForward(token, 0, func(held *taskNoticeState) bool { return held.session == session })
+		n.bringForward(token, 0, func(held *taskNoticeState) bool { return true })
 	}
 	n.lookNow()
 }
