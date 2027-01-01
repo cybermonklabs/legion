@@ -26,12 +26,11 @@ func TestTheExpiryWalkOwesNoForgedStoredFrame(t *testing.T) {
 
 func TestTheExpiryWalkReadsACICopyByItsExactKeys(t *testing.T) {
 	t.Parallel()
-	reference, _ := expiryCIMail(t)
+	reference, receipt := expiryCIMail(t)
 	rig := newExpiryRig(t, reference.Topic)
 	for _, data := range [][]byte{marshalListenerEnvelope(t, reference), withKeyAfter(t, reference, "Topic", "notifications.team.a")} {
-		stored := bus.StoredMessage{Subject: reference.Topic, Data: data}
-		if !rig.relays.expiryNeverTold(stored, checkedStoredFrame(t, stored.Subject, stored.Data), 0) {
-			t.Errorf("the loss of a CI copy that only refers to another message is told: %s", data)
+		if got := rig.relays.expiryReceipt(checkedStoredFrame(t, reference.Topic, data), 2); got.Subject != receipt.Topic {
+			t.Errorf("the receipt before a CI copy's reference is looked for on %q, want %q: %s", got.Subject, receipt.Topic, data)
 		}
 	}
 }

@@ -20,6 +20,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 )
 
@@ -322,7 +323,7 @@ func (p liveProgram) run(t *testing.T, tool string, input func(work string) map[
 		}
 	})
 	conn, err := acpclient.Connect(ctx, programPipes{stdout, stdin}, acpclient.Options{
-		Client: acp.Implementation{Name: "legion", Version: "1"}, Handler: deaf{},
+		Client: acp.Implementation{Name: "legion", Version: "1"}, Handler: agentruntest.Deaf{},
 	})
 	if err != nil {
 		t.Fatalf("connect to the adapter: %v", err)

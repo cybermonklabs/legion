@@ -91,6 +91,9 @@ func (o Options) IssueDisks() IssueDisks {
 }
 
 func (d IssueDisks) templates(project string, sandbox *unstructured.Unstructured) []volumeClaimTemplate {
+	if limitsKept(d.Sandbox.MicroVM) && storedRefusedKept(sandbox) {
+		return nil
+	}
 	mode, _, _ := unstructured.NestedString(sandbox.Object, "spec", "podTemplate", "metadata", "labels", labelWorkspace)
 	if mode == workspaceLattice {
 		return nil

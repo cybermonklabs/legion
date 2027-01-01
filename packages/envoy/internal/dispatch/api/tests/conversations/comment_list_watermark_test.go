@@ -4,6 +4,7 @@ package conversations_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -44,7 +46,7 @@ func TestADeliveryClaimMovesTheCommentListsValidator(t *testing.T) {
 		t.Fatalf("open the claim's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := api.OpenCommentDeliveryAttemptForTest(ctx, tx, comment, api.ResolvedMention{Target: "session:s1", Delivery: "steer"}, nil); err != nil {
+	if _, err := conversations.OpenCommentDeliveryAttemptForTest(ctx, tx, comment, conversations.ResolvedMention{Target: "session:s1", Delivery: "steer"}, nil); err != nil {
 		t.Fatalf("claim the delivery attempt: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -76,12 +78,12 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 
 	ctx := context.Background()
 	intent := model.DeliveryIntent{PostKind: model.IntentPostComment, PostID: comment.ID, Target: "session:s1", Attempt: 1}
-	claim := *api.NewAttemptClaimForTest(api.AttemptClaimFieldsForTest{Attempt: 1})
+	claim := *conversations.NewAttemptClaimForTest(conversations.AttemptClaimFieldsForTest{Attempt: 1})
 	if err := database.Pool.QueryRow(ctx, `
 		select i.id::text, d.claimed_at from delivery_intents i
 		join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
 		where i.post_kind = 'comment' and i.post_id = $1 and i.target = 'session:s1' and i.attempt = 1
-	`, comment.ID).Scan(&intent.ID, &(*api.AttemptClaimClaimedAtForTest(&claim))); err != nil {
+	`, comment.ID).Scan(&intent.ID, &(*conversations.AttemptClaimClaimedAtForTest(&claim))); err != nil {
 		t.Fatalf("read the mention's intent and the claim its write committed: %v", err)
 	}
 	stored, err := api.ServerLoadCommentForTest(served, ctx, database.Pool, comment.ID)
@@ -91,7 +93,7 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 
 	before := testserver.CommentListValidator(t, handler, target, "GET "+target+" after the write")
 	lastSeq := apitest.IssueLastSeq(t, database, issue.Key)
-	resolved := api.ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1")}
+	resolved := conversations.ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1")}
 	recorded, _, held, err := api.ServerRecordCommentIntentResolutionForTest(served, ctx, intent, stored, resolved, claim, nil)
 	if err != nil {
 		t.Fatalf("record the delivery's resolution: %v", err)
@@ -123,12 +125,12 @@ func TestEveryCommentWriteMovesTheCommentListsValidator(t *testing.T) {
 	apitest.RequireEdit(t, "edit the comment", apitest.EditCommentAs(t, handler, comment.ID, "The second wording of this comment.", nil, nil))
 	etag = testserver.RequireMovedValidator(t, handler, target, etag, "the comment was edited")
 
-	for _, action := range []string{"resolve", "reopen"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/"+action, map[string]any{}, "alice")
+	for _, state := range []string{"resolved", "open"} {
+		response := apitest.PutCommentState(t, handler, comment.ID, state, "alice")
 		if response.Code != http.StatusOK {
-			t.Fatalf("%s the comment: status=%d body=%s", action, response.Code, response.Body.String())
+			t.Fatalf("make the comment %s: status=%d body=%s", state, response.Code, response.Body.String())
 		}
-		etag = testserver.RequireMovedValidator(t, handler, target, etag, "the comment was "+action+"d")
+		etag = testserver.RequireMovedValidator(t, handler, target, etag, "the comment was made "+state)
 	}
 
 	if _, err := database.Pool.Exec(context.Background(), `delete from comments where id = $1`, comment.ID); err != nil {
@@ -227,7 +229,7 @@ func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
 			requireReplyBlockText(t, first, reply.ID, older, "before the block index")
 			lastSeq := apitest.IssueLastSeq(t, database, issue.Key)
 
-			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: post.kind, ID: id}, apitest.TestOrigins); err != nil || !indexed {
+			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: post.kind, ID: id}, apitest.TestOrigins); err != nil || !indexed {
 				t.Fatalf("the block index indexed %s %s = %v (%v), want it indexed", post.kind, id, indexed, err)
 			}
 			if moved := apitest.IssueLastSeq(t, database, issue.Key); moved != lastSeq {
@@ -506,7 +508,7 @@ func TestACommentWriteHeldOpenBlocksNoOtherWriteOnTheSameIssue(t *testing.T) {
 		t.Fatalf("set the second writer's lock timeout: %v", err)
 	}
 	if _, err := other.Exec(ctx, `
-		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'The write that must not wait.')
+		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"bob"}', 'The write that must not wait.')
 	`, issue.Key); err != nil {
 		t.Fatalf("the second write on %s waited on the held one: %v", issue.Key, err)
 	}
@@ -542,8 +544,8 @@ func TestOverlappingCommitsEachAddToTheWatermark(t *testing.T) {
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
 		if _, err := tx.Exec(ctx, `
-			insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'A comment.')
-		`, issue.Key); err != nil {
+			insert into comments (issue_key, author, body) values ($1, $2, 'A comment.')
+		`, issue.Key, model.Actor{Kind: "user", ID: fmt.Sprintf("writer-%d", writer)}); err != nil {
 			t.Fatalf("writer %d's comment: %v", writer, err)
 		}
 		open = append(open, tx)

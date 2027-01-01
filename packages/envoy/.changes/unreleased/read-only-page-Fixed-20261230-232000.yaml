@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A page that was loaded while a release was being rolled out no longer stays read-only after the older servers have gone.
+  Each server checks its open documents against the live servers every 15 seconds, and it now also closes the connection of a page that only their block schemas held read-only, once they admit it.
+  The page connects again by itself, as a rule within two seconds, and can then edit.
+  A page that is read-only for another reason, such as a closed issue or a person who may only read, stays as it is.
+time: 2026-12-30T23:20:00Z
+custom:
+  Issue: INFRA-7437

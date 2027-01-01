@@ -32,6 +32,7 @@ type roleForward struct {
 	resolvedAt  time.Time
 	origin      string
 	frame       copyrules.StoredFrame
+	sequence    uint64
 }
 
 type roleForwarder struct {
@@ -116,10 +117,33 @@ func (f *roleForwarder) publish(sessionID string) {
 			continue
 		}
 		go func() {
-			_, err := wait()
-			f.finish(forward, lateForwardFailure(f.cfg, forward, err))
+			ack, err := wait()
+			err = lateForwardFailure(f.cfg, forward, err)
+			finishRoleForward(f.cfg, forward, err)
+			if err == nil {
+				recordLaneForward(f.cfg, forward, item, ack)
+			}
+			f.release()
 		}()
 	}
+}
+
+func recordLaneForward(cfg listenerDeliveryHandlerConfig, forward roleForward, forwarded contracts.Envelope, ack bus.StoredAck) {
+	if ack.Duplicate && !publisherNamesMessage(forward.item) {
+		ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleForwardTimeout)
+		defer cancel()
+		held, _, err := readHoldersCopy(ctx, cfg, forward.sessionID, ack.Sequence)
+		if err != nil {
+			cfg.logger.LogEvent(slog.LevelDebug, "listener could not read the copy that its role forward repeated",
+				slog.String("event_id", forward.item.EventID),
+				slog.String("session_id", forward.sessionID),
+				slog.Uint64("sequence", ack.Sequence),
+				slog.String("error", err.Error()))
+			return
+		}
+		forwarded = held
+	}
+	recordForwarded(cfg, forward.sessionID, forward.item, forwarded, ack.Sequence)
 }
 
 func lateForwardFailure(cfg listenerDeliveryHandlerConfig, forward roleForward, err error) error {
@@ -138,7 +162,7 @@ func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForw
 		slog.String("session_id", forward.sessionID),
 		slog.String("topic", item.Topic),
 		slog.Duration("age", cfg.now().Sub(forward.resolvedAt)))
-	return resolveRoleForward(cfg, item, forward.frame)
+	return resolveRoleForward(cfg, item, forward.frame, forward.sequence)
 }
 
 func (f *roleForwarder) release() {
@@ -154,7 +178,7 @@ func (f *roleForwarder) finish(forward roleForward, err error) {
 func (f *roleForwarder) endTooLarge(forward roleForward, err error) {
 	f.cfg.attemptCache.Clear(bus.MsgIDKey(forward.item), forward.sessionID)
 	role, _ := roleframe.RoleOfTopic(forward.item.Topic)
-	endLaneMessage(f.cfg, role, forward.origin, forward.item, err)
+	endLaneMessage(f.cfg, role, forward.origin, forward.sequence, forward.item, err)
 	f.release()
 }
 

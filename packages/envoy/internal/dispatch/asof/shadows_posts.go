@@ -29,10 +29,6 @@ func MessageStateTypes() []string { return slices.Clone(messageStateTypes) }
 
 var commentReceiptTypes = []string{"comment.delivery"}
 
-// CommentReceiptTypes are the event types the comment_deliveries shadow reads an attempt's
-// receipts from, in the order of the predicate of events_comment_receipts.
-func CommentReceiptTypes() []string { return slices.Clone(commentReceiptTypes) }
-
 // commentRewriteTypes and messageRewriteTypes are the events of a post's edit and of its delete.
 // From the time post_body_history began (postHistoryBegan), the transaction of each one writes one
 // post_body_history row, which keeps the body that the edit or the delete replaced.
@@ -43,8 +39,8 @@ var (
 
 // The type lists of the posts' shadows as SQL lists (sqlList), each quoted once.
 var (
-	commentStateList   = sqlList(commentStateTypes)
-	messageStateList   = sqlList(messageStateTypes)
+	commentStateList   = sqlList(CommentStateTypes())
+	messageStateList   = sqlList(MessageStateTypes())
 	commentRewriteList = sqlList(commentRewriteTypes)
 	messageRewriteList = sqlList(messageRewriteTypes)
 	commentReceiptList = sqlList(commentReceiptTypes)
@@ -138,7 +134,7 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 //
 // An anchor refresh also takes a block id off a row where the rule it follows (docs'
 // anchorBlockAfter) leaves the anchor no block, and records the id it took on its own event
-// (docs' refreshAnchors, cleared_block_id). That makes s name no block for an orphan whose block
+// (docs' refreshAnchorsOf, cleared_block_id). That makes s name no block for an orphan whose block
 // is gone, so a later event naming a block again - the refresh that found its mark - would read
 // as the backfill's undated write. Where a clear is recorded (c), the answer keeps s as it is:
 // the backfill takes no row that holds the key, so no undated write can have pinned the row
@@ -171,6 +167,35 @@ func anchorsAroundTheCut(item string, events func(id string) string) string {
 		where r.created_at > $2::timestamptz
 		order by r.id limit 1
 	) n on true`
+}
+
+// AnchorsAtCut selects, of each comment and ask whose id the SQL expression ids holds (text[]), the
+// id, the anchor it had at the cut and whether that anchor was orphaned then. A comment or an ask
+// made after the cut has the anchor it was made with, and one of whose anchor no event says
+// anything is left out. An event of the cut's own time is at the cut: a write's events carry the
+// time of its transaction, as the version that it stores does.
+func AnchorsAtCut(ids, cut string) string {
+	read := func(events func(id string) string) string {
+		own := events("u.id")
+		return `select u.id, coalesce(s.anchor, n.anchor),
+			coalesce(n.orphaned_before, (coalesce(s.anchor, n.anchor)->>'orphaned')::boolean, false)
+		from unnest(` + ids + `) as u(id)
+		left join lateral (
+			select r.payload->'anchor' as anchor from (` + own + `) r
+			where r.created_at <= ` + cut + `
+			order by r.id desc limit 1
+		) s on true
+		left join lateral (
+			select r.payload->'anchor' as anchor, (r.payload->>'orphaned_before')::boolean as orphaned_before
+			from (` + own + `) r
+			where r.created_at > ` + cut + `
+			order by r.id limit 1
+		) n on true
+		where coalesce(s.anchor, n.anchor) is not null`
+	}
+	return read(commentStateEvents) + `
+	union all
+	` + read(askEvents)
 }
 
 func clearRecordedAtTheCut(item string, events func(id string) string) string {
@@ -298,7 +323,7 @@ func commentsShadow(cut string) string {
 //   - Every other column: the row's, which no write changes after the insert. replies_to_quote and
 //     replies_to_occurrence (20261125133328) are among them: the reply's insert writes them beside
 //     replies_to_block, and no edit changes them. A direct Send's request key is not in messages: a
-//     read at a cut reads it from message_send_request_keys (CutReadTables). The shadow does not
+//     read at a cut reads it from message_send_request_keys. The shadow does not
 //     answer the old column of the key that a database which ran the first text of 20261204090404
 //     keeps, which nothing reads (20261206082611).
 func messagesShadow(cut string) string {

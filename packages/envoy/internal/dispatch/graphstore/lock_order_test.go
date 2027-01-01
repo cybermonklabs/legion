@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -76,6 +77,7 @@ func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) {
 
 type lockOrderFixture struct {
 	database *store.Store
+	writers  *pgxpool.Pool
 	broker   *events.Broker
 	comment  string
 }
@@ -84,7 +86,9 @@ func newLockOrderFixture(t *testing.T) *lockOrderFixture {
 	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	fixture := &lockOrderFixture{database: database, broker: events.NewBroker()}
+	facts.LetRowsDiffer(t, database.Pool)
+	_, writers := storetest.ReopenedWithPool(t, database, func(*pgxpool.Config) {})
+	fixture := &lockOrderFixture{database: database, writers: writers, broker: events.NewBroker()}
 	actor := `{"kind":"user","id":"alice"}`
 	if _, err := database.Pool.Exec(ctx,
 		`insert into projects (key, name, default_assignee) values ($1, 'Graph store', 'alice')`, lockOrderProj); err != nil {
@@ -127,12 +131,7 @@ func (f *lockOrderFixture) storeWrite(ctx context.Context, conn *pgxpool.Conn, n
 		return err
 	}
 	project := lockOrderProj
-	event, err := f.broker.Append(ctx, tx, model.Event{
-		ProjectKey: &project,
-		Type:       "graph.written",
-		Actor:      model.Actor{Kind: "user", ID: "alice"},
-		Payload:    map[string]any{},
-	})
+	event, err := f.broker.Append(ctx, tx, model.ProjectUpdated.New(model.Event{ProjectKey: &project}, model.Actor{Kind: "user", ID: "alice"}, model.ProjectUpdatedEventPayload{}))
 	if err != nil {
 		return err
 	}
@@ -570,7 +569,7 @@ func lockNodeRow(t *testing.T, ctx context.Context, holder pgx.Tx, node Node) {
 
 func startStoreWrite(t *testing.T, ctx context.Context, f *lockOrderFixture, nodes []Node) (*pgxpool.Conn, chan error) {
 	t.Helper()
-	conn, err := f.database.Pool.Acquire(ctx)
+	conn, err := f.writers.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the write: %v", err)
 	}

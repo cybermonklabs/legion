@@ -346,7 +346,11 @@ fi
 jq -n '{key: "CAP", name: "Stored formats"}' >"$work/project.json"
 call POST /api/v1/projects "$work/project.json" 201
 jq -n --arg spec "$document" '{project: "CAP", title: "Stored formats capture", spec: $spec}' >"$work/issue.json"
-call POST /api/v1/issues "$work/issue.json" 201
+issues_route=/api/v1/issues
+if grep -rqsF --include='*.go' --exclude='*_test.go' -e 'Method: http.MethodPost, Pattern: "/issues",' -- "$envoy/internal/dispatch/api"; then
+  issues_route=/api/v2/issues
+fi
+call POST "$issues_route" "$work/issue.json" 201
 issue=$(jq -er .key "$work/answer") || fail "the issue create answered no key: $(head -c 4000 -- "$work/answer")"
 jq -n --arg content "$document" '{name: "stored-formats.md", content: $content}' >"$work/upload.json"
 call POST "/api/v1/issues/$issue/artifacts" "$work/upload.json" 201

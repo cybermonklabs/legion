@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -84,23 +83,18 @@ func runLatticePublish(ctx context.Context, stdout, stderr io.Writer, next strin
 		}
 		head = followed.commit
 	}
-	var guardTLS guardTLSTimeout
 	environ := ghRoutedEnviron(env)
 	values := clicmd.EnvironmentOf(environ)
 	call := newGhCall(values, stderr)
-	call.kind, call.command, call.repository = ghKindPrePush, "jj lattice publish", destination.String()
+	call.kind, call.command, call.repository = ghKindGuardRead, "jj lattice publish", destination.String()
 	guard := leakguard.New(leakguardOptions(leakguard.Options{
-		OnCurl: call.curlRead(ghKindPrePush), RoleState: ghRoleStateBase,
-		GhRead: ghGuardRead(values, call.relays, call.guardRepository), Env: environ,
-		OnVisibility: call.guardAnswered, OnTLSTimeout: guardTLS.told, Stderr: stderr,
+		OnCurl: call.curlRead(ghKindGuardRead), GhRead: ghGuardRead(values, call.relays, call.guardRepository),
+		Env: environ, Stderr: stderr,
 	}))
-	status := leakCheckReport(ctx, stderr, "", guard.NativePush(ctx, workspace.GitHubURL(destination), "refs/heads/"+push.branch, func(emit func(leakguard.Record) error) error {
+	status := leakCheckReport(ctx, stderr, "", guard.NativePush(ctx, workspace.GitHubURL(destination), "refs/heads/"+push.branch, func(emit func(string)) error {
 		return step.nativePublishRecords(base+".."+jjCommitIDs([]string{head})[0], emit)
 	}))
 	call.end(status)
-	if signal, ok := recordGuardTLSTimeout(ctx, guardTLS, stderr); ok {
-		return signal
-	}
 	if status != 0 {
 		return status
 	}
@@ -168,7 +162,7 @@ func (s *jjStep) nativePublishBases(store, lease string) ([]string, error) {
 
 const nativeCommitFields = `json(commit_id) ++ "\t" ++ json(author.name() ++ " <" ++ author.email() ++ ">") ++ "\t" ++ json(committer.name() ++ " <" ++ committer.email() ++ ">") ++ "\t" ++ json(description) ++ "\n"`
 
-func (s *jjStep) nativePublishRecords(revisions string, emit func(leakguard.Record) error) error {
+func (s *jjStep) nativePublishRecords(revisions string, emit func(string)) error {
 	out, err := s.jj(s.env, "--color=never", "--no-pager", "log", "--no-graph", "-r", revisions, "-T", nativeCommitFields)
 	if err != nil {
 		return err
@@ -188,10 +182,8 @@ func (s *jjStep) nativePublishRecords(revisions string, emit func(leakguard.Reco
 		if len(id) != 64 || !commitid.Valid(id) {
 			return fmt.Errorf("jj did not print a full Lattice commit id")
 		}
-		for i, kind := range []string{"author", "committer", "message"} {
-			if err := emit(leakguard.Record{Label: "commit " + id[:7] + " " + kind, Text: values[i+1]}); err != nil {
-				return err
-			}
+		for _, text := range values[1:] {
+			emit(text)
 		}
 		if err := s.nativePublishDiff(id, emit); err != nil {
 			return err
@@ -202,9 +194,9 @@ func (s *jjStep) nativePublishRecords(revisions string, emit func(leakguard.Reco
 
 const nativeDiffFields = `if(status != "removed", json(status) ++ "\t" ++ json(path) ++ "\t" ++ json(target.file_type()) ++ "\n")`
 
-var nativePatchHunk = regexp.MustCompile(`^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@`)
+var nativePatchHunk = regexp.MustCompile(`^@@ -[0-9]+(?:,[0-9]+)? \+[0-9]+(?:,[0-9]+)? @@`)
 
-func (s *jjStep) nativePublishDiff(id string, emit func(leakguard.Record) error) error {
+func (s *jjStep) nativePublishDiff(id string, emit func(string)) error {
 	rev := jjCommitIDs([]string{id})[0]
 	from := "first_parent(" + rev + ")"
 	args := []string{"--color=never", "--no-pager", "diff", "--from", from, "--to", rev}
@@ -228,9 +220,7 @@ func (s *jjStep) nativePublishDiff(id string, emit func(leakguard.Record) error)
 		case "removed":
 			continue
 		case "added", "renamed", "copied":
-			if err := emit(leakguard.Record{Label: path, Path: path, Text: path}); err != nil {
-				return err
-			}
+			emit(path)
 		case "modified":
 		default:
 			return fmt.Errorf("unknown Lattice change status %q", status)
@@ -252,34 +242,25 @@ func (s *jjStep) nativePublishDiff(id string, emit func(leakguard.Record) error)
 	return nil
 }
 
-func emitNativePatch(path, patch string, emit func(leakguard.Record) error) error {
+func emitNativePatch(path, patch string, emit func(string)) error {
 	if !strings.HasPrefix(patch, "diff --git ") {
 		return fmt.Errorf("jj did not report the Git diff of changed Lattice path %q", path)
 	}
-	line := 0
+	inHunk := false
 	for part := range strings.Lines(patch) {
 		part = strings.TrimSuffix(part, "\n")
 		switch {
 		case strings.HasPrefix(part, "diff --git "):
-			line = 0
+			inHunk = false
 		case strings.HasPrefix(part, "Binary files "):
 			return fmt.Errorf("cannot check the binary diff of %q", path)
 		case strings.HasPrefix(part, "@@ "):
-			match := nativePatchHunk.FindStringSubmatch(part)
-			if len(match) == 0 {
+			if !nativePatchHunk.MatchString(part) {
 				return fmt.Errorf("invalid Git diff hunk for %q", path)
 			}
-			var err error
-			if line, err = strconv.Atoi(match[1]); err != nil {
-				return fmt.Errorf("invalid Git diff line for %q: %w", path, err)
-			}
-		case line > 0 && strings.HasPrefix(part, "+"):
-			if err := emit(leakguard.Record{Label: path, Path: path, Text: part[1:], FirstLine: line}); err != nil {
-				return err
-			}
-			line++
-		case line > 0 && strings.HasPrefix(part, " "):
-			line++
+			inHunk = true
+		case inHunk && strings.HasPrefix(part, "+"):
+			emit(part[1:])
 		}
 	}
 	return nil

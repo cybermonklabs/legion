@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/verify"
@@ -173,7 +172,7 @@ func compareSnapshotStack(index int, stack snapshotStack) (refusals, reports []s
 		return []snapshotFinding{{Stack: index, Fault: snapshotUnparsed, Reason: err.Error()}}, nil
 	}
 	for k, u := range users {
-		if u.NKey != "" && !known[u.NKey] {
+		if !known[u.NKey] {
 			refusals = append(refusals, snapshotFinding{Stack: index, Fault: snapshotUnknownNKey, Entry: k})
 		}
 		publish := u.Publish
@@ -216,61 +215,25 @@ func contextInputs() natslayout.Inputs {
 	}
 }
 
-const (
-	catchupRequestsFixture = "layout.catchup.requests.>"
-	catchupRetirements     = "notifications.envoy.retire.*"
-)
-
-var (
-	catchupFamilies = []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness", "notifications.envoy.deadletter.*.*"}
-	catchupBuckets  = []string{"KV_" + native.ContextRecordsBucket, "KV_" + native.TransfersBucket, "KV_" + native.PositionsBucket, "KV_" + topology.SenderBudgetBucket}
-	catchupDurables = []struct{ name, stream string }{
-		{topology.CatchupRequestsDurable, topology.CatchupRequestsStream},
-		{topology.CatchupRetirementsDurable, bus.Stream},
-	}
-)
-
-func catchupStoreStreams() []string {
-	return append([]string{native.MailboxStream, bus.Stream, topology.CatchupRequestsStream}, catchupBuckets...)
-}
-
 func catchupInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
 	t.Helper()
-	single, streamed := topology.ResponseSingleton, topology.ResponseStream
 	in := productionInputs(t, edgeMachines)
-	for _, family := range catchupFamilies {
-		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: family, Target: bus.Stream, Response: single})
-	}
-	in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: catchupRequestsFixture, Target: topology.CatchupRequestsStream, Response: single})
-	for _, stream := range catchupStoreStreams() {
-		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: "$JS.API.STREAM.INFO." + stream, Target: stream, Response: single})
-		if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
-			in.CatchupStorageCalls = append(in.CatchupStorageCalls,
-				natslayout.CatchupStorageCall{Call: "$KV." + bucket + ".>", Target: stream, Response: single},
-				natslayout.CatchupStorageCall{Call: "$JS.API.DIRECT.GET." + stream + ".$KV." + bucket + ".>", Target: stream, Response: single},
-			)
-		}
-	}
-	for _, d := range catchupDurables {
-		consumer := d.stream + "." + d.name
-		in.CatchupStorageCalls = append(in.CatchupStorageCalls,
-			natslayout.CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO." + consumer, Target: d.name, Response: single},
-			natslayout.CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT." + consumer, Target: d.name, Response: streamed},
-			natslayout.CatchupStorageCall{Call: "$JS.ACK." + consumer + ".>", Target: d.name, Response: single},
-		)
-	}
-	in.CatchupStreamSubjects = map[string][]string{
-		topology.CatchupRequestsStream: {catchupRequestsFixture},
-		bus.Stream:                     slices.Clone(catchupFamilies),
+	for _, family := range []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness"} {
+		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{
+			Call: family, Target: bus.Stream, Response: topology.ResponseSingleton,
+		})
+		in.CatchupStreamSubjects[bus.Stream] = append(in.CatchupStreamSubjects[bus.Stream], family)
 	}
 	return in
 }
 
-func catchupStream(target string) string {
-	if i := slices.IndexFunc(catchupDurables, func(d struct{ name, stream string }) bool { return d.name == target }); i >= 0 {
-		return catchupDurables[i].stream
-	}
-	return target
+var catchupPublishes = map[string]string{
+	"notifications.envoy.list.ses_a":          "ENVOY_NOTIFICATIONS",
+	"notifications.envoy.deadletter.ses_a.c1": "ENVOY_NOTIFICATIONS",
+	"notifications.envoy.notice.P1.ses_a":     "ENVOY_NOTIFICATIONS",
+	"$KV.envoy_presence.ses_a.a1":             "KV_envoy_presence",
+	"$KV.envoy_presence._read_service":        "KV_envoy_presence",
+	"$KV.envoy_session_records.session.ses_a": "KV_envoy_session_records",
 }
 
 func layoutAccount(t *testing.T, l *natslayout.Layout, name string) *natslayout.Account {

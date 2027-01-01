@@ -37,7 +37,7 @@ body: |-
   leaves it behind.
   The launcher runs `jj lattice fetch` every minute.
   Roles publish with `jj lattice publish` and an explicit GitHub lease. Legion sets commit authors
-  and runs the configured leak checks before the server writes, then records the returned GitHub
-  head for restore and release checks.
+  and, for a public destination, runs the shared public leak check before the server writes, then
+  records the returned GitHub head for restore and the workspace read.
   The worker image needs Lattice's `jj` with `publish`, `map-ids` and `fetch`, and a `vwsd` with
   `restore --replace`, `restore --scratch-dir` and `save --state-dir`.

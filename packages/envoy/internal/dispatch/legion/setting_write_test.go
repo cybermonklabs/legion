@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package legion
 
 import (
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -225,7 +228,7 @@ func TestATakeOverFinishesAMessageOfTheStoreASettingNamedBeforeAfterTheTakeOvers
 	rig.clock.advance(ReadRetryAfter + time.Second)
 	rig.stop()
 	rig.start()
-	rig.waitFor(time.Minute, func() bool { return named.served() >= 2 }, func() string {
+	rig.waitFor(func() bool { return named.served() >= 2 }, func() string {
 		return fmt.Sprintf("the take-over did not read the named daemon again: it served %d reads", named.served())
 	})
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "merging")))
@@ -565,7 +568,7 @@ func TestAWriteOfTheSameURLWhileAReadOfItIsInFlightTakesThatReadAsItsStartingPoi
 	release := daemon.holds(t)
 	daemon.serves(daemonState("INFRA", 12, inPhase("testing")))
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "testing")))
-	rig.waitFor(10*time.Second, func() bool { return daemon.served() >= 2 }, func() string {
+	rig.waitFor(func() bool { return daemon.served() >= 2 }, func() string {
 		return "INFRA's gap read never began"
 	})
 	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", daemon.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
@@ -631,7 +634,7 @@ func TestASettingDeletedDuringAHoldDropsTheHeldMessage(t *testing.T) {
 	rig.clock.jumps(ReadRetryAfter - holdAtLeast)
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
 	holder := rig.lastStreamSeq()
-	rig.waitFor(time.Minute, func() bool { return len(rig.logRecords(heldLine)) >= 1 }, func() string {
+	rig.waitFor(func() bool { return len(rig.logRecords(heldLine)) >= 1 }, func() string {
 		return "the gap's message never went back to the stream holding INFRA's read"
 	})
 	started := lastReadStartedAt(t, rig, "INFRA")
@@ -640,8 +643,8 @@ func TestASettingDeletedDuringAHoldDropsTheHeldMessage(t *testing.T) {
 	}
 	deletedAt, atDelete := time.Now(), len(rig.logRecords(heldLine))
 	deliveredAtDelete := rig.consumerInfo().Delivered.Consumer
-	if !rig.runUntil(rig.finishedThrough(holder), stateMaxHolds*holdAtLeast, 30*time.Second) {
-		t.Fatalf("the held message is not finished 30 s after the delete of INFRA's setting: %+v", rig.consumerInfo())
+	if !rig.runUntil(rig.finishedThrough(holder), stateMaxHolds*holdAtLeast) {
+		t.Fatalf("the held message is not finished after the delete of INFRA's setting: %+v", rig.consumerInfo())
 	}
 	rig.clock.jumps(0)
 	if took := time.Since(deletedAt); took >= 5*time.Second {
@@ -795,20 +798,15 @@ func TestTwoFirstWritesOfOneURLTakeTurnsAndTheSecondKeepsTheHold(t *testing.T) {
 	}
 
 	second := make(chan error, 1)
+	writing := storetest.NewRunningStatements(settingInsert)
+	secondPool := storetest.Traced(t, database.Pool, writing, nil)
 	go func() {
-		_, err := PutSettings(context.Background(), database.Pool, "LINUX", settingURL, model.Actor{Kind: "user", ID: "bob@example.com"})
+		_, err := PutSettings(context.Background(), secondPool, "LINUX", settingURL, model.Actor{Kind: "user", ID: "bob@example.com"})
 		second <- err
 	}()
-	testwait.Eventually(t, "the second write waits for the first", func() bool {
-		var waits int
-		if err := database.Pool.QueryRow(t.Context(), `
-			select count(*) from pg_locks l join pg_stat_activity a on a.pid = l.pid
-			where not l.granted and a.datname = current_database()
-		`).Scan(&waits); err != nil {
-			t.Fatalf("read the waits on the database: %v", err)
-		}
-		return waits > 0
-	})
+	if _, err, early := storetest.WaitForRunningQueuedBehind(t, first, writing, second); early {
+		t.Fatalf("the second write of LINUX's setting ended (%v) while the first was open; want it to wait for the first", err)
+	}
 	if err := first.Commit(t.Context()); err != nil {
 		t.Fatalf("commit the first write: %v", err)
 	}
@@ -820,6 +818,8 @@ func TestTwoFirstWritesOfOneURLTakeTurnsAndTheSecondKeepsTheHold(t *testing.T) {
 		t.Errorf("LINUX's cursor after the second write of the URL the first wrote is %s, want it as the first left it: following no daemon yet, the starting read owed and held by 42, gone back 3 times, and no release recorded", c)
 	}
 }
+
+const settingInsert = "insert into legion_settings (project, state_url, created_by, updated_at)"
 
 func daemonStateIn(project string, stateSeq int, issues, store, run string) string {
 	return strings.Replace(strings.Replace(daemonState(project, stateSeq, issues), rigStateID, store, 1), rigRun, run, 1)

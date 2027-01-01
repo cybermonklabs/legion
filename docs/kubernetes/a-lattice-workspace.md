@@ -109,18 +109,19 @@ Publish to GitHub with `jj lattice publish --branch <branch> --expect-git-head <
 Read the branch's current head with `git ls-remote https://github.com/<owner>/<name> refs/heads/<branch>`.
 Use `absent` for a new branch or the head from your last publish when that commit is still the expected tip.
 The role's GitHub credential helper authenticates the publish.
-Legion applies the author step and checks the commits' messages and added content before the server sends them to GitHub.
-The work read that protects release counts commits under `@lattice` or the `@origin` bookmarks that publishing records as already held.
+Legion applies the author step and, when the destination repository is public, runs the shared public leak check over the commits' messages and added content before the server sends them to GitHub.
+The launcher's and the shim's workspace read counts commits under `@lattice` or the `@origin` bookmarks that publishing records as already held.
 It checks the issue workspace and the linked task copies for unpublished work.
 The shared repository saves the GitHub head and its native commit ID after publishing.
-The release check uses that pair to recognise a merged pull request after a pod replacement, including when the issue branch has moved.
+The workspace read uses that pair to recognise a merged pull request after a pod replacement, including when the issue branch has moved.
+No pod update, project release or close runs that read, so work that you did not publish goes with the pod.
 
 ## Turning it off
 
 Remove the repository from `runtime.kubernetes.sandbox.lattice.repositories`.
 A live pod keeps its Lattice workspace.
 The issue's next pod uses a Git checkout and starts from branches on GitHub.
-During an update round, push the work you want the replacement to pick up before answering that the pod can be replaced.
+No pod update or project release asks a role to push, so publish the work you want the replacement to pick up before the pod ends.
 If the only copy of an edit is in a recorded save, run `vwsd restore --working-copy` into a fresh path with the repository's Lattice address and credentials.
 Publish the recovered commit with the command and lease above before starting from it in the Git checkout.
 For a linked task copy, restore the standalone issue workspace and use the task's recorded commit from the shared operation log.
