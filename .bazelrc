@@ -70,3 +70,6 @@ build:natslive --@rules_go//go/config:tags=natslive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+test:ci --runs_per_test=//packages/dispatch:e2e_multiprocess_two_builds_3_roll_to_a@16
+test:ci --local_test_jobs=2

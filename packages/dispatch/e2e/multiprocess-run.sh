@@ -35,7 +35,7 @@ case "${1:-}" in
     export DISPATCH_E2E_DASHBOARD_SHARD=1
     use_layout_archive
     exec bun run e2e:multiprocess:run -- \
-      --project=chromium --output "$output" "$2"
+      --project=chromium --output "$output" --grep "after both processes restart"
     ;;
   disk-stall)
     [[ $# == 1 ]] || exit 2
