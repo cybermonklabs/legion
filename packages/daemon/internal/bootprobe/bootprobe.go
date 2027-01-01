@@ -103,7 +103,7 @@ func RunOn(ctx context.Context, clock Clock, name string, retry Retry, log *slog
 			if retry.Attempts > 0 {
 				label += "/" + strconv.Itoa(retry.Attempts)
 			}
-			log.Warn("boot probe failed transiently; waiting to run it again",
+			log.Debug("boot probe failed transiently; waiting to run it again",
 				"probe", name, "attempt", label, "retryIn", delay.String(), "detail", outcome.Detail)
 		}
 		if err := clock.Sleep(ctx, delay); err != nil {
