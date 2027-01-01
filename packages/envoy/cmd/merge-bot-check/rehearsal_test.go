@@ -20,19 +20,22 @@ import (
 )
 
 // goodUnknowns are the UNKNOWN lines of a good rehearsal: the parts of c-rehearsal-proof whose
-// record no bot code writes yet (t-second-run's record of a run's attempts), and the facts only
-// the fault proxy's log holds, which the check text does not name as a source. Each is a step's
-// prefix and a phrase its line must hold.
+// record no bot code writes yet (t-second-run's record of a run's attempts), the facts only the
+// fault proxy's log holds, and the page's delivery past Cloud Monitoring, which only the alert
+// sink's log holds: the check text names neither log as a source. Each is a step's prefix and a
+// phrase its line must hold.
 var goodUnknowns = [][2]string{
 	{"UNKNOWN: second-run: ", "t-second-run"},
 	{"UNKNOWN: merge-405: ", "fault proxy's log"},
 	{"UNKNOWN: silent: ", "fault proxy's log"},
+	{"UNKNOWN: silent: ", "alert sink's log"},
 }
 
 // The recorded cases of c-rehearsal-proof (Verification v177), written by
 // testdata/rehearsal/make_cases.py. Each negative-control case must fail at its step, each
 // unreadable record must read UNKNOWN with no FAIL, and each good rehearsal must print no FAIL
-// and exactly the UNKNOWN lines of goodUnknowns.
+// and exactly the UNKNOWN lines of goodUnknowns. Each group of wants, split by "\n", names one
+// line of the output: the line starts with the group's first want and holds the others.
 func TestRehearsalRecordedCases(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -46,6 +49,11 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"second-run-updated-after-split", 3, nil},
 		{"planted-merged-after-window", 3, nil},
 		{"restart-merged-before-and-after", 3, nil},
+		{"planted-head-moved", 3, nil},
+		{"staging-started-before-window", 3, nil},
+		{"survivors-run-updated-after-merge", 3, nil},
+		{"merge405-later-call-after-window", 3, nil},
+		{"planted-reason-on-pull", 3, nil},
 		{"tree-differs", 1, []string{"FAIL: tree:", "#102", "no ERROR line"}},
 		{"tree-differs-logged", 1, []string{"FAIL: tree:", "#102", "logged ERROR", "alert 0.untested102"}},
 		{"tree-mode-differs", 1, []string{"FAIL: tree:", "#303", "change/303.txt"}},
@@ -54,22 +62,26 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"tree-no-commit-named", 3, []string{"UNKNOWN: tree:", "names no merge commit"}},
 		{"tree-both-changed", 3, []string{"UNKNOWN: tree:", "#303", "README.md", "three-way"}},
 		{"tree-failure-row-merged-layer", 1, []string{"FAIL: tree:", "#202's merge", "tested tree"}},
+		{"tree-failure-row-untimed-layer", 3, []string{"UNKNOWN: tree:", "#202", "no merge time", "\n", "UNKNOWN: planted:", "#202", "no merge time"}},
+		{"tree-stack-row-upper-untimed", 1, []string{"FAIL: tree:", "#202's merge", "tested tree", "\n", "UNKNOWN: tree:", "#203", "no merge time"}},
+		{"tree-rename-both-sides", 3, []string{"UNKNOWN: tree:", "#303", "README.md", "renames"}},
 		{"tree-merge-confirmed-after-window", 1, []string{"FAIL: tree:", "#303", "change/303.txt"}},
 		{"planted-stayed", 1, []string{"FAIL: planted:", "#201 stayed"}},
 		{"planted-merged", 1, []string{"FAIL: planted:", "#201 merged"}},
-		{"planted-no-reason", 1, []string{"FAIL: planted:", "#201 left with no reason"}},
+		{"planted-no-reason", 1, []string{"FAIL: planted:", "#201 left with no reason", "pull request"}},
 		{"planted-empty-reason", 1, []string{"FAIL: planted:", "#201", "Reason line holds no words"}},
 		{"planted-other-head", 1, []string{"FAIL: planted:", "#201 left", "not its staged head"}},
 		{"planted-comment-missing", 1, []string{"FAIL: planted:", "#201", "does not hold"}},
-		{"planted-two-comments", 1, []string{"FAIL: planted:", "#201", "2 departure comments"}},
+		{"planted-two-comments", 1, []string{"FAIL: planted:", "#201", "in 2 comments"}},
+		{"planted-reason-on-pull-and-issue", 1, []string{"FAIL: planted:", "#201", "in 2 comments", "1 on its pull request"}},
+		{"planted-comment-pages-repeat", 3, []string{"UNKNOWN: planted:", "RHR-201", "twice"}},
 		{"planted-nested-file", 1, []string{"FAIL: planted:", "lacks a planted member"}},
-		{"planted-head-moved", 3, []string{"UNKNOWN: planted:", "#201", "not the staged head's"}},
-		{"planted-files-head-moved", 3, []string{"UNKNOWN: planted:", "#201", "listed its files at"}},
 		{"others-not-run-again", 1, []string{"FAIL: planted:", "#202 did not run again"}},
 		{"others-not-merged", 1, []string{"FAIL: planted:", "#203 did not merge"}},
 		{"others-rerun-before-split", 1, []string{"FAIL: planted:", "#202", "before #201's group failed"}},
 		{"survivors-changed-head", 1, []string{"FAIL: planted:", "#202 ran again at another head"}},
-		{"survivors-merged-before-pass", 1, []string{"FAIL: planted:", "#202 merged at", "before its run passed"}},
+		{"survivors-merged-before-pass", 1, []string{"FAIL: planted:", "#202 merged at 2027-01-02T11:01:04Z", "before its run passed at 2027-01-02T11:01:30Z"}},
+		{"survivors-pass-time-unknown", 3, []string{"UNKNOWN: planted:", "job test", "no completion time"}},
 		{"survivors-run-other-commit", 1, []string{"FAIL: planted:", "ran at another commit"}},
 		{"survivors-github-not-merged", 1, []string{"FAIL: planted:", "#202", "merged=false"}},
 		{"survivors-github-other-head", 1, []string{"FAIL: planted:", "#202", "GitHub merged it at head"}},
@@ -86,30 +98,36 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"second-call-too-soon", 1, []string{"FAIL: merge-405:", "less than 1 minute"}},
 		{"second-call-found-done", 3, []string{"UNKNOWN: merge-405:", "#401", "found"}},
 		{"second-call-unknown-send", 3, []string{"UNKNOWN: merge-405:", "journal row 5", "cannot tell"}},
+		{"second-call-merged-outside-posted", 3, []string{"UNKNOWN: merge-405:", "journal row 5", "outside the landing"}},
+		{"merge405-later-refusal-untimed", 3, []string{"UNKNOWN: merge-405:", "journal row 6", "no refusal time"}},
 		{"third-call", 1, []string{"FAIL: merge-405:", "third merge call"}},
 		{"silent-stayed", 1, []string{"FAIL: silent:", "#301 left after 20m0s"}},
 		{"silent-warn-waited-20m", 1, []string{"FAIL: silent:", "#301 left after 20m0s"}},
 		{"silent-without-upper", 1, []string{"FAIL: silent:", "without the stack layer above it, #302"}},
 		{"silent-upper-left-alone", 1, []string{"FAIL: silent:", "#302", "not with #301"}},
 		{"silent-upper-head-moved", 3, []string{"UNKNOWN: silent:", "#302", "staged head"}},
+		{"silent-upper-base-retargeted", 3, []string{"UNKNOWN: silent:", "#302's base branch changed", "base_ref_changed"}},
 		{"silent-member-merged", 1, []string{"FAIL: silent:", "#301 merged"}},
 		{"silent-no-warn", 1, []string{"FAIL: silent:", "#301 left with no WARN line"}},
-		{"silent-no-page", 1, []string{"FAIL: silent:", "no page"}},
-		{"silent-page-no-channel", 1, []string{"FAIL: silent:", "no page"}},
-		{"silent-page-channel-disabled", 1, []string{"FAIL: silent:", "no page"}},
+		{"silent-no-page", 1, []string{"FAIL: silent:", "no page", "opened no alert"}},
 		{"silent-page-no-alert", 1, []string{"FAIL: silent:", "no page", "opened no alert"}},
+		{"silent-page-alert-before-warn", 1, []string{"FAIL: silent:", "no page", "alert 0.standstill301", "before the line"}},
 		{"silent-page-other-container", 1, []string{"FAIL: silent:", "no page", "opened no alert"}},
-		{"silent-page-filter-excludes-bot", 1, []string{"FAIL: silent:", "no page", "opened no alert"}},
+		{"silent-page-filter-excludes-bot", 3, []string{"UNKNOWN: silent:", "alert 0.standstill301", "does not match"}},
 		{"silent-page-delivery-failed", 1, []string{"FAIL: silent:", "no page", "Notification delivery throttled"}},
 		{"silent-others-not-merged", 1, []string{"FAIL: silent:", "#303 did not merge"}},
 		{"silent-others-new-staging", 1, []string{"FAIL: silent:", "#303 merged only after a new staging"}},
 		{"silent-others-unanswered", 1, []string{"FAIL: silent:", "GitHub also left #303's"}},
 		{"silent-others-merged-before", 1, []string{"FAIL: silent:", "#303 merged at", "before #301 left"}},
+		{"silent-others-merged-before-departure", 1, []string{"FAIL: silent:", "#303 merged at 2027-01-02T11:24:44Z", "before #301 left at 2027-01-02T11:24:50Z"}},
 		{"silent-unreadable-upper", 3, []string{"UNKNOWN: silent:", "github pull 302"}},
 		{"restart-called-after-merge", 1, []string{"FAIL: restart:", "#103", "after it merged"}},
+		{"restart-merged-twice", 1, []string{"FAIL: restart:", "#101 merged twice"}},
 		{"restart-other-head", 1, []string{"FAIL: restart:", "#103 merged at another head"}},
 		{"restart-other-container", 1, []string{"FAIL: restart:", "lacks a restart"}},
-		{"restart-start-not-completed", 1, []string{"FAIL: restart:", "lacks a restart", "completed"}},
+		{"restart-start-not-completed", 1, []string{"FAIL: restart:", "lacks a restart", "profile served"}},
+		{"restart-profile-other-repo", 1, []string{"FAIL: restart:", "lacks a restart", "profile served"}},
+		{"restart-served-after-merges", 1, []string{"FAIL: restart:", "lacks a restart during a landing"}},
 		{"restart-after-staging-ended", 1, []string{"FAIL: restart:", "lacks a restart during a landing"}},
 		{"restart-github-not-merged", 1, []string{"FAIL: restart:", "#103", "merged=false"}},
 		{"land-group-unstaged-member", 1, []string{"FAIL: land:", "lacks a group that merged whole", "#104"}},
@@ -147,10 +165,8 @@ func TestRehearsalRecordedCases(t *testing.T) {
 			if code != tc.code {
 				t.Fatalf("exit %d, want %d:\n%s", code, tc.code, text)
 			}
-			for _, want := range tc.wants {
-				if !strings.Contains(text, want) {
-					t.Errorf("output lacks %q:\n%s", want, text)
-				}
+			if missing := linesLacking(text, tc.wants); missing != "" {
+				t.Errorf("%s:\n%s", missing, text)
 			}
 			if tc.code != 0 && strings.Contains(stdout.String(), "PASS") {
 				t.Errorf("a case that does not pass prints PASS:\n%s", text)
@@ -164,6 +180,51 @@ func TestRehearsalRecordedCases(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// linesLacking names each group of wants, split by "\n", that no one line of the output matches: a
+// line that starts with the group's first want and holds each of the others.
+func linesLacking(output string, wants []string) string {
+	groups := [][]string{nil}
+	for _, want := range wants {
+		if want == "\n" {
+			groups = append(groups, nil)
+			continue
+		}
+		groups[len(groups)-1] = append(groups[len(groups)-1], want)
+	}
+	lines := strings.Split(output, "\n")
+	var missing []string
+	for _, group := range groups {
+		if len(group) == 0 {
+			continue
+		}
+		if !slices.ContainsFunc(lines, func(line string) bool {
+			return strings.HasPrefix(line, group[0]) && !slices.ContainsFunc(group[1:], func(want string) bool { return !strings.Contains(line, want) })
+		}) {
+			missing = append(missing, fmt.Sprintf("no line starts %q and holds %q", group[0], group[1:]))
+		}
+	}
+	return strings.Join(missing, "; ")
+}
+
+// The control of linesLacking: wants that two lines hold between them, and wants in the wrong step,
+// are lacking; wants that one line holds are not.
+func TestRehearsalLinesLackingMatchesOneLine(t *testing.T) {
+	t.Parallel()
+	output := "FAIL: tree: #102's merge gives tree a\nFAIL: planted: #202 holds b\n"
+	if missing := linesLacking(output, []string{"FAIL: tree:", "#102", "tree a", "\n", "FAIL: planted:", "#202"}); missing != "" {
+		t.Errorf("wants the lines hold are lacking: %s", missing)
+	}
+	for name, wants := range map[string][]string{
+		"two lines":  {"FAIL: tree:", "#102", "#202"},
+		"other step": {"FAIL: planted:", "#102"},
+		"second one": {"FAIL: tree:", "#102", "\n", "FAIL: silent:"},
+	} {
+		if linesLacking(output, wants) == "" {
+			t.Errorf("%s: no want is lacking", name)
+		}
 	}
 }
 
@@ -229,19 +290,44 @@ func readRehearsalCase(t *testing.T, name string) rehearsalRecord {
 	return file.rehearsalRecord
 }
 
-var standInRepoPath = regexp.MustCompile(`^/repos/[^/]+/[^/]+(?:/(pulls/(\d+)|pulls/(\d+)/files|git/commits/([0-9a-f]+)|git/trees/([0-9a-f]+)|compare/([0-9a-f]+\.\.\.[A-Za-z0-9._/-]+)|actions/runs/(\d+)|actions/runs/(\d+)/attempts/(\d+)|actions/runs/(\d+)/attempts/(\d+)/jobs))?$`)
+// standInGitHubRoutes name the record's key of each GitHub read, from the path below the repository.
+var standInGitHubRoutes = []struct {
+	path *regexp.Regexp
+	key  string
+}{
+	{regexp.MustCompile(`^$`), "github repo"},
+	{regexp.MustCompile(`^/pulls/(\d+)$`), "github pull $1"},
+	{regexp.MustCompile(`^/pulls/(\d+)/files$`), "github pull $1 files"},
+	{regexp.MustCompile(`^/issues/(\d+)/events$`), "github issue $1 events"},
+	{regexp.MustCompile(`^/issues/(\d+)/comments$`), "github issue $1 comments"},
+	{regexp.MustCompile(`^/git/commits/([0-9a-f]+)$`), "github commit $1"},
+	{regexp.MustCompile(`^/git/trees/([0-9a-f]+)$`), "github tree $1"},
+	{regexp.MustCompile(`^/compare/([0-9a-f]+\.\.\.[A-Za-z0-9._/-]+)$`), "github compare $1"},
+	{regexp.MustCompile(`^/actions/runs/(\d+)$`), "github run $1"},
+	{regexp.MustCompile(`^/actions/runs/(\d+)/attempts/(\d+)$`), "github run $1 attempt $2"},
+	{regexp.MustCompile(`^/actions/runs/(\d+)/attempts/(\d+)/jobs$`), "github run $1 attempt $2 jobs"},
+}
 
 var standInComments = regexp.MustCompile(`^/api/v2/issues/([A-Za-z0-9-]+)/comments$`)
 
-// standInKey names the read a request of the live command asks for, as the record keys it.
-func standInKey(t *testing.T, repo string, req *http.Request) string {
+// standInKey names the read a request of the live command asks for, as the record keys it, and
+// checks that the request asks for the record's repository and window.
+func standInKey(t *testing.T, record rehearsalRecord, req *http.Request) string {
 	query := req.URL.Query()
+	stamp := func(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) }
 	switch {
 	case strings.HasPrefix(req.URL.Path, "/api/v2/merge-bot/"):
-		if query.Get("repo") != repo {
+		if query.Get("repo") != record.Repo {
 			t.Errorf("Dispatch read of %s names repository %q", req.URL, query.Get("repo"))
 		}
-		return rehearsalDispatchKey(strings.TrimPrefix(req.URL.Path, "/api/v2/merge-bot/"), query.Get("day"))
+		route := strings.TrimPrefix(req.URL.Path, "/api/v2/merge-bot/")
+		switch by := query.Get("by"); {
+		case route == "staging" && by == "ended":
+			route = "staging-ended"
+		case by != "":
+			t.Errorf("Dispatch read of %s names by=%q", req.URL, by)
+		}
+		return "dispatch " + route + " " + query.Get("day")
 	case standInComments.MatchString(req.URL.Path):
 		if query.Get("limit") != "200" || query.Get("offset") != "0" {
 			t.Errorf("Dispatch read of %s pages as limit %q offset %q", req.URL, query.Get("limit"), query.Get("offset"))
@@ -251,49 +337,43 @@ func standInKey(t *testing.T, repo string, req *http.Request) string {
 		// The bot's log and Cloud Monitoring's log of failed deliveries are two reads of one route.
 		b, _ := io.ReadAll(req.Body)
 		req.Body = io.NopCloser(bytes.NewReader(b))
-		if strings.Contains(string(b), "notification_channel_events") {
-			return rehearsalDeliveriesKey
+		if !strings.Contains(string(b), "notification_channel_events") {
+			return rehearsalLogKey
 		}
-		return rehearsalLogKey
+		var body struct {
+			Filter string `json:"filter"`
+		}
+		_ = json.Unmarshal(b, &body)
+		want := rehearsalDeliveriesFilter(record.Log.Project, record.Since.Add(-(landingWaitLimit + landingWaitSlack)), record.Until.Add(deliveryLogWait))
+		if body.Filter != want || !strings.Contains(want, `timestamp>="`+stamp(record.Since.Add(-12*time.Minute))+`"`) {
+			t.Errorf("the read of failed deliveries asks for %q, want %q", body.Filter, want)
+		}
+		return rehearsalDeliveriesKey
 	case req.URL.Path == "/v3/projects/theorem-agent-infra/alertPolicies":
 		return rehearsalPoliciesKey
 	case req.URL.Path == "/v3/projects/theorem-agent-infra/notificationChannels":
-		return rehearsalChannelsKey
+		return "alert channels"
 	case req.URL.Path == "/v3/projects/theorem-agent-infra/alerts":
-		if !strings.Contains(query.Get("filter"), "open_time") {
-			t.Errorf("the alerts read asks for %s", req.URL)
+		want := fmt.Sprintf(`open_time >= %q AND open_time <= %q`, stamp(record.Since.Add(-12*time.Minute)), stamp(record.Until.Add(5*time.Minute)))
+		if query.Get("filter") != want {
+			t.Errorf("the alerts read asks for %q, want %q", query.Get("filter"), want)
 		}
 		return rehearsalAlertsKey
 	}
-	if req.URL.Path != "/repos/"+repo && !strings.HasPrefix(req.URL.Path, "/repos/"+repo+"/") {
-		t.Errorf("the live command read %s, outside %s", req.URL, repo)
+	below, inRepo := strings.CutPrefix(req.URL.Path, "/repos/"+record.Repo)
+	if !inRepo || below != "" && !strings.HasPrefix(below, "/") {
+		t.Errorf("the live command read %s, outside %s", req.URL, record.Repo)
 		return ""
 	}
-	m := standInRepoPath.FindStringSubmatch(req.URL.Path)
-	switch {
-	case m == nil:
-		return ""
-	case m[1] == "":
-		return "github repo"
-	case m[2] != "":
-		return "github pull " + m[2]
-	case m[3] != "":
-		return "github pull " + m[3] + " files"
-	case m[4] != "":
-		return rehearsalCommitKey(m[4])
-	case m[5] != "":
-		if query.Get("recursive") != "1" {
-			t.Errorf("the tree read %s is not recursive", req.URL)
+	for _, route := range standInGitHubRoutes {
+		if m := route.path.FindStringSubmatchIndex(below); m != nil {
+			if strings.HasPrefix(below, "/git/trees/") && query.Get("recursive") != "1" {
+				t.Errorf("the tree read %s is not recursive", req.URL)
+			}
+			return string(route.path.ExpandString(nil, route.key, below, m))
 		}
-		return "github tree " + m[5]
-	case m[6] != "":
-		return "github compare " + m[6]
-	case m[7] != "":
-		return "github run " + m[7]
-	case m[8] != "":
-		return "github run " + m[8] + " attempt " + m[9]
 	}
-	return "github run " + m[10] + " attempt " + m[11] + " jobs"
+	return ""
 }
 
 var recordedStatus = regexp.MustCompile(`HTTP (\d{3})`)
@@ -340,7 +420,7 @@ func TestRehearsalLiveReadsRecordWhatTheStepsAsk(t *testing.T) {
 			var mu sync.Mutex
 			asked := map[string]int{}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				key := standInKey(t, want.Repo, req)
+				key := standInKey(t, want, req)
 				mu.Lock()
 				asked[key]++
 				mu.Unlock()
@@ -349,7 +429,7 @@ func TestRehearsalLiveReadsRecordWhatTheStepsAsk(t *testing.T) {
 					http.NotFound(w, req)
 					return
 				}
-				if key == rehearsalLogKey || key == rehearsalPoliciesKey || key == rehearsalChannelsKey || key == rehearsalAlertsKey || key == rehearsalDeliveriesKey {
+				if key == rehearsalLogKey || key == rehearsalPoliciesKey || key == "alert channels" || key == rehearsalAlertsKey || key == rehearsalDeliveriesKey {
 					if req.Header.Get("Authorization") != "Bearer stand-in token" {
 						t.Errorf("%s was read with Authorization %q", key, req.Header.Get("Authorization"))
 					}
@@ -409,6 +489,31 @@ func TestRehearsalLiveReadsRecordWhatTheStepsAsk(t *testing.T) {
 				t.Fatalf("the replay of the live record exits %d, want %d:\n%s%s", replay, tc.code, stdout.String(), stderr.String())
 			}
 		})
+	}
+}
+
+// A record of one repository, replayed with --repo naming another, is no record of that repository:
+// it reads UNKNOWN, and none of its failures is printed as the other repository's. The same case
+// replayed with its own repository fails.
+func TestRehearsalReplayOfAnotherRepositoryIsUnknown(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join("testdata", "rehearsal", "missing-405.json")
+	for _, tc := range []struct {
+		repo string
+		code int
+		want string
+	}{
+		{"cybermonklabs/merge-queue-spike", 1, "FAIL: merge-405:"},
+		{"acme/other", 3, "UNKNOWN: the record is of cybermonklabs/merge-queue-spike, and --repo names acme/other"},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"rehearsal", "--from-file", path, "--repo", tc.repo}, &stdout, &stderr)
+		if code != tc.code || !strings.Contains(stderr.String(), tc.want) {
+			t.Errorf("--repo %s: exit %d, want %d with %q:\n%s", tc.repo, code, tc.code, tc.want, stderr.String())
+		}
+		if tc.code == 3 && strings.Contains(stderr.String(), "FAIL:") {
+			t.Errorf("--repo %s prints a failure of the record's repository:\n%s", tc.repo, stderr.String())
+		}
 	}
 }
 
