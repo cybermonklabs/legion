@@ -23706,9 +23706,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dockercanary:dockercanary_test	go	["TestTheTestReachesNothingButItsContainers"]	300	-
 //packages/envoy/internal/id:id_test	go	["TestNewIsThirtyTwoLowercaseHexCharacters"]	300	-
 //packages/envoy/internal/id:id_test	go	["TestTwoCallsOfNewDiffer"]	300	-
-//packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests	go	["TestMergeStateAgreesWithTheModel"]	300	-
-//packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests	go	["TestMergeStateCanonicalDiscoveryAgreesWithTheModel"]	300	-
-//packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests	go	["TestMergeStateClaimClockAgreesWithTheModel"]	300	-
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestABasePushEnablesReadsOnlyForSubscribedPullRequestsOnThatBase"]	300	-
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestAFailedPublishKeepsTheEventPending"]	300	-
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestALateSubscriberGetsOneCopy"]	300	-
