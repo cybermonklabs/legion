@@ -2946,7 +2946,7 @@ test("the children not started fold into one row, the finished into one row with
     expect(rowOf(view, "+#not_started").textContent).toBe("2 issues not started");
     const finished = rowOf(view, "+#finished");
     expect(finished.textContent).toBe(
-      `3 issues finished, ${day(TIMELINE_NOW - 50 * HOUR)} to ${day(TIMELINE_NOW - 5 * HOUR)}`
+      `3 issues finished, ${days(TIMELINE_NOW - 50 * HOUR, TIMELINE_NOW - 5 * HOUR)}`
     );
     const marks = [...finished.querySelectorAll<HTMLElement>("[data-timeline-closed]")];
     expect(
@@ -3170,8 +3170,8 @@ test("with only children the counts line names them, says how many the read left
   expect([
     TIMELINE_WORDS.children_omitted(1),
     TIMELINE_WORDS.children_not_started(1),
-    TIMELINE_WORDS.children_finished(1, "3 Dec", "3 Dec"),
-    TIMELINE_WORDS.children_finished(2, undefined, undefined),
+    TIMELINE_WORDS.children_finished(1, "3 Dec"),
+    TIMELINE_WORDS.children_finished(2, undefined),
     TIMELINE_WORDS.in_status_for("Testing", 90),
     TIMELINE_WORDS.in_status_for("Testing", 30),
     TIMELINE_WORDS.in_status_for("Testing", 24 * 60),

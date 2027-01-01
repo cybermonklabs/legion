@@ -850,8 +850,9 @@ function TimelineChart({
               ? TIMELINE_WORDS.children_not_started(row.children.length)
               : TIMELINE_WORDS.children_finished(
                   row.children.length,
-                  closes[0] === undefined ? undefined : day(closes[0].from),
-                  closes.at(-1) === undefined ? undefined : day((closes.at(-1) as Span).from)
+                  closes[0] === undefined
+                    ? undefined
+                    : days(closes[0].from, (closes.at(-1) ?? closes[0]).from)
                 ),
         });
       }

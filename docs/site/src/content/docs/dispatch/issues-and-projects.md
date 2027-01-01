@@ -769,7 +769,7 @@ and the line of counts adds how many of the started ones have stood that long.
 If Dispatch cannot read those times in time, the line of counts says so, and the rows have no bars or times.
 If it cannot read their runs in time, the line of counts says so, and the rows have no bars and no thin line.
 The open ones in **Triage**, **Icebox**, **Backlog** or **Todo** fold into one row, such as **10 issues not started**.
-The done or closed ones fold into another, such as **103 issues finished, 19 Nov to 29 Dec**,
+The done or closed ones fold into another, such as **103 issues finished, 19 Nov – 29 Dec**,
 with a mark for each day that is as high as the number of issues that closed on it, up to 10.
 Press an issue's row, or press `Enter` or `Space` on it, to see its tasks, each with its estimate and what it waits for.
 Its title opens the issue.

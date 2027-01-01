@@ -55,14 +55,8 @@ export const TIMELINE_WORDS = {
       ...(started === 0 ? [] : [`${started} started`]),
       ...(notStarted === 0 ? [] : [`${notStarted} not started`]),
     ].join(", ")}.`,
-  children_finished: (count: number, first: string | undefined, last: string | undefined) =>
-    `${count} ${count === 1 ? "issue" : "issues"} finished${
-      first === undefined || last === undefined
-        ? ""
-        : first === last
-          ? `, ${first}`
-          : `, ${first} to ${last}`
-    }`,
+  children_finished: (count: number, range: string | undefined) =>
+    `${count} ${count === 1 ? "issue" : "issues"} finished${range === undefined ? "" : `, ${range}`}`,
   children_long: (count: number, started: number, days: number) => {
     const still = `been in the same status for more than ${days} days.`;
     if (count < started) {
