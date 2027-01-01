@@ -128,7 +128,8 @@ func TestTaskPlanPreparesJoinedFinalizationOwnersAndRejectsAGrownSet(t *testing.
 			apitest.SeedExec(t, rig.Database, "store the joined merges", `
 				update pull_request_heads set merge_commit_sha = case number when 73 then $2 else $3 end,
 					attribution_complete = number = 72, verified_head_repository = repo,
-					verified_repository_head_sha = head_sha, verified_repository_event_at = event_at
+					verified_repository_head_sha = head_sha, verified_repository_event_at = event_at,
+					verified_repository_pull_repository_id = pull_repository_id, verified_repository_pull_request_id = pull_request_id
 				where repo = $1 and number in (72,73)`, repo, merge, apitest.TaskWorkflowHead)
 			if !race {
 				apitest.SeedExec(t, rig.Database, "block the dependent on the joined issue", `
@@ -252,8 +253,10 @@ func TestAnOpenOnlyTaskPlanSendsNoFinalizationPreparation(t *testing.T) {
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 	apitest.WriteHead(t, rig.Database, repo, number, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
 	apitest.SeedExec(t, rig.Database, "read the source repository of the open head", `
-		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
-		select repo, number, head_sha, event_at, $3, true from pull_request_heads where repo = $1 and number = $2`,
+		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo,
+			verified_pull_repository_id, verified_pull_request_id)
+		select repo, number, head_sha, event_at, $3, true, pull_repository_id, pull_request_id
+		from pull_request_heads where repo = $1 and number = $2`,
 		repo, number, rig.Issue.Key)
 	rig.SetPlan(t, map[string]any{"id": "prior", "role": "reviewer"})
 	start := rig.Statements.Mark()

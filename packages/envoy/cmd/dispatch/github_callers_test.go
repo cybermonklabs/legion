@@ -460,8 +460,20 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				return *at
 			}
 			before := synced()
-			if err := importer.Pushed(t.Context(), "acme/arch", "main"); err != nil {
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the push's transaction: %v", err)
+			}
+			start, err := importer.Pushed(t.Context(), tx, "acme/arch", "main")
+			if err != nil {
+				_ = tx.Rollback(t.Context())
 				t.Fatalf("hand the push to the importer: %v", err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatalf("commit the push's mark: %v", err)
+			}
+			if start != nil {
+				start()
 			}
 			testwait.Eventually(t, "the push's import to record its sync", func() bool { return synced().After(before) })
 			importer.Close()
@@ -478,6 +490,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if _, err := coverageDatabase.Pool.Exec(t.Context(), `
 				insert into projects (key, name, default_assignee, default_repo) values ('APP', 'APP', 'alice', 'acme/web')`); err != nil {
 				t.Fatalf("seed the project whose default repository the check looks for: %v", err)
+			}
+			if err := delivery.RecordReconcileProgress(t.Context(), coverageDatabase.Pool, "repository-identities", "~", time.Now()); err != nil {
+				t.Fatalf("leave the pass no repository name to ask GitHub for: %v", err)
 			}
 			coverageCallers, err := coverageDatabase.Pool.Leases()
 			if err != nil {
