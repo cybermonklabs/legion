@@ -82,8 +82,7 @@ var (
 // The conditions of a request's headers, and of the revision a write is made over.
 var (
 	// RevisionMissing is a write that takes effect only over the state its caller read, sent without
-	// the revision of that state: an If-Match left out, empty or `*`, or an answer to an ask with no
-	// expected_edited_at.
+	// the revision of that state.
 	RevisionMissing = Condition{"revision missing"}
 	// RevisionMoved is such a write with a revision that what it changes no longer stands at.
 	RevisionMoved = Condition{"revision moved"}

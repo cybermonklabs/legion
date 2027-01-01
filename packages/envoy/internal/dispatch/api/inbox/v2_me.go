@@ -75,10 +75,9 @@ var MarkItemArms = func() map[string]reflect.Type {
 var markMemberKinds = func() map[string][]string {
 	kinds := map[string][]string{}
 	for _, kind := range markKinds {
-		for _, field := range reflect.VisibleFields(MarkItemArms[kind]) {
-			member := field.Tag.Get("json")
+		core.EachDeclaredMember(MarkItemArms[kind], func(member string, _ reflect.Type) {
 			kinds[member] = append(kinds[member], kind)
-		}
+		})
 	}
 	return kinds
 }()
@@ -495,15 +494,15 @@ func refuseMembersOfOtherKinds(kind, id string, body json.RawMessage) error {
 	return nil
 }
 
-type markStep func(ctx context.Context, tx pgx.Tx, held markHeld) (int, []model.Event, error)
+type markStep func(ctx context.Context, tx pgx.Tx, held markHeld) (markUpdatesV2, []model.Event, error)
 
 type markHeld map[string]struct{}
 
-func markEvents(event *model.Event) (int, []model.Event) {
+func markEvents(event *model.Event) (markUpdatesV2, []model.Event) {
 	if event == nil {
-		return 0, nil
+		return markUpdatesV2{}, nil
 	}
-	return 1, []model.Event{*event}
+	return markUpdatesV2{Updated: 1}, []model.Event{*event}
 }
 
 type markDismissals struct {
@@ -511,7 +510,6 @@ type markDismissals struct {
 	read             []string
 	issues, asks     []string
 	answers          []asks.NamedAnswer
-	kept             []keptAgreementV2
 }
 
 var namedRowsScope = inboxReadScope{reply: true, agent: true, priorityNone: true, projectNone: true, urgencyNone: true}
@@ -645,7 +643,7 @@ func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 		return markUpdatesV2{}, false
 	}
 	s.Publish(r.Context(), events...)
-	return markUpdatesV2{Updated: updated, Kept: dismissals.kept}, true
+	return updated, true
 }
 
 func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*http.Request, error) {
@@ -673,18 +671,18 @@ func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 	return apiaccess.MarkHidden(r, nil, slices.Sorted(maps.Keys(hidden))), nil
 }
 
-func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, error) {
+func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (markUpdatesV2, []model.Event, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		return 0, nil, err
+		return markUpdatesV2{}, nil, err
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
-		return 0, nil, fmt.Errorf("bound the marks' statements: %w", err)
+		return markUpdatesV2{}, nil, fmt.Errorf("bound the marks' statements: %w", err)
 	}
 	login := model.CanonicalLogin(actor.ID)
 	if err := core.LockPersonMarks(ctx, tx, login, core.MarksAlone); err != nil {
-		return 0, nil, err
+		return markUpdatesV2{}, nil, err
 	}
 	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.restore} {
 		slices.Sort(rows.threads)
@@ -702,11 +700,11 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	}
 	scope := namedRowsScope
 	if scope.credential, err = core.CredentialArgumentIn(ctx); err != nil {
-		return 0, nil, err
+		return markUpdatesV2{}, nil, err
 	}
 	held, roots, err := lockMarkThreads(ctx, tx, actor, login, threads, dismissals.dismiss.roots, dismissals.answers, scope.credential, owners)
 	if err != nil {
-		return 0, nil, err
+		return markUpdatesV2{}, nil, err
 	}
 	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.restore} {
 		rows.threads = slices.DeleteFunc(rows.threads, func(thread string) bool {
@@ -715,7 +713,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		})
 	}
 	dismissals.dismiss.roots = roots
-	updated := 0
+	var updated markUpdatesV2
 	dismissed := 0
 	var events []model.Event
 	for _, pass := range []struct {
@@ -728,38 +726,39 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor,
 			inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore}), pass.rows, scope)
 		if err != nil {
-			return 0, nil, err
+			return markUpdatesV2{}, nil, err
 		}
 		dismissed += newlyDismissed
-		updated += changed
+		updated.Updated += changed
 		events = append(events, announced...)
 	}
 	if err := lockMarkProjects(ctx, tx, login, dismissals.issues, dismissals.asks, threads); err != nil {
-		return 0, nil, err
+		return markUpdatesV2{}, nil, err
 	}
 	for _, step := range steps {
 		changed, announced, err := step(ctx, tx, held)
 		if err != nil {
-			return 0, nil, err
+			return markUpdatesV2{}, nil, err
 		}
-		updated += changed
+		updated.Updated += changed.Updated
+		updated.Kept = append(updated.Kept, changed.Kept...)
 		events = append(events, announced...)
 	}
 	appended := make([]model.Event, 0, len(events))
 	if len(events) > 0 {
 		if err := s.Deps.Events.LockOwners(ctx, tx, events...); err != nil {
-			return 0, nil, fmt.Errorf("lock the changed marks' projects: %w", err)
+			return markUpdatesV2{}, nil, fmt.Errorf("lock the changed marks' projects: %w", err)
 		}
 		for _, event := range events {
 			written, err := s.AppendEvent(ctx, tx, event)
 			if err != nil {
-				return 0, nil, err
+				return markUpdatesV2{}, nil, err
 			}
 			appended = append(appended, written)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, nil, err
+		return markUpdatesV2{}, nil, err
 	}
 	if asked {
 		accesslog.NoteInboxDismissed(ctx, dismissed)
@@ -865,16 +864,16 @@ func (s *Server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			}
 		}
 		state := userIssueStateInput{Pinned: input.Pinned, LastReadSeq: input.LastReadSeq, Seq: input.Seq}
-		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
+		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (markUpdatesV2, []model.Event, error) {
 			_, event, err := s.writeUserIssueStateIn(ctx, tx, acting, write.id, state, input.PinnedItems)
 			var stale *userStateStale
 			if errors.As(err, &stale) {
-				return 0, nil, &markStale{mark: IssueMark(write.id, stale.state)}
+				return markUpdatesV2{}, nil, &markStale{mark: IssueMark(write.id, stale.state)}
 			}
 			if err != nil {
-				return 0, nil, err
+				return markUpdatesV2{}, nil, err
 			}
-			return 1, []model.Event{event}, nil
+			return markUpdatesV2{Updated: 1}, []model.Event{event}, nil
 		}, true
 	case agentMarkV2Input:
 		parsed, err := parseUserAgentStateInput(s.Clock().Now(), write.id, userAgentStateInput(input))
@@ -882,21 +881,21 @@ func (s *Server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			s.WriteHandlerError(w, r, err)
 			return nil, false
 		}
-		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
+		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (markUpdatesV2, []model.Event, error) {
 			announced, err := s.writeUserAgentStateIn(ctx, tx, actor, write.id, parsed)
 			if err != nil || !announced {
-				return 0, nil, err
+				return markUpdatesV2{}, nil, err
 			}
-			return 1, []model.Event{userAgentStateEvent(actor, write.id)}, nil
+			return markUpdatesV2{Updated: 1}, []model.Event{userAgentStateEvent(actor, write.id)}, nil
 		}, true
 	case artifactMarkV2Input:
 		if input.ReadVersion == nil || *input.ReadVersion < 0 || !core.FitsIntegerColumn(*input.ReadVersion) {
 			core.WriteError(w, r, apicode.InvalidState, fmt.Sprintf("read_version must be a whole number from 0 to %d", core.MaxIntegerColumn))
 			return nil, false
 		}
-		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
+		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (markUpdatesV2, []model.Event, error) {
 			_, err := writeDocumentRead(ctx, tx, model.CanonicalLogin(actor.ID), write.id, *input.ReadVersion)
-			return 1, nil, err
+			return markUpdatesV2{Updated: 1}, nil, err
 		}, true
 	case threadMarkV2Input:
 		return s.planThreadMark(w, r, actor, write.id, input, dismissals)
@@ -943,9 +942,9 @@ func (s *Server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 		return nil, true
 	}
 	dismissals.read = append(dismissals.read, id)
-	return func(ctx context.Context, tx pgx.Tx, held markHeld) (int, []model.Event, error) {
+	return func(ctx context.Context, tx pgx.Tx, held markHeld) (markUpdatesV2, []model.Event, error) {
 		if _, taken := held[id]; !taken {
-			return 0, nil, nil
+			return markUpdatesV2{}, nil, nil
 		}
 		event, err := s.moveThreadReadIn(ctx, tx, actor, id, *input.ReadThrough)
 		changed, events := markEvents(event)
@@ -1012,7 +1011,7 @@ func (s *Server) planAskMark(w http.ResponseWriter, r *http.Request, actor model
 		core.WriteError(w, r, apicode.SnoozeInput, "snoozed_until must be an RFC3339 timestamp, or null to un-snooze the ask")
 		return nil, false
 	}
-	return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
+	return func(ctx context.Context, tx pgx.Tx, _ markHeld) (markUpdatesV2, []model.Event, error) {
 		event, err := conversationkit.Of(s.Server).AskUses().SnoozeIn(ctx, tx, id, until, actor)
 		changed, events := markEvents(event)
 		return changed, events, err
@@ -1025,19 +1024,19 @@ func (s *Server) planAnswerMark(w http.ResponseWriter, r *http.Request, actor mo
 		return nil, false
 	}
 	dismissals.answers = append(dismissals.answers, write.answer)
-	return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
+	return func(ctx context.Context, tx pgx.Tx, _ markHeld) (markUpdatesV2, []model.Event, error) {
 		agreement, err := conversationkit.Of(s.Server).AskUses().AgreeIn(ctx, tx, write.answer, *input.Agreed, actor)
 		switch {
 		case errors.Is(err, asks.ErrNone):
-			return 0, nil, missingAnswer(write.sent)
+			return markUpdatesV2{}, nil, missingAnswer(write.sent)
 		case err != nil:
-			return 0, nil, err
+			return markUpdatesV2{}, nil, err
 		case agreement.Changed:
-			return 1, nil, nil
+			return markUpdatesV2{Updated: 1}, nil, nil
 		case agreement.Kept:
-			dismissals.kept = append(dismissals.kept, keptAgreementV2{Kind: write.kind, ID: write.id})
+			return markUpdatesV2{Kept: []keptAgreementV2{{Kind: write.kind, ID: write.id}}}, nil, nil
 		}
-		return 0, nil, nil
+		return markUpdatesV2{}, nil, nil
 	}, true
 }
 
@@ -1303,9 +1302,13 @@ func (s *Server) marksOf(ctx context.Context, actor model.Actor, kind string, id
 		if err != nil {
 			return nil, err
 		}
+		named := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			named[id] = true
+		}
 		marks := make([]MarkV2, 0, len(states))
 		for _, session := range slices.Sorted(maps.Keys(states)) {
-			if ids == nil || slices.Contains(ids, session) {
+			if ids == nil || named[session] {
 				marks = append(marks, agentMark(session, states[session]))
 			}
 		}

@@ -325,9 +325,9 @@ func TestDismissRefusesAnAgentRootWhoseNewestReplyThePageNeverDrew(t *testing.T)
 //
 // Then what a named dismissal carries of the row that the page drew: a thread's one version, and a
 // message's newest_reply and unread_replies. Each is refused where a value is of the wrong type,
-// where the row's own member is left out, and where the other kind's members stand in its place (a
-// member beside its own is ignored instead: TestDismissIgnoresAMemberANewerPageAdds), and where an
-// id is not a uuid.
+// where the other kind's members stand in its place (a member beside its own is ignored instead:
+// TestDismissIgnoresAMemberANewerPageAdds), and where an id is not a uuid. What a row leaves out is
+// in TestADismissalNamesTheRevisionThatItLacks.
 func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now().Add(-time.Hour))
@@ -350,26 +350,23 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 		body map[string]any
 		code string
 	}{
-		"an ask row":            {items(item("ask", ask, nil)), "INVALID_QUERY"},
-		"an ask with no member": {items(map[string]any{"kind": "ask", "id": ask}), "SNOOZE_INPUT"},
-		"a row with no kind":    {items(map[string]any{"id": seed.First, "dismissed": true, "version": 3}), "INVALID_KIND"},
-		"a row of another kind": {items(item("comment", seed.First, map[string]any{"version": 3})), "INVALID_KIND"},
-		"a row of a document":   {items(item("document", seed.First, map[string]any{"version": 3})), "INVALID_KIND"},
-		"not a uuid":            {items(item("thread", "not-a-uuid", map[string]any{"version": 3})), "THREAD_NOT_FOUND"},
-		"threads with a mark":   {map[string]any{"items": []any{replyRow}, "set": map[string]any{"dismissed_through": now}}, "INVALID_QUERY"},
-		"threads with a filter": {map[string]any{"items": []any{replyRow}, "filter": map[string]any{"issue": seed.FirstIssue}}, "INVALID_QUERY"},
-		"no mark":               {map[string]any{}, "INVALID_QUERY"},
-		"no mark with filters":  {map[string]any{"filter": map[string]any{"project": []string{"TEST"}}, "set": map[string]any{}}, "INVALID_STATE"},
-		"unreadable mark":       {through("yesterday", nil), "INVALID_STATE"},
-		"mark ahead":            {through(fake.Now().Add(time.Minute+time.Second).UTC().Format(time.RFC3339Nano), nil), "INVALID_STATE"},
-		"both owners":           {through(now, map[string]any{"issue": seed.FirstIssue, "artifact": seed.First}), "INVALID_QUERY"},
-		"unknown kind":          {through(now, map[string]any{"kind": []string{"ask"}}), "INVALID_QUERY"},
-		"unknown priority":      {through(now, map[string]any{"priority": []string{"P9"}}), "INVALID_QUERY"},
-		"unreadable owner":      {through(now, map[string]any{"artifact": "not-a-uuid"}), "INVALID_QUERY"},
-		"a row with no version beside a whole one": {items(item("message", seed.Agent, map[string]any{"newest_reply": drawnReply, "unread_replies": []string{drawnReply}}),
-			item("thread", seed.First, nil)), "PRECONDITION_REQUIRED"},
+		"an ask row":                        {items(item("ask", ask, nil)), "INVALID_QUERY"},
+		"an ask with no member":             {items(map[string]any{"kind": "ask", "id": ask}), "SNOOZE_INPUT"},
+		"a row with no kind":                {items(map[string]any{"id": seed.First, "dismissed": true, "version": 3}), "INVALID_KIND"},
+		"a row of another kind":             {items(item("comment", seed.First, map[string]any{"version": 3})), "INVALID_KIND"},
+		"a row of a document":               {items(item("document", seed.First, map[string]any{"version": 3})), "INVALID_KIND"},
+		"not a uuid":                        {items(item("thread", "not-a-uuid", map[string]any{"version": 3})), "THREAD_NOT_FOUND"},
+		"threads with a mark":               {map[string]any{"items": []any{replyRow}, "set": map[string]any{"dismissed_through": now}}, "INVALID_QUERY"},
+		"threads with a filter":             {map[string]any{"items": []any{replyRow}, "filter": map[string]any{"issue": seed.FirstIssue}}, "INVALID_QUERY"},
+		"no mark":                           {map[string]any{}, "INVALID_QUERY"},
+		"no mark with filters":              {map[string]any{"filter": map[string]any{"project": []string{"TEST"}}, "set": map[string]any{}}, "INVALID_STATE"},
+		"unreadable mark":                   {through("yesterday", nil), "INVALID_STATE"},
+		"mark ahead":                        {through(fake.Now().Add(time.Minute+time.Second).UTC().Format(time.RFC3339Nano), nil), "INVALID_STATE"},
+		"both owners":                       {through(now, map[string]any{"issue": seed.FirstIssue, "artifact": seed.First}), "INVALID_QUERY"},
+		"unknown kind":                      {through(now, map[string]any{"kind": []string{"ask"}}), "INVALID_QUERY"},
+		"unknown priority":                  {through(now, map[string]any{"priority": []string{"P9"}}), "INVALID_QUERY"},
+		"unreadable owner":                  {through(now, map[string]any{"artifact": "not-a-uuid"}), "INVALID_QUERY"},
 		"a reply version of the wrong type": {items(item("thread", seed.First, map[string]any{"version": "3"})), "INVALID_JSON"},
-		"a reply entry with no version":     {items(item("thread", seed.First, nil)), "PRECONDITION_REQUIRED"},
 		"a reply version below zero":        {items(item("thread", seed.First, map[string]any{"version": -1})), "INVALID_STATE"},
 		"a reply entry that is an agent entry": {items(item("thread", seed.First,
 			map[string]any{"newest_reply": drawnReply, "unread_replies": []string{drawnReply}})), "INVALID_QUERY"},
@@ -377,10 +374,6 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 			map[string]any{"newest_reply": 3, "unread_replies": []string{}})), "INVALID_JSON"},
 		"an agent unread_replies of the wrong type": {items(item("message", seed.Agent,
 			map[string]any{"newest_reply": drawnReply, "unread_replies": drawnReply})), "INVALID_JSON"},
-		"an agent entry with no newest_reply": {items(item("message", seed.Agent,
-			map[string]any{"unread_replies": []string{drawnReply}})), "PRECONDITION_REQUIRED"},
-		"an agent entry with no unread_replies": {items(item("message", seed.Agent,
-			map[string]any{"newest_reply": drawnReply})), "PRECONDITION_REQUIRED"},
 		"an agent entry that is a reply entry": {items(item("message", seed.Agent,
 			map[string]any{"version": 3})), "INVALID_QUERY"},
 		"a newest_reply that is not a reply id": {items(item("message", seed.Agent,
@@ -394,11 +387,8 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 				"a reply entry that is an agent entry": "newest_reply is a member of message marks alone",
 				"an agent entry that is a reply entry": "version is a member of thread marks alone",
 			}[name]
-			switch refusal.code {
-			case apicode.ThreadNotFound.Name():
+			if refusal.code == apicode.ThreadNotFound.Name() {
 				status = apicode.ThreadNotFound.Status()
-			case apicode.PreconditionRequired.Name():
-				status = apicode.PreconditionRequired.Status()
 			}
 			response := apitest.PatchMarksV2(t, handler, "alice", refusal.body)
 			if body := response.Body.String(); response.Code != status || !strings.Contains(body, `"code":"`+refusal.code+`"`) || !strings.Contains(body, text) {
@@ -464,15 +454,18 @@ func TestADismissalNamesTheRevisionThatItLacks(t *testing.T) {
 func TestADismissalUnderAnOldVersionLeavesThatThreadAndPutsTheOthersAway(t *testing.T) {
 	t.Parallel()
 	seed := testserver.SeedInboxRead(t)
-	drawn := testserver.DismissItemsV2(t, seed.Database, "alice", apitest.ThreadV2(seed.First), apitest.MessageV2(seed.Agent))
+	drawn := testserver.DismissItemsV2(t, seed.Database, "alice", apitest.ThreadV2(seed.First), apitest.MessageV2(seed.Agent), apitest.ThreadV2(seed.Other))
 	apitest.SessionComment(t, seed.Handler, "/api/v1/issues/"+seed.FirstIssue+"/comments", map[string]any{"body": "One more thing.", "reply_to": seed.First})
 	response := apitest.PatchMarksV2(t, seed.Handler, "alice", map[string]any{"items": drawn})
-	apitest.RequireTaken(t, "dismiss a thread that moved on, beside one that did not", response, http.StatusOK)
-	if updated := apitest.MarksUpdatedV2(t, response); updated != 1 {
-		t.Errorf("updated = %d, want the one thread that holds what the page drew", updated)
+	apitest.RequireTaken(t, "dismiss a thread that moved on, beside two that did not", response, http.StatusOK)
+	if updated := apitest.MarksUpdatedV2(t, response); updated != 2 {
+		t.Errorf("updated = %d, want the two threads that hold what the page drew", updated)
 	}
-	if away := apitest.ThreadsInStateV2(t, seed.Handler, "alice", apiinbox.MyRepliesStateDismissedForTest); !slices.Equal(away, []string{seed.Agent}) {
-		t.Errorf("state=dismissed = %v, want %s alone", away, seed.Agent)
+	away, want := apitest.ThreadsInStateV2(t, seed.Handler, "alice", apiinbox.MyRepliesStateDismissedForTest), []string{seed.Agent, seed.Other}
+	slices.Sort(away)
+	slices.Sort(want)
+	if !slices.Equal(away, want) {
+		t.Errorf("state=dismissed = %v, want %v, the two that did not move on", away, want)
 	}
 }
 
