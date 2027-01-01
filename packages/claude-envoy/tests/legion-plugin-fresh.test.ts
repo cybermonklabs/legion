@@ -45,7 +45,7 @@ test("each generated role plugin carries its row but does not duplicate skills i
   expect(baseSkills.has("sdd")).toBe(false)
   for (const row of ROLE_SKILL_ROWS) {
     const sources = (await readdir(join(scratch, "roles", row))).sort()
-    expect(sources, row).toEqual([...SKILL_SOURCES].sort())
+    expect(sources, row).toEqual(["agents", ...SKILL_SOURCES].sort())
     for (const source of SKILL_SOURCES) {
       const root = join(scratch, "roles", row, source)
       const manifest = JSON.parse(
@@ -93,6 +93,24 @@ test("each generated role plugin carries its row but does not duplicate skills i
     expect(text).toContain(`skills: [claude-envoy:${agent}]`)
   }
 }, 60_000)
+
+test("a role's agents for its configuration directory name no plugin of the role", async () => {
+  for (const row of ROLE_SKILL_ROWS) {
+    const linked = join(scratch, "roles", row, "agents")
+    const inPlugin = join(scratch, "roles", row, "legion", "agents")
+    const names = (await readdir(linked)).sort()
+    expect(names, row).toEqual((await readdir(inPlugin)).sort())
+    for (const name of names) {
+      const text = await readFile(join(linked, name), "utf8")
+      expect(text, `${row}/${name}`).not.toMatch(/^skills:.*\b(legion|superpowers|compound-engineering):/m)
+      expect(text, `${row}/${name}`).toBe(
+        (await readFile(join(inPlugin, name), "utf8")).replace(/^skills:.*$/m, (line) =>
+          line.replaceAll("legion:", ""),
+        ),
+      )
+    }
+  }
+})
 
 test("the implementer's executing-plans task-start, run by its path, runs subagent-driven-development's task-brief by its path", async () => {
   const repo = await mkdtemp(join(tmpdir(), "claude-envoy-task-start-"))

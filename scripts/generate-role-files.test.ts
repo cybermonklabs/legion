@@ -1686,6 +1686,58 @@ describe("launch-time activation", () => {
     expect(readlinkSync(join(target, "legion-fast-feedback"))).toBe(extTarget);
   });
 
+  test("on Claude Code a role's task agents are linked beside its skills", async () => {
+    const base = join(work, "act-agents");
+    mkdirSync(base, { recursive: true });
+    const { stagedRoot } = await stageOneRole(base, "tester", "claude");
+    const staged = join(stagedRoot, "tester", "claude", "agents");
+    mkdirSync(staged, { recursive: true });
+    writeFileSync(join(staged, "fresh-reader.md"), "---\nname: fresh-reader\n---\n");
+
+    const config = join(base, "config");
+    const agents = join(config, "agents");
+    mkdirSync(agents, { recursive: true });
+    writeFileSync(join(agents, "own.md"), "the user's own agent");
+    symlinkSync(
+      join(stagedRoot, "reviewer", "claude", "agents", "gone.md"),
+      join(agents, "gone.md")
+    );
+    const args = ["--role", "tester", "--host", "claude", "--staged-root", stagedRoot];
+    args.push("--target", join(config, "skills"));
+
+    for (const start of ["the first start", "a later start"]) {
+      expect(await activate(args).exited, start).toBe(0);
+      expect(readdirSync(agents).sort(), start).toEqual(["fresh-reader.md", "own.md"]);
+      expect(readlinkSync(join(agents, "fresh-reader.md")), start).toBe(
+        join(staged, "fresh-reader.md")
+      );
+      expect(existsSync(join(config, "skills", "legion-fast-feedback")), start).toBe(true);
+    }
+
+    rmSync(join(config, "skills"), { recursive: true });
+    rmSync(join(agents, "fresh-reader.md"));
+    writeFileSync(join(agents, "fresh-reader.md"), "the user's own reader");
+    const refused = activate(args);
+    expect(await refused.exited).not.toBe(0);
+    expect(await new Response(refused.stderr).text()).toContain(
+      `conflict: ${join(agents, "fresh-reader.md")}`
+    );
+    expect(readFileSync(join(agents, "fresh-reader.md"), "utf8")).toBe("the user's own reader");
+    expect(existsSync(join(config, "skills"))).toBe(false);
+  });
+
+  test("the model may load the skill that a role's text tells it to load", async () => {
+    const base = join(work, "act-model-invoked");
+    mkdirSync(base, { recursive: true });
+    for (const host of ["omp", "claude", "codex"]) {
+      const { stagedRoot } = await stageOneRole(base, "tester", host);
+      const skill = join(stagedRoot, "tester", host, "skills", "ce-dogfood", "SKILL.md");
+      expect(readFileSync(skill, "utf8"), host).toBe(
+        "---\nname: ce-dogfood\ndescription: test\n---\n\n# ce-dogfood\n"
+      );
+    }
+  });
+
   test("unrelated files and links are preserved across activation", async () => {
     const base = join(work, "act-preserve");
     mkdirSync(base, { recursive: true });
