@@ -25,6 +25,7 @@ type buildStagings struct {
 	left                 [][]StagingLeft
 	followers, discarded []string
 	failEnds             int
+	stalled              []string
 }
 
 type buildPushParent struct {
@@ -49,6 +50,11 @@ func (s *buildStagings) EndStaging(_ context.Context, _ string, _ uuid.UUID, _ i
 
 func (s *buildStagings) EndUnknownStaging(_ context.Context, _ string, _ uuid.UUID, _ int, _ int64, reason string, _ bool, _ string, _ map[int]string) (bool, error) {
 	s.unknown = append(s.unknown, reason)
+	return true, nil
+}
+
+func (s *buildStagings) EndStalledStaging(_ context.Context, _ string, _ uuid.UUID, _ StagingProgress, reason, _ string, _ map[int]string) (bool, error) {
+	s.stalled = append(s.stalled, reason)
 	return true, nil
 }
 
@@ -1288,5 +1294,173 @@ func TestMergeBotBuildTesterChosenWithNoClientStartsNoStaging(t *testing.T) {
 	moved, err := b.startStaging(context.Background(), "acme/widgets", &outcomeState{})
 	if moved || !errors.Is(err, errBuildTesterMissing) {
 		t.Fatalf("startStaging = %v, %v; want no staging and the missing tester's reason", moved, err)
+	}
+}
+
+type noGroupStore struct{ BotStore }
+
+func (noGroupStore) LastGroup(context.Context, string) (Group, bool, error) {
+	return Group{}, false, nil
+}
+
+func (r *buildRig) pass(b *Bot) error {
+	r.t.Helper()
+	for range StagingTransitionsPerStep {
+		moved, err := b.advanceStaging(r.t.Context(), r.s, r.now, &causeCache{})
+		if stagings := b.Stagings.(*buildStagings); err != nil || !moved || len(stagings.stalled)+len(stagings.ended) > 0 {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *buildRig) sentBot() (*Bot, *buildStagings) {
+	r.push.SentAt = r.now
+	r.s.Pushes = []StagingPush{r.push}
+	b, stagings := r.bot()
+	b.Store = noGroupStore{}
+	return b, stagings
+}
+
+func (r *buildRig) passes(b *Bot, d time.Duration, wantFailed bool) {
+	r.t.Helper()
+	stagings := b.Stagings.(*buildStagings)
+	for end := r.now.Add(d); r.now.Before(end); {
+		r.now = r.now.Add(2 * time.Minute)
+		err := r.pass(b)
+		if len(stagings.stalled)+len(stagings.ended) > 0 {
+			r.t.Fatalf("%s after the send the staging ended: stalled=%q ended=%v", r.now.Sub(r.push.SentAt), stagings.stalled, stagings.ended)
+		}
+		if (err != nil) != wantFailed {
+			r.t.Fatalf("%s after the send the pass gave %v, want a failure %t", r.now.Sub(r.push.SentAt), err, wantFailed)
+		}
+	}
+}
+
+func (r *buildRig) setGetError(err error) {
+	r.mgr.mu.Lock()
+	defer r.mgr.mu.Unlock()
+	r.mgr.getError = err
+}
+
+func TestMergeBotBuildTesterThatNeverAnswersEndsItsStagingAfter30Minutes(t *testing.T) {
+	t.Parallel()
+	withoutTester := func(_ *buildRig, b *Bot) { b.BuildTester = nil }
+	withoutWorkers := func(r *buildRig, b *Bot) {
+		r.restart(func(t *BuildTester) { t.Workers = nil })
+		b.BuildTester = r.tester
+	}
+	for _, tc := range []struct {
+		name    string
+		running bool
+		fault   func(*buildRig, *Bot)
+	}{
+		{"no build tester", false, withoutTester},
+		{"no worker reader", false, withoutWorkers},
+		{"a Job template that does not decode", false, func(r *buildRig, b *Bot) {
+			r.restart(func(t *BuildTester) { t.Settings.NativeJob = []byte("{") })
+			b.BuildTester = r.tester
+		}},
+		{"no answer to the read of the Job", false, func(r *buildRig, _ *Bot) { r.setGetError(errors.New("no answer")) }},
+		{"no build tester after a restart beside a running build", true, withoutTester},
+		{"no worker reader after a restart beside a running build", true, withoutWorkers},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			b, stagings := r.sentBot()
+			if tc.running {
+				if err := r.pass(b); err != nil {
+					t.Fatal(err)
+				}
+				r.admit(r.jobsOf(BuildRolePlan)[0])
+				r.passes(b, time.Hour, false)
+			}
+			tc.fault(r, b)
+			if err := r.pass(b); err == nil || len(stagings.stalled) != 0 {
+				t.Fatalf("the first pass with the fault gave %v and stalls %q, want its failure alone", err, stagings.stalled)
+			}
+			r.passes(b, StagingStallAfter-2*time.Minute, true)
+			r.now = r.now.Add(2 * time.Minute)
+			if err := r.pass(b); err != nil || len(stagings.stalled) != 1 || !strings.Contains(stagings.stalled[0], "30 minutes") {
+				t.Fatalf("30 minutes after the first failed pass: error %v, stalls %q; want one stall", err, stagings.stalled)
+			}
+		})
+	}
+}
+
+func TestMergeBotBuildTesterThatAnswersKeepsItsStagingPast30Minutes(t *testing.T) {
+	t.Parallel()
+	noAnswer := errors.New("no answer")
+	t.Run("a queued build with one failed read, then a long run", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		b, stagings := r.sentBot()
+		r.passes(b, 40*time.Minute, false)
+		plan := r.jobsOf(BuildRolePlan)[0]
+		r.setGetError(noAnswer)
+		r.mgr.edit(r.jobName(plan), func(*fakeBuildJob) {})
+		r.passes(b, 2*time.Minute, true)
+		r.setGetError(nil)
+		r.passes(b, 10*time.Minute, false)
+		r.admit(plan)
+		r.passes(b, 150*time.Minute, false)
+		r.run(plan, jobRun{objects: r.planObjects()})
+		r.passes(b, 2*time.Minute, false)
+		for i, part := range r.jobsOf(BuildRolePart) {
+			r.run(part, jobRun{objects: r.partObjects(i+1, 0, nil)})
+		}
+		r.now = r.now.Add(2 * time.Minute)
+		if err := r.pass(b); err != nil || !slices.Equal(stagings.ended, []StagingVerdict{StagingPassed}) || len(stagings.stalled) != 0 {
+			t.Fatalf("the finished build gave %v, verdicts %v, stalls %q; want it passed", err, stagings.ended, stagings.stalled)
+		}
+	})
+	t.Run("an answer between two outages", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		b, _ := r.sentBot()
+		r.setGetError(noAnswer)
+		r.passes(b, 28*time.Minute, true)
+		r.setGetError(nil)
+		r.passes(b, 2*time.Minute, false)
+		r.setGetError(noAnswer)
+		r.mgr.edit(r.jobName(r.jobsOf(BuildRolePlan)[0]), func(*fakeBuildJob) {})
+		r.passes(b, 28*time.Minute, true)
+	})
+	t.Run("a failed read on each side of 40 minutes of another replica's passes", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		b, _ := r.sentBot()
+		r.passes(b, 2*time.Minute, false)
+		r.setGetError(noAnswer)
+		r.mgr.edit(r.jobName(r.jobsOf(BuildRolePlan)[0]), func(*fakeBuildJob) {})
+		r.passes(b, 2*time.Minute, true)
+		r.now = r.now.Add(40 * time.Minute)
+		r.passes(b, 2*time.Minute, true)
+	})
+	for _, tc := range []struct {
+		name  string
+		start func(*buildRig, *Bot, string)
+	}{
+		{"an admitted build whose reads fail", func(r *buildRig, b *Bot, plan string) {
+			r.admit(plan)
+			r.passes(b, 2*time.Minute, false)
+		}},
+		{"a build seen only on its worker whose reads fail", func(r *buildRig, _ *Bot, plan string) {
+			r.workers.send(BuildWatchJobs, BuildWatchObject{Token: r.token(plan),
+				Job: &BuildJob{Name: r.jobName(plan), UID: "uid-worker-1", Labels: map[string]string{rigLabel: r.token(plan)}}}, false)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			b, _ := r.sentBot()
+			r.passes(b, 2*time.Minute, false)
+			plan := r.jobsOf(BuildRolePlan)[0]
+			tc.start(r, b, plan)
+			r.setGetError(noAnswer)
+			r.mgr.edit(r.jobName(plan), func(*fakeBuildJob) {})
+			r.passes(b, time.Hour, true)
+		})
 	}
 }

@@ -80,6 +80,13 @@ func (r Reads) writerSlug(ctx context.Context) (string, error) {
 	return slug, err
 }
 
+func (r Reads) logger() *slog.Logger {
+	if r.log == nil {
+		return slog.Default()
+	}
+	return r.log
+}
+
 func (r Reads) listAttemptJobs(ctx context.Context, owner, repo string, run int64, attempt int) ([]delivery.FetchedJob, error) {
 	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, repo, run, attempt)
 	if err != nil || !r.staging {
@@ -100,11 +107,7 @@ func (r Reads) listAttemptJobs(ctx context.Context, owner, repo string, run int6
 			}
 		}
 		if err != nil {
-			log := r.log
-			if log == nil {
-				log = slog.Default()
-			}
-			log.WarnContext(ctx, "dispatch: merge bot: unreadable job annotations; treating as outside cancellation",
+			r.logger().WarnContext(ctx, "dispatch: merge bot: unreadable job annotations; treating as outside cancellation",
 				"repo", owner+"/"+repo, "run", run, "job", job.Name, "check_run", job.CheckRunID, "error", err)
 			continue
 		}

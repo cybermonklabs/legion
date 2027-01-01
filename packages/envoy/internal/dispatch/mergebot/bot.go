@@ -151,7 +151,8 @@ type Bot struct {
 	rulesNoticed  map[string]string
 	rulesFailures map[string]rulesFailure
 
-	stagingLogs stagingLogState
+	stagingLogs  stagingLogState
+	buildFailing map[string]buildFailing
 
 	once           sync.Once
 	wake           chan struct{}
