@@ -51,7 +51,7 @@ The command's `--wait` bounds the whole call, one minute by default, as it does 
 The daemon bounds that model call over the whole transcript at ten minutes (`runtime.CompactTimeout`).
 While it runs the claim reads `working`, the daemon's one word for a busy agent, so the ladder's re-send and any newer task wait for its end, a second compaction is refused in its own words, and a fresh session is refused `CLAIM_IN_A_TURN`, since a claim whose session is being compacted is read before its process and the compaction in flight owns what becomes of its agent.
 
-An agent whose program the launcher of its pod runs itself (`acp_roles`, first Claude Code) is compacted by that program.
+An agent whose program the launcher of its pod runs itself (`acp_roles`) is compacted by that program.
 The daemon asks the launcher (`launcher_compact`), and the launcher gives the program its `/compact` command with the daemon's instructions, in a turn of its own.
 The answer says that the conversation was shortened only when the program says that its compaction completed, and otherwise gives the program's reason.
 The launcher does not try a failed compaction again: the caller has the reason, and can ask again.
