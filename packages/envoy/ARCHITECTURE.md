@@ -943,6 +943,9 @@ The four share one module, which pins their dependency versions, and one image; 
   The activation writes its record in the same transaction, and every older upkeep function and its compatibility probe stay as they are.
   The window writer is repaired in a separate deployment before any later compatibility-probe replacement, because an invocation already open can retain the preceding function body.
 
+- The holder of the search upkeep and that of the embedding queue ask once a second whether they may run, and not before each batch, because a batch can come many times a second and the answer seldom changes.
+  Each write still proves the hold and the marking state in its own transaction, so an answer that no longer holds can cost a look or a model call, but never a write.
+
 - The block-index worker repairs inherited window membership once, after those earlier transactions end.
   Its list of owed owners is separate from the ordinary window marker, which an earlier writer can clear beside stale windows.
   One function chooses the text and the blocks of a document's windows for the repair and for the ordinary window pass (`windowText` in `internal/dispatch/docs/window_source.go`), and the two differ in what they do where a block is missing.
@@ -1178,6 +1181,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The removal of a document leaves no row for the gate in front to judge its repeat by, so whoever removed the document under that key passes before the gate (`ownRemovalFirst`, `internal/dispatch/api/sight.go`).
   The key is read before the row, so that neither the answer nor its time tells a removed document from a hidden one.
   An answer that names no project, and a kept refusal of a write whose path names no row, goes to the person at their own sign-in and to the agent that sent the first request, because nobody can tell from it which project its words are about.
+  A repeated write of marks is asked first what a first write is asked about each target, before any of these rules, and whether its kept answer is a success or a refusal; both ask it through one function (`requestedMarks` in `internal/dispatch/api/inbox/v2_me.go`), because any difference between the two would tell a hidden target from a missing one.
   While any project is private, the kept refusal of a broadcast that reaches nobody goes back to nobody, because it lists sessions by title.
   Any other kept refusal of a write whose path names a row keeps its status and its code alone for a caller who does not see every project (`projectKeptRefusal`).
   No rule looks for hidden names in its words: they can quote what the request sent, so the sender would learn from the difference which names exist.
@@ -2853,13 +2857,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No follow is ever made from the record, so the removed one does not come back.
   It asks the bucket's leader for that record before it names a session unknown, where the route trusts its copy.
 
-- `accesswire` is the one form of Dispatch's list of who may see which project, for Dispatch and for each service that follows the list, and imports the standard library and go-jose alone.
-  No server imports it yet.
-  A follower gets the same bytes that Dispatch keeps outside its database, and their number is signed beside them with their hash, so a follower's record can be compared with that copy.
-  An answer that brings no list is signed too, over the follower's own challenge, since a copied answer or a stuck server could otherwise pass for a fresh one.
-  Each follower judges an answer by `Keys.Judge` and reads the list by `List.Sees`, so no two services decide differently.
-  The package compares no two lists: what a follower ends when somebody has lost a project is its own to decide.
-
 - A session of `nativeclient` stores nothing in NATS: its heartbeat, its claims and its receipts are requests, and the services store what they say.
   Each role has one loop, which waits for no call, so a slow host or a stuck request of one role delays no other.
   A role's items go to the host in stored order, at most 16 at one time, and what the host's answers change stands behind one lock (`delivery.go`): the count of its "not now"s and the choice of the next item are one step, or the host could show a message past one that it put off.
@@ -3322,7 +3319,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `member` is therefore sent only to a client that asks for it in the token request (`envoy_member=true`), and the rights and the context id of every other token are without it.
   Its word, `full` or `limited`, is no proof: for a token that names a person, a sign-in at the hub compares a `full` with what the auth service finds about the person then, and nobody acts on the word before that.
   Whoever takes the word straight from the check of such a token compares it himself.
-  A token that names no person keeps its word until it expires.
+  A token that names no person keeps its word until it ends: when it expires, or as soon as Dispatch tells the broker that the person it is held for became a restricted member.
   `on_behalf_of` is personal data, and no log line that is written from an `authority` holds its text.
 
 - The secrets broker keeps verified pod-account evidence with each permanent session-to-registrar binding: the account and the URL of the issuer whose token verified it.
@@ -3389,6 +3386,29 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Two late writes run at a time, and only a fixed number of answers wait to be stored; past that number an answer is stored first again, so a database that hangs takes neither all the connections nor the memory.
   The stored rows compare the times that Dispatch gave its answers, so a late write never replaces a newer answer.
 
+- A loss of access at Dispatch also ends the rights that the secrets broker gave: when a person leaves a project, when a person becomes a limited member, and when a project turns private.
+  The transaction that takes the access away at Dispatch writes a row for the loss beside it (`access_losses`), so no loss commits without one.
+  A worker of Dispatch (`internal/dispatch/access/lossnotes`) tells the broker of each row and deletes it only once the broker has said yes, so none is lost while the broker is away.
+  The broker ends the tokens and the stored grants that the loss names.
+  It also turns each kept answer that shows the lost project (`project_standing`) into one that hides it, so nobody sees the project by it while Dispatch is away.
+  An answer that shows a project is stored only while the losses of the person and of the project are as many as before the question, so one that a loss overtook does not show the project again.
+  An answer in the memory of a copy of the broker counts for 30 seconds.
+  A token that has ended keeps its row until it expires, since a loss finds by the row whose connections have to go.
+  A person who becomes a limited member also ends the tokens of machines that are held for them (`oauthwire.Claims.HeldFor`), but one who loses a project does not, since a machine has its projects by the operator's entry.
+  It knows a loss by its id, so one that is told again ends nothing.
+  It keeps each for 40 days, since a Dispatch that is restored from a backup has forgotten it.
+
+- The secrets broker counts the losses of each person and of each project (`internal/cipher/accesscount`), so that no answer of Dispatch from before a loss gives a token after it.
+  A trade reads the counts of the people and the projects that it asks Dispatch about.
+  The transaction that stores its token compares those of the token's person, of the person it is held for and of its projects.
+  Where one has gone up, it stores nothing and has the caller ask again.
+  It does not compare the person of the entry of the machine that a sign-in acts through: what that entry admits ends after five minutes in any case.
+  It compares no two times: they would come from the clocks of two machines, and an answer can be on its way for any time that its caller waits.
+  A loss takes a lock for each of its names alone, and the trades of a name share it, so a loss finds each token that was stored before it, and a trade that comes after it finds the count.
+  Both take these locks in the order of their keys and before those of the tokens, and the tokens in the order of their signatures, so none waits for another in a circle.
+  They are advisory locks: PostgreSQL lets a new share lock of a row join those that stand, past a writer that waits, so the trades of a busy project could keep its loss out for ever.
+  A check of a token asks neither Dispatch nor the counts, so it goes on while Dispatch is away.
+
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
@@ -3396,9 +3416,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So every statement on them needs a fitting index, since without one PostgreSQL still reads the whole table and gives no error.
   The deletes of the login's expired rows keep no plan, for the same reason.
 
-- Three ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`): a session's path that changes or gets a new link, a pod and an account that the operator ends.
-  Any other end, such as that of a token, a credential, a sign-in, a binding or a registration, leaves its connections until their logins end.
+- Four ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`): a session's path that changes or gets a new link, a pod and an account that the operator ends, and a token that ends with a loss of access.
+  Any other end, such as that of a credential, a sign-in, a binding, a registration or a token for another reason, leaves its connections until their logins end.
   The transaction that ends a record writes a row that names it (`internal/cipher/ends`), and each auth process looks every 2 seconds for open rows.
+  Only a lost token gets its row from the next look, since tokens stand in the broker's own database and the rows in the login's.
   A look finds a row's connections by its record, since the hub shows each connection's records as labels.
   It takes each connection of a session or a service without a label too, since nothing tells whose that is.
   A path's row also names the session: a path can have had several links, and a move has ended it only once the connections by each of them are gone.

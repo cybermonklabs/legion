@@ -123,26 +123,40 @@ var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1(t *testing.T) {
 	t.Parallel()
-	repeatHiddenPart(t, 0)
+	repeatHiddenPart(t)
 }
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden2(t *testing.T) {
 	t.Parallel()
-	repeatHiddenPart(t, 1)
+	repeatHiddenPart(t)
 }
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden3(t *testing.T) {
 	t.Parallel()
-	repeatHiddenPart(t, 2)
+	repeatHiddenPart(t)
 }
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden4(t *testing.T) {
 	t.Parallel()
-	repeatHiddenPart(t, 3)
+	repeatHiddenPart(t)
 }
 
-func repeatHiddenPart(t *testing.T, part int) {
+func repeatHiddenParts() []func(*testing.T) {
+	return []func(*testing.T){
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden2,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden3,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden4,
+	}
+}
+
+func repeatHiddenPart(t *testing.T) {
 	t.Helper()
+	parts := repeatHiddenParts()
+	part := slices.IndexFunc(parts, func(test func(*testing.T)) bool { return apitest.TestName(test) == t.Name() })
+	if part < 0 {
+		t.Fatalf("repeatHiddenParts does not list %s, so nothing says which steps it walks", t.Name())
+	}
 	tour, names, patterns := witnessedTour(t), map[string]bool{}, map[string]bool{}
 	var walked []testserver.TourStep
 	ownNames, ownPatterns := map[string]bool{}, map[string]bool{}
@@ -154,9 +168,9 @@ func repeatHiddenPart(t *testing.T, part int) {
 		names[step.NameMethod()] = true
 		if !slices.Contains(stepsSentByAToken, step.NameMethod()) {
 			patterns[route.Pattern] = true
-			ownPatterns[route.Pattern] = ownPatterns[route.Pattern] || index%4 == part
+			ownPatterns[route.Pattern] = ownPatterns[route.Pattern] || index%len(parts) == part
 		}
-		if index%4 == part {
+		if index%len(parts) == part {
 			ownNames[step.NameMethod()] = true
 			walked = append(walked, step)
 		}
