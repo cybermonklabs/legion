@@ -1346,7 +1346,6 @@ func execute(cfg runConfig, sf seedFile) error {
 	if st.mix != nil {
 		generators = append(generators, st.startLiveOpens(ctx, live, st.pops[0].reqs.recs))
 		mixSockets = st.startDocSockets(ctx)
-		generators = append(generators, st.startDocOpens(ctx, mixSockets, st.pops[0].reqs.recs))
 	}
 	if ed != nil {
 		ed.startTyping(ctx, st)
