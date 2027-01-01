@@ -103,7 +103,8 @@ func (f *secondDeathRepair) stoppedBy() string {
 	return by
 }
 
-func newSecondDeathRepair(t *testing.T) *secondDeathRepair {
+// newSecondLaunch is a task whose first process died in its turn, and whose second one works on the notice of that.
+func newSecondLaunch(t *testing.T) *secondDeathRepair {
 	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
@@ -200,10 +201,19 @@ func newSecondDeathRepair(t *testing.T) *secondDeathRepair {
 	handle(supervise.StreamTurnStart{Claim: second.Claim, DeliveryID: notice.ID})
 	f.snapshot.Attempts[0].Launches[0].Retired = true
 	f.snapshot.Attempts[0].Launches = append(f.snapshot.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: 2, Placement: &placement})
+	return f
+}
 
-	clock.advance(time.Second)
-	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-	observe(*second.ProcessLocator, clock.Now())
+// newSecondDeathRepair is that task after its second process died in its turn, too.
+func newSecondDeathRepair(t *testing.T) *secondDeathRepair {
+	t.Helper()
+	f := newSecondLaunch(t)
+	f.clock.advance(time.Second)
+	f.rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if err := f.m.Handle(f.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *f.second.ProcessLocator, Kind: runtime.Gone, At: f.clock.Now()}}); err != nil {
+		t.Fatalf("observe the death of launch two: %v", err)
+	}
 	dead := f.persisted()
 	if dead.State != supervise.StateQueued || dead.ProcessEndedAt().IsZero() || dead.Pending == nil || dead.Pending.ID != f.notice {
 		t.Fatalf("launch two death: state=%s end=%+v pending=%+v, want the queued claim holding the same standalone notice %q",

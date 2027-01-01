@@ -195,11 +195,20 @@ func (rig *crashRig) anotherListener() listenerDeliveryHandlerConfig {
 }
 
 func (rig *crashRig) send(mux *http.ServeMux, method, path, body string) *httptest.ResponseRecorder {
+	rig.t.Helper()
+	return answeredByTheGiveUp(rig.t, mux, crashRequest(method, path, body))
+}
+
+func (rig *crashRig) serve(mux *http.ServeMux, method, path, body string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, crashRequest(method, path, body))
+	return recorder
+}
+
+func crashRequest(method, path, body string) *http.Request {
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
-	mux.ServeHTTP(recorder, request)
-	return recorder
+	return request
 }
 
 func (rig *crashRig) register(mux *http.ServeMux, sessionID, epoch string) {

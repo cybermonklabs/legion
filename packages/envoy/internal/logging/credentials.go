@@ -9,10 +9,13 @@ import (
 	"github.com/sjawhar/envoy/internal/credentialform"
 )
 
-type credentialMask struct{ w io.Writer }
+type maskingWriter struct {
+	w    io.Writer
+	mask func(line string) (masked string, held bool)
+}
 
-func (m credentialMask) Write(line []byte) (int, error) {
-	masked, held := maskLine(string(line))
+func (m maskingWriter) Write(line []byte) (int, error) {
+	masked, held := m.mask(string(line))
 	if !held {
 		return m.w.Write(line)
 	}
@@ -22,7 +25,28 @@ func (m credentialMask) Write(line []byte) (int, error) {
 	return len(line), nil
 }
 
-func maskLine(line string) (masked string, held bool) {
+// MaskText is a writer for lines of plain text, such as those of the standard library's log, each
+// written by one Write. credentialform.Mark stands in the place of each credential in a line, and
+// every other byte stays as it was, the newline behind a key that its text cuts included. A line
+// longer than 16 KiB is cut there, with its length behind it.
+func MaskText(w io.Writer) io.Writer { return maskingWriter{w, maskTextLine} }
+
+func maskTextLine(line string) (masked string, held bool) {
+	text, ended := strings.CutSuffix(line, "\n")
+	if len(text) > listBytes {
+		masked, held = credentialform.MaskBound(text, listBytes), true
+	} else {
+		masked, held = credentialform.Mask(text)
+	}
+	if ended {
+		masked += "\n"
+	}
+	return masked, held
+}
+
+func maskJSON(w io.Writer) io.Writer { return maskingWriter{w, maskJSONLine} }
+
+func maskJSONLine(line string) (masked string, held bool) {
 	mayHold := credentialform.MayHold(line) || strings.Contains(line, `\u`)
 	var out strings.Builder
 	kept := 0

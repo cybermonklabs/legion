@@ -3,8 +3,7 @@
 // (native.DispatchAgentSubject) and a role's topic in either form (contracts.RoleSubject), in Go and
 // as SQL twins of the same rule. Every reader of events.published_destinations, of a fallback copy's
 // destination, of the delivered graph's far ends and of the outbox's destination keys reads a name
-// through it, so a copy a later build records on another form reads as the copy this build records
-// on the old one.
+// through it, so a copy reads as the same copy on whichever form a build recorded it.
 package subjectnames
 
 import (
@@ -16,10 +15,15 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// RoleTopic is the topic that Dispatch sends to role on. Each sender takes it from here, so that the
-// form of the name changes for all of them at once.
+// RoleTopic is the topic that Dispatch sends to role on, under the role's own project and never the
+// event's. Each sender takes it from here, so that all of them write one form. A name that is no
+// role claim stays in the old form, which names no project.
 func RoleTopic(role string) string {
-	return contracts.RoleTopic(role)
+	claim, err := contracts.RoleClaimOf(role)
+	if err != nil {
+		return contracts.RoleTopicPrefix + role
+	}
+	return contracts.RoleSubject(claim.Project, claim.Role)
 }
 
 // OldForm is the name subject's destination has in the old form, which a copy's publication id

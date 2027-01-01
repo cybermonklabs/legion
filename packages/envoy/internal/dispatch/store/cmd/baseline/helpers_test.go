@@ -133,7 +133,7 @@ func migrateWithTexts(t *testing.T, databaseURL string, set crafted) error {
 	}
 	storetest.WithTestDeadline(t, opened)
 	defer opened.Pool.Close()
-	return opened.MigrateSetWithAppliedTexts(ctx, set.fs(), set.appliedTexts(t))
+	return migrateSet(ctx, opened, set.fs(), set.appliedTexts(t))
 }
 
 func migrated(t *testing.T, server string, set crafted) testdb.Scratch {

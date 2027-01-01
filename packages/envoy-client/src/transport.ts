@@ -1,6 +1,7 @@
 import { TradeUnansweredError } from "@legion/cipher-client/token-errors";
 import {
   BUS_UNANSWERED_PREFIX,
+  canonicalRole,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   type ENVELOPE_URGENCIES,
   type Envelope,
@@ -13,8 +14,11 @@ import {
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
   normalizeSubscriptionTopic,
+  roleClaimKey,
+  SESSION_LIVE_WINDOW_MS,
   type TranscriptSources,
 } from "@legion/contracts";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { lazySchema } from "@legion/contracts/lazy-schema";
@@ -117,7 +121,7 @@ const RoleHeldWireSchema = /* @__PURE__ */ lazySchema("RoleHeldWireSchema", () =
   z.object({
     error: z.string(),
     role: z.string(),
-    holder: z.string(),
+    holder: z.string().optional(),
   })
 );
 
@@ -402,6 +406,15 @@ export function mayActOnRoleRecord(
   return !holdsRole;
 }
 
+export function listenerRoleName(role: string): string {
+  return goTrimSpace(role);
+}
+
+export function listenerRoleKey(role: string): string {
+  const { project, name } = canonicalRole(listenerRoleName(role));
+  return roleClaimKey(project, name);
+}
+
 export type SubscribeInput = {
   readonly sessionID: string;
   readonly directory: string;
@@ -517,6 +530,8 @@ export type SetRoleInput = {
   readonly signal?: AbortSignal | undefined;
 };
 
+export const UNNAMED_HOLDER = "another session";
+
 export type SetRoleResult =
   | {
       readonly claimed: true;
@@ -590,6 +605,7 @@ export class EnvoyApiError extends Error {
   readonly retryAfterSeconds: number | undefined;
   readonly refused: readonly string[] | undefined;
   readonly notSent: boolean;
+  readonly afterUnanswered: boolean;
 
   constructor(
     readonly details: {
@@ -638,7 +654,8 @@ export class EnvoyApiError extends Error {
     this.claimReleased = parsed?.claim_released;
     this.retryAfterSeconds = parsed?.retry_after_seconds;
     this.refused = parsed?.refused;
-    this.notSent = notSentAnswer && shown.afterUnanswered !== true;
+    this.afterUnanswered = shown.afterUnanswered === true;
+    this.notSent = notSentAnswer && !this.afterUnanswered;
   }
 }
 
@@ -754,7 +771,11 @@ export class EnvoyUnreachedError extends Error {
 }
 
 export class EnvoyUnansweredError extends Error {
-  override readonly name = "EnvoyUnansweredError";
+  override readonly name: string = "EnvoyUnansweredError";
+}
+
+export class EnvoyCredentialError extends EnvoyUnansweredError {
+  override readonly name = "EnvoyCredentialError";
 }
 
 export class EnvoyNoAnswerError extends Error {
@@ -764,6 +785,15 @@ export class EnvoyNoAnswerError extends Error {
 export function mayHaveReachedListener(error: unknown): boolean {
   if (error instanceof EnvoyApiError) return mayHaveReachedServer(error.details.status);
   return error instanceof EnvoyUnansweredError;
+}
+
+export const LATE_ROLE_CLAIM_MS = SESSION_LIVE_WINDOW_MS;
+
+export function roleClaimMayLand(error: unknown): boolean {
+  if (error instanceof EnvoyApiError) {
+    return error.afterUnanswered || (!error.notSent && mayHaveReachedListener(error));
+  }
+  return mayHaveReachedListener(error);
 }
 
 export function lastAnswerOf(error: unknown): EnvoyApiError | undefined {
@@ -988,7 +1018,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           if (busUnanswered !== undefined) return busUnanswered;
           const notSent = outcome.notSent;
           return unanswered
-            ? new EnvoyUnansweredError(messageFor(notSent), { cause: notSent })
+            ? new EnvoyCredentialError(messageFor(notSent), { cause: notSent })
             : notSent;
         };
       } else {
@@ -1376,7 +1406,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           if (held.success) {
             return {
               claimed: false,
-              holder: held.data.holder,
+              holder: held.data.holder ?? UNNAMED_HOLDER,
               ...(conditioned ? { conditioned: true } : {}),
             };
           }

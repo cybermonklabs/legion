@@ -30,6 +30,18 @@ export function needsStart(facts: Facts): boolean {
   );
 }
 
+/** @internal The saved list counts as it will stand once the waiting saves are through. */
+export function savedSoon<T extends Pick<Host, "at" | "topics">>(
+  { expected }: Pick<Facts, "expected">,
+  host: T
+): T {
+  const last = expected.at(-1);
+  if (last === undefined) return host;
+  const { logId, listSeq, write, cameBy, topics } = last;
+  const at = { logId, listSeq, write, ...(cameBy === undefined ? {} : { cameBy }) };
+  return { ...host, at, topics };
+}
+
 /** @internal A list of another stay on the path proves nothing about the saved one. */
 export const isOfOtherStay = (at: ListAt | undefined, { came_by }: SessionList): boolean =>
   at !== undefined && at.cameBy !== came_by;
