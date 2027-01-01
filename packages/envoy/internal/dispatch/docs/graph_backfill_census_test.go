@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const backfilledDocuments = 25
@@ -36,6 +37,7 @@ type blockState struct {
 func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	documents := make([]string, 0, backfilledDocuments)
@@ -301,7 +303,7 @@ func requireOneInDocumentPerBlock(t *testing.T, database *store.Store) {
 
 func takeStoreCensus(t *testing.T, database *store.Store) *graphcensus.StoreReport {
 	t.Helper()
-	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false, ReturnDeclined)
+	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("take the store census: %v", err)
 	}

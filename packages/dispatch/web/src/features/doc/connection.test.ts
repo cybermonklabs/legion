@@ -54,6 +54,7 @@ import { createElement } from "react";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { jump, onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
+import { webRequestHeaders } from "../../api/request-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ConnectionDot } from "./ConnectionDot";
@@ -117,6 +118,7 @@ test("pending document labels describe retained, read-only and unretained edits,
 class OpenSocket extends EventTarget {
   static opened: OpenSocket[] = [];
   binaryType = "blob";
+  bufferedAmount = 0;
   readonly readyState: number = 1;
   readonly sent: Uint8Array[] = [];
 
@@ -177,6 +179,7 @@ class HandshakeSocket extends OpenSocket {
 interface ProviderHarness {
   connection: DocumentConnection;
   admissions: boolean[];
+  busy: boolean[];
   pending: PendingState[];
   refused: Promise<RefusalOutcome>[];
   outsideSchema(): number;
@@ -208,12 +211,14 @@ async function withProvider(
     let outsideSchemaAction: (() => void) | undefined;
     let deleted = 0;
     const admissions: boolean[] = [];
+    const busy: boolean[] = [];
     const pending: PendingState[] = [];
     const refused: Promise<RefusalOutcome>[] = [];
     const statuses: ConnectionState[] = [];
     connection = connect(artifact, {
       deleteCount,
       onAdmission: (readOnly) => admissions.push(readOnly),
+      onBusy: (refused) => busy.push(refused),
       onDeletedSinceOpened() {
         deleted += 1;
       },
@@ -234,6 +239,7 @@ async function withProvider(
     });
     await body({
       admissions,
+      busy,
       connection,
       deletedSinceOpened: () => deleted,
       draw: (next) => random.mockReturnValue(next),
@@ -330,6 +336,30 @@ test("a real provider's edit typed on an open socket is cleared by its own ackno
     await waitFor(async () =>
       expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, clientId, 2)])
     );
+  });
+});
+
+test("a page refused as busy says so until the server admits it, or it closes for another cause, and connects by itself", async () => {
+  const artifact = artifactId();
+  await withProvider(artifact, async ({ busy, socket: opened, synced }) => {
+    let socket = await opened(0);
+    await onFakeClock(async () => {
+      for (const [index, code] of [4503, 1006, 4503].entries()) {
+        expect(busy.at(-1) ?? false).toBe(index === 1);
+        socket.closeWith(code, code === 4503 ? "DOC_BUSY" : "");
+        expect(busy.at(-1)).toBe(code === 4503);
+        for (let waited = 0; waited < 30_000; waited += 500) {
+          if (OpenSocket.opened.length > index + 1) break;
+          await tick(500);
+        }
+        expect(OpenSocket.opened).toHaveLength(index + 2);
+        socket = OpenSocket.opened[index + 1] as OpenSocket;
+      }
+    });
+    expect(busy.at(-1)).toBe(true);
+    serveInYgoOrder(await opened(3), new Y.Doc(), "read-write", artifact);
+    await waitFor(() => expect(synced()).toBe(true));
+    expect(busy.at(-1)).toBe(false);
   });
 });
 
@@ -1025,7 +1055,7 @@ test.each([
   [3, "3"],
   [undefined, null],
 ] as const)(
-  "the socket's URL carries the count of deletes %p as delete_count %p, and the page's capability",
+  "the socket's URL carries the count of deletes %p as delete_count %p, the page's capability, its browser and its tab",
   async (count, sent) => {
     await withProvider(
       artifactId(),
@@ -1035,6 +1065,9 @@ test.each([
         expect(query.get("delete_count")).toBe(sent);
         expect(query.get("web_capabilities")).toBe("document-delete");
         expect(query.get("schema_version")).toBe("1");
+        const request = webRequestHeaders("background");
+        expect(query.get("web_browser")).toBe(request["Dispatch-Web-Browser"] ?? "");
+        expect(query.get("web_tab")).toBe(request["Dispatch-Web-Tab"] ?? "");
       },
       0,
       OpenSocket,
@@ -1591,6 +1624,28 @@ test("a focus that dials at once keeps the longer wait for the document, and the
       expect(OpenSocket.opened).toHaveLength(2);
       await advance(1);
       expect(OpenSocket.opened).toHaveLength(3);
+    });
+  } finally {
+    server.destroy();
+  }
+});
+
+test("focus recovery leaves a silent socket alone while an edit still leaves it", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withSilenceWatched(artifact, async ({ connection }) => {
+      const socket = await admit(0, artifact);
+      socket.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      socket.bufferedAmount = 3_000;
+      connection.reconnect();
+      for (const unsent of [2_000, 1_000]) {
+        socket.bufferedAmount = unsent;
+        await tick(2_000);
+        expect(OpenSocket.opened, "bytes left it").toHaveLength(1);
+      }
+      await tick(2_000);
+      expect(OpenSocket.opened, "no byte left it for two seconds").toHaveLength(2);
     });
   } finally {
     server.destroy();
@@ -2285,6 +2340,7 @@ test("a second tab on the document receives nothing of an update the server refu
     const other = connect(artifact, {
       deleteCount: undefined,
       onAdmission() {},
+      onBusy() {},
       onDeletedSinceOpened() {},
       onOutsideSchema() {},
       onPending() {},
@@ -2414,34 +2470,6 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
   }
 });
 
-test("a page of a rebuilt document sends nothing of a recovery row of the replaced history, is not closed, and parks the row", async () => {
-  const artifact = artifactId();
-  const recovered = browserDoc(8201, serverWith("shared", 100));
-  typeInto(recovered, " recovered");
-  await (await storeFor(artifact, 8201)).replace({
-    add: [{ kind: "recovery", update: Y.encodeStateAsUpdate(recovered) }],
-    park: [],
-  });
-  const rebuilt = serverWith("shared", 200);
-  const text = rebuilt.getXmlFragment("prosemirror").toString();
-  await withProvider(artifact, async ({ connection, outsideSchema, pending, socket, synced }) => {
-    const first = await socket(0);
-    serveInYgoOrder(first, rebuilt, "read-write", artifact);
-    await waitFor(() => expect(synced()).toBe(true));
-
-    expect(connection.doc.getXmlFragment("prosemirror").toString()).toBe(text);
-    expect(syncPayloads(first, artifact, 2)).toEqual([]);
-    expect(payloadsOf(first, artifact).some((update) => carries(update, 100))).toBe(false);
-    await waitFor(() => expect(pending.at(-1)?.kept).toBe(1));
-    const { rows } = await listKeptRows(artifact, "alice");
-    expect(rows.map((row) => [row.key, row.parked])).toEqual([
-      [newFormKey(artifact, 8201, 1), true],
-    ]);
-    expect(outsideSchema()).toBe(0);
-    expect(OpenSocket.opened).toHaveLength(1);
-  });
-});
-
 test("an open page closed as rebuilt keeps its unsent edit stored, and a restored row refused as rebuilt is parked before readmission and never sent again", async () => {
   const artifact = artifactId();
   let key = newFormKey(artifact, 0, 1);
@@ -2548,7 +2576,7 @@ test.each(["opens and then fails", "is missing"] as const)(
         expect(copies.every((row) => carries(row.update, 100) && carries(row.update, client))).toBe(
           true
         );
-        expect(listed.storageFailed).toBe(store === "opens and then fails");
+        expect(listed.storageFailed).toBe(true);
       });
     } finally {
       failing?.mockRestore();

@@ -1,9 +1,20 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { ConversationPage } from "./conversation-wire";
-import { samplePage } from "./tree-fixtures";
-import { CURSOR_RESTARTS, readWholeTree, treeRetry } from "./useConversationTree";
+import { KEY, samplePage } from "./tree-fixtures";
+import { useConversationHere } from "./tree-here";
+import {
+  CURSOR_RESTARTS,
+  readWholeTree,
+  treeRetry,
+  useConversationTree,
+} from "./useConversationTree";
 
 let restore: (() => void) | undefined;
 
@@ -78,3 +89,40 @@ test("the query client does not read the tree again after a refused query, and s
   expect(treeRetry(0, refused())).toBe(false);
   expect(treeRetry(0, new ApiError(503, { code: "DATABASE_BUSY" }))).toBe(true);
 });
+
+for (const kind of ["first", "later"] as const) {
+  test(`a ${kind} read of the tree that fails once is sent again while the shell watches the tree`, async () => {
+    let failing = kind === "first" ? 1 : 0;
+    const cursors = serve(() => {
+      if (failing === 0) return { ...samplePage(), cursor: null };
+      failing -= 1;
+      return new ApiError(502, { code: "BAD_GATEWAY" });
+    });
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retryDelay: 1 } } });
+    const wrapper = ({ children }: { readonly children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, children));
+    const { result, unmount } = renderHook(
+      () => {
+        const read = useConversationTree(KEY, true);
+        useConversationHere(`/issues/${KEY}/conversation`, "");
+        return read;
+      },
+      { wrapper }
+    );
+    try {
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      if (kind === "later") {
+        failing = 1;
+        act(() => result.current.retry());
+        await waitFor(() => expect(failing).toBe(0));
+        await waitFor(() => expect(result.current.retrying).toBe(false));
+      }
+      expect(result.current.error).toBeNull();
+      expect(cursors.length, "the reads that reached the server").toBe(kind === "first" ? 2 : 3);
+      expect(result.current.nodes.length).toBe(samplePage().nodes.length);
+    } finally {
+      unmount();
+      client.clear();
+    }
+  });
+}

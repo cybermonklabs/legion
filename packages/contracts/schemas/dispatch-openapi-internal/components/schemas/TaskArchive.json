@@ -1,0 +1,24 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "commit": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "tag": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "task",
+    "repository",
+    "tag",
+    "commit"
+  ],
+  "type": "object"
+}

@@ -2,6 +2,7 @@ package accesslog
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -15,7 +16,10 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -151,7 +155,7 @@ func TestEveryEntryPointThatWritesTheLineChargesItsCaller(t *testing.T) {
 			HandlerFuncOn("/r", noteAndSpend, clk, nil, shares)(w, r)
 		}, "person", "alice", []string{"caller_kind=user", "caller=alice"}},
 		{"Refused", func(shares *Shares, _ clock.Clock, w http.ResponseWriter, r *http.Request) {
-			Refused(w, r, spendOnly, shares)
+			Refused(w, r, logform.WordsOf(), spendOnly, shares)
 		}, "address", "192.0.2.1", []string{"route=" + RefusedRoute}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -338,22 +342,41 @@ func TestTheCounterOfEachKindRisesByTheTimeChargedToIt(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // newLedgerRig swaps the default logger.
+func TestTheShareLineShowsACallerAsItsRequestLineDoes(t *testing.T) {
+	rig := newLedgerRig(t)
+	token := credentialformtest.Planteds(t)[0].Text
+	hidden := base64.StdEncoding.EncodeToString([]byte(token+"!!")) + "AKIA" + strings.Repeat("Z", 17)
+	split := strings.Repeat("s", fieldBytes-20) + " "
+	for i, row := range []struct{ id, shown string }{
+		{acrossTheCut(t), ClipShown(acrossTheCut(t))},
+		{hidden, ""},
+		{ClipID(split + token), split + credentialform.Mark},
+	} {
+		carries(t, spend(t, rig.logged, rig.shares, KindSession, row.id, time.Second), `caller=`+row.shown)
+		rig.reach(t, minutesAfter(i+1))
+		if !strings.Contains(rig.logged.String(), `caller_kind=session caller="`+row.shown+`" db_ms=1000`) {
+			t.Errorf("no share line shows %q as %q, as its request line does:\n%s", row.id, row.shown, rig.logged.String())
+		}
+	}
+}
+
 // TestTheLedgerHoldsItsOwnCopyOfACallersKey: a caller's key that is part of a much longer string,
-// as the 256 bytes Clip keeps of a request's session parameter are, is held by the ledger as a
+// as the 256 bytes ClipID keeps of a request's session parameter are, is held by the ledger as a
 // copy of its own, so the ledger's two minutes do not keep the whole request string alive.
 func TestTheLedgerHoldsItsOwnCopyOfACallersKey(t *testing.T) {
 	t.Parallel()
 	shares := NewShares(metrics.New(), clocktest.New(testMinute))
 	request := strings.Repeat("s", 1<<20)
-	key := Clip(request)
-	shares.charge(chargeSession, key, 7*time.Millisecond)
-	shares.charge(chargeSession, key, 7*time.Millisecond)
+	key := ClipID(request)
+	shares.charge(chargeSession, request, 7*time.Millisecond)
+	shares.charge(chargeSession, request, 7*time.Millisecond)
 	if len(shares.minutes) != 1 || len(shares.minutes[0].callers) != 1 {
 		t.Fatalf("the ledger holds %d minutes, want one with one caller", len(shares.minutes))
 	}
 	for caller, charged := range shares.minutes[0].callers {
-		if caller.key != key || *charged != 14*time.Millisecond {
-			t.Fatalf("the ledger holds %s %d bytes for %v, want the key's %d bytes for 14ms", caller.kind, len(caller.key), *charged, len(key))
+		if caller.key != key || charged.spent != 14*time.Millisecond {
+			t.Fatalf("the ledger holds %s %d bytes for %v, want the key's %d bytes for 14ms", caller.kind, len(caller.key), charged.spent, len(key))
 		}
 		if start, end := uintptr(unsafe.Pointer(unsafe.StringData(request))), uintptr(unsafe.Pointer(unsafe.StringData(caller.key))); end >= start && end < start+uintptr(len(request)) {
 			t.Errorf("the ledger's key points into the %d-byte request string, which it then keeps alive for the minutes it holds", len(request))
@@ -425,7 +448,7 @@ func TestTheChargedSessionIsTheOneTheLineNames(t *testing.T) {
 			NoteActingSession(ctx, named)
 		}, named},
 		{"a session", func(ctx context.Context) { Note(ctx, KindSession, named) }, named},
-		{"a session of a long id", func(ctx context.Context) { Note(ctx, KindSession, long) }, Clip(long)},
+		{"a session of a long id", func(ctx context.Context) { Note(ctx, KindSession, long) }, ClipID(long)},
 		{"a person", func(ctx context.Context) { Note(ctx, KindUser, "alice@d.example") }, ""},
 		{"no one", func(context.Context) {}, ""},
 	} {

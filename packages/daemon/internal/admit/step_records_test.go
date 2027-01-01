@@ -99,20 +99,20 @@ func assertStepWrites(t *testing.T, pool *pgxpool.Pool, key string, want ...step
 
 func closeFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 	t.Helper()
-	apply(t, pool, admission, "root-parked", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
-	apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
+	apply(t, pool, admission, "root-parked", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "backlog", StatusChanged: true, Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
+	apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.closed", Status: "done", StatusChanged: true, Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 }
 
 func reopenFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 	t.Helper()
 	confirmNeverMerged(t, pool, finishedRoot)
-	apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
+	apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 }
 
 func handOverAtTheLingersEnd(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, key string) {
 	t.Helper()
 	expireLinger(t, pool, admission, engine)
-	apply(t, pool, admission, key+"-handed-over", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: key, Parent: finishedRoot, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+	apply(t, pool, admission, key+"-handed-over", handOverEvent(key, finishedRoot, 4), engine)
 	if got := issue(t, pool, key); got.Tree != key || got.Generation != 2 {
 		t.Fatalf("the handed-over %s = %#v, want a root of its own at generation 2", key, got)
 	}

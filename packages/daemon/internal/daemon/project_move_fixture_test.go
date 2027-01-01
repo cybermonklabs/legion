@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,17 +36,23 @@ const movePoll = 40 * time.Millisecond
 
 const moveOlderImage = "ghcr.io/example/worker@sha256:" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
-const moveRefusal = "Unknown command: read-unpushed"
+// moveBackground is what the silent role's activity reports name as running, so that each release holds its pod
+// until the bound.
+var moveBackground = []string{"subagent"}
+
+// moveHoldLine is the line a release logs as it holds a pod for a role in a turn or one that reports background work.
+const moveHoldLine = "project release: a role of the pod is in a turn or reports background work; the release waits for it, up to the bound, before it stops the pod's roles"
 
 type projectMove struct {
-	rig                                                                    *idleWakeRig
-	legion                                                                 string
-	boundClock                                                             *clocktest.Fake
-	deliveryReady                                                          *atomic.Pointer[claim.Token]
-	deliveryHeld                                                           *atomic.Pointer[claim.Token]
-	push, answer, silent, clean, turn, stopped, old, unstarted, restarting idleRigIssue
-	retries                                                                map[string]chan idleRigCommand
-	retryStarts                                                            map[claim.Token]idleRigStart
+	rig                                                                          *idleWakeRig
+	legion                                                                       string
+	boundClock                                                                   *clocktest.Fake
+	deliveryReady                                                                *atomic.Pointer[claim.Token]
+	deliveryHeld                                                                 *atomic.Pointer[claim.Token]
+	changed, committed, silent, clean, turn, stopped, old, unstarted, restarting idleRigIssue
+	retries                                                                      map[string]chan idleRigCommand
+	retryStarts                                                                  map[claim.Token]idleRigStart
+	turnWork                                                                     string
 }
 
 type moveWakeClock struct {
@@ -76,6 +83,7 @@ func newProjectMove(t *testing.T) *projectMove {
 	implementer := []claim.Role{claim.RoleImplementer}
 	boundClock := clocktest.New(time.Now())
 	var deliveryReady, deliveryHeld atomic.Pointer[claim.Token]
+	turnWork := ""
 	rig := newIdleRigWith(t, idleRigOptions{
 		Clock: supervise.RealClock{}, workspaces: true, secondCluster: true,
 		podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true, outboxSweep: movePoll,
@@ -94,29 +102,38 @@ func newProjectMove(t *testing.T) *projectMove {
 				}
 				return at
 			},
+			// The operator of a move stops the daemon as soon as the release finishes, since a
+			// daemon left running starts the project's work again in the cluster being left.
+			atFinish: func(ctx context.Context) { <-ctx.Done() },
 		},
 		orphanSweep: 250 * time.Millisecond,
 		configure: func(cfg *config.Config) {
 			moveConfiguration(cfg)
 			cfg.PodUpdateGrace = 30 * time.Minute
 		},
+		// The boot launches the seeded tasks, so their briefs read the work only if it is named before the boot.
+		BeforeBoot: func(r *idleWakeRig) {
+			turn := r.issue("turn")
+			turnWork = nameTaskWork(t, r.tasks, turn,
+				"Implement "+turn.key+" across the move: the work its role is in a turn on when a release cuts that turn.")
+		},
 	},
-		idleRigSeed{name: "push", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true, PushOnRelease: true}},
-		idleRigSeed{name: "answer", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true}},
-		idleRigSeed{name: "silent", roles: implementer},
+		idleRigSeed{name: "changed", roles: implementer, plan: &idleRigPlan{TakeTurn: true}},
+		idleRigSeed{name: "committed", roles: implementer, plan: &idleRigPlan{TakeTurn: true}},
+		idleRigSeed{name: "silent", roles: implementer, plan: &idleRigPlan{Background: moveBackground}},
 		idleRigSeed{name: "clean", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect, claim.RolePlanner}},
 		idleRigSeed{name: "turn", roles: implementer, plan: &idleRigPlan{StayInTurn: true}},
 		idleRigSeed{name: "stopped", roles: implementer},
-		idleRigSeed{name: "old", roles: implementer, plan: &idleRigPlan{TakeTurn: true, RefuseRead: moveRefusal, AnswerRelease: true}},
+		idleRigSeed{name: "old", roles: implementer, plan: &idleRigPlan{TakeTurn: true}},
 		idleRigSeed{name: "unstarted", roles: implementer, heldBack: true},
 		idleRigSeed{name: "restarting", roles: implementer},
 	)
 	t.Logf("initial fixture and boot: %s", time.Since(setupBegan))
 	m := &projectMove{rig: rig, legion: buildLegion(t), boundClock: boundClock, deliveryReady: &deliveryReady, deliveryHeld: &deliveryHeld,
-		push: rig.issue("push"), answer: rig.issue("answer"), silent: rig.issue("silent"), clean: rig.issue("clean"),
+		changed: rig.issue("changed"), committed: rig.issue("committed"), silent: rig.issue("silent"), clean: rig.issue("clean"),
 		turn: rig.issue("turn"), stopped: rig.issue("stopped"), old: rig.issue("old"),
 		unstarted: rig.issue("unstarted"), restarting: rig.issue("restarting"), retries: map[string]chan idleRigCommand{},
-		retryStarts: map[claim.Token]idleRigStart{}}
+		retryStarts: map[claim.Token]idleRigStart{}, turnWork: turnWork}
 	rig.launchIssues(slices.DeleteFunc(m.issues(), func(issue idleRigIssue) bool {
 		return issue.heldBack != nil
 	})...)
@@ -194,23 +211,37 @@ func moveConfiguration(cfg *config.Config) {
 func (m *projectMove) leaveWork(t *testing.T, move string) {
 	t.Helper()
 	work := m.rig.work
-	var pushErr, answerErr error
+	var changedErr, committedErr error
 	func() {
 		var edits sync.WaitGroup
 		defer edits.Wait()
 		edits.Go(func() {
-			pushErr = work.work(t.Context(), m.push.pod, []string{"push-one-" + move + ".txt", "push-two-" + move + ".txt"}, "push-change-"+move+".txt")
+			changedErr = work.work(t.Context(), m.changed.pod, []string{"changed-one-" + move + ".txt", "changed-two-" + move + ".txt"}, "changed-change-"+move+".txt")
 		})
 		edits.Go(func() {
-			answerErr = work.work(t.Context(), m.answer.pod, []string{"answer-" + move + ".txt"}, "")
+			committedErr = work.work(t.Context(), m.committed.pod, []string{"committed-" + move + ".txt"}, "")
 		})
 		if err := work.work(t.Context(), m.silent.pod, []string{"silent-" + move + ".txt"}, ""); err != nil {
 			t.Fatal(err)
 		}
 		work.leaveLocalTag(t, m.silent.pod, "silent-"+move, "legion/"+m.silent.key+"@origin")
 	}()
-	if err := errors.Join(pushErr, answerErr); err != nil {
+	if err := errors.Join(changedErr, committedErr); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type moveWork struct {
+	issue idleRigIssue
+	file  string
+}
+
+// unpushed is the work leaveWork left in the workspaces for the move, none of which any role pushes: a release reads
+// no workspace and asks no role to push.
+func (m *projectMove) unpushed(move string) []moveWork {
+	return []moveWork{
+		{m.changed, "changed-one-" + move + ".txt"}, {m.changed, "changed-two-" + move + ".txt"}, {m.changed, "changed-change-" + move + ".txt"},
+		{m.committed, "committed-" + move + ".txt"}, {m.silent, "silent-" + move + ".txt"},
 	}
 }
 
@@ -382,7 +413,7 @@ func (m *projectMove) unsettledStarts(t *testing.T, held ...idleRigIssue) string
 }
 
 func (m *projectMove) issues() []idleRigIssue {
-	return []idleRigIssue{m.push, m.answer, m.silent, m.clean, m.turn, m.stopped, m.old, m.unstarted, m.restarting}
+	return []idleRigIssue{m.changed, m.committed, m.silent, m.clean, m.turn, m.stopped, m.old, m.unstarted, m.restarting}
 }
 
 func (m *projectMove) askCounts() map[string]int {
@@ -444,21 +475,6 @@ func agentKey(c api.OperatorClaim) string {
 		return idleRigControllerPod
 	}
 	return c.Issue
-}
-
-func askedRoles(line api.ReleasedSandbox) []claim.Role {
-	roles := make([]claim.Role, len(line.Asked))
-	for i, asked := range line.Asked {
-		roles[i] = asked.Role
-	}
-	return roles
-}
-
-func sameRoles(got, want []claim.Role) bool {
-	got, want = slices.Clone(got), slices.Clone(want)
-	slices.Sort(got)
-	slices.Sort(want)
-	return slices.Equal(got, want)
 }
 
 func (m *projectMove) runningRoles(issue idleRigIssue, claims map[claim.Token]moveClaim) []claim.Role {
@@ -563,34 +579,37 @@ func (m *projectMove) openTaskAttempt(t *testing.T, token claim.Token) string {
 	return attempt
 }
 
-func (m *projectMove) inTurnOnTaskAttempt(t *testing.T, token claim.Token, attempt string) bool {
+func nameTaskWork(t *testing.T, tasks *idleRigTaskWork, issue idleRigIssue, text string) string {
 	t.Helper()
-	generation := m.claimsNow()[token].generation
-	if generation == 0 {
-		return false
+	tasks.mu.Lock()
+	defer tasks.mu.Unlock()
+	for i, given := range tasks.held[issue.key] {
+		if given.key == string(issue.role) {
+			tasks.held[issue.key][i].definition.Text = text
+			return text
+		}
 	}
-	var held bool
-	if err := m.rig.pool.QueryRow(t.Context(), `select exists (select 1 from task_agent_launches l
-		join pending_task_deliveries d on d.claim_token = l.claim_token
-		where l.claim_token = $1 and l.attempt::text = $2 and l.process_generation = $3 and l.ended_at is null
-			and d.confirmed_at is not null and d.task_launch->>'issue' = l.issue
-			and d.task_launch->>'attempt' = l.attempt::text and (d.task_launch->>'launch')::bigint = l.launch)`,
-		string(token), attempt, int64(generation)).Scan(&held); err != nil {
-		t.Fatalf("read the task launch of the attempt %s that %s is in a turn on: %v", attempt, token, err)
-	}
-	return held
+	t.Fatalf("name the work of the %s task of %s, which the rig never gave it", issue.role, issue.key)
+	return ""
 }
 
 func moveStarting(state string) bool { return state == string(api.ClaimStarting) }
 
-func (m *projectMove) release(t *testing.T, name string, atBound []idleRigIssue, during func(rd *moveRelease)) *moveRelease {
+// release runs a release whose bound the test reaches once the pods of atBound alone wait. During runs
+// while it waits; given names the issues whose task Dispatch gives new work in it (giveTaskWork).
+func (m *projectMove) release(t *testing.T, name string, atBound, given []idleRigIssue, during func(rd *moveRelease)) *moveRelease {
 	t.Helper()
 	r := m.rig
 	rd := m.beginRelease(t, name)
 	previous, _ := r.releaseNow()
 	done := m.runRelease(moveBound)
+	// A started agent's task with no report holds its pod with no bound, so each running role reports its task
+	// once the release is recorded: the release then weighs only turns and background work, and its bound cuts
+	// a turn. Reported before the release, a task would free an open update round's pod to its replacement.
+	// A task Dispatch gives new work stays unreported: its new attempt, not a report, ends its hold.
+	r.reportOnceRecorded(previous.ID, func() bool { return len(done) > 0 }, given...)
 	if during != nil {
-		m.awaitLine(t, m.clean.pod, api.ReleaseDeletedClean)
+		m.awaitLine(t, m.clean.pod, api.ReleaseDeleted)
 		during(rd)
 	}
 	m.advanceReleaseToBound(t, name, previous.ID, atBound)
@@ -630,30 +649,24 @@ func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, previous 
 		if running.FinishedAt != nil {
 			t.Fatalf("release %d finished before its bound clock advanced", running.ID)
 		}
-		round := projectReleaseRound(running.ID)
 		seen := 0
 		read := []string{}
 		for _, line := range running.Result.Sandboxes {
 			if line.Kind != runtime.ProjectSandboxIssue {
 				continue
 			}
-			issue, held := waiting[line.Name]
-			if !held {
+			if _, held := waiting[line.Name]; !held {
 				read = append(read, fmt.Sprintf("%s=%s", line.Name, line.Outcome))
 				if line.Outcome == api.ReleaseWaiting {
-					why = fmt.Sprintf("release %d: %s waits and was not asked to", running.ID, line.Name)
+					why = fmt.Sprintf("release %d: %s waits and was not held to", running.ID, line.Name)
 					return false
 				}
 				continue
 			}
-			received := slices.ContainsFunc(m.rig.agents.messages(issue.key, string(issue.role)), func(message idleRigMessage) bool {
-				match := idleRigReleaseAsk.FindStringSubmatch(message.Text)
-				return len(match) > 1 && match[1] == round
-			})
-			published := m.rig.logged(askPublishedLine, map[string]string{"round": round, "claim": string(m.rig.token(issue))})
-			read = append(read, fmt.Sprintf("%s=%s ask=%t published=%d", line.Name, line.Outcome, received, published))
-			if !received || line.Outcome != api.ReleaseWaiting || published != 1 {
-				why = fmt.Sprintf("release %d round %s: %s", running.ID, round, strings.Join(read, ", "))
+			logged := m.rig.logged(moveHoldLine, map[string]string{"release": strconv.FormatInt(running.ID, 10), "sandbox": line.Name})
+			read = append(read, fmt.Sprintf("%s=%s held=%d", line.Name, line.Outcome, logged))
+			if line.Outcome != api.ReleaseWaiting || logged != 1 {
+				why = fmt.Sprintf("release %d: %s", running.ID, strings.Join(read, ", "))
 				return false
 			}
 			seen++
@@ -665,7 +678,7 @@ func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, previous 
 			}
 		}
 		bound = running.BoundAt
-		why = fmt.Sprintf("release %d round %s: seen %d of %d, armed %d of %d at %s, lines %s", running.ID, round, seen, len(waiting),
+		why = fmt.Sprintf("release %d: seen %d of %d, armed %d of %d at %s, lines %s", running.ID, seen, len(waiting),
 			armed, len(waiting), running.BoundAt.Format(time.RFC3339Nano), strings.Join(read, ", "))
 		return seen == len(waiting) && armed == len(waiting)
 	})

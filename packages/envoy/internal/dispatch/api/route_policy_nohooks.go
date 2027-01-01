@@ -2,6 +2,8 @@
 
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+)
 
-func violationReport() func(apirefusal.Violation) { return nil }
+func routePolicyHooks() apirefusal.PolicyHooks { return apirefusal.PolicyHooks{} }

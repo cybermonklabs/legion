@@ -80,7 +80,7 @@ func (a ownActs) runnerOf(tools map[string]string) workspace.Runner {
 }
 
 func (ownActs) credentialDir(stateDir string) string {
-	return stateDir
+	return runtime.SecretsDir(stateDir)
 }
 
 func (a ownActs) Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error) {
@@ -251,7 +251,7 @@ func (a paneUserActs) Unprovisioned(ctx context.Context, working workspace.Works
 
 func (a paneUserActs) ConfigureCloneCredential(ctx context.Context, stateDir string, wrote, passed paneuser.Entries, log *slog.Logger) error {
 	if err := a.credentialFixUp(ctx, stateDir, wrote, passed); err != nil {
-		log.Warn("legion daemon: the boot's credential fix-up as the pane user did not finish, and the boot goes on; each clone it did not configure keeps the helper it had until its repository's next provision writes it again (docs/deployment.md, \"Running panes as their own user\")",
+		log.Warn("legion daemon: the boot's credential fix-up as the pane user did not finish, and the boot goes on; each clone it did not configure keeps the helper it had until its repository's next provision writes it again",
 			"error", err.Error())
 	}
 	return nil

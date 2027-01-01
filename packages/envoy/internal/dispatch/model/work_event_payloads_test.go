@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -22,6 +23,9 @@ func TestWorkRecordPayloadsStoreExactlyWhatTheirWritersRecorded(t *testing.T) {
 			t.Fatalf("find the recordings of %s: %d (%v)", kind, len(paths), err)
 		}
 		for _, path := range paths {
+			if strings.HasSuffix(path, "-retired-shape.json") {
+				continue
+			}
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)

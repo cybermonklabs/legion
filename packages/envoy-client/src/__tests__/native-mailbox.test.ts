@@ -322,10 +322,30 @@ describe("gaps and the independent receipt check", () => {
     const state = saveGap(otherMailbox(ready(), "m2"), gap);
     expect(confirmed(state, spot(100), [gap])).toBe(state);
   });
+  test.each([
+    { what: "goes where the reading has another message at its old number", n: 5, isGoing: true },
+    { what: "is held where the reading has shown nothing at its old number", n: 3, isGoing: false },
+    {
+      what: "is held where the reading has that message below the place",
+      n: 5,
+      lower: 4,
+      isGoing: false,
+    },
+  ])(
+    "rule 5: the place beside a message of before that the host still has $what",
+    ({ n, lower, isGoing }) => {
+      const copies = [...(lower === undefined ? [] : [copy(lower, "old")]), copy(5)];
+      const state = complete(page(newMailbox("s"), copies, 5).state, "m5", true);
+      const row = [{ id: "old", store: "m1", spot: spot(n) }];
+      expect(isSafe(state, row, new Map(), spot(5))).toBe(isGoing);
+    }
+  );
   test("rule 4: all three checks reject an unsafe finished receipt", () => {
     const state = complete(page(newMailbox("s"), [copy(5), copy(6)], 6).state, "m5", true);
     expect(isSafe(state, [], new Map(), spot(5))).toBe(true);
-    expect(isSafe(state, [{ store: "m1", spot: spot(5) }], new Map(), spot(5))).toBe(false);
+    expect(isSafe(state, [{ id: "m5", store: "m1", spot: spot(5) }], new Map(), spot(5))).toBe(
+      false
+    );
     expect(isSafe(state, [], new Map([["m5", { store: "m1", spot: spot(5) }]]), spot(5))).toBe(
       false
     );
@@ -336,7 +356,7 @@ describe("gaps and the independent receipt check", () => {
     expect(
       isSafe(
         state,
-        [{ store: "old", spot: spot(1) }],
+        [{ id: "old", store: "old", spot: spot(1) }],
         new Map([["old", { store: "old", spot: spot(1) }]]),
         spot(5)
       )

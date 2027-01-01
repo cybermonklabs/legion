@@ -27,10 +27,52 @@ type aroundBatch func(ctx context.Context, batch func() (bool, error)) (bool, er
 // before the batch, the batch's duration and the write-ahead log that the whole cluster wrote during it.
 type KeyFillWait func(duty float64, walBytesPerSecond int64, elapsed time.Duration, walBytes int64) time.Duration
 
-// FillKeysInBackground is FillKeys under the operator's pause and pace. It reads key_fill_control before each
-// batch, and returns ErrKeyFillPaused while the fill is paused and ErrKeyFillUnwatched once its watch has ended. After
+// FillKeysInBackground gives the rows stored before their table had key columns what they belong to.
+// It commits batches of blocks, or parts of a block that does not fit, and records each batch's
+// counts and completed blocks in key_fills. A later call repeats any partly filled block.
+// A table is done after a walk over all its blocks finds no row left to fill.
+//
+// It runs under the operator's pause and pace: it reads key_fill_control before each batch, and returns
+// ErrKeyFillPaused while the fill is paused and ErrKeyFillUnwatched once its watch has ended. After
 // each batch, whether or not it failed, it sleeps on c for what wait answers. It writes no batch of graph_tuples while a
 // session tuple mark is left.
+//
+// takeBatchTurn gives a batch its turn, so the fill and the workers of the session tuple marks share one turn in the whole
+// cluster, and nobody begins a batch until the rest has passed that the pace asks for after the last one. A batch gives
+// way to the migrations: it takes the key of the migration runner shared and without waiting, and while a migration runs,
+// the fill waits, says 'a migration' in key_fill_control.waits_for, and tries again each second (awaitTurn). The runner
+// itself never queues for its key: it tries, and sleeps up to a second between two tries (pollSessionKey). While a
+// person is a limited member, a session tuple worker takes neither turn nor key, because a mark that waits for a
+// migration would show or hide its rows wrongly for that long.
+//
+// A program that watches the fill takes key_fill_control.waits_for for a wait that ends by itself only while it is exactly
+// 'a migration', so keep that text.
+//
+// keyFills lists the steps of the key fill in the order in which they run. A change that adds a step to the fill is
+// released before the fill starts, or its migration sets paused = true in key_fill_control. After the fill has ended the
+// row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release can
+// begin the new step without supervision. A release that takes a step out of the fill deletes the step's row
+// in a migration, because every row without a done_at keeps the fill from being done.
+//
+// The steps comment_deliveries_error_author and message_deliveries_error_author run just before the step of their table,
+// and so before events, which takes projects from the deliveries. The steps comment_deliveries_error_receipts and
+// message_deliveries_error_receipts run just after the step of their table.
+//
+// The error text of a delivery belongs to whoever wrote it, and error_author says who that is. A text from before that
+// column gets its author from the newest receipt in events (comment.delivery, message.delivery) of the same attempt that
+// has the same text (authorsIn). Where Dispatch wrote the text itself, the receipt names whoever asked for the delivery.
+// Nobody knows who wrote a text without such a receipt, so its delivery gets the project *, which only a reader who sees
+// every project passes. The fill counts and logs those rows.
+//
+// countAfterTheLastSource counts a table's rows without their source after the step of its last source. Where two tables
+// take keys from each other, a row of the one that is filled first can wait for the other, so its number is counted once
+// the other one's step has ended. That count is a statement of its own, because the check of a batch lets the batch write
+// one row of key_fills.
+//
+// unnamedHolderWaits finds an answer of the command bar about an issue that an agent held. Such an answer waits for good
+// where no source names that agent, and the expected keys of its row do not know that rule. So the fill, which walks a
+// table until no row differs from its expected keys, gives the row its project, then passes over it and counts it
+// (fillRows).
 func (s *Store) FillKeysInBackground(ctx context.Context, log *slog.Logger, c clock.Clock, wait KeyFillWait) error {
 	return s.fillKeys(ctx, log, RowSecurityClasses, inBackground(rowSecurityKeyFills(), s.keyFillTurn(), s.inTurn(c, s.pausedAndPaced(c, wait))))
 }

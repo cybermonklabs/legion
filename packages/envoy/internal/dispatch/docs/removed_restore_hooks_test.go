@@ -15,7 +15,7 @@ import (
 func TestAnUploadRefusedAtItsRecordHoldsNoRoomRemovalItDecided(t *testing.T) {
 	t.Parallel()
 	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
-	issue := newRestoreIssue(t, head+removedRestoreAsk("q-own", "Which store holds the corpus?"))
+	issue := newSpecIssue(t, head+specAskBlock("q-own", "Which store holds the corpus?"))
 	ask := issue.answer(issue.spec, "q-own", "The database we run.")
 	browserReplaceText(t, issue.service, issue.spec, head, model.Actor{Kind: "user", ID: "alice"})
 	failed := false

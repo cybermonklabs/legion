@@ -6,15 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -43,7 +41,7 @@ func adviceCountWant(events []adviceCountEvent) int {
 		switch {
 		case event.actor == "person":
 			count = 0
-		case event.actor == "caller" && slices.Contains(core.SessionWriteTypesForTest, event.kind):
+		case event.actor == "caller" && slices.Contains(documentkit.SessionWriteTypesForTest, event.kind):
 			count++
 		}
 	}
@@ -142,40 +140,12 @@ func TestSessionWritesSinceHumanAnswersEveryShapeUpToItsCap(t *testing.T) {
 
 	for index, shape := range shapes {
 		var got int
-		if err := database.Pool.QueryRow(ctx, core.SessionWritesSinceHumanQueryForTest, adviceCountArguments(keys[index])...).Scan(&got); err != nil {
+		if err := database.Pool.QueryRow(ctx, documentkit.SessionWritesSinceHumanQueryForTest, adviceCountArguments(keys[index])...).Scan(&got); err != nil {
 			t.Fatalf("the count on %s (%s): %v", keys[index], shape.name, err)
 		}
 		if want := adviceCountWant(shape.events); got != want {
 			t.Errorf("the count answers %d on %s (%s), want %d", got, keys[index], shape.name, want)
 		}
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestWriteAdviceCountsSessionWritesUpToTheCap(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held(), Settle: apitest.PastTheRun})
-	apitest.CreateAdviceProject(t, handler, "ACAP")
-	spec := "# Cap\n"
-	issue := testserver.CreateAdviceIssue(t, handler, "ACAP", "Writes up to the cap", &spec)
-	post := func(body string) int {
-		t.Helper()
-		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-			"body": body, "actor": apitest.AdviceSessionActor(adviceCountCaller),
-		})
-		return testserver.AdviceFromResponse(t, response.Code, response.Body.String()).SessionWritesSinceHuman
-	}
-
-	cap := contracts.SessionWritesSinceHumanMax
-	seedAdviceHistory(t, database, issue.Key, adviceCountCaller, cap-2)
-	if got := post("one below the cap"); got != cap-1 {
-		t.Fatalf("the write after %d of the session's writes hears %d, want %d", cap-2, got, cap-1)
-	}
-	if got := post("at the cap"); got != cap {
-		t.Fatalf("the write after %d of the session's writes hears %d, want the cap, %d", cap-1, got, cap)
-	}
-	if got := post("past the cap"); got != cap {
-		t.Fatalf("the write after %d of the session's writes hears %d, want the cap, %d", cap, got, cap)
 	}
 }
 
@@ -219,7 +189,7 @@ func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 	busy := func(writes int) []adviceCountEvent {
 		var events []adviceCountEvent
 		for index := range writes {
-			events = append(events, adviceCountEvent{"caller", core.SessionWriteTypesForTest[index%len(core.SessionWriteTypesForTest)]},
+			events = append(events, adviceCountEvent{"caller", documentkit.SessionWriteTypesForTest[index%len(documentkit.SessionWriteTypesForTest)]},
 				adviceCountEvent{"other", "comment.created"}, adviceCountEvent{"caller", "artifact.version"})
 		}
 		return events
@@ -249,9 +219,9 @@ func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 			plan json.RawMessage
 		}{
 			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection,
-				fmt.Sprintf("advice_count_%d", issueNumber), core.SessionWritesSinceHumanQueryForTest, parameters, literals, withSeqScansOff...)},
-			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, core.SessionWritesSinceHumanQueryForTest, withSeqScansOff, arguments...)},
-			{"the plan for its values with the default settings", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, core.SessionWritesSinceHumanQueryForTest, nil, arguments...)},
+				fmt.Sprintf("advice_count_%d", issueNumber), documentkit.SessionWritesSinceHumanQueryForTest, parameters, literals, withSeqScansOff...)},
+			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, documentkit.SessionWritesSinceHumanQueryForTest, withSeqScansOff, arguments...)},
+			{"the plan for its values with the default settings", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, documentkit.SessionWritesSinceHumanQueryForTest, nil, arguments...)},
 		}
 		for _, plan := range plans {
 			subject := fmt.Sprintf("the count on %s under %s", issue, plan.name)

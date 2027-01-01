@@ -57,7 +57,7 @@ func delegationListenerReceiver(t *testing.T, rig *brokerRig, sessionID string) 
 		})
 	})
 	relays.clock = clocktest.New(time.Now())
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	standIn := startSessionStandIn(t, testnats.URL(t), sessionID, answerDone)
 	answer := rig.call(t, rig.open, http.MethodPost, "", "/v1/interests/subscribe", consumerRegistration(sessionID, "delegation-receiver"))
 	var registration subscribeAnswer

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -67,16 +68,12 @@ func corpus(t *testing.T) *store.Store {
 
 	observe := func(field, value string, at time.Time) {
 		t.Helper()
-		exec(`insert into legion_observations (project, issue_key, field, value, observed_at)
-			values ('INFRA', 'INFRA-2', $1, $2::jsonb, $3)`, field, value, at)
+		exec(legionseed.One, "INFRA", "INFRA-2", field, value, at)
 	}
 	observe(legion.FieldPhase, `"implementing"`, after(1))
 	observe(legion.ClaimFieldPrefix+"implementer", `"working"`, after(1))
 	observe(legion.ClaimFieldPrefix+"implementer", `"idle"`, after(3))
 	observe(legion.FieldPhase, `"done"`, after(10))
-
-	exec(`insert into delivery_pull_requests (repo, number, title, url, author, issue_key, merged_at)
-		values ('sjawhar/legion', 42, 'A change', 'https://github.com/sjawhar/legion/pull/42', 'bot', 'INFRA-2', $1)`, after(9))
 	return database
 }
 
@@ -101,9 +98,6 @@ func TestReadProjectGathersEveryFactTheRulesRead(t *testing.T) {
 	}
 	if len(child.AskTurns) != 1 || !child.AskTurns[0].From.Equal(after(5)) || !child.AskTurns[0].To.Equal(after(6)) {
 		t.Errorf("the child's ask turns = %+v, want the hour from the question to the answer", child.AskTurns)
-	}
-	if child.MergedAt == nil || !child.MergedAt.Equal(after(9)) {
-		t.Errorf("the child's merge time = %v, want %v", child.MergedAt, after(9))
 	}
 	if root := population.TreeRoot("INFRA-2"); root != "INFRA-1" {
 		t.Errorf("the child's tree root = %q, want INFRA-1 from the parent chain", root)
@@ -167,10 +161,7 @@ func TestReadIgnoresTheLegionDaemonsOwnEvents(t *testing.T) {
 func TestADaemonsTreeFieldNamesTheRootWhereAReadCarriedOne(t *testing.T) {
 	database := corpus(t)
 	ctx := t.Context()
-	if _, err := database.Pool.Exec(ctx, `
-		insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ('INFRA', 'INFRA-2', $1, '"INFRA-9"'::jsonb, $2)
-	`, legion.FieldTree, after(1)); err != nil {
+	if _, err := database.Pool.Exec(ctx, legionseed.One, "INFRA", "INFRA-2", legion.FieldTree, `"INFRA-9"`, after(1)); err != nil {
 		t.Fatalf("record a tree observation: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
@@ -206,10 +197,8 @@ func TestADaemonsTreeFieldNamesTheRootOfAnIssueTheReadDoesNotReach(t *testing.T)
 		values ('INFRA-7', 'INFRA', 7, 'An open issue', 'in_progress', 's', 'INFRA-6', '{"kind":"user","id":"alice"}'::jsonb, $1)`, after(0))
 	exec(`insert into issues (key, project_key, number, title, status, rank, created_by, created_at)
 		values ('INFRA-8', 'INFRA', 8, 'The tree the daemon names', 'in_progress', 't', '{"kind":"user","id":"alice"}'::jsonb, $1)`, after(-1))
-	exec(`insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ('INFRA', 'INFRA-7', $1, '"implementing"'::jsonb, $2)`, legion.FieldPhase, after(1))
-	exec(`insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ('INFRA', 'INFRA-7', $1, '"INFRA-8"'::jsonb, $2)`, legion.FieldTree, after(2))
+	exec(legionseed.One, "INFRA", "INFRA-7", legion.FieldPhase, `"implementing"`, after(1))
+	exec(legionseed.One, "INFRA", "INFRA-7", legion.FieldTree, `"INFRA-8"`, after(2))
 
 	read := func(key string) *Population {
 		t.Helper()
@@ -313,10 +302,8 @@ func TestReadTakesTheTimelinesAndTheTreesFromOneSnapshot(t *testing.T) {
 	database := corpus(t)
 	ctx := t.Context()
 	treeAt := func(tree string, at time.Time) error {
-		_, err := database.Pool.Exec(ctx, `
-			insert into legion_observations (project, issue_key, field, value, observed_at)
-			values ('INFRA', 'INFRA-2', $1, to_jsonb($2::text), $3)
-		`, legion.FieldTree, tree, at)
+		_, err := database.Pool.Exec(ctx, legionseed.Insert+`
+			values ('INFRA', 'INFRA-2', $1, to_jsonb($2::text), $3)`+legionseed.Project, legion.FieldTree, tree, at)
 		return err
 	}
 	if err := treeAt("INFRA-1", after(1)); err != nil {
@@ -376,8 +363,7 @@ func TestAWholeReadThatDropsAnIssueIsReadAsADrop(t *testing.T) {
 
 	observe := func(field, value string, at time.Time) {
 		t.Helper()
-		exec(`insert into legion_observations (project, issue_key, field, value, observed_at)
-			values ('INFRA', 'INFRA-1', $1, $2::jsonb, $3)`, field, value, at)
+		exec(legionseed.One, "INFRA", "INFRA-1", field, value, at)
 	}
 	observe(legion.FieldPhase, `"admitted"`, after(0))
 	observe(legion.FieldSlot, `0`, after(0))

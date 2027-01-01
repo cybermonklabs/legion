@@ -52,7 +52,7 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 				"build": {Name: "build", CheckRunID: 700, Status: "completed", Conclusion: "success", ObservedAt: "2026-09-25T10:00:00Z"},
 			},
 			Suites: map[string]Suite{
-				"9001": {ID: "9001", AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-09-25T10:00:00Z"},
+				"9001": {ID: "9001", AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-09-25T10:00:00Z", LatestRuns: countedNoRuns},
 			},
 			LastEventAt: last,
 			Generation:  3,

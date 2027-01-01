@@ -8,7 +8,8 @@ import type { GraphReferences, ReferenceTarget } from "../../../api/types";
 import { ListMoreControl } from "../../../components/ShowMore";
 import { pageInkText, pageQuietText, pressClearanceAbove } from "../../../theme/shell-classes";
 import { markdownClassName } from "../../refs/markdown-engine";
-import { EVENT_FRESH, referencesQuery, standsFailed } from "../../refs/reference-target";
+import { EVENT_FRESH, referencesQuery } from "../../refs/reference-queries";
+import { standsFailed } from "../../refs/reference-target";
 import { drawsEdge } from "../../refs/referenced-by-kinds";
 import { parseNodeReference, referenceHref } from "../../refs/routes";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "../details-error";
@@ -163,7 +164,7 @@ function ReferenceList({
   const pages = useListPages<HTMLUListElement>();
   return (
     <>
-      <ul className="mt-1 flex min-w-0 flex-col gap-0.5" ref={pages.list}>
+      <ul className="mt-1 flex min-w-0 flex-col gap-1" ref={pages.list}>
         {rows.slice(0, pages.drawn).map((row) => {
           const route = row.ref === undefined ? undefined : parseNodeReference(row.ref);
           const href = route === undefined ? undefined : referenceHref(route);

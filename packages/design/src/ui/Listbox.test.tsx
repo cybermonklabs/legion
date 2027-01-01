@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { type KeyboardEvent, useState } from "react";
-import { Button, Listbox, ListboxOption, ListboxRow, ListboxSearch } from "./index";
+import { Button, Listbox, ListboxGroup, ListboxOption, ListboxRow, ListboxSearch } from "./index";
 
 const ROWS = ["api", "docs", "web"];
 
@@ -153,6 +153,39 @@ test("a held option says so and its mark and words stay", () => {
   }
 });
 
+test("an option's shortcut stands at its end, is announced as its key and stays out of its name", () => {
+  const view = render(
+    <Listbox aria-label="Priority options">
+      <ListboxOption active={false} mark="check" selected={false}>
+        Unset
+      </ListboxOption>
+      <ListboxOption active={false} mark="check" selected={false} shortcut="0">
+        P0
+      </ListboxOption>
+      <ListboxOption active={false} detail="3" mark="check" selected={false} shortcut="1">
+        P1
+      </ListboxOption>
+      <ListboxOption active={false} aria-keyshortcuts="Alt+2" mark="check" selected={false}>
+        P2
+      </ListboxOption>
+    </Listbox>
+  );
+  try {
+    const keyed = screen.getByRole("option", { name: "P0" });
+    expect(keyed.getAttribute("aria-keyshortcuts")).toBe("0");
+    expect(keyed.lastElementChild?.textContent).toBe("0");
+    expect(screen.getByRole("option", { name: "Unset" }).hasAttribute("aria-keyshortcuts")).toBe(
+      false
+    );
+    expect(screen.getByRole("option", { name: "P1 3" }).lastElementChild?.textContent).toBe("31");
+    expect(screen.getByRole("option", { name: "P2" }).getAttribute("aria-keyshortcuts")).toBe(
+      "Alt+2"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a row that holds a button of its own is an option, and says which one is active", () => {
   render(
     <Listbox aria-label="References">
@@ -171,4 +204,32 @@ test("a row that holds a button of its own is an option, and says which one is a
   expect(second?.getAttribute("aria-selected")).toBe("false");
   expect(second?.hasAttribute("data-active")).toBe(false);
   expect(second?.getAttribute("aria-disabled")).toBe("true");
+});
+
+test("a grouped list names its groups, and a heading between them is no row", () => {
+  const view = render(
+    <Listbox aria-label="Search results" grouped>
+      <div aria-hidden="true" id="actions">
+        Actions
+      </div>
+      <ListboxGroup aria-labelledby="actions">
+        <ListboxRow active>Open issue</ListboxRow>
+      </ListboxGroup>
+      <ListboxGroup aria-label="Projects">
+        <ListboxRow active={false}>Core</ListboxRow>
+      </ListboxGroup>
+    </Listbox>
+  );
+  try {
+    const groups = screen.getAllByRole("group");
+    expect(groups).toHaveLength(2);
+    expect(screen.getByRole("group", { name: "Actions" })).toBe(groups[0] as HTMLElement);
+    expect(screen.getByRole("group", { name: "Projects" }).textContent).toBe("Core");
+    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual([
+      "Open issue",
+      "Core",
+    ]);
+  } finally {
+    view.unmount();
+  }
 });
