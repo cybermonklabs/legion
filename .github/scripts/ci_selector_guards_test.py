@@ -21,6 +21,8 @@ from pathlib import Path
 
 rules = json.loads(Path(__file__).with_name('bazel-rules.json').read_text())
 Path('query').write_text('\n'.join(sys.argv[1:]) + '\n')
+with Path('queries').open('a') as log:
+    log.write(json.dumps(sys.argv[1:]) + '\n')
 pool = re.search(r'set\(([^)]*)\)', sys.argv[-1])[1]
 for package in re.findall(r'//([^\s:]*):\*', pool):
     print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
@@ -1097,6 +1099,80 @@ class DroppedRequiredTest(RequiredFixture):
         self.comparison(root)
         removes = f'The change removes the package of //scripts:broker_role_inputs_test, {target}\n'
         self.assertIn(removes, self.select(removed, root, fails=True).stderr)
+
+
+class StoreCheckTest(RequiredFixture):
+    migrations = 'packages/daemon/internal/store/migrations'
+    check = 'packages/daemon/cmd/legion-store-check'
+    migration = migrations + '/20270101045242_outbox_first_reading.up.sql'
+    vets = ['//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e']
+
+    def setUp(self):
+        super().setUp()
+        for package in (self.migrations, self.check):
+            self.write(package + '/BUILD.bazel')
+        self.write('bazel', QUERY_BAZEL)
+        (self.root / 'bazel').chmod(0o755)
+
+    def shards(self, count, name='legion-store-check_test'):
+        numbered = (f'//{self.check}:{name}_shard_{number}' for number in range(2, count + 1))
+        return [f'//{self.check}:{name}', *numbered]
+
+    def rules(self, shards):
+        return {self.migrations: [['go_test', 'migrations_test', []]],
+                self.check: [['go_test', label.partition(':')[2], []] for label in shards] + [
+                    ['go_test', 'legion-store-check_image_test', []]]}
+
+    def selected(self, path, before, after, *, fails=False):
+        self.write('bazel-rules.json', json.dumps(self.rules(before)))
+        self.base = self.commit()
+        self.write('bazel-rules.json', json.dumps(self.rules(after)))
+        self.write(path, 'changed')
+        head = self.commit()
+        self.comparison('')
+        return self.select(head, fails=fails)
+
+    def test_only_a_change_of_the_daemon_store_or_its_migrations_selects_the_store_check(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        check = {f'//{self.check}:legion-store-check_test'}
+        for package, expected in (
+            (self.migrations, check), ('packages/daemon/internal/store', check),
+            ('packages/daemon/internal/store/noticelog', set()), ('packages/daemon/internal/record', set()),
+            ('packages/envoy/internal/dispatch/store/migrations', set()),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(expected, related({package}, {self.check: '100644'}, set(), False))
+
+    def test_only_a_suffix_that_the_go_test_macro_gives_a_shard_names_one(self):
+        public_test = runpy.run_path(str(SCRIPT))['public_test']
+        for label, test in (('//p:t_shard_2', '//p:t'), ('//p:t_shard_10', '//p:t'), ('//p:t_shard_38', '//p:t'),
+                            ('//p:t_shard_1', '//p:t_shard_1'), ('//p:t_shard_02', '//p:t_shard_02'),
+                            ('//p:t_shard_', '//p:t_shard_'), ('//p:t', '//p:t')):
+            with self.subTest(label=label):
+                self.assertEqual(test, public_test(label))
+
+    def test_a_new_migration_selects_each_shard_that_bazel_lists_at_the_head(self):
+        result = self.selected(self.migration, self.shards(3), self.shards(4))
+        self.assertEqual(sorted([*self.vets, f'//{self.migrations}:migrations_test', *self.shards(4)]),
+                         result.stdout.splitlines())
+
+    def test_a_migration_change_fails_when_the_store_check_is_gone(self):
+        result = self.selected(self.migration, self.shards(3), self.shards(3, 'store_check_test'), fails=True)
+        self.assertIn('Removed or renamed a required test that the selector names: '
+                      f'//{self.check}:legion-store-check_test', result.stderr)
+
+    def test_a_macro_change_compares_each_shard_of_the_store_check_and_runs_none(self):
+        result = self.selected('pkg/macros.bzl', self.shards(3), self.shards(2))
+        self.assertEqual(['//:gazelle_test'], result.stdout.splitlines())
+        self.assertIn(f'Removed or renamed required test: //{self.check}:legion-store-check_test_shard_3\n',
+                      result.stderr)
+        for workspace in (self.root, self.root / 'base'):
+            with self.subTest(workspace=workspace.name):
+                queries = [json.loads(line)[-1] for line in (workspace / 'queries').read_text().splitlines()]
+                small = [query for query in queries if 'attr(size, "^small$"' in query]
+                self.assertTrue(small, queries)
+                for query in small:
+                    self.assertIn(f'//{self.check}:*', query)
 
 
 class NativeVetTest(RequiredFixture):

@@ -149,6 +149,13 @@ FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
 ))}
 AGENT_SESSION = 'packages/daemon/internal/core/agentsession'
 AGENT_SESSION_LEAN = AGENT_SESSION + '/lean'
+# legion-store-check refuses a migration that it would apply to a store with data when its reviewed.json does not list
+# it with the sha256 of its SQL, as store.Migrations gives it, without the lines that begin with --. The migrations
+# package holds that SQL, and the store package changes the SQL of one and opens the store that the check reads, so a
+# change to either runs the check before the merge.
+STORE = 'packages/daemon/internal/store'
+STORE_INPUTS = {STORE, STORE + '/migrations'}
+STORE_CHECK = 'packages/daemon/cmd/legion-store-check'
 BROKER_REFERENCE_SOURCES = 'packages/envoy'
 BROKER_REFERENCE_PACKAGE = 'docs/site'
 GRANT = 'packages/envoy/natsgrant'
@@ -192,6 +199,7 @@ RELATED_TESTS = {
         API_DOCUMENT_READERS, MIGRATION_READERS, REMOVED_ROUTE_READERS))),
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
+    STORE_CHECK: {'legion-store-check_test'},
     DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
 }
 NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items() for name in names}
@@ -512,6 +520,8 @@ def related_targets(changed, definitions, script_tests, census):
     if changed & CLIENT_INPUTS or any(
             name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
         targets[CLIENT] = RELATED_TESTS[CLIENT]
+    if changed & STORE_INPUTS:
+        targets[STORE_CHECK] = RELATED_TESTS[STORE_CHECK]
     return labels_in(targets, definitions)
 
 
@@ -657,6 +667,13 @@ def route_tests(commit, definitions):
     return {entry['rule']['name'] for _, entry in rows}
 
 
+def public_test(label):
+    """The label of the test that label is a shard of, or label itself. A go_test with shards is <name>, which runs
+    shard 1, and <name>_shard_<n> from n = 2 (bazel/go/defs.bzl), so a selection that takes the test takes each
+    of its shards."""
+    return re.sub(r'_shard_(?:[2-9]|[1-9][0-9]+)$', '', label)
+
+
 def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in related}
@@ -691,7 +708,8 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = {tag for attr in rule.get('attribute', []) if attr['name'] == 'tags'
                     for tag in attr.get('stringListValue', [])}
-            if (package in changed or label in related or extra) and 'manual' not in tags:
+            named = label in related or public_test(label) in related
+            if (package in changed or named or extra) and 'manual' not in tags:
                 blocked = tags & {'requires-userns', 'requires-docker'} if mode == 'medium' else set()
                 if blocked:
                     skipped[label] = ', '.join(sorted(blocked))
@@ -1370,7 +1388,8 @@ def select(base, head, mode='required'):
         unlisted = related - labels - DEMOTION_EXCEPTIONS
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
-        labels.difference_update(guarded)
+        shards = {label for label in labels if public_test(label) in guarded} - related - reached
+        labels.difference_update(guarded, shards)
         if removed:
             labels.update(route_tests(head, new_tree))
         vet_native_modules(native, paths, status_pipe)
