@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,9 +64,15 @@ func TestTheListsCommandEndsWithTheStatusOfItsResult(t *testing.T) {
 	program, ended := file("program", "a server"), time.Now()
 	args := []string{"-clone-file", file("clone", "postgres://127.0.0.1:1/nowhere"), "-environment-file", file("environment", "DISPATCH_AGENT_TOKEN=a\nDISPATCH_FILE_SEARCH=all"), "-dir", dir,
 		"-head", "fill", "-skip-deletion", "-server", "original=" + program, "-server", "before=" + program, "-server", "fill=" + program}
+	sum := sha256.Sum256([]byte("a server"))
+	commit := hex.EncodeToString(sum[:20])
+	builds := onesource.Builds{onesource.Original: commit, onesource.BeforeThem: commit, onesource.Fill: commit}
 	for _, want := range []int{0, onesource.PartFailed, onesource.NotJudged} {
 		record := filepath.Join(dir, fmt.Sprint("record-", want))
-		half := onesource.Record{&onesource.Half{Ended: &ended}, &onesource.Half{Ended: &ended, Result: &onesource.Result{Exit: want, NotPassed: []string{"why"}}}}
+		half := onesource.Record{
+			&onesource.Half{Ended: &ended, Builds: builds, Wanted: []string{"-head fill"}},
+			&onesource.Half{Ended: &ended, Builds: builds, Head: onesource.Fill, Wanted: []string{"-head fill", "no part 3"}, Result: &onesource.Result{Exit: want, NotPassed: []string{"why"}}},
+		}
 		if err := onesource.InFile(record).Write(t.Context(), half); err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +174,7 @@ func TestEachFamilyAndEachRouteOfTheJudgesReportGetsAVerdict(t *testing.T) {
 	search := onesource.FamilyName("search", "write")
 	for took, missed := range map[float64][]string{0.02: {"p95 of " + search, "p99 of " + search}, 9: {"p95 of " + one, "p99 of " + one, "p95 of " + search, "p99 of " + search}} {
 		var judged, failed []string
-		for _, v := range onesource.JudgeRuns(hours(0.02), hours(took)) {
+		for _, v := range onesource.JudgeRuns(hours(0.02), hours(took), nil) {
 			if judged = append(judged, v.Number); !v.Pass {
 				failed = append(failed, v.Number)
 			}

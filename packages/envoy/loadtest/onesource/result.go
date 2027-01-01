@@ -17,9 +17,13 @@ type Result struct {
 	Broke         []string         `json:"broke,omitempty"`
 	Tried         []Tried          `json:"hours_that_do_not_count,omitempty"`
 	Light         []string         `json:"less_than_the_load_of_r1,omitempty"`
-	Trial         bool             `json:"a_trial,omitempty"`
-	OfATrial      []string         `json:"options_of_a_trial,omitempty"`
-	Late          []string         `json:"loads_not_ready,omitempty"`
+
+	Unsent    map[string]string `json:"routes_that_the_load_leaves_out,omitempty"`
+	NotFilled []string          `json:"steps_of_the_key_fill_that_the_program_ended,omitempty"`
+
+	Trial    bool     `json:"a_trial,omitempty"`
+	OfATrial []string `json:"options_of_a_trial,omitempty"`
+	Late     []string `json:"loads_not_ready,omitempty"`
 
 	PartThree       string          `json:"part_three"`
 	PartThreePassed bool            `json:"part_three_passed"`
@@ -31,9 +35,14 @@ type Result struct {
 	Uncompared      []string        `json:"without_a_compared_item,omitempty"`
 	Without         map[string]Word `json:"without_a_comparison,omitempty"`
 	Written         []Written       `json:"issues_of_the_writes,omitempty"`
-	LargestIssue    *Stand          `json:"largest_issue,omitempty"`
-	GoneIndexes     []string        `json:"gone_indexes,omitempty"`
-	GoneInPlans     []string        `json:"gone_in_plans,omitempty"`
+
+	Drift      map[string]Drift  `json:"beside_the_kept_statistics,omitempty"`
+	OtherStats []string          `json:"rounds_with_other_statistics,omitempty"`
+	Slowed     map[string]Slowed `json:"turns_beside_a_slow_machine,omitempty"`
+
+	LargestIssue *Stand   `json:"largest_issue,omitempty"`
+	GoneIndexes  []string `json:"gone_indexes,omitempty"`
+	GoneInPlans  []string `json:"gone_in_plans,omitempty"`
 
 	Control       string   `json:"control"`
 	ControlPassed bool     `json:"control_passed"`
@@ -91,6 +100,40 @@ func writtenOn(before, after []Item) (all []Written) {
 	return all
 }
 
+// Slowed is how often the fixed calculation found the machine slow beside the items of one build: Again are
+// the turns that do not count for it, and Waited those that had to wait.
+type Slowed struct {
+	Turns    int     `json:"turns"`
+	Again    int     `json:"again"`
+	Waited   int     `json:"waited"`
+	WaitedMs float64 `json:"waited_ms"`
+}
+
+func slowedIn(items []Item) (met Slowed) {
+	for _, item := range items {
+		for _, round := range item.Rounds {
+			met.Turns++
+			met.Again += len(round.BesideSlow)
+			if round.WaitedMs > 0 {
+				met.Waited++
+				met.WaitedMs += round.WaitedMs
+			}
+		}
+	}
+	return met
+}
+
+func (s Slowed) share() float64 { return float64(s.Again+s.Waited) / float64(max(1, s.Turns)) }
+
+func otherStatistics(all ...[]Item) (subjects []string) {
+	for _, item := range slices.Concat(all...) {
+		if slices.ContainsFunc(item.Rounds, func(round Round) bool { return round.Changed }) {
+			subjects = append(subjects, item.Subject)
+		}
+	}
+	return slices.Compact(slices.Sorted(slices.Values(subjects)))
+}
+
 // Fetched is how many of their answers the sessions get from a build, and how many sessions get fewer
 // than from the original build.
 type Fetched struct {
@@ -114,7 +157,12 @@ const (
 // Error gives the first reason.
 func (u Unmet) Error() string { return string(u.why) }
 
-const partMeasured = "measured"
+const (
+	partMeasured = "measured"
+
+	sideBefore = "before"
+	sideAfter  = "after"
+)
 
 func (r *Result) judge(options Options, head Build) {
 	r.NotPassed, r.Exit = nil, 0
@@ -153,6 +201,12 @@ func (r *Result) judge(options Options, head Build) {
 		add(NotJudged, "part 3 did not name a list without its indexes, so it does not count")
 		r.PartThreePassed = false
 	}
+	if len(r.OtherStats) > 0 {
+		add(NotJudged, "somebody read the statistics anew during a round of part 3, so the two builds did not run with the same ones")
+	}
+	if math.Abs(r.Slowed[sideBefore].share()-r.Slowed[sideAfter].share()) > tenth {
+		add(NotJudged, "one build of part 3 met a slow machine in clearly more turns than the other, and a person has to say whether its own work is the cause")
+	}
 	if len(r.Without) > 0 {
 		add(NotJudged, "a list has no comparison, and the result names it")
 	}
@@ -164,6 +218,12 @@ func (r *Result) judge(options Options, head Build) {
 	}
 	if options.WholeLoad && len(r.Light) > 0 {
 		add(NotJudged, "nobody knows that the load was that of R1")
+	}
+	if options.WholeLoad && slices.Contains(slices.Collect(maps.Values(r.Unsent)), "") {
+		add(NotJudged, "the load leaves out a route of which nobody has confirmed that it touches no table of ours")
+	}
+	if slices.ContainsFunc(slices.Collect(maps.Values(r.Aside)), dearerIn) {
+		add(NotJudged, "a statement that the sums leave out is new or got dearer, and a person has to decide")
 	}
 	r.OfATrial = options.OfATrial
 	if r.Trial = options.Trial; r.Trial {
@@ -231,8 +291,13 @@ func (r *run) judgeTwo(h *Half) {
 	}
 	head := r.head()
 	original, ours := first.counted(Original), h.counted(head)
+	answers, err := r.answers()
+	if err != nil {
+		r.log.Say("the answers of the run cannot be read", Failure("why", err))
+	}
+	judged := JudgeRuns(limited(r.log, original, r.options.NoLimits), limited(r.log, ours, r.options.NoLimits), answers.Confirmed)
 	result := &Result{
-		PartTwo: append(JudgeRuns(limited(r.log, original, r.options.NoLimits), limited(r.log, ours, r.options.NoLimits)), JudgeErrors(original, ours)...), PartThree: "it did not run", Control: "it did not run",
+		PartTwo: append(judged, JudgeErrors(original, ours)...), PartThree: "it did not run", Control: "it did not run", Unsent: map[string]string{}, NotFilled: r.options.NotFilled,
 		Warm:    map[Build][]Over{Original: overIn(first.Loads[loadOf(Original, 0)]), head: overIn(h.Loads[loadOf(head, 0)])},
 		Middles: map[Build]map[string]float64{}, Shares: map[Build]map[string]float64{}, Unshared: map[Build][]string{}, Worked: map[Build]Used{},
 	}
@@ -251,18 +316,17 @@ func (r *run) judgeTwo(h *Half) {
 	result.fetched(first.Answers[Original], h.Answers)
 	result.lacks(before, after)
 	result.PartTwo = append(result.PartTwo, r.byAge(h, result, original, ours, before, after)...)
-	answers, err := r.answers()
-	if err != nil {
-		r.log.Say("the answers of the run cannot be read", Failure("why", err))
-	}
-	result.PartTwo = confirmed(result.PartTwo, answers.Confirmed)
 	if result.Tried = slices.Clone(h.Tried); first != h {
 		result.Tried = slices.Concat(first.Tried, h.Tried)
 	}
 	for _, hour := range slices.Concat(original, ours) {
 		result.Light = append(result.Light, hour.Light...)
+		for _, route := range hour.LeftOut {
+			result.Unsent[route] = answers.Confirmed[route]
+		}
 	}
 	result.Light = slices.Compact(slices.Sorted(slices.Values(result.Light)))
+	plansAtStart(result.PartTwo, after)
 	result.Aside = leftOutOf(original, ours)
 	result.Uncompared = result.uncompared(before, nil)
 	result.holds(before, after)
@@ -288,10 +352,8 @@ func leftOutOf(original, head []Hour) map[string][]Pair {
 	all := map[string][]Pair{}
 	before, after := original[len(original)-1].Requests, head[len(head)-1].Requests
 	for name, taken := range after {
-		if was, known := before[name]; known {
-			if pairs := asideOf(sent{aside: was.Aside}, sent{aside: taken.Aside}); len(pairs) > 0 {
-				all[name] = pairs
-			}
+		if pairs := asideOf(sent{aside: before[name].Aside}, sent{aside: taken.Aside}); len(pairs) > 0 {
+			all[name] = pairs
 		}
 	}
 	return all
@@ -321,7 +383,7 @@ func (r *run) byAge(h *Half, result *Result, original, head []Hour, before, afte
 	for _, subject := range Fewer(result.same(before), result.same(after)) {
 		v := Verdict{Number: subject + ", for each row", By: byRows}
 		rowsBefore, rowsAfter := rowsEach(result.same(before), subject), rowsEach(result.same(after), subject)
-		one := requestsOf(original, head, subject)[0].each(rowsBefore, rowsAfter)
+		one := requestsOf(original, head, subject, nil)[0].each(rowsBefore, rowsAfter)
 		v.Pass, v.Requests = one.Pass, []Request{one}
 		if !v.Pass {
 			v.By = byBothSteps
@@ -430,6 +492,8 @@ func (r *run) judgeThree(h *Half) {
 	alone := result.uncompared(before, result.LeftOut)
 	result.Uncompared = slices.Compact(slices.Sorted(slices.Values(append(result.Uncompared, alone...))))
 	result.PartThree = partMeasured
+	result.Drift, result.OtherStats = h.Drift, otherStatistics(before, after)
+	result.Slowed = map[string]Slowed{sideBefore: slowedIn(before), sideAfter: slowedIn(after)}
 	if result.Written = writtenOn(before, after); h.Picks != nil {
 		result.LargestIssue = &h.Picks.Stock.Most
 	}
@@ -509,7 +573,14 @@ func (r *run) control(ctx context.Context, h *Half) error {
 		if h.Indexes[withoutThem], err = r.rig.Indexes(ctx); err != nil {
 			return err
 		}
-		if h.Items[withoutAlone], err = r.rig.Alone(ctx, serving, Pass{Only: []Word{ControlSubject, knownSessions}}); err != nil {
+		pass := Pass{Only: []Word{ControlSubject, knownSessions}, Sets: serving == Deletes}
+		if pass.Sets {
+			if err := r.sets(ctx, h, withoutAlone); err != nil {
+				return err
+			}
+			h.Result.Drift = h.Drift
+		}
+		if h.Items[withoutAlone], err = r.rig.Alone(ctx, serving, pass); err != nil {
 			return err
 		}
 		for _, item := range h.Items[withoutAlone] {
@@ -622,14 +693,29 @@ func (r *run) sayLoss(what Word, loss Loss) {
 	r.log.Say(what, Name("subject", Word(loss.Subject)), Placed("item", loss.Item), Name("why", loss.Why), Count("pages_before", loss.Before), Count("pages_after", loss.After),
 		Count("median_before_ms", loss.MedianBefore), Count("median_after_ms", loss.MedianAfter), Count("request_before_ms", loss.RequestBefore), Count("request_after_ms", loss.RequestAfter),
 		ID("grew_the_most", loss.Most.ID), Name("because", loss.Most.Why), Count("its_pages_before", loss.Most.Before), Count("its_pages_after", loss.Most.After),
-		Count("its_work_before_ms", loss.Most.WorkBefore), Count("its_work_after_ms", loss.Most.WorkAfter))
+		Count("its_work_before_ms", loss.Most.WorkBefore), Count("its_work_after_ms", loss.Most.WorkAfter), Count("set", loss.Set))
+	if loss.Most.PlanBefore != loss.Most.PlanAfter {
+		r.log.Say("the plans of the statement that grew the most", Name("subject", Word(loss.Subject)), Placed("item", loss.Item), ID("statement", loss.Most.ID),
+			Name("before", Word(loss.Most.PlanBefore)), Name("after", Word(loss.Most.PlanAfter)))
+	}
 	for _, side := range []struct {
 		name   Word
 		rounds []Round
 	}{{"before", loss.RoundsBefore}, {"after", loss.RoundsAfter}} {
 		for i, round := range side.rounds {
-			r.log.Say("a round of this item", Name("subject", Word(loss.Subject)), Placed("item", loss.Item), Name("side", side.name), Count("round", i+1), Count("runs", round.Runs), Count("pages", round.Pages),
-				Count("median_ms", round.Median), Count("request_ms", round.Request), Count("calculation_before_ms", round.Fixed[0]), Count("calculation_after_ms", round.Fixed[1]))
+			fields := []Field{Name("subject", Word(loss.Subject)), Placed("item", loss.Item), Name("side", side.name), Count("round", i+1), Count("runs", round.Runs), Count("pages", round.Pages),
+				Count("median_ms", round.Median), Count("request_ms", round.Request), Count("calculation_before_ms", round.Fixed[0]), Count("calculation_after_ms", round.Fixed[1])}
+			if len(round.BesideSlow) > 0 || round.WaitedMs > 0 {
+				fields = append(fields, Count("turns_that_do_not_count", len(round.BesideSlow)), Count("waited_ms", round.WaitedMs))
+			}
+			if round.Set > 0 {
+				fields = append(fields, Count("set", round.Set), Yes("statistics_changed", round.Changed))
+			}
+			r.log.Say("a round of this item", fields...)
+			for _, slow := range round.BesideSlow {
+				r.log.Say("a turn that does not count, since the fixed calculation after it was slow", Name("subject", Word(loss.Subject)), Placed("item", loss.Item), Name("side", side.name), Count("round", i+1),
+					Count("pages", slow.Pages), Count("median_ms", slow.Median), Count("request_ms", slow.Request), Count("calculation_before_ms", slow.Fixed[0]), Count("calculation_after_ms", slow.Fixed[1]))
+			}
 		}
 	}
 }
@@ -668,6 +754,16 @@ func (r *run) sayPartTwo(result *Result) {
 	}
 	for _, name := range result.Light {
 		r.log.Say("the load was less than that of R1 in an hour that counts, or nobody knows it", Name("measure", Word(name)))
+	}
+	for _, route := range slices.Sorted(maps.Keys(result.Unsent)) {
+		r.log.Say("the load leaves this route out in an hour that counts", Name("route", Word(route)), Yes("a_person_has_confirmed_it", result.Unsent[route] != ""))
+	}
+	for _, name := range slices.Sorted(maps.Keys(result.Aside)) {
+		for _, pair := range result.Aside[name] {
+			if pair.dearer() {
+				r.log.pair("a statement that the sums leave out is new or got dearer", Word(name), pair)
+			}
+		}
 	}
 	for _, name := range result.Late {
 		r.log.Say("a load was not ready in time and got a second try", Name("hour", Word(name)))
@@ -721,6 +817,9 @@ func (r *run) sayEnd(h *Half) {
 		if h.Waits[build].Unknown {
 			r.log.Say("nobody knows how long a write waited beside this rollout, since it broke off", Name("build", Word(build)))
 		}
+	}
+	for _, step := range result.NotFilled {
+		r.log.Say("nobody filled the stored keys of this step, since the program was told to end it", Name("step", nameOf(step)))
 	}
 	r.log.Say("the second half is measured", Yes("part_two_passed", result.PartTwoPassed), Name("part_three", Word(result.PartThree)),
 		Yes("part_three_passed", result.PartThreePassed), Name("control", Word(result.Control)), Yes("control_passed", result.ControlPassed), Count("hours", result.Hours),

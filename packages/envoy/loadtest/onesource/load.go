@@ -29,7 +29,8 @@ type Window struct {
 
 // Judged is what loadgen judge says of one hour. Unlike are the measures by which the load was another
 // one than it was to be, Light those by which it was less than that of R1 where nobody asked for that,
-// and Besides those that this program does not judge and that did not pass.
+// and Besides those that this program does not judge and that did not pass. LeftOut are the routes that
+// the load does not send and that so few requests ask for that the judge gives them no verdict.
 type Judged struct {
 	Window     Window              `json:"window"`
 	Commit     string              `json:"commit,omitempty"`
@@ -42,6 +43,7 @@ type Judged struct {
 	Unread     []string            `json:"unread,omitempty"`
 	Unlike     []string            `json:"unlike,omitempty"`
 	Light      []string            `json:"light,omitempty"`
+	LeftOut    []string            `json:"left_out,omitempty"`
 	Besides    []string            `json:"besides,omitempty"`
 	Processors map[string]*float64 `json:"processors"`
 
@@ -63,6 +65,7 @@ const (
 	noRequest Word = "the hour held no request of it"
 	byStandIn Word = "a part of the load that stands in for another service can have made it"
 	noLimit   Word = "the judge gives it no limit"
+	notInLoad Word = "the load leaves out every route of it"
 )
 
 const (
@@ -82,10 +85,12 @@ var (
 	routeMeasure     = regexp.MustCompile(`\Aroute\.((?:GET|POST|PUT|PATCH|DELETE) /[A-Za-z0-9/_{}.:-]*)\.(p50|p95|p99|5xx_rate)\z`)
 	ofOneOfThem      = regexp.MustCompile(`\A(?:family|route)\..*\.(?:p50|p95|p99|5xx_rate)\z`)
 	entryMeasure     = regexp.MustCompile(`\Areplay\.((?:GET|POST|PUT|PATCH|DELETE) /[A-Za-z0-9/_{}.:-]*)(?:[? ].*)?\.answered\z`)
+	loadedMeasure    = regexp.MustCompile(`\Aload\.route\.((?:GET|POST|PUT|PATCH|DELETE) /[A-Za-z0-9/_{}.:-]*)\z`)
 	plainMeasure     = regexp.MustCompile(`\A[a-z0-9_]+(\.[a-z0-9_]+)*`)
 	processorMeasure = map[string]string{"db.cpu.p95_1m": "p95", "db.cpu.max_1m": "max"}
 	passes           = []string{passedByName, "pass, not yet explained: lighter than production", "accepted_exception"}
 	ofTheLoad        = []string{sentOfAll, "load.share", "load.one_project"}
+	unmeasuredByName = "unmeasured"
 	gaveAVerdict     = []int{1, 2}
 )
 
@@ -234,6 +239,10 @@ func ReadJudged(raw []byte) (Judged, error) {
 		if slices.Contains(passes, m.State) {
 			continue
 		}
+		if found := loadedMeasure.FindStringSubmatch(m.ID); found != nil && !m.Gated && m.State == unmeasuredByName {
+			judged.LeftOut = append(judged.LeftOut, found[1])
+			continue
+		}
 		name, ofLoad := plainMeasure.FindString(m.ID), strings.HasPrefix(m.ID, "load.")
 		switch {
 		case ofLoad && (m.Gated || slices.Contains(ofTheLoad, m.ID)):
@@ -271,7 +280,7 @@ func (w Window) is(other Window) bool {
 func (h *Hour) With(log *Log, judged Judged, family func(method, path string) Route) {
 	h.Numbers, h.Unread, h.Errors = append(judged.Numbers, h.Numbers...), append(h.Unread, judged.Unread...), judged.Errors
 	h.Sent, h.Asked, h.Families = judged.Sent, judged.Asked, map[string]string{}
-	h.Ungated, h.Failures, h.Light = judged.Ungated, judged.Failures, judged.Light
+	h.Ungated, h.Failures, h.Light, h.LeftOut = slices.Clone(judged.Ungated), judged.Failures, judged.Light, judged.LeftOut
 	if len(judged.Numbers) > 0 && !judged.Window.is(Window{From: h.From, To: h.To}) {
 		log.Say(anotherHour, At("from", judged.Window.From), At("to", judged.Window.To), At("the_hour_from", h.From), At("the_hour_to", h.To))
 		h.Broken = cmp.Or(h.Broken, string(anotherHour))
@@ -279,6 +288,12 @@ func (h *Hour) With(log *Log, judged Judged, family func(method, path string) Ro
 	for name := range judged.Asked {
 		if method, path, two := strings.Cut(name, " "); two && family != nil {
 			h.Families[name] = family(method, path).Family
+		}
+	}
+	for _, name := range judged.LeftOut {
+		log.Say("the load leaves this route out", Name("route", Word(name)))
+		if method, path, two := strings.Cut(name, " "); two && family != nil {
+			h.unheard(family(method, path).Family)
 		}
 	}
 	if h.Middle == nil {
@@ -292,7 +307,7 @@ func (h *Hour) With(log *Log, judged Judged, family func(method, path string) Ro
 	for _, name := range judged.Light {
 		log.Say("the load was less than that of R1, or nobody knows it", Name("measure", Word(name)))
 	}
-	for _, one := range judged.Ungated {
+	for _, one := range h.Ungated {
 		log.Say("the judge does not hold this number to its limit", Name("number", Word(one.Name)), Name("why", one.Why))
 	}
 	for _, name := range judged.Besides {
@@ -311,6 +326,21 @@ func (h *Hour) With(log *Log, judged Judged, family func(method, path string) Ro
 			log.Say("the database's processors in this hour", Name("of_the_minutes", Word(which)), Count("share", *share))
 		} else {
 			log.Say("nobody read the database's processors in this hour", Name("of_the_minutes", Word(which)))
+		}
+	}
+}
+
+func (h *Hour) unheard(subject string) {
+	all := slices.Clone(h.Unread)
+	for _, n := range h.Numbers {
+		all = append(all, n.Name)
+	}
+	for _, one := range h.Ungated {
+		all = append(all, one.Name)
+	}
+	for _, which := range []string{"p95", "p99"} {
+		if name := which + " of " + subject; subject != "" && !slices.ContainsFunc(all, func(one string) bool { return strings.HasSuffix(one, " of "+subject) }) {
+			h.Ungated = append(h.Ungated, Ungated{Name: name, Subject: subject, Why: notInLoad})
 		}
 	}
 }

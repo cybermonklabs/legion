@@ -22,6 +22,7 @@ type Here struct {
 	Indexed  time.Duration
 
 	CloseRepair bool
+	NotFilled   []string
 
 	serving *Serving
 	build   Build
@@ -68,6 +69,11 @@ func (h *Here) Fair(ctx context.Context) error {
 func (h *Here) Repair(ctx context.Context, file string) (changed map[string]int64, err error) {
 	err = h.on(ctx, func(db *pgx.Conn) error { changed, err = repair(ctx, h.Log, db, file); return err })
 	return changed, err
+}
+
+// Shut takes from everybody what a restore leaves open.
+func (h *Here) Shut(ctx context.Context) error {
+	return h.on(ctx, func(db *pgx.Conn) error { return h.Restored.Shut(ctx, h.Log, db) })
 }
 
 // Now is the transaction that the database is at.
@@ -132,13 +138,22 @@ func (h *Here) start(ctx context.Context, build Build) (err error) {
 }
 
 func (h *Here) index(ctx context.Context, log *Log, db *pgx.Conn) error {
-	if err := Searched(ctx, log, db, searchedStill, searchedEvery); err != nil {
+	looked := time.Now().Add(workerLooks)
+	owing := func(context.Context) ([]string, error) {
+		return SearchesOwed([][][]byte{h.serving.said(searchIndexes)}, looked, time.Now()), nil
+	}
+	if err := quietAfterTheFill(ctx, log, db, h.NotFilled, func(ctx context.Context) error { return h.Migrate(ctx, h.build) }, func() error {
+		if err := Searched(ctx, log, db, searchedStill, searchedEvery); err != nil {
+			return err
+		}
+		if err := Indexed(ctx, log, db, IndexWait{Still: indexedStill, Most: indexedMost, Repair: h.Indexed, Every: searchedEvery, Close: h.CloseRepair}); err != nil {
+			return err
+		}
+		return Built(ctx, log, db, builtStill, searchedEvery, owing)
+	}); err != nil {
 		return err
 	}
-	if err := Indexed(ctx, log, db, IndexWait{Still: indexedStill, Most: indexedMost, Repair: h.Indexed, Every: searchedEvery, Close: h.CloseRepair}); err != nil {
-		return err
-	}
-	return Built(ctx, log, db, builtStill, searchedEvery)
+	return log.searches(ctx, db)
 }
 
 // Alone stops the servers first: a worker would add its own pages to those of a write.
@@ -218,6 +233,22 @@ func (h *Here) Settle(ctx context.Context) error {
 // Analyze reads the statistics anew.
 func (h *Here) Analyze(ctx context.Context, vacuum bool) error {
 	return h.on(ctx, func(db *pgx.Conn) error { return Freshen(ctx, db, vacuum) })
+}
+
+// Keep keeps the statistics in the clone, as they are at its start or one set for each round of part 3.
+func (h *Here) Keep(ctx context.Context, sets bool) error {
+	return h.on(ctx, func(db *pgx.Conn) error {
+		if sets {
+			return KeepSets(ctx, db)
+		}
+		return KeepStart(ctx, db)
+	})
+}
+
+// Drift says what the clone has otherwise than the kept statistics.
+func (h *Here) Drift(ctx context.Context) (drift Drift, err error) {
+	err = h.on(ctx, func(db *pgx.Conn) error { drift, err = DriftFrom(ctx, db); return err })
+	return drift, err
 }
 
 // Free ends each statement that an earlier try left behind. Nobody else works on the clone once its

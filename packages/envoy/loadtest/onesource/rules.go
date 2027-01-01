@@ -79,6 +79,7 @@ type Hour struct {
 	Fives      map[string][]float64            `json:"fives,omitempty"`
 	Unread     []string                        `json:"unread,omitempty"`
 	Ungated    []Ungated                       `json:"ungated,omitempty"`
+	LeftOut    []string                        `json:"routes_that_the_load_leaves_out,omitempty"`
 	Errors     []Number                        `json:"errors,omitempty"`
 	Failures   map[string]int64                `json:"failures,omitempty"`
 	Light      []string                        `json:"less_than_the_load_of_r1,omitempty"`
@@ -152,14 +153,14 @@ const (
 	byErrorsBefore Word = "both builds miss this limit, and nothing allows that: a person decides by the two shares and the kinds of errors"
 	byNothing      Word = "not each of the three runs gives a value for it"
 	byNobody       Word = "no run measured it"
-	byNobodyYet    Word = "the original build misses this limit, and the program cannot send the family's requests alone: a person decides by the statements that got dearer"
+	byNobodyYet    Word = "the original build misses this limit, and the program cannot send nine tenths of its requests alone: a person decides by the statements that got dearer"
 	byUncounted    Word = "the original build misses this limit, and nobody knows what each statement of the head's request takes: a person decides"
 	byNoStatement  Word = "the original build misses this limit, and no statement is known for it"
 	byAside        Word = "the original build misses this limit, and a statement that the sums leave out got dearer by over a tenth: a person decides"
 	byAlone        Word = "no run is held to this limit, so what the statements of one request take together where it runs alone"
 	byNobodySends  Word = "no run is held to this limit, and the program cannot send nine tenths of its requests alone: a person decides"
 	byOverBesides  Word = "no run is held to this limit, and the head is over it where the original build is not: a person decides"
-	byConfirmed    Word = "no run asked for it, and a person has confirmed before that it touches no table of ours"
+	byConfirmed    Word = "no run can judge it, and a person has confirmed before that it touches no table of ours"
 	fiveMinutes         = 5
 	countedRuns         = 3
 )
@@ -168,7 +169,10 @@ const (
 // where the original build's median misses that limit too, one request of the head may take at most a
 // tenth more of the database than one of the original build. So may one of a family or a route that an
 // hour does not hold to its limit, because no request of it came or another service was not the real one.
-func JudgeRuns(original, head []Hour) []Verdict {
+// Where the program can send less than nine tenths of its requests alone, a person decides, since many
+// cheap calls can hide a dear one. Confirmed gives for a family or a route the place where a person has
+// said before that it touches no table of ours.
+func JudgeRuns(original, head []Hour, confirmed map[string]string) []Verdict {
 	out := unmeasured(slices.Concat(original, head))
 	loose := ungatedIn(slices.Concat(head, original))
 	for _, n := range everyNumber(slices.Concat(head, original)) {
@@ -185,12 +189,12 @@ func JudgeRuns(original, head []Hour) []Verdict {
 		case before <= n.Limit:
 			v.By = byLimit
 		default:
-			v = v.by(byRequest, requestsOf(original, head, n.Subject))
+			v = v.by(byRequest, requestsOf(original, head, n.Subject, confirmed)).confirmed(confirmed[n.Subject])
 		}
 		out = append(out, v)
 	}
 	for _, one := range loose {
-		out = append(out, ofUngated(original, head, one))
+		out = append(out, ofUngated(original, head, one, confirmed).confirmed(confirmed[one.Subject]))
 	}
 	return out
 }
@@ -201,12 +205,20 @@ func (v Verdict) by(rule Word, requests []Request) Verdict {
 	switch last := len(requests) - 1; {
 	case last < 0:
 		v.By = byNoStatement
-	case !v.Pass && requests[last].Of == wholeDatabase:
-		v.By, v.Open = byNobodyYet, true
+	case requests[last].Of == wholeDatabase:
+		v.By, v.Pass, v.Open = byNobodyYet, false, true
 	case !v.Pass && requests[last].Uncounted:
 		v.By, v.Open = byUncounted, true
 	case v.Pass && slices.ContainsFunc(requests, Request.dearerAside):
 		v.By, v.Pass, v.Open = byAside, false, true
+	}
+	return v
+}
+
+func (v Verdict) confirmed(where string) Verdict {
+	dearer := slices.ContainsFunc(v.Requests, func(r Request) bool { return !r.Pass && r.Of != wholeDatabase })
+	if where != "" && (v.By == byNobodySends || v.By == byNobodyYet) && !dearer {
+		v.By, v.Pass, v.Open, v.Confirmed = byConfirmed, true, false, where
 	}
 	return v
 }
@@ -223,13 +235,13 @@ func ungatedIn(hours []Hour) (all []Ungated) {
 	return all
 }
 
-func ofUngated(original, head []Hour, one Ungated) Verdict {
+func ofUngated(original, head []Hour, one Ungated, confirmed map[string]string) Verdict {
 	before, after := anyOf(original, one.Name), anyOf(head, one.Name)
 	v := Verdict{Number: one.Name, Limit: one.Limit, Original: Median(before), Head: Median(after), By: byNobodySends, Why: one.Why, Open: true}
 	if len(original) == 0 || len(head) == 0 {
 		return v
 	}
-	request, known := requestOf(original, head, one.Subject)
+	request, known := requestOf(original, head, one.Subject, confirmed)
 	if !known {
 		return v
 	}
@@ -256,17 +268,6 @@ func anyOf(hours []Hour, name string) (values []float64) {
 		}
 	}
 	return values
-}
-
-func confirmed(verdicts []Verdict, by map[string]string) []Verdict {
-	verdicts = slices.Clone(verdicts)
-	for i, v := range verdicts {
-		_, subject, _ := strings.Cut(v.Number, " of ")
-		if said := by[subject]; said != "" && v.By == byNobodySends && v.Why == noRequest {
-			verdicts[i].By, verdicts[i].Pass, verdicts[i].Open, verdicts[i].Confirmed = byConfirmed, true, false, said
-		}
-	}
-	return verdicts
 }
 
 func sentFor(hours []Hour, number string) (sent int64) {
@@ -309,7 +310,7 @@ func limited(log *Log, hours []Hour, no bool) []Hour {
 
 // JudgeStored judges hours that are stored already, those of one build against those of another.
 func JudgeStored(log *Log, original, head []Hour, noLimits bool) error {
-	verdicts := append(JudgeRuns(limited(log, original, noLimits), limited(log, head, noLimits)), JudgeErrors(original, head)...)
+	verdicts := append(JudgeRuns(limited(log, original, noLimits), limited(log, head, noLimits), nil), JudgeErrors(original, head)...)
 	log.verdicts(verdicts)
 	whole := len(original) == countedRuns && len(head) == countedRuns && len(judged(verdicts)) > 0
 	log.Say("the stored hours are judged", Yes("pass", whole && passed(verdicts)), Name("it_is", "no verdict of part 2, whose hours that broke off nobody looks at here"), Count("hours_of_the_original", len(original)), Count("hours_of_the_head", len(head)), Count("numbers", len(judged(verdicts))))
@@ -468,7 +469,9 @@ type Met struct {
 
 // Item is one list or write alone, for one of its items. None says why nobody can compare the list, which
 // then has no other item and no measurement. More is how many of its runs belong to the rounds that it got
-// because an earlier pass named it. Stands are the issues on which a write ran, as they were before its first run.
+// because an earlier pass named it. Sets is what its rounds found with each kept set of statistics. Otherwise is
+// for each statement the plan that it would run with the statistics of the clone's start, where that is another
+// one; without it, nobody asked. Stands are the issues on which a write ran, as they were before its first run.
 type Item struct {
 	Subject string          `json:"subject"`
 	Item    string          `json:"item"`
@@ -488,6 +491,9 @@ type Item struct {
 	None    Word            `json:"none,omitempty"`
 	Rounds  []Round         `json:"rounds,omitempty"`
 	More    int             `json:"more_runs,omitempty"`
+	Sets    map[int]Item    `json:"sets,omitempty"`
+
+	Otherwise map[string]string `json:"with_the_statistics_of_the_start"`
 }
 
 func (i Item) each() map[string]Sends {
@@ -534,6 +540,9 @@ func grown(before, after Item, by func(Sends) float64) (most Grown) {
 			most = Grown{ID: id, Why: differ(one, other, there, true)}
 			most.Before, most.WorkBefore = one.takes()
 			most.After, most.WorkAfter = other.takes()
+			if !samePlans(one.Plans, other.Plans) {
+				most.PlanBefore, most.PlanAfter = strings.Join(one.Plans, "; "), strings.Join(other.Plans, "; ")
+			}
 		}
 	}
 	return most
@@ -547,6 +556,8 @@ type Grown struct {
 	After      float64 `json:"after"`
 	WorkBefore float64 `json:"work_before_ms"`
 	WorkAfter  float64 `json:"work_after_ms"`
+	PlanBefore string  `json:"plan_before,omitempty"`
+	PlanAfter  string  `json:"plan_after,omitempty"`
 }
 
 // Loss is an item that is slower or reads more with the later build.
@@ -554,6 +565,7 @@ type Loss struct {
 	Subject       string  `json:"subject"`
 	Item          string  `json:"item"`
 	Why           Word    `json:"why"`
+	Set           int     `json:"set,omitempty"`
 	Before        float64 `json:"before"`
 	After         float64 `json:"after"`
 	MedianBefore  float64 `json:"median_before_ms"`
@@ -591,7 +603,7 @@ const (
 )
 
 // Compare gives each item that reads over a tenth and over ten pages more with the later build, or
-// whose median is over a tenth and over 5 ms longer. An item for which the two builds return another
+// does so with any one of the kept sets of statistics where both builds ran with them, or whose median is over a tenth and over 5 ms longer. An item for which the two builds return another
 // number of rows is no comparison: it is left out, for somebody to say why. A statement that counts for a
 // write in one of the two counts in both.
 func Compare(before, after []Item) (found Comparison) {
@@ -636,8 +648,7 @@ func Compare(before, after []Item) (found Comparison) {
 		switch {
 		case a.Runs == 0 || b.Runs == 0:
 			loss.Why = missing
-		case a.Pages > (1+tenth)*b.Pages && a.Pages > b.Pages+pagesMargin:
-			loss.Why = morePages
+		case readsMore(&loss, b, a, pages):
 		case longerThan(b.Median, a.Median):
 			loss.Why, loss.Most = longer, grown(b, a, func(s Sends) float64 { _, work := s.takes(); return work })
 		case a.Write && longerThan(b.Request, a.Request):
@@ -650,6 +661,25 @@ func Compare(before, after []Item) (found Comparison) {
 		found.Losses = append(found.Losses, loss)
 	}
 	return found
+}
+
+func readsMore(loss *Loss, before, after Item, pages func(Sends) float64) (more bool) {
+	if len(before.Sets) == 0 || len(after.Sets) == 0 {
+		loss.Why = morePages
+		return morePagesThan(before, after)
+	}
+	for _, set := range slices.Sorted(maps.Keys(after.Sets)) {
+		was, both := before.Sets[set]
+		is := after.Sets[set]
+		if was, is = was.beside(is), is.beside(was); both && morePagesThan(was, is) && (!more || is.Pages-was.Pages > loss.After-loss.Before) {
+			loss.Why, loss.Set, loss.Before, loss.After, loss.Most, more = morePages, set, was.Pages, is.Pages, grown(was, is, pages), true
+		}
+	}
+	return more
+}
+
+func morePagesThan(before, after Item) bool {
+	return after.Pages > (1+tenth)*before.Pages && after.Pages > before.Pages+pagesMargin
 }
 
 func uncompared(all, kept []Item, left []Loss) (out []string) {

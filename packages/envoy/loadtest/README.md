@@ -971,6 +971,11 @@ What stands behind the script's name goes to the program.
 `loadgen seeded-copy` writes the *copy.json* and the credentials that such a load needs, since `loadgen copy` multiplies no database on the same machine.
 `loadgen one-source-lists -h` gives its inputs.
 
+`bridge` is a build between `original` and `before`, for a `before` that no longer holds the migrations of `main` that `original` lacks: each copy meets it on its way, its worker builds the indexes that it owes, and nobody measures it.
+`-rights-file` with `-rights-sha256` names a file with one `revoke` or `grant` on a function in each line, for a copy that came from a restore without rights.
+The run carries out each line before its first server and passes over a function that is not there.
+It ends where another line fails, and where everybody may still run a function that the file closes.
+
 It ends with 0 only if each part passed.
 It ends with 3 where a part failed, and with 4 where no part failed and something was not judged, such as part 3 without hours left or an item with fewer than 30 runs.
 Another error ends it with 1.
@@ -1014,6 +1019,24 @@ The time of the database's processors holds all of it.
 A machine can be slow for some minutes, and the items that it meets then are not slower for it.
 So the items that run alone run in rounds: ten runs of each list and each write, then ten of each again, three times for `-runs 30`.
 The median of all runs counts, and the record keeps each round, with the time of the fixed calculation before and after it.
+That calculation runs right before and right after the turn of each item.
+Where it is over a tenth slower than at its best, a turn waits for a calm machine, in all at most 15 minutes for one pass.
+A list whose turn ended beside a slow machine has another one, at most two times.
+The calculation alone decides that, and the record keeps the turn that does not count.
+A write has no second turn, since it would write more than the other build did.
+
+Where two indexes are equally cheap, the sample that `analyze` took of a table decides which one the database uses.
+No build is the cause of that, and two runs of one build can differ by it.
+So part 3 measures both heads with the same statistics.
+Before the first of them, the program runs `analyze` three times and keeps what it found each time in the schema `kept_statistics` of the copy itself: statistics hold frequent values of each column, so they go into no file and no log.
+Round 1 of each head runs with the first set, round 2 with the second one and round 3 with the third one, and so do the rounds of an item that is named.
+Autovacuum leaves the tables alone meanwhile.
+Each restore also changes the row of each table in `pg_class`, which makes the open connections of a server plan anew.
+The pages are compared set by set: an item fails where it reads over a tenth and over ten pages more with one of them.
+Where the later build deletes a column, a table or an index, nothing comes back for it, and the run ends where anything else is missing.
+The result names what has gone and each index that only the later build has.
+A round after which the statistics are not those of its set is for a person.
+For part 2 the copy keeps its statistics from before its first server, and where a statement runs another plan in the later build, the result says which plan those would have given.
 
 Part 3 compares the head right before the deletion with the build that deletes.
 An item fails that reads over a tenth and over ten pages more, or whose median is over a tenth and over 5 ms longer.
@@ -1036,11 +1059,21 @@ Before anybody measures or reads, each build gives each old question, comment an
 The program waits for that, and stops once the rows that wait have not fallen for ten minutes, or after four hours.
 A build can also write the windows of the meanings again, once for its release.
 `one-source-lists` waits for the end of that too, at most `-index-within`, since it would work beside each measurement.
+A migration or a newer server can also open steps of the fill of the stored keys again, mostly with a pause, and `-check-complete` then refuses the copy.
+So after each start with a worker the program ends that pause, at full pace, and waits until every step has ended.
+It waits first until the servers are of one build, since the fill stops itself beside an older one.
+It ends the run where the fill has stopped itself, or where no step moves for 15 minutes.
+A copy whose rows have no keys keeps its pause.
+`-step-not-filled` names a step that the program counts as ended, for a table that is too large to fill in the hours of a clone, and the result names it.
 `values-kept` does not wait: it compares no window, and says so.
 `migrate` only notes an index of a large table, and the worker builds it after its start.
 `one-source-lists` waits until each index that *index_build_declarations* names stands and is valid, before any `vacuum` and before it measures.
 Every five minutes its log says how many are missing and which one is being built, and at the end how long the worker took for each.
 It stops once no index build has moved and no index has come for 15 minutes.
+Another job of the worker builds the indexes of `search_items`, and only the build itself knows which ones it wants.
+So the program reads the worker's log: it waits from the line that says that the worker builds them to the line that says that they stand.
+A worker that says nothing within a minute of its start has none to build.
+An hour or a measurement alone in which an index of a table came, went or changed does not count, and runs again.
 
 Before its first request, the load reads from the copy which items it may use, for each hour anew.
 That may take `-load-ready-within`, 30 minutes.

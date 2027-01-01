@@ -3,6 +3,7 @@ package onesource_test
 import (
 	"bytes"
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +42,27 @@ func TestTheComparisonNamesTheColumnsThatLeftTheGraphAndNoValue(t *testing.T) {
 	}
 	if rows, err := onesource.StillGoing(ctx, conn); err != nil || rows != 0 {
 		t.Errorf("%d short answers, %v", rows, err)
+	}
+}
+
+func TestTheNextBuildWaitsForWhatAnOlderOneLeavesToItsWorker(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	mustExec(t, conn, `drop table if exists public.moved_posts_copy; drop table if exists public.index_build_declarations cascade`)
+	for _, c := range []struct {
+		name, sql string
+		want      []string
+	}{
+		{"a build that knows neither", `select`, nil},
+		{"it copies the old messages", `create table public.moved_posts_copy (step int, done boolean not null)`, []string{"the copying of the old messages"}},
+		{"it declares an index that stands", `create table public.index_build_declarations (schema text, table_name text, index_name text); create index going_runs_own on public.going_runs (id); insert into public.index_build_declarations values ('public', 'going_runs', 'going_runs_own')`, []string{"the copying of the old messages"}},
+		{"it owes one more", `insert into public.index_build_declarations values ('public', 'going_runs', 'going_runs_owed')`, []string{"the copying of the old messages", "the building of indexes"}},
+		{"it copies nothing, and owes the index", `drop table public.moved_posts_copy`, []string{"the building of indexes"}},
+	} {
+		mustExec(t, conn, c.sql)
+		if got, err := onesource.Owed(context.Background(), conn); err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, %v; want %q", c.name, got, err, c.want)
+		}
 	}
 }
 

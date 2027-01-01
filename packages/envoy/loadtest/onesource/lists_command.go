@@ -44,6 +44,7 @@ func (p *places) Set(value string) error {
 type serversInputs struct {
 	servers, unknown        places
 	environment, token, dir string
+	rights, rightsSum       string
 	deferred, settle        time.Duration
 }
 
@@ -53,6 +54,8 @@ func (in *serversInputs) flags(fs *flag.FlagSet, servers string) {
 	fs.StringVar(&in.environment, "environment-file", "", "a file with the environment of every server, one NAME=value on each line, without its database, its address and its roles (required)")
 	fs.StringVar(&in.token, "agent-token-file", "", "a file with the token by which agents sign in; without it the token is the one of -environment-file")
 	fs.StringVar(&in.dir, "dir", "", "a directory for the logs of the servers and the records of each five minutes; both stay there (required)")
+	fs.StringVar(&in.rights, "rights-file", "", "a file with one revoke or grant on a function in each line, for a database that came from a restore without rights: the run carries out each line before the first server, passes over a function that is not there, and stops where everybody may still run one that the file closes")
+	fs.StringVar(&in.rightsSum, "rights-sha256", "", "the SHA-256 of -rights-file")
 	fs.DurationVar(&in.deferred, "deferred-within", 20*time.Second, "how long after its first answer a server may take to say that it leaves the old versions of documents alone")
 	fs.DurationVar(&in.settle, "settle-within", 4*time.Hour, "how long the last release before pull request 3 may take to copy the old messages")
 }
@@ -76,12 +79,12 @@ type listsInputs struct {
 	expected                             Expected
 	line                                 string
 	logs, minutes                        places
-	stored                               places
+	stored, notFilled                    places
 	answers                              string
 }
 
 func (in *listsInputs) flags(fs *flag.FlagSet) {
-	in.serversInputs.flags(fs, "the server of a build as <build>=<file>, one for each of original, before, fill, graph and deletes that the run needs")
+	in.serversInputs.flags(fs, "the server of a build as <build>=<file>, one for each of original, before, fill, graph and deletes that the run needs, and bridge for a build between original and before, which brings the migrations that before no longer holds")
 	fs.Var(&in.clones, "clone-file", "a file with the address of a clone's database as postgres://...; the first is the clone of the first half, a second one that of the second (required)")
 	fs.Var(&in.ids, "clone-id", "the name of each clone for the commands of -load-file, in the same order")
 	fs.Var(&in.copies, "copy-id", "the id of the copy of production that each clone was made from, in the same order, which the record names; what an earlier run stored of another copy gets another name and does not count")
@@ -110,6 +113,7 @@ func (in *listsInputs) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&in.skip, "skip-deletion", false, "leave part 3 out, where the build that deletes is not there")
 	fs.BoolVar(&in.pages, "judge-control-by-pages", false, "on a database so small that every time keeps its limit, judge the control by its pages")
 	fs.BoolVar(&in.close, "close-window-repair", false, "close the repair of the windows of the meanings on a clone of a copy on which it would begin anew, instead of waiting for its end")
+	fs.Var(&in.notFilled, "step-not-filled", "a step of the fill of the stored keys that the program itself counts as ended, once for each, since its table is too large to fill in the hours of a clone; the result names them, and the workers fill every other step that a migration opens")
 	fs.DurationVar(&in.indexed, "index-within", 2*time.Hour, "how long a build may take to write each window of the meanings again, before anybody measures")
 	fs.DurationVar(&in.warm, "warm", 10*time.Minute, "the warm-up before each hour of the load")
 	fs.DurationVar(&in.hour, "hour", time.Hour, "the length of an hour of the load, shorter in a trial")
@@ -146,6 +150,9 @@ func moment(of Word, value string) (at time.Time, err error) {
 }
 
 func (in *listsInputs) checked() error {
+	if slices.ContainsFunc(in.notFilled, func(step string) bool { return !catalogName.MatchString(step) }) {
+		return Refuse("-step-not-filled is the name of a step in key_fills")
+	}
 	for _, one := range []struct {
 		of    Word
 		value string
@@ -225,10 +232,20 @@ func (in *serversInputs) known() (unknown []int64, err error) {
 	return unknown, nil
 }
 
-func (in *listsInputs) needed() []Build {
+func (in *serversInputs) restored() (*Restored, error) {
+	if in.rights == "" && in.rightsSum == "" {
+		return nil, nil
+	}
+	return ReadRestored(in.rights, in.rightsSum)
+}
+
+func (in *listsInputs) needed(given func(Build) bool) []Build {
 	needed := []Build{Original}
 	if in.half == 1 {
 		return needed
+	}
+	if given(Bridge) {
+		needed = append(needed, Bridge)
 	}
 	needed = append(needed, BeforeThem, Fill)
 	if Build(in.head) == Graph {
@@ -240,6 +257,15 @@ func (in *listsInputs) needed() []Build {
 	return needed
 }
 
+func (in *listsInputs) served(build Build) bool {
+	return slices.ContainsFunc(in.servers, func(one string) bool { return strings.HasPrefix(one, string(build)+"=") })
+}
+
+func (t *There) brings(build Build) bool {
+	_, given := t.Images[build]
+	return given
+}
+
 const runsLeast = 30
 
 const agentToken = "DISPATCH_AGENT_TOKEN="
@@ -248,6 +274,9 @@ func (in *serversInputs) station(log *Log) (*Station, []Build, error) {
 	station := &Station{Log: log, Dir: in.dir, Deferred: in.deferred, Now: time.Now}
 	var err error
 	if station.Unknown, err = in.known(); err != nil {
+		return nil, nil, err
+	}
+	if station.Restored, err = in.restored(); err != nil {
 		return nil, nil, err
 	}
 	environment, err := contentOf("-environment-file", in.environment)
@@ -304,8 +333,8 @@ func (in *listsInputs) measuring(log *Log, needed []Build) (*Station, error) {
 		}
 	}
 	for _, build := range builds {
-		if !slices.Contains([]Build{Original, BeforeThem, Fill, Graph, Deletes}, build) {
-			return nil, Refuse("-server is <build>=<file>, with original, before, fill, graph or deletes as the build")
+		if !slices.Contains([]Build{Original, Bridge, BeforeThem, Fill, Graph, Deletes}, build) {
+			return nil, Refuse("-server is <build>=<file>, with original, bridge, before, fill, graph or deletes as the build")
 		}
 	}
 	for _, build := range needed {
@@ -324,11 +353,11 @@ func (in *listsInputs) here(log *Log) (*Here, error) {
 	if in.record == "" {
 		return nil, Refuse("-record is required")
 	}
-	station, err := in.measuring(log, in.needed())
+	station, err := in.measuring(log, in.needed(in.served))
 	if err != nil {
 		return nil, err
 	}
-	here := &Here{Station: station, Load: Nobody{Now: time.Now}, Expected: in.expected, Writing: in.writing, Settled: in.settle, Indexed: in.indexed, CloseRepair: in.close, Pacing: in.pacing()}
+	here := &Here{Station: station, Load: Nobody{Now: time.Now}, Expected: in.expected, Writing: in.writing, NotFilled: in.notFilled, Settled: in.settle, Indexed: in.indexed, CloseRepair: in.close, Pacing: in.pacing()}
 	if in.load != "" {
 		raw, err := contentOf("-load-file", in.load)
 		if err != nil {
@@ -379,8 +408,8 @@ func (in *listsInputs) there(log *Log, out io.Writer, also Also) (*There, error)
 		return nil, err
 	}
 	there := &There{
-		Log: log, Out: out, Dir: in.dir, Expected: in.expected, Settled: in.settle, Indexed: in.indexed, CloseRepair: in.close, Warm: in.warm, Hourly: in.hour,
-		LoadWithin: in.ready, Runs: in.runs, Deferred: in.deferred, StillPublic: also.StillPublic, Family: also.Family, Issue: os.Getenv("LEGION_ISSUE"), UID: os.Getenv("POD_UID"),
+		Log: log, Out: out, Dir: in.dir, Expected: in.expected, Settled: in.settle, Indexed: in.indexed, CloseRepair: in.close, NotFilled: in.notFilled, Warm: in.warm, Hourly: in.hour,
+		LoadWithin: in.ready, Runs: in.runs, Deferred: in.deferred, Looks: workerLooks, StillPublic: also.StillPublic, Family: also.Family, Issue: os.Getenv("LEGION_ISSUE"), UID: os.Getenv("POD_UID"),
 		Awaited: [2]Awaited{{From: in.plan.firstAt}, {From: in.plan.secondBy, By: in.plan.until}},
 	}
 	if !in.plan.secondBy.IsZero() {
@@ -406,7 +435,10 @@ func (in *listsInputs) there(log *Log, out io.Writer, also Also) (*There, error)
 			return nil, err
 		}
 	}
-	if err := there.complete(in.needed()); err != nil {
+	if there.Restored, err = in.restored(); err != nil {
+		return nil, err
+	}
+	if err := there.complete(in.needed(there.brings)); err != nil {
 		return nil, err
 	}
 	if there.Issue == "" || there.UID == "" {
@@ -417,7 +449,7 @@ func (in *listsInputs) there(log *Log, out io.Writer, also Also) (*There, error)
 
 func (in *listsInputs) programs(station *Station) (Builds, error) {
 	builds := Builds{}
-	for _, build := range in.needed() {
+	for _, build := range in.needed(in.served) {
 		program, err := os.Open(station.Program(build))
 		if err != nil {
 			return nil, Fail("the server of the build "+Word(build), err)
@@ -543,7 +575,7 @@ func (in *listsInputs) options(expected map[Word]float64) Options {
 		Runs: [2]Word{Word(in.line + "1"), Word(in.line + "2")}, Half: in.half, LoadHours: (in.warm + in.hour).Hours(),
 		SkipDeletion: in.skip, Head: Build(in.head), JudgeByPages: in.pages, NoLimits: in.noLimits, Expected: expected,
 		FirstCounts: in.first, SecondBy: in.plan.secondBy, FaultsGoOn: in.goOn, GiveUp: in.giveUp, Beat: beatEvery,
-		Trial: in.trial, WholeLoad: in.masked && !in.trial, OfATrial: in.ofATrial(),
+		Trial: in.trial, WholeLoad: in.masked && !in.trial, OfATrial: in.ofATrial(), NotFilled: in.notFilled,
 	}
 }
 
@@ -590,7 +622,7 @@ func RunLists(ctx context.Context, fs *flag.FlagSet, parse func(*flag.FlagSet, [
 			return err
 		}
 		options.Builds = Builds{}
-		for _, build := range in.needed() {
+		for _, build := range in.needed(there.brings) {
 			options.Builds[build] = there.Images[build].Commit
 		}
 		return Run(ctx, log, there, InConfigMap{there}, time.Now, options)

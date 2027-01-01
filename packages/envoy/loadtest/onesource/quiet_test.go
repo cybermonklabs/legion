@@ -3,6 +3,8 @@ package onesource_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -246,7 +248,10 @@ func listsThatEnded(t *testing.T) []string {
 		return path
 	}
 	record, program := filepath.Join(dir, "record"), file("program", "a server")
-	half := onesource.Record{&onesource.Half{Ended: &ended}, &onesource.Half{Ended: &ended, Result: &onesource.Result{}}}
+	sum := sha256.Sum256([]byte("a server"))
+	one := hex.EncodeToString(sum[:])[:40]
+	builds := onesource.Builds{onesource.Original: one, onesource.BeforeThem: one, onesource.Fill: one}
+	half := onesource.Record{&onesource.Half{Ended: &ended, Builds: builds, Wanted: []string{"-head fill"}}, &onesource.Half{Ended: &ended, Builds: builds, Head: onesource.Fill, Wanted: []string{"-head fill", "no part 3"}, Result: &onesource.Result{}}}
 	if err := onesource.InFile(record).Write(t.Context(), half); err != nil {
 		t.Fatal(err)
 	}

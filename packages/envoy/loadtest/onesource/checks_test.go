@@ -158,7 +158,7 @@ func TestNothingIsMeasuredBeforeTheWorkerHasBuiltEachIndex(t *testing.T) {
 	conn := connected(t)
 	waited := func() (string, error) {
 		var log bytes.Buffer
-		err := onesource.Built(context.Background(), onesource.NewLog(&log, time.Now), conn, 50*time.Millisecond, 10*time.Millisecond)
+		err := onesource.Built(context.Background(), onesource.NewLog(&log, time.Now), conn, 50*time.Millisecond, 10*time.Millisecond, nil)
 		return log.String(), err
 	}
 	if said, err := waited(); err != nil || strings.Count(said, "\n") != 1 || !strings.Contains(said, `"missing":0`) {
@@ -195,12 +195,101 @@ func TestTheWaitForTheIndexesGoesOnWhileABuildMovesOrFewerAreMissing(t *testing.
 				'public.comments_pkey'::regclass::oid as index_relid, 'building index: loading tuples in tree'::text as phase, 0 as lockers_done, `+c.moves+` as blocks_done, 0 as tuples_done, 0 as partitions_done;
 			set search_path = beside, pg_catalog, public`)
 		var log bytes.Buffer
-		err := onesource.Built(context.Background(), onesource.NewLog(&log, time.Now), conn, 50*time.Millisecond, 20*time.Millisecond)
+		err := onesource.Built(context.Background(), onesource.NewLog(&log, time.Now), conn, 2*time.Second, 250*time.Millisecond, nil)
 		if ended := err == nil; ended != c.ends {
 			t.Errorf("%s: %v, %q", c.name, err, log.String())
 		}
 		if want := `"index":"comments_pkey","table":"comments","phase":"building index: loading tuples in tree"`; !strings.Contains(log.String(), want) {
 			t.Errorf("%s: the log lacks %s: %q", c.name, want, log.String())
+		}
+	}
+}
+
+func TestTheWaitForTheIndexesAsksTheWorkerForThoseOfTheSearch(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	ctx := context.Background()
+	wait := func(still time.Duration, owing func(context.Context) ([]string, error)) error {
+		return onesource.Built(ctx, onesource.NewLog(&bytes.Buffer{}, time.Now), conn, still, 20*time.Millisecond, owing)
+	}
+	if err := wait(0, nil); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	if err := wait(time.Minute, func(context.Context) ([]string, error) {
+		if asked++; asked < 3 {
+			return []string{"owed"}, nil
+		}
+		return nil, nil
+	}); err != nil || asked != 3 {
+		t.Errorf("the worker was asked %d times: %v; want 3 times and an end", asked, err)
+	}
+	if err := wait(0, func(context.Context) ([]string, error) { return []string{"owed"}, nil }); err == nil || !strings.Contains(err.Error(), "owed") {
+		t.Errorf("a worker that gets nowhere ends the wait with %v", err)
+	}
+	mustExec(t, conn, `create index search_items_author_next on public.search_items ((author ->> 'id'))`)
+	if err := wait(0, nil); err == nil || !strings.Contains(err.Error(), "search_items_author_next") {
+		t.Errorf("the successor of an index ends the wait with %v", err)
+	}
+}
+
+func TestTheWorkersSayWhetherOneStillBuildsIndexesOfTheSearch(t *testing.T) {
+	t.Parallel()
+	const (
+		missing = `{"message":"dispatch: the search indexes are missing; this process builds them in the background now that it is ready"}`
+		large   = `{"message":"dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves"}`
+		gaveWay = `{"message":"dispatch: the search index build gave way to a migration run; the search indexes are built in the background"}`
+		builds  = `{"message":"dispatch: building a search index","index":"search_items_author_next"}`
+		one     = `{"message":"dispatch: built a search index","index":"search_items_author_next"}`
+		waits   = `{"message":"dispatch: the background build of the search indexes waits; trying again later"}`
+		done    = `{"message":"dispatch: built the search indexes in the background; a search of the present now reads them"}`
+		other   = `{"message":"dispatch: another process built the search indexes; this one builds none"}`
+		before  = `{"message":"dispatch: built the search indexes before serving"}`
+		other2  = `{"message":"dispatch: serving"}`
+
+		building, looking = "the indexes of search_items", "the first look of a worker for the indexes of search_items"
+	)
+	now := time.Now()
+	said := func(lines ...string) string { return strings.Join(lines, "\n") }
+	for _, c := range []struct {
+		name string
+		logs []string
+		left time.Duration
+		want string
+	}{
+		{"none has looked yet", []string{said(other2), ""}, time.Second, looking},
+		{"none found anything missing", []string{said(other2), ""}, 0, ""},
+		{"one has begun", []string{"", said(missing)}, time.Second, building},
+		{"one has begun at a table that is too large", []string{said(large)}, 0, building},
+		{"a build gave way", []string{said(gaveWay)}, 0, building},
+		{"one of them is built", []string{said(missing, builds, one), ""}, 0, building},
+		{"one waits for the build of another", []string{said(missing, builds, one, done), said(missing, waits)}, 0, building},
+		{"all are built", []string{said(missing, builds, one, done), ""}, time.Second, ""},
+		{"all are built, and another worker knows it", []string{said(missing, builds, one, done), said(missing, waits, other)}, time.Second, ""},
+		{"all were built before it served", []string{said(builds, one, before)}, time.Second, ""},
+	} {
+		if owed := strings.Join(onesource.SearchesOwedIn(c.logs, now.Add(c.left), now), ", "); owed != c.want {
+			t.Errorf("%s: owed is %q; want %q", c.name, owed, c.want)
+		}
+	}
+}
+
+func TestAnHourInWhichAnIndexChangedDoesNotCount(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, change, broken string }{
+		{"no change", `select 1`, ""},
+		{"a new index", `create index late on public.comments (id)`, "the indexes of a table changed while it ran: comments"},
+		{"an index is gone", `drop index public.search_items_author`, "the indexes of a table changed while it ran: search_items"},
+		{"a new table", `create table public.a_later_part (id int primary key)`, ""},
+		{"a table is gone", `drop table public.index_build_declarations cascade`, ""},
+	} {
+		conn := connected(t)
+		hour, err := onesource.WithSpeed(context.Background(), onesource.NewLog(&bytes.Buffer{}, time.Now), conn.Config(), func() (onesource.Hour, error) {
+			mustExec(t, conn, c.change)
+			return onesource.Hour{}, nil
+		})
+		if err != nil || hour.Broken != c.broken {
+			t.Errorf("%s: the hour is broken by %q, %v; want %q", c.name, hour.Broken, err, c.broken)
 		}
 	}
 }

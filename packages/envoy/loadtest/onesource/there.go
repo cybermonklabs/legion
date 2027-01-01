@@ -82,6 +82,8 @@ type There struct {
 	Dir          string
 	Expected     Expected
 	Unknown      []int64
+	NotFilled    []string
+	Restored     *Restored
 	Settled      time.Duration
 	Indexed      time.Duration
 	CloseRepair  bool
@@ -89,6 +91,7 @@ type There struct {
 	LoadWithin   time.Duration
 	Runs         int
 	Deferred     time.Duration
+	Looks        time.Duration
 	StillPublic  func(ctx context.Context, address, list string, until time.Time) error
 	Family       func(method, path string) Route
 	LookEvery    time.Duration
@@ -526,14 +529,20 @@ func (t *There) pods(ctx context.Context, which string) ([]string, error) {
 }
 
 func (t *There) searched(ctx context.Context, since time.Time) error {
+	looked := time.Now().Add(t.Looks)
 	if err := t.on(ctx, func(db *pgx.Conn) error {
-		if err := Searched(ctx, t.Log, db, searchedStill, searchedEvery); err != nil {
+		if err := quietAfterTheFill(ctx, t.Log, db, t.NotFilled, t.rerun, func() error {
+			if err := Searched(ctx, t.Log, db, searchedStill, searchedEvery); err != nil {
+				return err
+			}
+			if err := Indexed(ctx, t.Log, db, IndexWait{Still: indexedStill, Most: indexedMost, Repair: t.Indexed, Every: searchedEvery, Close: t.CloseRepair}); err != nil {
+				return err
+			}
+			return Built(ctx, t.Log, db, builtStill, searchedEvery, func(ctx context.Context) ([]string, error) { return t.owing(ctx, since, looked) }, t.dropped...)
+		}); err != nil {
 			return err
 		}
-		if err := Indexed(ctx, t.Log, db, IndexWait{Still: indexedStill, Most: indexedMost, Repair: t.Indexed, Every: searchedEvery, Close: t.CloseRepair}); err != nil {
-			return err
-		}
-		return Built(ctx, t.Log, db, builtStill, searchedEvery, t.dropped...)
+		return t.Log.searches(ctx, db)
 	}); err != nil {
 		return err
 	}
@@ -549,6 +558,26 @@ func (t *There) searched(ctx context.Context, since time.Time) error {
 		t.Log.built(linesWith(bytes.NewReader(said), indexBuilt))
 	}
 	return nil
+}
+
+func (t *There) rerun(ctx context.Context) error {
+	return t.call(ctx, "again-"+Word(t.build), t.filled(t.Cluster.Roll, t.build))
+}
+
+func (t *There) owing(ctx context.Context, since, looked time.Time) ([]string, error) {
+	workers, err := t.pods(ctx, serverPods+t.Worker)
+	if err != nil {
+		return nil, err
+	}
+	var logs [][][]byte
+	for _, worker := range workers {
+		said, err := t.said(ctx, worker, since)
+		if err != nil {
+			return nil, err
+		}
+		logs = append(logs, linesWith(bytes.NewReader(said), searchIndexes))
+	}
+	return SearchesOwed(logs, looked, time.Now()), nil
 }
 
 func (t *There) said(ctx context.Context, worker string, since time.Time) ([]byte, error) {
@@ -915,16 +944,19 @@ func (t *There) Hour(ctx context.Context, build Build, name string) (Hour, error
 	if t.serving = false; err != nil {
 		return hour, err
 	}
-	if loaded != nil {
+	if loaded != nil && ctx.Err() == nil {
 		hour.Broken = cmp.Or(hour.Broken, said(Fail("the command of the load", loaded)))
 	}
 	report, err := t.judged(ctx, t.filled(t.Judge, build, of...), in(t.Report))
+	if ctx.Err() != nil {
+		return hour, Fail("the hour", ctx.Err())
+	}
 	if err != nil {
 		hour.Broken = cmp.Or(hour.Broken, said(err))
 		return hour, nil
 	}
 	hour.With(t.Log, report, t.Family)
-	if is := t.Images[build]; report.Commit != is.Commit && (report.Digest == "" || !strings.HasSuffix(is.Image, "@"+report.Digest)) {
+	if is := t.Images[build]; report.Commit != is.Commit && !strings.HasSuffix(is.Image, "@"+report.Digest) {
 		t.Log.Say(anotherBuild, ID("commit", report.Commit), ID("the_build", is.Commit))
 		hour.Broken = cmp.Or(hour.Broken, string(anotherBuild))
 	}
@@ -1031,9 +1063,30 @@ func (t *There) Settle(ctx context.Context) error {
 	return t.on(ctx, func(db *pgx.Conn) error { return Settle(ctx, t.Log, db, t.Settled, settledEvery) })
 }
 
+// Shut takes from everybody what a restore leaves open.
+func (t *There) Shut(ctx context.Context) error {
+	return t.on(ctx, func(db *pgx.Conn) error { return t.Restored.Shut(ctx, t.Log, db) })
+}
+
 // Analyze reads the statistics anew.
 func (t *There) Analyze(ctx context.Context, vacuum bool) error {
 	return t.on(ctx, func(db *pgx.Conn) error { return Freshen(ctx, db, vacuum) })
+}
+
+// Keep keeps the statistics in the clone, as they are at its start or one set for each round of part 3.
+func (t *There) Keep(ctx context.Context, sets bool) error {
+	return t.on(ctx, func(db *pgx.Conn) error {
+		if sets {
+			return KeepSets(ctx, db)
+		}
+		return KeepStart(ctx, db)
+	})
+}
+
+// Drift says what the clone has otherwise than the kept statistics.
+func (t *There) Drift(ctx context.Context) (drift Drift, err error) {
+	err = t.on(ctx, func(db *pgx.Conn) error { drift, err = DriftFrom(ctx, db); return err })
+	return drift, err
 }
 
 // Free ends each statement that an earlier try left behind. Nobody else works on the clone once its

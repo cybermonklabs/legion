@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -29,6 +31,26 @@ func TestAStatementOfARunIsSentForAnotherRunInTheSameForm(t *testing.T) {
 		names, got := onesource.OfAnother(was.String(), id.String(), c.values...)
 		if names != c.names || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: names the run: %v, and the other one gets %q; want %v and %q", name, names, got, c.names, c.want)
+		}
+	}
+}
+
+func TestAStatementNamesOneShortAnswerInEitherForm(t *testing.T) {
+	t.Parallel()
+	id := uuid.New()
+	for name, c := range map[string]struct {
+		types  []uint32
+		values [][]byte
+		want   bool
+	}{
+		"as its bytes":                 {[]uint32{pgtype.Int8OID, pgtype.UUIDOID}, [][]byte{[]byte("5"), id[:]}, true},
+		"as text":                      {[]uint32{pgtype.Int8OID, pgtype.TextOID}, [][]byte{[]byte("5"), []byte(id.String())}, true},
+		"as text of an unknown type":   {nil, [][]byte{[]byte(id.String())}, true},
+		"a word of the length of one":  {[]uint32{pgtype.TextOID}, [][]byte{[]byte(strings.Repeat("x", len(id.String())))}, false},
+		"a number, and nothing beside": {[]uint32{pgtype.Int8OID, pgtype.TextOID}, [][]byte{[]byte("5"), nil}, false},
+	} {
+		if got := onesource.NamesOneRun(c.types, c.values...); got != c.want {
+			t.Errorf("%s: %v; want %v", name, got, c.want)
 		}
 	}
 }

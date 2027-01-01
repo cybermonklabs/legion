@@ -719,8 +719,15 @@ func TestACloneThatIsGoneIsNotWaitedFor(t *testing.T) {
 	}
 	for half := 1; half <= 2; half++ {
 		c.out.Reset()
-		short, stop := context.WithTimeout(ctx, time.Second)
-		if _, err := c.Clone(short, half, ""); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(c.out.String(), "waiting for the clone") {
+		waits, stop := context.WithCancel(ctx)
+		looks := 0
+		c.Clock = func() time.Time {
+			if looks++; looks == 2 {
+				stop()
+			}
+			return time.Now()
+		}
+		if _, err := c.Clone(waits, half, ""); !errors.Is(err, context.Canceled) || !strings.Contains(c.out.String(), "waiting for the clone") {
 			t.Errorf("half %d does not wait for a clone that nobody has seen yet: %v", half, err)
 		}
 		stop()

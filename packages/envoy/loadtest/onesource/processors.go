@@ -145,6 +145,9 @@ func (l *Log) verdicts(all []Verdict) {
 			for _, route := range r.LeftOut {
 				l.Say("the program cannot send a route of this family alone", Name("of", r.Of), Name("route", Word(route)))
 			}
+			for _, route := range r.Confirmed {
+				l.Say("the program cannot send a route of this family alone, and a person has confirmed it", Name("of", r.Of), Name("route", Word(route)))
+			}
 		}
 	}
 }
@@ -158,6 +161,9 @@ func (l *Log) pair(what, of Word, pair Pair) {
 		if side.sends != nil {
 			fields = append(fields, Count(side.calls, side.sends.Calls), Count(side.pages, side.sends.Pages), Count(side.work, side.sends.WorkMs), Count(side.hours, side.sends.Hours))
 		}
+	}
+	if pair.AtStart != "" {
+		fields = append(fields, Name("at_the_start", pair.AtStart))
 	}
 	l.Say(what, fields...)
 }

@@ -451,6 +451,7 @@ type replayed struct {
 	conn  *pgconn.PgConn
 	sent  []Sent
 	ready []string
+	first []string
 }
 
 // Replay prepares to run the statements again.
@@ -472,6 +473,13 @@ func (t *Tap) Replay(ctx context.Context, sent []Sent) (*Replay, error) {
 		}
 	}
 	return replay, nil
+}
+
+// With begins each transaction with these statements, and the rollback at its end takes them back.
+func (r *Replay) With(first []string) {
+	for _, line := range r.lines {
+		line.first = first
+	}
 }
 
 // Close ends the connections.
@@ -535,7 +543,11 @@ func (l *replayed) run(ctx context.Context, reading bool) ([]Explained, error) {
 			return nil
 		}
 		inside = true
-		_, err := l.conn.Exec(ctx, `begin read only`).ReadAll()
+		begin := `begin read only`
+		if len(l.first) > 0 {
+			begin = `begin read write; ` + strings.Join(l.first, "; ") + `; set transaction read only`
+		}
+		_, err := l.conn.Exec(ctx, begin).ReadAll()
 		return err
 	}
 	shut := func() error {

@@ -88,7 +88,11 @@ func Others(reader string) []List {
 		{Name: "a project's document", Ranked: ofProjectOn, Word: addressOn, Request: address("")},
 		{Name: "the documents of a project", Ranked: ofBoards, Request: on("/api/v1/projects/", "/artifacts")},
 		{Name: "a comment", Ranked: ofReplied, Request: on("/api/v1/comments/", "")},
-		{Name: "how many questions wait for a person", Ranked: ofPeople, Request: own("/api/v1/me/asks/waiting-count")},
+		{Name: "how many questions wait for a person", Ranked: ofPeople, Request: func(t Target, times Times) Call {
+			call := own("/api/v1/me/asks/waiting-count")(t, times)
+			call.Renamed = "/api/v2/me/asks/waiting-count"
+			return call
+		}},
 		{Name: "the events of an issue, by page", Ranked: issues, Request: on("/api/v2/issues/", "/events")},
 		{Name: "the events, by page", Ranked: ofNothing, Request: plain("", "/api/v2/events")},
 		{Name: "the log of the events", Ranked: ofNothing, Request: plain("", "/api/v1/events/log")},

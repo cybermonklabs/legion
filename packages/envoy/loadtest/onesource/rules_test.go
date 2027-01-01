@@ -2,6 +2,7 @@ package onesource_test
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -46,7 +47,7 @@ func TestTheMedianOfTheThreeRunsIsHeldAgainstTheLimit(t *testing.T) {
 		{"the head misses it, and a run of the original build broke off", append(hoursOf(900, 900), broken), hoursOf(900, 900, 900), false, "not each of the three runs"},
 		{"both builds miss it, and a request takes the same", hoursOf(301, 301, 1), hoursOf(900, 900, 900), true, "what the statements of one request take together"},
 	} {
-		got := onesource.JudgeRuns(c.original, c.head)
+		got := onesource.JudgeRuns(c.original, c.head, nil)
 		if len(got) != 1 || got[0].Pass != c.pass || got[0].Open || !strings.Contains(string(got[0].By), c.by) {
 			t.Errorf("%s: %+v; want pass %v by %q", c.name, got, c.pass, c.by)
 		}
@@ -118,6 +119,58 @@ func TestStoredHoursAreNoPassWithoutANumberAndKeepTheirOwnLimits(t *testing.T) {
 	limit := fine[0].Numbers[0].Limit
 	if status(fine, fine, true); limit == 0 || fine[0].Numbers[0].Limit != limit {
 		t.Errorf("after a judging without limits the stored hour has the limit %v; want %v", fine[0].Numbers[0].Limit, limit)
+	}
+}
+
+func TestAnItemThatReadsMoreWithOneSetOfStatisticsIsALoss(t *testing.T) {
+	t.Parallel()
+	item := func(write bool, pages ...float64) []onesource.Item {
+		one := onesource.Item{Subject: "an agent's answers", Item: "#1", Write: write, Runs: 30, Pages: onesource.Median(pages), Median: 10, Sets: map[int]onesource.Item{}}
+		for i, each := range pages {
+			set := onesource.Item{Runs: 10, Pages: each, Median: 10}
+			if write {
+				set.Takes = &onesource.Taken{Calls: map[string]float64{"7": 2}, Alone: map[string]onesource.Cost{"7": {Pages: each / 2, WorkMs: 5}}}
+			} else {
+				set.Plans = map[string]onesource.Plan{"7": {Node: onesource.Node{Kind: "Index Scan", Index: fmt.Sprintf("by_%d", int(each)), Hit: each}}}
+			}
+			one.Sets[i+1] = set
+		}
+		if write {
+			one.Takes = &onesource.Taken{Calls: map[string]float64{"7": 2}, Alone: map[string]onesource.Cost{"7": {Pages: one.Pages / 2, WorkMs: 5}}}
+		}
+		return []onesource.Item{one}
+	}
+	without := func(items []onesource.Item) []onesource.Item { items[0].Sets = nil; return items }
+	for _, c := range []struct {
+		name          string
+		before, after []onesource.Item
+		set           int
+		was, is       float64
+	}{
+		{"both builds read the same with each set", item(false, 1000, 3000, 1000), item(false, 1000, 3000, 1000), 0, 0, 0},
+		{"one set of three is dearer, and the middle of all is not", item(false, 1000, 1000, 1000), item(false, 1000, 1000, 3000), 3, 1000, 3000},
+		{"the middle of all is dearer, and no set is", item(false, 1000, 1000, 3000), item(false, 1000, 1050, 3000), 0, 0, 0},
+		{"two sets are dearer, and the larger difference counts", item(false, 1000, 100, 1000), item(false, 1200, 600, 1000), 2, 100, 600},
+		{"a tenth more with a set", item(false, 1000, 1000, 1000), item(false, 1000, 1100, 1000), 0, 0, 0},
+		{"ten pages more with a set", item(false, 20, 20, 20), item(false, 20, 30, 20), 0, 0, 0},
+		{"a write is dearer with one set", item(true, 400, 400, 400), item(true, 400, 480, 400), 2, 400, 480},
+		{"only the later build has sets", without(item(false, 1000, 1000, 1000)), item(false, 1000, 1000, 3000), 0, 0, 0},
+		{"only the later build has sets, and it reads more", without(item(false, 1000, 1000, 1000)), item(false, 3000, 1000, 3000), -1, 1000, 3000},
+	} {
+		found := onesource.Compare(c.before, c.after)
+		if c.set == 0 {
+			if len(found.Losses)+len(found.Longer)+len(found.LeftOut) != 0 || found.Compared != 1 {
+				t.Errorf("%s: part 3 names %+v", c.name, found)
+			}
+			continue
+		}
+		if len(found.Losses) != 1 || found.Losses[0].Set != max(0, c.set) || found.Losses[0].Before != c.was || found.Losses[0].After != c.is {
+			t.Errorf("%s: the losses are %+v; want set %d with %v and %v pages", c.name, found.Losses, c.set, c.was, c.is)
+			continue
+		}
+		if most := found.Losses[0].Most; c.set > 0 && (most.ID != "7" || !c.before[0].Write && (most.PlanBefore != fmt.Sprintf("Index Scan by_%d", int(c.was)) || most.PlanAfter != fmt.Sprintf("Index Scan by_%d", int(c.is)))) {
+			t.Errorf("%s: the statement that grew the most is %+v", c.name, most)
+		}
 	}
 }
 
@@ -282,7 +335,7 @@ func TestAFamilyThatNoHourMeasuredFails(t *testing.T) {
 		return hours
 	}
 	for name, got := range map[string][]onesource.Verdict{
-		"both builds lack it": onesource.JudgeRuns(lacking(), lacking()), "the original build lacks it": onesource.JudgeRuns(lacking(), hoursOf(1, 1, 1)), "the head lacks it": onesource.JudgeRuns(hoursOf(1, 1, 1), lacking()),
+		"both builds lack it": onesource.JudgeRuns(lacking(), lacking(), nil), "the original build lacks it": onesource.JudgeRuns(lacking(), hoursOf(1, 1, 1), nil), "the head lacks it": onesource.JudgeRuns(hoursOf(1, 1, 1), lacking(), nil),
 	} {
 		if len(got) != 2 || got[0].Number != never || got[0].Pass || got[0].By != "no run measured it" || !got[1].Pass {
 			t.Errorf("%s: %+v; want one failure, by the family that nobody measured", name, got)
@@ -290,7 +343,7 @@ func TestAFamilyThatNoHourMeasuredFails(t *testing.T) {
 	}
 	once := lacking()
 	once[1].Numbers = append(once[1].Numbers, onesource.Number{Name: never, Limit: 300, Value: 1})
-	if got := onesource.JudgeRuns(lacking(), once); len(got) != 2 || got[1].Number != never || got[1].Pass || got[1].By == "no run measured it" {
+	if got := onesource.JudgeRuns(lacking(), once, nil); len(got) != 2 || got[1].Number != never || got[1].Pass || got[1].By == "no run measured it" {
 		t.Errorf("a family that one of the head's runs measured: %+v; want a failure by the two others", got)
 	}
 }

@@ -59,6 +59,7 @@ const (
 	indexedStill  = 10 * time.Minute
 	indexedMost   = 4 * time.Hour
 	builtStill    = 15 * time.Minute
+	workerLooks   = time.Minute
 	settledEvery  = time.Minute
 	saidOnce      = 5 * time.Minute
 )
@@ -286,15 +287,25 @@ func Indexed(ctx context.Context, log *Log, db *pgx.Conn, wait IndexWait) error 
 
 // Built waits until each index that a migration declares stands. A migration only notes an index of a
 // large table, and the worker builds it after its start. Built gives up once no index build has moved for
-// still and no index has come. It waits for none that the control has dropped.
-func Built(ctx context.Context, log *Log, db *pgx.Conn, still, every time.Duration, dropped ...string) error {
+// still and no index has come. It waits for none that the control has dropped. Another job of the worker builds
+// the indexes of search_items, with the definitions of its own build: owing asks the workers for what it has still
+// to do. While it changes a definition, the older index goes on to serve and its successor has a name of its own.
+func Built(ctx context.Context, log *Log, db *pgx.Conn, still, every time.Duration, owing func(context.Context) ([]string, error), dropped ...string) error {
 	const step = "the indexes that the worker has to build"
 	began, said := time.Now(), time.Time{}
 	least, last, moved := math.MaxInt, "", began
 	for {
-		missing, err := column(ctx, db, notBuilt+` order by 1`, append([]string{""}, dropped...))
+		missing, err := column(ctx, db, `select index_name from (`+notBuilt+`) x union select c.relname::text from pg_index i join pg_class c on c.oid = i.indexrelid
+			where i.indrelid = to_regclass('public.search_items') and c.relname ~ '_(next|old)$' order by 1`, append([]string{""}, dropped...))
 		if err != nil {
 			return Fail(step, err)
+		}
+		if owing != nil {
+			more, err := owing(ctx)
+			if err != nil {
+				return Fail(step, err)
+			}
+			missing = append(missing, more...)
 		}
 		builds, err := building(ctx, db)
 		if err != nil {
@@ -354,6 +365,102 @@ func (l *Log) built(lines [][]byte) {
 		}
 		l.Say("an index that the worker built", Name("index", Word(index)), Name("table", Word(table)), Millis("took", took))
 	}
+}
+
+const searchIndexes = "search index"
+
+var (
+	searchesOwed = []string{"in the background", "trying again later", "trying the build again", "dispatch: building a search index"}
+	searchesDone = []string{"dispatch: built the search indexes", "dispatch: another process built the search indexes"}
+)
+
+// SearchesOwed says whether one of the workers with these logs still builds indexes of the search. A worker looks
+// for them by itself once it is ready, and says nothing where none is missing: so its silence counts only after
+// looked. What a worker finds still later changes an index, and no measurement counts in which one did.
+func SearchesOwed(logs [][][]byte, looked time.Time, now time.Time) []string {
+	silent := true
+	for _, lines := range logs {
+		silent = silent && len(lines) == 0
+		if owesSearches(lines) {
+			return []string{"the indexes of search_items"}
+		}
+	}
+	if silent && now.Before(looked) {
+		return []string{"the first look of a worker for the indexes of search_items"}
+	}
+	return nil
+}
+
+func owesSearches(lines [][]byte) (owes bool) {
+	says := func(line []byte, all []string) bool {
+		return slices.ContainsFunc(all, func(one string) bool { return bytes.Contains(line, []byte(one)) })
+	}
+	for _, line := range lines {
+		if says(line, searchesDone) {
+			owes = false
+		} else if says(line, searchesOwed) {
+			owes = true
+		}
+	}
+	return owes
+}
+
+func (l *Log) searches(ctx context.Context, db *pgx.Conn) error {
+	rows, err := db.Query(ctx, `select c.relname::text, regexp_replace(pg_get_indexdef(i.indexrelid), '^.* USING ', '') from pg_index i join pg_class c on c.oid = i.indexrelid where i.indrelid = to_regclass('public.search_items') order by 1`)
+	if err != nil {
+		return Fail("the indexes of the search", err)
+	}
+	var name, definition string
+	if _, err := pgx.ForEachRow(rows, []any{&name, &definition}, func() error {
+		l.Say("an index of search_items", Name("index", Word(name)), Name("definition", Word(definition)))
+		return nil
+	}); err != nil {
+		return Fail("the indexes of the search", err)
+	}
+	return nil
+}
+
+func indexesByTable(ctx context.Context, db *pgx.Conn) (map[string]string, error) {
+	rows, err := db.Query(ctx, `select t.relname::text || ' ' || t.oid::text, string_agg(concat_ws(' ', i.indexrelid, i.indisvalid, pg_get_indexdef(i.indexrelid)), '; ' order by i.indexrelid)
+		from pg_class t join pg_index i on i.indrelid = t.oid where t.relnamespace = 'public'::regnamespace group by t.relname, t.oid`)
+	if err != nil {
+		return nil, Fail("the indexes of the tables", err)
+	}
+	all := map[string]string{}
+	var table, indexes string
+	if _, err := pgx.ForEachRow(rows, []any{&table, &indexes}, func() error { all[table] = indexes; return nil }); err != nil {
+		return nil, Fail("the indexes of the tables", err)
+	}
+	return all, nil
+}
+
+// SameIndexes runs do and refuses what it did while an index of a table that stood before came, went or changed.
+func SameIndexes(ctx context.Context, db *pgx.Conn, do func() error) error {
+	before, err := indexesByTable(ctx, db)
+	if err != nil {
+		return err
+	}
+	if err := do(); err != nil {
+		return err
+	}
+	after, err := indexesByTable(ctx, db)
+	if err != nil {
+		return err
+	}
+	if tables := reindexed(before, after); len(tables) > 0 {
+		return Refuse("the indexes of a table changed during the measurement: " + Word(strings.Join(tables, ", ")))
+	}
+	return nil
+}
+
+func reindexed(before, after map[string]string) (tables []string) {
+	for _, table := range slices.Sorted(maps.Keys(before)) {
+		if now, there := after[table]; there && now != before[table] {
+			name, _, _ := strings.Cut(table, " ")
+			tables = append(tables, name)
+		}
+	}
+	return tables
 }
 
 func linesWith(log io.Reader, words string) (found [][]byte) {

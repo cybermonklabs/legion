@@ -87,7 +87,8 @@ END
 fi
 if [ -n "${MIX:-}" ]; then
   step "the record and the credentials of the load"
-  cp "$root/packages/envoy/loadtest/testdata/mix/$MIX" "$W/mix.json"
+  jq '.routes |= map(select(.route | endswith("/artifacts/{id}/edits") | not))' "$root/packages/envoy/loadtest/testdata/mix/$MIX" >"$W/mix.json"
+  echo "stored.sh: the load edits no document, since a made-up one has no stored tree"
   "$B/loadgen" seeded-copy -pg-file "$W/first" -out "$W/copy" -credentials "$W/credentials"
   "$B/loadgen" trigger-sql | sql first
 fi

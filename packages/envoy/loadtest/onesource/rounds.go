@@ -2,6 +2,7 @@ package onesource
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 )
@@ -15,24 +16,40 @@ const (
 
 // Pass is one measurement of each list and each write alone. Only names the lists of a control, which has no
 // writes. Against is what an earlier pass found: an item that is clearly dearer now runs in more rounds, and
-// with Either one that is clearly cheaper too. Answers is how many short answers the pass that ends overdue ones
+// with Either one that is clearly cheaper too. Sets runs each round with a kept set of statistics, and AtStart
+// asks for the plans that the statistics of the clone's start would give. Answers is how many short answers the pass that ends overdue ones
 // has to find, as many as it found with the build before.
 type Pass struct {
 	Only    []Word `json:"only,omitempty"`
 	Against []Item `json:"against,omitempty"`
 	Either  bool   `json:"either,omitempty"`
 	Answers int64  `json:"answers,omitempty"`
+	Sets    bool   `json:"sets,omitempty"`
+	AtStart bool   `json:"at_start,omitempty"`
 }
 
-// Round is what one of the rounds over all items found for one of them. A machine that is slow for some
-// minutes touches one round and not every run of an item. The fixed calculation before and after the round
-// tells such minutes.
+func (p Pass) set(round int) int {
+	if !p.Sets {
+		return 0
+	}
+	return round + 1
+}
+
+// Round is what one of the rounds over all items found for one of them, with the kept statistics Set where the
+// pass has any. A machine that is slow for some minutes touches one round and not every run of an item. The fixed
+// calculation right before and right after the turn of the item tells such minutes: the turn waits for their end,
+// and a list whose turn ended in them has another one. BesideSlow are the turns that do not count for it, which
+// that calculation alone decides. Changed says that somebody read the statistics anew during the round.
 type Round struct {
-	Runs    int        `json:"runs"`
-	Pages   float64    `json:"pages"`
-	Median  float64    `json:"median_ms"`
-	Request float64    `json:"request_ms"`
-	Fixed   [2]float64 `json:"fixed_ms"`
+	Set        int        `json:"set,omitempty"`
+	Runs       int        `json:"runs"`
+	Pages      float64    `json:"pages"`
+	Median     float64    `json:"median_ms"`
+	Request    float64    `json:"request_ms"`
+	Fixed      [2]float64 `json:"fixed_ms"`
+	WaitedMs   float64    `json:"waited_ms,omitempty"`
+	BesideSlow []Round    `json:"turns_beside_a_slow_machine,omitempty"`
+	Changed    bool       `json:"statistics_changed,omitempty"`
 }
 
 // Turn is an item that has its turn in each round.
@@ -40,6 +57,7 @@ type Turn struct {
 	item  Item
 	group int
 	plans map[string]Plan
+	sent  []Sent
 	run   func(ctx context.Context, turn *Turn, runs int) (part, error)
 	into  *Turn
 	parts []part
@@ -48,7 +66,12 @@ type Turn struct {
 type part struct {
 	took, pages, requests []float64
 	uses                  []map[string]Use
+	plans                 map[string]Plan
+	set                   int
 	fixed                 [2]float64
+	waited                time.Duration
+	slow                  []part
+	changed               bool
 }
 
 func (p part) and(more part) part {
@@ -66,9 +89,15 @@ func shareOf(runs, round int) int {
 // Measure runs every item in each of three rounds. Then each item that the pass names against an earlier one
 // runs in three more, once, and all of its runs count. For more rounds of a write, anew gets every write of its
 // group ready on another issue of the same size, since a write reads what the writes before it left.
-func (b *Bench) Measure(ctx context.Context, turns []*Turn, pass Pass, anew func(ctx context.Context, group int) ([]*Turn, error)) ([]Item, error) {
+func (b *Bench) Measure(ctx context.Context, turns []*Turn, pass Pass, anew func(ctx context.Context, group int) ([]*Turn, error)) (items []Item, err error) {
+	err = SameIndexes(ctx, b.DB, func() (err error) { items, err = b.measure(ctx, turns, pass, anew); return err })
+	return items, err
+}
+
+func (b *Bench) measure(ctx context.Context, turns []*Turn, pass Pass, anew func(ctx context.Context, group int) ([]*Turn, error)) ([]Item, error) {
+	left := machineWithin
 	for i := range rounds {
-		if err := b.round(ctx, turns, shareOf(b.Runs, i)); err != nil {
+		if err := b.round(ctx, turns, shareOf(b.Runs, i), pass.set(i), &left); err != nil {
 			return nil, err
 		}
 	}
@@ -76,12 +105,22 @@ func (b *Bench) Measure(ctx context.Context, turns []*Turn, pass Pass, anew func
 	if err != nil {
 		return nil, err
 	}
+	if pass.AtStart {
+		for _, turn := range turns {
+			if turn.item.Otherwise, err = b.otherwise(ctx, turn.sent); err != nil {
+				return nil, err
+			}
+		}
+		if items, err = b.items(ctx, turns); err != nil {
+			return nil, err
+		}
+	}
 	more, err := pass.more(ctx, turns, items, anew)
 	if err != nil || len(more) == 0 {
 		return items, err
 	}
 	for i := range moreRounds {
-		if err := b.round(ctx, more, shareOf(b.Runs, i)); err != nil {
+		if err := b.round(ctx, more, shareOf(b.Runs, i), pass.set(i), &left); err != nil {
 			return nil, err
 		}
 	}
@@ -130,38 +169,98 @@ func (p Pass) names(item Item) bool {
 	return false
 }
 
-func (b *Bench) round(ctx context.Context, turns []*Turn, runs int) error {
+func (b *Bench) round(ctx context.Context, turns []*Turn, runs, set int, left *time.Duration) error {
 	if runs == 0 {
 		return nil
+	}
+	if set > 0 {
+		if err := Bring(ctx, b.DB, set); err != nil {
+			return err
+		}
 	}
 	if err := b.calm(ctx); err != nil {
 		return Fail("waiting for the server before a round", err)
 	}
-	fixed := [2]float64{b.speed(ctx)}
-	var got []part
+	var ran []*Turn
 	for _, turn := range turns {
-		one, err := turn.run(ctx, turn, runs)
+		var plans map[string]Plan
+		if set > 0 && turn.item.Write {
+			var err error
+			if plans, err = b.plansNow(ctx, turn); err != nil {
+				return Fail(Word(turn.item.Subject), err)
+			}
+		}
+		one, err := b.turn(ctx, turn, runs, left)
 		if err != nil {
 			return Fail(Word(turn.item.Subject), err)
 		}
-		got = append(got, one)
-	}
-	fixed[1] = b.speed(ctx)
-	for i, turn := range turns {
+		if plans != nil {
+			one.plans = plans
+		}
 		if turn.into != nil {
 			turn = turn.into
 		}
-		got[i].fixed = fixed
-		turn.parts = append(turn.parts, got[i])
+		one.set = set
+		turn.parts, ran = append(turn.parts, one), append(ran, turn)
+	}
+	if set == 0 {
+		return nil
+	}
+	others, err := otherThan(ctx, b.DB, set)
+	if err != nil || len(others) == 0 {
+		return err
+	}
+	for _, turn := range ran {
+		turn.parts[len(turn.parts)-1].changed = true
 	}
 	return nil
 }
 
-func (b *Bench) speed(ctx context.Context) float64 {
-	if b.Speed == nil {
-		return 0
+func (b *Bench) plansNow(ctx context.Context, turn *Turn) (map[string]Plan, error) {
+	plans := maps.Clone(turn.plans)
+	if len(turn.sent) == 0 {
+		return plans, nil
 	}
-	return b.Speed(ctx)
+	replay, err := b.Tap.Replay(ctx, turn.sent)
+	if err != nil {
+		return nil, err
+	}
+	defer replay.Close(ctx)
+	explained, err := replay.Run(ctx, false)
+	if err != nil {
+		return nil, Fail("the plans with these statistics", err)
+	}
+	for _, one := range explained {
+		id := IDOf(one.Plan)
+		if known, counts := plans[id]; counts && known.Shape() != one.Plan.Shape() {
+			plans[id] = one.Plan
+		}
+	}
+	return plans, nil
+}
+
+func (b *Bench) turn(ctx context.Context, turn *Turn, runs int, left *time.Duration) (part, error) {
+	var slow []part
+	var waited time.Duration
+	for {
+		had := *left
+		before, err := b.Machine.rested(ctx, left)
+		if err != nil {
+			return part{}, err
+		}
+		waited += had - *left
+		one, err := turn.run(ctx, turn, runs)
+		if err != nil {
+			return part{}, err
+		}
+		one.fixed = [2]float64{before, b.Machine.now(ctx)}
+		if turn.group == ofReads && len(slow) < turnsAgain && b.Machine.slow(one.fixed[1]) {
+			slow = append(slow, one)
+			continue
+		}
+		one.slow, one.waited = slow, waited
+		return one, nil
+	}
 }
 
 func (b *Bench) items(ctx context.Context, turns []*Turn) ([]Item, error) {
@@ -183,6 +282,14 @@ func (b *Bench) items(ctx context.Context, turns []*Turn) ([]Item, error) {
 				item.More += round.Runs
 			}
 		}
+		for _, one := range turn.parts {
+			if _, known := item.Sets[one.set]; one.set > 0 && !known {
+				if item.Sets == nil {
+					item.Sets = map[int]Item{}
+				}
+				item.Sets[one.set] = b.withSet(turn, texts, one.set)
+			}
+		}
 		taken, whole := b.found(turn.plans, texts, all)
 		item.Runs, item.Pages, item.Median, item.Request, item.Takes = whole.Runs, whole.Pages, whole.Median, whole.Request, taken
 		if item.Write {
@@ -193,8 +300,25 @@ func (b *Bench) items(ctx context.Context, turns []*Turn) ([]Item, error) {
 	return items, nil
 }
 
+func (b *Bench) withSet(turn *Turn, texts map[string]string, set int) Item {
+	all, plans := part{}, turn.plans
+	for _, one := range turn.parts {
+		if one.set == set {
+			if all = all.and(one); one.plans != nil {
+				plans = one.plans
+			}
+		}
+	}
+	taken, found := b.found(turn.plans, texts, all)
+	return Item{Subject: turn.item.Subject, Item: turn.item.Item, Runs: found.Runs, Pages: found.Pages, Median: found.Median, Takes: taken, Plans: plans}
+}
+
 func (b *Bench) found(plans map[string]Plan, texts map[string]string, one part) (*Taken, Round) {
-	round := Round{Runs: len(one.requests), Pages: Median(one.pages), Median: Median(one.took), Request: Median(one.requests), Fixed: one.fixed}
+	round := Round{Runs: len(one.requests), Pages: Median(one.pages), Median: Median(one.took), Request: Median(one.requests), Fixed: one.fixed, Set: one.set, WaitedMs: milliseconds(one.waited), Changed: one.changed}
+	for _, slow := range one.slow {
+		_, turn := b.found(plans, texts, slow)
+		round.BesideSlow = append(round.BesideSlow, turn)
+	}
 	if one.uses == nil {
 		return nil, round
 	}
@@ -208,7 +332,7 @@ func (b *Bench) Lists(asked []Asked, seen map[string]Seen) []*Turn {
 	turns := make([]*Turn, len(asked))
 	for i, one := range asked {
 		turns[i] = &Turn{
-			item: Item{Subject: string(one.List.Name), Item: one.Target.name(), Largest: one.Target.Largest, Limit: readLimits.P95}, group: ofReads,
+			item: Item{Subject: string(one.List.Name), Item: one.Target.name(), Largest: one.Target.Largest, Limit: readLimits.P95}, group: ofReads, sent: seen[one.key()].Sent,
 			run: func(ctx context.Context, turn *Turn, runs int) (part, error) {
 				var requests []float64
 				for i := range warmRuns + runs {
@@ -237,13 +361,13 @@ func (b *Bench) Writes(ctx context.Context, shop *Shop, writes []Write, at Item,
 	var turns []*Turn
 	for _, write := range writes {
 		shop := shop.Newcomer()
-		_, explained, left, err := b.look(ctx, shop, write)
+		sent, explained, left, err := b.look(ctx, shop, write)
 		if err != nil {
 			return nil, err
 		}
 		item, send := at, b.sends(shop, left)
 		item.Subject, item.Write, item.Limit = string(write.Name), true, writeLimits.P95
-		turns = append(turns, &Turn{item: item, group: group, plans: byID(explained), run: func(ctx context.Context, _ *Turn, runs int) (part, error) {
+		turns = append(turns, &Turn{item: item, group: group, sent: sent, plans: byID(explained), run: func(ctx context.Context, _ *Turn, runs int) (part, error) {
 			return b.counts(ctx, runs, send)
 		}})
 	}

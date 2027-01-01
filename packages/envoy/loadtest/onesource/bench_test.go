@@ -295,11 +295,21 @@ func TestARouteThatSendsTheDatabaseNothingIsKnownAndNoFailure(t *testing.T) {
 	refused.List.Request = func(onesource.Target, onesource.Times) onesource.Call {
 		return onesource.Call{Method: http.MethodGet, Path: "/silent", Wants: []int{http.StatusNoContent}}
 	}
+	later := silent
+	times := 0
+	later.List.Name, later.List.Request = "the one that is refused later", func(onesource.Target, onesource.Times) onesource.Call {
+		call := onesource.Call{Method: http.MethodGet, Path: "/silent"}
+		if times++; times > onesource.Restarts {
+			call.Wants = []int{http.StatusNoContent}
+		}
+		return call
+	}
 	for name, c := range map[string]struct {
 		asked        []onesource.Asked
 		seen, silent int
 		fails        bool
 	}{
+		"one that the server refuses after a time": {[]onesource.Asked{silent, later}, 0, 0, true},
 		"it alone":                    {[]onesource.Asked{silent}, 0, 1, false},
 		"one that reads beside it":    {[]onesource.Asked{notes(""), silent}, 1, 1, false},
 		"one that reads":              {[]onesource.Asked{notes("")}, 1, 0, false},
@@ -731,10 +741,10 @@ func TestATriggerAtTheEndOfATransactionMakesARequestDearer(t *testing.T) {
 	if err := bench.DB.QueryRow(ctx, `select (pg_relation_size('notes') / current_setting('block_size')::int)::float8`).Scan(&pages); err != nil {
 		t.Fatal(err)
 	}
-	if got := onesource.JudgeRuns(before, before)[0]; !got.Pass {
+	if got := onesource.JudgeRuns(before, before, nil)[0]; !got.Pass {
 		t.Errorf("the same request against itself: %+v", got)
 	}
-	got := onesource.JudgeRuns(before, after)[0]
+	got := onesource.JudgeRuns(before, after, nil)[0]
 	if got.Pass || got.Open || len(got.Requests) != 1 || got.Requests[0].PagesHead-got.Requests[0].PagesOriginal < pages {
 		t.Fatalf("a trigger that reads %v pages at the end: %+v; want a request that is dearer by them", pages, got)
 	}

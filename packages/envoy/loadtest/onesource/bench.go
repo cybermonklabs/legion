@@ -20,7 +20,7 @@ type Bench struct {
 	Direct  *Direct
 	Times   Times
 	Runs    int
-	Speed   func(context.Context) float64
+	Machine *Machine
 	Restart func(context.Context) error
 
 	idle map[string]bool
@@ -427,7 +427,8 @@ func (b *Bench) replayed(ctx context.Context, item *Item, sent []Sent, runs int)
 		}
 		got.took, got.pages = append(got.took, took), append(got.pages, touched)
 	}
-	item.Plans, item.Planned = byID(last), 0
+	got.plans = byID(last)
+	item.Plans, item.Planned = got.plans, 0
 	for _, one := range last {
 		if one.Write {
 			item.Planned++

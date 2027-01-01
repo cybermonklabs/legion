@@ -62,6 +62,9 @@ func (k *Keep) Run(ctx context.Context) (err error) {
 	if err := onDatabase(ctx, k.Database, func(db *pgx.Conn) error { return k.Expected.Ready(ctx, k.Log, db) }); err != nil {
 		return err
 	}
+	if err := onDatabase(ctx, k.Database, func(db *pgx.Conn) error { return k.Restored.Shut(ctx, k.Log, db) }); err != nil {
+		return err
+	}
 	k.Log.Say("what this run makes by itself", Yes("faults_that_the_head_repairs", k.RepairsAct), Count("short_answers", k.ShortAnswers))
 	if k.ShortAnswers == 0 {
 		k.Log.Say("a kind is compared by its tables alone, since no server shows its rows in this run", Name("kind", aShortAnswer))
@@ -76,8 +79,7 @@ func (k *Keep) Run(ctx context.Context) (err error) {
 		return err
 	}
 	for _, build := range k.Builds[:len(k.Builds)-1] {
-		k.Log.Say("a build migrates first", Name("build", Word(build)))
-		if err := k.Migrate(ctx, build); err != nil {
+		if err := k.first(ctx, build); err != nil {
 			return err
 		}
 		if err := k.settle(ctx, build); err != nil {
@@ -176,24 +178,73 @@ func (k *Keep) serve(ctx context.Context, build Build) (*Serving, error) {
 	return serving, nil
 }
 
+func (k *Keep) first(ctx context.Context, build Build) error {
+	k.Log.Say("a build migrates first", Name("build", Word(build)))
+	watched, err := WatchVersions(ctx, k.Database)
+	if err != nil {
+		return err
+	}
+	began := time.Now()
+	err = k.Migrate(ctx, build)
+	seen, watching := watched()
+	if err != nil {
+		return err
+	}
+	k.Log.Say("the build has migrated", Name("build", Word(build)), Millis("took", time.Since(began)), Count("migrations", len(seen.Versions)), Yes("watched_to_its_end", watching == nil))
+	for _, version := range seen.Versions {
+		k.Log.Say("a migration of an earlier build", Name("build", Word(build)), Count("version", version.Version), Millis("took", version.Seen.Sub(began)))
+		began = version.Seen
+	}
+	return nil
+}
+
 func (k *Keep) settle(ctx context.Context, build Build) error {
 	return onDatabase(ctx, k.Database, func(db *pgx.Conn) error {
-		copies, err := column(ctx, db, `select 'yes' where to_regclass('public.moved_posts_copy') is not null`)
-		if err != nil {
-			return Fail("the copying of the old messages", err)
+		owes, err := owed(ctx, db)
+		if err != nil || len(owes) == 0 {
+			return err
 		}
-		if len(copies) == 0 {
-			return nil
-		}
+		k.Log.Say("a build leaves work to its worker, for which the next one waits", Name("build", Word(build)), Name("work", Word(strings.Join(owes, ", "))))
 		serving, err := k.serve(ctx, build)
 		if err != nil {
 			return err
 		}
 		began := time.Now()
-		err = Settle(ctx, k.Log, db, k.Settled, settledEvery)
-		k.Log.Say("the old messages are copied", Millis("took", time.Since(began)))
+		if slices.Contains(owes, owesCopies) {
+			err = Settle(ctx, k.Log, db, k.Settled, settledEvery)
+		}
+		if err == nil && slices.Contains(owes, owesIndexes) {
+			err = Built(ctx, k.Log, db, builtStill, settledEvery, nil)
+		}
+		k.Log.Say("the worker of the build has done it", Yes("whole", err == nil), Millis("took", time.Since(began)))
 		return errors.Join(err, serving.Stop())
 	})
+}
+
+const (
+	owesCopies  = "the copying of the old messages"
+	owesIndexes = "the building of indexes"
+)
+
+func owed(ctx context.Context, db *pgx.Conn) ([]string, error) {
+	there, err := column(ctx, db, `select name from unnest(array['moved_posts_copy', 'index_build_declarations']) name where to_regclass('public.' || name) is not null`)
+	if err != nil {
+		return nil, Fail("what a build leaves to its worker", err)
+	}
+	var owes []string
+	if slices.Contains(there, "moved_posts_copy") {
+		owes = append(owes, owesCopies)
+	}
+	if slices.Contains(there, "index_build_declarations") {
+		missing, err := column(ctx, db, notBuilt, []string{""})
+		if err != nil {
+			return nil, Fail(owesIndexes, err)
+		}
+		if len(missing) > 0 {
+			owes = append(owes, owesIndexes)
+		}
+	}
+	return owes, nil
 }
 
 func (k *Keep) seed(ctx context.Context, serving *Serving) (acts *Acts, seeded Seeded, err error) {

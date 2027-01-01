@@ -32,6 +32,7 @@ type board struct {
 	opened   []string
 	going    func(id string)
 	stored   *pgx.Conn
+	names    []string
 }
 
 func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +42,7 @@ func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Actor struct{ ID string }
 		Ops   []struct{ Find, With string }
 
-		Status string
+		Status, Name, Content string
 	}
 	if r.ContentLength > 0 {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -68,6 +69,9 @@ func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.comments[id], b.touched = who, append(b.touched, parts[3])
 		b.store(r.Context(), `insert into comments (issue_key) values ($1)`, parts[3])
 		answer(http.StatusCreated, id)
+	case kind == "issues" && last == "artifacts" && body.Content != "" && who != "" && !slices.Contains(b.names, body.Name):
+		b.names, b.touched = append(b.names, body.Name), append(b.touched, parts[3])
+		_ = json.NewEncoder(w).Encode(map[string]any{"artifact": map[string]string{"id": made()}})
 	case last == "asks":
 		id := made()
 		b.open[id], b.touched = true, append(b.touched, parts[3])
@@ -96,6 +100,8 @@ func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(http.StatusOK, id)
 	case kind == "asks" && b.open[id] && slices.Contains([]string{"resolve", "answer"}, last):
 		delete(b.open, id)
+		answer(http.StatusOK, id)
+	case kind == "asks" && b.open[id] && r.Method == http.MethodPatch:
 		answer(http.StatusOK, id)
 	case kind == "asks" && b.open[id] && len(parts) == 6:
 		w.WriteHeader(http.StatusNoContent)
@@ -129,8 +135,8 @@ func TestTheWritesAnswerAndLeaveNothingBehind(t *testing.T) {
 	b := &board{}
 	shop := shopOn(t, b)
 	writes := onesource.Writes()
-	if len(writes) != 18 {
-		t.Errorf("%d writes; want the 18 of the check", len(writes))
+	if len(writes) != 20 {
+		t.Errorf("%d writes; want the 20 of the program", len(writes))
 	}
 	for _, write := range writes {
 		calls, err := write.Make(ctx, shop, 3)

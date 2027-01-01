@@ -91,6 +91,7 @@ const (
 	ownSession = "measures-10253"
 	markedName = "measures-10253.md"
 	manyMarks  = 500
+	uploaded   = 40
 	ownPeople  = 60
 	probed     = "PROBEA"
 	inTheLoad  = 40
@@ -544,7 +545,7 @@ func (s *Shop) Made(call Call, answer Answer) {
 }
 
 // Clean takes away what the writes left: it deletes the comments and closes the questions and the
-// runs. A comment that a measured write has deleted already, or a run that has ended, is no failure.
+// runs. An uploaded document stays, since the server removes only one that nobody has written in. A comment that a measured write has deleted already, or a run that has ended, is no failure.
 func (s *Shop) Clean(ctx context.Context) (left int, err error) {
 	s = s.whole()
 	s.mu.Lock()
@@ -617,6 +618,9 @@ func Writes() []Write {
 		{"a comment by a person", false, "", always(func(s *Shop) Call { return post(s.Person, onIssue(s.issue(), "comments"), body()) })},
 		{"a comment by an agent", false, "", always(func(s *Shop) Call { return post("", onIssue(s.issue(), "comments"), s.agent(body())) })},
 		{writeOnDocument, true, "", always(func(s *Shop) Call { return post(s.Person, onDocument(s.document(), "comments"), body()) })},
+		{"an uploaded document", false, "", always(func(s *Shop) Call {
+			return post(s.Person, onIssue(s.issue(), "artifacts"), map[string]string{"name": "measures-10253-" + uuid.NewString() + ".md", "content": markedText(uploaded)})
+		})},
 		{"a reply to a comment", false, "", each(func(ctx context.Context, s *Shop) (Call, error) {
 			key := s.issue()
 			id, err := s.made(ctx, post(s.Person, onIssue(key, "comments"), body()))
@@ -640,6 +644,9 @@ func Writes() []Write {
 		})},
 		{"an answered question", false, "", onOne((*Shop).question, func(s *Shop, id string) Call {
 			return post(s.Person, onAsk(id, "answer"), map[string]any{"text": plainWords, "expected_edited_at": nil})
+		})},
+		{"a changed question", false, "", onOne((*Shop).question, func(s *Shop, id string) Call {
+			return Call{Method: http.MethodPatch, Path: onAsk(id), Body: s.agent(map[string]any{"question": undone})}
 		})},
 		{"a closed question", false, "", onOne((*Shop).question, (*Shop).closing)},
 		{"a follow", false, "", each(func(ctx context.Context, s *Shop) (Call, error) {

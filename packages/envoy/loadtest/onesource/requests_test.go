@@ -2,6 +2,7 @@ package onesource_test
 
 import (
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -47,6 +48,7 @@ func TestTheStatementsOfOneRequestAreJudgedTogether(t *testing.T) {
 		{"more than a tenth more time", with(map[string]sends{"1": {1, 100, 11.2, 0, 0, "Limit"}}), false, []string{"1: one call of it takes over a tenth more"}},
 		{"one statement three times as dear, and little of the whole", with(map[string]sends{"2": {1, 20, 2, 0, 0, "Index Scan"}}), true, []string{"2: one call of it takes over a tenth more"}},
 		{"another plan that takes as much", with(map[string]sends{"1": {1, 100, 10, 0, 0, "Seq Scan"}}), true, []string{"1: it runs another plan"}},
+		{"another plan that takes three times as much, and little of the whole", with(map[string]sends{"2": {1, 20, 2, 0, 0, "Seq Scan"}}), true, []string{"2: it runs another plan, and its calls of one request take over a tenth more together"}},
 		{"the disk and the locks made it longer", with(map[string]sends{"1": {1, 100, 510, 300, 200, "Limit"}}), true, nil},
 		{"one statement becomes twenty small ones that take as much", map[string]sends{"2": before["2"], "3": {20, 5, 0.5, 0, 0, "Index Scan"}}, true,
 			[]string{"1: only the original build sends it", "3: only the head sends it"}},
@@ -54,7 +56,7 @@ func TestTheStatementsOfOneRequestAreJudgedTogether(t *testing.T) {
 			[]string{"1: only the original build sends it", "3: only the head sends it"}},
 		{"the same statement twenty times in place of once", with(map[string]sends{"2": {20, 10, 1, 0, 0, "Index Scan"}}), false, []string{"2: one request sends it more often"}},
 	} {
-		got := onesource.JudgeRuns(threeRuns(900, before), threeRuns(900, c.after))
+		got := onesource.JudgeRuns(threeRuns(900, before), threeRuns(900, c.after), nil)
 		if len(got) != 1 || len(got[0].Requests) != 1 || got[0].Pass != c.pass || got[0].Open {
 			t.Errorf("%s: %+v; want pass %v", c.name, got, c.pass)
 			continue
@@ -94,7 +96,7 @@ func TestAStatementThatCountsForARequestOfOneBuildCountsForBoth(t *testing.T) {
 		{"the head sends it beside its answer", of(true, nil), of(false, beside), true, 150, 150},
 		{"the original does not send it", of(false, nil), of(true, nil), false, 100, 150},
 	} {
-		got := onesource.JudgeRuns(c.original, c.head)[0]
+		got := onesource.JudgeRuns(c.original, c.head, nil)[0]
 		if got.Pass != c.pass || got.Requests[0].PagesOriginal != c.before || got.Requests[0].PagesHead != c.after {
 			t.Errorf("%s: %+v; want pass %v with %v and %v pages", c.name, got, c.pass, c.before, c.after)
 		}
@@ -111,6 +113,7 @@ func TestAStatementThatOthersSendTooCountsWithWhatItTakesAlone(t *testing.T) {
 		hours := threeRuns(900, map[string]sends{own: {1, 100, 10, 0, 0, "Insert"}})
 		for i := range hours {
 			hours[i].Numbers = []onesource.Number{{Name: number, Subject: subject, Limit: 300, Value: 900, Requests: 100000}}
+			hours[i].Every[own] = onesource.Statement{Use: onesource.Use{Calls: 100000, ExecMs: 1000000, Pages: 10000000}}
 			hours[i].Every[shared] = onesource.Statement{Use: onesource.Use{Calls: 100000, ExecMs: 100000, Pages: 1000000}}
 			taken.Calls = map[string]float64{own: 1, shared: 1}
 			taken.Alone = map[string]onesource.Cost{own: {Pages: 5000, WorkMs: 500}, shared: {Pages: 10 * cost, WorkMs: cost}}
@@ -138,7 +141,7 @@ func TestAStatementThatOthersSendTooCountsWithWhatItTakesAlone(t *testing.T) {
 		{"only with the head a second family sends it, and both builds count alike", of(10, onesource.Taken{}), both(of(10, onesource.Taken{})), true, true, 200},
 		{"it is a commit", of(10, onesource.Taken{Commits: []string{shared}}), of(13, onesource.Taken{Commits: []string{shared}}), false, true, 230},
 	} {
-		got := onesource.JudgeRuns(c.original, c.head)[0]
+		got := onesource.JudgeRuns(c.original, c.head, nil)[0]
 		if got.Pass != c.pass || got.Requests[0].PagesHead != c.pages {
 			t.Errorf("%s: %+v; want pass %v with %v pages", c.name, got, c.pass, c.pages)
 		}
@@ -163,7 +166,7 @@ func TestTheReadsOfParallelWorkersDoNotHideWhatAStatementTakes(t *testing.T) {
 		"one process read for most of the time":               {sends{1, 100, 20, 15, 0, "Gather"}, true},
 		"the rounding makes a read longer than its statement": {sends{1, 100, 20, 20.1, 0, "Gather"}, true},
 	} {
-		if got := onesource.JudgeRuns(threeRuns(900, before), threeRuns(900, map[string]sends{"1": c.after}))[0]; got.Pass != c.pass {
+		if got := onesource.JudgeRuns(threeRuns(900, before), threeRuns(900, map[string]sends{"1": c.after}), nil)[0]; got.Pass != c.pass {
 			t.Errorf("%s: %+v; want pass %v", name, got, c.pass)
 		}
 	}
@@ -191,9 +194,10 @@ func TestACounterThatBeganAgainGivesNothingAndIsNamed(t *testing.T) {
 		return onesource.Entry{ID: id, Of: "the server", Since: since, Use: onesource.Use{Calls: calls, Pages: pages}}
 	}
 	other := onesource.Entry{ID: "went on", Of: "the program", Since: 5, Use: onesource.Use{Calls: 1, Pages: 2}}
+	another := onesource.Entry{ID: "fewer since", Of: "the program", Since: 5, Use: onesource.Use{Calls: 3, Pages: 6}}
 	got, forgot := onesource.Gained(
 		[]onesource.Entry{of("went on", 1, 10, 100), of("fewer since", 1, 10, 1000), of("more since", 1, 10, 1000), of("did not run", 1, 10, 100), of("is gone", 1, 10, 100)},
-		[]onesource.Entry{of("went on", 1, 13, 160), other, of("fewer since", 2, 4, 40), of("more since", 2, 11, 100), of("did not run", 1, 10, 100), of("is new", 2, 2, 2)})
+		[]onesource.Entry{of("went on", 1, 13, 160), other, another, of("fewer since", 2, 4, 40), of("more since", 2, 11, 100), of("did not run", 1, 10, 100), of("is new", 2, 2, 2)})
 	if want := map[string]onesource.Use{"went on": {Calls: 4, Pages: 62}, "is new": {Calls: 2, Pages: 2}}; !maps.Equal(got, want) {
 		t.Errorf("the statements gained %+v; want %+v", got, want)
 	}
@@ -217,10 +221,10 @@ func TestAStatementThatNoHourCountedIsNotFree(t *testing.T) {
 		for _, hour := range head {
 			hour.Requests[subject].Calls["lost"] = 1
 		}
-		if known := withCost(head, onesource.Cost{Pages: 5, WorkMs: 0.5}); !strings.Contains(name, "more") && !onesource.JudgeRuns(threeRuns(900, before), known)[0].Pass {
+		if known := withCost(head, onesource.Cost{Pages: 5, WorkMs: 0.5}); !strings.Contains(name, "more") && !onesource.JudgeRuns(threeRuns(900, before), known, nil)[0].Pass {
 			t.Errorf("%s: what the statement takes alone does not count", name)
 		}
-		if got := onesource.JudgeRuns(threeRuns(900, before), head)[0]; got.Pass || got.Open != c.open || !strings.Contains(string(got.By), c.by) {
+		if got := onesource.JudgeRuns(threeRuns(900, before), head, nil)[0]; got.Pass || got.Open != c.open || !strings.Contains(string(got.By), c.by) {
 			t.Errorf("%s: %+v; want no pass, for a person to decide: %v", name, got, c.open)
 		}
 	}
@@ -270,18 +274,55 @@ func TestAFamilyIsJudgedByTheRequestThatItsRoutesMakeTogether(t *testing.T) {
 		{"nothing changed", known, before, true, false, []string{"issues, read"}},
 		{"the route with nine tenths of the requests takes a fifth more, which is a tenth of all", known, map[string]float64{"issue of GET /issue": 12, "events of GET /events": 100}, true, false, []string{"issues, read"}},
 		{"the route with a tenth of the requests takes a fifth and some more", known, map[string]float64{"issue of GET /issue": 10, "events of GET /events": 125}, false, false, []string{"issues, read"}},
-		{"a route with over a tenth is not sent, and no statement takes more", map[string]int64{"GET /issue": 80, "GET /events": 9, "GET /socket": 11}, before, true, false, []string{"issues, read", "every statement of the database"}},
+		{"a route with over a tenth is not sent, and no statement takes more", map[string]int64{"GET /issue": 80, "GET /events": 9, "GET /socket": 11}, before, false, true, []string{"issues, read", "every statement of the database"}},
 		{"a route with over a tenth is not sent, and a statement of another family takes more", map[string]int64{"GET /issue": 80, "GET /events": 9, "GET /socket": 11},
 			map[string]float64{"issue of GET /issue": 10, "events of GET /events": 100, "another": 50}, false, true, []string{"issues, read", "every statement of the database"}},
-		{"no route is sent", map[string]int64{"GET /socket": 11}, before, true, false, []string{"every statement of the database"}},
+		{"no route is sent", map[string]int64{"GET /socket": 11}, before, false, true, []string{"every statement of the database"}},
 	} {
-		got := onesource.JudgeRuns(familyRuns(c.asked, before), familyRuns(c.asked, c.after))[0]
+		got := onesource.JudgeRuns(familyRuns(c.asked, before), familyRuns(c.asked, c.after), nil)[0]
 		var of []string
 		for _, r := range got.Requests {
 			of = append(of, string(r.Of))
 		}
 		if got.Pass != c.pass || got.Open != c.open || !slices.Equal(of, c.of) {
 			t.Errorf("%s: %+v; want pass %v, open %v, by %q", c.name, got, c.pass, c.open, c.of)
+		}
+	}
+}
+
+func TestARouteThatAPersonHasConfirmedCountsForItsPartOfTheFamily(t *testing.T) {
+	t.Parallel()
+	const place, other = "dispatch://ACME-1/comment/0197c5a4-1111-7abc-8def-0123456789ab", "the program cannot send nine tenths of its requests alone"
+	asked := map[string]int64{"GET /issue": 70, "GET /events": 10, "GET /socket": 12, "GET /tail": 8}
+	before := map[string]float64{"issue of GET /issue": 10, "events of GET /events": 100}
+	dearer := map[string]float64{"issue of GET /issue": 20, "events of GET /events": 100}
+	for _, c := range []struct {
+		name      string
+		confirmed []string
+		after     map[string]float64
+		pass      bool
+		open      bool
+		by        string
+		share     float64
+		left      []string
+	}{
+		{"nobody has confirmed one", nil, before, false, true, other, 0.8, []string{"GET /socket", "GET /tail"}},
+		{"the one with an eighth is confirmed", []string{"GET /socket"}, before, true, false, "one request take together", 0.92, []string{"GET /tail"}},
+		{"the one with an eighth is confirmed, and the others take more", []string{"GET /socket"}, dearer, false, false, "one request take together", 0.92, []string{"GET /tail"}},
+		{"the small one is confirmed, which is too little", []string{"GET /tail"}, before, false, true, other, 0.88, []string{"GET /socket"}},
+		{"the whole family is confirmed", []string{"issues, read"}, before, true, false, "a person has confirmed", 0.8, []string{"GET /socket", "GET /tail"}},
+		{"the whole family is confirmed, and what the program sends of it takes more", []string{"issues, read"}, dearer, false, true, other, 0.8, []string{"GET /socket", "GET /tail"}},
+	} {
+		confirmed := map[string]string{}
+		for _, one := range c.confirmed {
+			confirmed[one] = place
+		}
+		got := onesource.JudgeRuns(familyRuns(asked, before), familyRuns(asked, c.after), confirmed)[0]
+		if got.Pass != c.pass || got.Open != c.open || !strings.Contains(string(got.By), c.by) || (got.Confirmed == place) != strings.Contains(c.by, "confirmed") {
+			t.Errorf("%s: %+v; want pass %v, a person %v, by %q", c.name, got, c.pass, c.open, c.by)
+		}
+		if one := got.Requests[0]; math.Abs(one.Share-c.share) > 1e-9 || !slices.Equal(one.LeftOut, c.left) || len(one.LeftOut)+len(one.Confirmed) != 2 {
+			t.Errorf("%s: it stands for %v, without %q, and %q are confirmed; want %v without %q", c.name, one.Share, one.LeftOut, one.Confirmed, c.share, c.left)
 		}
 	}
 }
@@ -308,7 +349,7 @@ func TestWhatAnotherFamilySendsOnlyWithTheHeadIsSharedForBothBuilds(t *testing.T
 		"with the head a second does": {of(false), of(true), 70},
 		"only before a second did":    {of(true), of(false), 70},
 	} {
-		got := onesource.JudgeRuns(c.original, c.head)[0]
+		got := onesource.JudgeRuns(c.original, c.head, nil)[0]
 		if !got.Pass || len(got.Requests) != 1 || got.Requests[0].PagesOriginal != c.pages || got.Requests[0].PagesHead != c.pages {
 			t.Errorf("%s: %+v; want %v pages with both builds", name, got, c.pages)
 		}
@@ -320,7 +361,7 @@ func TestAListThatOnlyTheHeadHasSpeaksForNoPartOfItsFamily(t *testing.T) {
 	asked := map[string]int64{"GET /issue": 80, "GET /events": 20}
 	before := familyRuns(asked, map[string]float64{"issue of GET /issue": 10})
 	after := familyRuns(asked, map[string]float64{"issue of GET /issue": 10, "events of GET /events": 10})
-	got := onesource.JudgeRuns(before, after)[0]
+	got := onesource.JudgeRuns(before, after, nil)[0]
 	if len(got.Requests) != 2 || got.Requests[0].Share != 0.8 || got.Requests[0].PagesHead != 8 || got.Requests[1].Of != "every statement of the database" {
 		t.Errorf("%+v; want one request for 80 of 100 and then every statement", got)
 	}
@@ -332,7 +373,7 @@ func TestListsOfOneRouteShareItsPartOfTheFamily(t *testing.T) {
 	for i := range hours {
 		hours[i].Families["GET /other"] = "asks, read"
 	}
-	if got := onesource.JudgeRuns(hours, hours)[0]; !got.Pass || len(got.Requests) != 1 || got.Requests[0].PagesHead != 20 || got.Requests[0].Share != 1 {
+	if got := onesource.JudgeRuns(hours, hours, nil)[0]; !got.Pass || len(got.Requests) != 1 || got.Requests[0].PagesHead != 20 || got.Requests[0].Share != 1 {
 		t.Errorf("two lists of one route: %+v; want one request of 20 pages for the whole family", got)
 	}
 }
@@ -365,7 +406,7 @@ func TestARouteIsJudgedByItsOwnLists(t *testing.T) {
 		{"its own statement takes more", 12, 5, false, 29},
 		{"what every route sends takes more here, and the cheap calls of the others hide it in the hour", 10, 9, false, 29},
 	} {
-		got := onesource.JudgeRuns(of(10, 5), of(c.own, c.each))[0]
+		got := onesource.JudgeRuns(of(10, 5), of(c.own, c.each), nil)[0]
 		if got.Pass != c.pass || got.Open || len(got.Requests) != 1 || got.Requests[0].PagesHead != c.pages || got.Requests[0].RequestHeadMs != 40 || got.Requests[0].RequestOriginalMs != 40 {
 			t.Errorf("%s: %+v; want pass %v by one request of %v pages that takes 40 ms", c.name, got, c.pass, c.pages)
 		}
@@ -401,17 +442,18 @@ func TestEachStatementOfTheDatabaseSpeaksForARequestThatNobodyCanSend(t *testing
 		{"it comes a little more often, and each call takes a little more", 1000, map[string]sends{"1": {1, 1000, 100, 0, 0, "Limit"}, "2": {1, 1, 0.1, 0, 0, "Limit"}, "3": {2.18, 10.9, 1, 0, 0, "Limit"}}, false, []string{"3"}},
 		{"a statement of a thousandth of the whole takes double", 1000, map[string]sends{"1": {1, 1000, 100, 0, 0, "Limit"}, "2": {1, 2, 0.2, 0, 0, "Limit"}, "3": {2, 10, 1, 0, 0, "Limit"}}, false, []string{"2"}},
 		{"one call takes more, and it comes less often", 1000, map[string]sends{"1": {1, 1000, 100, 0, 0, "Limit"}, "2": {1, 1, 0.1, 0, 0, "Limit"}, "3": {1, 15, 1, 0, 0, "Limit"}}, true, []string{"3"}},
+		{"a statement takes as much by another plan", 1000, map[string]sends{"1": {1, 1000, 100, 0, 0, "Limit"}, "2": {1, 1, 0.1, 0, 0, "Seq Scan"}, "3": {2, 10, 1, 0, 0, "Limit"}}, true, []string{"2"}},
 		{"only the head sends a small one", 1000, map[string]sends{"1": {1, 1000, 100, 0, 0, "Limit"}, "2": {1, 1, 0.1, 0, 0, "Limit"}, "3": {2, 10, 1, 0, 0, "Limit"}, "4": {1, 1, 0.1, 0, 0, "Limit"}}, false, []string{"4"}},
 		{"two new ones take as much as the one that went", 1000, map[string]sends{"1": {1, 1000, 100, 0, 0, "Limit"}, "2": {1, 1, 0.1, 0, 0, "Limit"}, "4": {1, 10, 1, 0, 0, "Limit"}, "5": {1, 10, 1, 0, 0, "Limit"}}, true, []string{"3", "4", "5"}},
 		{"two new ones take more than the one that went", 1000, map[string]sends{"1": {1, 1000, 100, 0, 0, "Limit"}, "2": {1, 1, 0.1, 0, 0, "Limit"}, "4": {1, 10, 1, 0, 0, "Limit"}, "5": {1, 14, 1, 0, 0, "Limit"}}, false, []string{"3", "4", "5"}},
 	} {
-		got := onesource.JudgeRuns(of(1000, before), of(c.sent, c.after))[0]
+		got := onesource.JudgeRuns(of(1000, before), of(c.sent, c.after), nil)[0]
 		var named []string
 		for _, pair := range got.Requests[0].Differ {
 			named = append(named, pair.ID)
 		}
-		if got.Pass != c.pass || got.Open == c.pass || !slices.Equal(named, c.named) {
-			t.Errorf("%s: %+v; want pass %v and the names %q", c.name, got, c.pass, c.named)
+		if got.Pass || !got.Open || got.Requests[0].Pass != c.pass || !slices.Equal(named, c.named) {
+			t.Errorf("%s: %+v; want that a person decides, pass %v for the whole database, and the names %q", c.name, got, c.pass, c.named)
 		}
 	}
 }
@@ -419,16 +461,22 @@ func TestEachStatementOfTheDatabaseSpeaksForARequestThatNobodyCanSend(t *testing
 func TestTheSumsOfEachHourCountAndNotTheMedianOfEachStatement(t *testing.T) {
 	t.Parallel()
 	before := map[string]sends{"1": {1, 10, 10, 0, 0, "Limit"}, "2": {1, 10, 10, 0, 0, "Limit"}, "3": {1, 10, 10, 0, 0, "Limit"}}
-	head := threeRuns(900, before)
-	for i, id := range []string{"1", "2", "3"} {
-		head[i].Every = maps.Clone(head[i].Every)
-		one := head[i].Every[id]
-		one.Use.ExecMs *= 2
-		head[i].Every[id] = one
+	longer := func(often map[int][]string) []onesource.Hour {
+		hours := threeRuns(900, before)
+		for i, ids := range often {
+			hours[i].Every = maps.Clone(hours[i].Every)
+			for _, id := range ids {
+				one := hours[i].Every[id]
+				one.Use.ExecMs *= 2
+				hours[i].Every[id] = one
+			}
+		}
+		return hours
 	}
-	got := onesource.JudgeRuns(threeRuns(900, before), head)[0]
+	original, head := longer(map[int][]string{1: {"1", "2", "3"}}), longer(map[int][]string{0: {"1"}, 1: {"2"}, 2: {"3"}})
+	got := onesource.JudgeRuns(original, head, nil)[0]
 	if request := got.Requests[0]; got.Pass || got.Open || request.WorkOriginalMs != 30 || request.WorkHeadMs != 40 || request.PagesHead != 30 {
-		t.Errorf("each hour of the head takes 40 ms and not 30, each time by another statement: %+v; want a failure by 30 and 40 ms", got)
+		t.Errorf("one hour of the original build takes 60 ms and two take 30, and each hour of the head takes 40, each time by another statement: %+v; want a failure by 30 and 40 ms", got)
 	}
 }
 
@@ -448,13 +496,13 @@ func TestAStatementThatNotEachHourCountedStandsInWithTheOthersAndIsNamed(t *test
 		pair := got.Requests[0].Differ[0]
 		return pair.ID + ": " + string(pair.Why), pair.Head.Hours
 	}
-	got := onesource.JudgeRuns(threeRuns(900, before), head)[0]
+	got := onesource.JudgeRuns(threeRuns(900, before), head, nil)[0]
 	if why, hours := named(got); !got.Pass || got.Requests[0].PagesHead != 200 || why != "2: not each hour counted it" || hours != 1 {
 		t.Errorf("one hour of three counted the statement: %+v; want 200 pages and its name with one hour", got)
 	}
 	delete(head[0].Every, "2")
 	alone := withAlone(head, map[string]onesource.Cost{"2": {Pages: 300, WorkMs: 30}})
-	if why, hours := named(onesource.JudgeRuns(threeRuns(900, before), alone)[0]); why != "2: one call of it takes over a tenth more" || hours != 0 {
+	if why, hours := named(onesource.JudgeRuns(threeRuns(900, before), alone, nil)[0]); why != "2: one call of it takes over a tenth more" || hours != 0 {
 		t.Errorf("no hour counted it, and alone it takes 300 pages: named %q with %d hours", why, hours)
 	}
 }
@@ -484,14 +532,19 @@ func TestCheapCallsOfAnUnknownSenderHideNoDearOne(t *testing.T) {
 		alone, others float64
 		pass          bool
 		pages         float64
+		before        float64
 	}{
-		{"a background pass sends the same statement 99 times as often, for 3 pages", 40, 99000, false, 80},
-		{"the same, and the request takes as much as before", 20, 99000, true, 40},
-		{"nobody else sends it, so what it takes under the load counts", 22, 0, true, 22},
-		{"a tenth more calls than the known requests explain", 22, 100, true, (100*3 + 22000) / 1100.0},
+		{"a background pass sends the same statement 99 times as often, for 3 pages", 40, 99000, false, 80, 99000},
+		{"it does so with the later build alone", 40, 99000, false, 80, 0},
+		{"it does so with the original build alone", 20, 0, true, 40, 99000},
+		{"the same, and the request takes as much as before", 20, 99000, true, 40, 99000},
+		{"nobody else sends it, so what it takes under the load counts", 22, 0, true, 22, 0},
+		{"a tenth more calls than the known requests explain", 22, 100, true, (100*3 + 22000) / 1100.0, 100},
+		{"a tenth fewer calls than the known requests explain", 21, -90, true, (-90*3 + 21000) / 910.0, -90},
+		{"over a tenth fewer calls than the known requests explain", 22, -100, true, 44, -100},
 	} {
-		before := of(20, c.others)
-		got := onesource.JudgeRuns(before, of(c.alone, c.others))[0]
+		before := of(20, c.before)
+		got := onesource.JudgeRuns(before, of(c.alone, c.others), nil)[0]
 		if got.Pass != c.pass || got.Requests[0].PagesHead != c.pages {
 			t.Errorf("%s: %+v; want pass %v with %v pages", c.name, got, c.pass, c.pages)
 		}
@@ -522,7 +575,7 @@ func TestAStatementThatTheSumsLeaveOutIsNamedAndADearerOneIsForAPerson(t *testin
 		{"only the head sends one more", map[string]onesource.Sends{"7": before["7"], "8": {Calls: 1, Pages: 1, WorkMs: 0.1}}, false, []string{"7: ", "8: only the head sends it"}},
 		{"the head no longer sends it", nil, true, []string{"7: only the original build sends it"}},
 	} {
-		got := onesource.JudgeRuns(of(before), of(c.after))[0]
+		got := onesource.JudgeRuns(of(before), of(c.after), nil)[0]
 		var named []string
 		for _, pair := range got.Requests[0].Aside {
 			named = append(named, pair.ID+": "+string(pair.Why))
@@ -576,7 +629,7 @@ func TestANumberThatNoHourHoldsToItsLimitIsJudgedByTheRequestAlone(t *testing.T)
 		{"a stand-in can have made it, and alone it takes as much", map[string]int64{"GET /issue": 9}, &above, &above, map[string]float64{"issue of GET /issue": 10}, map[string]float64{"issue of GET /issue": 10}, true, false, alone, 0},
 		{"the same, and only the head is over the limit", map[string]int64{"GET /issue": 9}, &under, &above, map[string]float64{"issue of GET /issue": 10}, map[string]float64{"issue of GET /issue": 10}, false, true, over, 0},
 	} {
-		got := onesource.JudgeRuns(ungatedRuns(c.asked, c.before, c.was), ungatedRuns(c.asked, c.after, c.is))
+		got := onesource.JudgeRuns(ungatedRuns(c.asked, c.before, c.was), ungatedRuns(c.asked, c.after, c.is), nil)
 		if len(got) != 1 || got[0].Pass != c.pass || got[0].Open != c.open || !strings.Contains(string(got[0].By), c.by) || got[0].Why == "" {
 			t.Errorf("%s: %+v; want pass %v, a person %v, by %q", c.name, got, c.pass, c.open, c.by)
 			continue
@@ -589,7 +642,7 @@ func TestANumberThatNoHourHoldsToItsLimitIsJudgedByTheRequestAlone(t *testing.T)
 	}
 	original, head := ungatedRuns(one, nil, nil), ungatedRuns(one, nil, nil)
 	head[1].Ungated, head[1].Numbers = nil, []onesource.Number{{Name: number, Subject: "issues, read", Limit: 300, Value: 1}}
-	if got := onesource.JudgeRuns(original, head); len(got) != 1 || got[0].Pass || !got[0].Open {
+	if got := onesource.JudgeRuns(original, head, nil); len(got) != 1 || got[0].Pass || !got[0].Open {
 		t.Errorf("one hour holds it to its limit and five do not: %+v; want one verdict that a person gives", got)
 	}
 }
@@ -606,7 +659,15 @@ func TestARequestThatSendsTheDatabaseNothingIsForAPerson(t *testing.T) {
 		}
 		return hours
 	}
-	if got := onesource.JudgeRuns(silent(900), silent(1200))[0]; got.Pass || !got.Open || len(got.Requests) != 1 || got.Requests[0].Of != "every statement of the database" {
+	if got := onesource.JudgeRuns(silent(900), silent(1200), nil)[0]; got.Pass || !got.Open || len(got.Requests) != 1 || got.Requests[0].Of != "every statement of the database" {
 		t.Errorf("%+v; want that a person decides by every statement", got)
+	}
+}
+
+func TestARequestTakesEachStatementAsOftenAsItSendsIt(t *testing.T) {
+	t.Parallel()
+	pages, work := onesource.TakenTogether(onesource.Taken{Calls: map[string]float64{"1": 3, "2": 1}, Alone: map[string]onesource.Cost{"1": {Pages: 20, WorkMs: 5}, "2": {Pages: 4, WorkMs: 1}}})
+	if pages != 64 || work != 16 {
+		t.Errorf("three calls of one statement and one of another take %v pages and %v ms; want 64 and 16", pages, work)
 	}
 }

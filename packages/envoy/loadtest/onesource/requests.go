@@ -71,8 +71,8 @@ func together(all []Taken, weights []float64) Taken {
 // Its statements are added up within each hour, and the median of the three sums counts. A commit, a
 // statement that several families send, and one that came clearly more often than the known requests
 // send it, counts with what it takes where the request runs alone: the many cheap calls of the others
-// would hide a dear one. Share is the part of a family's requests that it stands for, and LeftOut are
-// the routes of the rest. The two times of the whole request decide nothing. Uncounted says that it
+// would hide a dear one. Share is the part of a family's requests that it stands for. LeftOut are the
+// routes of the rest, and Confirmed those of which a person has said that they touch no table of ours. The two times of the whole request decide nothing. Uncounted says that it
 // would pass if it took nothing for a statement of the head of which nobody knows what it takes. Aside
 // is what the server sends in that time without the answer needing it, which the sums leave out.
 type Request struct {
@@ -81,6 +81,7 @@ type Request struct {
 	Uncounted      bool     `json:"uncounted,omitempty"`
 	Share          float64  `json:"share,omitempty"`
 	LeftOut        []string `json:"routes_left_out,omitempty"`
+	Confirmed      []string `json:"routes_confirmed,omitempty"`
 	PagesOriginal  float64  `json:"pages_original"`
 	PagesHead      float64  `json:"pages_head"`
 	WorkOriginalMs float64  `json:"work_original_ms"`
@@ -99,6 +100,8 @@ type Pair struct {
 	Why      Word   `json:"why,omitempty"`
 	Original *Sends `json:"original,omitempty"`
 	Head     *Sends `json:"head,omitempty"`
+
+	AtStart Word `json:"with_the_statistics_of_the_start,omitempty"`
 }
 
 // Sends is how one build sends a statement: how often for one request, and what one call takes, the
@@ -119,6 +122,7 @@ const (
 	onlyOriginal Word = "only the original build sends it"
 	onlyHead     Word = "only the head sends it"
 	anotherPlan  Word = "it runs another plan"
+	dearerPlan   Word = "it runs another plan, and its calls of one request take over a tenth more together"
 	dearerCall   Word = "one call of it takes over a tenth more"
 	moreCalls    Word = "one request sends it more often"
 	moreTogether Word = "its calls of one request take over a tenth more together"
@@ -193,7 +197,9 @@ func unexplained(hours []Hour) map[string]bool {
 			}
 		}
 	}
-	return setOf(counted, func(id string, calls float64) bool { return calls > (1+tenth)*explained[id] })
+	return setOf(counted, func(id string, calls float64) bool {
+		return calls > (1+tenth)*explained[id] || explained[id] > (1+tenth)*calls
+	})
 }
 
 func setOf[V any](all map[string]V, in func(string, V) bool) map[string]bool {
@@ -357,6 +363,8 @@ func differ(original, head Sends, there, here bool) Word {
 		return onlyOriginal
 	case !there:
 		return onlyHead
+	case !samePlans(original.Plans, head.Plans) && dearer(original, head):
+		return dearerPlan
 	case !samePlans(original.Plans, head.Plans):
 		return anotherPlan
 	case head.Calls > (1+tenth)*original.Calls:
@@ -369,6 +377,47 @@ func differ(original, head Sends, there, here bool) Word {
 		return notEachHour
 	}
 	return ""
+}
+
+const (
+	thenOriginals Word = "with the statistics that the original build began with it runs the plan of the original build"
+	thenAnother   Word = "with the statistics that the original build began with it runs a third plan"
+	thenTheSame   Word = "with the statistics that the original build began with it runs the plan that it runs now"
+	thenUnasked   Word = "nobody asked for its plan with the statistics that the original build began with"
+)
+
+func plansAtStart(verdicts []Verdict, items []Item) {
+	asked, then := map[string]bool{}, map[string][]string{}
+	for _, item := range items {
+		if item.Otherwise == nil {
+			continue
+		}
+		for id := range item.Plans {
+			asked[id] = true
+		}
+		for id, shape := range item.Otherwise {
+			then[id] = append(then[id], shape)
+		}
+	}
+	for _, verdict := range verdicts {
+		for _, request := range verdict.Requests {
+			for i, pair := range request.Differ {
+				if pair.Why != anotherPlan && pair.Why != dearerPlan {
+					continue
+				}
+				why := thenTheSame
+				switch shapes := then[pair.ID]; {
+				case !asked[pair.ID]:
+					why = thenUnasked
+				case slices.ContainsFunc(shapes, func(shape string) bool { return slices.Contains(pair.Original.Plans, shape) }):
+					why = thenOriginals
+				case len(shapes) > 0:
+					why = thenAnother
+				}
+				request.Differ[i].AtStart = why
+			}
+		}
+	}
 }
 
 func asideOf(before, after sent) (all []Pair) {
@@ -397,9 +446,11 @@ func asideOf(before, after sent) (all []Pair) {
 	return all
 }
 
-func (r Request) dearerAside() bool {
-	return slices.ContainsFunc(r.Aside, func(pair Pair) bool { return pair.Why == onlyHead || pair.Why == moreTogether })
-}
+func (p Pair) dearer() bool { return p.Why == onlyHead || p.Why == moreTogether }
+
+func dearerIn(aside []Pair) bool { return slices.ContainsFunc(aside, Pair.dearer) }
+
+func (r Request) dearerAside() bool { return dearerIn(r.Aside) }
 
 func weighed(hours []Hour, weights map[string]float64, common map[string]bool) sent {
 	var parts []Taken
@@ -464,8 +515,8 @@ func inBoth(one, other []Hour) []Hour {
 	return one
 }
 
-func requestsOf(original, head []Hour, subject string) []Request {
-	one, known := requestOf(original, head, subject)
+func requestsOf(original, head []Hour, subject string, confirmed map[string]string) []Request {
+	one, known := requestOf(original, head, subject, confirmed)
 	if known && one.Share+atRounding >= nearlyAll {
 		return []Request{one}
 	}
@@ -476,7 +527,7 @@ func requestsOf(original, head []Hour, subject string) []Request {
 	return all
 }
 
-func requestOf(original, head []Hour, subject string) (one Request, known bool) {
+func requestOf(original, head []Hour, subject string, confirmed map[string]string) (one Request, known bool) {
 	original, head = inBoth(original, head), inBoth(head, original)
 	before, after := original[len(original)-1], head[len(head)-1]
 	sender, weights, routes := byRoute, map[string]float64{subject: 1}, map[string]float64{}
@@ -502,7 +553,13 @@ func requestOf(original, head []Hour, subject string) (one Request, known bool) 
 		one.Share += weights[name]
 		delete(routes, after.Requests[name].Route.Name)
 	}
-	one.LeftOut = slices.Sorted(maps.Keys(routes))
+	for _, route := range slices.Sorted(maps.Keys(routes)) {
+		if confirmed[route] == "" {
+			one.LeftOut = append(one.LeftOut, route)
+			continue
+		}
+		one.Share, one.Confirmed = one.Share+routes[route], append(one.Confirmed, route)
+	}
 	return one, true
 }
 
@@ -520,7 +577,7 @@ func everyRequest(original, head []Hour) Request {
 		case dearer(*pair.Original, *pair.Head):
 			all.Pass = false
 		default:
-			return pair.Why != dearerCall && pair.Why != notEachHour
+			return pair.Why != dearerCall && pair.Why != anotherPlan && pair.Why != notEachHour
 		}
 		return false
 	})

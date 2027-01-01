@@ -158,6 +158,19 @@ func OfAnother(was, id string, values ...[]byte) (names bool, others [][]byte) {
 	return sent.names(was), sent.instead(was, id).values
 }
 
+// Restarts is how often a server starts anew before a list counts as answered from its memory.
+const Restarts = restarts
+
+var QuietAfterTheFill = quietAfterTheFill
+
+// TakenTogether gives the pages and the time of one request.
+func TakenTogether(taken Taken) (pages, work float64) { return taken.pages(), taken.work() }
+
+// NamesOneRun says whether a statement with these values names one short answer.
+func NamesOneRun(types []uint32, values ...[]byte) bool {
+	return Sent{types: types, values: values}.ofOneRun()
+}
+
 // Apart names the facts that are not the same in both.
 func Apart(a, b map[string]string, without ...string) []string { return apart(a, b, without) }
 
@@ -353,6 +366,12 @@ func NewTurn(subject string, group int, round func(runs int) (took, pages float6
 	}}
 }
 
+// KnownBy gives a turn the plans that its first calls showed.
+func KnownBy(turn *Turn, plans map[string]Plan) *Turn {
+	turn.plans = plans
+	return turn
+}
+
 // AsWrite makes the item of a turn a write whose whole request takes ms, whatever its statements take.
 func AsWrite(turn *Turn, ms float64) *Turn {
 	run := turn.run
@@ -367,5 +386,43 @@ func AsWrite(turn *Turn, ms float64) *Turn {
 // SayBuilt prints what the log of a worker says of each index that it built.
 func SayBuilt(log *Log, said string) { log.built(linesWith(strings.NewReader(said), indexBuilt)) }
 
+// AtBest says what the fixed calculation of a machine has taken at its best.
+func AtBest(m *Machine, best float64) { m.best = best }
+
+// Column reads the one column of a query.
+func Column(ctx context.Context, db *pgx.Conn, sql string) ([]string, error) {
+	return column(ctx, db, sql)
+}
+
+// OtherThan names the statistics that are not those of a kept set.
+func OtherThan(ctx context.Context, db *pgx.Conn, set int) ([]string, error) {
+	return otherThan(ctx, db, set)
+}
+
+// PutSent gives a turn the statements that the server sent for it.
+func PutSent(turn *Turn, sent []Sent, plans map[string]Plan) {
+	turn.sent, turn.item.Plans = sent, plans
+}
+
+// AtStart says of each statement that runs another plan what it would run with the statistics of the start.
+func AtStart(verdicts []Verdict, items []Item) { plansAtStart(verdicts, items) }
+
+// SearchesOwedIn is SearchesOwed for whole logs.
+func SearchesOwedIn(logs []string, looked, now time.Time) []string {
+	lines := make([][][]byte, len(logs))
+	for i, log := range logs {
+		lines[i] = linesWith(strings.NewReader(log), searchIndexes)
+	}
+	return SearchesOwed(lines, looked, now)
+}
+
+// WithSpeed runs an hour between two fixed calculations.
+func WithSpeed(ctx context.Context, log *Log, config *pgx.ConnConfig, run func() (Hour, error)) (Hour, error) {
+	return withSpeed(ctx, log, config, run)
+}
+
 // PutAt names the item of a turn.
 func PutAt(turn *Turn, item string, stands ...Stand) { turn.item.Item, turn.item.Stands = item, stands }
+
+// Owed says what a build leaves to its worker.
+func Owed(ctx context.Context, db *pgx.Conn) ([]string, error) { return owed(ctx, db) }

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/loadtest/onesource"
 )
@@ -19,7 +20,7 @@ func TestEachItemRunsInRoundsAndANamedOneInThreeMore(t *testing.T) {
 	}
 	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
 	bench.Runs = 30
-	bench.Speed = func(context.Context) float64 { return 7 }
+	bench.Machine = &onesource.Machine{Takes: func(context.Context) float64 { return 7 }}
 	three, six := "slow fine slow fine slow fine", "slow fine slow fine slow fine slow slow slow"
 	for _, c := range []struct {
 		name   string
@@ -71,6 +72,58 @@ func TestEachItemRunsInRoundsAndANamedOneInThreeMore(t *testing.T) {
 		}
 		if found := onesource.Compare(before, items); before != nil && (len(found.Losses) != c.losses || len(found.LeftOut) != 0) {
 			t.Errorf("%s: part 3 names %+v and leaves out %+v", c.name, found.Losses, found.LeftOut)
+		}
+	}
+}
+
+func TestATurnWaitsForAMachineThatIsAsFastAsAtItsBest(t *testing.T) {
+	t.Parallel()
+	bench, _ := opened(t, 0)
+	for _, c := range []struct {
+		name   string
+		group  int
+		takes  []float64
+		ran    int
+		fixed  [2]float64
+		again  int
+		waited float64
+	}{
+		{"a machine as fast as ever", onesource.OfReads, []float64{100, 110}, 1, [2]float64{100, 110}, 0, 0},
+		{"it is slow before the turn", onesource.OfReads, []float64{100, 200, 111, 105, 100}, 1, [2]float64{105, 100}, 0, 2},
+		{"it is slow after the turn", onesource.OfReads, []float64{100, 150, 150, 100, 100}, 2, [2]float64{100, 100}, 1, 1},
+		{"it is slow after each turn", onesource.OfReads, []float64{100, 150, 100, 150, 100, 150}, 3, [2]float64{100, 150}, 2, 0},
+		{"a write has one turn alone", 0, []float64{100, 150}, 1, [2]float64{100, 150}, 0, 0},
+		{"nobody knows how fast it is", onesource.OfReads, []float64{0, 0}, 1, [2]float64{}, 0, 0},
+	} {
+		takes, ran := c.takes, 0
+		if c.name == "it is slow before the turn" {
+			takes = takes[1:]
+		}
+		machine := &onesource.Machine{Every: time.Millisecond, Takes: func(context.Context) float64 {
+			if len(takes) == 0 {
+				t.Errorf("%s: the calculation runs too often", c.name)
+				return 0
+			}
+			one := takes[0]
+			takes = takes[1:]
+			return one
+		}}
+		if len(takes) < len(c.takes) {
+			onesource.AtBest(machine, c.takes[0])
+		}
+		bench.Machine, bench.Runs = machine, 1
+		turn := onesource.NewTurn("a list", c.group, func(int) (float64, float64) { ran++; return float64(ran), 1 })
+		items, err := bench.Measure(context.Background(), []*onesource.Turn{turn}, onesource.Pass{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if round := items[0].Rounds[0]; ran != c.ran || len(items[0].Rounds) != 1 || round.Fixed != c.fixed || len(round.BesideSlow) != c.again || round.WaitedMs != c.waited || round.Median != float64(c.ran) || len(takes) != 0 {
+			t.Errorf("%s: it ran %d times, and the round is %+v with %v left; want %d turns, %v and %d more", c.name, ran, round, takes, c.ran, c.fixed, c.again)
+		}
+		for i, slow := range items[0].Rounds[0].BesideSlow {
+			if slow.Median != float64(i+1) || slow.Fixed[1] != 150 {
+				t.Errorf("%s: the turn %d that does not count is %+v", c.name, i+1, slow)
+			}
 		}
 	}
 }
@@ -176,5 +229,18 @@ func TestAGuardThatWaitsIsALossAndOneThatNoStatementShowsIsNamed(t *testing.T) {
 	hidden := onesource.Compare(before, written(t, bench, &onesource.Shop{}, rowFor("light")))
 	if len(hidden.Losses) != 0 || len(hidden.Longer) != 1 || !strings.HasPrefix(string(hidden.Longer[0].Why), "its request is over a tenth and over 5 ms longer, and its statements are not") {
 		t.Errorf("a guard that waits for 100 ms where no statement shows it: %+v", hidden)
+	}
+}
+
+func TestAMeasurementInWhichAnIndexChangedIsNone(t *testing.T) {
+	t.Parallel()
+	bench, _ := opened(t, 0)
+	bench.Runs = 3
+	turn := onesource.NewTurn("a list", onesource.OfReads, func(int) (float64, float64) {
+		mustExec(t, bench.DB, `create index if not exists notes_late on public.notes (id)`)
+		return 10, 1000
+	})
+	if _, err := bench.Measure(context.Background(), []*onesource.Turn{turn}, onesource.Pass{}, nil); err == nil || !strings.Contains(err.Error(), "the indexes of a table changed during the measurement: notes") {
+		t.Errorf("the measurement ends with %v", err)
 	}
 }

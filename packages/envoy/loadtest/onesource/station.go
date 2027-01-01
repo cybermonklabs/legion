@@ -33,10 +33,13 @@ type Station struct {
 	Family   func(method, path string) Route
 	Unknown  []int64
 	People   *signin.People
+	Restored *Restored
 
 	chosen *Chosen
 	stored *Picks
 	known  map[Build]*known
+
+	machine *Machine
 }
 
 // Chosen are the items of the lists and the writes, picked once for a copy, before the first write.
@@ -387,14 +390,32 @@ func statementOf(name Word) string {
 }
 
 // Alone runs each list and each write of the check on a server that nobody else uses, or only the
-// lists that the pass names.
+// lists that the pass names. With kept sets the first one comes before that server starts anew to learn what each
+// of them sends, since it goes on with the plans that its first calls of a write took.
 func (s *Station) Alone(ctx context.Context, build Build, pass Pass) (items []Item, err error) {
 	o, err := s.open(ctx, build)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, o.close(ctx)) }()
-	o.Speed = func(ctx context.Context) float64 { return speed(ctx, s.Log, s.Database) }
+	if !pass.Sets {
+		return s.alone(ctx, build, o, pass)
+	}
+	err = WithoutAutovacuum(ctx, o.DB, func() (err error) {
+		if err := Bring(ctx, o.DB, pass.set(0)); err != nil {
+			return err
+		}
+		items, err = s.alone(ctx, build, o, pass)
+		return err
+	})
+	return items, err
+}
+
+func (s *Station) alone(ctx context.Context, build Build, o *opened, pass Pass) (items []Item, err error) {
+	if s.machine == nil {
+		s.machine = &Machine{Takes: func(ctx context.Context) float64 { return speed(ctx, s.Log, s.Database) }, Every: machineEvery}
+	}
+	o.Machine = s.machine
 	can, without := s.comparable(pass.Only...)
 	asked, err := o.withRuns(ctx, can)
 	if err != nil {
@@ -418,7 +439,7 @@ func (s *Station) Alone(ctx context.Context, build Build, pass Pass) (items []It
 	turns = append(turns, o.asksForNewer(newer))
 	var ends Item
 	if pass.Answers > 0 {
-		if ends, err = s.overdue(ctx, build, o, pass.Answers); err != nil {
+		if ends, err = s.overdue(ctx, build, o, pass); err != nil {
 			return nil, err
 		}
 	}
@@ -433,7 +454,7 @@ func (s *Station) Alone(ctx context.Context, build Build, pass Pass) (items []It
 		return nil, err
 	}
 	if pass.Answers == 0 {
-		if ends, err = s.overdue(ctx, build, o, 0); err != nil {
+		if ends, err = s.overdue(ctx, build, o, pass); err != nil {
 			return nil, err
 		}
 	}
@@ -602,7 +623,7 @@ func readAlone(name Word) Item {
 
 const spareAnswers = 30
 
-func (s *Station) overdue(ctx context.Context, build Build, o *opened, answers int64) (item Item, err error) {
+func (s *Station) overdue(ctx context.Context, build Build, o *opened, pass Pass) (item Item, err error) {
 	passes, err := s.passesSent(ctx, build, o)
 	if err != nil {
 		return item, err
@@ -611,10 +632,10 @@ func (s *Station) overdue(ctx context.Context, build Build, o *opened, answers i
 		return item, Refuse("each statement of " + overduePass + " names a short answer")
 	}
 	item = readAlone(overduePass)
-	if item.Rows, err = o.holding(ctx, answers); err != nil {
+	if item.Rows, err = o.holding(ctx, pass.Answers); err != nil {
 		return item, Fail("the live short answers", err)
 	}
-	items, err := o.Measure(ctx, []*Turn{{item: item, group: ofReads, run: func(ctx context.Context, turn *Turn, runs int) (part, error) { return o.again(ctx, turn, passes, runs) }}}, Pass{}, nil)
+	items, err := o.Measure(ctx, []*Turn{{item: item, group: ofReads, run: func(ctx context.Context, turn *Turn, runs int) (part, error) { return o.again(ctx, turn, passes, runs) }}}, Pass{Sets: pass.Sets}, nil)
 	if err != nil {
 		return item, err
 	}

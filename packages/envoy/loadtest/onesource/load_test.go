@@ -109,7 +109,7 @@ func TestTheJudgesReportGivesTheFamiliesInMilliseconds(t *testing.T) {
 	for _, broken := range []string{
 		`a-planted-word`, `{"measures": []}`, strings.ReplaceAll(judgeReport, `"unit": "s"`, `"unit": "ms"`), strings.ReplaceAll(judgeReport, `"unit": "ratio"`, `"unit": "a-planted-word"`),
 		without("errors.all.5xx_rate"), without("family.comments.read.5xx_rate"), without("route.GET /api/v1/issues/{key}/comments.5xx_rate"), strings.Replace(judgeReport, `"value": 0.002`, `"value": null`, 1),
-		without("family.search.write.p95") + "}", strings.Replace(judgeReport, "family.search.write.p95", "family.a-planted-word.p95", 1), strings.Replace(judgeReport, "route.POST /api", "route.POST a-planted-word", 1),
+		strings.Replace(judgeReport, "family.search.write.p95", "family.a-planted-word.p95", 1), strings.Replace(judgeReport, "route.POST /api", "route.POST a-planted-word", 1),
 	} {
 		if _, err := onesource.ReadJudged([]byte(broken)); err == nil || strings.Contains(err.Error(), "planted") {
 			t.Errorf("%.40q: %v; want a refusal without a word of it", broken, err)
@@ -158,14 +158,25 @@ func TestAnHourTakesWhatTheJudgeSaysOfItsFamilies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	judged.LeftOut = []string{"GET /api/v1/lenses", "PATCH /api/v1/comments/{id}", "DELETE /api/v1/a-route/{id}", "PUT /api/v1/a-route/{id}"}
 	hour := onesource.Hour{From: judgedFrom, To: judgedTo, Numbers: []onesource.Number{{Name: "p95 of a list", Subject: "a list"}}}
 	var log bytes.Buffer
 	hour.With(onesource.NewLog(&log, time.Now), judged, func(method, path string) onesource.Route {
-		if method != "GET" {
+		family := map[string]string{"GET": "comments", "DELETE": "other", "PUT": "other"}[method]
+		if family == "" {
 			return onesource.Route{}
 		}
-		return onesource.Route{Name: method + " " + path, Family: onesource.FamilyName("comments", "read")}
+		return onesource.Route{Name: method + " " + path, Family: onesource.FamilyName(family, map[bool]string{true: "read", false: "write"}[method == "GET"])}
 	})
+	var unheard []string
+	for _, one := range hour.Ungated[len(judged.Ungated):] {
+		unheard = append(unheard, one.Name+" | "+one.Subject+" | "+string(one.Why))
+	}
+	if want := []string{
+		"p95 of the routes of other, write | the routes of other, write | the load leaves out every route of it", "p99 of the routes of other, write | the routes of other, write | the load leaves out every route of it",
+	}; !slices.Equal(unheard, want) || !slices.Equal(hour.LeftOut, judged.LeftOut) || len(judged.Ungated) != 3 {
+		t.Errorf("the families that the load leaves out are %q; want %q once, and the routes %q", unheard, want, hour.LeftOut)
+	}
 	if !slices.Equal(hour.Unread, judged.Unread) || len(hour.Unread) != 1 {
 		t.Errorf("the hour forgets the families without a number: %q", hour.Unread)
 	}
@@ -356,9 +367,15 @@ func TestALoadIsThatOfTheOrderOnlyWhereTheJudgeSaysSo(t *testing.T) {
 		"more sockets opened than in the day": {with(append(pass, `{"id": "load.socket_opens.GET /ws/live", "value": 1, "gated": false, "state": "fail"}`)...), nil},
 		"the copy is older than a day":        {with(append(pass, `{"id": "run.ready_to_start_hours", "value": 30, "gated": false, "state": "fail"}`)...), nil},
 		"nobody says either":                  {without, []string{"load.live_sessions", "load.plan"}},
+		"it leaves a route out":               {with(append(pass, `{"id": "load.route.DELETE /api/v1/comments/{id}", "unit": "count", "limit": 9, "gated": false, "state": "unmeasured"}`)...), nil},
+		"a route in another form":             {with(append(pass, `{"id": "load.route.DELETE a-planted-word", "unit": "count", "limit": 9, "gated": false, "state": "unmeasured"}`)...), []string{"load.route"}},
 	} {
-		if judged, err := onesource.ReadJudged([]byte(c.report)); err != nil || !slices.Equal(judged.Light, c.light) {
+		judged, err := onesource.ReadJudged([]byte(c.report))
+		if err != nil || !slices.Equal(judged.Light, c.light) {
 			t.Errorf("%s: %q, %v; want %q", name, judged.Light, err, c.light)
+		}
+		if left := slices.Equal(judged.LeftOut, []string{"DELETE /api/v1/comments/{id}"}); left != (name == "it leaves a route out") || !left && len(judged.LeftOut) > 0 {
+			t.Errorf("%s: the routes that the load leaves out are %q", name, judged.LeftOut)
 		}
 	}
 }

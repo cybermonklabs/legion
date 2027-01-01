@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -64,7 +65,9 @@ type world struct {
 	stops, repairs string
 
 	dropped, blunt, quick, none, empty, strange bool
-	beside                                      bool
+	beside, open                                bool
+	shut, sets                                  []string
+	drifts                                      []onesource.Drift
 	half                                        int
 	picks                                       *onesource.Picks
 	most                                        onesource.Stand
@@ -74,7 +77,9 @@ type world struct {
 	readied                                     float64
 	left                                        int64
 	ungated                                     []onesource.Ungated
-	light                                       []string
+	light, unsent                               []string
+	beyond                                      map[onesource.Build]map[string]onesource.Sends
+	rounds                                      map[onesource.Build][]onesource.Round
 }
 
 func newWorld() *world {
@@ -131,6 +136,26 @@ func (w *world) Stands(_ context.Context, half int) error {
 }
 
 func (w *world) Fair(context.Context) error { return w.quiet("fair") }
+
+func (w *world) Shut(context.Context) error {
+	if w.open {
+		return onesource.Refuse("everybody may still run a function")
+	}
+	w.shut = append(w.shut, w.acts[len(w.acts)-1])
+	return w.quiet("shut")
+}
+
+func (w *world) Keep(_ context.Context, sets bool) error {
+	w.sets = append(w.sets, fmt.Sprintf("%t after %s", sets, w.acts[len(w.acts)-1]))
+	return w.quiet("keep")
+}
+
+func (w *world) Drift(context.Context) (drift onesource.Drift, err error) {
+	if len(w.drifts) > 0 {
+		drift, w.drifts = w.drifts[0], w.drifts[1:]
+	}
+	return drift, w.quiet("drift")
+}
 
 func (w *world) Going(context.Context) (int64, error) { return w.going, w.quiet("going") }
 
@@ -204,6 +229,7 @@ func (w *world) Alone(_ context.Context, build onesource.Build, pass onesource.P
 	if runs, set := w.runs[build]; set {
 		item.Runs = runs
 	}
+	item.Rounds = w.rounds[build]
 	name := "alone " + string(build)
 	if w.dropped {
 		name += " without the indexes"
@@ -280,7 +306,11 @@ func (w *world) Hour(_ context.Context, build onesource.Build, name string) (one
 	if !w.dropped || !w.empty {
 		hour.Numbers = append(hour.Numbers, followed)
 	}
-	hour.Ungated, hour.Light = w.ungated, w.light
+	hour.Ungated, hour.Light, hour.LeftOut = w.ungated, w.light, w.unsent
+	if taken, sent := hour.Requests[subject]; sent {
+		taken.Aside = w.beyond[build]
+		hour.Requests[subject] = taken
+	}
 	if used, set := w.worked[build]; set {
 		hour.Worked = &used
 		if took, set := w.fixed[build]; set {
@@ -488,6 +518,32 @@ func TestTheWholeCourseRunsEachBuildThreeTimesAfterAnHourThatWarmsTheMemory(t *t
 	}
 }
 
+func TestABuildBetweenTwoOthersBringsTheMigrationsThatTheLaterOneNoLongerHolds(t *testing.T) {
+	t.Parallel()
+	w, options := newWorld(), usual()
+	options.Builds = onesource.Builds{onesource.Original: "1", onesource.Bridge: "2", onesource.BeforeThem: "3", onesource.Fill: "4", onesource.Graph: "5", onesource.Deletes: "6"}
+	w.passes(t, options)
+	first := slices.Index(w.acts, "clone 2")
+	wantActs(t, w.acts[first:first+5], "clone 2", "faults", "serve original", "roll bridge", "roll before")
+	if w.exit != 0 || w.kept[1].Waits[onesource.Bridge].Kind != "original" || w.kept[1].Waits[onesource.BeforeThem].Kind != "bridge" {
+		t.Errorf("the run ends with %d, and the writes beside the two rollouts are %+v", w.exit, w.kept[1].Waits)
+	}
+}
+
+func TestNoServerStartsOnACloneThatARestoreLeftOpen(t *testing.T) {
+	t.Parallel()
+	w := newWorld()
+	w.passes(t, usual())
+	if want := []string{"faults", "faults"}; !slices.Equal(w.shut, want) || slices.Index(w.acts, "serve original") != slices.Index(w.acts, "faults")+1 {
+		t.Errorf("the rights are taken after %q in %q; want it once on each clone, right before the first server", w.shut, w.acts)
+	}
+	w = newWorld()
+	w.open = true
+	if _, err, _ := w.run(t, usual()); err == nil || !strings.Contains(err.Error(), "everybody may still run a function") || slices.Contains(w.acts, "serve original") || w.kept[0].Ended != nil {
+		t.Errorf("on a clone that stays open the run ends with %v after %q", err, w.acts)
+	}
+}
+
 func TestTheMedianOfTheThreeRunsDecides(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -501,7 +557,7 @@ func TestTheMedianOfTheThreeRunsDecides(t *testing.T) {
 		{"two of the head's runs miss it", [3]float64{200, 200, 200}, [3]float64{100, 301, 301}, 1, false, onesource.PartFailed},
 		{"the original build misses it too, and a request takes a tenth more", [3]float64{301, 301, 100}, [3]float64{900, 900, 900}, 1.1, false, 0},
 		{"the original build misses it too, and a request takes more than that", [3]float64{301, 301, 100}, [3]float64{900, 900, 900}, 1.11, false, onesource.PartFailed},
-		{"nobody knows the requests, and no statement takes more", [3]float64{301, 301, 301}, [3]float64{900, 900, 900}, 1, true, 0},
+		{"nobody knows the requests, and no statement takes more", [3]float64{301, 301, 301}, [3]float64{900, 900, 900}, 1, true, onesource.NotJudged},
 		{"nobody knows the requests, and a statement takes more", [3]float64{301, 301, 301}, [3]float64{900, 900, 900}, 1.2, true, onesource.NotJudged},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -1278,6 +1334,51 @@ func TestPartThreeIsHeldAgainstTheHeadRightBeforeTheRollout(t *testing.T) {
 	}
 }
 
+func TestPartThreeRunsWithTheStatisticsThatWereKeptRightBeforeIt(t *testing.T) {
+	t.Parallel()
+	w := newWorld()
+	w.passes(t, usual())
+	wantActs(t, w.sets, "false after faults", "true after vacuum")
+	for i, pass := range w.held {
+		if pass.Sets != (i >= 3) || pass.AtStart != (i == 2) {
+			t.Errorf("pass %d has the kept sets %v and asks for the plans of the start %v; want the sets in the last three and that question with the head under trial", i+1, pass.Sets, pass.AtStart)
+		}
+	}
+}
+
+func TestOnlyTheDeletionAndTheControlTakeWhatTheKeptStatisticsHold(t *testing.T) {
+	t.Parallel()
+	gone := func(names ...string) onesource.Drift { return onesource.Drift{Gone: names} }
+	deleted := gone("asks.answer", "asks_closed_at")
+	control := gone(append([]string{"asks.answer", "asks_closed_at"}, onesource.ControlIndexes...)...)
+	for name, c := range map[string]struct {
+		drifts  []onesource.Drift
+		refused string
+	}{
+		"each of them takes its own":               {[]onesource.Drift{{}, {Gone: deleted.Gone, Newer: []string{"asks_answered_at"}}, control}, ""},
+		"something is gone before the deletion":    {[]onesource.Drift{gone("comments.author"), {}, deleted, control}, "comments.author"},
+		"something more is gone after the control": {[]onesource.Drift{{}, deleted, gone(append([]string{"comments.author"}, control.Gone...)...), control}, "comments.author"},
+	} {
+		w := newWorld()
+		w.drifts = c.drifts
+		out := w.passes(t, usual())
+		if refused := strings.Contains(out, "neither the deletion nor the control took this from the clone: "+c.refused+`"`); refused != (c.refused != "") {
+			t.Errorf("%s: the step is refused: %v", name, refused)
+		}
+		if result := w.result(); w.exit != 0 || !slices.Equal(result.Drift["alone deletes"].Gone, deleted.Gone) || !slices.Equal(result.Drift["alone without the two"].Gone, control.Gone) {
+			t.Errorf("%s: the run ends with %d, and the result names %+v", name, w.exit, result.Drift)
+		}
+		for _, one := range deleted.Gone {
+			if !strings.Contains(out, `"before":"alone deletes","name":"`+one+`"`) {
+				t.Errorf("%s: the log does not name %s", name, one)
+			}
+		}
+		if c.refused == "" && !strings.Contains(out, `"before":"alone deletes","name":"asks_answered_at"`) {
+			t.Errorf("%s: the log does not name the index that only the head of the deletion has", name)
+		}
+	}
+}
+
 func TestAWriteThatTakesLongerAndNotByItsStatementsIsForAPersonToDecide(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -1423,6 +1524,21 @@ func TestARunEndsWithTheStatusOfWhatDidNotPass(t *testing.T) {
 		}, onesource.NotJudged, []string{"an item ran fewer than 30 times"}},
 		"the later build ran it more often": {func(w *world, _ *onesource.Options) { w.runs = map[onesource.Build]int{"deletes": 31} },
 			onesource.NotJudged, []string{"part 3 compared not every item"}},
+		"somebody read the statistics anew in a round": {func(w *world, _ *onesource.Options) {
+			w.rounds = map[onesource.Build][]onesource.Round{"deletes": {{Set: 1, Runs: 15}, {Set: 2, Runs: 15, Changed: true}}}
+		}, onesource.NotJudged, []string{"somebody read the statistics anew during a round of part 3, so the two builds did not run with the same ones"}},
+		"somebody did so beside the head alone": {func(w *world, _ *onesource.Options) {
+			w.rounds = map[onesource.Build][]onesource.Round{"graph": {{Set: 1, Runs: 30, Changed: true}}}
+		}, onesource.NotJudged, []string{"somebody read the statistics anew during a round of part 3, so the two builds did not run with the same ones"}},
+		"one build meets a slow machine more often": {func(w *world, _ *onesource.Options) {
+			w.rounds = map[onesource.Build][]onesource.Round{"graph": {{Runs: 15}, {Runs: 15}}, "deletes": {{Runs: 15}, {Runs: 15, BesideSlow: []onesource.Round{{Runs: 15}}}}}
+		}, onesource.NotJudged, []string{"one build of part 3 met a slow machine in clearly more turns than the other, and a person has to say whether its own work is the cause"}},
+		"one build waits for the machine more often": {func(w *world, _ *onesource.Options) {
+			w.rounds = map[onesource.Build][]onesource.Round{"graph": {{Runs: 15}, {Runs: 15, WaitedMs: 9}}, "deletes": {{Runs: 15}, {Runs: 15}}}
+		}, onesource.NotJudged, []string{"one build of part 3 met a slow machine in clearly more turns than the other, and a person has to say whether its own work is the cause"}},
+		"both builds meet it as often": {func(w *world, _ *onesource.Options) {
+			w.rounds = map[onesource.Build][]onesource.Round{"graph": {{Runs: 15, WaitedMs: 9}, {Runs: 15}}, "deletes": {{Runs: 15}, {Runs: 15, BesideSlow: []onesource.Round{{Runs: 15}}}}}
+		}, 0, nil},
 		"a failure counts more than what nobody judged": {func(w *world, _ *onesource.Options) { w.cost[onesource.Deletes], w.blunt = 1.11, true },
 			onesource.PartFailed, []string{"part 3 failed", noControlTwo, noControlThree}},
 	} {
@@ -1596,6 +1712,116 @@ func TestAStoredHalfGoesOnOnlyWithTheBuildsThatItNames(t *testing.T) {
 	}
 }
 
+func TestAStoredHalfGoesOnOnlyWithTheOptionsOfItsRun(t *testing.T) {
+	t.Parallel()
+	const short = "-hour under 1h"
+	plain := func(*onesource.Options) {}
+	noPartThree := func(o *onesource.Options) { o.SkipDeletion = true }
+	whole := func(o *onesource.Options) { o.WholeLoad = true }
+	trial := func(o *onesource.Options) { o.Trial, o.OfATrial = true, []string{short} }
+	shorter := func(o *onesource.Options) { o.OfATrial = []string{short} }
+	for _, c := range []struct {
+		name        string
+		dies        string
+		first, next func(*onesource.Options)
+		half        int
+		good        bool
+		differ      string
+	}{
+		{"the same options ask again", "", whole, whole, 0, true, ""},
+		{"the same options ask again without part 3", "", noPartThree, noPartThree, 0, true, ""},
+		{"a run with part 3 asks for the result of one without it", "", noPartThree, plain, 0, false, `"half":2,"of":"the stored half","options":"no part 3"`},
+		{"the pod dies in a run without part 3, and the next one wants it", "load graph graph-2-try1", noPartThree, plain, 0, false, `"half":2,"of":"this run","options":"none"`},
+		{"a run with the load of R1 asks for the result of one of which nobody said so", "", plain, whole, 0, false, `"half":1,"of":"this run","options":"the load of R1"`},
+		{"a run asks for the result of a trial", "", trial, whole, 0, false, `"half":1,"of":"the stored half","options":"-hour under 1h, a trial"`},
+		{"a run with whole hours asks for the result of one with shorter ones", "", shorter, plain, 0, false, `"half":1,"of":"the stored half","options":"-hour under 1h"`},
+		{"a second half with the load of R1 follows a first one of which nobody said so", "clone 2", plain, whole, 2, false, `"half":1,"of":"the stored half","options":"none"`},
+	} {
+		w, options := newWorld(), usual()
+		c.first(&options)
+		w.dies = c.dies
+		if _, err, lost := w.run(t, options); err != nil || lost != (c.dies != "") {
+			t.Fatalf("%s: the first pod ends with %v, lost %v", c.name, err, lost)
+		}
+		acts, next := len(w.acts), usual()
+		c.next(&next)
+		next.Half = c.half
+		out, err, _ := w.run(t, next)
+		if c.good {
+			if err != nil || w.exit != 0 {
+				t.Errorf("%s: it ends with %v and %d", c.name, err, w.exit)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "the stored result was made with other options") || !strings.Contains(out, c.differ) {
+			t.Errorf("%s: it ends with %v and does not name %s:\n%s", c.name, err, c.differ, out)
+		}
+		if w.acts = w.acts[acts:]; slices.ContainsFunc(w.acts, func(act string) bool { return act != "rights" }) {
+			t.Errorf("%s: it goes on with %q", c.name, w.acts)
+		}
+	}
+}
+
+func TestAResultWhoseCloneIsGoneSaysThatNobodyCheckedItsCopy(t *testing.T) {
+	t.Parallel()
+	for gone, copies := range map[bool]map[int]string{true: nil, false: {1: oneCopy, 2: oneCopy}} {
+		w := newWorld()
+		w.copies = map[int]string{1: oneCopy, 2: oneCopy}
+		w.passes(t, usual())
+		w.copies = copies
+		if out := w.passes(t, usual()); strings.Contains(out, `"what":"the clone of this half is gone, so nobody could check`) != gone {
+			t.Errorf("with the clones gone %v, the log of the later pod is:\n%s", gone, out)
+		}
+	}
+}
+
+type stoppedInAnHour struct {
+	*world
+	name string
+	stop context.CancelFunc
+}
+
+func (s stoppedInAnHour) Hour(ctx context.Context, build onesource.Build, name string) (onesource.Hour, error) {
+	hour, err := s.world.Hour(ctx, build, name)
+	if name == s.name {
+		s.stop()
+	}
+	return hour, err
+}
+
+func TestAnHourOfTheHeadThatBrokeOffCountsHoweverThePodEnds(t *testing.T) {
+	t.Parallel()
+	const second, warm = "graph-2-try1", "again-graph-2"
+	for _, c := range []struct {
+		name                string
+		dies, broken, fails string
+		stopped             bool
+		exit                int
+		broke               []string
+	}{
+		{"the load that warms the memory once more breaks off", "load graph " + second, warm, "", false, onesource.PartFailed, []string{"graph-2"}},
+		{"the load that warms the memory once more breaks off and ends with an error", "load graph " + second, warm, "load graph " + warm, false, onesource.PartFailed, []string{"graph-2"}},
+		{"the pod is stopped once the hour broke off", "", second, "", true, onesource.PartFailed, []string{"graph-2"}},
+		{"the pod is stopped after an hour that did not break off", "", "", "", true, 0, nil},
+	} {
+		w := newWorld()
+		w.broken[c.broken], w.fails[c.fails], w.dies = 1, 1, c.dies
+		if c.stopped {
+			ctx, stop := context.WithCancel(t.Context())
+			options, clock := usual(), func() time.Time { return w.now }
+			if err := onesource.Run(ctx, onesource.NewLog(io.Discard, clock), stoppedInAnHour{w, second, stop}, w, clock, options); !errors.Is(err, context.Canceled) {
+				t.Fatalf("%s: the stopped pod ends with %v", c.name, err)
+			}
+		} else if _, _, lost := w.run(t, usual()); !lost {
+			t.Fatalf("%s: the pod does not die", c.name)
+		}
+		w.passes(t, usual())
+		if result := w.result(); w.exit != c.exit || !slices.Equal(result.Broke, c.broke) {
+			t.Errorf("%s: the run ends with %d and the broken hours %q because of %q with %+v; want %d and %q", c.name, w.exit, result.Broke, result.NotPassed, result.PartTwo, c.exit, c.broke)
+		}
+	}
+}
+
 func TestAResultThatHasEndedIsNoneOfAnotherCopy(t *testing.T) {
 	t.Parallel()
 	w := newWorld()
@@ -1642,10 +1868,13 @@ func TestEachHourThatDoesNotCountStaysInTheRecordAndInTheResult(t *testing.T) {
 			t.Fatalf("%s: %v, lost %v", c.name, err, lost)
 		}
 		if result := w.result(); w.exit != c.exit || !slices.Equal(result.Broke, c.broke) {
-			t.Errorf("%s: the run ends with %d and the broken hours %q because of %q; want %d and %q", c.name, w.exit, result.Broke, result.NotPassed, c.exit, c.broke)
+			t.Errorf("%s: the run ends with %d and the broken hours %q because of %q with %+v; want %d and %q", c.name, w.exit, result.Broke, result.NotPassed, result.PartTwo, c.exit, c.broke)
 		}
 		if line := `"what":"an hour of the load does not count",` + c.tried; !strings.Contains(out, line) {
 			t.Errorf("%s: the log lacks %s", c.name, line)
+		}
+		if c.dies == "" && strings.Contains(out, `"the_program_was_stopped":true`) {
+			t.Errorf("%s: the log says that the program was stopped, and it was not", c.name)
 		}
 	}
 }
@@ -1732,6 +1961,64 @@ func TestATrialAndALoadUnderThatOfR1AreNoPass(t *testing.T) {
 	}
 }
 
+func TestARouteThatTheLoadLeavesOutNeedsThePersonWhoConfirmsIt(t *testing.T) {
+	t.Parallel()
+	const one, other, place = "DELETE /api/v1/comments/{id}", "GET /api/v1/lenses", "dispatch://ACME-1/comment/0197c5a4-1111-7abc-8def-0123456789ab"
+	for _, c := range []struct {
+		name      string
+		confirmed map[string]string
+		whole     bool
+		exit      int
+		because   []string
+	}{
+		{"nobody has confirmed them", nil, true, onesource.NotJudged, []string{"the load leaves out a route of which nobody has confirmed that it touches no table of ours"}},
+		{"somebody has confirmed one of two", map[string]string{one: place}, true, onesource.NotJudged, []string{"the load leaves out a route of which nobody has confirmed that it touches no table of ours"}},
+		{"somebody has confirmed both", map[string]string{one: place, other: place}, true, 0, nil},
+		{"the run does not say that it has the load of R1", nil, false, 0, nil},
+	} {
+		w, options := newWorld(), usual()
+		w.unsent, options.WholeLoad = []string{one, other}, c.whole
+		options.Answers = answered(onesource.Answers{Confirmed: c.confirmed})
+		out := w.passes(t, options)
+		if r := w.result(); w.exit != c.exit || !slices.Equal(r.NotPassed, c.because) || !maps.Equal(r.Unsent, map[string]string{one: c.confirmed[one], other: c.confirmed[other]}) {
+			t.Errorf("%s: it ends with %d because of %q, and the routes are %v; want %d and %q", c.name, w.exit, r.NotPassed, r.Unsent, c.exit, c.because)
+		}
+		if line := fmt.Sprintf(`"what":"the load leaves this route out in an hour that counts","route":%q,"a_person_has_confirmed_it":%v`, one, c.confirmed[one] != ""); !strings.Contains(out, line) {
+			t.Errorf("%s: the log lacks %s", c.name, line)
+		}
+	}
+}
+
+func TestWhatTheSumsLeaveOutReachesAPersonWhereItIsNewOrGotDearer(t *testing.T) {
+	t.Parallel()
+	before := map[string]onesource.Sends{"7": {Calls: 2, Pages: 50, WorkMs: 5}}
+	for _, c := range []struct {
+		name  string
+		after map[string]onesource.Sends
+		exit  int
+		why   string
+	}{
+		{"it takes as much", before, 0, ""},
+		{"the head no longer sends it", nil, 0, ""},
+		{"it takes more", map[string]onesource.Sends{"7": {Calls: 2, Pages: 60, WorkMs: 5}}, onesource.NotJudged, "its calls of one request take over a tenth more together"},
+		{"only the head sends it", map[string]onesource.Sends{"7": before["7"], "8": {Calls: 1, Pages: 1, WorkMs: 0.1}}, onesource.NotJudged, "only the head sends it"},
+	} {
+		w := newWorld()
+		w.beyond = map[onesource.Build]map[string]onesource.Sends{onesource.Original: before, onesource.Graph: c.after}
+		out := w.passes(t, usual())
+		var because []string
+		if c.why != "" {
+			because = []string{"a statement that the sums leave out is new or got dearer, and a person has to decide"}
+		}
+		if r := w.result(); w.exit != c.exit || !slices.Equal(r.NotPassed, because) || !r.PartTwoPassed || len(r.Aside[subject]) == 0 {
+			t.Errorf("%s: it ends with %d because of %q with %+v; want %d and %q", c.name, w.exit, r.NotPassed, r.Aside, c.exit, because)
+		}
+		if named := strings.Contains(out, `"what":"a statement that the sums leave out is new or got dearer","of":"`+subject+`"`); named != (c.why != "") || !strings.Contains(out, `"why":"`+c.why+`"`) && c.why != "" {
+			t.Errorf("%s: the log of part 2 names it: %v; want %q", c.name, named, c.why)
+		}
+	}
+}
+
 func TestAFamilyThatNobodyAskedForNeedsThePersonWhoConfirmsIt(t *testing.T) {
 	t.Parallel()
 	const family, place = "the routes of search, write", "dispatch://ACME-1/comment/0197c5a4-1111-7abc-8def-0123456789ab"
@@ -1747,7 +2034,8 @@ func TestAFamilyThatNobodyAskedForNeedsThePersonWhoConfirmsIt(t *testing.T) {
 		{"nobody has confirmed it", none, nil, onesource.NotJudged},
 		{"somebody has confirmed another one", none, map[string]string{"the routes of search, read": place}, onesource.NotJudged},
 		{"somebody has confirmed it", none, map[string]string{family: place}, 0},
-		{"the hour held requests of it", standIn, map[string]string{family: place}, onesource.NotJudged},
+		{"another service can have made it, and nobody has confirmed it", standIn, nil, onesource.NotJudged},
+		{"another service can have made it, and somebody has confirmed it", standIn, map[string]string{family: place}, 0},
 	} {
 		w, options := newWorld(), usual()
 		w.ungated = []onesource.Ungated{c.one}
