@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -865,33 +866,6 @@ func TestAPassWhoseListingLeftARunUnprovedListsItsJobsAgainInItsBackfillAsMainDo
 	}
 }
 
-// A backfill window whose listing carries one run twice, as a page shift does, lists that run's jobs
-// once: the backfill stores one copy of each run (oneCopyPerRun), after it reads the skip list
-// from every copy. Exact count: one jobs listing, of run 800, where main's backfill lists the jobs
-// of each copy. Fails on a backfill that visits each copy (two listings, since the skip list read
-// before the copies does not see the first copy's jobs).
-func TestABackfillListsTheJobsOfARunItsListingCarriesTwiceOnce(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	hour := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
-	run := backfillRun(800, hour.Add(10*time.Minute))
-	fake, github := newBackfillFake(t, []map[string]any{run, run}, 10)
-	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
-	startBackfill(t, reconcile, hour, hour.Add(time.Hour))
-
-	reconcile.backfillChecks(t, hour.Add(time.Hour))
-	if got, want := fake.listingCalls(), []string{hourWindow(hour) + " page 1"}; !slices.Equal(got, want) {
-		t.Fatalf("the backfill listed %v, want %v", got, want)
-	}
-	if got := fake.jobCalls(); !slices.Equal(got, []int64{800}) {
-		t.Fatalf("the backfill listed the jobs of runs %v, want run 800's once", got)
-	}
-	if through, _, _ := checksBackfill(t, reconcile); !through.Equal(hour.Add(time.Hour)) {
-		t.Fatalf("the backfill is through %v, want %v", through, hour.Add(time.Hour))
-	}
-}
-
 // A pass whose jobs listing of a run fails holds its progress, as main's does, whatever the run's
 // age, so the next pass's listing, over the same range, lists the run again. A run whose
 // jobs-unfetchable mark a former holder of the lease wrote after its lease ended is skipped, as main
@@ -1037,4 +1011,87 @@ func TestAWholeListingOfNoJobsMadeAfterARunEndedIsReadAgain(t *testing.T) {
 		}
 	}
 	requireStoredJob(t, ctx, pool, 700, "build", DeliveryJobConclusionSuccess, "2026-09-01T00:05:00Z")
+}
+
+// A listing that carries one run twice, as a page shift does, is visited copy by copy, as main's
+// is, so a failure that stops the visit stops it where main's stops. Page 1 ends with run 920 still
+// running and run 921 completed; two runs GitHub added meanwhile move both to page 2, where 920 has
+// now completed. The listing's copies are 920 running, 921, 920 completed and 921, and none of
+// their jobs is proved. The jobs listing of run 921 fails: a rate limit, which stops the
+// reconcile's listing, or a 500, which stops the backfill's window. Exact count in each row, main's:
+// one jobs request, of run 921, since the first copy of 920 is unfinished. Fails on a visit that
+// keeps one copy of each run at the place of its first copy, the completed copy of 920: two
+// requests, 920's and then 921's.
+func TestAListingThatCarriesARunTwiceIsVisitedCopyByCopyAsMainDoes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		fail  func(w http.ResponseWriter)
+		visit func(ctx context.Context, reconcile *Reconcile, settings DeliverySettings) error
+	}{
+		{"the reconcile's listing, stopped by a rate limit", func(w http.ResponseWriter) {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+		}, func(ctx context.Context, reconcile *Reconcile, settings DeliverySettings) error {
+			return reconcile.reconcileChecksWorkflow(ctx, "acme", "widgets", settings, time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC))
+		}},
+		{"the backfill's window, stopped by a 500", func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message":"Server Error"}`))
+		}, func(ctx context.Context, reconcile *Reconcile, settings DeliverySettings) error {
+			since := time.Date(2024, 1, 1, 2, 0, 0, 0, time.UTC)
+			return reconcile.backfillCheckWindow(ctx, "acme", "widgets", settings.DeployRepo, settings.PRChecksWorkflowPath, settings.Production(), since, since.Add(time.Hour))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			running := listedRun(920, 0, "2024-01-01T02:00:00Z", "")
+			completed := listedRun(920, 0, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z")
+			other := listedRun(921, 0, "2024-01-01T02:05:00Z", "2024-01-01T02:15:00Z")
+			github := newFakeGitHub(t)
+			github.handle(prChecksRunsRoute, func(w http.ResponseWriter, r *http.Request) {
+				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+				runs := []map[string]any{running, other}
+				if page > 1 {
+					runs = []map[string]any{completed, other}
+				} else {
+					githubtest.LinkNextPage(w, r, 2)
+				}
+				mustEncode(t, w, map[string]any{"total_count": 4, "workflow_runs": runs})
+			})
+			var mu sync.Mutex
+			var listed []int64
+			github.handle("GET /repos/acme/widgets/actions/runs/{id}/jobs", func(w http.ResponseWriter, r *http.Request) {
+				id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+				if err != nil {
+					t.Errorf("jobs request for run %q: %v", r.PathValue("id"), err)
+				}
+				mu.Lock()
+				listed = append(listed, id)
+				mu.Unlock()
+				if id == 921 {
+					row.fail(w)
+					return
+				}
+				mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []map[string]any{{
+					"name": "build", "conclusion": "success",
+					"started_at": "2024-01-01T02:01:00Z", "completed_at": "2024-01-01T02:09:00Z",
+				}}})
+			})
+			reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
+			if err := row.visit(ctx, reconcile, settings); err == nil {
+				t.Errorf("the listing answered no error, want the failure of run 921's jobs listing")
+			}
+			mu.Lock()
+			got := slices.Clone(listed)
+			mu.Unlock()
+			if !slices.Equal(got, []int64{921}) {
+				t.Errorf("the listing asked GitHub for the jobs of runs %v, want exactly [921], as main's", got)
+			}
+		})
+	}
 }

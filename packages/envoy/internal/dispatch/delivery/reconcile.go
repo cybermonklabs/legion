@@ -684,7 +684,7 @@ func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo str
 			return fmt.Errorf("list PR-checks runs whose jobs the pass skips: %w", err)
 		}
 		windowFailed := false
-		for _, run := range oneCopyPerRun(runs) {
+		for _, run := range runs {
 			attempted++
 			err := r.storeListedCheckRun(ctx, owner, repo, repoFull, production, run, skipJobs, &reads)
 			if err == nil {
@@ -752,56 +752,6 @@ func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFu
 	}
 	jobs := RunJobs(repoFull, run.RunID, fetchedJobs, production)
 	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, run.RunAttempt, jobs, listedAfterEnd(run.RunAttempt, whole))
-}
-
-// oneCopyPerRun answers runs with one copy of each run, at the place its first copy was listed. A
-// workflow-run listing can carry one run twice, when a run GitHub added while the listing paged
-// moved a run from the end of one page to the start of the next. Each copy used to be stored and,
-// once completed, have its jobs listed, so one run's jobs were listed twice under one lease: the
-// skip list (ListRunIDsSkippingJobs) is read once before the copies are visited, so a 404 the
-// first copy's listing marked (MarkRunJobsUnfetchable) did not stop the second copy's. The copy
-// kept is the one UpsertRun would have left stored after writing each copy in turn (runNotOlder):
-// the greatest by attempt, then by completion, the later copy on a tie. Its callers read the skip
-// list from every copy before they keep one, as main does: a run one copy of which proves its
-// stored jobs is skipped, whichever copy is kept.
-func oneCopyPerRun(runs []FetchedRun) []FetchedRun {
-	at := make(map[int64]int, len(runs))
-	kept := make([]FetchedRun, 0, len(runs))
-	for _, run := range runs {
-		i, seen := at[run.RunID]
-		if !seen {
-			at[run.RunID] = len(kept)
-			kept = append(kept, run)
-			continue
-		}
-		if !runOlder(run, kept[i]) {
-			kept[i] = run
-		}
-	}
-	return kept
-}
-
-// runOlder reports whether a sorts before b in runNotOlder's order: attempt, with no attempt as 0,
-// then completion, with no completion first.
-func runOlder(a, b FetchedRun) bool {
-	if attemptOf(a) != attemptOf(b) {
-		return attemptOf(a) < attemptOf(b)
-	}
-	switch {
-	case a.CompletedAt == nil:
-		return b.CompletedAt != nil
-	case b.CompletedAt == nil:
-		return false
-	}
-	return a.CompletedAt.Before(*b.CompletedAt)
-}
-
-// attemptOf is a listed run's attempt, 0 where GitHub names none.
-func attemptOf(run FetchedRun) int {
-	if run.RunAttempt == nil {
-		return 0
-	}
-	return *run.RunAttempt
 }
 
 func mapRunConclusionPtr(raw *string) *DeliveryRunConclusion {

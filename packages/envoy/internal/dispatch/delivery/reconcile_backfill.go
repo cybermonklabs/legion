@@ -78,7 +78,7 @@ func (r *Reconcile) backfillCheckWindow(ctx context.Context, owner, repo, repoFu
 	if err != nil {
 		return fmt.Errorf("list PR-checks runs whose jobs the backfill skips: %w", err)
 	}
-	for _, run := range oneCopyPerRun(runs) {
+	for _, run := range runs {
 		if err := r.storeListedCheckRun(ctx, owner, repo, repoFull, production, run, skipJobs, nil); err != nil {
 			return fmt.Errorf("run %d: %w", run.RunID, err)
 		}

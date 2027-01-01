@@ -770,68 +770,6 @@ func TestARerunRunIsReadAgainOnceItsNewAttemptEnds(t *testing.T) {
 	}
 }
 
-// A listing that holds a run twice, once as the attempt whose jobs are stored and proved and once
-// as its re-run, lists none of the run's jobs, as main's does: the skip list is read from every copy
-// the listing holds (ListRunIDsSkippingJobs), and the stored attempt's copy proves the run's jobs,
-// so the run is skipped whichever copy is kept (oneCopyPerRun keeps the re-run). A skip list read
-// from the kept copy alone lists the re-run's jobs there, one request main does not send. The next
-// listing of the same two copies, with the re-run now stored, lists the re-run's jobs once, as main's
-// does. The reconcile's listing and the backfill's each read their skip list so.
-func TestAListingOfAProvedAttemptAndItsRerunListsNoJobsAsMainDoes(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		visit func(ctx context.Context, reconcile *Reconcile, settings DeliverySettings) error
-	}{
-		{"the reconcile's listing", func(ctx context.Context, reconcile *Reconcile, settings DeliverySettings) error {
-			return reconcile.reconcileChecksWorkflow(ctx, "acme", "widgets", settings, time.Now())
-		}},
-		{"the backfill's listing", func(ctx context.Context, reconcile *Reconcile, settings DeliverySettings) error {
-			now := time.Now()
-			return reconcile.backfillCheckWindow(ctx, "acme", "widgets", settings.DeployRepo, settings.PRChecksWorkflowPath, settings.Production(), now.Add(-time.Hour), now)
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			settings := seedDeliverySettings(t, ctx, pool)
-			github := newStoredJobsGitHub(t)
-			reconcile := NewReconcile(pool, github.fake.newTestClient(), events.NewBroker(), NewAttributor())
-			github.endAttempt1WithReleaseFailed(901)
-			if err := row.visit(ctx, reconcile, settings); err != nil {
-				t.Fatalf("UNKNOWN: store attempt 1's jobs: %v", err)
-			}
-			if got := github.requestsOf(901); got != 1 {
-				t.Fatalf("UNKNOWN: storing attempt 1's jobs read them %d times, want once", got)
-			}
-			requireStoredJob(t, ctx, pool, 901, "release", DeliveryJobConclusionFailure, "2024-01-01T02:09:00Z")
-
-			github.endAttempt2WithReleaseSucceeded(901)
-			bothCopies := func() {
-				github.list(listedRun(901, 1, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z"), listedRun(901, 2, "2024-01-01T02:20:00Z", "2024-01-01T02:30:00Z"))
-			}
-			bothCopies()
-			before := github.requestsOf(901)
-			if err := row.visit(ctx, reconcile, settings); err != nil {
-				t.Fatal(err)
-			}
-			if got := github.requestsOf(901) - before; got != 0 {
-				t.Fatalf("the listing of attempts 1 and 2, attempt 1's jobs proved, read the run's jobs %d times, want none, as main's", got)
-			}
-
-			bothCopies()
-			before = github.requestsOf(901)
-			if err := row.visit(ctx, reconcile, settings); err != nil {
-				t.Fatal(err)
-			}
-			if got := github.requestsOf(901) - before; got != 1 {
-				t.Fatalf("the next listing of attempts 1 and 2, attempt 2 stored, read the run's jobs %d times, want once, as main's", got)
-			}
-			requireStoredJob(t, ctx, pool, 901, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:29:00Z")
-		})
-	}
-}
-
 // A re-run whose new attempt a write stored while it ran is read again once that attempt ends:
 // the stored row is of attempt 2 before any pass sees attempt 2 end, and the jobs stored are still
 // attempt 1's. The pass that lists attempt 2 ended stores attempt 2's jobs.

@@ -55,9 +55,9 @@ type takeoverJobsRow struct {
 // jobs listing still marks the run, and its successor skips the run's jobs, as main's does. This
 // test measures the takeover at the fake GitHub, against main's counts. The former holder lists the
 // jobs of run 901 while the successor takes the lease and advances its generation (duty.
-// ExclusiveFenced); then GitHub answers the former holder 404. The former holder sends one request,
-// signed with the installation access token of installation fake.installID, where main's sends one
-// for each copy of the run its listing carries; and the run is marked. Each of the successor's
+// ExclusiveFenced); then GitHub answers the former holder 404. The former holder sends one request
+// for each copy of the run its listing carries, as main's does, each signed with the installation
+// access token of installation fake.installID; and the run is marked. Each of the successor's
 // three passes, three takes of the lease, then sends exactly main's requests: takeoverJobsPerPass
 // (none) for the run's jobs, and takeoverRunsPerPass (25) PR-checks workflow-run listing requests.
 // The run stays marked, and no jobs of it are proved.
@@ -189,12 +189,13 @@ func measureTakeoverJobsListings(t *testing.T, row takeoverJobsRow) {
 
 	// GitHub answered the former holder 404 after the successor had advanced the lease's
 	// generation, and the former holder marked the run, as main's does: the mark is main's write,
-	// outside the fence. It sent one jobs request, where main's sends one for each copy of the run.
+	// outside the fence. It sent one jobs request for each copy of the run its listing carries, as
+	// main's does: the skip list is read before the copies are visited.
 	formerSent := formerJobs.snapshot()
-	if marked := runJobsUnfetchable(t, ctx, pool, "acme/widgets", run); !marked || formerSent.sent != 1 || formerSent.installationSigned != 1 {
+	if marked := runJobsUnfetchable(t, ctx, pool, "acme/widgets", run); !marked || formerSent.sent != row.copies || formerSent.installationSigned != row.copies {
 		t.Errorf("the former holder sent %d requests for the jobs of run %d (%d signed with installation %d's token), and the run is marked %t; "+
-			"want 1 request, signed with that token, and the former holder's mark, written after its lease ended as main writes it",
-			formerSent.sent, run, formerSent.installationSigned, fake.installID, marked)
+			"want %d requests, one for each copy as main's, signed with that token, and the former holder's mark, written after its lease ended as main writes it",
+			formerSent.sent, run, formerSent.installationSigned, fake.installID, marked, row.copies)
 	}
 
 	// Each successor pass ran: it recorded its attempt at reading GitHub, and it sent exactly main's
