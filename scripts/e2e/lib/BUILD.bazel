@@ -345,6 +345,7 @@ bun_test(
     ],
     directory = "",
     script = None,
+    tools = ["loopback_libpq"],
 )
 
 bun_test(
@@ -656,7 +657,10 @@ filegroup(
         "docker-path/docker",
         "docker-path/docker-compose",
     ],
-    visibility = ["//scripts:__pkg__"],
+    visibility = [
+        "//packages/pi-legion:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 filegroup(

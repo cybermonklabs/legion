@@ -522,6 +522,9 @@ trap '
       FIXTURE: dir,
       TEST_SRCDIR: dir,
       LEGION_TEST_PG_DSN: "postgres://127.0.0.1:5432/fixture",
+      // loopback-dsn.py reads the DSN with libpq: the Bazel target declares one, and a run outside
+      // Bazel finds the machine's own.
+      ...(process.env.LOOPBACK_LIBPQ ? { LOOPBACK_LIBPQ: process.env.LOOPBACK_LIBPQ } : {}),
       LEGION_E2E_COMPOSED_BUILD: "build",
       COMPOSED_WORKFLOWS_EVIDENCE_DIR: evidence,
     },
