@@ -934,6 +934,12 @@ func verifierRows() []verifierRow {
 			grant.Publish = append(slices.Clone(grant.Publish), "envoy.catchup.v1.*.operator")
 			in.Grants[session] = grant
 		}, RuleCatchupOperatorPublish, "session/", false},
+		{"session-ends-a-list-as-the-move-tool", containment, func(_ *testing.T, in *Input) {
+			session := natslayout.Occupant{Kind: natslayout.KindSession}
+			grant := in.Grants[session]
+			grant.Publish = append(slices.Clone(grant.Publish), "envoy.catchup.v1.move_end.tool.ses_b")
+			in.Grants[session] = grant
+		}, RuleCatchupMoveEndPublish, "session/", false},
 		{"planned-static-user-names-no-consumer", containment, func(_ *testing.T, in *Input) {
 			in.Grants[plannedStatic] = natsgrant.Permissions{Publish: []string{notificationsCreate}}
 		}, RuleFiveTokenCreate, notificationsCreate, false},
