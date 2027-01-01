@@ -31,6 +31,7 @@ import {
   otherHost,
   pagedChildren,
   type Route,
+  type RouteFixture,
   resetHost,
   resetVisitIssue,
   routeFixture,
@@ -61,7 +62,7 @@ type Responses<Requests extends readonly Request[]> = { [Index in keyof Requests
 type Scenario = {
   group: Group;
   name: string;
-  run(client: Client, phase: Phase): Promise<void>;
+  run(client: Client, phase: Phase, options?: { sendAll?: boolean }): Promise<void>;
 };
 type Query = { sql: string; params: BoundParameters };
 type PhysicalEvidence = {
@@ -193,6 +194,15 @@ function sameConflict(displaced: HttpResult, absent: HttpResult, child: string, 
     expect(displaced.text).not.toContain(privateValue);
 }
 
+// Where an error was thrown: the first frame of its stack. A send-all failure line carries it, so
+// the test report still shows the code location of an unexpected exception (the report prints the
+// cause's inner errors without their frames).
+function whereThrown(error: unknown): string {
+  const stack = error instanceof Error ? error.stack : undefined;
+  const frame = stack?.split("\n").find((line) => /^\s+at /.test(line));
+  return frame === undefined ? "" : ` (${frame.trim()})`;
+}
+
 function scenario<const Requests extends readonly Request[]>({
   group,
   name,
@@ -207,9 +217,30 @@ function scenario<const Requests extends readonly Request[]>({
   return {
     group,
     name,
-    async run(client, phase) {
+    async run(client, phase, { sendAll = false } = {}) {
+      // A scenario stops at its first failed request unless `sendAll` is set. The replay rows set
+      // it, so a scenario still reads each recorded answer it needs and a fault in one answer fails
+      // only the rows that read it. The failure's message lists every failed request with where its
+      // error was thrown, so the test report shows each one, and its cause holds every error.
       const results: HttpResult[] = [];
-      for (const req of requests) results.push(await client.get(req.route, req.selector));
+      const failed: { request: string; error: unknown }[] = [];
+      for (const req of requests)
+        try {
+          results.push(await client.get(req.route, req.selector));
+        } catch (error) {
+          if (!sendAll) throw error;
+          failed.push({ request: `${req.route}?${new URLSearchParams(req.selector)}`, error });
+        }
+      if (failed.length)
+        throw new Error(
+          [
+            `${failed.length} of ${requests.length} requests failed:`,
+            ...failed.map(
+              ({ request, error }) => `${request}: ${String(error)}${whereThrown(error)}`
+            ),
+          ].join("\n"),
+          { cause: new AggregateError(failed.map(({ error }) => error)) }
+        );
       assert.equal(results.length, requests.length, `Incomplete HTTP responses for ${name}`);
       check(phase, client.generation, results as Responses<Requests>);
     },
@@ -1573,50 +1604,113 @@ if (binary) {
       renameSync(temporary, recordingFile);
     });
 } else {
+  // The replay rows share one parse of the recording and one Timeline fixture. Each scenario row
+  // runs one scenario in one phase against its group's snapshot of that phase, and the last row of
+  // each group and phase checks that together its rows use every recorded answer. A row first runs
+  // any scenario it needs that no row has run yet, so each row also passes or fails alone.
+  type Snapshot = {
+    replay: { assertUsed(): void };
+    queries: Query[];
+    read(sql: string, params: BoundParameters): string;
+  };
+  let evidence: Promise<Evidence> | undefined;
+  const saved = () => {
+    evidence ??= savedEvidence();
+    return evidence;
+  };
+  const snapshots = new Map<string, Promise<Snapshot>>();
+  function snapshot(group: Group, phase: Phase) {
+    const key = `${group} ${phase}`;
+    let found = snapshots.get(key);
+    if (found === undefined) {
+      found = saved().then(({ groups: recorded }) => {
+        const rows = recorded[group]?.[phase];
+        assert(rows, `Missing native recording for ${group}`);
+        const replay = replaySql(rows);
+        const queries: Query[] = [];
+        return {
+          replay,
+          queries,
+          read(sql, params) {
+            queries.push({ sql, params });
+            return replay.read(sql, params);
+          },
+        };
+      });
+      snapshots.set(key, found);
+    }
+    return found;
+  }
+  let fixture: Promise<RouteFixture> | undefined;
+  const sharedFixture = () => {
+    fixture ??= routeFixture(() => {
+      throw new Error("No recorded snapshot is selected");
+    });
+    return fixture;
+  };
+  // One row at a time reads through the shared fixture, even after a row times out.
+  let queue: Promise<unknown> = Promise.resolve();
+  function exclusive<T>(work: () => Promise<T>) {
+    const run = queue.then(work);
+    queue = run.catch(() => undefined);
+    return run;
+  }
+  const runs = new Map<Scenario, Map<Phase, Promise<void>>>();
+  function ran(entry: Scenario, phase: Phase) {
+    const byPhase = runs.get(entry) ?? new Map<Phase, Promise<void>>();
+    runs.set(entry, byPhase);
+    let run = byPhase.get(phase);
+    if (run === undefined) {
+      run = exclusive(async () => {
+        assert(
+          !record,
+          "Recording requires ACTIVITY_SKILLS_CLICKHOUSE and bun test --timeout=60000"
+        );
+        const [client, { read }] = await Promise.all([
+          sharedFixture(),
+          snapshot(entry.group, phase),
+        ]);
+        client.use(read);
+        await entry.run(client, phase, { sendAll: true });
+      });
+      byPhase.set(phase, run);
+    }
+    return run;
+  }
+  // A scenario that fails fails its own row; a later row counts only the answers it read.
+  async function ranAll(group: Group, phase: Phase) {
+    for (const entry of scenarios.filter((member) => member.group === group))
+      await ran(entry, phase).catch(() => undefined);
+    return snapshot(group, phase);
+  }
+  afterAll(async () => {
+    await queue;
+    await fixture?.then(
+      (client) => client.close(),
+      () => undefined
+    );
+  });
+
   test("Skills replacement replay records the physical transition", async () => {
-    const { physical } = await savedEvidence();
+    const { physical } = await saved();
     assertPhysical(physical.retained, physical.compacted, physical.merge);
   });
   for (const group of groups) {
-    test(`Skills replacement replay: ${group} consumes both physical SQL snapshots`, async () => {
-      assert(!record, "Recording requires ACTIVITY_SKILLS_CLICKHOUSE and bun test --timeout=60000");
-      const saved = (await savedEvidence()).groups[group];
-      assert(saved, `Missing native recording for ${group}`);
-      const beforeMerge = replaySql(saved.retained);
-      const compacted = replaySql(saved.compacted);
-      const client = await routeFixture(beforeMerge.read);
-      const failures: Error[] = [];
-      try {
-        for (const [phase, replay] of [
-          [phases[0], beforeMerge],
-          [phases[1], compacted],
-        ] as const) {
-          client.use(replay.read);
-          await exercise(client, group, phase, failures);
-          replay.assertUsed();
-        }
-        diagnostic(failures);
-      } finally {
-        await client.close();
-      }
-    });
+    for (const phase of phases) {
+      for (const entry of scenarios.filter((member) => member.group === group))
+        test(`Skills replacement replay, ${group} ${phase}: ${entry.name}`, () =>
+          ran(entry, phase));
+      test(`Skills replacement replay, ${group} ${phase}: the rows use every recorded answer`, async () => {
+        (await ranAll(group, phase)).replay.assertUsed();
+      });
+    }
   }
 
   test("Skills replacement replay rejects missing, unused, duplicate and changed bindings", async () => {
-    const { retained } = (await savedEvidence()).groups.calls;
+    const { queries } = await ranAll("calls", "retained");
+    const { retained } = (await saved()).groups.calls;
     const replay = replaySql(retained);
-    const queries: Query[] = [];
-    const client = await routeFixture((sql, params) => {
-      queries.push({ sql, params });
-      return replay.read(sql, params);
-    });
-    try {
-      const failures: Error[] = [];
-      await exercise(client, "calls", "retained", failures);
-      diagnostic(failures);
-    } finally {
-      await client.close();
-    }
+    for (const { sql, params } of queries) replay.read(sql, params);
     const first = queries.find(({ params }) => params.length >= 2);
     const [recording] = retained;
     assert(
@@ -1650,23 +1744,93 @@ if (binary) {
   });
 
   test("Skills replacement replay rejects swapped snapshots at the retimed call assertion", async () => {
-    const { retained, compacted } = (await savedEvidence()).groups.calls;
+    const { retained, compacted } = (await saved()).groups.calls;
     const probe = skills("retimed", window);
-    for (const [snapshot, expected] of [
+    const client = await sharedFixture();
+    for (const [rows, expected] of [
       [compacted, 2],
       [retained, null],
     ] as const) {
-      const replay = replaySql(snapshot);
-      const client = await routeFixture(replay.read);
-      try {
-        const result = await client.get(probe.route, probe.selector);
-        expect(result.status).toBe(200);
-        expect(() =>
-          count(result, client.generation, expected, expected === null ? replaced : undefined)
-        ).toThrow(/call count at/);
-      } finally {
-        await client.close();
-      }
+      const result = await exclusive(() => {
+        client.use(replaySql(rows).read);
+        return client.get(probe.route, probe.selector);
+      });
+      expect(result.status).toBe(200);
+      expect(() =>
+        count(result, client.generation, expected, expected === null ? replaced : undefined)
+      ).toThrow(/call count at/);
     }
   });
 }
+
+// A client that refuses every request shows how far a scenario goes after a failed request.
+function refusing(refused: Error[]): Client {
+  return {
+    generation: "refusing",
+    async get(route) {
+      const error = new Error(`request ${refused.length + 1} to ${route} refused`);
+      refused.push(error);
+      throw error;
+    },
+  };
+}
+
+test("Skills replacement native path stops each scenario at its first failed request", async () => {
+  const refused: Error[] = [];
+  const failures: Error[] = [];
+  await exercise(refusing(refused), "calls", "retained", failures);
+  const names = scenarios.filter(({ group }) => group === "calls").map(({ name }) => name);
+  expect(failures.map(({ message }) => message)).toEqual(names.map((name) => `retained: ${name}`));
+  expect(refused).toHaveLength(names.length);
+  for (const [index, { cause }] of failures.entries()) expect(cause).toBe(refused[index]);
+});
+
+test("Skills replacement scenario with send-all sends every request and names each failure", async () => {
+  const refused: Error[] = [];
+  const entry = requireValue(scenarios[0], "first scenario");
+  const error = await entry.run(refusing(refused), "retained", { sendAll: true }).catch((e) => e);
+  expect(refused.length).toBeGreaterThan(1);
+  expect(error.message.split("\n")).toEqual([
+    `${refused.length} of ${refused.length} requests failed:`,
+    ...refused.map(({ message }) => expect.stringContaining(message)),
+  ]);
+  expect(error.cause).toBeInstanceOf(AggregateError);
+  expect(error.cause.errors).toHaveLength(refused.length);
+  for (const [index, inner] of error.cause.errors.entries()) expect(inner).toBe(refused[index]);
+});
+
+// A client whose every request meets an unexpected exception (a TypeError in the client's code).
+function broken(thrown: unknown[]): Client {
+  return {
+    generation: "broken",
+    async get() {
+      try {
+        // A real TypeError: reading a field of the null that JSON.parse returns.
+        return JSON.parse("null").response;
+      } catch (error) {
+        thrown.push(error);
+        throw error;
+      }
+    },
+  };
+}
+
+test("Skills replacement scenario with send-all shows where each unexpected exception was thrown", async () => {
+  const thrown: unknown[] = [];
+  const entry = requireValue(scenarios[0], "first scenario");
+  const error = await entry.run(broken(thrown), "retained", { sendAll: true }).catch((e) => e);
+  expect(thrown.length).toBeGreaterThan(1);
+  const lines = error.message.split("\n").slice(1);
+  expect(lines).toHaveLength(thrown.length);
+  for (const [index, inner] of thrown.entries()) {
+    expect(inner).toBeInstanceOf(TypeError);
+    const stack = (inner as Error).stack ?? "";
+    const frame = requireValue(
+      stack.split("\n").find((line) => /^\s+at /.test(line)),
+      "first frame"
+    ).trim();
+    expect(frame).toContain("skills-replacement.test.ts:");
+    expect(lines[index]).toContain("TypeError: ");
+    expect(lines[index]).toContain(frame);
+  }
+});
