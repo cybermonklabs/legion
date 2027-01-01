@@ -228,7 +228,7 @@ func runRequestsCase(t *testing.T, kind, record string, planting plant) []passCo
 		mode = mergebot.ModeStage
 	}
 	bot := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{requestsRepo: mode}, MergeBotGroupSizes: mergebot.GroupSizes{requestsRepo: 4}},
-		database.Pool, client, core.Deps{Store: database}, conflicts.NewClient(refusing.URL, nil), mergeBotWriter{})
+		database.Pool, client, core.Deps{Store: database}, conflicts.NewClient(refusing.URL, nil), mergeBotWriter{}, nil)
 
 	var pass func()
 	switch kind {
