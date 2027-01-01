@@ -744,7 +744,7 @@ On a wide window, an arrow runs right from the end of the unfinished task it nee
 point at the row or focus it to see an arrow from each task it needs.
 A task with no estimate, or in a circle of tasks that need each other, has no expected day,
 and neither has any task that waits for it, directly or through other tasks; each such row says why.
-A running task with no estimate keeps its place among the tasks at once until it ends.
+A running task with no expected day keeps its place among the tasks at once until it ends.
 While such tasks take every place, the tasks that wait for a place have no expected day,
 and the line above the rows says **No expected finish** and why.
 Lines through the rows mark now, the due date (dashed) and the expected finish.

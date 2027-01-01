@@ -785,7 +785,7 @@ export function taskParts({
       ? []
       : uncovered(
           idle,
-          worked.map(({ span }) => span)
+          runs.map(({ span }) => span)
         );
   const quiet = frame.cut !== undefined && !changed;
   const childLines = childTasks.map((one) => {

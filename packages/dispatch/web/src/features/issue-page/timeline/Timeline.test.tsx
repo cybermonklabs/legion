@@ -3366,7 +3366,7 @@ test("while a task with no estimate runs in the only slot, the finish line says 
   );
   try {
     expect(view.container.querySelector("[data-timeline-finish]")?.textContent).toBe(
-      "No expected finish: a task with no estimate is running, and one task runs at once."
+      "No expected finish: a running task has no expected day, and one task runs at once."
     );
   } finally {
     view.unmount();
@@ -3426,6 +3426,57 @@ test("the quiet line marks only the time no step ran: none under a run that runs
     const [gapFrom, gapTo] = place(gaps[0]);
     expect(Math.abs((gapFrom ?? 0) - (place(implement)[1] ?? 0))).toBeLessThan(1e-6);
     expect(Math.abs((gapTo ?? 0) - (place(test)[0] ?? 0))).toBeLessThan(1e-6);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a running task with an estimate but no expected day holds the only slot too, and the finish line says it has no expected day, not no estimate", () => {
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("a", {
+        estimate_minutes: 60,
+        needs: ["a"],
+        runs: [timelineRun("implement", -2, null)],
+      }),
+      timelineTask("b", { estimate_minutes: 60 }),
+    ])
+  );
+  try {
+    expect(view.container.querySelector("[data-timeline-finish]")?.textContent).toBe(
+      "No expected finish: a running task has no expected day, and one task runs at once."
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the quiet line leaves a planning run alone: none between runs that planning joins, and one each side of a planning run in a gap", () => {
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("a", {
+        runs: [
+          timelineRun("implement", -10, -5),
+          timelineRun("plan", -5, -3),
+          timelineRun("test", -3, null),
+        ],
+      }),
+      timelineTask("b", {
+        runs: [
+          timelineRun("implement", -10, -8),
+          timelineRun("plan", -6, -5),
+          timelineRun("test", -3, null),
+        ],
+      }),
+    ])
+  );
+  try {
+    expect(
+      ["a", "b"].map(
+        (key) =>
+          rowOf(view, key).querySelectorAll(`[aria-label="${TIMELINE_WORDS.no_step}"]`).length
+      )
+    ).toEqual([0, 2]);
   } finally {
     view.unmount();
   }
