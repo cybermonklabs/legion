@@ -225,6 +225,11 @@ func declare(step Step, in Inputs) (Layout, error) {
 	for _, st := range table {
 		holders[st.stream] = st.holderAt(step)
 	}
+	// A listener's grant names the streams that role mail is to lie in, and the table still has the one before
+	// them. Its account has to answer that they do not exist: no answer would leave the listener in doubt.
+	for n := range topology.RoleMailStreams {
+		holders[n.Name()] = holders[native.RoleMailboxStream]
+	}
 	holder := func(stream string) string { return holders[stream] }
 	storeAccounts := storeAccountsOf(step)
 
@@ -262,6 +267,9 @@ func declare(step Step, in Inputs) (Layout, error) {
 	} else {
 		for _, subject := range []string{info, jsAPI + "STREAM.NAMES", jsAPI + "STREAM.LIST"} {
 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
+		}
+		for _, read := range natsgrant.RoleListenerReads() {
+			b.service(holder(calledStream(read)), ClientsAccount, read, Response{})
 		}
 		for _, st := range table {
 			if st.clients != noCalls {
