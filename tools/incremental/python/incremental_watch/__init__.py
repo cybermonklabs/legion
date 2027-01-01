@@ -68,6 +68,8 @@ Nothing names these:
 - that a directory on the way is another one than at the time, where a started program only listed
   names there or asked for one, and then a name was added beside that: `ls tables/names`, then
   `mv other tables` and `touch tables/new` from outside;
+- that something was there as a started program asked only for that, where others made it just before
+  and removed it after, and the stage changed another name in the same directory: `test -e ready`;
 - that two names are one file, where they were before the stage: it writes `one` and reads that
   again, and a stage beside it writes `other`, after `ln one other` before the run;
 - whether a file or directory is there that it then makes, or writes from nothing, itself, and what
