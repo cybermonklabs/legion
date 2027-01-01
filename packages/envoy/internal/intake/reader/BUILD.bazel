@@ -13,7 +13,6 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bodybudget",
-        "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/queue",
         "//packages/envoy/internal/verify",
@@ -33,7 +32,6 @@ go_test(
     embed = [":reader"],
     deps = [
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/queue",
         "//packages/envoy/internal/intake/queue/queuetest",
