@@ -184,9 +184,17 @@ func (s legacyTaskWorkflow) openedUncountedRuns(issue string, input dispatch.Tas
 }
 
 func (w *workflowRuntime) forwardTaskWorkflowReports(ctx context.Context, issue string, payload json.RawMessage) error {
-	pending, err := store.ReadTaskWorkflowReports(ctx, w.pool, issue)
-	if err != nil || len(pending) == 0 {
+	return w.forwardReportsOf(ctx, issue, payload, func(store.StagedTaskWorkflowReport) bool { return true })
+}
+
+func (w *workflowRuntime) forwardReportsOf(ctx context.Context, issue string, payload json.RawMessage, forward func(store.StagedTaskWorkflowReport) bool) error {
+	reports, err := store.ReadTaskWorkflowReports(ctx, w.pool, issue)
+	if err != nil {
 		return err
+	}
+	pending := slices.DeleteFunc(reports, func(queued store.StagedTaskWorkflowReport) bool { return !forward(queued) })
+	if len(pending) == 0 {
+		return nil
 	}
 	client, ok := w.dispatch.(dispatch.RunReports)
 	if !ok {
@@ -1057,10 +1065,7 @@ func (w *workflowRuntime) forwardEndedImportedRuns(ctx context.Context, issue st
 		return err
 	}
 	source.LegacyTaskSource = normalized
-	bindings, err := store.ReadLegacyTaskBindings(ctx, w.pool, issue)
-	if err != nil {
-		return err
-	}
+	var kept []string
 	for _, attempt := range imported.Attempts {
 		if !attempt.Current || attempt.Report != nil || len(attempt.Launches) != 1 || attempt.Launches[0].Placement == nil {
 			continue
@@ -1072,15 +1077,25 @@ func (w *workflowRuntime) forwardEndedImportedRuns(ctx context.Context, issue st
 		}
 		run := source.Runs[i]
 		run.StartCommit = launch.Placement.Revision
-		serving, ended := source.endedTester(issue, run, bindings)
-		if ended == nil || serving.Number != launch.Number || serving.Session != launch.Session {
+		if launch.Retired || launch.Agent != run.Claim {
 			continue
 		}
-		if err := store.KeepEndedImportedReport(ctx, w.pool, issue, attempt.ID, serving.Number, serving.Session, ended.Facts); err != nil {
+		ended := source.testerReport(issue, run, store.LegacyTaskBinding{Run: attempt.ID, Number: launch.Number, Claim: run.Claim,
+			Session: launch.Session, ID: launch.BindingID, Given: true})
+		if ended == nil {
+			continue
+		}
+		if err := store.KeepEndedImportedReport(ctx, w.pool, issue, attempt.ID, launch.Number, launch.Session, ended.Facts); err != nil {
 			return err
 		}
+		kept = append(kept, attempt.ID)
 	}
-	return w.forwardTaskWorkflowReports(ctx, issue, stage.Payload)
+	if len(kept) == 0 {
+		return nil
+	}
+	return w.forwardReportsOf(ctx, issue, stage.Payload, func(queued store.StagedTaskWorkflowReport) bool {
+		return slices.Contains(kept, queued.Attempt)
+	})
 }
 
 func (s legacyTaskWorkflow) continuation(issue, team string, stage store.TaskWorkflowImportStage, original dispatch.TaskWorkflowImport, bindings []store.LegacyTaskBinding) (dispatch.TaskImportContinuation, error) {
@@ -1143,9 +1158,6 @@ func (s legacyTaskWorkflow) continuation(issue, team string, stage store.TaskWor
 
 func (s legacyTaskWorkflow) endedTester(issue string, run store.LegacyTaskRun, bindings []store.LegacyTaskBinding) (store.LegacyTaskBinding, *report.Receipt) {
 	var serving store.LegacyTaskBinding
-	if run.StartCommit != run.EndCommit {
-		return serving, nil
-	}
 	for _, b := range bindings {
 		if b.Run == run.ID(issue) && b.Given && !b.Retired && b.Session == run.Record.Session && b.Claim == run.Claim {
 			serving = b
@@ -1158,11 +1170,18 @@ func (s legacyTaskWorkflow) endedTester(issue string, run store.LegacyTaskRun, b
 			}
 		}
 	}
+	return serving, s.testerReport(issue, run, serving)
+}
+
+func (s legacyTaskWorkflow) testerReport(issue string, run store.LegacyTaskRun, serving store.LegacyTaskBinding) *report.Receipt {
+	if run.StartCommit != run.EndCommit {
+		return nil
+	}
 	p := s.ArchivedPhaseReport(issue, run, serving)
 	if p == nil {
-		return serving, nil
+		return nil
 	}
-	return serving, &report.Receipt{ID: importUUID(serving.Run, "settled report"), Issue: issue, Run: serving.Run,
+	return &report.Receipt{ID: importUUID(serving.Run, "settled report"), Issue: issue, Run: serving.Run,
 		Launch: serving.Number, Session: p.Session, HandoffID: p.Handoff, HandoffVersion: p.Version, Status: report.Applied,
 		Facts: p.ReportFacts(run)}
 }
