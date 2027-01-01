@@ -2,7 +2,9 @@
 
 package core
 
-import "context"
+import (
+	"context"
+)
 
 type fenceTestHooks struct{}
 
@@ -10,4 +12,4 @@ func (*fenceTestHooks) RunBeforeFenceMount(string) {}
 
 func (*fenceTestHooks) RunAfterFenceCheck() {}
 
-func (*fenceTestHooks) afterCloseSettlement(context.Context, string) {}
+func (*fenceTestHooks) AfterCloseSettlementForAPI(context.Context, string) {}

@@ -475,6 +475,19 @@ class RequiredTest(RequiredFixture):
         self.assertEqual(['//:gazelle_test', '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
                          self.select(head, rows).stdout.splitlines())
 
+    def test_a_change_of_dispatchs_routes_selects_the_test_of_the_served_ones(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        api = 'packages/envoy/internal/dispatch/api'
+        routes = api + '/tests/routes'
+        for package, expected in (
+            (api, True), (api + '/core', True), (api + '/issues', True), (api + '/legion', True), (routes, True),
+            ('packages/envoy/internal/dispatch/routes', True), (api + 'refusal', False),
+            ('packages/envoy/internal/dispatch', False), ('packages/envoy/cmd/dispatch', False),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual({f'//{routes}:no_database_test'} if expected else set(),
+                                 related({package}, {routes: '100644'}, set()))
+
 
 class SelectionGuardTest(RequiredFixture):
     def test_medium_selects_every_admit_shard(self):

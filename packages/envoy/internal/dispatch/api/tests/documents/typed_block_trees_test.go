@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -421,8 +422,8 @@ func requireAmbiguousBlocks(t *testing.T, handler http.Handler, database *store.
 				break
 			}
 			start := from + found
-			lead := outer[core.LineStartForTest(outer, start):start]
-			if prefix, allowed := core.ContainerPrefixForTest(lead); allowed {
+			lead := outer[graphkit.LineStartForTest(outer, start):start]
+			if prefix, allowed := graphkit.ContainerPrefixForTest(lead); allowed {
 				starts, leads, prefixes = append(starts, start), append(leads, lead), append(prefixes, prefix)
 			}
 			from = start + 1
