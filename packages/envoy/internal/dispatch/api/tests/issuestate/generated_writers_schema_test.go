@@ -84,7 +84,8 @@ func TestAskRepairTwoInstallsOvertakeWithdrawsTheAskOnceInThatPass(t *testing.T)
 	if after := apitest.AskEventCount(t, fixture.Database, ask, "ask.resolved"); after != resolved+1 {
 		t.Fatalf("the repair left %d resolution events, want %d", after, resolved+1)
 	}
-	closed, _, err := usecases.IssueAsksOwed(t.Context(), fixture.Database)
+	var closed int
+	err = fixture.Database.Pool.QueryRow(t.Context(), `select count(*) from issues i where `+usecases.ClosedIssueHoldingOpenAsk).Scan(&closed)
 	if err != nil || closed != 0 {
 		t.Fatalf("closed issues owing repair=%d error=%v, want none", closed, err)
 	}
