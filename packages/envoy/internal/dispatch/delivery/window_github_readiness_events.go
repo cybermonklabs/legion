@@ -165,21 +165,86 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 	return true
 }
 
-// windowReadinessFence holds what status events said about a pull request's head until a GitHub
-// read proves it. A review event holds nothing here: it makes the review fact unread
-// (github_readiness_invalidated_at), and a read that started after it proves it
-// (storeReadinessSubject). Retry marks facts that a read left uncovered after an invalidation,
-// which the readiness repair reads again with no event to come: Retries counts such reads in a row,
-// and RetryAt, on the repair's clock, is the earliest time the repair reads them again
-// (windowReadinessRetry).
+// windowReadinessFence holds what status and review events said about a pull request until a GitHub
+// read proves it. A review event makes the review fact unread (github_readiness_invalidated_at), and
+// a read that started after it proves it (storeReadinessSubject), with one exception, as the reader
+// reads no review (spec v190): a change request stands in ChangeRequests until an event of its
+// reviewer lifts it (recordChangeRequest), and while any stands, a read that answers a review
+// decision other than CHANGES_REQUESTED leaves the review fact unread, as a decision that lags the
+// events does. No time and no read lifts one: it fails closed. GitHub keeps a change request across
+// pushes, so ChangeRequests outlive the head (atHead). Its key is not change_requests, which the
+// fences of earlier releases hold in another form, never cleared there. Retry marks facts that a
+// read left uncovered after an invalidation, or where a Legion task subject waits for GitHub's
+// conflict result, which the readiness repair reads again with no event to come: Retries counts such
+// reads in a row, and RetryAt, on the repair's clock, is the earliest time the repair reads them
+// again (windowReadinessRetry, windowConflictRetry).
 type windowReadinessFence struct {
-	Head     string                  `json:"head,omitempty"`
-	Statuses []windowReadinessStatus `json:"statuses,omitempty"`
-	Retry    bool                    `json:"retry,omitempty"`
-	Retries  int                     `json:"retries,omitempty"`
-	RetryAt  time.Time               `json:"retry_at,omitzero"`
+	Head           string                         `json:"head,omitempty"`
+	Statuses       []windowReadinessStatus        `json:"statuses,omitempty"`
+	ChangeRequests []windowReadinessChangeRequest `json:"review_holds,omitempty"`
+	Retry          bool                           `json:"retry,omitempty"`
+	Retries        int                            `json:"retries,omitempty"`
+	RetryAt        time.Time                      `json:"retry_at,omitzero"`
 }
 
+// windowReadinessChangeRequest is a change request that stands: its reviewer, by lowercased login,
+// and the GitHub review that made it, by its ID and the time GitHub took it.
+type windowReadinessChangeRequest struct {
+	Reviewer string    `json:"reviewer"`
+	Review   int64     `json:"review,omitempty"`
+	At       time.Time `json:"at,omitzero"`
+}
+
+// notAfter is whether w is not later than the review that GitHub took at at with the ID id, so
+// that review's approval or dismissal lifts w: a review taken before the change request, such as
+// an earlier approval that a late delivery or a dismissal names, lifts nothing. A review with no
+// time lifts only a change request with none.
+func (w windowReadinessChangeRequest) notAfter(at *time.Time, id int64) bool {
+	if w.At.IsZero() {
+		return true
+	}
+	return at != nil && (at.After(w.At) || at.Equal(w.At) && id >= w.Review)
+}
+
+// recordChangeRequest keeps the review event p in f.ChangeRequests: a change request stands for its
+// reviewer, and only that reviewer's approval, or the dismissal of their review, at or after it lifts
+// it. A change request after another of the same reviewer replaces it. It answers whether the event
+// changed f.ChangeRequests. An event that names no reviewer holds nothing.
+func (f *windowReadinessFence) recordChangeRequest(p map[string]string) bool {
+	reviewer := strings.ToLower(p["author"])
+	if reviewer == "" {
+		return false
+	}
+	id, _ := strconv.ParseInt(p["review_id"], 10, 64)
+	at := envelopeTime(p["submitted_at"])
+	i := slices.IndexFunc(f.ChangeRequests, func(w windowReadinessChangeRequest) bool { return w.Reviewer == reviewer })
+	switch {
+	case p["action"] == "dismissed" || strings.EqualFold(p["state"], "approved"):
+		if i < 0 || !f.ChangeRequests[i].notAfter(at, id) {
+			return false
+		}
+		f.ChangeRequests = slices.Delete(f.ChangeRequests, i, i+1)
+		return true
+	case strings.EqualFold(p["state"], "changes_requested"):
+		w := windowReadinessChangeRequest{Reviewer: reviewer, Review: id}
+		if at != nil {
+			w.At = at.UTC()
+		}
+		if i < 0 {
+			f.ChangeRequests = append(f.ChangeRequests, w)
+			return true
+		}
+		if old := f.ChangeRequests[i]; old.Review == w.Review && old.At.Equal(w.At) || !old.notAfter(at, id) {
+			return false
+		}
+		f.ChangeRequests[i] = w
+		return true
+	}
+	return false
+}
+
+// atHead moves f to head: what status events said of another head asks nothing of it. The change
+// requests stand, as GitHub keeps them across pushes.
 func (f *windowReadinessFence) atHead(head string) {
 	if f.Head != head {
 		f.Head, f.Statuses, f.Retries, f.RetryAt = head, nil, 0, time.Time{}
@@ -337,6 +402,13 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	if number == 0 && kind != "push" && kind != "status" {
 		return nil
 	}
+	// GitHub keeps a change request across pushes (windowReadinessFence.ChangeRequests), so a review
+	// event reaches the pull request's facts whichever head it names, to keep or lift its reviewer's
+	// change request there. Otherwise it makes the review fact unread only at the head it names.
+	rowsHead := sha
+	if kind == "review" {
+		rowsHead = ""
+	}
 	// Before a pull request's first observation (bootstrap) the rules recorded on the repository's
 	// row say which statuses can make a read due, while they are read: a ruleset wake makes them
 	// unread (reviews_read) until the window records the rules GitHub applies now, and until then
@@ -365,7 +437,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			case when proof.verified then v.observation->'rules'->'required' ? $5
 				when proof.bootstrap then not w.reviews_read or $5 = any(w.required_checks)
 				else true end))
-		order by f.number for update of f`, source.repo, number, branch, sha, contextName)
+		order by f.number for update of f`, source.repo, number, branch, rowsHead, contextName)
 	if err != nil {
 		return err
 	}
@@ -399,11 +471,12 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	for _, h := range found {
 		invalidate := true
 		if kind == "review" {
-			if sha != "" && h.head != sha {
-				continue
-			}
 			if h.f == nil {
 				h.f = &windowReadinessFence{Head: h.head}
+			}
+			requests := h.f.recordChangeRequest(p)
+			if sha != "" && h.head != sha && !requests {
+				continue
 			}
 			h.f.atHead(h.head)
 		} else {
