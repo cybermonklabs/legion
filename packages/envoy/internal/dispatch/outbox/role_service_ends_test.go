@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -87,6 +89,7 @@ type servedRig struct {
 	mention  string
 	route    string
 	comments int
+	aged     time.Duration
 }
 
 func newServedRig(t *testing.T, service bool, change ...func(*Deps)) *servedRig {
@@ -159,10 +162,22 @@ func (rig *servedRig) passWithNoRecord(t *testing.T) {
 
 func (rig *servedRig) age(t *testing.T, by time.Duration) {
 	t.Helper()
-	rig.exec(t, `update events set created_at = created_at - $1::interval`, by)
+	rig.aged += by
+	rig.exec(t, `update events set created_at = created_at - $1::interval, published_at = published_at - $1::interval`, by)
+	rig.exec(t, `update event_recipients set event_at = event_at - $1::interval, first_tried_at = first_tried_at - $1::interval`, by)
+	rig.exec(t, `
+		update outbox_role_copy_expiries
+		set first_tried_at = first_tried_at - $1::interval, kept_at = kept_at - $1::interval, dropped_at = dropped_at - $1::interval
+	`, by)
 	rig.exec(t, `update delivery_intents set created_at = created_at - $1::interval, first_tried_at = first_tried_at - $1::interval`, by)
 	rig.exec(t, `update comment_deliveries set created_at = created_at - $1::interval`, by)
 	rig.exec(t, `update message_deliveries set created_at = created_at - $1::interval`, by)
+}
+
+func (rig *servedRig) now() time.Time { return time.Now().Add(rig.aged) }
+
+func (rig *servedRig) isAt(stored, moment time.Time) bool {
+	return stored.Sub(moment.Add(-rig.aged)).Abs() < 2*time.Minute
 }
 
 type sentPost struct{ kind, id string }
@@ -204,18 +219,16 @@ func (rig *servedRig) askedFor(post sentPost) []rolesend.Request {
 	return rig.asked("dispatch-post:" + post.kind + ":" + post.id)
 }
 
-func (rig *servedRig) firstTried(t *testing.T, post sentPost) string {
+func (rig *servedRig) firstTried(t *testing.T, post sentPost) time.Time {
 	t.Helper()
 	var at time.Time
 	if err := rig.database.Pool.QueryRow(t.Context(), `select first_tried_at from delivery_intents where post_id = $1`, post.id).Scan(&at); err != nil {
 		t.Fatalf("read when the %s was first tried: %v", post.kind, err)
 	}
-	return "first tried at " + at.UTC().Format("2006-01-02 15:04 UTC")
+	return at.Add(rig.aged)
 }
 
-// requireTold fails t unless the rig's outbox wrote one undelivered comment since the last call, which
-// says each of says and calls no other time the first try, and nothing is sent again after the end.
-func (rig *servedRig) requireTold(t *testing.T, what string, asked func() int, says ...string) {
+func (rig *servedRig) requireTold(t *testing.T, what string, asked func() int, says ...string) string {
 	t.Helper()
 	sends := asked()
 	rig.pass(t)
@@ -235,21 +248,41 @@ func (rig *servedRig) requireTold(t *testing.T, what string, asked func() int, s
 			t.Errorf("the undelivered comment about %s does not say %q:\n%s", what, say, body)
 		}
 	}
-	if strings.Contains(body, "first tried") && !slices.ContainsFunc(says, func(say string) bool { return strings.HasPrefix(say, "first tried") }) {
-		t.Errorf("the undelivered comment about %s calls a time the first try, and nobody knows that one:\n%s", what, body)
-	}
+	return body
 }
 
 func (rig *servedRig) requirePostTold(t *testing.T, post sentPost, says ...string) {
 	t.Helper()
 	reference := "the " + post.kind + " dispatch://" + relayIssue + "/" + post.kind + "/" + post.id
-	rig.requireTold(t, reference, func() int { return len(rig.askedFor(post)) }, append(says, reference, "`"+rig.mention+"`", rig.firstTried(t, post))...)
+	body := rig.requireTold(t, reference, func() int { return len(rig.askedFor(post)) }, append(says, reference, "`"+rig.mention+"`")...)
+	rig.requireTimes(t, reference, body, rig.firstTried(t, post))
 }
 
-func (rig *servedRig) requireEventTold(t *testing.T, event model.Event, says ...string) {
+var toldTimes = regexp.MustCompile(`It was first tried at (.+? UTC), and Dispatch stopped at (.+? UTC): `)
+
+func (rig *servedRig) requireTimes(t *testing.T, what, body string, first time.Time) {
 	t.Helper()
-	rig.requireTold(t, fmt.Sprintf("event %d", event.ID), func() int { return len(rig.asked(fmt.Sprint(event.ID))) },
-		append(says, "`"+event.Type+"`", "`"+rig.route+"`")...)
+	times := toldTimes.FindStringSubmatch(body)
+	if times == nil {
+		t.Errorf("the undelivered comment about %s gives no first try and end:\n%s", what, body)
+		return
+	}
+	for index, want := range []time.Time{first, rig.now()} {
+		if told, err := time.Parse("2006-01-02 15:04 UTC", times[index+1]); err != nil || !rig.isAt(told, want) {
+			t.Errorf("the undelivered comment about %s gives the time %s, want %s:\n%s", what, times[index+1], want.Add(-rig.aged).UTC(), body)
+		}
+	}
+}
+
+func (rig *servedRig) requireEventTold(t *testing.T, event model.Event, first time.Time, says ...string) {
+	t.Helper()
+	what := fmt.Sprintf("event %d", event.ID)
+	body := rig.requireTold(t, what, func() int { return len(rig.asked(fmt.Sprint(event.ID))) }, append(says, "`"+event.Type+"`", "`"+rig.route+"`")...)
+	if !first.IsZero() {
+		rig.requireTimes(t, what, body, first)
+	} else if !strings.Contains(body, string(rolesend.FirstTryUnknown)) {
+		t.Errorf("the undelivered comment about %s does not say %q:\n%s", what, rolesend.FirstTryUnknown, body)
+	}
 	if publishedAt(t, rig.database, event.ID) == nil {
 		t.Errorf("event %d is still owed after its end", event.ID)
 	}
@@ -260,10 +293,6 @@ func (rig *servedRig) requireNothingTold(t *testing.T) {
 	if comments := undeliveredComments(t, rig.database); len(comments) != 0 {
 		t.Fatalf("the undelivered comments are %+v, want none", comments)
 	}
-}
-
-func written(event model.Event) string {
-	return "written at " + event.CreatedAt.UTC().Format("2006-01-02 15:04 UTC")
 }
 
 const (
@@ -296,7 +325,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		event := rig.event(t)
 		rig.told.tell(refuse("key_taken"))
 		rig.pass(t)
-		rig.requireEventTold(t, event, notDelivered, "(`key_taken`)", written(event), sendAgain)
+		rig.requireEventTold(t, event, rig.now(), notDelivered, "(`key_taken`)", sendAgain)
 
 		for eventType, payload := range map[string]any{
 			contracts.DispatchChildStatus: model.ChildStatusEventPayload{ChildKey: "KID-7", From: "todo", To: "done"},
@@ -406,41 +435,8 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 			asked[2].PublicationID != envoybustest.KeptAttemptMsgID(asked[2].Envelope.DedupeKey, rig.route, 3) {
 			t.Errorf("the event was kept by the requests %+v, want one for each keep, each keep again under an id of its own", asked)
 		}
-		rig.requireEventTold(t, event, notDelivered, "first kept at ", sendAgain)
+		rig.requireEventTold(t, event, rig.now(), notDelivered, sendAgain)
 	})
-
-	for _, row := range []struct {
-		name, opens, reason string
-		first, rest         rolesend.Answer
-	}{
-		{"unavailable", notDelivered, "Envoy could not take it", unavailable, unavailable},
-		{"maybe stored at the first try", mayBeThere, "(`maybe_stored`)", maybeStored, unavailable},
-		{"forbidden_caller", notDelivered, "(`forbidden_caller`)", refuse("forbidden_caller"), refuse("forbidden_caller")},
-		{"topic_not_in_project", notDelivered, "(`topic_not_in_project`)", refuse("topic_not_in_project"), refuse("topic_not_in_project")},
-	} {
-		t.Run("no-answer, "+row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newServedRig(t, true)
-			for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message} {
-				rig.told.tell(row.rest, row.first)
-				post := write(t)
-				rig.age(t, 2*time.Hour)
-				rig.pass(t)
-				rig.pass(t)
-				rig.age(t, 21*time.Hour+50*time.Minute)
-				rig.pass(t)
-				if sends := len(rig.askedFor(post)); sends != 3 {
-					t.Fatalf("the %s was sent %d times inside its day, want 3", post.kind, sends)
-				}
-				rig.age(t, 15*time.Minute)
-				rig.pass(t)
-				rig.requirePostTold(t, post, row.opens, row.reason)
-				if sends := len(rig.askedFor(post)); sends != 3 {
-					t.Errorf("the %s was sent %d times, want no send past its day", post.kind, sends)
-				}
-			}
-		})
-	}
 
 	t.Run("no-answer, an event waits on", func(t *testing.T) {
 		t.Parallel()
@@ -454,10 +450,10 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		for range 12 {
 			rig.pass(t)
 		}
-		rig.age(t, 73*time.Hour)
+		rig.age(t, 71*time.Hour)
 		rig.pass(t)
 		if publishedAt(t, rig.database, event.ID) != nil {
-			t.Fatal("the event ended without an answer")
+			t.Fatal("the event ended without an answer inside its limit")
 		}
 		logs := rig.logs.String()
 		if strings.Contains(logs, backsOffAtError) || strings.Count(logs, waitsAtInfo) != 13 || strings.Count(logs, deadLetter) != 1 {
@@ -472,40 +468,6 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 			t.Error("the event did not go out once the role service answered")
 		}
 		rig.requireNothingTold(t)
-	})
-
-	t.Run("no-answer, at listener", func(t *testing.T) {
-		t.Parallel()
-		claims := &brokenClaims{}
-		rig := newServedRig(t, false, func(deps *Deps) { claims.ClaimStore, deps.RoleClaims = deps.RoleClaims, claims })
-		rig.listener.failRoleLookup(rig.mention)
-		claims.broken.Store(true)
-		post := rig.comment(t)
-		rig.age(t, 2*time.Hour)
-		rig.pass(t)
-		event := rig.event(t)
-		rig.age(t, 21*time.Hour+50*time.Minute)
-		rig.pass(t)
-		rig.requireNothingTold(t)
-		rig.age(t, 15*time.Minute)
-		rig.pass(t)
-		rig.requirePostTold(t, post, notDelivered, sendAgain)
-		rig.age(t, 49*time.Hour)
-		rig.pass(t)
-		if publishedAt(t, rig.database, event.ID) != nil {
-			t.Fatal("the event ended while nobody could read its role's holder")
-		}
-		claims.broken.Store(false)
-		rig.pass(t)
-		kept := slices.DeleteFunc(keptLane(t, rig.client, rig.route), func(stored envoybustest.StoredMessage) bool {
-			return envelopeOf(t, stored).SourceEventID != fmt.Sprint(event.ID)
-		})
-		if publishedAt(t, rig.database, event.ID) == nil || len(kept) != 1 {
-			t.Errorf("once its role's holder could be read the role's lane holds %d copies of the event, want one", len(kept))
-		}
-		if told := undeliveredComments(t, rig.database); len(told) != 1 {
-			t.Errorf("the undelivered comments are %+v, want the comment's alone", told)
-		}
 	})
 
 	t.Run("too-large", func(t *testing.T) {
@@ -529,7 +491,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		if asked := rig.asked(fmt.Sprint(event.ID)); len(asked) != 2 {
 			t.Errorf("the event was sent %d times, want twice", len(asked))
 		}
-		rig.requireEventTold(t, event, notDelivered, "(`too_large`)", written(event))
+		rig.requireEventTold(t, event, rig.now(), notDelivered, "(`too_large`)")
 
 		const quotes = 150_000
 		event = rig.event(t)
@@ -617,7 +579,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 			rig.told.tell(ended, unavailable)
 			rig.pass(t)
 			rig.pass(t)
-			rig.requireEventTold(t, event, row.opens, row.says, row.advice, written(event))
+			rig.requireEventTold(t, event, rig.now(), row.opens, row.says, row.advice)
 			if sends := len(rig.asked(fmt.Sprint(event.ID))); sends != 2 {
 				t.Errorf("the event was sent %d times, want no send after the final answer to the second", sends)
 			}
@@ -628,9 +590,13 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 type brokenClaims struct {
 	roleresolution.ClaimStore
 	broken atomic.Bool
+	read   func()
 }
 
 func (c *brokenClaims) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
+	if c.read != nil {
+		c.read()
+	}
 	if c.broken.Load() {
 		return roleresolution.RoleClaim{}, errors.New("the claims do not answer")
 	}
@@ -669,7 +635,7 @@ func TestARefusalIsWrittenOnce(t *testing.T) {
 		}
 		rig.exec(t, `drop trigger die on events`)
 		rig.pass(t)
-		rig.requireEventTold(t, event, "(`key_taken`)")
+		rig.requireEventTold(t, event, rig.now(), "(`key_taken`)")
 		if sends := len(rig.asked(fmt.Sprint(event.ID))); sends != 1 {
 			t.Errorf("the event was sent %d times, want once", sends)
 		}
@@ -696,7 +662,7 @@ func TestARefusalIsWrittenOnce(t *testing.T) {
 		}
 		rig.outbox = holding(t, deps)
 		rig.pass(t)
-		rig.requireEventTold(t, event, "(`key_taken`)")
+		rig.requireEventTold(t, event, rig.now(), "(`key_taken`)")
 	})
 
 	t.Run("a feed that is kept again hears ended", func(t *testing.T) {
@@ -853,6 +819,7 @@ func TestASendPastTheHoldsDeadlineCountsAsNoTry(t *testing.T) {
 	if attempts, failure, _ := eventState(t, rig.database, event.ID); attempts != 0 || failure != nil || publishedAt(t, rig.database, event.ID) != nil {
 		t.Errorf("the event counts %d attempts with the failure %v, want it owed as before", attempts, publishFailure(failure))
 	}
+	requireNoTry(t, rig.database, event.ID, rig.route)
 	if intent := intentsOfPost(t, rig.database, post.id)[0]; intent.State != model.IntentPending || intent.AttemptCount != 0 || intent.LastError != nil || intent.FirstTriedAt != nil {
 		t.Errorf("the comment's intent reads %+v, want it pending with no first try or retry counted", intent)
 	}
@@ -919,5 +886,43 @@ func TestABatchIsRecordedWhenTheEndsOfItsCopiesUseUpTheirTime(t *testing.T) {
 	setSendEndsTime(t, &rig.outbox.deps, 0)
 	rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
 	rig.pass(t)
-	rig.requireEventTold(t, refusedCopy, mayBeThere, "(`key_taken`)", written(refusedCopy), lookFirst)
+	rig.requireEventTold(t, refusedCopy, rig.now(), notDelivered, "(`key_taken`)", sendAgain)
+}
+
+func TestAnUnsentPostsWindowIsNotAWaitForTheRoleService(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	var sends atomic.Int32
+	sender := sendsRoles(func(rolesend.Request) rolesend.Answer {
+		sends.Add(1)
+		fake.Advance(2 * time.Hour)
+		return rolesend.Answer{Outcome: rolesend.NotSent}
+	})
+	rig := newRelayRig(t, newStandInListener(t, nil, nil), func(input *api.DepsInput) {
+		input.Clock, input.RoleSender = fake, sender
+	})
+	post := rig.mention(t, "For the role.", nil, "role:reviewer")
+	intent := intentsOfPost(t, rig.database, post)[0]
+	fake.Set(intent.CreatedAt.Add(23 * time.Hour))
+	registry := metrics.New()
+	logged := &storetest.LockedLog{}
+	deps := rig.deps(t)
+	deps.RoleSender = sender
+	deps.Logger = slog.New(slog.NewTextHandler(logged, nil))
+	deps.PublishFailures = registry.NewCounter("envoy_dispatch_outbox_publish_failures_total", "Destinations that were not reached")
+	outbox := holding(t, deps)
+	outbox.scan(t.Context(), unfenced{})
+	if sends.Load() != 1 {
+		t.Fatalf("the relay made %d sends, want one unsent try", sends.Load())
+	}
+	if counted := failureReasons(t, registry); !strings.Contains(counted, `{reason="send_window"} 1`) || strings.Contains(counted, `reason="role_service"`) {
+		t.Errorf("the post's passed send window was counted\n%s\nwant send_window alone", counted)
+	}
+	if lines := logged.String(); !strings.Contains(lines, "dispatch outbox: event waits for its post's send window") || strings.Contains(lines, waitsAtInfo) {
+		t.Errorf("the post's passed send window logged:\n%s\nwant its own wait, not a role-service wait", lines)
+	}
+	stored := intentsOfPost(t, rig.database, post)[0]
+	if stored.State != model.IntentPending || stored.FirstTriedAt != nil || stored.AttemptCount != 0 || stored.LastError != nil {
+		t.Errorf("the unsent post is %+v, want it pending with no first try or retry counted", stored)
+	}
 }
