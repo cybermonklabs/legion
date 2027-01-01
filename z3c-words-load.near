@@ -1,0 +1,16 @@
+file words.py 1105889529f365ae9e8464921410c6f079ec550e9bdecaf7c8b3eb5168136bb9
+file docs-8651.sql d6cdb89639146f5a42e8e5beba2c882c59a14d857111767e68a093780190b0c6
+file words-step.py 566306ab52032a4dc3457f4e9b55326109af64dac2cbe283fac06987cf17282a
+file words-moment.py 09213713150b115191a359bc1a62539c9839442536d03b3c7715afc338fdabdb
+file words-load.py 7737f94eccf00baa403e9ca9e21273951779fab0f11a52be008f9124d6e916fa
+file words-rule.sql 6cc068196c74f4e6041d52aa2228e8ae8ffa680115bd0af08537e59c5f489374
+file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step script server187.py is is=18.7 db=z_own_copied
+step script words.py answersp db=z_fill_a places=yes table=z_places.documents rule=three final=b more=VFP forms=VP lists=ACD skip=lanes big=1 made=1 behind=2000
+step sql words-rule.sql z_fill_a
+step script words.py memoryp db=z_fill_a places=yes table=z_places.documents rule=three final=b more=VFHGP forms=VFP skip=lists,made aims=29000 five=3
+step script words.py diskp db=z_fill_a places=yes table=z_places.documents rule=three final=b more=VFHGP forms=VFP skip=lists,made aims=29000 five=2 empty=yes
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608 autovacuum=on checkpoint_timeout=300 max_wal_size=8192 maintenance_work_mem=65536 autovacuum_naptime=60
+step script words.py moment db=z_fill_a places=yes table=z_places.documents rule=three final=b more=VFHGP forms=V lists=ACD early=words-moment.py writers=4 documents=200 seconds=300
+step script words.py load db=z_fill_a places=yes table=z_places.documents rule=three final=b more=VFHGP forms=V skip=lists,made aims=29000 five=1 then=words-load.py

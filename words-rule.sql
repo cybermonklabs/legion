@@ -37,7 +37,7 @@ grant usage on schema z_places to dispatch_app, dispatch_open;
 grant select on z_places.documents to dispatch_app, dispatch_open;
 grant execute on all functions in schema z_places to dispatch_app, dispatch_open;
 do $$
-declare words text[]; w text; c record; keys text[]; t uuid[]; f uuid[]; one uuid[]; none_ uuid[]; same int; tried int; odd_one int; odd_none int; shown bigint; total int := 0; bad int := 0; seen_one int := 0; seen_none int := 0;
+declare words text[]; p uuid[]; helped int := 0; w text; c record; keys text[]; t uuid[]; f uuid[]; one uuid[]; none_ uuid[]; same int; tried int; odd_one int; odd_none int; shown bigint; total int := 0; bad int := 0; seen_one int := 0; seen_none int := 0;
 begin
   select array_agg(u.lexeme order by u.n desc) into words from (select x.lexeme, count(*) as n from (select d.search from z_places.documents d join few using (artifact_id) where i <= 400) d cross join lateral unnest(d.search) x where x.lexeme ~ '^[a-z]{4,12}$' group by 1 order by n desc limit 6) u;
   select array_agg(key) into keys from (select d.project_key as key from z_places.documents d join few using (artifact_id) where d.project_key is not null group by 1 order by count(*) desc, 1 limit 2) k;
@@ -52,15 +52,18 @@ begin
     foreach w in array words loop
       execute 'select coalesce(array_agg(artifact_id order by artifact_id), ''{}'') from z_places.documents where search @@ $1::tsquery' into t using w;
       execute 'select coalesce(array_agg(artifact_id order by artifact_id), ''{}'') from z_places.words_by_document_1000(array[$1]) x where x.search @@ $1::tsquery' into f using w;
+      if to_regprocedure('z_places.words_by_document_helped(text[])') is not null then
+        execute 'select coalesce(array_agg(artifact_id order by artifact_id), ''{}'') from z_places.words_by_document_helped(array[$1]) x where x.search @@ $1::tsquery' into p using w; helped := helped + (t = p)::int; if t <> p then f := null; end if;
+      end if;
       execute 'select coalesce(array_agg(artifact_id order by artifact_id), ''{}'') from z_places.rule_one(array[$1]) x where x.search @@ $1::tsquery' into one using w;
       execute 'select coalesce(array_agg(artifact_id order by artifact_id), ''{}'') from z_places.rule_none(array[$1]) x where x.search @@ $1::tsquery' into none_ using w;
-      tried := tried + 1; same := same + (t = f)::int; odd_one := odd_one + (t <> one)::int; odd_none := odd_none + (t <> none_)::int; shown := shown + cardinality(t);
+      tried := tried + 1; same := same + coalesce(t = f, false)::int; odd_one := odd_one + (t <> one)::int; odd_none := odd_none + (t <> none_)::int; shown := shown + cardinality(t);
     end loop;
     reset role; update public.projects set visibility = 'public' where c.private and key = keys[1];
     total := total + tried; bad := bad + tried - same; seen_one := seen_one + odd_one; seen_none := seen_none + odd_none;
     raise notice 'CALLER % | % | words % | documents shown by the table % | the function shows the same % | controls that differ: first rule alone %, no rule %', c.o, c.who, tried, shown, same, odd_one, odd_none;
   end loop;
-  raise notice 'ALL CALLERS: the function as the table in % of % | the first rule alone differs in %, no rule in %', total - bad, total, seen_one, seen_none;
+  raise notice 'ALL CALLERS: the function as the table in % of %, the one with helpers in % | the first rule alone differs in %, no rule in %', total - bad, total, helped, seen_one, seen_none;
   if bad > 0 then raise exception 'the function shows a caller other documents than the table'; end if;
   if seen_one = 0 or seen_none = 0 then raise exception 'proves nothing: a control was not seen'; end if;
 end $$;
