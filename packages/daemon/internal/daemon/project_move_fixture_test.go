@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,8 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const moveBound = 20 * time.Second
@@ -231,29 +230,17 @@ func (m *projectMove) operator(t *testing.T, act string, issue idleRigIssue, rol
 
 func (m *projectMove) controllerToken() claim.Token { return claim.ControllerToken(m.rig.project) }
 
-func (m *projectMove) resumeTask(t *testing.T, issue string) string {
-	t.Helper()
-	ctx := t.Context()
-	tx, err := m.rig.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		t.Fatalf("begin the read of the resume task of %s: %v", issue, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	records := record.NewStore()
-	stored, err := records.Issue(ctx, tx, issue)
-	if err != nil || stored == nil {
-		t.Fatalf("read the record of %s: %+v, %v", issue, stored, err)
-	}
-	engine := workflow.New(records, engineConfig(m.rig.cfg, "", nil), quietLogger(), workflowtest.Core)
-	s, err := engine.PromotedScope(ctx, tx, *stored, stored.RunWorkerAt(nil, "", stored.Phase))
-	if err != nil {
-		t.Fatalf("read the scope of %s for its resume task: %v", issue, err)
-	}
-	task, err := engine.ResumeTask(ctx, tx, s)
-	if err != nil {
-		t.Fatalf("compose the resume task of %s: %v", issue, err)
-	}
-	return task
+// moveResumeTask is the resume task of the implementing phase of a root the move's rig seeds: a root of acme/widgets
+// titled "An idle pod", with no pull request.
+func moveResumeTask(key string) string {
+	return "Working copy: branch legion/" + key + ", directory /legion/workspaces/acme/widgets/" + strings.ToLower(key) + ".\n" +
+		"Continue An idle pod. Issue: " + key + ". Phase: implementing. Resume the existing phase work.\n\n" +
+		"When the assignment calls for a pull request and this repository skips CI on drafts, open the pull request as a draft with the first push. " +
+		"When work returns to implementation and its assigned pull request is open, make it a draft with `gh pr ready --undo`. " +
+		"Mark that pull request ready at the point your task names, or before completion if it names none.\n\n" +
+		"Stack only for code you need from another open issue in this repository. Do not stack on an ancestor issue. " +
+		"Your task's steps must include `acceptance:owner`. In the pull request body's `Chain` line, record the base branch and starting commit. " +
+		"After the prerequisite merges, retarget to the default branch if GitHub did not. Retargeting alone starts no merge."
 }
 
 func (m *projectMove) awaitController(t *testing.T) {
