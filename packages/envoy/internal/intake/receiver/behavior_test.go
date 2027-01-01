@@ -72,9 +72,9 @@ func TestA2MiBAndA25MiBBodyReadBackWholeBeforeThe2xx(t *testing.T) {
 
 func testIngressDelay(route delivery.Route) time.Duration {
 	if route == delivery.Slack {
-		return 400 * time.Millisecond
+		return 900 * time.Millisecond
 	}
-	return 850 * time.Millisecond
+	return 1400 * time.Millisecond
 }
 
 func TestADeliveryNotStoredWithinTheBoundGets503EvenWithTransportDelay(t *testing.T) {

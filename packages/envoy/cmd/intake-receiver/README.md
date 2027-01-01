@@ -41,7 +41,9 @@ The public port accepts HTTP/1.1 and cleartext HTTP/2 with prior knowledge.
 
 The stored message contains the compressed raw body, selected headers, and the time the request arrived.
 The queue must confirm the write before the receiver replies 2xx.
-The receiver allows 7 seconds for GitHub and 2 seconds for Slack to verify and store a request, leaving time to reply within the external deadlines of 8 and 2.5 seconds.
+The receiver allows 6.5 seconds for GitHub and 1.5 seconds for Slack to read, verify, and store a request.
+The receiver starts its clock at the first request byte it reads for HTTP/1.1, and when the request reaches the handler for HTTP/2.
+The sender's deadlines of 8 seconds for GitHub and 2.5 seconds for Slack include transport time.
 It can retry a refused write, including a slow definite refusal, when the work budget leaves enough time for another attempt and answer.
 A delivery without a confirmed write at the end of that work gets 503.
 The compressed limits are 9,500,000 bytes for Pub/Sub and 750,000 bytes for SQS. The receiver answers 413 for an oversize delivery before sending it to the provider.

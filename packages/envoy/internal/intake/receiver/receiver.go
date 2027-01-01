@@ -110,10 +110,10 @@ func New(config Config) (*Receiver, error) {
 		config.RoomWait = time.Second
 	}
 	if config.GitHubBound == 0 {
-		config.GitHubBound = 7 * time.Second
+		config.GitHubBound = 6500 * time.Millisecond
 	}
 	if config.SlackBound == 0 {
-		config.SlackBound = 2 * time.Second
+		config.SlackBound = 1500 * time.Millisecond
 	}
 	if config.Clock == nil {
 		config.Clock = clock.Real()
