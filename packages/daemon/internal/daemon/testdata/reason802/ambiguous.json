@@ -30,7 +30,7 @@
           "retired": true,
           "placement": {
             "workspace": "issue",
-            "place_key": "default/default",
+            "place_key": "legion/LEGION-9633",
             "repository": "theorem-labs/agent-infra",
             "pull_request": 22004
           },
@@ -80,7 +80,7 @@
           "retired": true,
           "placement": {
             "workspace": "issue",
-            "place_key": "default/default",
+            "place_key": "legion/LEGION-9633",
             "repository": "theorem-labs/agent-infra",
             "pull_request": 22004
           },

@@ -58,6 +58,7 @@ type connectOpts struct {
 	streamMaxBytes              int64
 	streamMessageTTL            bool
 	interestRetention           bool
+	keptSearchesInTurn          bool
 	keepInterval                time.Duration
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
@@ -236,6 +237,14 @@ func WithKeptBuckets(buckets ...string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keptBuckets = buckets })
 }
 
+// WithKeptSearchesInTurn makes the client send one NextKeptOfAnyRole at a time, which is how
+// NextKeptMessage and a walk of the kept messages read: nats-server holds every publish back while it
+// searches. NextStoredMessage takes no turn. A caller waits for its turn as long as its context lasts,
+// so it does not fit reads that share a short deadline.
+func WithKeptSearchesInTurn() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.keptSearchesInTurn = true })
+}
+
 func WithEnvironment(lookup func(string) (string, bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.environment = lookup })
 }
@@ -412,6 +421,7 @@ type Client struct {
 	sessionConsumers            atomic.Pointer[SessionConsumers]
 	deleteFinished              atomic.Pointer[func(sessionID string)]
 	closeSettleBound            time.Duration
+	keptSearch                  chan struct{}
 	mu                          sync.Mutex
 
 	eventWork         sync.WaitGroup
@@ -768,6 +778,9 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		operatorMade:                operatorMade,
 		logger:                      opts.logger,
 		messageIDKey:                opts.messageIDKey,
+	}
+	if opts.keptSearchesInTurn {
+		c.keptSearch = make(chan struct{}, 1)
 	}
 	c.subjectGuard = JetStreamAPI{Requests: c.APIRequester(), Unreadable: opts.unreadable.counter}
 	if opts.publishRefusalsUnlogged {
@@ -2696,6 +2709,8 @@ func expectLastSubjectSequence(expected uint64) nats.Header {
 	return nats.Header{nats.ExpectedLastSubjSeqHdr: []string{strconv.FormatUint(expected, 10)}}
 }
 
+// PublishRetained stores data on subject under the logical id msgID, which takes the same storage id
+// as an envelope's: of a hand-off and a session's copy published under one id, the stream stores the first.
 func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
@@ -2706,7 +2721,7 @@ func (c *Client) PublishRetained(ctx context.Context, subject string, data []byt
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID("retained", msgID)))
+	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID(messageStorageKind, msgID)))
 }
 
 func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, header nats.Header) (StoredAck, error) {
