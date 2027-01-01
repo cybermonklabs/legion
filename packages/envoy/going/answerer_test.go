@@ -1815,12 +1815,20 @@ func firstTools(requests []goingtest.ReceivedRequest) []goingtest.Tool {
 }
 
 func TestTheCardOfAQuestionThatGeneralKnowledgeAloneAnswersHandsItOnWithoutAModelCall(t *testing.T) {
+	failed := errors.New("the decision model timed out")
 	for _, c := range []struct {
-		name    string
-		look    going.Look
-		handsOn bool
+		name     string
+		look     going.Look
+		noHits   bool
+		held     bool
+		heldErr  error
+		asksHeld bool
+		handsOn  bool
 	}{
-		{name: "general knowledge alone", look: going.Look{General: true}, handsOn: true},
+		{name: "general knowledge alone, and no hit says anything of it", look: going.Look{General: true}, asksHeld: true, handsOn: true},
+		{name: "general knowledge alone, and no hit", look: going.Look{General: true}, noHits: true, handsOn: true},
+		{name: "general knowledge alone, and a hit says something of it", look: going.Look{General: true}, held: true, asksHeld: true},
+		{name: "general knowledge alone, and the look at the hits fails", look: going.Look{General: true}, heldErr: failed, asksHeld: true},
 		{name: "control: general knowledge and records", look: going.Look{General: true, Records: true}},
 		{name: "control: records alone", look: going.Look{Records: true}},
 	} {
@@ -1841,7 +1849,16 @@ func TestTheCardOfAQuestionThatGeneralKnowledgeAloneAnswersHandsItOnWithoutAMode
 				case <-time.After(2 * time.Second):
 					t.Error("the search ran and the look had not started: the look does not run beside the search")
 				}
-				return search(ctx, q)
+				found, err := search(ctx, q)
+				if c.noHits {
+					found.Hits = nil
+				}
+				return found, err
+			}
+			var heldOver [][]going.Hit
+			request.Held = func(_ context.Context, hits []going.Hit) (bool, error) {
+				heldOver = append(heldOver, hits)
+				return c.held, c.heldErr
 			}
 			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
 				t.Fatalf("Run: %v", err)
@@ -1852,6 +1869,9 @@ func TestTheCardOfAQuestionThatGeneralKnowledgeAloneAnswersHandsItOnWithoutAMode
 			}
 			if calls := model.Calls(); (calls == 0) != c.handsOn {
 				t.Errorf("the card called the model %d times, want none only for the hand-on", calls)
+			}
+			if asked := len(heldOver) > 0; asked != c.asksHeld || (asked && len(heldOver[0]) == 0) {
+				t.Errorf("the card asked of its hits %d times, over %v; want it asked, over the search's hits, %t", len(heldOver), heldOver, c.asksHeld)
 			}
 		})
 	}

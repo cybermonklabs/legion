@@ -305,7 +305,7 @@ func (a *answer) gather(ctx context.Context) error {
 		return ErrUnasked
 	}
 	a.request.ThenPlan = a.request.ThenPlan || found.ThenPlan
-	if a.look.generalOnly() && a.searchMatches() {
+	if a.look.generalOnly() && (a.searchMatches() || a.hitsHold(ctx)) {
 		a.look.records = true
 	}
 	if a.look.generalOnly() {

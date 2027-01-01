@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -136,9 +137,12 @@ type Look struct {
 }
 
 type Request struct {
-	Words     string
-	Page      string
-	Look      func(ctx context.Context) (Look, error)
+	Words string
+	Page  string
+	Look  func(ctx context.Context) (Look, error)
+	// Held says whether one of the search's hits says something about what a question that general
+	// knowledge alone answers asks about, before the card says that Dispatch holds nothing about it.
+	Held      func(ctx context.Context, hits []Hit) (bool, error)
 	Search    func(ctx context.Context, q string) (Found, error)
 	Bodies    func(ctx context.Context, hits []Hit) (map[string]Body, error)
 	Named     func(ctx context.Context, keys []string) ([]Hit, error)
@@ -179,7 +183,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	if request.Look != nil {
 		run.steps.looked(time.Now())
 	}
-	if look.General && !look.Records {
+	if look.General && !look.Records && !run.heldByHits(ctx) {
 		return run.handOn()
 	}
 
@@ -598,6 +602,34 @@ func (r *answerRun) lookBeside(ctx context.Context) func() Look {
 		done <- look
 	}()
 	return func() Look { return <-done }
+}
+
+func (r *answerRun) heldByHits(ctx context.Context) bool {
+	hits := r.hitsFound()
+	if len(hits) == 0 {
+		return false
+	}
+	if r.request.Held == nil {
+		return true
+	}
+	held, err := r.request.Held(ctx, hits)
+	if err != nil {
+		slog.Warn("going: the card's look at its hits failed, so it answers from them", "error", err)
+		return true
+	}
+	return held
+}
+
+func (r *answerRun) hitsFound() []Hit {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	hits := make([]Hit, 0, len(r.citations))
+	for at := 1; at <= len(r.citations); at++ {
+		if hit, held := r.citations[strconv.Itoa(at)]; held {
+			hits = append(hits, hit)
+		}
+	}
+	return hits
 }
 
 // handOn ends the card of a question that general knowledge alone answers with the words that hand
