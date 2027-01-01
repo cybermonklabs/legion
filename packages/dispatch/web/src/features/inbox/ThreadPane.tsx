@@ -72,6 +72,7 @@ function ThreadBodyContent({
 }
 
 export interface AskThreadFrame {
+  // biome-ignore lint/plugin/free-element-prop: the pane places it under the card of the thread; DonePane draws an answered item's tail there, and DonePane imports this file
   readonly after: ReactNode;
   readonly label: string;
 }
@@ -106,7 +107,7 @@ function ThreadBodyPane({
   ...pane
 }: ThreadBodyProps & { frame?: AskThreadFrame }): ReactNode {
   return (
-    <PaneFrame after={frame?.after} head={null} label={frame?.label ?? "Selected thread"}>
+    <PaneFrame after={frame?.after} label={frame?.label ?? "Selected thread"}>
       {pane.carded === true ? (
         <ThreadBodyContent {...pane} />
       ) : (
