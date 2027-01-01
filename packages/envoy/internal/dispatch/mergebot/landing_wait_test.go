@@ -551,14 +551,12 @@ func TestALandingKeepsGitHubSilenceAcrossARepositoryWait(t *testing.T) {
 	w.nextGroup(t, 2, 3)
 	w.step(t)
 
-	evaluation := &w.readiness.Evaluation
-	judged := evaluation.InputFingerprint
-	evaluation.InputFingerprint = "an earlier input"
+	w.readiness.Snapshot.Rules.MergeQueue = true
 	w.stepAfter(t, mergebot.LandingWaitLimit/2)
-	if wait := w.first(t).LandingWait; wait == nil || wait.Member != 0 || !strings.Contains(wait.Reason, "the facts of the repository changed") {
-		t.Fatalf("at halfway the landing shows %+v, want a wait on the window input", wait)
+	if wait := w.first(t).LandingWait; wait == nil || wait.Member != 0 || !strings.Contains(wait.Reason, "the rules of the default branch") {
+		t.Fatalf("at halfway the landing shows %+v, want a repository wait on the default branch rules", wait)
 	}
-	evaluation.InputFingerprint = judged
+	w.readiness.Snapshot.Rules.MergeQueue = false
 	w.stepAfter(t, mergebot.LandingWaitLimit/2-time.Second)
 	w.requireOpen(t, "one second before the GitHub wait limit")
 	w.stepAfter(t, time.Second)
