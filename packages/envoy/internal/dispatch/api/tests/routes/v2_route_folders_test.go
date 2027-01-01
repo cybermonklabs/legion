@@ -35,7 +35,6 @@ var (
 )
 
 var noEndedFile = map[string]string{
-	"DELETE /api/v2/agent-tokens/{id}":                     "its owner ends it without a 410, as agreed",
 	"GET /api/v2/agents/{session_id}/comments":             "agreed, and its file in routes/v2/going follows once it is served",
 	"POST /api/v1/comments/{id}/direct-replies":            "agreed, and its file in testdata/v1-routes follows once it is served",
 	"POST /api/v2/agents/{session_id}/comments":            "agreed, and its file in routes/v2/going follows once it is served",
