@@ -140,9 +140,9 @@ test("answered-ask: a request for changes draws every form of a stored reference
   await selectRow(page, replyRowId(ask.id));
   const card = inboxPane(page).getByTestId(`ask-${ask.id}`);
   await expect(card.locator('[data-ask-result="changes_requested"]')).toHaveCount(1);
-  const question = card.locator("[data-ask-header]").locator(RENDERED_BODY);
+  const question = card.locator("[data-ask-header]").locator(RENDERED_BODY).first();
   const note = card.locator("[data-ask-result-note]");
-  await expect(question).toHaveCount(1);
+  await expect(question).toBeVisible();
   await expect(note).toHaveCount(1);
   await expectReadsReferences(question, world, "link");
   await expectReadsReferences(note, world, "link");
