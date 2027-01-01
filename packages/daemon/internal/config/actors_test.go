@@ -1,0 +1,263 @@
+package config
+
+import (
+	"errors"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const actorsBlock = `runtime:
+  actors:
+    api_address: https://substrate.internal.example:8443
+    issue_template: legion-issue
+    controller_template: legion-controller
+    worker_stream_host: stream.demo.legion.internal
+    actor_token_issuers:
+      - url: https://issuer.staging.example
+        ca_file: /etc/legion/issuer-ca.pem
+      - url: https://issuer.prod.example
+    token_routes:
+      launcher: https://launcher-token.internal
+      model_gateway: https://model-token.internal
+      cipher: https://cipher-token.internal:8443
+    egress:
+      envoy_wss: envoy.internal
+      envoy_listener: envoy-http.internal:8080
+      dispatch: dispatch.internal
+      cipher_api: cipher.internal:8443
+      cipher_airlock: airlock.internal:9443
+      session_store: pooler.internal:6432
+      google_apis: [storage.googleapis.com]
+      build_endpoints: [build.cluster.internal]
+`
+
+const actorsIssuers = `    actor_token_issuers:
+      - url: https://issuer.staging.example
+        ca_file: /etc/legion/issuer-ca.pem
+      - url: https://issuer.prod.example
+`
+
+func actorsFile(t *testing.T, old, new string) string {
+	t.Helper()
+	if old == "" {
+		return minimalFile + actorsBlock
+	}
+	if !strings.Contains(actorsBlock, old) {
+		t.Fatalf("the actors block holds no %q to replace", old)
+	}
+	return minimalFile + strings.Replace(actorsBlock, old, new, 1)
+}
+
+func TestTheActorsBlockReadsEveryKey(t *testing.T) {
+	t.Parallel()
+	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	want := &Actors{
+		APIAddress:         "https://substrate.internal.example:8443",
+		APIAudience:        "https://substrate.internal.example:8443",
+		IssueTemplate:      "legion-issue",
+		ControllerTemplate: "legion-controller",
+		WorkerStreamHost:   "stream.demo.legion.internal",
+		ActorTokenIssuers: []ActorTokenIssuer{
+			{URL: "https://issuer.staging.example", CAFile: "/etc/legion/issuer-ca.pem"},
+			{URL: "https://issuer.prod.example"},
+		},
+		TokenRoutes: ActorTokenRoutes{
+			Launcher: "https://launcher-token.internal", ModelGateway: "https://model-token.internal", Cipher: "https://cipher-token.internal:8443",
+		},
+		Egress: ActorEgress{
+			EnvoyWSS:       ActorEndpoint{"envoy.internal", 443},
+			EnvoyListener:  ActorEndpoint{"envoy-http.internal", 8080},
+			Dispatch:       ActorEndpoint{"dispatch.internal", 443},
+			CipherAPI:      ActorEndpoint{"cipher.internal", 8443},
+			CipherAirlock:  ActorEndpoint{"airlock.internal", 9443},
+			SessionStore:   ActorEndpoint{"pooler.internal", 6432},
+			ModelGateway:   ActorEndpoint{"model-gateway.internal.theorem.dev", 443},
+			GitHub:         ActorEndpoint{"github.com", 443},
+			GoogleAPIs:     []ActorEndpoint{{"storage.googleapis.com", 443}},
+			BuildEndpoints: []ActorEndpoint{{"build.cluster.internal", 443}},
+		},
+	}
+	if cfg.Runtime.Name != RuntimeActors || cfg.Runtime.Kubernetes != nil || cfg.Runtime.Tmux != nil {
+		t.Fatalf("Runtime = %+v, want actors and no other block", cfg.Runtime)
+	}
+	if !reflect.DeepEqual(cfg.Runtime.Actors, want) {
+		t.Fatalf("Runtime.Actors = %+v, want %+v", cfg.Runtime.Actors, want)
+	}
+	if got := cfg.Runtime.Actors.LauncherAudience(); got != "https://stream.demo.legion.internal" {
+		t.Errorf("LauncherAudience = %q, want https:// and the worker stream's DNS name", got)
+	}
+	if got := cfg.Runtime.Actors.CipherAudience(); got != "https://cipher.internal:8443" {
+		t.Errorf("CipherAudience = %q, want the HTTPS origin of egress.cipher_api", got)
+	}
+	if !slices.Contains(cfg.Warnings, actorsNotRunWarning) {
+		t.Errorf("Warnings = %q, want the warning that the daemon refuses to start with the block", cfg.Warnings)
+	}
+
+	withAudience, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "    issue_template:", "    api_audience: substrate-api\n    issue_template:")), noEnv)
+	if err != nil {
+		t.Fatalf("a block naming api_audience: LoadForValidation: %v", err)
+	}
+	if got := withAudience.Runtime.Actors.APIAudience; got != "substrate-api" {
+		t.Errorf("APIAudience = %q, want the audience the block names", got)
+	}
+	withoutPort, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "https://substrate.internal.example:8443", "https://substrate.internal.example")), noEnv)
+	if err != nil {
+		t.Fatalf("a block naming an api_address with no port: LoadForValidation: %v", err)
+	}
+	if a := withoutPort.Runtime.Actors; a.APIAddress != "https://substrate.internal.example" || a.APIAudience != a.APIAddress {
+		t.Errorf("APIAddress, APIAudience = %q, %q, want the HTTPS origin with no port for both", a.APIAddress, a.APIAudience)
+	}
+	withHosts, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "      session_store:", "      github: git.example\n      model_gateway: models.internal:4443\n      session_store:")), noEnv)
+	if err != nil {
+		t.Fatalf("a block naming the optional hosts: LoadForValidation: %v", err)
+	}
+	if egress := withHosts.Runtime.Actors.Egress; egress.GitHub != (ActorEndpoint{"git.example", 443}) || egress.ModelGateway != (ActorEndpoint{"models.internal", 4443}) {
+		t.Errorf("Egress = %+v, want the GitHub and model gateway the block names", egress)
+	}
+}
+
+// The daemon does not start under runtime actors in this release, and says why; the controls are
+// the same file's validation, which takes the block, and a tmux file's start, which loads.
+func TestTheDaemonRefusesToStartUnderTheActorsRuntime(t *testing.T) {
+	t.Parallel()
+	path := writeConfigFile(t, actorsFile(t, "", ""))
+	if _, err := LoadForValidation(path, noEnv); err != nil {
+		t.Fatalf("control: LoadForValidation of the actors file = %v, want the block taken", err)
+	}
+	if _, err := Load(writeConfigFile(t, minimalFile+"runtime: tmux\n"), noEnv); err != nil {
+		t.Fatalf("control: Load of a tmux file = %v, want it loaded", err)
+	}
+	_, err := Load(path, noEnv)
+	if !errors.Is(err, errActorsNotRun) {
+		t.Fatalf("Load of the actors file = %v, want the refusal to start under runtime actors", err)
+	}
+	for _, words := range []string{"runtime actors", "does not start", "kubernetes or tmux"} {
+		if !strings.Contains(err.Error(), words) {
+			t.Errorf("the refusal %q does not say %q", err, words)
+		}
+	}
+}
+
+func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		old, new string
+		want     string
+	}{
+		{"an unknown key of the block", "    issue_template:", "    atespace: legion-demo\n    issue_template:", "unknown key runtime.actors.atespace"},
+		{"an unknown key of an issuer", "        ca_file:", "        audience: x\n        ca_file:", "unknown key runtime.actors.actor_token_issuers[0].audience"},
+		{"an unknown key of the routes", "      cipher: https://cipher-token.internal:8443", "      cipher: https://cipher-token.internal:8443\n      google: https://g.internal", "unknown key runtime.actors.token_routes.google"},
+		{"an unknown key of the egress", "      dispatch: dispatch.internal", "      dispatch: dispatch.internal\n      nats: nats.internal", "unknown key runtime.actors.egress.nats"},
+		{"a spend relay, which no actor reaches", "      dispatch: dispatch.internal", "      dispatch: dispatch.internal\n      spend_relay: spend.internal", "unknown key runtime.actors.egress.spend_relay"},
+		{"an api address over http", "https://substrate.internal.example:8443", "http://substrate.internal.example:8443", "api_address is \"http://substrate.internal.example:8443\", which is not an HTTPS origin"},
+		{"an api address with a path", "https://substrate.internal.example:8443", "https://substrate.internal.example:8443/v1", "not an HTTPS origin"},
+		{"an api address with a trailing slash", "https://substrate.internal.example:8443", "https://substrate.internal.example:8443/", "api_address is \"https://substrate.internal.example:8443/\", which is not an HTTPS origin"},
+		{"an api address with a user", "https://substrate.internal.example:8443", "https://ops@substrate.internal.example:8443", "not an HTTPS origin"},
+		{"an api address with a query", "https://substrate.internal.example:8443", "https://substrate.internal.example:8443?region=us", "not an HTTPS origin"},
+		{"an api address as host:port with no https scheme", "https://substrate.internal.example:8443", "substrate.internal.example:8443", "api_address is \"substrate.internal.example:8443\", which is not an HTTPS origin"},
+		{"no api address", "    api_address: https://substrate.internal.example:8443\n", "", "runtime.actors.api_address is required"},
+		{"a template that is no DNS label", "legion-issue", "Legion_Issue", "issue_template is \"Legion_Issue\", which is not a template name"},
+		{"no controller template", "    controller_template: legion-controller\n", "", "controller_template is required"},
+		{"a worker stream host with a scheme", "stream.demo.legion.internal", "wss://stream.demo.legion.internal", "worker_stream_host is \"wss://stream.demo.legion.internal\", which is not a DNS name"},
+		{"a worker stream host with a port", "worker_stream_host: stream.demo.legion.internal", "worker_stream_host: stream.demo.legion.internal:13371", "which is not a DNS name"},
+		{"a worker stream host in capitals", "stream.demo.legion.internal", "Stream.Demo.Legion.Internal", "which is not a DNS name"},
+		{"a worker stream host that is an address", "stream.demo.legion.internal", "10.0.0.7", "which is not a DNS name"},
+		{"no worker stream host", "    worker_stream_host: stream.demo.legion.internal\n", "", "worker_stream_host is required"},
+		{"no issuer", actorsIssuers, "", "runtime.actors.actor_token_issuers is required"},
+		{"an empty issuer list", actorsIssuers, "    actor_token_issuers: []\n", "actor_token_issuers names no issuer"},
+		{"an issuer with no url", "      - url: https://issuer.prod.example\n", "      - ca_file: /etc/ca.pem\n", "actor_token_issuers[1].url is required"},
+		{"an issuer CA file that is relative", "/etc/legion/issuer-ca.pem", "issuer-ca.pem", "ca_file must be a clean absolute path"},
+		{"two routes on one origin", "https://model-token.internal", "https://launcher-token.internal", "token_routes.model_gateway names https://launcher-token.internal, which runtime.actors.token_routes.launcher names too"},
+		{"a route over http", "https://cipher-token.internal:8443", "http://cipher-token.internal:8443", "token_routes.cipher is \"http://cipher-token.internal:8443\", which is not an HTTPS origin"},
+		{"a route with its path", "https://launcher-token.internal", "https://launcher-token.internal/v1/actor-token", "not an HTTPS origin"},
+		{"a route with a trailing slash", "https://launcher-token.internal", "https://launcher-token.internal/", "token_routes.launcher is \"https://launcher-token.internal/\", which is not an HTTPS origin"},
+		{"no cipher route", "      cipher: https://cipher-token.internal:8443\n", "", "token_routes.cipher is required"},
+		{"no routes", "    token_routes:\n      launcher: https://launcher-token.internal\n      model_gateway: https://model-token.internal\n      cipher: https://cipher-token.internal:8443\n", "", "runtime.actors.token_routes is required"},
+		{"no envoy host", "      envoy_wss: envoy.internal\n", "", "egress.envoy_wss is required"},
+		{"no session store", "      session_store: pooler.internal:6432\n", "", "egress.session_store is required"},
+		{"an egress host with a scheme", "dispatch: dispatch.internal", "dispatch: https://dispatch.internal", "egress.dispatch is \"https://dispatch.internal\""},
+		{"an egress port out of range", "airlock.internal:9443", "airlock.internal:70000", "whose port is not a number from 1 to 65535"},
+		{"an egress host that is an address", "envoy-http.internal:8080", "10.1.2.3:8080", "whose host is not a DNS name"},
+		{"a Google host outside googleapis.com", "storage.googleapis.com", "storage.example.com", "google_apis[0] is \"storage.example.com\", which is no host under googleapis.com"},
+		{"an inspected host also passed through", "build.cluster.internal", "dispatch.internal", "runtime.actors.egress names dispatch.internal, which the egress gateway also passes through"},
+		{"a token route on a passed-through host", "https://model-token.internal", "https://envoy.internal", "token_routes.model_gateway names envoy.internal, which the egress gateway also passes through"},
+		{"a token route on the worker stream", "https://launcher-token.internal", "https://stream.demo.legion.internal", "token_routes.launcher names stream.demo.legion.internal, which the egress gateway also passes through"},
+		{"no egress", actorsBlock[strings.Index(actorsBlock, "    egress:\n"):], "", "runtime.actors.egress is required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, actorsFile(t, tc.old, tc.new)), noEnv)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("LoadForValidation = %v, want an error naming %q", err, tc.want)
+			}
+		})
+	}
+	for name, tc := range map[string]struct{ body, want string }{
+		"the bare actors scalar":        {minimalFile + "runtime: actors\n", "runtime.actors is required when runtime is actors"},
+		"an actors block not a mapping": {minimalFile + "runtime: {actors: [api_address]}\n", "runtime.actors must be a mapping"},
+		"an empty actors block":         {minimalFile + "runtime: {actors: {}}\n", "runtime.actors.api_address is required"},
+		"advertise_host under actors":   {actorsFile(t, "", "") + "advertise_host: stream.demo.legion.internal\n", "advertise_host is not used when runtime is actors"},
+	} {
+		if _, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: LoadForValidation = %v, want an error naming %q", name, err, tc.want)
+		}
+	}
+}
+
+func TestTheActorsBlockNamesTheSameRefusedHostOnEveryLoad(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		edits [][2]string
+		want  string
+	}{
+		{
+			"two inspected hosts passed through: the first host in sorted order",
+			[][2]string{{"https://model-token.internal", "https://envoy.internal"}, {"build.cluster.internal", "dispatch.internal"}},
+			"runtime.actors.egress names dispatch.internal, which the egress gateway also passes through",
+		},
+		{
+			"two routes on one passed-through host: the first route of launcher, model_gateway and cipher",
+			[][2]string{{"https://launcher-token.internal", "https://envoy.internal"}, {"https://cipher-token.internal:8443", "https://envoy.internal:8443"}},
+			"runtime.actors.token_routes.launcher names envoy.internal, which the egress gateway also passes through",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			block := actorsBlock
+			for _, edit := range tc.edits {
+				if !strings.Contains(block, edit[0]) {
+					t.Fatalf("the actors block holds no %q to replace", edit[0])
+				}
+				block = strings.Replace(block, edit[0], edit[1], 1)
+			}
+			path := writeConfigFile(t, minimalFile+block)
+			for range 32 {
+				if _, err := LoadForValidation(path, noEnv); err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("LoadForValidation = %v, want an error naming %q on every load", err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestTheActorsRuntimeRefusesAWorkerStopTimeoutTheShimsStopDoesNotFit(t *testing.T) {
+	t.Parallel()
+	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+"worker_stop_timeout_seconds: 9\n"), noEnv)
+	if err != nil {
+		t.Fatalf("control: an actors file at the floor: LoadForValidation: %v", err)
+	}
+	if cfg.WorkerStopTimeout != 9*time.Second {
+		t.Fatalf("control: WorkerStopTimeout = %s, want the 9s the file names", cfg.WorkerStopTimeout)
+	}
+	const want = "at least 9 when runtime is actors"
+	_, err = LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+"worker_stop_timeout_seconds: 8\n"), noEnv)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("an actors file under the floor: LoadForValidation = %v, want an error that says %q", err, want)
+	}
+}
