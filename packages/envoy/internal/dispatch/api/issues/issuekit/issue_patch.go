@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -932,7 +933,7 @@ func (s *Server) PrepareIssueWrite(
 	restoredEvents := restored.Events
 	var above reopenAbove
 	if reopening && s.Deps.ParentStatusRule.On() {
-		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.Deps.ParentStatusRule, key, chain); err != nil {
+		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.Deps.ParentStatusRule, key, chain, actor); err != nil {
 			return IssueWriteResult{}, err
 		}
 		if err := scope.prepareReopenAbove(documentCtx, tx, &above); err != nil {
@@ -1128,7 +1129,7 @@ func (s *Server) PrepareIssueWrite(
 				blockers = append(blockers, move.before.Key)
 			}
 		}
-		eligibility, err := scope.eligibilityNotices(ctx, tx, blockers)
+		eligibility, err := scope.eligibilityNotices(ctx, tx, blockers, actor)
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
@@ -1334,6 +1335,26 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 		appended = append(appended, aboveEvents...)
+		if reopening {
+			now := s.CheckInClock().Now()
+			for _, opened := range append([]string{key}, above.keys()...) {
+				restarted, err := checkins.RestartOnReopen(ctx, tx, opened, now)
+				if err != nil {
+					return IssueWriteResult{}, err
+				}
+				by := actor
+				if opened != key {
+					by = core.ParentStatusRuleActor
+				}
+				for _, change := range restarted {
+					event, err := s.QueueEvent(ledger, model.CheckInChangedEvent.New(core.IssueOwner(opened).Event(by), by, change))
+					if err != nil {
+						return IssueWriteResult{}, err
+					}
+					appended = append(appended, event)
+				}
+			}
+		}
 		for _, notice := range eligibility {
 			event, err := s.QueueEvent(ledger, notice)
 			if err != nil {

@@ -1361,7 +1361,7 @@ func TestOwnerRunsWriteWhatOneAppendAtATimeWrites(t *testing.T) {
 		rows, err := database.Pool.Query(ctx, `
 			select id, created_at, concat_ws(' ', coalesce(issue_key, '-'), artifact_id is not null, coalesce(project_key, '-'),
 				seq, type, actor, payload, notify, published_at is not null)
-			from events where id > $1 order by id
+			from event_delivery where id > $1 order by id
 		`, before)
 		if err != nil {
 			t.Fatalf("read events: %v", err)
@@ -1418,6 +1418,45 @@ func TestOwnerRunsWriteWhatOneAppendAtATimeWrites(t *testing.T) {
 	one, runs := write(t, false), write(t, true)
 	if !reflect.DeepEqual(runs, one) {
 		t.Fatalf("runs wrote\n%s\nwant what one append at a time writes\n%s", strings.Join(slices.Concat(runs.events, runs.owners, runs.appended), "\n"), strings.Join(slices.Concat(one.events, one.owners, one.appended), "\n"))
+	}
+}
+
+func TestAnEventStoresWhoCausedItBesideItsAuthor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	service := model.Actor{Kind: "system", ID: "service"}
+	carrier := issueUpdated("PP-1")
+	events := []model.Event{
+		model.IssueDeployed.New(carrier, service, model.IssueDeployedEventPayload{Repo: "first"}),
+		model.IssueDeployed.New(carrier, service.After(model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "alice"}), model.IssueDeployedEventPayload{Repo: "second"}),
+	}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		return store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+			appends, ignore := NewBroker().OwnerAppends(batch), func(model.Event) {}
+			for _, event := range events {
+				if err := appends.Queue(event, ignore); err != nil {
+					return err
+				}
+			}
+			return appends.QueueRun(events, ignore)
+		})
+	}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select concat_ws(' ', payload->>'repo', actor, coalesce(caused_by::text, 'nobody')) from events where issue_key = 'PP-1' order by id`)
+	if err != nil {
+		t.Fatalf("read events: %v", err)
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read events: %v", err)
+	}
+	each := []string{`first {"id": "service", "kind": "system"} nobody`, `second {"id": "service", "kind": "system"} {alice,bob}`}
+	if want := slices.Concat(each, each); !slices.Equal(stored, want) {
+		t.Errorf("the events are stored as %q, want %q", stored, want)
 	}
 }
 
@@ -1551,14 +1590,14 @@ func TestSubscriptionRemovedReportIsStoredPublishedAndPlainRequestIsNot(t *testi
 		var isPending bool
 		if err := database.Pool.QueryRow(ctx, `
 			select published_at is null and (payload ->> 'pending') is distinct from 'true'
-			from events where id = $1
+			from event_delivery where id = $1
 		`, id).Scan(&isPending); err != nil {
 			t.Fatalf("read published_at for event %d: %v", id, err)
 		}
 		return isPending
 	}
 	if pending(report.ID) {
-		t.Fatalf("report event %d is pending for the outbox, want published_at set in the insert", report.ID)
+		t.Fatalf("report event %d is pending for the outbox, want it stored as published", report.ID)
 	}
 	for _, id := range []int64{plain.ID, withRequestID.ID, notReported.ID} {
 		if !pending(id) {

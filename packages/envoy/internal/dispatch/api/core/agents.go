@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -13,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
-	"net/http"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type AgentResponse struct {
@@ -53,6 +57,10 @@ const AgentRosterScope = "Project-based visibility fails closed while private pr
 	"backfill is unfinished. A signed-in person can still see their own session when a fresh, trusted pod binding " +
 	"matches it and there is no project evidence for the session. A stored session owner takes precedence over " +
 	"the owner attested by the pod."
+
+const AgentFromRecordText = "from_record is true on a session that the listener knows by its stored record alone, with " +
+	"no registration, and is left out of every other row; such a session takes every delivery mode where its " +
+	"capabilities are empty."
 
 type rosterVisibility struct {
 	Seen       map[string]bool            `json:"-" dispatch:"private"`
@@ -107,11 +115,21 @@ func (s *Server) SeesAgent(ctx context.Context, w http.ResponseWriter, session s
 	return visibility.Seen[session], err
 }
 
+// SeesAgentsAfterWait is which of sessions the caller of ctx sees by the same rule, with the caller's projects read again
+// (ViewerAfterWait): an answer that a wait held back asks it, since access can end during the wait.
+func (s *Server) SeesAgentsAfterWait(ctx context.Context, w http.ResponseWriter, sessions ...string) (map[string]bool, error) {
+	ctx, _, err := s.ViewerAfterWait(ctx)
+	if err != nil {
+		return nil, err
+	}
+	visibility, err := s.AgentRosterVisibility(ctx, w, sessions, false)
+	return visibility.Seen, err
+}
+
 const ownedPodSessionsStatement = `select listed.id
 	from unnest($1::text[], $2::text[]) as listed (id, pod_owner)
 	where not exists (select from session_projects where session_id = listed.id)
 		and not exists (select from session_reached_projects where session_id = listed.id)
-		and coalesce((select projects->listed.id from route_roster_session_projects where id = true), '[]'::jsonb) = '[]'::jsonb
 		and coalesce((select bool_and(login = $3) from session_owners where session_id = listed.id), listed.pod_owner = $3)
 		and not (coalesce(($4::jsonb->>'open')::boolean, false) and exists (
 			select from agent_sessions used
@@ -129,19 +147,21 @@ func (s *Server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, i
 	if len(candidates) == 0 {
 		return nil
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, ownedPodSessionsStatement, candidates, owners, viewer.Person, access.VisibilityArgument(viewer))
-	if err != nil {
+	if err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, ownedPodSessionsStatement, candidates, owners, viewer.Person, access.VisibilityArgument(viewer))
+		if err != nil {
+			return err
+		}
+		var id string
+		_, err = pgx.ForEachRow(rows, []any{&id}, func() error {
+			visibility.Seen[id] = true
+			return nil
+		})
+		return err
+	}); err != nil {
 		return fmt.Errorf("query the caller's unprojected pod sessions: %w", err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return fmt.Errorf("scan a caller's unprojected pod session: %w", err)
-		}
-		visibility.Seen[id] = true
-	}
-	return rows.Err()
+	return nil
 }
 
 type AgentStatesQuery struct {

@@ -7,7 +7,6 @@
 ["TestATokensTieAnnouncesItself"]	900
 ["TestAccessWritesRefuseWhatTheRuleCannotHold"]	900
 ["TestAnExpiredListenerRecordListsNoProjectsForTheContentRule"]	900
-["TestAnExpiredListenerRecordStillRecordsTheProjectsItReached"]	900
 ["TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished"]	900
 ["TestCredentialCoversDecidesOnlyPrivateProjects"]	900
 ["TestCredentialSeesAgreesWithTheSQLRule"]	900
@@ -34,9 +33,6 @@
 ["TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9"]	900
 ["TestTheFillMarkerIsReadOncePerStatement"]	900
 ["TestTheListRuleIsOneInGoAndSQL"]	900
-["TestTheListenerRecordUsesItsPrimaryKey"]	900
-["TestTheListenerTriggerWritesPublicsTablesWhateverTheWritersSearchPath"]	900
-["TestTheMadePrivateTriggerIsTheBodyGoRenders"]	900
 ["TestTheMembershipAnswerReadsTheRule"]	900
 ["TestTheReadsNameWhoHasNotSignedInYet"]	900
 ["TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath"]	900

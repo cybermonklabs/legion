@@ -253,7 +253,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			}
 			facts.ReturnTo = nil
 		}
-		if facts.Verdict == "fail" && workflowstore.ConvertedMerger(attempt) &&
+		if facts.Verdict == "fail" && workflow.ConvertedMerger(attempt) &&
 			legionkit.ValidateMergerReturn(workflow, attempt, launch.Placement, facts) != nil {
 			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, 0, []string{attempt.ID}, workflowstore.TestingResult{}); err != nil {
 				return nil, err
@@ -287,7 +287,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	if err != nil {
 		return nil, err
 	}
-	return legionkit.AppendTaskNotices(ctx, tx, broker, issue, append(messages, untraced...))
+	return legionkit.AppendTaskNotices(ctx, tx, broker, issue, legionkit.TaskWorkflowActor, append(messages, untraced...))
 }
 
 func importedReturnTarget(attempt *workflowstore.TaskAttempt, converted workflowstore.TaskImportAttempt, imported []workflowstore.TaskImportAttempt, place int) string {
