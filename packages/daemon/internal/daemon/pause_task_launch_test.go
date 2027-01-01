@@ -3,21 +3,26 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -204,4 +209,96 @@ func inIssueWorkspace(c supervise.Claim) supervise.Claim {
 	repository := ghrepo.MustParse(liveRepo)
 	c.WorkingRepository = &repository
 	return c
+}
+
+var errHeldStartTeamRead = errors.New("the team's workflow could not be read")
+
+// heldStartTeamReadFails fails every read of an executing team's workflow, so the check of an outside
+// task that the team runs fails.
+type heldStartTeamReadFails struct{ dispatch.TaskPlanClient }
+
+func (heldStartTeamReadFails) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	return dispatch.WorkflowSnapshot{}, errHeldStartTeamRead
+}
+
+// A reconcile whose check of one task fails still removes, from the pause, the held start of a task that
+// Dispatch withdrew. Only the task whose check failed keeps the row that the last read recorded.
+func TestAWithdrawnTaskLeavesThePauseWhileAnotherTaskOfItsIssueFails(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, take := newOutsideBeforeReservation(t)
+	if team, err := store.ReadTaskTeam(ctx, st.Pool(), "LEGION", custodyTestIssue, take.TeamRun); err != nil || team.Tree == "" {
+		t.Fatalf("the executing team of %s is %+v (%v), want its tree: the check of its task must reach the team's read", custodyTestIssue, team, err)
+	}
+	service, err := pause.New(pause.Options{Store: st, Records: record.NewStore(), Project: "LEGION", Log: quietLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	operator := store.PauseActor{Kind: store.PauseByOperator}
+	held, err := service.Pause(ctx, operator, "hold every start")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const withdrawnKey, withdrawnAttempt = "default/check", "5d7c2a8e-3f4b-4c61-9a0e-8b2f6d1c4e73"
+	checkTask := dispatch.WorkflowTask{ID: "check", Role: "planner"}
+	source := outsideBeforeReservationSnapshot(take, true)
+	source.Tasks = append(source.Tasks, dispatch.WorkflowTaskSlot{ID: checkTask.ID, Key: withdrawnKey, Role: checkTask.Role,
+		TeamRun: take.TeamRun, Attempt: withdrawnAttempt, Cancelled: true})
+	source.Attempts = append(source.Attempts, dispatch.WorkflowAttempt{ID: withdrawnAttempt, Task: checkTask.ID, TaskKey: withdrawnKey,
+		TeamIssue: custodyTestIssue, TeamProject: "LEGION", TeamRun: take.TeamRun, Definition: checkTask})
+	implementer, err := claim.NewToken("legion", custodyTestIssue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planner, err := claim.NewToken("legion", custodyTestIssue, claim.RolePlanner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The last reconcile of the source found the pause holding the start of both tasks.
+	if _, err := st.Pool().Exec(ctx, `insert into project_pause_task_starts (pause_id, issue, task, attempt, claim, since)
+		values ($1, $2, $3, $4, $5, now()), ($1, $2, $6, $7, $8, now())`,
+		held.ID, source.Issue, take.Task, custodyTestAttempt, string(implementer), withdrawnKey, withdrawnAttempt, string(planner)); err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		t.Errorf("the reconcile asked Dispatch for %s %s, want no call", req.Method, req.URL.Path)
+		rw.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
+		pauses: &projectPause{service: service}, log: quietLogger(), now: time.Now}
+	if err := work.applyTaskSnapshot(ctx, source, heldStartTeamReadFails{}, nil); !errors.Is(err, errHeldStartTeamRead) {
+		t.Fatalf("the reconcile of %s ended with %v, want the failed check of %s", source.Issue, err, take.Task)
+	}
+
+	startsOf := func(rows []record.PauseHeldRow) []claim.Token {
+		var claims []claim.Token
+		for _, row := range rows {
+			if row.Issue == source.Issue {
+				claims = append(claims, row.Claim)
+			}
+		}
+		return claims
+	}
+	var view []record.PauseHeldRow
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		view, err = pause.AppendHeldTaskStarts(ctx, tx, nil, held.ID, time.Now())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := startsOf(view); !slices.Equal(got, []claim.Token{implementer}) {
+		t.Fatalf("the pause view lists the held starts of %v, want only %s: Dispatch withdrew the task of %s, and only the check of %s's task failed",
+			got, implementer, planner, implementer)
+	}
+	_, released, err := service.Resume(ctx, operator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := startsOf(released); !slices.Equal(got, []claim.Token{implementer}) {
+		t.Fatalf("the resume released the held starts of %v, want only %s", got, implementer)
+	}
 }
