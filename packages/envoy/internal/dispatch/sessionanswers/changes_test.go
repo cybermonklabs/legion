@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -275,9 +276,7 @@ func TestAnAfterReadCarriesARowTheCatchUpPassWroteAfterTheCursor(t *testing.T) {
 					t.Fatalf("read the position before the catch-up pass: %v", err)
 				}
 				storetest.WaitPastTheCatchUpMargin(t, f.database, at)
-				if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-					t.Fatalf("run the catch-up pass: %v", err)
-				}
+				catchUp(t, f)
 				if listed := f.rendered(t, session); len(listed) != 1 {
 					t.Fatalf("the session's list after the catch-up pass holds %v, want only %v", listed, ref)
 				} else if _, ok := listed[ref]; !ok {
@@ -352,9 +351,7 @@ func TestACommitTimeRowAboveTheCatchUpCursorIsNotReadAgain(t *testing.T) {
 	for _, when := range []string{"before the catch-up pass", "after the catch-up pass"} {
 		if when == "after the catch-up pass" {
 			storetest.WaitPastTheCatchUpMargin(t, f.database, at)
-			if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-				t.Fatalf("run the catch-up pass: %v", err)
-			}
+			catchUp(t, f)
 		}
 		idle := f.changesSince(t, answersReader, cursor)
 		if len(idle.Changed) != 0 || len(idle.Removed) != 0 {
@@ -654,7 +651,7 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer connection.Release()
+	defer store.ReleaseAsNew(ctx, connection)
 	since := time.Now().Add(-7 * 24 * time.Hour)
 	comments := []string{f.items.onIssue.ID, f.items.mention.ID, f.items.inAnswersThread.ID}
 	messages := []string{f.items.onIssueMessage.ID, f.items.aimed.ID}
@@ -770,7 +767,7 @@ func TestAnAfterReadProbesTheTouchedEventsRecipientsByEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer connection.Release()
+	defer store.ReleaseAsNew(ctx, connection)
 	comments := []string{f.items.mention.ID}
 	newest := f.newest(t)
 	touched := func(start any, position int64) []any {
@@ -887,7 +884,7 @@ func TestAFullReadAsOfAPositionReadsTheMovedPostsByKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer connection.Release()
+	defer store.ReleaseAsNew(ctx, connection)
 	since := time.Now().Add(-Window)
 	asOf := []any{answersReader, since, serverVisibility, position, moved}
 	scansAfterItsPosition := strings.Replace(asOfQuery, movedAttempts(asOfFilter.movedPosts, "$4"), receiptsAfterThePosition("$4"), 1)
@@ -1059,7 +1056,7 @@ func TestAnAfterReadReadsTheFailedReceiptsOfTheMessagesItTouched(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer connection.Release()
+	defer store.ReleaseAsNew(ctx, connection)
 	messages := []string{command.ID}
 	newest := f.newest(t)
 	touched := func(start any) []any {
@@ -1147,7 +1144,7 @@ func TestTheListReadsTheSessionsIntentsThroughTheirIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer connection.Release()
+	defer store.ReleaseAsNew(ctx, connection)
 	list := []any{answersReader, time.Now().Add(-Window), serverVisibility}
 	asOf := append(slices.Clone(list), f.newest(t), []string{})
 	const sessionsIntents = "where i.target = 'session:' || $1 and "
@@ -1233,13 +1230,13 @@ func TestAnAfterReadReadsPublishedEventsThroughBoundedIndexes(t *testing.T) {
 	at := f.now.Add(30 * 24 * time.Hour)
 	f.exec(`
 		with noise as (
-			select case when n <= 512
+			select n, case when n <= 512
 			       then $1::timestamptz - interval '48 hours' - make_interval(mins => n)
 			       else $1::timestamptz - make_interval(mins => n - 512) end as at
 			from generate_series(1, 520) n
 		)
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+		insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
+		select 'AN', n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
 		       jsonb_build_object('id', gen_random_uuid()::text), false, at, at
 		from noise
 	`, at)
@@ -1255,7 +1252,7 @@ func TestAnAfterReadReadsPublishedEventsThroughBoundedIndexes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer connection.Release()
+	defer store.ReleaseAsNew(ctx, connection)
 
 	withoutCursorBound := strings.Replace(positionQuery,
 		"(d.published_at, d.id) > (k.published_at, k.event_id)", "true", 1)
@@ -1373,10 +1370,10 @@ func TestAnAfterReadReadsEachArmByAnIndexRange(t *testing.T) {
 	f := afterReadFixture(t)
 	ctx := context.Background()
 	f.exec(`
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+		insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
+		select 'AN', n, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
 		       jsonb_build_object('id', gen_random_uuid()::text), false, now(), now()
-		from generate_series(1, 8)
+		from generate_series(1, 8) n
 	`)
 	f.send()
 	if _, err := f.database.Pool.Exec(ctx, `select pg_clear_relation_stats('public', 'event_recipients_catch_up')`); err != nil {
@@ -1389,7 +1386,7 @@ func TestAnAfterReadReadsEachArmByAnIndexRange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer connection.Release()
+	defer store.ReleaseAsNew(ctx, connection)
 	floor := time.Now().Add(-7 * 24 * time.Hour)
 	comments := []string{f.items.onIssue.ID, f.items.mention.ID, f.items.inAnswersThread.ID}
 	messages := []string{f.items.onIssueMessage.ID, f.items.aimed.ID}

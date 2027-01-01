@@ -204,16 +204,20 @@ func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case proven && !listed:
+		position, err := sessionanswers.PositionAt(r.Context(), s.Deps.Store.Pool, viewer, horizon, now.Add(-sessionAnswersOldest))
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		cursor = position.Cursor()
 	case proven:
 		position, read, err := sessionanswers.ListAsOf(r.Context(), s.Deps.Store.Pool, viewer, session, horizon, since, now.Add(-sessionAnswersOldest), commandOutcomes)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		cursor = position.Cursor()
-		if listed {
-			items = read
-		}
+		cursor, items = position.Cursor(), read
 	case listed:
 		if items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
 			s.WriteHandlerError(w, r, err)

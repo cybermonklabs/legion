@@ -480,6 +480,7 @@ func requireOneRowOfALateCopy(t *testing.T, mode string) {
 	reader := []string{laneReaderSubject()}
 	for index, row := range []struct {
 		name            string
+		session         string
 		byAgent, marked bool
 		settled         []storetest.RecipientRow
 		published       []string
@@ -488,6 +489,7 @@ func requireOneRowOfALateCopy(t *testing.T, mode string) {
 		want            []storetest.RecipientRow
 	}{
 		{name: "a person's comment", names: reader, want: []storetest.RecipientRow{late}},
+		{name: "a person's comment to a session whose subject is past the record's bound", session: randRole(model.MaxRecordedSubjectBytes + 1 - len(contracts.AgentTopicPrefix))},
 		{name: "a person's comment that names the session already", published: reader, names: reader, want: []storetest.RecipientRow{late}},
 		{name: "a person's comment whose later copy was refused", refused: map[string]string{laneReaderSubject(): "too large"}, want: []storetest.RecipientRow{late}},
 		{name: "a person's comment whose recipients another holder settled", settled: []storetest.RecipientRow{standing}, names: reader, want: []storetest.RecipientRow{standing}},
@@ -510,21 +512,25 @@ func requireOneRowOfALateCopy(t *testing.T, mode string) {
 		`, event.ID, row.published, row.refused); err != nil {
 			t.Fatalf("%s: publish the event: %v", row.name, err)
 		}
+		reached := reader
+		if row.session != "" {
+			reached = []string{contracts.LegacyAgentSubject(row.session)}
+		}
 		sent := &batchEvent{
 			pendingEvent: pendingEvent{event: event, marked: row.marked},
 			destinationsOf: []destination{
 				{subject: contracts.RoleSubject("T", "reviewer"), role: "reviewer", reason: model.RecipientReasonRoute},
-				{subject: laneReaderSubject(), reason: model.RecipientReasonFollower, followsThread: true},
+				{subject: reached[0], reason: model.RecipientReasonFollower, followsThread: true},
 			},
-			outcome: outcome{reached: reader},
+			outcome: outcome{reached: reached},
 		}
-		sent.outcome.recipients = deps.lookupPathRecipients(sent)
+		sent.outcome.recipients, sent.outcome.unrecorded = deps.lookupPathRecipients(sent), unrecordedCopies(sent)
 		deps.late.keep([]*batchEvent{sent}, false, nil)
 		if err := deps.late.record(t.Context()); err != nil {
 			t.Fatalf("%s: record the late copy: %v", row.name, err)
 		}
-		if reached := readDelivery(t, database, event.ID).destinations; !slices.Equal(reached, row.names) {
-			t.Errorf("%s: the event names %v, want %v", row.name, reached, row.names)
+		if names := readDelivery(t, database, event.ID).destinations; !slices.Equal(names, row.names) {
+			t.Errorf("%s: the event names %v, want %v", row.name, names, row.names)
 		}
 		if got := storetest.ReadRecipientRows(t, database, []int64{event.ID})[event.ID]; !slices.Equal(got, row.want) {
 			t.Errorf("%s: the event has the rows %+v, want %+v", row.name, got, row.want)
