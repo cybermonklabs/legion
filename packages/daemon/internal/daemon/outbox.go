@@ -216,7 +216,11 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 	}
 	published, err := publish(ctx, topic, first.Message, payload, first.DedupeKey)
 	if err == nil {
-		r.recordRoleNotice(ctx, row, topic, first, published, payload, roles)
+		var keptUntil time.Time
+		if keep && published.Kept {
+			keptUntil = r.now().Add(keptCopyReportBound).UTC()
+		}
+		r.recordRoleNotice(ctx, row, topic, first, published, payload, roles, keptUntil)
 	}
 	if ended := (*notify.EndedError)(nil); errors.As(err, &ended) {
 		r.logger().Warn("outbox message ended: it was kept for its role and no session read it; it is not sent again",
@@ -679,12 +683,12 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		var posts time.Time
 		follow = func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			posts, err = r.tellHookPromptUndelivered(ctx, tx, row.Issue, value, undelivered.reason(), undelivered.unknown)
+			posts, err = r.tellHookPromptUndelivered(ctx, tx, row.Issue, value, undelivered.reason(), undelivered.doubt)
 			return err
 		}
 		told = func() {
 			line := "outbox hook prompt finished undelivered; the issue's comment names it"
-			if undelivered.unknown {
+			if undelivered.doubt != "" {
 				line = "outbox hook prompt finished with no word whether it was delivered; the issue's comment names it"
 			}
 			r.log.Warn(line, "row", row.ID, "issue", row.Issue,

@@ -261,8 +261,8 @@ func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, erro
 }
 
 // KeptCopy is what a row records of the copy of its message that the listener keeps for the role's next holder: until
-// when the row waits for the listener's report of that copy (zero where the listener keeps none), and the report once it
-// came: Taken where a session took the copy, and otherwise Dropped, why the listener dropped it.
+// when the row waits for the listener's report of that copy (zero where the row holds no such wait yet), and the report
+// once it came: Taken where a session took the copy, and otherwise Dropped, why the listener dropped it.
 type KeptCopy struct {
 	Until   time.Time
 	Dropped string
@@ -270,11 +270,15 @@ type KeptCopy struct {
 }
 
 // HoldKeptCopy records on a leased row, whose first publish it keeps, that the listener keeps its message and that the
-// row waits until until for the listener's report of that copy.
-func HoldKeptCopy(ctx context.Context, tx pgx.Tx, row OutboxRow, until time.Time) (bool, error) {
-	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish || jsonb_build_object('kept_until', $3::text)
+// row waits until until for the listener's report of that copy. The caller writes it in the transaction that accepts the
+// listener's answer (AcceptRoleNotice), so a row that recorded the answer also waits for the report.
+func HoldKeptCopy(ctx context.Context, tx pgx.Tx, row OutboxRow, until time.Time) error {
+	_, err := tx.Exec(ctx, `update outbox set first_publish = first_publish || jsonb_build_object('kept_until', $3::text)
 		where id = $1 and `+heldUnder("$2")+` and first_publish is not null`, row.ID, row.LeaseToken, until.UTC().Format(time.RFC3339Nano))
-	return tag.RowsAffected() != 0, err
+	if err != nil {
+		return fmt.Errorf("hold outbox row %d for the listener's report of the copy it keeps: %w", row.ID, err)
+	}
+	return nil
 }
 
 // KeptCopyOf reads what HoldKeptCopy and EndKeptCopy recorded on a row.
@@ -301,9 +305,11 @@ func KeptCopyOf(ctx context.Context, tx pgx.Tx, id int64) (KeptCopy, error) {
 	return kept, nil
 }
 
-// EndKeptCopy records the listener's report of the copy that a row holds under key (HoldKeptCopy), dropped where the
-// listener dropped it and taken where a session took it, and makes the row due by now. It names the row's issue and
-// kind where a row waited for that report, and nothing where none did, as for a report read again.
+// EndKeptCopy records the listener's report of the copy that a row's first publish under key keeps, dropped where the
+// listener dropped it and taken where a session took it, and makes the row due by now. The report counts also where the
+// row's hold (HoldKeptCopy) is not written yet, since the listener can report before the sender records its answer. It
+// names the row's issue and kind where it recorded the report, and nothing where no row holds that key, where a report
+// came first, or where the row recorded that its message reached a holder with no copy kept.
 func EndKeptCopy(ctx context.Context, tx pgx.Tx, id int64, key, dropped string, now time.Time) (string, OutboxKind, error) {
 	word := map[string]any{"taken": true}
 	if dropped != "" {
@@ -315,8 +321,8 @@ func EndKeptCopy(ctx context.Context, tx pgx.Tx, id int64, key, dropped string, 
 	}
 	var issue, kind string
 	err = tx.QueryRow(ctx, `update outbox set first_publish = first_publish || $3::jsonb, next_at = least(next_at, $4)
-		where id = $1 and first_publish->>'dedupe_key' = $2 and first_publish ? 'kept_until'
-		and not first_publish ?| array['dropped', 'taken'] returning issue, kind`, id, key, string(encoded), now).Scan(&issue, &kind)
+		where id = $1 and first_publish->>'dedupe_key' = $2 and not first_publish ?| array['dropped', 'taken']
+		and (first_publish ? 'kept_until' or not first_publish ? 'notice_recorded') returning issue, kind`, id, key, string(encoded), now).Scan(&issue, &kind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", nil
 	}
@@ -366,7 +372,8 @@ func (s *Postgres) RefreshQueuedTick(ctx context.Context, tx pgx.Tx, project str
 }
 
 func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error {
-	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
+	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1,
+		next_at = case when coalesce(first_publish ?| array['dropped', 'taken'], false) then least(next_at, $3) else $3 end, last_error = $4,
 		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
 		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", id, err)

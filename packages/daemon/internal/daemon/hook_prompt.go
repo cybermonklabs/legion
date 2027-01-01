@@ -13,13 +13,13 @@ import (
 
 const hookPromptMessageWindow = time.Hour
 
-func (r *outbox) tellHookPromptUndelivered(ctx context.Context, tx pgx.Tx, issue string, prompt record.HookPrompt, why string, unknown bool) (time.Time, error) {
+func (r *outbox) tellHookPromptUndelivered(ctx context.Context, tx pgx.Tx, issue string, prompt record.HookPrompt, why, doubt string) (time.Time, error) {
 	now := r.now().UTC()
-	posts, opened, err := r.records.NameUndeliveredHookPrompt(ctx, tx, issue, prompt.Role, prompt.Undelivered(why, unknown), now, hookPromptMessageWindow)
+	posts, opened, err := r.records.NameUndeliveredHookPrompt(ctx, tx, issue, prompt.Role, prompt.Undelivered(why, doubt), now, hookPromptMessageWindow)
 	if err != nil || !opened {
 		return posts, err
 	}
-	notice, err := record.NewOutboxRow(issue, hookPromptUndeliveredNotice(issue, prompt, why, unknown, posts), now)
+	notice, err := record.NewOutboxRow(issue, hookPromptUndeliveredNotice(issue, prompt, why, doubt != "", posts), now)
 	if err != nil {
 		return time.Time{}, err
 	}

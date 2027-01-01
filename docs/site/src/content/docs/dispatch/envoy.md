@@ -920,6 +920,7 @@ No other sender gets a receipt.
 A daemon's dead letter has a key beginning `envoy.dead-letter.`, while its receipt has one beginning `envoy.receipt.`.
 Both carry the key the daemon gave the message in `source_dedupe_key`.
 The daemon reads both with `legion-go-<project>-reports`: a dead letter of a kept hook prompt, phase-ended message or task agent's prompt ends that message's outbox row undelivered, and a receipt ends it delivered.
+The listener sets no end to either report, so a row that gets neither in 2 hours 5 minutes from the listener's answer ends with no word whether its message was delivered, and a report after that changes nothing.
 Other senders' kept dead letters carry a random event id and a minted `publish.<random id>` key, recorded before the first send and reused on a repeat.
 A copy that Dispatch answers for sends neither.
 A role publish that sent a forward the stream may hold, and that the listener did not withdraw, is never answered with a `4xx` refusal or a `504`, which say that nothing was stored.

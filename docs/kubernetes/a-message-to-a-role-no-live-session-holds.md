@@ -39,9 +39,13 @@ What the daemon's own messages do without `role_service` in its `legion.yaml`:
 
 - The daemon sets `keep: false` on each of its publishes but three, a hook prompt, a phase-ended message and a kept prompt to an agent of a task, which it publishes with `keep: true`.
   A daemon that presents its broker token to the listener names its own session, `legion-daemon:<P>`, as their sender, so Envoy keeps each of them for its hour ([The daemon's own Envoy credential](the-daemons-own-envoy-credential-no-envoy_token_file.md#the-daemons-own-envoy-credential-no-envoy_token_file)).
-  The outbox row then waits for Envoy's report of that copy on `notifications.legion.<P>.reports`, which the daemon reads with its consumer `legion-go-<P>-reports`, for at most 2 hours 5 minutes from that answer (`keptCopyReportBound`, `internal/daemon/kept_role_message.go`): the hour, and the hour late that the listener's walk can drop a copy with a dead letter, and one walk.
-  A take receipt, or no report in that time, ends the row; a dead letter ends it undelivered, as the list below says, with Envoy's cause in its reason.
-  Where an earlier attempt got no decision, or Envoy's cause is not that it found no live holder after the hour, the ending says that the daemon does not know whether a session received the message.
+  The outbox row then waits for Envoy's report of that copy on `notifications.legion.<P>.reports`, which the daemon reads with its consumer `legion-go-<P>-reports`, for 2 hours 5 minutes from that answer (`keptCopyReportBound`, `internal/daemon/kept_role_message.go`): the hour, one more hour, and one 5-minute walk of the listener.
+  The row records the answer and that wait in one write, and a report that comes before that write still counts.
+  A take receipt ends the row; a dead letter ends it undelivered, as the list below says, with Envoy's cause in its reason.
+  The listener sets no end to its report: its walk can drop a copy with a dead letter later than that, whatever the copy's age, as after a stop of the listener or of its NATS server.
+  So a row with no report by the end of its wait ends with no word whether it was delivered, with the reason that Envoy sent neither a take receipt nor a dead letter for the copy, and a report that comes after that changes nothing.
+  An Envoy listener before `legion-envoy-v40.56.0` stores no report of a daemon's message, so each such message ends this way.
+  Where an earlier attempt got no decision, or Envoy's cause is not that it found no live holder after the hour, the ending also says that the daemon does not know whether a session received the message, and which of the two is why.
   While it waits, such a row does not keep the issue's pod from its idle release.
   A daemon with an `envoy_token_file` names no sender session, so Envoy keeps none of them and each one's outbox row keeps it instead (`publishKeptToRole`, `internal/daemon/kept_role_message.go`).
   Such a row tries again on its backoff, about once a minute, until a session holds the role, for one hour from the later of the row's making and the role's last ready (`keptRoleMessageHoldBound`).
@@ -78,7 +82,7 @@ What the daemon's own messages do without `role_service` in its `legion.yaml`:
   Each attempt that finds no holder costs a `404` from Envoy and a WARN request line naming the outcome `role_no_source_session`;
 
 - a hook prompt that ends undelivered is named in a comment on the issue that says, for each prompt, the hook, the move back the prompt was for, why it ended and its words, and that no session received them.
-  Where an earlier attempt got no decision, the comment says that the daemon does not know whether a session received them.
+  Where the daemon does not know whether a session received them, the comment says so and why: an earlier attempt got no decision, Envoy's cause for its dead letter is not that it found no live holder after the hour, or Envoy sent neither a take receipt nor a dead letter for the copy it kept.
   That comment is held for one hour from the first such end, and every prompt to the same role on the same issue that ends in that hour is added to it; the held comment is the outbox row itself, so a restart of the daemon inside the hour adds to the same comment.
   The prompt that opens such a comment also sends the issue's architect a `hook-prompt-undelivered` notice, which names the hook, the role, why, and when the comment posts.
   A prompt that the listener refuses for what it holds (400 or 413) ends at any age with an ERROR line, `outbox row's message is refused for what it holds and dropped`, and with no comment.
@@ -88,8 +92,8 @@ What the daemon's own messages do without `role_service` in its `legion.yaml`:
   Move the pin only when the gate prints `GATE OPEN`.
 
 - a phase-ended message, which tells a parent's worker that the admission pass ended its phase, ends with a log line and with no comment on the issue, since the role's next task from the daemon names its phase anyway.
-  The line is `outbox phase-ended message finished undelivered: ` and then `no live session holds the role`, `its last send was refused`, `the work it is about has ended` or `Envoy dropped the copy it kept for the role`, with the reason in `why`.
-  Where an earlier attempt got no decision, it says `finished with no word whether it was delivered` in place of `finished undelivered`;
+  The line is `outbox phase-ended message finished undelivered: ` and then `no live session holds the role`, `its last send was refused`, `the work it is about has ended`, `Envoy dropped the copy it kept for the role` or `Envoy sent no report of the copy it kept for the role`, with the reason in `why`.
+  Where the daemon does not know whether it was delivered, for a reason of the list above, it says `finished with no word whether it was delivered` in place of `finished undelivered`;
 
 - a kept prompt to an agent of a task goes to the claim of the worker on that agent's step, which can be another role's, as the planner's can work the implementer's step.
   The workflow writes one for an attestation: the attested head of an input task to the implementation task that reads it, and a rejected review to its reviewer or to the implementation tasks it failed.
