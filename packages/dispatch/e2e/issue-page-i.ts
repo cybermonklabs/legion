@@ -6,10 +6,10 @@ import type { Preset } from "../web/src/features/issue-page/page-words";
 import {
   gotoIssue,
   issuePage,
-  PRESET_CHOOSER,
   presetChooser,
   presetMenu,
   presetRow,
+  presetTabs,
 } from "./issue-page";
 import { type DrawnRow, nodeRows, parentOfRow, tree } from "./issue-page-g";
 
@@ -24,7 +24,7 @@ const SELECTORS = {
   nodeRow: "[data-node-row]",
   nodeTag: "[data-node-margin] [data-node-tag]",
   outlineRow: "[data-issue-body] [data-node-row][data-row-key]",
-  presetChooser: PRESET_CHOOSER,
+  presetChooser: '[data-testid="issue-presets"] [role="combobox"]',
   presetRow: '[data-testid="issue-presets"]',
   stage: '[data-testid="issue-column"]',
   tree: '[role="tree"]',
@@ -528,29 +528,33 @@ export async function openEveryDeeperBranch(page: Page): Promise<void> {
   ).toBe(0);
 }
 
+function tabName(name: string): RegExp {
+  return new RegExp(`^${name}( \\d+)?$`);
+}
+
 export async function pickPreset(page: Page, name: string): Promise<void> {
-  const row = presetRow(page);
-  await row.waitFor();
-  const toggle = row.getByRole("button", { exact: true, name });
-  if ((await toggle.count()) > 0) {
-    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+  await presetRow(page).waitFor();
+  if (await presetChooser(page).isVisible()) {
+    await presetChooser(page).click();
+    await presetMenu(page)
+      .getByRole("option", { name: tabName(name) })
+      .click();
     return;
   }
-  await presetChooser(page).click();
-  await presetMenu(page)
-    .getByRole("radio", { name: new RegExp(`^${name}( |$)`) })
-    .click();
+  const tab = presetTabs(page).getByRole("tab", { name: tabName(name) });
+  if ((await tab.getAttribute("aria-selected")) !== "true") await tab.click();
 }
 
 export async function expectActivePreset(page: Page, name: string): Promise<void> {
-  const row = presetRow(page);
-  await row.waitFor();
-  const toggle = row.getByRole("button", { exact: true, name });
-  if ((await presetChooser(page).count()) === 0) {
-    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await presetRow(page).waitFor();
+  if (await presetChooser(page).isVisible()) {
+    await expect(presetChooser(page)).toContainText(name);
     return;
   }
-  await expect(presetChooser(page)).toHaveAccessibleName(new RegExp(`^${name}(?: \\d+\\b|$)`));
+  await expect(presetTabs(page).getByRole("tab", { name: tabName(name) })).toHaveAttribute(
+    "aria-selected",
+    "true"
+  );
 }
 
 export const GONE_COMMENT = "5f0c2a9e-7d41-4b8a-9c3e-2e6d1b7a4c90";
