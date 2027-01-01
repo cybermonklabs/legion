@@ -3315,7 +3315,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Op == "retire_look" {
 		return r.retireLookTask(ctx, row, payload, issue, token)
 	}
-	var roleRun record.Run
 	machine, release, found, err := r.supervisor.MachineOf(ctx, token)
 	if err != nil {
 		return fmt.Errorf("read claim %s: %w", token, err)
@@ -3323,90 +3322,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if release != nil {
 		defer release()
 	}
-	switch {
-	case whyLookEnded != "":
-		started, run, err := r.releaseStoppedInRun(ctx, token, payload, issue, "production check start finishes without acting",
-			"serves a look that does not hold", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook, "why", whyLookEnded)
-		if err != nil || !run {
-			return err
-		}
-		payload = started
-	case checkWaitStart(payload):
-		return r.finishCheckerWake(row, issue.Key, token, "the daemon starts no production look")
-	case payload.RetroRun > 0:
-		if holds, err := r.retroHolds(ctx, row, payload, issue, token); err != nil || !holds {
-			return err
-		}
-	case payload.RetroWake:
-		if holds, err := r.retroWakeHolds(ctx, row, payload, issue); err != nil || !holds {
-			return err
-		}
-	default:
-		current := issue.GenerationOf(payload.Op, payload.Role)
-		if payload.Generation != current {
-			started, run, err := r.releaseStoppedInRun(ctx, token, payload, issue, "outbox supervise row serves an earlier generation; finished without acting",
-				"serves an earlier generation", "row", row.ID, "issue", issue.Key, "generation", payload.Generation, "current", current, "op", payload.Op,
-				"role", payload.Role)
-			if err != nil {
-				return err
-			}
-			if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil || !run {
-				return err
-			}
-			payload = started
-		}
-		if payload.Op == "retire_task" {
-			return r.retireStoppedTask(ctx, row, payload, issue, token)
-		}
-		if payload.Phase != "" {
-			var stands bool
-			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-				var err error
-				stands, err = outboxStartStands(ctx, tx, r.records, issue.Key, token, payload)
-				return err
-			}); err != nil {
-				return fmt.Errorf("read whether the step of outbox row %d of %s stands: %w", row.ID, issue.Key, err)
-			}
-			if !stands {
-				started, run := r.releaseStoppedStart(token, payload, issue, "serves a phase the issue has left",
-					"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
-				if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil || !run {
-					return err
-				}
-				payload = started
-			}
-		}
-		if payload.OwnerStep != nil {
-			runs, err := r.ownerStepRuns(ctx, issue.Key, *payload.OwnerStep)
-			if err != nil {
-				return err
-			}
-			if !runs {
-				r.log.Info("outbox start of an owner step whose acceptance no longer runs; finished without acting", "row", row.ID, "issue", issue.Key,
-					"run", *payload.OwnerStep, "role", payload.Role)
-				return r.owedRowDropped(ctx, issue.Key, payload)
-			}
-		}
-		if payload.Entry > 0 && payload.Phase != "" {
-			var entry int64
-			if entry, roleRun, err = r.startEntry(ctx, issue, payload.Role, token); err != nil {
-				return err
-			}
-			if !entryHolds(payload.Entry, entry) {
-				started, run := r.releaseStoppedStart(token, payload, issue, "serves an entry its role has left",
-					"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "current", entry, "role", payload.Role)
-				if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil || !run {
-					return err
-				}
-				payload = started
-			}
-			if !retroStartTaskHolds(payload, roleRun) {
-				r.log.Info("outbox retro start names another task than its claim's run; finished without acting", "row", row.ID, "issue", issue.Key,
-					"task", payload.PlanTask, "runTask", roleRun.Ref.Task().String(), "entry", payload.Entry, "role", payload.Role)
-				return r.owedRowDropped(ctx, issue.Key, payload)
-			}
-		}
+	checked, act, err := r.validateSupervise(ctx, row, payload, issue, token, whyLookEnded)
+	if err != nil || !act {
+		return err
 	}
+	payload, roleRun := checked.payload, checked.roleRun
 	if payload.Tree != issue.Tree {
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
 	}
@@ -3852,6 +3772,101 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	default:
 		return fmt.Errorf("outbox row %d has unknown supervise operation %q", row.ID, payload.Op)
 	}
+}
+
+type superviseRead struct {
+	payload record.SuperviseRequest
+	roleRun record.Run
+}
+
+func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token, whyLookEnded string) (superviseRead, bool, error) {
+	var roleRun record.Run
+	switch {
+	case whyLookEnded != "":
+		started, run, err := r.releaseStoppedInRun(ctx, token, payload, issue, "production check start finishes without acting",
+			"serves a look that does not hold", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook, "why", whyLookEnded)
+		if err != nil || !run {
+			return superviseRead{}, false, err
+		}
+		payload = started
+	case checkWaitStart(payload):
+		return superviseRead{}, false, r.finishCheckerWake(row, issue.Key, token, "the daemon starts no production look")
+	case payload.RetroRun > 0:
+		if holds, err := r.retroHolds(ctx, row, payload, issue, token); err != nil || !holds {
+			return superviseRead{}, false, err
+		}
+	case payload.RetroWake:
+		if holds, err := r.retroWakeHolds(ctx, row, payload, issue); err != nil || !holds {
+			return superviseRead{}, false, err
+		}
+	default:
+		current := issue.GenerationOf(payload.Op, payload.Role)
+		if payload.Generation != current {
+			started, run, err := r.releaseStoppedInRun(ctx, token, payload, issue, "outbox supervise row serves an earlier generation; finished without acting",
+				"serves an earlier generation", "row", row.ID, "issue", issue.Key, "generation", payload.Generation, "current", current, "op", payload.Op,
+				"role", payload.Role)
+			if err != nil {
+				return superviseRead{}, false, err
+			}
+			if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil || !run {
+				return superviseRead{}, false, err
+			}
+			payload = started
+		}
+		if payload.Op == "retire_task" {
+			return superviseRead{}, false, r.retireStoppedTask(ctx, row, payload, issue, token)
+		}
+		if payload.Phase != "" {
+			var stands bool
+			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				stands, err = outboxStartStands(ctx, tx, r.records, issue.Key, token, payload)
+				return err
+			}); err != nil {
+				return superviseRead{}, false, fmt.Errorf("read whether the step of outbox row %d of %s stands: %w", row.ID, issue.Key, err)
+			}
+			if !stands {
+				started, run := r.releaseStoppedStart(token, payload, issue, "serves a phase the issue has left",
+					"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
+				if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil || !run {
+					return superviseRead{}, false, err
+				}
+				payload = started
+			}
+		}
+		if payload.OwnerStep != nil {
+			runs, err := r.ownerStepRuns(ctx, issue.Key, *payload.OwnerStep)
+			if err != nil {
+				return superviseRead{}, false, err
+			}
+			if !runs {
+				r.log.Info("outbox start of an owner step whose acceptance no longer runs; finished without acting", "row", row.ID, "issue", issue.Key,
+					"run", *payload.OwnerStep, "role", payload.Role)
+				return superviseRead{}, false, r.owedRowDropped(ctx, issue.Key, payload)
+			}
+		}
+		if payload.Entry > 0 && payload.Phase != "" {
+			entry, running, err := r.startEntry(ctx, issue, payload.Role, token)
+			if err != nil {
+				return superviseRead{}, false, err
+			}
+			roleRun = running
+			if !entryHolds(payload.Entry, entry) {
+				started, run := r.releaseStoppedStart(token, payload, issue, "serves an entry its role has left",
+					"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "current", entry, "role", payload.Role)
+				if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil || !run {
+					return superviseRead{}, false, err
+				}
+				payload = started
+			}
+			if !retroStartTaskHolds(payload, roleRun) {
+				r.log.Info("outbox retro start names another task than its claim's run; finished without acting", "row", row.ID, "issue", issue.Key,
+					"task", payload.PlanTask, "runTask", roleRun.Ref.Task().String(), "entry", payload.Entry, "role", payload.Role)
+				return superviseRead{}, false, r.owedRowDropped(ctx, issue.Key, payload)
+			}
+		}
+	}
+	return superviseRead{payload: payload, roleRun: roleRun}, true, nil
 }
 
 func claimToStop(machine *supervise.Machine) (supervise.Claim, bool) {

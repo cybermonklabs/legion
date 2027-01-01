@@ -48,25 +48,40 @@ func Describe[P record.OutboxPayload, R any](d Descriptor[P, R]) Entry {
 	return DescribeKind(zero.OutboxKind(), d)
 }
 
+// DescribeOwned delegates validation and disposition together to the owner that
+// holds the lock or transaction for the effect.
+func DescribeOwned[P record.OutboxPayload](apply func(context.Context, record.OutboxRow, P) error, retry Retry) Entry {
+	var zero P
+	return describeEntry(zero.OutboxKind(), retry, func(ctx context.Context, row record.OutboxRow, payload P) (string, error) {
+		return "", apply(ctx, row, payload)
+	})
+}
+
 // DescribeKind makes an entry for a kind whose codec returns more than one payload type.
 func DescribeKind[P record.OutboxPayload, R any](kind record.OutboxKind, d Descriptor[P, R]) Entry {
+	return describeEntry(kind, d.Retry, func(ctx context.Context, row record.OutboxRow, payload P) (string, error) {
+		var read R
+		if d.Validate != nil {
+			var verdict Verdict
+			var err error
+			if read, verdict, err = d.Validate(ctx, row, payload); err != nil || verdict.Drop != "" {
+				return verdict.Drop, err
+			}
+		}
+		return "", d.Execute(ctx, row, payload, read)
+	})
+}
+
+func describeEntry[P record.OutboxPayload](kind record.OutboxKind, retry Retry, apply func(context.Context, record.OutboxRow, P) (string, error)) Entry {
 	return Entry{
 		kind:  kind,
-		retry: d.Retry,
+		retry: retry,
 		run: func(ctx context.Context, row record.OutboxRow, payload record.OutboxPayload) (string, error) {
 			p, ok := payload.(P)
 			if !ok {
 				return "", fmt.Errorf("outbox row %d: the descriptor of %s cannot run a %T", row.ID, row.Kind, payload)
 			}
-			var read R
-			if d.Validate != nil {
-				var verdict Verdict
-				var err error
-				if read, verdict, err = d.Validate(ctx, row, p); err != nil || verdict.Drop != "" {
-					return verdict.Drop, err
-				}
-			}
-			return "", d.Execute(ctx, row, p, read)
+			return apply(ctx, row, p)
 		},
 	}
 }

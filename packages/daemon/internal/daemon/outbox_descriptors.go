@@ -19,7 +19,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 	recordWrite := outboxkit.Retry{Permanent: recordRefused, RouteWait: true}
 	stateEvent := outboxkit.Retry{Permanent: stateEventRefused}
 	return []outboxkit.Entry{
-		effect(r, r.superviseEffect, none),
+		ownedEffect(r.superviseEffect, none),
 		effect(r, r.suspendIssue, none),
 		effect(r, r.linger, none),
 		validated(r, r.validateWorkspaceRemove, r.removeWorkspace, none),
@@ -48,7 +48,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		effect(r, func(ctx context.Context, _ record.OutboxRow, p record.RoleHoldersPublish) error {
 			return r.publishRoleHolders(ctx, p)
 		}, outboxkit.Retry{Permanent: roleHoldersRefused, RouteWait: true}),
-		effect(r, func(ctx context.Context, _ record.OutboxRow, p record.CoreOutage) error {
+		ownedEffect(func(ctx context.Context, _ record.OutboxRow, p record.CoreOutage) error {
 			return r.coreOutage(ctx, p)
 		}, outboxkit.Retry{Permanent: dispatchWriteRefused, RouteWait: true}),
 
@@ -88,7 +88,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 
 		effect(r, r.publishWorkerEvent, outboxkit.Retry{Permanent: workerEventRefused}),
 
-		effect(r, func(ctx context.Context, row record.OutboxRow, p record.CorePoint) error {
+		ownedEffect(func(ctx context.Context, row record.OutboxRow, p record.CorePoint) error {
 			return r.corePoint(ctx, row.Issue, p)
 		}, none),
 
@@ -119,6 +119,11 @@ func effect[P record.OutboxPayload](r *outbox, execute func(context.Context, rec
 	return validated(r, nil, unread(execute), retry)
 }
 
+func ownedEffect[P record.OutboxPayload](apply func(context.Context, record.OutboxRow, P) error, retry outboxkit.Retry) outboxkit.Entry {
+	var zero P
+	return outboxkit.DescribeOwned(apply, effectRetry(zero.OutboxKind(), retry))
+}
+
 func unread[P record.OutboxPayload](execute func(context.Context, record.OutboxRow, P) error) func(context.Context, record.OutboxRow, P, struct{}) error {
 	return func(ctx context.Context, row record.OutboxRow, payload P, _ struct{}) error {
 		return execute(ctx, row, payload)
@@ -133,8 +138,7 @@ func validated[P record.OutboxPayload, R any](r *outbox, validate func(context.C
 
 func describe[P record.OutboxPayload, R any](r *outbox, kind record.OutboxKind, validate func(context.Context, record.OutboxRow, P) (R, outboxkit.Verdict, error),
 	execute func(context.Context, record.OutboxRow, P, R) error, retry outboxkit.Retry) outboxkit.Entry {
-	own := retry.Permanent
-	retry.Permanent = func(err error) bool { return messageRefused(kind, err) || own != nil && own(err) }
+	retry = effectRetry(kind, retry)
 	return outboxkit.DescribeKind(kind, outboxkit.Descriptor[P, R]{
 		Validate: validate,
 		Retry:    retry,
@@ -145,6 +149,12 @@ func describe[P record.OutboxPayload, R any](r *outbox, kind record.OutboxKind, 
 			return execute(ctx, row, payload, read)
 		},
 	})
+}
+
+func effectRetry(kind record.OutboxKind, retry outboxkit.Retry) outboxkit.Retry {
+	own := retry.Permanent
+	retry.Permanent = func(err error) bool { return messageRefused(kind, err) || own != nil && own(err) }
+	return retry
 }
 
 func dispatchWriteRefused(err error) bool {
