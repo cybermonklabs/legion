@@ -1647,7 +1647,11 @@ func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, actor stri
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
-	_, ended, err := s.endSignIn(ctx, tx, id, person, actor, "the person revoked this machine's sign-in")
+	reason := "the person revoked this machine's sign-in"
+	if strings.HasPrefix(actor, record.OperatorActor("")) {
+		reason = "the operator revoked this machine's sign-in"
+	}
+	_, ended, err := s.endSignIn(ctx, tx, id, person, actor, reason)
 	if err != nil {
 		return 0, err
 	}
