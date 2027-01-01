@@ -119,6 +119,7 @@ func prepareStartup(build buildOptions) *startupState {
 		declaredCallers: declaredCallers,
 		met:             metrics.New(),
 		log:             log,
+		natsLog:         slog.Default(),
 		stopping:        stopProgress{clock: clock.Real()},
 	}
 	state.lines.Watch(signals, state.killAfter)

@@ -239,9 +239,14 @@ func TestADeathBeforeReadyIsALaunchFailureNotADeath(t *testing.T) {
 	h.must(StreamTurnStart{Claim: testToken})
 	h.observe(runtime.Gone)
 	h.wantState(StateLaunching)
+	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
+	h.restart()
+	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
 
 	h.observe(runtime.Gone)
 
+	h.wantBudgets(Budgets{LaunchFailures: 2, Deaths: 1})
+	h.restart()
 	h.wantBudgets(Budgets{LaunchFailures: 2, Deaths: 1})
 }
 
@@ -693,10 +698,16 @@ func TestTheAgentsOfAFrozenPodAreChargedNothingAndGoOn(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, Task: "the unfinished task"})
+	h.must(StreamTurnStart{Claim: testToken})
+	h.observe(runtime.Gone)
+	h.relaunched()
+	want := Budgets{Deaths: 1}
+	h.wantBudgets(want)
 	for n := 1; n <= 2*h.deps.Limits.LaunchFailures; n++ {
 		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
 			Cause: runtime.DeathCause{Kind: runtime.DeathPodFroze}}})
-		h.wantBudgets(Budgets{})
+		h.wantBudgets(want)
 		if h.claim().Locator == nil {
 			t.Fatalf("after frozen pod %d the claim stands %s with no process, want it relaunched", n, h.claim().State)
 		}

@@ -1,1 +1,0 @@
-drop table workflow_task_pull_requests;
