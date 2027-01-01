@@ -1,6 +1,5 @@
 import { isPopupStop } from "@legion/design/ui";
 import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "react";
-
 import { REQUEST_DEADLINE_MS } from "../api/client";
 import {
   moveTheBox,
@@ -9,12 +8,13 @@ import {
   thePagesOwnScrollCount,
   watchPageScroll,
 } from "../features/doc/readers-place";
-import { commitsOnBlur, MODIFIER_KEYS, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
+import { commitsOnBlur, MODIFIER_KEYS, takesText } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { afterComponents } from "./after-components";
 import { CONTROL } from "./control-names";
+import { PANEL_ATTRIBUTE } from "./panel-attribute";
 import { ROW_SELECTOR } from "./row-marker";
 
 const FORM_FIELDS = ["button", "textarea", "input", "select"];

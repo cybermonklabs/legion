@@ -1,11 +1,18 @@
 export { Badge } from "./Badge";
-export { Button, type ButtonProps, type ButtonVariant, type InlineButtonProps } from "./Button";
+export {
+  Button,
+  type ButtonProps,
+  type ButtonVariant,
+  COMPACT_SECONDARY,
+  type InlineButtonProps,
+} from "./Button";
 export { ButtonLink, type ButtonLinkProps } from "./ButtonLink";
 export { LINK_ROW_LOOK } from "./button-look";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export type { StatedTone } from "./Chip";
 export { Chip, type ChipProps, ChipText, type ChipTextProps, type ChipTone } from "./Chip";
 export { ChoiceChips, type ChoiceChipsProps } from "./ChoiceChips";
+export { ChoiceMark, type ChoiceMarkProps } from "./ChoiceMark";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
 export {
   Combobox,
@@ -112,6 +119,7 @@ export {
   isPopupStop,
   NOTICE_LAYER,
   POPUP_IN_MODAL,
+  PopupContainer,
   type RestoreFocus,
   usePopupLayer,
 } from "./layers";

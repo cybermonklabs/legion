@@ -32,7 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -474,7 +474,8 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	if reuse {
 		call, handler, pid = u.tourCall.next(t, deps)
 	} else {
-		call, handler, pid = testserver.OneConnectionServerOn(t, deps, deps.Store.Pool.Config())
+		own, mux, backend := testserver.OneConnectionServerOn(t, deps, deps.Store.Pool.Config())
+		call, handler, pid = own, mux, backend()
 	}
 	window := openKeyWindow(t, unborn, row.writes, served, call)
 	defer window.hold.Release()
@@ -1141,7 +1142,7 @@ func foldTargetBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteFor
 		"spec": "# Spec\n\nA passage the fold reads.", "labels": []any{"legion"}})
 	child := create(map[string]any{"project": project, "title": "A child the census folds",
 		"spec": "# Spec\n\nA passage the fold reads.", "parent": parent})
-	published := tour.Send(t, tour.MountedRoute(t, "PUT /api/v1/issues/{key}/role-holders"), testserver.TourRequest{
+	published := tour.Send(t, tour.MountedRoute(t, "PUT /api/v2/issues/{key}/role-holder-set"), testserver.TourRequest{
 		Path: map[string]string{"key": parent}, As: testserver.OutageByItsDaemon(t, tour, project, nil).As,
 		Body: map[string]any{"holders": []any{map[string]any{"role": "architect", "session": architect}}},
 	}, "")
@@ -1342,7 +1343,7 @@ func lensBase(body func(lens string) map[string]any) func(*testing.T, *testserve
 		if invoked.Code != http.StatusCreated {
 			t.Fatalf("invoke a pre-mortem on %s: %d %s", key, invoked.Code, invoked.Body.String())
 		}
-		lens := apitest.DecodeBody[apiMoveIssues.LensInvokedForTest](t, invoked).Address
+		lens := apitest.DecodeBody[apiissues.LensInvokedForTest](t, invoked).Address
 		if strings.Contains(route.Pattern, "{id}") {
 			request.Path["id"] = lens
 		}
@@ -1408,9 +1409,6 @@ func issueKeyPathRows() []issueKeyRow {
 		onBase("POST /api/v2/issues/{key}/tasks/{task}/release/open", http.StatusNotFound, "ISSUE_NOT_FOUND", byAFullMember(map[string]any{"verified_team_stop": true})),
 		onBase("PUT /api/v2/issues/{key}/workflow/waits/{id}", http.StatusForbidden, "PROJECT_SCOPE", waitBase),
 		onBase("PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement", http.StatusForbidden, "PROJECT_SCOPE", waitAcknowledgementBase),
-		row("PUT /api/v1/issues/{key}/role-holders", http.StatusNotFound, "ISSUE_NOT_FOUND", on(agent, key, func(unborn string) any {
-			return map[string]any{"holders": []any{}, "actor": daemon(unborn)}
-		})),
 		row("PUT /api/v1/issues/{key}/design-gates", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"gates": []any{}}))),
 		row("PUT /api/v1/issues/{key}/steps/{id}", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, keyAnd("id", uuid.NewString()), fixed(map[string]any{}))),
 		row("PUT /api/v1/issues/{key}/steps/{id}/rating", http.StatusNotFound, "ISSUE_NOT_FOUND", on(agent, keyAnd("id", uuid.NewString()), func(unborn string) any {
@@ -1460,14 +1458,6 @@ func issueKeyPathRows() []issueKeyRow {
 			fixed(apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, map[string]any{"actor": apitest.SessionActor()})))),
 		row("POST /api/v1/issues/{key}/status-change", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(map[string]any{"status": "in_progress"}))),
 		row("PUT /api/v1/me/issues/{key}/state", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(map[string]any{"pinned": true}))),
-		row("DELETE /api/v1/issues/{key}/subscribers/{session_id}", http.StatusNotFound, "NOT_FOUND", func(_ *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest {
-			tour.Listener.Mu.Lock()
-			tour.Listener.Interests["watcher"] = []string{"notifications.dispatch.issue." + unborn + ".>"}
-			tour.Listener.Mu.Unlock()
-			return testserver.TourRequest{Path: keyAnd("session_id", "watcher")(unborn), As: person}
-		}),
-		row("DELETE /api/v1/issues/{key}/subscribers/{session_id}", http.StatusNotFound, "SUBSCRIBER_NOT_FOUND",
-			on(person, keyAnd("session_id", "unlisted"), fixed(nil))),
 		row("POST /api/v1/issues/{key}/_test/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
 		row("POST /api/v2/_test/issues/{key}/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
 		row("POST /api/v1/issues/{key}/_test/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": model.ArtifactRemoved.Type()}))),

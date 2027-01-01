@@ -484,7 +484,7 @@ func TestARepairWhoseWriteAnAttachRefusesTriesAgain(t *testing.T) {
 			}
 			attached = true
 			withoutLimits(ctx, conn, sql)
-			if _, err := attachMeaningVectorPartitionInTx(ctx, attach, "LABL", 10); err != nil {
+			if _, err := attachMeaningVectorPartitionAtOnce(ctx, attach, "LABL", 10); err != nil {
 				t.Errorf("attach the partition before the write: %v", err)
 			}
 		},

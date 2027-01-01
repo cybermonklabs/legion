@@ -4932,6 +4932,36 @@
       }
     },
     {
+      "name": "a marker into a session mailbox whose session id holds a space",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "registration_origin": "c0ffee00c0ffee00c0ffee00c0ffee00",
+        "registration_revision": "7",
+        "notifications_stream_id": "1f0e2d3c4b5a69788796a5b4c3d2e1f0",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
+      "name": "a marker into a session mailbox whose session id is one byte past its bound",
+      "input": {
+        "kind": "registration",
+        "mailbox_subject": "notifications.envoy.mailbox.session.ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+        "mailbox_stream_id": "mbx-2026a",
+        "source_stream_id": "src-1",
+        "source_seq": "40",
+        "registration_origin": "c0ffee00c0ffee00c0ffee00c0ffee00",
+        "registration_revision": "7",
+        "notifications_stream_id": "1f0e2d3c4b5a69788796a5b4c3d2e1f0",
+        "fence_partition": "3",
+        "fence_seq": "4481"
+      }
+    },
+    {
       "name": "a mailbox stream identity holding a space",
       "input": {
         "kind": "registration",

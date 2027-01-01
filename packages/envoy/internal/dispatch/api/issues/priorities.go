@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -177,7 +178,10 @@ func (s *Server) listPriorities(w http.ResponseWriter, r *http.Request) {
 	}
 	summary := query.Get("summary") == "true"
 	accesslog.NotePrioritiesForm(r.Context(), accesslog.PrioritiesV1, accesslog.PrioritiesForm(summary))
-	body, _, err := s.ReadPriorities(r.Context(), projects, summary)
+	if !summary {
+		httpanswer.DeclareReadBound(w, priorityReadBound)
+	}
+	body, _, err := s.ReadPriorities(r.Context(), w, projects, summary)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -500,18 +504,6 @@ func priorityChangedQuote(value string) string {
 		head += "…"
 	}
 	return fmt.Sprintf("%q", head)
-}
-
-func (s *Server) deletePriority(w http.ResponseWriter, r *http.Request) {
-	var input core.ActorInput
-	if !s.DecodeOptionalJSON(w, r, &input) {
-		return
-	}
-	actor, ok := s.RequireActor(w, r, input.Actor)
-	if !ok {
-		return
-	}
-	s.deletePriorityAs(w, r, actor)
 }
 
 func (s *Server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {

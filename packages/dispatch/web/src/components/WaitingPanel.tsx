@@ -1,10 +1,9 @@
 import { EarlyPopoverPopup } from "@legion/design/ui";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-
 import { ErrorBoundary } from "../features/shell/ErrorBoundary";
-import { WAITING_PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { LOADING_HOLD_MS } from "../hooks/useLoadingHold";
 import type { PanelPopoverProps } from "./PanelPopoverBody";
+import { WAITING_PANEL_ATTRIBUTE } from "./panel-attribute";
 import { loadPanelParts } from "./panel-parts-store";
 import { useWaitingPanel, type WaitingPlace } from "./useWaitingPanel";
 

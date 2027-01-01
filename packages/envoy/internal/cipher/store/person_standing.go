@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/accesscount"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 )
 
 // keepMemberKindSQL lets only a kind that says the person is no restricted member take a restricted away.
@@ -66,8 +67,8 @@ type MemberKind struct {
 }
 
 func (s *Store) KeptMemberKind(ctx context.Context, person string) (member MemberKind, found bool, err error) {
-	err = s.Pool.QueryRow(ctx, `select coalesce(member_kind, ''), as_of from person_member_kind where person = $1`, person).
-		Scan(&member.Kind, &member.AsOf)
+	err = oauthstore.ReadByKey(ctx, s.Pool, `select coalesce(member_kind, ''), as_of from person_member_kind where person = $1`, person,
+		&member.Kind, &member.AsOf)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return MemberKind{}, false, nil
 	}
@@ -84,8 +85,8 @@ type Standing struct {
 }
 
 func (s *Store) PersonStanding(ctx context.Context, person string) (standing Standing, found bool, err error) {
-	err = s.Pool.QueryRow(ctx, `select held, answered_at, not_held_until from person_standing where person = $1`, person).
-		Scan(&standing.Held, &standing.AsOf, &standing.NotHeldUntil)
+	err = oauthstore.ReadByKey(ctx, s.Pool, `select held, answered_at, not_held_until from person_standing where person = $1`, person,
+		&standing.Held, &standing.AsOf, &standing.NotHeldUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Standing{}, false, nil
 	}

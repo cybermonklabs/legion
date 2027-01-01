@@ -1,13 +1,18 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -19,10 +24,17 @@ import (
 func (w *workflowRuntime) scheduleTaskWaits(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string) error {
 	for _, taskWait := range snapshot.TaskWaits() {
 		attempt, found := taskAttemptOf(snapshot, taskWait.Attempt)
-		if !taskWait.Current || !found || team == "" || attempt.TeamRun != team {
+		if !taskWait.Current || !found {
 			continue
 		}
-		row, err := record.NewOutboxRow(snapshot.Issue, record.WaitDue{ID: taskWait.ID}, taskWait.WakeAt)
+		issue, due := snapshot.Issue, record.WaitDue{ID: taskWait.ID}
+		switch {
+		case attempt.TeamProject == w.dispatchProject && attempt.TeamIssue != snapshot.Issue && claim.KeyOfProject(w.dispatchProject, attempt.TeamIssue):
+			issue, due.SourceIssue = attempt.TeamIssue, snapshot.Issue
+		case team == "" || attempt.TeamRun != team:
+			continue
+		}
+		row, err := record.NewOutboxRow(issue, due, taskWait.WakeAt)
 		if err != nil {
 			return err
 		}
@@ -37,6 +49,99 @@ func (w *workflowRuntime) scheduleTaskWaits(ctx context.Context, snapshot dispat
 		}
 	}
 	return nil
+}
+
+// endTaskWaits ends each standing wait that is over and belongs to a launch of this daemon, and gives the snapshot in which
+// it has ended.
+func (w *workflowRuntime) endTaskWaits(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (dispatch.WorkflowSnapshot, error) {
+	client, ok := w.dispatch.(dispatch.TaskWaitClient)
+	if !ok || snapshot.People == nil {
+		return snapshot, nil
+	}
+	people := *snapshot.People
+	people.Waits = slices.Clone(people.Waits)
+	snapshot.People = &people
+	var failures error
+	for i, held := range people.Waits {
+		if held.TaskWait == nil || !held.TaskWait.Current {
+			continue
+		}
+		launch, found, err := store.TaskWaitLaunch(ctx, w.pool, snapshot.Issue, held.TaskWait.Task, held.TaskWait.Attempt, held.TaskWait.Launch)
+		if err != nil || !found || launch.Session != held.TaskWait.Session {
+			failures = errors.Join(failures, err)
+			continue
+		}
+		ended, over, err := endTaskWaitThatIsOver(ctx, w.pool, client, w.agentRuns, snapshot, *held.TaskWait, launch, w.clockNow(), w.log)
+		if err != nil {
+			failures = errors.Join(failures, err)
+		} else if over {
+			people.Waits[i].TaskWait, people.Waits[i].Current = &ended, false
+		}
+	}
+	return snapshot, failures
+}
+
+// endTaskWaitThatIsOver ends a standing wait whose agent has started a turn since the turn that declared it, or is gone. An
+// agent that is gone leaves a wait for its own job at once, and another wait at its time. So does a launch whose scope
+// Dispatch ended.
+func endTaskWaitThatIsOver(ctx context.Context, pool *store.Pool, client dispatch.TaskWaitClient, runs *taskwayRuns,
+	snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait, launch store.SavedTaskLaunch, now time.Time, log *slog.Logger,
+) (ended report.TaskWait, over bool, err error) {
+	passed, err := store.TurnStartedAfterRequest(ctx, pool, taskWait.Session, taskWait.ID, runs.turnOf(launch.Claim, taskWait.Session))
+	if err != nil {
+		return taskWait, false, err
+	}
+	gone, err := store.TaskProcessEnded(ctx, pool, launch)
+	if err != nil {
+		return taskWait, false, err
+	}
+	end := report.TaskWaitEnd{TaskWaitProof: launch.TaskWaitProof()}
+	switch due := !now.Before(taskWait.WakeAt); {
+	case due && (passed || gone || taskWaitScopeEnded(snapshot, taskWait)):
+		end.EndReason = report.WaitEndDeadline
+	case passed:
+		end.EndReason = report.WaitEndInterrupted
+	case gone && taskWait.OwnJob != nil && *taskWait.OwnJob:
+		end.EndReason = report.WaitEndAgentEnded
+	default:
+		return taskWait, false, nil
+	}
+	if ended, err = client.EndTaskWait(ctx, launch.Issue, taskWait.ID, end); err != nil {
+		return taskWait, false, fmt.Errorf("end the wait %s of launch %d of %s: %w", taskWait.ID, launch.Launch, launch.Issue, err)
+	}
+	log.Info("a declared wait is over", "issue", launch.Issue, "attempt", launch.Attempt, "launch", launch.Launch, "wait", taskWait.ID, "reason", end.EndReason)
+	return ended, true, nil
+}
+
+// declaredWaitStands says whether a wait that was declared for one of these launches stands.
+func (w *workflowRuntime) declaredWaitStands(ctx context.Context, launches []store.SavedTaskLaunch) (bool, error) {
+	client, ok := w.dispatch.(dispatch.TaskWaitClient)
+	if !ok {
+		return false, nil
+	}
+	var read []string
+	for _, launch := range launches {
+		if slices.Contains(read, launch.Issue) {
+			continue
+		}
+		read = append(read, launch.Issue)
+		snapshot, err := client.WorkflowSnapshot(ctx, launch.Issue)
+		if dispatch.Missing(err) {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("read the waits of %s: %w", launch.Issue, err)
+		}
+		for _, taskWait := range snapshot.TaskWaits() {
+			if taskWait.Current && slices.ContainsFunc(launches, func(held store.SavedTaskLaunch) bool {
+				return held.Issue == launch.Issue && held.Task == taskWait.Task && held.Attempt == taskWait.Attempt &&
+					held.Launch == taskWait.Launch && held.Session == taskWait.Session
+			}) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func (w *workflowRuntime) ownsStandingAdmissionWait(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
@@ -90,7 +195,10 @@ func (w *workflowRuntime) reconcileTaskWaitAdmission(ctx context.Context, snapsh
 		return nil
 	}
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return w.admission.ReconcileTaskWait(ctx, tx, admit.TaskWaitFacts{Issue: snapshot.Issue, WaitingOn: reason, Runnable: runnable})
+		return w.admission.ReconcileTaskWait(ctx, tx, admit.TaskWaitFacts{
+			Issue: snapshot.Issue, WaitingOn: reason,
+			Runnable: runnable, ReleasedForWait: releasedForWait,
+		})
 	})
 }
 
@@ -108,7 +216,7 @@ func (r *outbox) taskWaitDue(ctx context.Context, row record.OutboxRow, due reco
 	if !ok {
 		return true, fmt.Errorf("cannot read Dispatch authority for task wait %s", due.ID)
 	}
-	snapshot, err := client.WorkflowSnapshot(ctx, row.Issue)
+	snapshot, err := client.WorkflowSnapshot(ctx, cmp.Or(due.SourceIssue, row.Issue))
 	if dispatch.Missing(err) {
 		return true, nil
 	}
@@ -117,33 +225,26 @@ func (r *outbox) taskWaitDue(ctx context.Context, row record.OutboxRow, due reco
 	}
 	for _, taskWait := range snapshot.TaskWaits() {
 		if taskWait.ID == due.ID {
-			return true, r.deliverTaskWait(ctx, row, snapshot, taskWait, client)
+			return true, r.deliverTaskWait(ctx, snapshot, taskWait, client)
 		}
 	}
 	return true, nil
 }
 
-func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait,
-	client dispatch.TaskWaitClient,
-) error {
+func (r *outbox) deliverTaskWait(ctx context.Context, snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait, client dispatch.TaskWaitClient) error {
 	if !taskWait.Current {
 		return taskWaitNotCurrent(snapshot, taskWait)
 	}
 	if taskWait.WakeAt.After(r.now()) {
 		return wait.Until(taskWait.WakeAt, "the task wait deadline has not arrived")
 	}
-	launch, found, err := store.TaskWaitLaunch(ctx, r.pool, row.Issue, taskWait.Task, taskWait.Attempt, taskWait.Launch)
+	launch, found, err := store.TaskWaitLaunch(ctx, r.pool, snapshot.Issue, taskWait.Task, taskWait.Attempt, taskWait.Launch)
 	if err != nil || !found || launch.Session != taskWait.Session {
 		return err
 	}
-	ended, err := store.TaskProcessEnded(ctx, r.pool, launch)
-	if err != nil {
-		return err
-	}
-	if ended || taskWaitScopeEnded(snapshot, taskWait) {
-		// Nobody is there to hear that the time came, or Dispatch refuses the launch for ever. The end of the wait lets the
-		// next launch start.
-		_, err := client.EndTaskWait(ctx, row.Issue, taskWait.ID, launch.TaskWaitProof())
+	// Nobody has to hear that the time came when the agent is gone, when a turn has started since, or when Dispatch refuses
+	// the launch for ever.
+	if _, over, err := endTaskWaitThatIsOver(ctx, r.pool, client, r.agentRuns, snapshot, taskWait, launch, r.now(), r.log); over || err != nil {
 		return err
 	}
 	work, ok := r.dispatch.(dispatch.TaskWorkflowClient)
@@ -152,7 +253,7 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, snap
 	}
 	eligible, err := work.TaskLaunchEligible(ctx, launch.TaskLaunch, taskWait.Session, launch.TaskLaunchProof)
 	if taskCustodyRefusal(err) || err == nil && !eligible {
-		return r.refusedTaskWait(ctx, row.Issue, taskWait.ID, client)
+		return r.refusedTaskWait(ctx, snapshot.Issue, taskWait.ID, client)
 	}
 	if err != nil {
 		return err
@@ -174,10 +275,10 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, snap
 	}
 	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", taskWait.ID, taskWait.WaitingOn)
 	if err := r.reportSender(ctx, notify.Message{Target: taskWait.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
-		Text: text, IdempotencyKey: record.OutboxPublishKey(row.ID, row.CreatedAt), LiveOnly: true}); err != nil {
+		Text: text, IdempotencyKey: "legion-task-wait/" + taskWait.ID, LiveOnly: true}); err != nil {
 		return err
 	}
-	_, err = client.EndTaskWait(ctx, row.Issue, taskWait.ID, launch.TaskWaitProof())
+	_, err = client.EndTaskWait(ctx, snapshot.Issue, taskWait.ID, report.TaskWaitEnd{TaskWaitProof: launch.TaskWaitProof(), EndReason: report.WaitEndDeadline})
 	return err
 }
 

@@ -71,6 +71,6 @@ func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
 }
 
 func RefuseMisreadDocument(doc *Node) error {
-	_, misread, refused, err := documentMisread(doc)
+	_, misread, refused, err := documentMisread(doc, nil)
 	return refuseMisread(misread, refused, err)
 }

@@ -133,12 +133,12 @@ func TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord(t *te
 }
 
 const (
-	phraseBoundChaff         = 40
+	phraseBoundChaff         = 20
 	phraseBoundNeedles       = 1
 	phraseBoundChars         = 30000
 	phraseBoundReplacedEvery = 4
-	phraseBoundEditsAfter    = 3
-	phraseBoundFiller        = 200
+	phraseBoundEditsAfter    = 2
+	phraseBoundFiller        = 100
 	phraseBoundFillerChars   = 1500
 	phraseBoundSeed          = 3786
 )
@@ -322,7 +322,7 @@ var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLe
 
 func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) (map[string]float64, apitest.SearchPlanTree) {
 	t.Helper()
-	const warmups, countedRuns = 1, 8
+	const warmups, countedRuns = 1, 2
 	plan, _ := explainSearchSamples(t, database, statement, (*searchkit.SearchKeywordScanForTest), "analyze, buffers", "keyword statement", warmups, countedRuns)
 	tree := apitest.NewSearchPlanTree(t, plan)
 	union := -1

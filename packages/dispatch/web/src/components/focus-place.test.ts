@@ -5,7 +5,6 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, fireEvent, render, renderHook } from "@testing-library/react";
 import { Component, createElement, Fragment, type ReactNode, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-
 import { disarm } from "../__tests__/armed-press";
 import { realClock, tick } from "../__tests__/fake-clock";
 import { frameAndTasks, nextFrame } from "../__tests__/frames";
@@ -16,7 +15,7 @@ import { useReadBound } from "../api/read-bound";
 import { moveTheBox } from "../features/doc/readers-place";
 import { EDITOR_BOX_ATTRIBUTE, holdEditorAtBlock } from "../features/issue-page/node-caret";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { PANEL_ATTRIBUTE, useKeymap } from "../features/shell/keymap";
+import { useKeymap } from "../features/shell/keymap";
 import { useDialog } from "../features/shell/useDialog";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { CONTROL } from "./control-names";
@@ -43,6 +42,7 @@ import {
   useFocusPlace,
 } from "./focus-place";
 import { useHeldThroughAnswer } from "./held-press";
+import { PANEL_ATTRIBUTE } from "./panel-attribute";
 
 function mainOf(...labels: string[]): HTMLElement {
   const main = document.createElement("main");

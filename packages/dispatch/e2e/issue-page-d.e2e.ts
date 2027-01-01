@@ -1217,10 +1217,11 @@ async function seedLoadingFrame(): Promise<{ key: string }> {
   return { key: issue.key };
 }
 
-// SLOW(>=2s): four loads of the page, each with its script and then its issue held back.
+// SLOW(>=2s): six loads of the page, each with its script and then its issue held back.
 // If this test fails because it is brittle, delete it.
-test("the loading frame stands where the issue page comes, through both of its waits", async ({
+test("the loading frame stands where the issue page comes, through both of its waits @phone", async ({
   browser,
+  hasTouch,
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedLoadingFrame, async (page, { key }) => {
@@ -1234,7 +1235,7 @@ test("the loading frame stands where the issue page comes, through both of its w
           return { bottom, left, right };
         })
       );
-    for (const width of [1440, 1024, 768, 390]) {
+    for (const width of hasTouch ? [820, 390] : [1440, 1280, 1024, 820, 768, 390]) {
       await page.setViewportSize(viewportAt(width));
       const script = Promise.withResolvers<void>();
       const read = Promise.withResolvers<void>();
@@ -1254,7 +1255,7 @@ test("the loading frame stands where the issue page comes, through both of its w
       const words = main.getByRole("status").filter({ hasText: /^Loading issue…$/ });
       await expect(words, `a screen reader hears no loading at ${width} px`).toHaveCount(1);
       const first = await places(parts);
-      expect(first, `the frame draws other parts at ${width} px`).toHaveLength(4);
+      expect(first, `the frame draws other parts at ${width} px`).toHaveLength(5);
 
       script.resolve();
       await expect(issuePage(page), "the page's script did not run").toBeAttached();
@@ -1272,6 +1273,7 @@ test("the loading frame stands where the issue page comes, through both of its w
       const real = [
         ...(await places(block)),
         ...(await places(header.locator("> :nth-child(2)"))),
+        ...(await places(header.locator("> :nth-child(3)"))),
         ...(await places(header.locator("+ *"))),
       ];
       for (const [part, place] of real.entries()) {
@@ -1279,7 +1281,7 @@ test("the loading frame stands where the issue page comes, through both of its w
           expect(
             Math.abs(place[side] - (first[part]?.[side] ?? Number.NaN)),
             `part ${part} of the frame at ${width} px: ${JSON.stringify(first[part])}, the page's: ${JSON.stringify(place)}`
-          ).toBeLessThanOrEqual(4);
+          ).toBeLessThanOrEqual(2);
         }
       }
       await page.unroute("**/assets/IssuePage-*.js", holdScript);

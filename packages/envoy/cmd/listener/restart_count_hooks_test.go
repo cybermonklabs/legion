@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -327,9 +328,11 @@ func TestTheLostConsumersDeliveredPositionOutlivesAnotherProcesssConsumer(t *tes
 				r.vanishes(t)
 				r.makesElsewhere(t, gone, 0)
 				if row.makes {
-					if _, err := r.harness.client.Connection().RequestWithContext(testwait.Context(t), "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+gone.Name, []byte(`{"batch":1}`)); err != nil {
+					pull := r.pullNow(t)
+					if _, err := pull.Next(testwait.Context(t)); err != nil {
 						t.Errorf("take the other process's first message with no answer: %v", err)
 					}
+					pull.Stop()
 				}
 				found = r.info(t)
 			}
@@ -385,7 +388,7 @@ func (r *restartRig) madeAgainAndConfirmed(t *testing.T, before *jetstream.Consu
 		return again.Created, floor
 	}
 	_, floor = storeAs(t, r.relayRig, landedCreateSession, "elsewhere-")
-	pull, err := other.Pull(testwait.Context(t), landedCreateSession, before.Name, bus.PullRequeued(bus.SessionConsumerMaxAckPending))
+	pull, err := other.Pull(testwait.Context(t), landedCreateSession, before.Name, nil, bus.PullRequeued(bus.SessionConsumerMaxAckPending))
 	if err != nil {
 		t.Fatalf("pull on another process's behalf: %v", err)
 	}
@@ -682,6 +685,7 @@ type failedRestartRow struct {
 	confirms   bool
 	elsewhere  bool
 	goesOn     bool
+	noSide     bool
 }
 
 // A restart puts its older filter on the consumer and then fails while it replaces that consumer.
@@ -705,10 +709,15 @@ func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 		{name: "the create is refused", mode: fresh},
 		{name: "the create is refused, and the other process confirms all that it took", mode: fresh, confirms: true},
 		{name: "the create gets no answer, and the other process confirms all that it took", mode: fresh, unanswered: true, confirms: true},
+		{name: "the create is refused, the other process confirms all, and a restart does not learn which side serves", mode: fresh, confirms: true, noSide: true},
 	} {
 		t.Run(fmt.Sprintf("%s names, %s", row.mode, row.name), func(t *testing.T) {
 			t.Parallel()
 			r := newRestartRig(t, row.mode)
+			var records *moveRecords
+			if row.noSide {
+				records = followMoves(t, r.sessionConsumerRig)
+			}
 			held, before, consumers, other := r.leavesMessage(t), r.info(t), r.deps.consumers.consumers, r.otherProcess(t, row.mode)
 			sent, came := map[string]uint64{"held": held}, map[uint64]bool{}
 			filters := append(slices.Clone(before.Config.FilterSubjects), heldAdded)
@@ -738,7 +747,7 @@ func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 					}
 				}
 				var err error
-				if open, err = other.Pull(testwait.Context(t), landedCreateSession, before.Name, bus.PullRequeued(bus.SessionConsumerMaxAckPending)); err != nil {
+				if open, err = other.Pull(testwait.Context(t), landedCreateSession, before.Name, nil, bus.PullRequeued(bus.SessionConsumerMaxAckPending)); err != nil {
 					t.Fatalf("pull on another process's behalf: %v", err)
 				}
 				t.Cleanup(open.Stop)
@@ -827,13 +836,22 @@ func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 			case row.elsewhere:
 				start, err := other.RestartAtFloor(testwait.Context(t), landedCreateSession, filters)
 				if err == nil {
-					pull, err = other.Pull(testwait.Context(t), landedCreateSession, start.Name)
+					pull, err = other.Pull(testwait.Context(t), landedCreateSession, start.Name, nil)
 				}
 				if err != nil {
 					t.Fatalf("the other process's restart: %v", err)
 				}
 				t.Cleanup(pull.Stop)
 			default:
+				if row.noSide {
+					records.reads.fail.Store(true)
+					r.fake.Advance(3 * time.Second)
+					between := r.restart(t)
+					if side := r.deps.consumers.askSide(testwait.Context(t), landedCreateSession, nil); side.Side != sessionpath.NotKnown || between.pull != nil {
+						t.Fatalf("the plant did not take: the side is %+v, and the restart = %+v", side, between)
+					}
+					records.reads.fail.Store(false)
+				}
 				if made = r.restart(t); made.pull == nil {
 					t.Fatalf("the restart after the failed one = %+v, want a pull", made)
 				}
@@ -895,7 +913,7 @@ func TestARefusedStartEndsWhatMadeItsRestartReplaceTheConsumer(t *testing.T) {
 			if len(r.run.resume) != 0 {
 				t.Error("the registration heard during the refused restart would end the wait before the next one")
 			}
-			elsewhere, err := r.otherProcess(t, consumernames.ModeFresh).Pull(testwait.Context(t), landedCreateSession, made.Name)
+			elsewhere, err := r.otherProcess(t, consumernames.ModeFresh).Pull(testwait.Context(t), landedCreateSession, made.Name, nil)
 			if err != nil {
 				t.Fatalf("pull on another listener's behalf: %v", err)
 			}
@@ -983,7 +1001,7 @@ func TestAnAdoptedConsumerThatKeepsItsOldFilterLosesNoMessage(t *testing.T) {
 			var passed uint64
 			consumers.SetUpdateFault(func(name string) error {
 				consumers.SetUpdateFault(nil)
-				pull, err := other.Pull(testwait.Context(t), landedCreateSession, name)
+				pull, err := other.Pull(testwait.Context(t), landedCreateSession, name, nil)
 				if err != nil {
 					t.Fatalf("pull on another listener's behalf: %v", err)
 				}
@@ -1020,10 +1038,11 @@ func TestAnAdoptedConsumerThatKeepsItsOldFilterLosesNoMessage(t *testing.T) {
 	}
 }
 
-// The session's row is missing for a moment, and the restart's read of it is answered only after the
-// restart's time. The relay starts all the same: where it restarts once more, another listener's relay can
-// have taken a message from the new consumer meanwhile, and that message comes again. Control: a read of
-// the row that gets time of its own finds it missing and holds the start.
+// The session's row is missing for a moment, and the restart's time ends while its read of the row is
+// open. The relay starts all the same: where it restarts once more, another listener's relay can have
+// taken a message from the new consumer meanwhile, and that message comes again. The read stays without
+// an answer: one sent after the restart's time can still win in the client against the ended time.
+// Control: a read of the row that gets time of its own, and the restart does not end.
 func TestARowFoundMissingAfterTheRestartsTimeHoldsNoStart(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
@@ -1051,11 +1070,8 @@ func TestARowFoundMissingAfterTheRestartsTimeHoldsNoStart(t *testing.T) {
 				start, pull, outcome := r.relays.restart(testwait.Context(t), r.run)
 				restarted <- landedRestart{start: start, pull: pull, outcome: outcome}
 			}()
-			withheld := testwait.Next(t, "the restart to read the session's row again", &r.landedCreateRig.reads.dropped, func(sent droppedRequest) bool { return strings.HasPrefix(sent.subject, read) })
+			testwait.Next(t, "the restart to read the session's row again", &r.landedCreateRig.reads.dropped, func(sent droppedRequest) bool { return strings.HasPrefix(sent.subject, read) })
 			r.fake.Set(r.fake.Now().Add(left))
-			if err := r.admin.PublishRequest(withheld.subject, withheld.reply, nil); err != nil {
-				t.Fatalf("send the read on to the server: %v", err)
-			}
 			made := testwait.Receive(t, "the restart to end", restarted)
 			if made.pull == nil || !made.start.Created {
 				t.Fatalf("the restart = %+v, want a pull on the consumer that it made", made)
@@ -1459,7 +1475,7 @@ func (r *restartRig) deleteReadsNothing(t *testing.T) {
 	consumers := r.deps.consumers.consumers
 	consumers.SetInfoFault(func(string) error { return errors.New("the consumer was not read") })
 	defer consumers.SetInfoFault(nil)
-	if done := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil); done != consumerFailed {
+	if done := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil, nil); done != consumerFailed {
 		t.Fatalf("the plant did not take: the delete whose read of the consumer failed ended %v", done)
 	}
 }
@@ -1811,7 +1827,7 @@ func restartRows() []restartRow {
 			made := r.info(t).Name
 			r.ends(t)
 			r.deps.consumers.consumers.SetDeleteSendFault(func(string) error { return errors.New("the delete was not sent") })
-			if done := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil); done != consumerFailed {
+			if done := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil, nil); done != consumerFailed {
 				t.Fatalf("the plant did not take: the first delete ended %v, want a failure", done)
 			}
 			r.deps.consumers.consumers.SetDeleteSendFault(nil)

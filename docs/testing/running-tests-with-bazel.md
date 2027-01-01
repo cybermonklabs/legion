@@ -11,6 +11,15 @@ bazel run //:gazelle                                               # refresh Go 
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target, and the Go test name lists (bazel/go/go_name_lists.py)
 ```
 
+A Go test that sets `shards` is one target for each part, and its plain name runs the first part alone.
+`//packages/envoy/internal/dispatch/delivery:delivery_test` is one part of 32, so its green says nothing about the other 31.
+To run every part of a test:
+
+```sh
+target=//packages/envoy/internal/dispatch/delivery:delivery_test
+bazel test $(bazel query "filter('^$target(_shard_[0-9]+)?\$', ${target%:*}:all)")
+```
+
 Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) to run a named Go test on the build cluster, including tests that need private inputs, unpushed commits or the worker image.
 
 For a named Dispatch API test with its Bazel PostgreSQL fixture, use [the launcher's API test command](gos-package-deadline.md).
@@ -139,7 +148,7 @@ For a rename or move, remove the old row and use `from` to name `[old_public_tar
 A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count.
 Work done by a Go subtest counts toward its parent.
 After the top-level test function returns, the check excludes waits for a `-test.parallel` slot when it can tell that no subtest is running.
-For a Dispatch test process slot, the check subtracts the measured time in which every running test of the case was waiting in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests and the case-cap fixture), and names that wait with the seconds left.
+For a Dispatch test process slot, and for a template that `storetest` makes beside the tests (`storetest.RunBesideFrom`), the check subtracts the measured time in which every running test of the case was waiting in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests, `storetest` and the case-cap fixture), and names that wait with the seconds left.
 A parent outside `slotwait.ForSlot` counts as waiting only after a parallel subtest that the converter can identify as its child starts.
 The check can still charge some queue time when Go's reported duration does not show which part was process waiting and which part was work.
 Work the test starts in other goroutines or processes can continue during either kind of wait without being counted.

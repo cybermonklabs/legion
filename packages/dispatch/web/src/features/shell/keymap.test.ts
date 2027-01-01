@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderHook } from "@testing-library/react";
-
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { stripComments } from "../../__tests__/strip-comments";
+import { PANEL_ATTRIBUTE } from "../../components/panel-attribute";
 import { askCardLeadKeys, registerAskCard, useAskCardKeys } from "../inbox/ask-card-keys";
 import {
   ALT_KEY_LABEL,
@@ -15,7 +15,6 @@ import {
   type Keymap,
   keyTokens,
   MOD_KEY_LABEL,
-  PANEL_ATTRIBUTE,
   type ShortcutEffect,
   takesPageKeys,
   useKeymap,

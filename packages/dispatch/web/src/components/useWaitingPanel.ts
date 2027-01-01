@@ -6,11 +6,10 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { focusableIn, focusPanelOnPress } from "./focus-place";
 import type { PanelDismissal, PanelPopoverProps } from "./PanelPopoverBody";
+import { PANEL_ATTRIBUTE } from "./panel-attribute";
 import { usePanelNesting } from "./panel-nesting";
 import { useRoomToOpen } from "./panel-room";
 import { placeWaiting } from "./waiting-place";

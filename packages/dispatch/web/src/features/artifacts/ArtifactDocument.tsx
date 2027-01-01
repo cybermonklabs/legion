@@ -5,12 +5,13 @@ import { ambiguousItems, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, IDCandidate } from "../../api/types";
 import { AddressRedirect, addressWithParam, usePageAddress } from "../../lib/page-address";
+import { DocumentParagraphsActive } from "../doc/document-paragraphs";
 import type { Highlight } from "../doc/highlight";
 import { type DocumentToolbar, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
 import { ItemMatchList } from "../issue/ItemMatchList";
 import type { MarginOwner } from "../margin/useMarginItems";
+import { useWholeRouteRead } from "../refs/reference-queries";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { useWholeRouteRead } from "../refs/reference-target";
 import type { DispatchReferenceRoute } from "../refs/routes";
 
 interface SelectedItem {
@@ -53,12 +54,15 @@ function useSelectedItem(owner: MarginOwner, item: SelectedItem | undefined): Se
 export function ArtifactDocument({
   artifact,
   askId,
+  closeComparison,
   commentId,
+  factsInHeader,
   firstTextTiming,
   onEditorHandle,
   onFirstText,
   highlightTerm,
   isClosed,
+  paragraphsActive = true,
   owner,
   onToolbarChange,
   onVersionChange,
@@ -68,12 +72,15 @@ export function ArtifactDocument({
 }: {
   artifact: Artifact;
   askId?: string;
+  closeComparison?: ProofDocumentProps["closeComparison"];
   commentId?: string;
+  factsInHeader?: boolean;
   firstTextTiming?: ProofDocumentProps["firstTextTiming"];
   onEditorHandle?: ProofDocumentProps["onEditorHandle"];
   onFirstText?: ProofDocumentProps["onFirstText"];
   highlightTerm?: string;
   isClosed: boolean;
+  paragraphsActive?: boolean;
   owner: MarginOwner;
   showDiff: boolean;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
@@ -146,11 +153,13 @@ export function ArtifactDocument({
   }
 
   return (
-    <>
+    <DocumentParagraphsActive.Provider value={paragraphsActive}>
       {}
       {landing.rewrite === undefined ? null : <AddressRedirect to={landing.rewrite} />}
       <ProofDocument
         artifact={artifact}
+        closeComparison={closeComparison}
+        factsInHeader={factsInHeader}
         firstTextTiming={firstTextTiming}
         onEditorHandle={onEditorHandle}
         onFirstText={onFirstText}
@@ -168,6 +177,6 @@ export function ArtifactDocument({
         user={user.data}
         version={version}
       />
-    </>
+    </DocumentParagraphsActive.Provider>
   );
 }

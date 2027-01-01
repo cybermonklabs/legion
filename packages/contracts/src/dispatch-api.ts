@@ -3,7 +3,6 @@ export * from "./dispatch-api-asks";
 export * from "./dispatch-api-comments";
 export * from "./dispatch-api-constants";
 export * from "./dispatch-api-core";
-export * from "./dispatch-api-delivery";
 export * from "./dispatch-api-documents";
 export * from "./dispatch-api-events";
 export * from "./dispatch-api-fence";
