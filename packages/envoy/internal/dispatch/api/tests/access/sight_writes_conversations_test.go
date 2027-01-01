@@ -167,7 +167,13 @@ func (w *sightWalk) answers(writer sightCaller) {
 				ask("the hidden agent's question closed", put, v+"/asks/{id}/state", v+"/asks/"+asked+"/state", map[string]any{"state": "resolved", "reason": "Settled." + cite})
 			}
 		}
+		if !first {
+			ask("a check of a question that cites a hidden issue", post, v+"/issues/{key}/asks/preflight", on+"/asks/preflight", map[string]any{"question": "Which way for " + writer.who + ", given dispatch://" + cited + "?"})
+		}
 		if asked := sightMadeID(ask("a question that cites a hidden issue", post, v+"/issues/{key}/asks", on+"/asks", map[string]any{"question": "Which way for " + writer.who + ", given dispatch://" + cited + "?"})); asked != "" {
+			if !first {
+				ask("a check of the own question's new words", post, v+"/asks/{id}/preflight", v+"/asks/"+asked+"/preflight", map[string]any{"question": "Which way now, given dispatch://" + cited + "?"})
+			}
 			ask("the own question reworded", patch, v+"/asks/{id}", v+"/asks/"+asked, map[string]any{"question": "Which way now, given dispatch://" + cited + "?"})
 		}
 

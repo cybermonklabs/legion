@@ -147,6 +147,9 @@ func (w *sightWalk) documents(writer sightCaller) {
 				continue
 			}
 			ask("a remark on the "+what+"'s document", post, v+"/artifacts/{id}/comments", at+"/comments", map[string]any{"body": "A remark." + cite})
+			if !first {
+				ask("a check of a question on the "+what+"'s document", post, v+"/artifacts/{id}/asks/preflight", at+"/asks/preflight", map[string]any{"question": "Which way, given dispatch://" + cited + "?"})
+			}
 			ask("a question on the "+what+"'s document", post, v+"/artifacts/{id}/asks", at+"/asks", map[string]any{"question": "Which way, given dispatch://" + cited + "?"})
 			ask("the "+what+"'s document renamed", patch, v+"/artifacts/{id}", at, map[string]any{"name": slug + ", renamed.md"})
 			settled(document)
