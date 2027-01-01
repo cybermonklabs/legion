@@ -13,8 +13,6 @@ import type {
   Agent,
   AgentConversationRead,
   AgentPodRow,
-  BroadcastCreated,
-  CreateBroadcastInput,
   IssueSummary,
   Message,
   MessageDelivery,
@@ -28,6 +26,10 @@ import {
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   NO_LIVE_SESSION,
 } from "@legion/contracts/dispatch-api-limits";
+import type {
+  BroadcastCreated,
+  CreateBroadcastV2Input as CreateBroadcastInput,
+} from "@legion/contracts/dispatch-api-v2";
 import {
   focusManager,
   onlineManager,

@@ -1,12 +1,11 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type {
-  BroadcastCreated,
-  CreateBroadcastInput,
-  Message,
-  MessageDelivery,
-} from "@legion/contracts";
+import type { Message, MessageDelivery } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-limits";
+import type {
+  BroadcastCreated,
+  CreateBroadcastV2Input as CreateBroadcastInput,
+} from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";

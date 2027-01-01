@@ -1,5 +1,5 @@
-import type { BroadcastCreated } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
+import type { BroadcastCreated } from "@legion/contracts/dispatch-api-v2";
 import type { QueryClient } from "@tanstack/react-query";
 import { api, type WriteBounds } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";

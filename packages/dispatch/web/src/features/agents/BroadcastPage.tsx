@@ -1,10 +1,9 @@
+import type { Agent, MessageDeliveryMode } from "@legion/contracts";
 import type {
-  Agent,
   BroadcastExclusion,
   BroadcastRead,
   BroadcastRecipient,
-  MessageDeliveryMode,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
