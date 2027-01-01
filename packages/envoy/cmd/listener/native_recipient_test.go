@@ -104,6 +104,16 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		}
 		return count
 	}
+	acks, err := rig.harness.client.Conn.SubscribeSync(natsgo.NewInbox())
+	if err != nil {
+		t.Fatal(err)
+	}
+	waits := func(message *natsgo.RawStreamMsg, try uint64) bool {
+		before, copied := sentBack(), ackedDelivery(acks, "listener-box", message.Sequence, try)
+		copied.Subject, copied.Header, copied.Data = message.Subject, message.Header, message.Data
+		handle(copied)
+		return sentBack() > before
+	}
 
 	requireConnectedOnly := func(when, target string, want int) {
 		t.Helper()
@@ -157,10 +167,11 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 				t.Errorf("read the message to %s: %v", to.session, err)
 				continue
 			}
-			before := sentBack()
-			handle(&natsgo.Msg{Subject: message.Subject, Header: message.Header, Data: message.Data})
-			if waits := sentBack() > before; waits != (to.session == unreadableAgent) {
-				t.Errorf("the listener sends the stored message to %s back to wait: %t, want it only where the path cannot be read", to.session, waits)
+			if waited := waits(message, 2); waited != (to.session == unreadableAgent) {
+				t.Errorf("the listener sends the stored message to %s back to wait: %t, want it only where the path cannot be read", to.session, waited)
+			}
+			if waits(message, consumerMaxDeliver) {
+				t.Errorf("the listener sends the stored message to %s back at its last try", to.session)
 			}
 			holds("once the listener has handled the stored message")
 		}

@@ -192,8 +192,6 @@ func decidedOnNewPath(cfg listenerDeliveryHandlerConfig, message deliveryMessage
 		return false
 	case recipient.err != nil && !errors.Is(recipient.err, errRecipientAbsenceUnknown) && sendBackBeforeLast(cfg, message, item, sessionID):
 		return true
-	case recipient.path == pathNotKnown:
-		return false
 	case recipient.runs:
 		acknowledgeConsumerCopy(cfg, message, item, sessionID, nil)
 	default:

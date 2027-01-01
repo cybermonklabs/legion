@@ -4712,6 +4712,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Its presence is read only after that decision, since a further read would show the sender that the session exists.
   "Running" comes from the presence of the session at the end of its chain of handovers, because fan-out delivers there.
   Where the entry cannot be read, a session that the listener knows by its record of 30 days still gets its message stored, with no hand-off, and one that it does not know is answered with "try again": "no live session" could be wrong, and the sender would give up.
+  The shared consumer asks again until the message's last try and then wakes the session, also with no hand-off: a wake is harmless on either path, and a hand-off on the native path brings the message twice.
   Where the presence cannot be read, the message is stored and the session is woken, since a wake for a session that runs starts nothing; a send that asks for a running session alone is answered with "try again".
   The same holds for an old or missing presence while the read service's own record does not show that the service was running (`presence.ServiceRecord.AbsenceKnown`), since every session at work has an old presence once that service has stopped.
   The shared consumer then wakes the session at once: a wait would send back each message for each session on the native path for as long as the service is away.
