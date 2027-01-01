@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,6 +37,22 @@ const (
 )
 
 const issueStreamPlanSettings = `set_config('cursor_tuple_fraction', '1', true), set_config('work_mem', '` + issueStreamWorkMem + `', true), set_config('plan_cache_mode', 'force_custom_plan', true), ` + preferIndexReads
+
+var measuredIssueStreamBlockCap = func() int {
+	issues, _ := strconv.Atoi(os.Getenv("DISPATCH_MEASURE_ISSUE_STREAM_BLOCK"))
+	return max(issues, 0)
+}()
+
+func (stream *IssueStream) blockCap() int {
+	return cmp.Or(stream.S.IssueStreamBlockCap, measuredIssueStreamBlockCap, defaultIssueStreamBlockCap)
+}
+
+type issueStreamBlock struct {
+	issues        []displaymodel.IssueSummary
+	fetched, last bool
+	err           error
+	panicked      any
+}
 
 type IssueStream struct {
 	S                      *core.Server `json:"-" dispatch:"private"`
@@ -99,7 +118,7 @@ func (stream *IssueStream) run(ctx context.Context, bound time.Duration) (string
 	defer release()
 
 	statementBound := cmp.Or(stream.S.IssueStreamStatementTimeout, DefaultIssueStreamStatementTimeout)
-	first := max(cmp.Or(stream.S.IssueStreamBlockSize, defaultIssueStreamBlockSize), cmp.Or(stream.S.IssueStreamBlockCap, defaultIssueStreamBlockCap))
+	first := max(cmp.Or(stream.S.IssueStreamBlockSize, defaultIssueStreamBlockSize), stream.blockCap())
 	if err := read.begin(ctx, func(batch *pgx.Batch) {
 		store.QueueExec(batch, "set the limits of a streamed issue listing's transaction",
 			"select set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), "+issueStreamPlanSettings,
@@ -112,45 +131,71 @@ func (stream *IssueStream) run(ctx context.Context, bound time.Duration) (string
 	}
 	stream.ended = len(stream.keys) < first
 
-	shapingRequest := stream.r.WithContext(ctx)
+	reading, endRead := context.WithCancel(ctx)
+	shapingRequest := stream.r.WithContext(reading)
+	var reads duty.Work
+	defer reads.Wait()
+	defer endRead()
+	var ahead issueStreamBlock
+	readAhead := func(number int) {
+		ahead = issueStreamBlock{}
+		reads.Go(func() {
+			defer func() { ahead.panicked = recover() }()
+			stream.readBlock(reading, shapingRequest, read, number, &ahead)
+		})
+	}
+	readAhead(1)
 	for blocks := 1; ; blocks++ {
-		var issues []displaymodel.IssueSummary
-		var last bool
-		err := stream.S.Hooks.RunBeforeIssueStreamFetch(ctx, blocks, read.tx)
-		if err == nil {
-			issues, last, err = stream.next(ctx, read)
+		reads.Wait()
+		block := ahead
+		if block.panicked != nil {
+			panic(block.panicked)
+		}
+		if block.fetched {
 			stream.line.Fetched()
 		}
-		if err != nil {
-			return accesslog.StreamEndDatabase, err
+		if block.err != nil {
+			return accesslog.StreamEndDatabase, block.err
 		}
-		if len(issues) > 0 {
+		if len(block.issues) > 0 {
 			stream.line.RowsAfterFirstByte()
 		}
-		projectIssueSummaries(ctx, issues)
-		(&Server{Server: stream.S}).ShapeComponentsReasons(shapingRequest, issues)
 		if err := ctx.Err(); err != nil {
 			return accesslog.StreamEndTimeout, err
 		}
-		if last && stream.origins == nil {
+		if block.last && stream.origins == nil {
 			release()
 		}
-		if err := stream.encode(ctx, read.tx, issues, last); err != nil {
+		if err := stream.encode(ctx, read.tx, block.issues, block.last); err != nil {
 			return accesslog.StreamEndWrite, err
 		}
-		if last {
+		if block.last {
 			release()
+		} else {
+			readAhead(blocks + 1)
 		}
-		if err := stream.write(ctx, last); err != nil {
+		if err := stream.write(ctx, block.last); err != nil {
 			return accesslog.StreamEndWrite, err
 		}
 		if err := ctx.Err(); err != nil {
 			return accesslog.StreamEndTimeout, err
 		}
-		if last {
+		if block.last {
 			return "", nil
 		}
 	}
+}
+
+func (stream *IssueStream) readBlock(ctx context.Context, shapingRequest *http.Request, read *issueListRead, number int, block *issueStreamBlock) {
+	if block.err = stream.S.Hooks.RunBeforeIssueStreamFetch(ctx, number, read.tx); block.err != nil {
+		return
+	}
+	block.fetched = true
+	if block.issues, block.last, block.err = stream.next(ctx, read); block.err != nil {
+		return
+	}
+	projectIssueSummaries(ctx, block.issues)
+	(&Server{Server: stream.S}).ShapeComponentsReasons(shapingRequest, block.issues)
 }
 
 func issueStreamFetch(keys int) string {
@@ -168,7 +213,7 @@ func (stream *IssueStream) next(ctx context.Context, read *issueListRead) (issue
 		}
 		stream.keyed.queue(batch)
 	}
-	to := min(stream.read+cmp.Or(stream.S.IssueStreamBlockCap, defaultIssueStreamBlockCap), len(stream.keyed.keys))
+	to := min(stream.read+stream.blockCap(), len(stream.keyed.keys))
 	last = stream.ended && len(stream.keys) == 0 && to == len(stream.keyed.keys)
 	stream.Reader.queue(batch, &stream.keyed, stream.read, to, &stream.issues)
 	if err := read.send(ctx, batch, last && stream.origins == nil); err != nil {
