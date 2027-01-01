@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "base_runs": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotBuildBaseRunV2"
+      },
+      "type": "array"
+    },
+    "outcome": {
+      "enum": [
+        "passed",
+        "failed",
+        "none"
+      ],
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "recorded_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "outcome",
+    "reason",
+    "recorded_at"
+  ],
+  "type": "object"
+}
