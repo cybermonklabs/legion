@@ -52,6 +52,14 @@ packages = None if 'deps(' in query else set(re.findall(r'//([^ :]*):\*', query)
 (output / 'external').mkdir(parents=True, exist_ok=True)
 with open(output / 'queries', 'a') as queries:
     print('whole' if packages is None else 'packages', file=queries)
+# As Bazel's query does, a pattern fails where its package has no BUILD file, and a label where its package has no such
+# target.
+for word in ' '.join(re.findall(r'set\(([^)]*)\)', query)).split():
+    package, _, name = word[2:].partition(':')
+    if not any(Path(package, build).is_file() for build in ('BUILD', 'BUILD.bazel')):
+        sys.exit(f"ERROR: no such package '{package}': BUILD file not found")
+    if name != '*' and word not in graph['targets']:
+        sys.exit(f"ERROR: no such target '{word}'")
 for name, (loader, marker) in graph['repositories'].items():
     if packages is None or loader in packages:
         (output / f'external/@+_repo_rules+{name}.marker').write_text(marker)
@@ -965,7 +973,8 @@ class KeptGraphTest(RequiredFixture):
         env = self.env | {'GITHUB_WORKSPACE': str(workspace), 'LEGION_TARGET_BAZEL': str(workspace / 'bazel'),
                           'LEGION_DISPATCH_GRAPH': str(self.cache)}
         with mock.patch.dict(os.environ, env), contextlib.chdir(self.root), contextlib.redirect_stderr(io.StringIO()):
-            graph, _ = self.selector['dispatch_graph'](commit, update=True)
+            graph, reads = self.selector['dispatch_graph'](commit, update=True)
+        self.broken = self.selector['broken_dispatch_rows'](graph, reads)
         return (lambda path: self.selector['dispatch_readers'](graph, {tuple(path.split('/'))}),
                 Path(f'{workspace}.output/queries').read_text().split())
 
@@ -989,8 +998,7 @@ class KeptGraphTest(RequiredFixture):
 
     def test_a_change_that_a_route_census_reads_selects_it_small_or_medium(self):
         """A route census walks every route of Dispatch and judges what each answers, so a change in a package that an
-        answer comes from reaches it, though the change touches no file of its package. #15158 turned both of these red
-        at its head 0c6cf6fa, and main went red in the first once it landed."""
+        answer comes from reaches it, though the change touches no file of its package."""
         tests = 'packages/envoy/internal/dispatch/api/tests'
         censuses = {f'//{tests}/issues:no_database_test': 'small', f'//{tests}/sight:hidden_targets_test': 'medium',
                     f'//{tests}/sight:no_database_test': 'small', f'//{tests}/routes:no_database_test': 'small'}
@@ -1006,6 +1014,25 @@ class KeptGraphTest(RequiredFixture):
         selected, queries = self.read('before.txt', readers=censuses)
         self.assertEqual((['packages', 'packages'], {self.reader, *censuses}),
                          (queries, selected('provider/before.txt')))
+
+    def test_a_test_of_graph_tests_that_the_base_lacks_is_left_out_of_the_graph(self):
+        """Bazel fails a query that names a target or a package that the base lacks. So the graph's query takes the
+        tests of GRAPH_TESTS by name from the packages that the base holds: the graph leaves out a test that the base
+        lacks, and the selection goes on and takes every test of the graph (broken_dispatch_rows)."""
+        tests = 'packages/envoy/internal/dispatch/api/tests'
+        routes, sight = f'//{tests}/routes:no_database_test', f'//{tests}/sight:no_database_test'
+        for package in {label[2:].partition(':')[0] for label in self.selector['GRAPH_TESTS']}:
+            self.write(f'{package}/BUILD.bazel')
+        selected, queries = self.read('before.txt', readers={routes: 'small', sight: 'small'})
+        self.assertEqual((['whole'], {self.reader, routes, sight}), (queries, selected('provider/before.txt')))
+        self.assertIn(f"'//{tests}/routes:caller_reads_1_test'", self.broken)
+        self.assertNotIn(f"'{routes}'", self.broken)
+        # A base without a package of them: Bazel fails to read it again for the kept graph, and its whole graph leaves
+        # the package out.
+        (self.root / sight[2:].partition(':')[0] / 'BUILD.bazel').unlink()
+        selected, queries = self.read('before.txt', readers={routes: 'small'})
+        self.assertEqual((['packages', 'whole'], {self.reader, routes}), (queries, selected('provider/before.txt')))
+        self.assertIn(f"'{sight}'", self.broken)
 
     def test_an_answer_that_lacks_a_target_leads_to_the_whole_graph(self):
         for lost in ('//provider:BUILD.bazel', '//provider:chosen'):

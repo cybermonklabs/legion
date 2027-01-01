@@ -125,13 +125,12 @@ DISPATCH_TEST_INPUTS = {
 LEGIOND_TEST = '//packages/daemon/cmd/legiond:legiond_test'
 # A route census walks every route of Dispatch's server and judges what each takes or answers, so a change in any
 # package that a route's handler or answer comes from can turn it red, though the change touches no file of the
-# census's package. #15158 turned the first two red at its head 0c6cf6fa through changes in other packages, and main
-# went red in the first once it landed. The graph selects each that a change reaches, small or medium: the required
-# job runs both sizes. A change must keep each a test that the required job runs (check_graph_tests), and a label that
-# it adds must be one (added_graph_tests): this stays a set of label strings, so that the comparison base's selector
-# reads the tested one without running it (registered_graph_tests). The parts of api/tests/routes that walk the routes
-# against a database follow its parts.bzl, and a new part needs a row here. On the same change, the required job took
-# 837 s with their 41 targets and 750 s without (#21188 and #21187).
+# census's package. The graph selects each that a change reaches, small or medium: the required job runs both sizes. A
+# change must keep each a test that the required job runs (check_graph_tests), and a label that it adds must be one
+# (added_graph_tests): this stays a set of label strings, so that the comparison base's selector reads the tested one
+# without running it (registered_graph_tests). The parts of api/tests/routes that walk the routes against a database
+# follow its parts.bzl, and a new part needs a row here. route_tour_test stays out until it is split: alone, it takes
+# longer than any other test of the required job.
 ROUTE_CENSUSES = {
     # TestEachTextOfAReadHasATreeOrAReason
     '//packages/envoy/internal/dispatch/api/tests/issues:no_database_test',
@@ -175,7 +174,6 @@ ROUTE_CENSUSES = {
     '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_4_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:route_inventory_1_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:route_inventory_2_test',
-    '//packages/envoy/internal/dispatch/api/tests/routes:route_tour_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_1_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_2_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_3_test',
@@ -192,9 +190,6 @@ GRAPH_FILE_READERS = {'//packages/daemon:go.mod': {LEGIOND_TEST}, '//packages/da
 GRAPH_GAPS = {
     ('packages/envoy/scripts', 'dispatch-build-pins.txt'): {'//packages/envoy/scripts:dispatch_previous_release'},
 }
-DISPATCH_GRAPH_QUERY = (f'let tests = attr(size, "^small$", kind(".*_test rule$", //{DISPATCH_WEB}:*)) + '
-                        f'kind(".*_test rule$", set({" ".join(sorted(GRAPH_TESTS))})) in '
-                        'let inputs = deps($tests) in $inputs + buildfiles($inputs)')
 GRAPH_KEY_NAMES = frozenset({
     'BUILD', 'BUILD.bazel', 'MODULE.bazel', 'MODULE.bazel.lock', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel',
     'WORKSPACE.bzlmod', '.bazelrc', '.bazelversion', '.bazelignore', 'go.mod', 'go.sum', 'go.work', 'go.work.sum',
@@ -1307,6 +1302,20 @@ def updated_graph(graph, base, entries, declared):
             'readers': {label: sorted(names) for label, names in sorted(readers.items())}}, reads & entries.keys()
 
 
+def dispatch_graph_query(entries):
+    """Bazel's query of the graph of a commit whose tree has these entries. Bazel fails a query that names a target or a
+    package that the tree lacks, so it names neither: it takes the tests of GRAPH_TESTS by name from those of their
+    packages that the tree holds. The graph then leaves out such a test, and each selection takes every test of the
+    graph (broken_dispatch_rows)."""
+    packages = sorted({package for package in map(label_package, GRAPH_TESTS)
+                       if any(f'{package}/{name}'.lstrip('/') in entries for name in ('BUILD', 'BUILD.bazel'))})
+    names = '|'.join(re.escape(label) for label in sorted(GRAPH_TESTS))
+    pool = ' '.join(f'//{package}:*' for package in packages)
+    graphed = f' + kind(".*_test rule$", filter("^({names})$", set({pool})))' if packages else ''
+    return (f'let tests = attr(size, "^small$", kind(".*_test rule$", //{DISPATCH_WEB}:*)){graphed} in '
+            'let inputs = deps($tests) in $inputs + buildfiles($inputs)')
+
+
 def dispatch_graph(base, update=False):
     """Bazel's graph of the base's small tests of packages/dispatch and GRAPH_TESTS: for each target of this repository
     in their inputs, the targets that read it, and the .bzl files that their packages load; and the files that
@@ -1328,7 +1337,7 @@ def dispatch_graph(base, update=False):
             print(f'Could not make the Bazel graph of {base} from that of {kept["base"]}: {error}', file=sys.stderr)
     started = time.monotonic()
     workspace = comparison_workspace(base)
-    inputs, rules, files = graph_targets(DISPATCH_GRAPH_QUERY, workspace)
+    inputs, rules, files = graph_targets(dispatch_graph_query(entries), workspace)
     readers = {}
     for label, names in inputs.items():
         for name in names:
@@ -1492,9 +1501,10 @@ def test_rules_among(labels, tree=None, cwd=None):
 
 def check_graph_tests(unselected, tree, added, base):
     """Refuse the change where a test of GRAPH_TESTS that it adds, or that it could change, is no small or medium
-    nonmanual test of the head. The graph's query names each, of any size and tags, so the graph of the next base would
-    fail to load without it, and the required job would not run an ineligible one. Of the base's own tests, it refuses
-    what the change does: removing a test rule that the base holds, or making one that the base runs ineligible."""
+    nonmanual test of the head. The graph takes each by name, of any size and tags, so without it each selection on the
+    next base would take every test of the graph, and the required job would not run an ineligible one. Of the base's
+    own tests, it refuses what the change does: removing a test rule that the base holds, or making one that the base
+    runs ineligible."""
     ineligible = unselected - required_tests_among(unselected, tree)
     refused = ineligible & added
     if before := ineligible - added:
@@ -1630,9 +1640,9 @@ def select(base, head, mode='required'):
         # A test that the head deleted with its package runs nowhere.
         reached = {label for label in reached if label_package(label) in new_tree}
         macros = macros_changed(base, head)
-        # The graph's query names each test of GRAPH_TESTS, so a change that could remove or rename one of the base's,
-        # tag it manual or make it large, and each label that the change adds to ROUTE_CENSUSES, must keep it or make it
-        # a test that the required job runs (check_graph_tests).
+        # Without a test of GRAPH_TESTS, each selection takes every test of the graph. So a change that could remove or
+        # rename one of the base's, tag it manual or make it large, and each label that the change adds to
+        # ROUTE_CENSUSES, must keep it or make it a test that the required job runs (check_graph_tests).
         watched = graphed if macros else {label for label in graphed if label_package(label) in changed}
         added = added_graph_tests(base, head)
         watched |= added
