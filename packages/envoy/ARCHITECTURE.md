@@ -1445,7 +1445,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Each table, each kind of node or link and each command states the one thing that it holds or the one job that it does.
   No two state the same, a new one names the one that it replaces or the nearest one and why that one cannot do it, and one that is to go names its end and the issue that deletes it.
   The statement of a table stands in `internal/dispatch/store/table_statements.txt` (`internal/dispatch/store/README.md`, "Rolling releases"), and the statement of a node kind, a node type or a link kind in `internal/dispatch/statements/kinds.txt`.
-  The statement of a node type also names the kind of its nodes, and a type with another kind, or a type in the place of a kind, is refused.
+  Only the statement of a node type also names the kind of its nodes, and the types that the statements give are those of the schema, no more and no fewer.
+  A type with another kind, a type in the place of a kind and a kind in the place of a type are refused.
   The statement of a command is the first sentence of its `description` in `packages/contracts/src/dispatch-tools` or `packages/contracts/src/dispatch-route-tools`, and the statement of a command without a declaration stands in `COMMANDS_OUTSIDE_THE_SPECS` (`packages/envoy-client/src/dispatch-command.ts`).
   An entry there has the same parts as a declaration, `nearest`, `replaces` and `until`, and the test of that list holds it to the same rules, because `internal/dispatch/statements` reads only the declarations.
   `dispatch --help` prints both.

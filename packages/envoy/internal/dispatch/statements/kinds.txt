@@ -27,7 +27,7 @@
 #   setting      what somebody set for a project or for the whole deployment
 #
 # The further parts, each at most once:
-#   kind <kind>                               the kind of the nodes of a type that has another name
+#   kind <kind>                               the schema has a type of this name, and its nodes have this kind
 #   from <kind>, <kind>                       a view has this part, and nothing else has it: the kinds that it is made from
 #   until <end>, then <issue> deletes it      the kind is temporary: what ends it, and the issue that deletes it
 #   into <kind>, <kind>                       the nodes or links of a temporary kind, or their facts, move to these kinds
@@ -35,12 +35,13 @@
 #   nearest <kind>: <why it cannot say this>
 #
 # After "kind" stands a name without node/. After each other part stands a name of this file, with node/ or link/.
-# A type goes only with the kind that its line gives, or with the kind of its own name where the line gives none. So the
-# name of a type is no kind, unless its line gives none. "nearest" can name a kind that only the lines of its types give.
+# A line with "kind" is that of a type, and the type goes only with that kind. Its name is a kind too only where "kind"
+# repeats it. A line with no "kind" is that of a kind alone: the schema has no type of its name, although a store can write
+# the name as the type of its nodes. "nearest" can name a kind that only the lines of its types give.
 #
 # A new kind has "replaces" or "nearest". The change that deletes the kind after "replaces" writes "nearest" in its place.
-# A new type whose nodes have a new kind needs a line for each of the two. The names of testdata/standing_kinds.txt stood
-# before this rule and need neither.
+# A new type whose nodes have a new kind of another name needs a line for each of the two. The names of
+# testdata/standing_kinds.txt stood before this rule and need neither.
 link/advances link | the work of an issue brings a priority forward
 link/affects link | the work of an issue changes a component
 link/alias_of link | a session acts for a person, as its token proved
@@ -81,34 +82,34 @@ link/responds_to link | a question or a comment takes up an earlier one that sto
 link/serves link | a task of a plan, or a check, is there for the sake of this requirement
 link/shaped link | a question or a decision changed what this block says
 link/triggered_by link | an analysis was made because of an earlier one
-node/ask text | a question to a person, with its options, its answer and its state
+node/ask text | a question to a person, with its options, its answer and its state | kind ask
 node/ask_block text | one part of a question: its words, an option or the answer | until every part of a text is a block, then INFRA-10504 deletes it | into node/block
 node/attestation judgement | the newest word of a task that checks another task's work, for the work as a whole: pass, fail or only read
 node/attestation_run judgement | the word that one run gave about another task's work, kept after later runs gave theirs
-node/attribute node | one field that the nodes of a type can have, with the form of its values
-node/block text | one part of a document, such as a paragraph, a heading or a table
+node/attribute node | one field that the nodes of a type can have, with the form of its values | kind attribute
+node/block text | one part of a document, such as a paragraph, a heading or a table | kind block
 node/callout text | a part of a document that stands out as a note or a warning | kind block
-node/check text | how to find out whether a requirement is met: what to run, and what must come out
-node/comment text | what somebody wrote about an issue, a document or a question, or a change of words that they propose
+node/check text | how to find out whether a requirement is met: what to run, and what must come out | kind check
+node/comment text | what somebody wrote about an issue, a document or a question, or a change of words that they propose | kind comment
 node/comment_block text | one part of a comment | until every part of a text is a block, then INFRA-10504 deletes it | into node/block
-node/component node | one part of the architecture of a repository, with the paths of its code
+node/component node | one part of the architecture of a repository, with the paths of its code | kind component
 node/conclusion judgement | why the code and its specification differ, and which of the two is wrong | kind block
-node/constraint observation | a standard or a measurement from outside that a requirement must obey, with where it is found
+node/constraint observation | a standard or a measurement from outside that a requirement must obey, with where it is found | kind constraint
 node/criterion text | one thing that must be true before work counts as done, in the words of a document | kind block
 node/decision judgement | what was decided for an issue and why, and what it took the place of | kind block
-node/delivery_attempt delivery | one try to send a comment, an answer or a message to a session or a role, and how it ended
+node/delivery_attempt delivery | one try to send a comment, an answer or a message to a session or a role, and how it ended | kind delivery_attempt
 node/document node | a document or a file, with the issue, project or session that it belongs to | kind artifact
-node/document version text | the words of a document as they stood after one saved change
+node/document version text | the words of a document as they stood after one saved change | kind document version
 node/handoff text | what one phase of an issue's work hands to the next
-node/interaction event | one run of the command bar: what a person asked of it, and how it ended
-node/issue node | a piece of work, with its title, its status and who has it
-node/lens judgement | one analysis of a thing from one point of view, with its verdict
+node/interaction event | one run of the command bar: what a person asked of it, and how it ended | kind interaction
+node/issue node | a piece of work, with its title, its status and who has it | kind issue
+node/lens judgement | one analysis of a thing from one point of view, with its verdict | kind lens
 node/lens_block text | one finding of an analysis, or a part of it | until every part of a text is a block, then INFRA-10504 deletes it | into node/block
-node/lens_kind node | a point of view from which things can be analysed, such as the ways in which a plan can fail
-node/message text | what somebody wrote to a project, a session or a role | until the messages are comments, then INFRA-10495 deletes it | into node/comment
+node/lens_kind node | a point of view from which things can be analysed, such as the ways in which a plan can fail | kind lens_kind
+node/message text | what somebody wrote to a project, a session or a role | until the messages are comments, then INFRA-10495 deletes it | into node/comment | kind message
 node/message_block text | one part of a message | until the messages are comments, then INFRA-10495 deletes it | into node/block
-node/page node | the place where everything for one role, or for one session without a role, stands together | until a role and a session are their own page, then INFRA-10503 deletes it | into node/role, node/session
-node/person actor | a person who can sign in
+node/page node | the place where everything for one role, or for one session without a role, stands together | until a role and a session are their own page, then INFRA-10503 deletes it | into node/role, node/session | kind page
+node/person actor | a person who can sign in | kind person
 node/plan text | the plan of an issue as the Legion daemon took it, from which the runs of its steps come
 node/plan_role setting | a role that the plan of an issue defines for its tasks, with its model and its instructions | kind block
 node/plan_task duty | one piece of work in the plan of an issue, and what it waits for | kind block
@@ -116,11 +117,11 @@ node/priority node | a goal of the company that issues can bring forward
 node/project node | a body of work with a key of its own, its members, and whether others may see it
 node/pull_request_attestation judgement | the newest word of a task that checks another task's work, for one pull request: pass, fail or only read
 node/reading judgement | what an agent took the answer of a person to mean | kind block
-node/requirement text | one thing that must be true of what an issue builds
-node/result judgement | what came out when somebody did a check, at which commit, and what they saw
-node/risk judgement | one way in which a plan can fail, with its first sign and how to prevent it
-node/role actor | a name to which work and messages can be sent, whichever session has it at the time
-node/session actor | one agent at work, from its start to its end
+node/requirement text | one thing that must be true of what an issue builds | kind requirement
+node/result judgement | what came out when somebody did a check, at which commit, and what they saw | kind result
+node/risk judgement | one way in which a plan can fail, with its first sign and how to prevent it | kind risk
+node/role actor | a name to which work and messages can be sent, whichever session has it at the time | kind role
+node/session actor | one agent at work, from its start to its end | kind session
 node/step event | one run of an agent on a step of a task, with its state and its report
-node/supersession judgement | that a branch of an issue's conversation no longer counts, proposed by a session or agreed by a person | nearest node/decision: it says what was decided for an issue, and not that a part of its conversation no longer counts
-node/supertag node | a type of node, which says what fields and what content its nodes have
+node/supersession judgement | that a branch of an issue's conversation no longer counts, proposed by a session or agreed by a person | nearest node/decision: it says what was decided for an issue, and not that a part of its conversation no longer counts | kind supersession
+node/supertag node | a type of node, which says what fields and what content its nodes have | kind supertag

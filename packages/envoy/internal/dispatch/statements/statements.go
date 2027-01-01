@@ -22,8 +22,8 @@ var (
 	temporaryPart = regexp.MustCompile(`^(.*), then (\S+) deletes it$`)
 )
 
-// Statement says what one name holds or does. Only the line of a node type has a Kind: that of its nodes, where the
-// two names differ.
+// Statement says what one name holds or does. The line of each type of node of the schema, and no other line, has a
+// Kind: that of the type's nodes.
 type Statement struct {
 	Name, Concept, Says string
 	From, Into          []string

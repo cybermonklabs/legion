@@ -50,6 +50,7 @@ type kindStatements struct {
 	set    Set
 	faults []string
 	kindOf map[string]string
+	types  []string
 }
 
 func readKinds(text, standing string) kindStatements {
@@ -63,6 +64,9 @@ func readKinds(text, standing string) kindStatements {
 		kinds.set.Exist = append(kinds.set.Exist, statement.Name)
 		if node, isNode := strings.CutPrefix(statement.Name, "node/"); isNode {
 			kinds.kindOf[node] = cmp.Or(statement.Kind, node)
+			if statement.Kind != "" {
+				kinds.types = append(kinds.types, node)
+			}
 		}
 	}
 	for _, kind := range kinds.kindOf {
@@ -84,6 +88,20 @@ var theKinds = sync.OnceValue(func() kindStatements { return readKinds(kindsText
 // each kind and type that the statements do not give together.
 func KindRefusals(found Kinds) []string { return theKinds().missing(found) }
 
+// SchemaTypeRefusals gives the refusals of KindRefusals for schema, which are all the types of nodes of the schema, and
+// one for each type of the statements that is not among them.
+func SchemaTypeRefusals(schema []string) []string {
+	kinds := theKinds()
+	problems := kinds.missing(Kinds{Types: schema})
+	for _, nodeType := range kinds.types {
+		if !slices.Contains(schema, nodeType) {
+			problems = append(problems, fmt.Sprintf("node/%s is a type in %s, and the schema has no such type: take its line out, or the part \"kind\" where the name is still a kind",
+				nodeType, kindsPath))
+		}
+	}
+	return problems
+}
+
 func (kinds kindStatements) missing(found Kinds) []string {
 	var problems []string
 	for _, link := range found.Links {
@@ -96,9 +114,14 @@ func (kinds kindStatements) missing(found Kinds) []string {
 		problems = append(problems, kinds.typeRefusal(nodeType))
 	}
 	for _, node := range found.Nodes {
-		kind, nodeType := kinds.kindRefusal(node.Kind), kinds.typeRefusal(node.Type)
+		kind, of := kinds.kindRefusal(node.Kind), kinds.kindOf[node.Type]
+		if of == node.Kind {
+			problems = append(problems, kind)
+			continue
+		}
+		nodeType := kinds.typeRefusal(node.Type)
 		problems = append(problems, kind, nodeType)
-		if of := kinds.kindOf[node.Type]; kind == "" && nodeType == "" && of != node.Kind {
+		if kind == "" && nodeType == "" {
 			problems = append(problems, fmt.Sprintf("node/%s is the type of nodes of the kind %s in %s, and here of the kind %s: give a new type a name of its own, or correct the line",
 				node.Type, of, kindsPath, node.Kind))
 		}
@@ -125,6 +148,10 @@ func (kinds kindStatements) kindRefusal(kind string) string {
 }
 
 func (kinds kindStatements) typeRefusal(nodeType string) string {
+	if kinds.kindOf[nodeType] != "" && !slices.Contains(kinds.types, nodeType) {
+		return fmt.Sprintf("node/%s is only a kind in %s, and here it is a type: give a new type a name of its own, or, if that line is about this type, add \"kind <the kind of its nodes>\"",
+			nodeType, kindsPath)
+	}
 	if !slices.Contains(kinds.set.Implied, "node/"+nodeType) {
 		return kinds.nameRefusal("node/" + nodeType)
 	}

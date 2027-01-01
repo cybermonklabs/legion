@@ -50,9 +50,10 @@ const (
 	standingKinds = "link/follows\nnode/artifact\nnode/ask\nnode/document\nnode/document version\n"
 
 	followsLine  = "link/follows link | one person follows another"
-	askLine      = "node/ask text | a question"
+	askLine      = "node/ask text | a question | kind ask"
 	documentLine = "node/document node | a document | kind artifact"
-	versionLine  = "node/document version text | one version of a document"
+	versionLine  = "node/document version text | one version of a document | kind document version"
+	stepLine     = "node/step event | one run of an agent | nearest node/ask: it has an answer"
 )
 
 func TestAStatementOfAKindIsRefused(t *testing.T) {
@@ -86,7 +87,7 @@ func TestAStatementOfAKindIsRefused(t *testing.T) {
 
 func TestAKindWithoutAStatementIsRefused(t *testing.T) {
 	t.Parallel()
-	kinds := readKinds(strings.Join([]string{followsLine, askLine, documentLine, versionLine, "node/letter text | a letter | kind parcel"}, "\n"), standingKinds)
+	kinds := readKinds(strings.Join([]string{followsLine, askLine, documentLine, versionLine, "node/letter text | a letter | kind parcel", stepLine}, "\n"), standingKinds)
 	node := func(kind, nodeType string) Kinds { return Kinds{Nodes: []Node{{kind, nodeType}}} }
 	end := func(kind string) Kinds { return Kinds{Links: []string{"follows"}, Ends: []string{kind}} }
 	for _, row := range []struct {
@@ -103,6 +104,9 @@ func TestAKindWithoutAStatementIsRefused(t *testing.T) {
 		{"a new kind with the name of a type", node("document", "document"), "node/document is only a type in " + kindsPath + ", of nodes of the kind artifact, and here it is a kind"},
 		{"a new type with the name of a kind that only its types name", node("artifact", "artifact"), "node/artifact is only a kind in " + kindsPath + ", and here it is a type: the types of its nodes are node/document"},
 		{"a new type with the name of a kind that has a line", node("artifact", "ask"), "node/ask is the type of nodes of the kind ask in " + kindsPath + ", and here of the kind artifact"},
+		{"a kind whose nodes have its own name as their type", node("step", "step"), ""},
+		{"a new type with the name of a kind that is no type", node("artifact", "step"), "node/step is only a kind in " + kindsPath + ", and here it is a type: give a new type a name of its own"},
+		{"a type alone with the name of a kind that is no type", Kinds{Types: []string{"step"}}, `if that line is about this type, add "kind <the kind of its nodes>"`},
 		{"a type whose line gives another kind", node("ask", "document"), "node/document is the type of nodes of the kind artifact in " + kindsPath + ", and here of the kind ask"},
 		{"a type alone with the name of a kind", Kinds{Types: []string{"artifact"}}, "node/artifact is only a kind"},
 		{"a new type alone", Kinds{Types: []string{"folder"}}, "node/folder has no line"},
@@ -120,4 +124,37 @@ func TestAKindWithoutAStatementIsRefused(t *testing.T) {
 		t.Errorf("the kind and the type of a document: %q, want no refusal", problems)
 	}
 	checkRefusals(t, "a link that no statement names", KindRefusals(Kinds{Links: []string{"carries"}}), "link/carries has no line")
+}
+
+func TestOnlyTheKindsAndTypesOfTodayStand(t *testing.T) {
+	t.Parallel()
+	names, kinds, types, pairs := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[Node]bool{}
+	for line := range strings.Lines(kindsText) {
+		line, isNode := strings.CutPrefix(strings.TrimSpace(line), "node/")
+		if !isNode {
+			continue
+		}
+		name, parts, _ := strings.Cut(line, " | ")
+		name = name[:strings.LastIndexByte(name, ' ')]
+		_, kind, isType := strings.Cut(parts, " | kind ")
+		if kind, _, _ = strings.Cut(kind, " | "); !isType {
+			kind = name
+		}
+		names[name], names[kind], kinds[kind], types[name], pairs[Node{kind, name}] = true, true, true, isType, true
+	}
+	if len(names) == 0 {
+		t.Fatalf("no line of %s is read, so nothing was compared", kindsPath)
+	}
+	check := func(what string, found Kinds, stands bool) {
+		if problems := KindRefusals(found); stands != (len(problems) == 0) {
+			t.Errorf("%s: %q, and it stands today: %t", what, problems, stands)
+		}
+	}
+	for name := range names {
+		check("the kind "+name, Kinds{Ends: []string{name}}, kinds[name])
+		check("the type "+name, Kinds{Types: []string{name}}, types[name])
+		for nodeType := range names {
+			check("a node of the kind "+name+" and the type "+nodeType, Kinds{Nodes: []Node{{name, nodeType}}}, pairs[Node{name, nodeType}])
+		}
+	}
 }
