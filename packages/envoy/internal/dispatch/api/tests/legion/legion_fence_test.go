@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"io"
@@ -246,7 +246,7 @@ func (rig *fenceRig) publishRequest(t *testing.T, project string, epoch int64, s
 		path = "/api/v2/issues/" + rig.issues[project] + "/role-holder-set"
 	}
 	request := rig.caller.Presenting(t, http.MethodPut, path, fenceDaemonTokenOf(project), map[string]any{
-		"holders": []apiMoveIssues.IssueRoleHolderForTest{{Role: "tester", Session: session}},
+		"holders": []issues.IssueRoleHolderForTest{{Role: "tester", Session: session}},
 	})
 	request.Header.Set(contracts.LegionEpochHeader, project+"/"+strconv.FormatInt(epoch, 10))
 	if key != "" {
@@ -1547,6 +1547,10 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 			values ($1, $2, 1, 'steer', $3, 'pending')`, mention, daemonTarget, fenceTestDaemon)
 	}
+	claimIt := func(t *testing.T) {
+		apitest.WantStatus(t, "the daemon's claim of the issue",
+			rig.Serve(rig.daemonWrite(t, http.MethodPost, issuePath+"/claim", 2, map[string]any{"actor": daemon})), http.StatusOK)
+	}
 	askAQuestion := func(t *testing.T) {
 		ask = apitest.CreateSessionAsk(t, rig.Handler, issue.Key, "Which branch does the work land on?")
 	}
@@ -1562,6 +1566,15 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 					"status": "retro", "expected_sequence": current.LastSeq, "refuse_open_foreign_children": true, "actor": daemon,
 				})
 			}},
+		{route: "PATCH /api/v2/issues/{key}", request: write(http.MethodPatch, issuePathV2,
+			map[string]any{"status": "needs_review", "labels_add": []string{"deposed"}, "actor": daemon})},
+		{route: "PATCH /api/v2/issues/{key}", also: "under an Idempotency-Key", key: "a-deposed-daemons-v2-status",
+			request: func(t *testing.T) *http.Request {
+				current := apitest.ReadMarkedIssueState(t, rig.Database, issue.Key)
+				return rig.daemonWrite(t, http.MethodPatch, issuePathV2, 2, map[string]any{
+					"status": "retro", "expected_sequence": current.LastSeq, "actor": daemon,
+				})
+			}},
 		{route: "POST /api/v2/issues/{key}/status-writes", request: func(t *testing.T) *http.Request {
 			current := apitest.ReadMarkedIssueState(t, rig.Database, issue.Key)
 			writeID := uuid.NewString()
@@ -1571,12 +1584,12 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 			request.Header.Set(contracts.IdempotencyKeyHeader, apitest.MarkedStatusWriteKey(writeID, current.LastSeq, 0))
 			return request
 		}},
-		{route: "DELETE /api/v1/issues/{key}/claim", before: func(t *testing.T) {
-			apitest.WantStatus(t, "the daemon's claim of the issue",
-				rig.Serve(rig.daemonWrite(t, http.MethodPost, issuePath+"/claim", 2, map[string]any{"actor": daemon})), http.StatusOK)
-		}, request: write(http.MethodDelete, issuePath+"/claim", map[string]any{"actor": daemon})},
+		{route: "DELETE /api/v1/issues/{key}/claim", before: claimIt, request: write(http.MethodDelete, issuePath+"/claim", map[string]any{"actor": daemon})},
+		{route: "DELETE /api/v2/issues/{key}/claim", before: claimIt, request: write(http.MethodDelete, issuePathV2+"/claim", map[string]any{"actor": daemon})},
 		{route: "PUT /api/v1/projects/{key}/gated-steps", request: write(http.MethodPut, "/api/v1/projects/"+fenceTestProject+"/gated-steps",
 			map[string]any{"steps": []string{"spec"}, "actor": daemon})},
+		{route: "PATCH /api/v2/projects/{key}", also: "its gated steps", request: write(http.MethodPatch, "/api/v2/projects/"+fenceTestProject,
+			map[string]any{"gated_steps": []string{"criteria"}, "actor": daemon})},
 		{route: "PUT /api/v1/projects/{key}/controller", request: write(http.MethodPut, "/api/v1/projects/"+fenceTestProject+"/controller",
 			map[string]any{"session": "ses-a-deposed-controller", "revision": 1, "actor": daemon})},
 		{route: "PUT /api/v2/projects/{key}/controller", request: write(http.MethodPut, "/api/v2/projects/"+fenceTestProject+"/controller",
@@ -1584,8 +1597,10 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 		{route: "PUT /api/v1/issues/{key}/design-gates", request: write(http.MethodPut, issuePath+"/design-gates",
 			map[string]any{"gates": []map[string]any{{"step": "spec", "artifact_id": issue.PrimaryArtifactID}}, "actor": daemon})},
 		{route: "PUT /api/v2/issues/{key}/role-holder-session-set", request: publishSessionSet},
+		{route: "POST /api/v2/issues/{key}/role-failures", request: write(http.MethodPost, issuePathV2+"/role-failures",
+			map[string]any{"kind": "process_lost", "role": "implementer", "cause": "died", "launch": 1, "at": "2026-12-01T10:00:00Z", "actor": daemon})},
 		{route: "PUT /api/v1/issues/{key}/role-holders", also: "the per-role v1 publication", request: write(http.MethodPut, issuePath+"/role-holders",
-			map[string]any{"holders": []apiMoveIssues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a-deposed-tester"}}, "actor": daemon})},
+			map[string]any{"holders": []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a-deposed-tester"}}, "actor": daemon})},
 		{route: "PUT /api/v1/issues/{key}/steps/{id}", request: write(http.MethodPut, issuePath+"/steps/"+uuid.NewString(), apitest.ImplementerStart(daemon))},
 		{route: "PUT /api/v1/issues/{key}/steps/{id}/rating", request: write(http.MethodPut, issuePath+"/steps/"+uuid.NewString()+"/rating",
 			apitest.WithFields(apitest.RetroIdentity(daemon, 1), map[string]any{"rating": 3, "rating_reason": "The plan fit the work."}))},
@@ -1606,6 +1621,8 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 		{route: "PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", request: write(http.MethodPut,
 			issuePathV2+"/attestations/1/a/c/1", apitest.AttestationBody(daemon, uuid.NewString(), "pass"))},
 		{route: "POST /api/v1/issues/{key}/artifacts", request: write(http.MethodPost, issuePath+"/artifacts",
+			map[string]any{"name": "notes.md", "content": "# Notes\n\nWritten by a deposed daemon.\n", "actor": daemon})},
+		{route: "POST /api/v2/issues/{key}/artifacts", request: write(http.MethodPost, issuePathV2+"/artifacts",
 			map[string]any{"name": "notes.md", "content": "# Notes\n\nWritten by a deposed daemon.\n", "actor": daemon})},
 		{route: "POST /api/v1/messages/{id}/reply", before: askTheDaemon, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, "/api/v1/messages/"+message+"/reply", 2,
@@ -1651,6 +1668,8 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 				map[string]any{"actor": daemon, "body": "[@Reviewer](dispatch://role/reviewer), a deposed daemon posts this."})},
 		{route: "POST /api/v1/projects/{key}/delivery-rank", reads: true, request: write(http.MethodPost, "/api/v1/projects/"+fenceTestProject+"/delivery-rank",
 			map[string]any{"returned": []string{}, "starting": []string{issue.Key}})},
+		{route: "POST /api/v2/projects/{key}/delivery-rank", reads: true, request: write(http.MethodPost, "/api/v2/projects/"+fenceTestProject+"/delivery-rank",
+			map[string]any{"returned": []string{}, "starting": []string{issue.Key}})},
 		{route: "POST /api/v2/projects/{key}/legion-outages", key: "a-deposed-daemons-outage-join",
 			request: write(http.MethodPost, outagePath, outageJoin(1, 1))},
 		{route: "POST /api/v2/projects/{key}/legion-outages", also: "a join of an open outage", key: "a-deposed-daemons-second-outage-join",
@@ -1665,13 +1684,13 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 			request: write(http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{"body": "A keyed notice of a deposed daemon."})},
 		{route: "PUT /api/v2/issues/{key}/role-holder-session-set", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-role-holder-set",
 			request: publishSessionSet},
-		{route: "POST /api/v1/issues/{key}/artifacts", also: "a new text of a document whose approval is asked", before: func(t *testing.T) {
-			apitest.WantStatus(t, "the daemon's first text of close-wait.md", rig.Serve(rig.daemonWrite(t, http.MethodPost, issuePath+"/artifacts", 2,
+		{route: "POST /api/v2/issues/{key}/artifacts", also: "a new text of a document whose approval is asked", before: func(t *testing.T) {
+			apitest.WantStatus(t, "the daemon's first text of close-wait.md", rig.Serve(rig.daemonWrite(t, http.MethodPost, issuePathV2+"/artifacts", 2,
 				closeWaitUpload("# Close wait\n\nTwo checks are open.\n\nOne child is open.\n"))), http.StatusCreated)
 			closeWait = apitest.ArtifactIDNamed(t, rig.Handler, issuePath+"/artifacts", "close-wait.md")
 			apitest.RequestApproval(t, rig.Handler, closeWait)
 		}, request: func(t *testing.T) *http.Request {
-			return rig.daemonWrite(t, http.MethodPost, issuePath+"/artifacts", 2, apitest.WithFields(closeWaitUpload("# Close wait\n\nOne check is open.\n"),
+			return rig.daemonWrite(t, http.MethodPost, issuePathV2+"/artifacts", 2, apitest.WithFields(closeWaitUpload("# Close wait\n\nOne check is open.\n"),
 				map[string]any{"precondition": apitest.UploadBase(t, rig.Handler, closeWait), "delete_count": 0}))
 		}},
 		{route: "POST /api/v1/issues/{key}/artifacts", also: "a file", file: file, request: func(t *testing.T) *http.Request {

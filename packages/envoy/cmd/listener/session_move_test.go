@@ -309,8 +309,8 @@ func TestThePathThatOneListenerHearsStopsTheOthers(t *testing.T) {
 			records.look(t)
 			followMoves(t, hears.sessionConsumerRig).look(t)
 			standby := newEdgeRigServingOn(t, []string{"PRIV"}, hears)
-			hears.relays.setOwned(false)
-			serves.relays.setOwned(true)
+			hears.relays.clearOwned(nil)
+			serves.relays.setOwned(endlessTerm())
 			registers := func(says ciphertoken.Introspection, status int) {
 				t.Helper()
 				answer := sessionAnswer(session, "outside@example.com", standby.caller.JKT())
@@ -508,7 +508,7 @@ func TestARelayStopsForAMoveAndStartsAgainAfterTheWayBack(t *testing.T) {
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	records := followMoves(t, rig.sessionConsumerRig)
 	records.look(t)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	delivery := rig.deps.consumers
 	standIn := startSessionStandIn(t, rig.url, session, answerDone)
 	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
@@ -541,7 +541,7 @@ func TestASessionBackFromAnotherPathCountsNoRestartOfItsConsumer(t *testing.T) {
 	delivery := rig.deps.consumers
 	delivery.consumerCounts = newSessionConsumerCounts(met)
 	records := followMoves(t, rig.sessionConsumerRig)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	standIn := startSessionStandIn(t, rig.url, session, answerDone)
 	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
 	first, handled := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
@@ -606,7 +606,7 @@ func TestADeliveryGoesOnOverANewConnectionWhileTheSideIsNotKnown(t *testing.T) {
 		calls := testnats.StartProxy(t, straight)
 		rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, straight), straight, calls.URL(), nil, nil), calls.URL(), relayPauseFirst, relayPauseMax, nil)
 		records := followMoves(t, rig.sessionConsumerRig)
-		rig.relays.setOwned(true)
+		rig.relays.setOwned(endlessTerm())
 		standIn := startSessionStandIn(t, testnats.URL(t), session, answerDone)
 		rig.subscribe(t, consumerRegistration(session, "epoch-1"))
 		rig.noneThroughMarker(t, standIn, session)
@@ -640,7 +640,7 @@ func TestARestartTakesTheConsumerAsItStandsWhileTheSideIsNotKnown(t *testing.T) 
 		}
 		begin(records, session)
 		standIn := startSessionStandIn(t, rig.url, session, answerDone)
-		rig.relays.setOwned(true)
+		rig.relays.setOwned(endlessTerm())
 		next, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
 		for {
 			frame := testwait.Receive(t, "the message that the waiting pull request held", standIn.frames)
@@ -670,7 +670,7 @@ func TestALossOfMessagesIsRepairedOnceTheSideIsKnownAgain(t *testing.T) {
 
 			copies.NameEnd(seqs[0], 0)
 			records.reads.fail.Store(!startsKnown)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			clk.awaitQuestionArmed(t)
 			records.reads.fail.Store(true)
 			copies.StoreLaterFrom(seqs[0])
@@ -845,7 +845,7 @@ func TestAnotherListenerServesOnWhileTheSideIsNotKnown(t *testing.T) {
 	whileTheSideIsNotKnown(t, func(t *testing.T, begin func(*moveRecords, string)) {
 		serves := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 		records := followMoves(t, serves.sessionConsumerRig)
-		serves.relays.setOwned(true)
+		serves.relays.setOwned(endlessTerm())
 		standIn := startSessionStandIn(t, serves.url, session, answerDone)
 		serves.subscribe(t, consumerRegistration(session, "epoch-1"))
 		serves.noneThroughMarker(t, standIn, session)
@@ -861,8 +861,8 @@ func TestAnotherListenerServesOnWhileTheSideIsNotKnown(t *testing.T) {
 		}
 		serves.noneThroughMarker(t, standIn, session)
 
-		serves.relays.setOwned(false)
-		starts.relays.setOwned(true)
+		serves.relays.clearOwned(nil)
+		starts.relays.setOwned(endlessTerm())
 		starts.noneThroughMarker(t, standIn, session)
 		starts.requireSameConsumer(t, session, created)
 	})
@@ -878,7 +878,7 @@ func TestANewSocketGetsTheNextMessageWhileTheSideIsNotKnown(t *testing.T) {
 		}
 		serves := newRelayRigUnownedAsWith(t, relayPauseFirst, relayPauseMax, grant)
 		records := followMoves(t, serves.sessionConsumerRig)
-		serves.relays.setOwned(true)
+		serves.relays.setOwned(endlessTerm())
 		rig := newRelaySocketReplica(t, serves.url, relaySocketRigConfig{checkEvery: relaySocketTestCheck})
 		rig.sockets.delivery = serves.deps.consumers
 		serves.subscribe(t, consumerRegistration(session, "epoch-1"))
@@ -913,7 +913,7 @@ func TestHeartbeatsAloneKeepASessionWhileTheSideIsNotKnown(t *testing.T) {
 		delivery := rig.deps.consumers
 		delivery.clock = clocktest.WithNow(delivery.clock, now.Now)
 		records := followMoves(t, rig.sessionConsumerRig)
-		rig.relays.setOwned(true)
+		rig.relays.setOwned(endlessTerm())
 		standIn := startSessionStandIn(t, url, beats, answerDone)
 		rig.subscribe(t, consumerRegistration(beats, "epoch-1"))
 		rig.noneThroughMarker(t, standIn, beats)
@@ -990,7 +990,7 @@ func TestATermAsksForTheSidesOfAllItsSessionsAtOnce(t *testing.T) {
 	}
 	all := startSessionStandIn(t, rig.url, "*", answerDone)
 	before := records.reads.asked.Load()
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	all.receive(t, len(sessions))
 	if asked := records.reads.asked.Load() - before; asked < 1 || asked > 4 {
 		t.Fatalf("the start of the term asked the hub %d times for records of moves, want one look for all sessions", asked)
@@ -1011,7 +1011,7 @@ func TestATermServesNoSessionThatMovedBeforeItBegan(t *testing.T) {
 
 	released := make(chan struct{})
 	records.reads.holdUntil(released)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	waits := looks.Now().Add(2 * time.Second)
 	waitFor(t, "the relay to wait for the look, or to deliver without it", func() bool {
 		return len(standIn.frames) > 0 || slices.ContainsFunc(looks.Armed(), waits.Equal)
@@ -1055,7 +1055,7 @@ func TestATermAsksAnewWhereTheSessionsLockComesLate(t *testing.T) {
 	rig.storeEvent(t, contracts.LegacyAgentSubject(session))
 	locks := &rig.deps.consumers.locks
 	unlock := locks.lock(session)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	waitFor(t, "the relay to wait for the session's lock", func() bool {
 		locks.mu.Lock()
 		defer locks.mu.Unlock()
