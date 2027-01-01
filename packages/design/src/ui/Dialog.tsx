@@ -1,6 +1,5 @@
-import { AlertDialog as BaseAlertDialog } from "@base-ui/react/alert-dialog";
 import { Dialog as BaseDialog } from "@base-ui/react/dialog";
-import { createContext, type RefObject, useContext, useState } from "react";
+import { createContext, useContext, useState } from "react";
 import { buttonLook } from "./Button";
 import {
   type DialogBackdrop,
@@ -63,39 +62,6 @@ export function Dialog<Payload = unknown>({
   );
 }
 
-export type AlertDialogProps<Payload = unknown> = BaseAlertDialog.Root.Props<Payload> & {
-  restoreFocusTo?: RestoreFocus;
-};
-
-export function AlertDialog<Payload = unknown>({
-  open: controlledOpen,
-  defaultOpen = false,
-  onOpenChange,
-  restoreFocusTo,
-  ...props
-}: AlertDialogProps<Payload>) {
-  const [uncontrolledOpen, setOpen] = useState(defaultOpen);
-  const open = controlledOpen ?? uncontrolledOpen;
-  const finalFocus = usePopupFinalFocus(open, restoreFocusTo);
-  return (
-    <DialogContext.Provider value={{ modal: true, open, finalFocus }}>
-      <BaseAlertDialog.Root
-        {...props}
-        open={open}
-        onOpenChange={(next, details) => {
-          if (details.event instanceof KeyboardEvent && isInputMethodKey(details.event)) {
-            details.cancel();
-            details.allowPropagation();
-            return;
-          }
-          onOpenChange?.(next, details);
-          if (!details.isCanceled && controlledOpen === undefined) setOpen(next);
-        }}
-      />
-    </DialogContext.Provider>
-  );
-}
-
 export type DialogTriggerProps<Payload = unknown> = Omit<
   BaseDialog.Trigger.Props<Payload>,
   "className"
@@ -109,28 +75,6 @@ export function DialogTrigger<Payload = unknown>({
   const palette = usePaletteMark();
   return (
     <BaseDialog.Trigger
-      {...props}
-      {...(render ? undefined : palette)}
-      data-design-focus=""
-      render={render}
-      className={render ? className : `${buttonLook("secondary", false)} ${className ?? ""}`}
-    />
-  );
-}
-
-export type AlertDialogTriggerProps<Payload = unknown> = Omit<
-  BaseAlertDialog.Trigger.Props<Payload>,
-  "className"
-> & { className?: string };
-
-export function AlertDialogTrigger<Payload = unknown>({
-  className,
-  render,
-  ...props
-}: AlertDialogTriggerProps<Payload>) {
-  const palette = usePaletteMark();
-  return (
-    <BaseAlertDialog.Trigger
       {...props}
       {...(render ? undefined : palette)}
       data-design-focus=""
@@ -186,14 +130,6 @@ export function DialogPopup({
       </BaseDialog.Popup>
     </BaseDialog.Portal>
   );
-}
-
-export type AlertDialogPopupProps = Omit<DialogPopupProps, "initialFocus"> & {
-  cancelRef: RefObject<HTMLElement | null>;
-};
-
-export function AlertDialogPopup({ cancelRef, ...props }: AlertDialogPopupProps) {
-  return <DialogPopup {...props} initialFocus={cancelRef} />;
 }
 
 export type DialogTitleProps = Omit<BaseDialog.Title.Props, "className"> & { className?: string };
