@@ -2528,7 +2528,8 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 		// untouched and migrated are the store package's integer columns on each schema; refused names
 		// each column whose write the candidate-migrated schema refuses. catalog holds the columns of the
 		// untouched test template, untouched when nil, lines the lines that TestOldRead prints on the
-		// untouched schema, and wantRefused each refusal that names no subtest.
+		// untouched schema, wantRefused each refusal that names no subtest, and wantLines lines that the
+		// output must hold.
 		untouched, migrated, refused []string
 		catalog                      []string
 		lines                        []string
@@ -2536,6 +2537,7 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 		wantFailed, wantUnknown      []int
 		wantRefused                  []string
 		wantNotRun                   []string
+		wantLines                    []string
 	}{
 		{name: "subtests named for integer columns among five columns the candidate adds",
 			untouched: fields("claims.deaths"), migrated: fields("claims.deaths claims.architect_exit_streak claims.uncertain_budget"),
@@ -2568,7 +2570,8 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 		{name: "columns whose subtest names go test rewrites",
 			untouched: fields("claims.deaths"), migrated: []string{"claims.deaths", "claims.launch failures", "claims.bell\ax", "claims.line\nbreak", "claims.bad\xffbyte"},
 			added:      []string{"claims.launch failures", "claims.bell\ax", "claims.line\nbreak", "claims.bad\xffbyte"},
-			wantNotRun: []string{"claims.launch failures", "claims.bell\ax", "claims.line\nbreak", "claims.bad\xffbyte"}},
+			wantNotRun: []string{"claims.launch failures", "claims.bell\ax", "claims.line\nbreak", "claims.bad\xffbyte"},
+			wantLines:  []string{`Left out on the candidate-migrated schema: any subtest named claims.launch_failures one level below a test, with every subtest below it. go test gives that name to a subtest named for the column "claims.launch failures", which the candidate migrations add, and no subtest of that name, nor any subtest below one, ran on the untouched v49.0.0 schema`}},
 		{name: "columns whose subtest names go test writes with a \\u escape, which regexp refuses in a pattern",
 			untouched: fields("claims.deaths"), migrated: []string{"claims.deaths", "claims.c1\u0080x", "claims.soft\u00adhyphen", "claims.zero\u200bwidth", "claims.bom\ufeffx"},
 			added:      []string{"claims.c1\u0080x", "claims.soft\u00adhyphen", "claims.zero\u200bwidth", "claims.bom\ufeffx"},
@@ -2589,7 +2592,8 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 		{name: "two columns the candidate adds whose subtests go test gives one name",
 			untouched: fields("claims.deaths"), migrated: []string{"claims.deaths", "goal_notes.due at", "goal_notes.due_at"},
 			added:       []string{"goal_notes.due_at", "goal_notes.due at", "goal_notes.due at"},
-			wantUnknown: []int{2}, wantNotRun: []string{"goal_notes.due at", "goal_notes.due_at"}},
+			wantUnknown: []int{2}, wantNotRun: []string{"goal_notes.due at", "goal_notes.due_at"},
+			wantLines: []string{`Left out on the candidate-migrated schema: any subtest named goal_notes.due_at one level below a test, with every subtest below it. go test gives that name to a subtest named for the columns "goal_notes.due at" and "goal_notes.due_at", which the candidate migrations add, and no subtest of that name, nor any subtest below one, ran on the untouched v49.0.0 schema`}},
 		{name: "a column the candidate adds whose name holds a slash",
 			untouched: fields("claims.deaths"), migrated: []string{"claims.deaths", "claims.a/b"}, added: []string{"claims.a/b"},
 			wantUnknown: []int{1}},
@@ -2671,24 +2675,23 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 			if !slices.Equal(slices.Sorted(slices.Values(refusals)), slices.Sorted(slices.Values(wantRefusals))) {
 				t.Errorf("replaySchemas refused %q, want %q\nerror: %v", refusals, wantRefusals, err)
 			}
-			leftOut := map[string][]string{}
-			for _, column := range tc.wantNotRun {
-				name := goSubtestNames(t, column)[0]
-				leftOut[name] = append(leftOut[name], strconv.Quote(column))
-			}
-			for name, columns := range leftOut {
-				slices.Sort(columns)
-				noun := "column"
-				if len(columns) > 1 {
-					noun = "columns"
+			var leftOut, wantLeftOut []string
+			for line := range strings.SplitSeq(out.String(), "\n") {
+				if rest, found := strings.CutPrefix(line, "Left out on the candidate-migrated schema: any subtest named "); found {
+					name, _, _ := strings.Cut(rest, " one level below a test")
+					leftOut = append(leftOut, name)
 				}
-				want := "Left out on the candidate-migrated schema: any subtest named " + name + " one level below a test, with every subtest below it. go test gives that name to a subtest named for the " + noun + " " + strings.Join(columns, " and ") + ", which the candidate migrations add, and no subtest of that name, nor any subtest below one, ran on the untouched v49.0.0 schema\n"
-				if !strings.Contains(out.String(), want) {
+			}
+			for _, column := range tc.wantNotRun {
+				wantLeftOut = append(wantLeftOut, goSubtestNames(t, column)[0])
+			}
+			if !slices.Equal(slices.Sorted(slices.Values(leftOut)), slices.Compact(slices.Sorted(slices.Values(wantLeftOut)))) {
+				t.Errorf("output leaves out %q, want %q:\n%s", leftOut, wantLeftOut, out.String())
+			}
+			for _, want := range tc.wantLines {
+				if !strings.Contains(out.String(), want+"\n") {
 					t.Errorf("output does not say %q:\n%s", want, out.String())
 				}
-			}
-			if got := strings.Count(out.String(), "Left out on the candidate-migrated schema: "); got != len(leftOut) {
-				t.Errorf("output names %d left-out subtests, want %d:\n%s", got, len(leftOut), out.String())
 			}
 			if strings.Contains(out.String(), "the replay ran an old catalog assertion") {
 				t.Errorf("the replay ran an old catalog assertion:\n%s", out.String())
@@ -2706,6 +2709,9 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 // untouched line that go tool test2json splits holds its name or that part as a whole element after a /.
 func TestNewColumnSubtestsGivesEachColumnTheSubtestNameGoTestGives(t *testing.T) {
 	t.Parallel()
+	leftOut := func(baseline replaySuite, added []string) []string {
+		return slices.Sorted(maps.Keys(newColumnSubtests(baseline, added)))
+	}
 	columns := []string{"claims.launch failures", "claims.bell\ax", "claims.é日本", "claims.bad\xffbyte"}
 	runes := []rune{0, '\t', '\n', '\v', '\f', '\r', ' ', 0x7f, 0x85, 0xa0, 0xad, 0x1680, 0x180e, 0x200b, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff}
 	for r := rune(0x2000); r <= 0x200a; r++ {
@@ -2716,8 +2722,12 @@ func TestNewColumnSubtestsGivesEachColumnTheSubtestNameGoTestGives(t *testing.T)
 	}
 	want := goSubtestNames(t, columns...)
 	slices.Sort(want)
-	if got := newColumnSubtests(newReplaySuite(), columns); !slices.Equal(got, want) {
+	if got := leftOut(newReplaySuite(), columns); !slices.Equal(got, want) {
 		t.Errorf("newColumnSubtests = %q, want go test's names %q", got, want)
+	}
+	due := []string{"goal_notes.due at", "goal_notes.due_at", "goal_notes.due at"}
+	if got, want := newColumnSubtests(newReplaySuite(), due), map[string][]string{"goal_notes.due_at": {`"goal_notes.due at"`, `"goal_notes.due_at"`}}; !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Errorf("newColumnSubtests(%q) = %q, want %q", due, got, want)
 	}
 
 	want = goSubtestNames(t, "claims.lit", "claims.new", "claims.seen_01", "claims.seenx")
@@ -2726,7 +2736,7 @@ func TestNewColumnSubtestsGivesEachColumnTheSubtestNameGoTestGives(t *testing.T)
 	baseline.cases["seen"] = &replayCase{name: "TestOld/" + seen[0]}
 	baseline.cases["lit"] = &replayCase{name: "TestOld/claims.lit#07"}
 	added := append([]string{"claims.seen", "claims.lit#07#01", "claims.lit", "claims.a/b", "claims.new", "claims.seenx", "claims.seen_01"}, seen[1:]...)
-	if got := newColumnSubtests(baseline, added); !slices.Equal(got, want) {
+	if got := leftOut(baseline, added); !slices.Equal(got, want) {
 		t.Errorf("newColumnSubtests(%q) = %q after the untouched run had TestOld/%s and TestOld/claims.lit#07, want %q", added, got, seen[0], want)
 	}
 
@@ -2734,7 +2744,7 @@ func TestNewColumnSubtestsGivesEachColumnTheSubtestNameGoTestGives(t *testing.T)
 	deep := goSubtestNames(t, "claims.below/behavior")[0]
 	below.cases["below"] = &replayCase{name: "TestOld/" + deep}
 	want = goSubtestNames(t, "claims.new")
-	if got := newColumnSubtests(below, []string{"claims.below", "claims.below#01", "claims.new"}); !slices.Equal(got, want) {
+	if got := leftOut(below, []string{"claims.below", "claims.below#01", "claims.new"}); !slices.Equal(got, want) {
 		t.Errorf("newColumnSubtests = %q after the untouched run had TestOld/%s, want %q", got, deep, want)
 	}
 
@@ -2744,7 +2754,7 @@ func TestNewColumnSubtestsGivesEachColumnTheSubtestNameGoTestGives(t *testing.T)
 	split.packages["split"] = &replayCase{pkg: "split", long: []string{"=== RUN   TestOld/claims.package/" + strings.Repeat("x", 4096)}}
 	want = goSubtestNames(t, "#t.c", "claims.new", "claims.spl")
 	added = []string{"claims.split", "claims.split#01", "claims.package", "claims.passed", "claims.new", "claims.spl", "#t.c"}
-	if got := newColumnSubtests(split, added); !slices.Equal(got, want) {
+	if got := leftOut(split, added); !slices.Equal(got, want) {
 		t.Errorf("newColumnSubtests(%q) = %q after the untouched run wrote lines that test2json splits, want %q", added, got, want)
 	}
 }

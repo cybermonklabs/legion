@@ -306,35 +306,27 @@ func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir
 		added = slices.DeleteFunc(slices.Clone(added), func(column string) bool { return baseline.columns[column] })
 	}
 	skip := newColumnSubtests(baseline, added)
+	names := slices.Sorted(maps.Keys(skip))
 	fmt.Fprintln(out, "Run previous daemon database tests on the candidate-migrated schema")
-	migrated, migratedErr := runReplayTests(out, tree, buildDir, binary, migrationsDir, pending, skip)
-	columns := map[string][]string{}
-	for _, column := range added {
-		name := rewriteSubtestName(column)
-		if quoted := strconv.Quote(column); !slices.Contains(columns[name], quoted) {
-			columns[name] = append(columns[name], quoted)
-		}
-	}
-	for _, name := range skip {
-		quoted := columns[name]
-		slices.Sort(quoted)
+	migrated, migratedErr := runReplayTests(out, tree, buildDir, binary, migrationsDir, pending, names)
+	for _, name := range names {
 		noun := "column"
-		if len(quoted) > 1 {
+		if len(skip[name]) > 1 {
 			noun = "columns"
 		}
-		fmt.Fprintf(out, "Left out on the candidate-migrated schema: any subtest named %s one level below a test, with every subtest below it. go test gives that name to a subtest named for the %s %s, which the candidate migrations add, and no subtest of that name, nor any subtest below one, ran on the untouched %s schema\n", name, noun, strings.Join(quoted, " and "), release)
+		fmt.Fprintf(out, "Left out on the candidate-migrated schema: any subtest named %s one level below a test, with every subtest below it. go test gives that name to a subtest named for the %s %s, which the candidate migrations add, and no subtest of that name, nor any subtest below one, ran on the untouched %s schema\n", name, noun, strings.Join(skip[name], " and "), release)
 	}
 	return errors.Join(baselineErr, catalogErr, migratedErr, compareReplay(out, release, baseline, migrated))
 }
 
-// newColumnSubtests returns, sorted and without repeats, the name that go test gives a subtest named
-// for each column of added (rewrite in go/src/testing/match.go), unless that name stays in the run: it
-// holds /, or it or its nonempty part before a # is the first element below a test of an untouched
-// subtest's name, or an element, from a / to the next /, white space or non-printing rune, of a line
-// of the untouched run that go tool test2json split. A previous daemon test, such as 49.0.0's
-// TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement, runs a subtest for each column of a
-// table, and for a new column that subtest has no untouched result to compare.
-func newColumnSubtests(baseline replaySuite, added []string) []string {
+// newColumnSubtests returns, for each column of added, the name that go test gives a subtest named for
+// it (rewrite in go/src/testing/match.go), with the sorted Go-quoted columns that have that name,
+// unless the name stays in the run: it holds /, or it or its nonempty part before a # is the first
+// element below a test of an untouched subtest's name, or an element, from a / to the next /, white
+// space or non-printing rune, of an untouched line that go tool test2json split. A previous daemon
+// test such as 49.0.0's TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement runs a subtest
+// for each column of a table, which for a new column has no untouched result to compare.
+func newColumnSubtests(baseline replaySuite, added []string) map[string][]string {
 	untouched := map[string]bool{}
 	var long []string
 	for _, test := range baseline.cases {
@@ -355,19 +347,21 @@ func newColumnSubtests(baseline replaySuite, added []string) []string {
 			untouched[element] = true
 		}
 	}
-	var names []string
+	skip := map[string][]string{}
 	for _, column := range added {
 		name := rewriteSubtestName(column)
 		kept := strings.Contains(name, "/") || untouched[name]
 		for i, r := range name {
 			kept = kept || r == '#' && i > 0 && untouched[name[:i]]
 		}
-		if !kept {
-			names = append(names, name)
+		if quoted := strconv.Quote(column); !kept && !slices.Contains(skip[name], quoted) {
+			skip[name] = append(skip[name], quoted)
 		}
 	}
-	slices.Sort(names)
-	return slices.Compact(names)
+	for _, columns := range skip {
+		slices.Sort(columns)
+	}
+	return skip
 }
 
 func rewriteSubtestName(name string) string {
