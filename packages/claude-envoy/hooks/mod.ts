@@ -357,6 +357,7 @@ function createLink(): SessionLink {
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
   let batches = 0
+  let posting: Promise<unknown> = Promise.resolve()
   let oldestSessionId = ""
   let nextEvent = Promise.withResolvers<void>()
   let connecting: Promise<boolean> | undefined
@@ -518,7 +519,7 @@ function createLink(): SessionLink {
     return sessionId === oldestSessionId || (await tellsSession(path))
   }
 
-  const postBatch = async (): Promise<number> => {
+  const sendBatch = async (): Promise<number> => {
     const texts: string[] = []
     let chars = EVENTS_BODY_CHARS
     for (const event of queued) {
@@ -542,6 +543,12 @@ function createLink(): SessionLink {
       oldestSessionId = before
     }
     return texts.length
+  }
+
+  const postBatch = (): Promise<number> => {
+    const sent = posting.then(sendBatch)
+    posting = sent.catch(() => undefined)
+    return sent
   }
 
   const connect = (): Promise<boolean> => {

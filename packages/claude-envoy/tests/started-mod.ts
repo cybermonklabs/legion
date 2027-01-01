@@ -249,11 +249,14 @@ export async function comesWithinAMinute(
   return isThere()
 }
 
-export function losesOnePost({ http }: EngineInterface): () => boolean {
+export function losesOnePost(
+  { http }: EngineInterface,
+  route: string = MOD_ROUTE_EVENTS,
+): () => boolean {
   const { fetch } = http
   let isLost = false
   http.fetch = async (url, init) => {
-    if (isLost || !url.endsWith(MOD_ROUTE_EVENTS)) return await fetch(url, init)
+    if (isLost || !url.endsWith(route)) return await fetch(url, init)
     isLost = true
     throw new Error("the server does not answer")
   }

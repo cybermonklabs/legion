@@ -16,6 +16,7 @@ import { modSocketScratch } from "./mod-socket-scratch"
 import {
   heldClock,
   holdsAnswer,
+  losesOnePost,
   startClock,
   startMod as startSession,
   untilItComes,
@@ -349,16 +350,16 @@ async function timedSession() {
     await run("session.start", { cwd: directory, isInteractive: true })
     await until("the mod's first events", () => events.some(({ kind }) => kind === "model"))
   }
-  return { ...session, passes, starts }
+  const turns = () => events.flatMap((e) => (e.kind === "turn-start" ? [e.turnId] : []))
+  return { ...session, passes, starts, turns }
 }
 
 test.each([
   { what: "took", reaches: true },
   { what: "never got", reaches: false },
 ])("events that the server $what and does not answer go again and arrive once", async (row) => {
-  const { engine, events, passes, run, starts } = await timedSession()
+  const { engine, passes, run, starts, turns } = await timedSession()
   await starts()
-  const turns = () => events.flatMap((e) => (e.kind === "turn-start" ? [e.turnId] : []))
 
   const { isHeld } = holdsAnswer(engine, MOD_ROUTE_EVENTS, row)
   await run("turn.start", { text: "go", turnId: "unanswered" })
@@ -367,6 +368,23 @@ test.each([
 
   await untilItComes(passes, () => turns().includes("next"))
   expect(turns()).toEqual(["unanswered", "next"])
+})
+
+test("events without an answer arrive once, before the next ones, when the mod loses its server meanwhile", async () => {
+  const { engine, passes, run, server, starts, turns } = await timedSession()
+  await starts()
+  const { isHeld } = holdsAnswer(engine, MOD_ROUTE_EVENTS, { reaches: false })
+  await run("turn.start", { text: "go", turnId: "unanswered" })
+  await until("the post without an answer", isHeld)
+  await run("turn.start", { text: "go", turnId: "next" })
+
+  const isLost = losesOnePost(engine, MOD_ROUTE_REQUESTS)
+  const model = server.request("session.model", undefined)
+  await until("a lost poll", isLost)
+
+  await untilItComes(passes, () => turns().length === 2)
+  expect(turns()).toEqual(["unanswered", "next"])
+  expect(await settled("the answer to the request", model)).toBe(await engine.session.model())
 })
 
 test("the mod polls again after a poll that the server does not answer", async () => {

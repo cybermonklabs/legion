@@ -21,6 +21,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A mod that is gone for two looks in a row is given up, and each message that it took and did not answer goes back; a command or a side question ends without an answer.
   Each question of the mod to its server has 10 s for an answer, and the poll that waits for the server's requests has 15 s, since the server holds it for up to 5 s (`exchange` in `hooks/mod.ts`).
   Events without an answer go again under the same number, and the server takes a number of one mod once (`isNewBatch` in `src/mod-link.ts`).
+  One batch is out at a time, also when the mod looks for its server again, since the server drops a number below the last one that it took.
   After a poll without an answer the mod polls again, and it still runs what a late answer brings.
   Claude Code gives the plugin no process number, so a mod and its server find each other through session ids alone.
   Three rules make them meet again once both name the same session, whichever way they got there:
