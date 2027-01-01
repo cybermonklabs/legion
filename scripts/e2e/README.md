@@ -307,7 +307,7 @@ Its `part`, as each part of `owner-steps-client.sh` has, is the script's first a
 
 ## `lib/run-verdict.sh`
 
-A library that makes the run for its proofs sources it for them, as `lib/live-daemon-proof.sh`, `lib/two-builds.sh`, `lib/hnsw-freeze.sh` and [`lib/dispatch-live-test.sh`](docs/lib/dispatch-live-test.md#libdispatch-live-testsh) do.
+A library that makes the run for its proofs sources it for them, as `lib/live-daemon-proof.sh`, `lib/two-builds.sh` and `lib/hnsw-freeze.sh` do.
 Every other proof sources it itself.
 
 A script that traps `INT` and `TERM` for its own teardown, as `lib/two-builds.sh` does, passes the signal's status (130, 143) to `run_verdict`:
