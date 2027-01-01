@@ -1674,7 +1674,12 @@ test("the Details panel holds the Legion block with the phase, every role and th
       block.locator("[data-step-run], [data-history-item], [data-event-seq]")
     ).toHaveCount(0);
 
-    await expect(propertyGroups(page).locator('[data-testid="legion-block"]')).toHaveCount(0);
+    await expect(
+      propertyGroups(page).locator(
+        'section[id^="issue-property-group-"] [data-testid="legion-block"]'
+      ),
+      "the block stands inside a group that folds"
+    ).toHaveCount(0);
     await expect(block.getByRole("button"), "the block holds a control").toHaveCount(0);
     expect(
       await block.evaluate((element) => element.nextElementSibling?.getAttribute("data-testid")),
