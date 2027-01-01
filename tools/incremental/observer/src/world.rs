@@ -2843,7 +2843,9 @@ impl World {
             SYS_prctl if args[0] == PR_SET_CHILD_SUBREAPER as u64 => self.state().spans.reaps(tid),
             // What a process is allowed goes by its user, its groups and its capabilities, and those a user namespace of its
             // own has no more. Who has less than the client can be refused where the client is not.
-            SYS_prctl if args[0] == PR_SET_SECCOMP as u64 => self.own_filter(tid),
+            SYS_prctl if args[0] == PR_SET_SECCOMP as u64 => {
+                self.own_filter(call, (args[1] == SECCOMP_MODE_FILTER as u64).then_some(args[2]));
+            }
             SYS_prctl | SYS_capset | SYS_setuid | SYS_setgid | SYS_setreuid | SYS_setregid | SYS_setresuid
             | SYS_setresgid | SYS_setgroups | SYS_setfsuid | SYS_setfsgid => self.gave_away.store(true, Relaxed),
             SYS_unshare => self.gave_away.store(true, Relaxed),
@@ -3031,8 +3033,18 @@ impl World {
                 self.host(tid, "cpus");
             }
             SYS_sysinfo => self.host(tid, "memory"),
-            SYS_seccomp if args[1] & 8 == 0 => self.own_filter(tid),
-            SYS_seccomp => self.gap(tid, "call", "seccomp: a second recorder is refused under this one".to_owned()),
+            SYS_seccomp if args[0] == SECCOMP_SET_MODE_STRICT as u64 => self.own_filter(call, None),
+            SYS_seccomp if args[0] != SECCOMP_SET_MODE_FILTER as u64 => {} // what the kernel can do
+            SYS_seccomp if args[1] & SECCOMP_FILTER_FLAG_NEW_LISTENER == 0 => self.own_filter(call, Some(args[2])),
+            SYS_seccomp => {
+                // What its own listener answers the kernel does not show to a tracer.
+                let what = if self.traces() {
+                    "the work answers some of its calls itself"
+                } else {
+                    "a second recorder is refused under this one"
+                };
+                self.gap(tid, "call", format!("seccomp: {what}"));
+            }
             SYS_mount | SYS_umount2 | SYS_pivot_root | SYS_chroot | SYS_move_mount | SYS_fsmount => {
                 let what = "the work changed where a path leads, and the recorder reads paths from outside".to_owned();
                 self.gap(tid, "namespace", what);
@@ -3470,12 +3482,29 @@ impl World {
         !crate::notify::works() || self.settings.way == Way::Trace
     }
 
-    /// The work has a filter of its own for its calls. The kernel asks both. Where that filter stops a call for a tracer, the recorder is one,
-    /// and the call is made that fails when nobody watches.
-    fn own_filter(&self, tid: i32) {
-        if self.traces() {
-            self.gap(tid, "call", "seccomp: a filter of the work's own can stop a call for a tracer".to_owned());
-        }
+    /// The work sets a filter of its own for its calls, the one at `at`, or with no address the mode in which it can only read, write and end.
+    /// The kernel asks each filter and takes the strictest answer. To stop a call for a tracer is less strict than to ask the recorder, and
+    /// where the recorder traces, it is that tracer. So the kernel makes such a call, which fails when nobody watches.
+    fn own_filter(&self, call: &Call, at: Option<u64>) {
+        const RETURNS: u64 = (BPF_RET | BPF_K) as u64;
+        let what = match at.map(|at| mem::words::<2>(call.tid, at)) {
+            None => "the kernel refuses that mode to who has a filter, and the recorder set one",
+            Some(Err(error)) => return self.unread(call, error),
+            Some(Ok([count, all])) => {
+                // Each step has its kind in the first two bytes and its value in the last four. One can also give what it worked out.
+                let stops = (0..count & 0xffff).map(|at| mem::words::<1>(call.tid, all + at * 8)).any(|step| {
+                    step.is_ok_and(|[step]| match step & 0xffff {
+                        RETURNS => (step >> 32) as u32 & SECCOMP_RET_ACTION_FULL == SECCOMP_RET_TRACE,
+                        kind => kind & 7 == u64::from(BPF_RET),
+                    })
+                });
+                if !stops {
+                    return;
+                }
+                "a filter of the work's own can stop a call for a tracer, and under the recorder the call is made"
+            }
+        };
+        self.gap(call.tid, "call", format!("seccomp: {what}"));
     }
 
     /// An address in words.

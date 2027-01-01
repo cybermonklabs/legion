@@ -1209,10 +1209,13 @@ fn what_comes_in_by_standard_error_is_a_gap() {
 fn what_differs_only_where_it_is_watched_leaves_no_good_record() {
     use std::os::unix::process::CommandExt;
     let all = [
-        ("writes-to-nobody", ["notify", "trace"]),
+        // Each program in Rust ignores it by itself, and a shell leaves it as it is.
+        ("kill -PIPE $$; echo it lives", ["notify", "trace"]),
         ("gives-itself", ["notify", ""]),
-        ("own-filter", ["notify", ""]),
-        ("own-filter-by-prctl", ["notify", ""]),
+        ("own-filter", ["", ""]),
+        ("own-filter-by-prctl", ["", ""]),
+        ("own-filter-that-refuses", ["notify", "trace"]),
+        ("own-strict-mode", ["", ""]),
         ("untraced-child", ["notify", ""]),
         ("own-listener", ["trace", ""]),
     ];
@@ -1233,17 +1236,23 @@ fn what_differs_only_where_it_is_watched_leaves_no_good_record() {
                 let done = work.current_dir(&scratch.at).env_clear().stdin(Stdio::null()).output().unwrap();
                 String::from_utf8(done.stdout).unwrap()
             };
-            let mut alone = Command::new(*ODD);
-            alone.arg(what);
+            let words = if what.contains(' ') { vec!["/bin/sh", "-c", what] } else { vec![*ODD, what] };
+            let mut alone = Command::new(words[0]);
+            alone.args(&words[1..]);
             let alone = run(alone);
             for way in ways() {
                 let mut watched = Command::new(*OBSERVE);
-                watched.args(["run", "--by", way, "-o", "record.json", "--", *ODD, what]);
+                watched.args(["run", "--by", way, "-o", "record.json", "--"]).args(&words);
                 let said = run(watched);
                 let record = serde_json::from_slice(&fs::read(scratch.at.join("record.json")).unwrap()).unwrap();
                 let (is_whole, gaps) = gaps_of(&record);
                 let is_same = said == alone;
-                if (!is_same && is_whole) || is_same != same_by.contains(&way) {
+                // Who gets the same has no gap for it, but where its own listener answers calls, the recorder does not see them.
+                let is_named = gaps.iter().any(|gap| ["call: ", "process: "].iter().any(|kind| gap.starts_with(kind)));
+                if (!is_same && is_whole)
+                    || is_same != same_by.contains(&way)
+                    || is_same && is_named && what != "own-listener"
+                {
                     wrong.push(format!(
                         "{way}, {what}, SIGPIPE ignored: {ignores}: {said:?}, alone {alone:?}: {gaps:?}"
                     ));
