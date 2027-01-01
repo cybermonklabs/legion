@@ -36,10 +36,8 @@ import (
 const (
 	batchSize = 100
 	// dispatchTopicPrefix is the prefix of every owner's topic family: an issue's, a document's
-	// and a project's events are published under it. It is Dispatch's lane, which only Dispatch's
-	// own NATS user may publish on directly. A session on a host user it shares with the host's
-	// listener can still have a message stored there by a stream update, until the host's
-	// sessions connect through the auth service (dispatch://INFRA-840; bus.DispatchTopicPrefix).
+	// and a project's events are published under it. bus.DispatchTopicPrefix says who may publish
+	// there.
 	dispatchTopicPrefix = bus.DispatchTopicPrefix
 	// mentionPendingDelay is how long an event waits when a copy of it was held back for a
 	// mention still being sent to that session (sendState waiting): long enough for the relay that

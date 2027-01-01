@@ -739,9 +739,17 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // what this listener uses. It receives no webhook, takes no broker token and holds no session's
 // consumer, so of the CI state, merge state and spent-proof buckets it holds only what raises their
 // copies and makes the last of them, and nothing of the refusal history or the last-seen records. It
-// keeps listenerGrant's denies, the lanes of Dispatch, GitHub and CI among them: its publish route
-// refuses each, and Dispatch's outbox and the webhook listener write them. It denies the resume lane
-// too, since a listener writes that lane only where it deletes a session's consumer.
+// keeps listenerGrant's denies but that of Dispatch's whole lane, and denies the resume lane too, since
+// a listener writes that lane only where it deletes a session's consumer.
+//
+// Of Dispatch's lane it writes the copies that its send route stores for Dispatch, each for one
+// session, on the subject that native.DispatchAgentSubject makes: Dispatch names a project in the send,
+// or none (contracts.NoProject). Nothing else of that lane is its to write, since Dispatch's outbox
+// publishes the events there. A deny beats an allow in NATS, so in place of the lane's one deny it has
+// several: one for each number of tokens after bus.DispatchTopicPrefix but those copies' three, one for
+// each other family that contracts.SubjectProjectFamilies names, and one for DaemonEngineSubjects. They
+// leave open a subject with three tokens there whose family neither of the two names. The publish route
+// refuses every topic of the lanes of Dispatch, GitHub and CI itself, those copies' subjects too.
 //
 // It adds the origin record of a direct send, which Dispatch makes through this listener, the read of
 // the stream's consumer names, which a start that owns the stream makes (migrationNames), the two
@@ -755,7 +763,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // Dispatch's own rights are not here: a fault in this listener can then not speak as Dispatch, and one
 // in Dispatch cannot take a role from an agent at work.
 func DispatchListener(machineID string, storeWords []string) Permissions {
-	grant := listenerGrant(machineID)
+	grant := publishing(listenerGrant(machineID), dispatchLane)
 	unused := slices.Concat(Refusals(machineID), LastSeen())
 	copied := []string{jsAPI + "STREAM.CREATE." + kvStream + bus.DPoPProofBucket}
 	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket} {
@@ -769,7 +777,7 @@ func DispatchListener(machineID string, storeWords []string) Permissions {
 	served := dispatchEndpointsServed(machineID)
 	grant.Publish = append(grant.Publish, served.Publish...)
 	grant.Subscribe = append(grant.Subscribe, served.Subscribe...)
-	grant.PublishDeny = append(grant.PublishDeny, resumeLane)
+	grant.PublishDeny = slices.Concat(grant.PublishDeny, []string{resumeLane}, dispatchLaneButSessionCopies())
 	return built(grant)
 }
 
