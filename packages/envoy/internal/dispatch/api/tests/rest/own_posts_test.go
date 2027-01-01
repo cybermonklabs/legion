@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -289,7 +291,7 @@ func TestTheDefineSideQuestionLeavesNoRowAndNoEventAndKeepsItsAnswer(t *testing.
 				t.Errorf("the side question mentions %s (%v), want the writer's btw mention alone", frame.Event.Payload["mentions"], err)
 			}
 			if header := frame.Event; header.Type != "comment.created" || header.ID != 0 || header.Seq != 0 || header.Notify ||
-				!header.CreatedAt.IsZero() || header.Actor != core.ReviewerActorForTest {
+				!header.CreatedAt.IsZero() || header.Actor != conversationkit.ReviewerActorForTest {
 				t.Errorf("the side question's header is %+v, want a comment.created no stored event heads, from Dispatch's reviewer", header)
 			}
 			answered := apitest.AgentRequest(t, rig.Handler, http.MethodPost, strings.Replace(route, "%s", defined.ID, 1), map[string]any{
@@ -298,10 +300,10 @@ func TestTheDefineSideQuestionLeavesNoRowAndNoEventAndKeepsItsAnswer(t *testing.
 			if answered.Code != http.StatusAccepted {
 				t.Fatalf("the writer's answer: %d %s, want 202", answered.Code, answered.Body.String())
 			}
-			if got := apitest.DecodeBody[conversations.DefinitionAnswerReadForTest](t, answered); got != (conversations.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentAnsweredForTest, Body: apitest.AgentAnswer}) {
+			if got := apitest.DecodeBody[conversations.DefinitionAnswerReadForTest](t, answered); got != (conversations.DefinitionAnswerReadForTest{ID: defined.ID, State: graphkit.DefinitionAgentAnsweredForTest, Body: apitest.AgentAnswer}) {
 				t.Errorf("the writer's answer = %+v, want the definition answered with it", got)
 			}
-			if kept := apitest.DecodeBody[core.DefinitionReadForTest](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/definitions/"+defined.ID, nil, "alice")); kept.Agent.Answer != apitest.AgentAnswer {
+			if kept := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/definitions/"+defined.ID, nil, "alice")); kept.Agent.Answer != apitest.AgentAnswer {
 				t.Errorf("the definition keeps %+v, want the writer's answer", kept.Agent)
 			}
 			if rows := apitest.CountRows(t, rig.Database, `

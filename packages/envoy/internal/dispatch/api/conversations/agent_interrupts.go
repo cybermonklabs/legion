@@ -16,6 +16,7 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -171,7 +172,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
 		return
 	}
-	core.PartialWriteRecipients(r.Context())
+	conversationkit.PartialWriteRecipients(r.Context())
 	outcome = string(answer.Outcome)
 	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
 	if answer.Outcome == agentstream.Stopped {

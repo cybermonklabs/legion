@@ -16,7 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,10 +38,10 @@ import (
 // post's word that runs its meaning statement, whose query has the vector every window has, of REL
 // and of every project, at the present and at a cut taken after the passes, names none of the posts
 // to bob, bob's agent token, T or carol. Last, with the meaning vectors filled, the same searches of
-// the present read those vectors (core.MeaningVectorArmsHeader): each finds the comment of REL's
+// the present read those vectors (searchkit.MeaningVectorArmsHeader): each finds the comment of REL's
 // issue, whose text holds no word of the query, and none of the posts.
 //
-// Negative controls: with the comment arms' filter (searchCommentOwned) answering true, and the
+// Negative controls: with the comment arms' filter (SearchCommentOwned) answering true, and the
 // page reading a hit's missing issue key as empty (scanSearchRows fails on a hit of no owner, which
 // no arm offers while the filter stands), the search at a cut names each post to every caller,
 // alice among them. With comment_block_state_owner (20261230200031) dropped, each post holds a
@@ -223,7 +224,7 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 	graphs(t, rig.Database)
 	served := rig.Handler
 	rig.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Header.Set(core.MeaningVectorArmsHeader, "on")
+		r.Header.Set(searchkit.MeaningVectorArmsHeader, "on")
 		served.ServeHTTP(w, r)
 	})
 	t.Run("by the meaning vector arms", func(t *testing.T) {

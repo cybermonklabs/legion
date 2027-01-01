@@ -6,6 +6,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
@@ -79,7 +80,7 @@ func (s *Server) readSelectedMessageThreads(ctx context.Context, q core.Queryer,
 	if err != nil {
 		return messageThreadRows{}, err
 	}
-	roots, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return core.ScanComment(row) })
+	roots, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return conversationkit.ScanComment(row) })
 	if err != nil {
 		return messageThreadRows{}, err
 	}

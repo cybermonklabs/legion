@@ -21,7 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -123,7 +123,7 @@ func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 			apitest.ProcessAllPending(t, database, embedder)
 
 			response := apitest.SearchResponse(t, handler, "q=wibbleflorp")
-			if shape := searchShapeOf(t, served, database, response.SearchID); strings.HasSuffix(shape, core.SearchShapeVectorsForTest) != row.arms {
+			if shape := searchShapeOf(t, served, database, response.SearchID); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != row.arms {
 				t.Errorf("the search ran as %q; want an arm over meaning_vectors run: %t", shape, row.arms)
 			}
 			ids := make(map[string]bool, len(response.Results))
@@ -257,7 +257,7 @@ func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.
 	if !sawBoth || !sawMeaningOnly {
 		t.Fatalf("expected both issues in the results; got %+v", response.Results)
 	}
-	first, second := 1.0/(core.SearchFusionKForTest+1), 1.0/(core.SearchFusionKForTest+2)
+	first, second := 1.0/(searchkit.SearchFusionKForTest+1), 1.0/(searchkit.SearchFusionKForTest+2)
 	keywordAlone := first + first
 	meaningAlone := first
 	wantBoth := keywordAlone + meaningAlone
@@ -688,7 +688,7 @@ func requireAsksPastAnotherProjectsCrowd(t *testing.T, filter string) {
 	}
 	crowd := apitest.CreateSearchAsk(t, handler, loud.Key, "A question of another project?")
 	crowdOneItemsWindows(t, database, embedder, "ask", refs.ItemAsk.WindowOwnerKey(crowd), "LOUD",
-		core.SearchWindowCandidatesForTest+1, apitest.AngledVector(0.9, 1))
+		searchkit.SearchWindowCandidatesForTest+1, apitest.AngledVector(0.9, 1))
 	apitest.ProcessAllPending(t, database, embedder)
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp&project=MINE"+filter)
@@ -705,7 +705,7 @@ func requireAsksPastAnotherProjectsCrowd(t *testing.T, filter string) {
 	for _, result := range unscoped.Results {
 		if result.Kind == "ask" && slices.Contains(own, result.ID) {
 			t.Fatalf("the unscoped search returned %s, so the crowd of %d windows does not fill the arm's %d candidates and this test proves nothing",
-				result.ID, core.SearchWindowCandidatesForTest+1, core.SearchWindowCandidatesForTest)
+				result.ID, searchkit.SearchWindowCandidatesForTest+1, searchkit.SearchWindowCandidatesForTest)
 		}
 	}
 }
@@ -731,7 +731,7 @@ func TestAFilteredMeaningSearchFindsTheAskItsFiltersKeep(t *testing.T) {
 	kept := apitest.CreateSearchAsk(t, handler, mine, "A question this search wants back?")
 	apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+kept, apitest.AngledVector(0.5, 2))
 	crowdOneItemsWindows(t, database, embedder, "ask", refs.ItemAsk.WindowOwnerKey(crowd), project,
-		core.SearchWindowCandidatesForTest+1, apitest.AngledVector(0.9, 1))
+		searchkit.SearchWindowCandidatesForTest+1, apitest.AngledVector(0.9, 1))
 	apitest.ProcessAllPending(t, database, embedder)
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
@@ -745,7 +745,7 @@ func TestAFilteredMeaningSearchFindsTheAskItsFiltersKeep(t *testing.T) {
 		searchHit(t, unfiltered, "ask", crowd)
 		if hit := apitest.SearchResultOf(unfiltered, "ask", kept); hit != nil {
 			t.Fatalf("the unfiltered %s search found the ask %s, so the crowd of %d windows does not fill the arm's %d candidates and the filters' cases prove nothing",
-				scope.name, kept, core.SearchWindowCandidatesForTest+1, core.SearchWindowCandidatesForTest)
+				scope.name, kept, searchkit.SearchWindowCandidatesForTest+1, searchkit.SearchWindowCandidatesForTest)
 		}
 	}
 	for _, filter := range []struct{ name, value string }{

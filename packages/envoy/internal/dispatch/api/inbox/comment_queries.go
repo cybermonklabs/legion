@@ -5,12 +5,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func addCommentSideRow(row pgx.Row, kindColumn, fields int, sides map[string]core.CommentSideRows) error {
+func addCommentSideRow(row pgx.Row, kindColumn, fields int, sides map[string]conversationkit.CommentSideRows) error {
 	if kindColumn < 0 {
 		return errors.New("read comment side tables: no column is named mention")
 	}
@@ -32,7 +31,7 @@ func addCommentSideRow(row pgx.Row, kindColumn, fields int, sides map[string]cor
 		sides[commentID] = side
 		return nil
 	}
-	delivery, err := core.ScanCommentDelivery(row, nil)
+	delivery, err := conversationkit.ScanCommentDelivery(row, nil)
 	if err != nil {
 		return err
 	}

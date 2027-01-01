@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -42,7 +43,7 @@ func (c itemRowLockCase) Writer() string { return c.file + " " + c.function }
 var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment create route",
-		file:     "internal/dispatch/api/core/comment_create.go",
+		file:     "internal/dispatch/api/core/conversationkit/comment_create.go",
 		function: "WriteComment",
 		ready:    readyCommentCreate,
 	},
@@ -114,7 +115,7 @@ var itemRowLockTable = []itemRowLockCase{
 	},
 	{
 		name:     "the task workflow notice",
-		file:     "internal/dispatch/api/core/task_dependent_notices.go",
+		file:     "internal/dispatch/api/core/legionkit/task_dependent_notices.go",
 		function: "AppendTaskNoticeMessages",
 		ready:    readyTaskWorkflowNotice,
 	},
@@ -126,7 +127,7 @@ var itemRowLockTable = []itemRowLockCase{
 	},
 	{
 		name:     "the direct-post reply route",
-		file:     "internal/dispatch/api/core/comment_create.go",
+		file:     "internal/dispatch/api/core/conversationkit/comment_create.go",
 		function: "WriteComment",
 		ready:    readyDirectPostReply,
 	},
@@ -646,7 +647,7 @@ func readyTaskWorkflowNotice(t *testing.T) apitest.LockedItemWrite {
 		Writes:   "the issue's task notice",
 		Call: func() string {
 			appended, err = testserver.WriteTaskNoticeBatch(t.Context(), database, fixture.Deps.Events, &fixture.IssueKey,
-				graphstore.LatestEvent, []core.TaskNoticeMessageForTest{*core.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{Session: "s1", Body: body})})
+				graphstore.LatestEvent, []legionkit.TaskNoticeMessageForTest{*legionkit.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{Session: "s1", Body: body})})
 			return fmt.Sprint(err)
 		},
 		Wrote: func(t *testing.T) {

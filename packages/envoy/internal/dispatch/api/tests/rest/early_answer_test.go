@@ -9,7 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -63,7 +64,7 @@ func TestASessionAnswersAnAttemptBeforeItsFirstTry(t *testing.T) {
 			id := apitest.DecodeBody[model.Comment](t, written).ID
 			attempt := func() model.CommentDelivery {
 				t.Helper()
-				read, err := core.LoadCommentDeliveryForTest(t.Context(), rig.Database.Pool, id, target, 1)
+				read, err := conversationkit.LoadCommentDeliveryForTest(t.Context(), rig.Database.Pool, id, target, 1)
 				if err != nil {
 					t.Fatalf("read the attempt of %s: %v", post.name, err)
 				}

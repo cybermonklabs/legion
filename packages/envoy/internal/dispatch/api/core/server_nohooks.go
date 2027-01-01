@@ -4,9 +4,7 @@ package core
 
 import (
 	"context"
-
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -25,9 +23,9 @@ func (*serverTestHooks) RunBeforeCommentCommit(context.Context, *docs.Ledger, pg
 	return nil
 }
 
-func (*serverTestHooks) afterDeliveryCommit(context.Context, DeliveryWrite) {}
+func (*serverTestHooks) AfterDeliveryCommitForAPI(context.Context, DeliveryWrite) {}
 
-func (*serverTestHooks) afterIssueLoad(context.Context, string) {}
+func (*serverTestHooks) AfterIssueLoadForAPI(context.Context, string) {}
 
 func (*serverTestHooks) RunAfterControllerAdmitted(context.Context) {}
 

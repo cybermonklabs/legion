@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -70,7 +71,7 @@ func TestARowSavedLastStandsInTheKeywordListBeforeTheIndexIsWrittenOut(t *testin
 	database := newKeywordListWorld(t, rows, "HOME", "PRIV")
 	saved := edgeComments("HOME", []edgeRows{{6, edgeSaved}, {4, edgeSaved}}, keywordRowsEpoch.Add(24*time.Hour), draw)
 	saveComments(t, database, saved)
-	reader := core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME"}
+	reader := searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME"}
 	wide := reader
 	wide.WideRows = 1
 	searches := []keywordListSearch{
@@ -86,7 +87,7 @@ func TestARowSavedLastStandsInTheKeywordListBeforeTheIndexIsWrittenOut(t *testin
 			for _, text := range texts {
 				search.fields.Text = text
 				inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-					engine, err := core.ReadSearchEngineForTest(ctx, tx, text)
+					engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, text)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -134,9 +135,9 @@ func TestARowSavedLastMeetsTheQuoteOfItsSearch(t *testing.T) {
 			spillSearchIndexes(t, database)
 			saveComments(t, database, slices.Concat(comments(saved, "aurora tidewater", 20), comments(saved, "tidewater aurora", 5)))
 			const quoted = `"aurora tidewater"`
-			parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: quoted}}.parameters(t, oneList)
+			parameters := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: quoted}}.parameters(t, oneList)
 			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-				engine, err := core.ReadSearchEngineForTest(ctx, tx, quoted)
+				engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, quoted)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -174,7 +175,7 @@ func TestAKindsScanListsNoRowThatMissesTheConditionOfItsSearch(t *testing.T) {
 	}
 	database := newKeywordListWorld(t, rows, "HOME")
 	best := func(ctx context.Context, tx pgx.Tx, text string) (all, best []string) {
-		engine, err := core.ReadSearchEngineForTest(ctx, tx, text)
+		engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, text)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,14 +183,14 @@ func TestAKindsScanListsNoRowThatMissesTheConditionOfItsSearch(t *testing.T) {
 		return itemNames(items), itemNames(bestItems(items, nil, true))
 	}
 	for _, text := range []string{`"aurora tidewater"`, "aurora tidewater -ferry"} {
-		for name, without := range map[string]store.SearchIndexSet{"with every index": 0, "without the index of the words": missingSearchIndex(t, core.SearchBM25CountIndexForTest)} {
+		for name, without := range map[string]store.SearchIndexSet{"with every index": 0, "without the index of the words": missingSearchIndex(t, searchkit.SearchBM25CountIndexForTest)} {
 			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 				matches, want := best(ctx, tx, text)
 				_, first := best(ctx, tx, keywordListQuery)
 				if len(matches) != len(kinds)*meeting || slices.ContainsFunc(first, func(item string) bool { return slices.Contains(matches, item) }) {
 					t.Fatalf("%d rows meet %s, want %d, and none of them among the best rows for its words alone", len(matches), text, len(kinds)*meeting)
 				}
-				search := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: text, MissingIndexes: without}}
+				search := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: text, MissingIndexes: without}}
 				requireSameList(t, text+", "+name, bm25BodyList(readKeywordList(t, ctx, tx, search.parameters(t, oneList))), want)
 			})
 		}
@@ -319,9 +320,9 @@ func TestAnUpdateIsNotedOnlyWhereItGivesAnIndexAnEntry(t *testing.T) {
 
 func listBesideTheBest(t *testing.T, database *store.Store, wide int) (list, best []string) {
 	t.Helper()
-	search := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: "aurora", WideRows: wide}}
+	search := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: "aurora", WideRows: wide}}
 	inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-		engine, err := core.ReadSearchEngineForTest(ctx, tx, "aurora")
+		engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, "aurora")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -466,7 +467,7 @@ func TestAWordOfATitleAloneFindsItBesideTheOneKeywordList(t *testing.T) {
 	spillSearchIndexes(t, database)
 	var own store.SearchIndexSet
 	for _, kind := range keywordListKinds {
-		own |= missingSearchIndex(t, core.SearchBM25KindIndexForTest(kind))
+		own |= missingSearchIndex(t, searchkit.SearchBM25KindIndexForTest(kind))
 	}
 	titles := func(project string) (names []string) {
 		rows, err := database.Pool.Query(t.Context(), `select kind || ' ' || id from search_items where project_key = $1 and name = 'quillon ledger' order by 1`, project)
@@ -482,7 +483,7 @@ func TestAWordOfATitleAloneFindsItBesideTheOneKeywordList(t *testing.T) {
 	if len(want) < 2 || len(titles("SIDE")) == 0 {
 		t.Fatalf("the titles are %v and %v, want an issue and a document in HOME and an issue in SIDE", want, titles("SIDE"))
 	}
-	for name, fields := range map[string]core.SearchParametersFieldsForTest{
+	for name, fields := range map[string]searchkit.SearchParametersFieldsForTest{
 		"wide":                            {WideRows: 1},
 		"narrow":                          {},
 		"each kind from the shared index": {MissingIndexes: own},
@@ -492,9 +493,9 @@ func TestAWordOfATitleAloneFindsItBesideTheOneKeywordList(t *testing.T) {
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 			read := readKeywordList(t, ctx, tx, keywordListSearch{fields: fields}.parameters(t, oneList))
 			var titled []string
-			for at, id := range core.SearchBM25ReadIdsForTest(&read) {
-				if core.SearchBM25ReadListsForTest(&read)[at] == core.SearchListTitleForTest {
-					titled = append(titled, core.SearchBM25ReadKindsForTest(&read)[at]+" "+id)
+			for at, id := range searchkit.SearchBM25ReadIdsForTest(&read) {
+				if searchkit.SearchBM25ReadListsForTest(&read)[at] == searchkit.SearchListTitleForTest {
+					titled = append(titled, searchkit.SearchBM25ReadKindsForTest(&read)[at]+" "+id)
 				}
 			}
 			slices.Sort(titled)
@@ -538,9 +539,9 @@ func TestRowsThatDifferInTheirTitleAloneTakeTheirOwnScores(t *testing.T) {
 	seedTitlePairs(t, database, "HOME", 0)
 	spillSearchIndexes(t, database)
 	for kind, pairs := range map[string]int{"issue": 1, "document": 3} {
-		search := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: "lantern sextant compass"}, kinds: []string{kind}}
+		search := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: "lantern sextant compass"}, kinds: []string{kind}}
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-			engine, err := core.ReadSearchEngineForTest(ctx, tx, search.fields.Text)
+			engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, search.fields.Text)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -576,13 +577,13 @@ func TestHiddenDocumentsOfOneScoreChangeNothingWhereEachIsScoredByItself(t *test
 		for name, wideRows := range map[string]int{"narrow": 0, "wide": 1} {
 			for _, kinds := range [][]string{nil, {"document"}} {
 				searches = append(searches, keywordListSearch{name: fmt.Sprintf("%s, kinds %v, a reader of %v", name, kinds, reader), kinds: kinds,
-					fields: core.SearchParametersFieldsForTest{Viewer: readerOf(reader...), Project: "HOME", Text: "lantern sextant compass", WideRows: wideRows}})
+					fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf(reader...), Project: "HOME", Text: "lantern sextant compass", WideRows: wideRows}})
 			}
 		}
 	}
 	documents := func(project string) (rows []scoredItem) {
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-			engine, err := core.ReadSearchEngineForTest(ctx, tx, "lantern sextant compass")
+			engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, "lantern sextant compass")
 			if err != nil {
 				t.Fatal(err)
 			}

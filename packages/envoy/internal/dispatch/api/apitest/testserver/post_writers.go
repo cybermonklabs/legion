@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -285,7 +287,7 @@ var PostWriters = []postWriter{
 	}},
 	{"", "the Define side question", func(t *testing.T, rig *ReleaseOneRig) {
 		ask := rig.writerAsk(t, apitest.RewriteQuestion+" The store holds it.")
-		defined := apitest.DecodeBody[core.DefinitionReadForTest](t, rig.Answered(t, "alice's Define", rig.Alice(t, http.MethodPost, "/api/v2/definitions",
+		defined := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, rig.Answered(t, "alice's Define", rig.Alice(t, http.MethodPost, "/api/v2/definitions",
 			map[string]any{"ask_id": ask, "words": []string{"store"}})))
 		rig.waitFrameOf(t, defined.ID)
 		rig.keep(apitest.FrameDefineQuestion, defined.ID)
@@ -327,7 +329,7 @@ var PostWriters = []postWriter{
 		coverSearch(t, rig, &apitest.FakeEmbedder{})
 	}},
 	{"", "the task notice from check settlement", func(t *testing.T, rig *ReleaseOneRig) {
-		rig.taskNotice(t, &rig.Issue, graphstore.LatestEvent, *core.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{
+		rig.taskNotice(t, &rig.Issue, graphstore.LatestEvent, *legionkit.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{
 			Session: "s-alpha", Body: apitest.InventoryBody("An input task lost standing"),
 		}))
 	}},
@@ -337,31 +339,31 @@ var PostWriters = []postWriter{
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select seq from events where id = $1`, source).Scan(&sequence); err != nil {
 			t.Fatal(err)
 		}
-		rig.taskNotice(t, &rig.Issue, graphstore.LatestEvent, *core.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{
+		rig.taskNotice(t, &rig.Issue, graphstore.LatestEvent, *legionkit.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{
 			Session: "s-alpha", Body: apitest.InventoryBody("A CI fix has a manual finding"), SourceID: source, SourceSeq: sequence,
 			DedupeID: "task-ci-finding:capture:receipt:fix:1",
 		}))
 	}},
 	{"", "the cancelled task worker's direct notice", func(t *testing.T, rig *ReleaseOneRig) {
-		rig.taskNotice(t, nil, rig.NewestEvent(t), *core.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{
+		rig.taskNotice(t, nil, rig.NewestEvent(t), *legionkit.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{
 			Session: "s-alpha", Body: apitest.InventoryBody("The worker's task was cancelled"),
 		}))
 	}},
 	{"", "the cancelled task pull's architect notice", func(t *testing.T, rig *ReleaseOneRig) {
-		rig.taskNotice(t, &rig.Issue, rig.NewestEvent(t), *core.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{
+		rig.taskNotice(t, &rig.Issue, rig.NewestEvent(t), *legionkit.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{
 			Session: "s-alpha", Body: apitest.InventoryBody("The cancelled task's pull is still open"),
 		}))
 	}},
 	{"", "the historical task test's architect notice", func(t *testing.T, rig *ReleaseOneRig) {
-		rig.taskNotice(t, &rig.Issue, graphstore.LatestEvent, *core.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{
+		rig.taskNotice(t, &rig.Issue, graphstore.LatestEvent, *legionkit.NewTaskNoticeMessageForTest(core.TaskNoticeMessageFieldsForTest{
 			Session: "s-alpha", Body: apitest.InventoryBody("The historical test's evidence was inconclusive"),
 		}))
 	}},
 }
 
-func (rig *ReleaseOneRig) taskNotice(t *testing.T, issue *string, cause int64, notice core.TaskNoticeMessageForTest) {
+func (rig *ReleaseOneRig) taskNotice(t *testing.T, issue *string, cause int64, notice legionkit.TaskNoticeMessageForTest) {
 	t.Helper()
-	emitted, err := WriteTaskNoticeBatch(t.Context(), rig.Database, api.ServerDepsForTest(rig.Served).Events, issue, cause, []core.TaskNoticeMessageForTest{notice})
+	emitted, err := WriteTaskNoticeBatch(t.Context(), rig.Database, api.ServerDepsForTest(rig.Served).Events, issue, cause, []legionkit.TaskNoticeMessageForTest{notice})
 	if err != nil || len(emitted) != 1 {
 		t.Fatalf("write the task notice in the capture: events=%+v err=%v", emitted, err)
 	}

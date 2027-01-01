@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
@@ -26,7 +28,7 @@ func (s *Server) PostSystemMessage(ctx context.Context, actor model.Actor, messa
 	_, err := docs.UnderTransactionSchema(poolguard.WithTransactionTracking(ctx), func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, s.writeSystemComment(ctx, actor, message)
 	})
-	if core.IsUniqueViolation(err) {
+	if issuekit.IsUniqueViolation(err) {
 		if posted, readErr := s.systemCommentPosted(ctx, actor, message); readErr != nil || posted {
 			return message.ID, readErr
 		}
@@ -48,7 +50,7 @@ func (s *Server) writeSystemComment(ctx context.Context, actor model.Actor, mess
 	defer func() { _ = tx.Rollback(ctx) }()
 	_, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	created, stored, err := s.QueueIssueCommentAs(ctx, tx, ledger, message.ID, core.IssueOwner(message.IssueKey), actor, message.Body)
+	created, stored, err := conversationkit.Of(s.Server).QueueIssueCommentAs(ctx, tx, ledger, message.ID, core.IssueOwner(message.IssueKey), actor, message.Body)
 	if err != nil {
 		return err
 	}
@@ -56,7 +58,7 @@ func (s *Server) writeSystemComment(ctx context.Context, actor model.Actor, mess
 		return err
 	}
 	s.Publish(ctx, core.AppendedEvents(created)...)
-	s.StoreBodyDisplayTrees(ctx, message.ID, stored)
+	conversationkit.Of(s.Server).StoreBodyDisplayTrees(ctx, message.ID, stored)
 	return nil
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -111,7 +112,7 @@ func (s *Server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	ctx := r.Context()
-	comment, err := s.LoadComment(ctx, s.Deps.Store.Pool, id)
+	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, s.Deps.Store.Pool, id)
 	if err != nil {
 		if core.Unaddressed(err) {
 			core.WriteError(w, r, apicode.CommentNotFound, "comment not found")
@@ -121,7 +122,7 @@ func (s *Server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	var target *string
-	if core.OnMessageRoute(ctx) {
+	if conversationkit.OnMessageRoute(ctx) {
 		if target, err = core.MessageMention(ctx, s.Deps.Store.Pool, comment.ID); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -148,7 +149,7 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 	var direct, byPerson, byAgent, latest, byAuthor, fresh bool
 	var taken *int
 	var requester *string
-	attempt, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
+	attempt, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
 		select `+inboxsql.CommentDeliveryColumns+`,
 		       `+acceptDirectComment+`,
 		       (select author ->> 'kind' = 'user' from comments where id = $1),
@@ -291,7 +292,7 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 	if !fresh {
 		receivedAt = &receipt.receivedAt
 	}
-	accepted, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
+	accepted, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries set accepted_at = now(), accepted_as = $4, session_id = $5
 		where comment_id = $1 and target = $2 and attempt = $3
 		  and ($6::timestamptz is null or $6::timestamptz between clock_timestamp() - interval '1 minute' and clock_timestamp())
@@ -325,5 +326,5 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	s.Publish(ctx, appended)
-	core.AnswerPost(w, r, http.StatusOK, core.AcceptedCommentDelivery{CommentDelivery: accepted, Body: comment.Body})
+	conversationkit.AnswerPost(w, r, http.StatusOK, core.AcceptedCommentDelivery{CommentDelivery: accepted, Body: comment.Body})
 }

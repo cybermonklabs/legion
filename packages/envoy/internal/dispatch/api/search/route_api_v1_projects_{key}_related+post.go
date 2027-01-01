@@ -32,6 +32,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	WriteClass:     core.ScopeProjectForAPI,
 	DelegationRead: true,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: displaymodel.Suggestions{}, Request: core.RelatedRequest{},
+		Status: http.StatusOK, Response: displaymodel.Suggestions{}, Request: RelatedRequest{},
 	},
 })

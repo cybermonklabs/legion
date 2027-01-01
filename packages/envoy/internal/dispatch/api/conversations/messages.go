@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -47,13 +49,13 @@ func (s *Server) createMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, input core.CreateMessageInput) {
-	r = core.AsMessageRoute(r, true)
+	r = conversationkit.AsMessageRoute(r, true)
 	caller, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	comment, err := s.IssueMessageComment(r.Context(), s.Database(), key, input, func() bool {
+	comment, err := conversationkit.Of(s.Server).IssueMessageComment(r.Context(), s.Database(), key, input, func() bool {
 		actor, err := s.RecordedActor(r, caller, human, input.Actor)
 		return err == nil && actor.Kind == "user"
 	})
@@ -61,7 +63,7 @@ func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, input 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.ValidateAndWriteComment(w, r, core.IssueOwner(key), comment, nil)
+	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, core.IssueOwner(key), comment, nil)
 }
 
 type CreateAgentMessageInput struct {
@@ -89,13 +91,13 @@ func (s *Server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
 
 // agentMessageRefusal is what refuses a message to session before the comment it is stored as is read.
 func (s *Server) AgentMessageRefusal(ctx context.Context, q core.Queryer, session string, input CreateAgentMessageInput) error {
-	if _, _, err := core.ValidateMessageDelivery(new("session:"+session), &input.Delivery); err != nil {
+	if _, _, err := conversationkit.ValidateMessageDelivery(new("session:"+session), &input.Delivery); err != nil {
 		return err
 	}
-	if err := core.MessageReplyInputRefusal(input.InReplyTo, input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
+	if err := conversationkit.MessageReplyInputRefusal(input.InReplyTo, input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
 		return err
 	}
-	return s.MessageReplyParentRefusal(ctx, q, input.InReplyTo, "", session)
+	return conversationkit.Of(s.Server).MessageReplyParentRefusal(ctx, q, input.InReplyTo, "", session)
 }
 
 func (input CreateAgentMessageInput) DirectPost() directPostInput {
@@ -106,7 +108,7 @@ func (input CreateAgentMessageInput) DirectPost() directPostInput {
 }
 
 func (s *Server) SendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input CreateAgentMessageInput) {
-	r = core.AsMessageRoute(r, true)
+	r = conversationkit.AsMessageRoute(r, true)
 	if err := s.AgentMessageRefusal(r.Context(), s.Database(), r.PathValue("session_id"), input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -123,12 +125,12 @@ func (s *Server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 }
 
 func (s *Server) replayIssueMessage(w http.ResponseWriter, r *http.Request, point core.MessageRecovery, stored []byte) {
-	r = core.AsMessageRoute(r, true)
+	r = conversationkit.AsMessageRoute(r, true)
 	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
 	}
-	comment, err := s.FreshComment(r.Context(), s.Deps.Store.Pool, who, point.Post())
+	comment, err := conversationkit.Of(s.Server).FreshComment(r.Context(), s.Deps.Store.Pool, who, point.Post())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -137,12 +139,12 @@ func (s *Server) replayIssueMessage(w http.ResponseWriter, r *http.Request, poin
 }
 
 func (s *Server) rereadMessage(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
-	r = core.AsMessageRoute(r, false)
+	r = conversationkit.AsMessageRoute(r, false)
 	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
 	}
-	comment, err := s.FreshComment(r.Context(), s.Deps.Store.Pool, who, id)
+	comment, err := conversationkit.Of(s.Server).FreshComment(r.Context(), s.Deps.Store.Pool, who, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -151,12 +153,12 @@ func (s *Server) rereadMessage(w http.ResponseWriter, r *http.Request, id string
 }
 
 func (s *Server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
-	r = core.AsMessageRoute(r, true)
+	r = conversationkit.AsMessageRoute(r, true)
 	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
 	}
-	reply, err := s.FreshComment(r.Context(), s.Deps.Store.Pool, who, id)
+	reply, err := conversationkit.Of(s.Server).FreshComment(r.Context(), s.Deps.Store.Pool, who, id)
 	if errors.Is(err, pgx.ErrNoRows) && s.replayDefinitionAnswer(w, r, id, status, stored) {
 		return
 	}
@@ -181,7 +183,7 @@ func isSessionSwitchCommand(body string) bool {
 }
 
 func (s *Server) getMessage(w http.ResponseWriter, r *http.Request) {
-	r = core.AsMessageRoute(r, true)
+	r = conversationkit.AsMessageRoute(r, true)
 	if !core.RequireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return
 	}
@@ -190,7 +192,7 @@ func (s *Server) getMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	comment, err := s.LoadComment(r.Context(), s.Deps.Store.Pool, id)
+	comment, err := conversationkit.Of(s.Server).LoadComment(r.Context(), s.Deps.Store.Pool, id)
 	if err == nil && (comment.IssueKey == nil || *comment.IssueKey != r.PathValue("key")) {
 		err = pgx.ErrNoRows
 	}
@@ -207,7 +209,7 @@ func (s *Server) getMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getMessageThread(w http.ResponseWriter, r *http.Request) {
-	r = core.AsMessageRoute(r, true)
+	r = conversationkit.AsMessageRoute(r, true)
 	replaced, ok := s.admitsDirectPostReadAs(w, r)
 	if !ok || !core.RequireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return
@@ -224,7 +226,7 @@ func (s *Server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 // readMessageConversation answers the thread of message id. Its opening message is another one where id is a reply, and a caller who may
 // not read that one gets missing: the thread stands on it.
 func (s *Server) readMessageConversation(ctx context.Context, who model.Actor, id string, missing error, trees bool) (messageRead, error) {
-	comment, err := s.LoadComment(ctx, s.Deps.Store.Pool, id)
+	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, s.Deps.Store.Pool, id)
 	if err != nil {
 		return messageRead{}, err
 	}
@@ -296,11 +298,11 @@ func (s *Server) readMessageThreadRows(ctx context.Context, q core.Queryer, who 
 	if err != nil {
 		return messageThreadRows{}, err
 	}
-	chained, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return core.ScanComment(row) })
+	chained, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return conversationkit.ScanComment(row) })
 	if err != nil {
 		return messageThreadRows{}, err
 	}
-	every, err := s.HydrateCommentReads(ctx, q, who, who, append(append([]model.Comment{}, roots...), chained...))
+	every, err := conversationkit.Of(s.Server).HydrateCommentReads(ctx, q, who, who, append(append([]model.Comment{}, roots...), chained...))
 	if err != nil {
 		return messageThreadRows{}, err
 	}
@@ -320,9 +322,9 @@ var listIssueMessageRootsQuery = `
 	`
 
 func (s *Server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
-	r = core.AsMessageRoute(r, true)
+	r = conversationkit.AsMessageRoute(r, true)
 	who, ok := s.ActingReader(w, r)
-	if !ok || core.RefuseThreadPageAtCut(w, r) {
+	if !ok || issuekit.RefuseThreadPageAtCut(w, r) {
 		return
 	}
 	page, err := threadpage.Parse(r.URL.Query(), "in", "none")
@@ -359,11 +361,11 @@ func (s *Server) issueMessageRoots(ctx context.Context, key string) ([]model.Com
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return core.ScanComment(row) })
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return conversationkit.ScanComment(row) })
 }
 
 func (s *Server) ListAgentMessages(w http.ResponseWriter, r *http.Request) {
-	r = core.AsMessageRoute(r, true)
+	r = conversationkit.AsMessageRoute(r, true)
 	who, caller, args, ok := s.agentMessageRoots(w, r, false)
 	if !ok {
 		return

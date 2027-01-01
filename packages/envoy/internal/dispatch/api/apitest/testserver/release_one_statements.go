@@ -9,7 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -85,7 +86,7 @@ func (rig *ReleaseOneRig) SearchByMeaningVectors(t *testing.T) {
 		t.Fatal("the searches made no search record")
 	}
 	for _, record := range records {
-		if !strings.HasSuffix(record.Shape, core.SearchShapeVectorsForTest) {
+		if !strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest) {
 			t.Errorf("search %s of %s recorded shape %q, want its meaning arms to read meaning_vectors", record.ID, record.Source, record.Shape)
 		}
 	}

@@ -21,8 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -80,7 +82,7 @@ var (
 	}}
 	pinnedPosts = readPost{storetest.ShapePinned, func(t *testing.T, rig *ReleaseOneRig) string {
 		message := rig.untargetedMessage(t)
-		held := apitest.DecodeBody[core.MarkV2ForTest](t, rig.Alice(t, http.MethodGet, "/api/v2/me/marks/issue/"+rig.Issue, nil))
+		held := apitest.DecodeBody[inbox.MarkV2ForTest](t, rig.Alice(t, http.MethodGet, "/api/v2/me/marks/issue/"+rig.Issue, nil))
 		pinned := []string{"pinned_items:comment:" + message}
 		if held.PinnedItems != nil {
 			pinned = append(slices.Clone(*held.PinnedItems), pinned...)
@@ -137,7 +139,7 @@ var PostReaders = []postReader{
 	{"", "sessionanswers", directPosts, readPath("/api/v1/agents/s-alpha/answers")},
 	{"", "agents_known", directPosts, func(t *testing.T, rig *ReleaseOneRig, id string) any {
 		known := apitest.DecodeAs[access.KnownSessionsForTest](t, rig.Read(t, "/api/v1/agents/known?id=s-alpha"))
-		if slices.ContainsFunc(known.Sessions, func(session core.KnownSessionForTest) bool { return session.SessionID == "s-alpha" }) {
+		if slices.ContainsFunc(known.Sessions, func(session access.KnownSessionForTest) bool { return session.SessionID == "s-alpha" }) {
 			return map[string]any{"id": id}
 		}
 		return known
@@ -153,7 +155,7 @@ var PostReaders = []postReader{
 			t.Fatalf("read the post's session reply: %v", err)
 		}
 		unread := func() int {
-			return apitest.DecodeAs[core.UserAgentStatesForTest](t, rig.Read(t, "/api/v1/me/agents/state"))["s-alpha"].UnreadReplies
+			return apitest.DecodeAs[inbox.UserAgentStatesForTest](t, rig.Read(t, "/api/v1/me/agents/state"))["s-alpha"].UnreadReplies
 		}
 		before := unread()
 		rig.Answered(t, "the post's reply read by id", rig.Alice(t, http.MethodPut, "/api/v1/me/agents/s-alpha/state",
@@ -174,7 +176,7 @@ var PostReaders = []postReader{
 		return apitest.ReadNaming(t, rig.Read(t, "/api/v1/issues/"+rig.Issue+"/collaborators"), id, "alice")
 	}},
 	{"", "suggestion_outcomes", issuePosts, func(t *testing.T, rig *ReleaseOneRig, id string) any {
-		if _, err := api.SuggestionOutcomePassForTest(context.Background(), rig.Database.Pool, events.NewHorizon(rig.Database.Pool), *api.NewSuggestionScheduleForTest(api.SuggestionScheduleFieldsForTest{Page: api.SuggestionOutcomePageForTest})); err != nil {
+		if _, err := asks.SuggestionOutcomePassForTest(context.Background(), rig.Database.Pool, events.NewHorizon(rig.Database.Pool), *asks.NewSuggestionScheduleForTest(asks.SuggestionScheduleFieldsForTest{Page: asks.SuggestionOutcomePageForTest})); err != nil {
 			t.Fatalf("the suggestion outcome pass: %v", err)
 		}
 		return rig.Read(t, "/api/v2/comments/"+id)

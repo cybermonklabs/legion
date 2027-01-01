@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
@@ -147,7 +147,7 @@ func TestACheckJudgesAStateACommentHoldsAlreadyAsItsCallDoes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			step := *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+			step := *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{
 				Route: &route, Path: strings.Replace(route.Pattern, "{id}", row.id, 1), Values: core.StepPathForTest{"id": row.id}, Body: body,
 			})
 			advice := testserver.DirectStepAdvice(t, rig.Check, rig.class, step)

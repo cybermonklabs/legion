@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -103,8 +104,8 @@ func IssueAsksOwed(ctx context.Context, database *store.Store) (closedWithOpen, 
 	return closedWithOpen, openWithWithdrawn, nil
 }
 
-func (s *Server) RepairIssueAsks(ctx context.Context, markedSince *time.Time, retry []string) (core.IssueAskRepair, time.Time, []string, error) {
-	var total core.IssueAskRepair
+func (s *Server) RepairIssueAsks(ctx context.Context, markedSince *time.Time, retry []string) (issuekit.IssueAskRepair, time.Time, []string, error) {
+	var total issuekit.IssueAskRepair
 	var began time.Time
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return total, began, nil, errors.New("repair issue asks: database unavailable")
@@ -122,7 +123,7 @@ func (s *Server) RepairIssueAsks(ctx context.Context, markedSince *time.Time, re
 			unrepaired = append(unrepaired, issues[index:]...)
 			break
 		}
-		repair, err := s.RepairIssueAsksOf(ctx, issueKey, nil)
+		repair, err := issuekit.Of(s.Server).RepairIssueAsksOf(ctx, issueKey, nil)
 		if errors.Is(err, docs.ErrSchemaChangedDuringWrite) {
 			unrepaired = append(unrepaired, issueKey)
 			continue

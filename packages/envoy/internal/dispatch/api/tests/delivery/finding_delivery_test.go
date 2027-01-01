@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -45,7 +46,7 @@ func TestARetryOfAFindingThatArrivedIsSentUnderAKeyOfItsOwn(t *testing.T) {
 			t.Fatalf("the Retry in %s opened attempt %d, want %d", mode, opened.Attempt, number)
 		}
 		testserver.RelaySeededIntents(t, f.Served, f.Database, f.Intent.PostID)
-		settled, err := core.LoadCommentDeliveryForTest(t.Context(), f.Database.Pool, f.Intent.PostID, f.Intent.Target, number)
+		settled, err := conversationkit.LoadCommentDeliveryForTest(t.Context(), f.Database.Pool, f.Intent.PostID, f.Intent.Target, number)
 		if err != nil {
 			t.Fatalf("read the attempt of the Retry in %s: %v", mode, err)
 		}
@@ -115,7 +116,7 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 				}
 			}))
 			t.Cleanup(listener.Close)
-			publisher := api.NewAgentPublishRecorder()
+			publisher := conversations.NewAgentPublishRecorder()
 			(*api.ServerDepsForTest(f.Served)).Envoy = dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))
 			(*api.ServerDepsForTest(f.Served)).AgentPublisher = publisher
 			bound := model.IntentSendWindow

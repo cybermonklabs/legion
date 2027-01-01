@@ -18,7 +18,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -158,7 +159,7 @@ func TestALateTakeOfAPersonsDirectSendIsTakenOnItsFirstHandling(t *testing.T) {
 			var mu sync.Mutex
 			pins := map[string]*pin{}
 			seam := testserver.AcceptReceiptSeam{
-				AgentPublisher: api.NewAgentPublishRecorder(),
+				AgentPublisher: conversations.NewAgentPublishRecorder(),
 				Read: func(_ context.Context, session, post string, attempt int, key, got string) (time.Time, string, error) {
 					mu.Lock()
 					defer mu.Unlock()

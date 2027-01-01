@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -59,8 +60,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			(&Server{Server: apiMoveServer}).rereadMessageReply(arg0, arg1, arg2, arg3, arg4)
 		},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.MessageMissingRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
-			core.MessageInputRefusal, core.MessageInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversationkit.MessageMissingRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
+			conversationkit.MessageInputRefusal, conversationkit.MessageInvalidRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
 			core.TargetMissingRefusal, core.QuoteAmbiguousRefusal, definitionLateRefusal,
 		},
 	}

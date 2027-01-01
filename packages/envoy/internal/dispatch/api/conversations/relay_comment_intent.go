@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -42,7 +44,7 @@ type CommentRelay struct {
 }
 
 func (c *CommentRelay) load(ctx context.Context) (bool, error) {
-	comment, err := c.S.LoadComment(ctx, c.S.Deps.Store.Pool, c.Intent.PostID)
+	comment, err := conversationkit.Of(c.S).LoadComment(ctx, c.S.Deps.Store.Pool, c.Intent.PostID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -68,7 +70,7 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var heldUntil *time.Time
-	attempt, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
+	attempt, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
 		select `+inboxsql.CommentDeliveryColumns+`, d.claimed_at + `+model.DeliveryClaimLapseInterval+`
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
@@ -165,7 +167,7 @@ var attemptTwinClaimSQL = `exists (
 
 func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (resolvedDelivery, *RelaySettle, error) {
 	claim := state.claim
-	comment, err := c.S.LoadComment(ctx, c.S.Deps.Store.Pool, c.Intent.PostID)
+	comment, err := conversationkit.Of(c.S).LoadComment(ctx, c.S.Deps.Store.Pool, c.Intent.PostID)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}
@@ -174,7 +176,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}
-	if strings.HasPrefix(notice, core.TaskFixFindingIntentPrefix) {
+	if strings.HasPrefix(notice, legionkit.TaskFixFindingIntentPrefix) {
 		c.finding = notice
 	}
 	c.throughRoleService = (&Server{Server: c.S}).throughRoleService(c.Intent.Target, c.finding != "")
@@ -233,7 +235,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}
 	c.target, c.recorded, c.renewed, c.firstTry = target, recorded, renewed, firstTry
 
-	if err := core.HydrateCommentReplyBlocks(ctx, c.S.Deps.Store.Pool, core.EveryReader, &comment); err != nil {
+	if err := conversationkit.HydrateCommentReplyBlocks(ctx, c.S.Deps.Store.Pool, core.EveryReader, &comment); err != nil {
 		return resolvedDelivery{}, nil, fmt.Errorf("read the block comment %s answers for its frame: %w", comment.ID, err)
 	}
 	event, err := mentionFrameEvent(created, comment)
@@ -243,7 +245,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	direct := comment.IssueKey == nil && comment.ArtifactID == nil
 	if direct {
 		sides := []model.Comment{comment}
-		if _, err := core.HydrateCommentSides(ctx, c.S.Deps.Store.Pool, nil, sides); err != nil {
+		if _, err := conversationkit.HydrateCommentSides(ctx, c.S.Deps.Store.Pool, nil, sides); err != nil {
 			return resolvedDelivery{}, nil, fmt.Errorf("read the direct post's attempts for its frame: %w", err)
 		}
 		if event, err = directPostFrame(created, comment, sides[0].Deliveries); err != nil {
@@ -308,7 +310,7 @@ func (c *CommentRelay) checkFixFinding(ctx context.Context, target ResolvedMenti
 	if c.finding == "" {
 		return nil
 	}
-	fields := strings.Split(strings.TrimPrefix(c.finding, core.TaskFixFindingIntentPrefix), ":")
+	fields := strings.Split(strings.TrimPrefix(c.finding, legionkit.TaskFixFindingIntentPrefix), ":")
 	session := c.Intent.Addressee
 	if len(fields) != 4 || c.Comment.IssueKey == nil || session == "" || target.redirect != nil ||
 		(target.SessionID != nil && *target.SessionID != session) {
@@ -321,7 +323,7 @@ func (c *CommentRelay) checkFixFinding(ctx context.Context, target ResolvedMenti
 			return err
 		}
 		for _, fix := range workflow.ActiveCIFixTargets(fields[0], fields[1]) {
-			if fix.LatestLaunch().Session == session && core.TaskFixFindingIntentKey(fields[0], fields[1], fix) == c.finding {
+			if fix.LatestLaunch().Session == session && legionkit.TaskFixFindingIntentKey(fields[0], fields[1], fix) == c.finding {
 				assigned = true
 				break
 			}
@@ -512,7 +514,7 @@ func failedSessionSQL(row, recorded string) string {
 func (c *CommentRelay) settleAttemptRow(ctx context.Context, tx pgx.Tx, in RelaySettle) (model.CommentDelivery, error) {
 	intent := c.Intent
 	if c.superseded {
-		row, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
+		row, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
 			update comment_deliveries d
 			set state = $5, error = $6, claimed_at = null,
 			    session_id = `+model.MentionSessionSQL("d")+`
@@ -533,7 +535,7 @@ func (c *CommentRelay) settleAttemptRow(ctx context.Context, tx pgx.Tx, in Relay
 		sessionID, resolveError = in.answered.sessionID, in.answered.resolveError
 	}
 	const recordedSession = `(case when $10::boolean then $11::text else d.session_id end)`
-	row, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
+	row, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries d
 		set envelope_id = $5, state = $6, error = $7, duplicate = $8,
 		    session_id = case when $6 = 'failed' then `+failedSessionSQL("d", recordedSession)+` else `+recordedSession+` end,
@@ -556,7 +558,7 @@ func (c *CommentRelay) readRow(ctx context.Context, tx pgx.Tx) (settledAttempt, 
 		return settledAttempt{}, false, err
 	}
 	var mine bool
-	row, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
+	row, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
 		select `+inboxsql.CommentDeliveryColumns+`, `+pendingIntentHoldsClaim("comment_deliveries", "$4")+`
 		from comment_deliveries
 		where comment_id = $1 and target = $2 and attempt = $3
@@ -616,7 +618,7 @@ func (s *Server) RecordCommentIntentResolution(
 		return model.CommentDelivery{}, claim, false, false, err
 	}
 	renewed = claim
-	recorded, err = core.ScanCommentDelivery(tx.QueryRow(ctx, intentSendClaimSQL("comment_deliveries",
+	recorded, err = conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, intentSendClaimSQL("comment_deliveries",
 		`,
 			    delivery = $4,
 			    session_id = case when $8 then $5 else coalesce(session_id, $5) end,

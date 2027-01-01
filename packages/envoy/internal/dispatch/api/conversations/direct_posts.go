@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -55,7 +56,7 @@ func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if input.Urgency != nil && !core.ValidMessageUrgency(*input.Urgency) {
+	if input.Urgency != nil && !conversationkit.ValidMessageUrgency(*input.Urgency) {
 		core.WriteError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
 		return
 	}
@@ -67,7 +68,7 @@ func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 	if !seen {
 		core.WithholdWriteRecipients(r.Context())
 	}
-	direct := &core.DirectPost{
+	direct := &conversationkit.DirectPost{
 		Actor: actor, Session: session, Urgency: input.Urgency, ConnectedOnly: input.ConnectedOnly,
 		LiveView:      core.HasLiveViewMessageSource(r),
 		ReturnPending: !seen || actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit),
@@ -76,7 +77,7 @@ func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
 		direct.SendRequestKey = &claim.Logical
 	}
-	s.ValidateAndWriteComment(w, r, core.SessionOwner(session), input.Comment(), direct)
+	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, core.SessionOwner(session), input.Comment(), direct)
 }
 
 func (s *Server) replayDirectPost(w http.ResponseWriter, r *http.Request, point core.MessageRecovery, stored []byte) {
@@ -110,7 +111,7 @@ func (s *Server) repeatedDirectPost(w http.ResponseWriter, r *http.Request, poin
 }
 
 func (s *Server) directPostAsItsWriterSees(ctx context.Context, who model.Actor, id, session string) (comment model.Comment, unseen bool, err error) {
-	if comment, err = s.FreshComment(ctx, s.Deps.Store.Pool, who, id); err != nil {
+	if comment, err = conversationkit.Of(s.Server).FreshComment(ctx, s.Deps.Store.Pool, who, id); err != nil {
 		return model.Comment{}, false, err
 	}
 	seen, err := s.SeesAgent(ctx, session)
@@ -378,7 +379,7 @@ func (s *Server) JudgeDeliveryAnswer(ctx context.Context, q core.Queryer, caller
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return LayerJudgement{}, fmt.Errorf("read the answer to a direct post: %w", err)
 	}
-	writer, err := core.IssueWriterOf(ctx, q, caller, answer.Actor)
+	writer, err := conversationkit.IssueWriterOf(ctx, q, caller, answer.Actor)
 	if err != nil {
 		return LayerJudgement{Refusal: err}, nil
 	}
@@ -558,7 +559,7 @@ func (s *Server) agentCommentReads(
 	var unread []bool
 	for rows.Next() {
 		var held bool
-		root, err := core.ScanComment(rows, &held)
+		root, err := conversationkit.ScanComment(rows, &held)
 		if err != nil {
 			rows.Close()
 			return nil, 0, err
@@ -593,14 +594,14 @@ func (s *Server) agentCommentRows(ctx context.Context, q core.Queryer, who model
 	if err != nil {
 		return nil, err
 	}
-	replies, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return core.ScanComment(row) })
+	replies, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return conversationkit.ScanComment(row) })
 	if err != nil {
 		return nil, err
 	}
 	if replies, err = core.ReadableReplies(ctx, q, replies); err != nil {
 		return nil, err
 	}
-	every, err := s.HydrateCommentReads(ctx, q, who, who, append(append([]model.Comment{}, roots...), replies...))
+	every, err := conversationkit.Of(s.Server).HydrateCommentReads(ctx, q, who, who, append(append([]model.Comment{}, roots...), replies...))
 	if err != nil {
 		return nil, err
 	}

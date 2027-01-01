@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -229,9 +230,9 @@ func TestOnlyThePlanHolderCancelsTheLastTaskAndAnEarlierVersionKeepsTheEmptySele
 	document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
 		":::plan_task{#work}\nImplement the obsolete guard.\n:::\n", "No task is left.\n")
 	testserver.ActivateTaskTeam(t, rig)
-	read := func(label string) core.IssueWorkflowSnapshotForTest {
+	read := func(label string) legionkit.IssueWorkflowSnapshotForTest {
 		t.Helper()
-		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, label,
+		return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, label,
 			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	}
 	custody := read("read the holder's plan attempt").PlanCustody
@@ -349,7 +350,7 @@ func selectCancelAllPlan(t *testing.T, rig testserver.CloseRig) {
 		t.Fatalf("stored selection = %+v (%v), want native plan %s with an empty tasks array", selected, err, plan)
 	}
 	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.Issue + "/workflow"}})
-	snapshot := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the selected workflow",
+	snapshot := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the selected workflow",
 		rig.Serve(rig.Request(t, route, testserver.TourRequest{As: rig.Daemon}, "")), http.StatusOK))
 	if snapshot.Plan == nil || snapshot.Plan.ID != plan || snapshot.Plan.Tasks == nil || len(snapshot.Plan.Tasks) != 0 {
 		t.Fatalf("workflow has plan %+v, want plan %s with an empty tasks array", snapshot.Plan, plan)
@@ -381,13 +382,13 @@ func TestAPlanVersionStartsItsAddedAndChangedTasksAndLeavesRunningAttemptsAlone(
 		running[id] = rig.Worker(t, "session-running-"+id)
 		rig.Confirm(t, attempts[id], team, running[id])
 	}
-	before := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the first version",
+	before := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the first version",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	apitest.WantStatus(t, "select the version that adds f, changes g and removes k", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon,
 		map[string]any{"source": "default", "generation": 2, "tasks": []any{
 			task("a", "model-one"), task("unrelated", "model-one"), task("g", "model-two"), task("f", "model-one"),
 		}}), http.StatusOK)
-	after := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the second version",
+	after := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the second version",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	for _, id := range []string{"a", "unrelated"} {
 		was, is := apitest.TaskAttemptIn(t, *before.TaskWorkflow, attempts[id]), apitest.TaskAttemptIn(t, *after.TaskWorkflow, attempts[id])

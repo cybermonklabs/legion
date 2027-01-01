@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -40,7 +41,7 @@ func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 		return s.HoldOpenViewer(message, next)
 	case core.SightPathForAPI, core.SightProjectSettingsForAPI:
 		if s.HeldByTheHiddenTargetCheck(route) {
-			// The hidden-target check outside (withinSeenTarget) holds the row this path names to
+			// The hidden-target check outside (WithinSeenTarget) holds the row this path names to
 			return s.carryViewer(next)
 		}
 		if _, addressed := core.SightRows[route.ProjectOf]; !addressed {
@@ -86,7 +87,7 @@ func (s *Server) SightPassesUnread(route core.ApiRoute, key string, caller model
 		route.Caller.Kind == core.CallerExclusionRosterReaderForAPI && s.ReadsExclusionRoster(caller, key) ||
 		route.PrivacyStoresReach && s.PrivacyStoreOf(caller) != "" ||
 		route.AdminsReach && core.AdminReachesCaller(viewer, caller, human, key, s.Deps.Admins) ||
-		route.AccessAccountsReach && core.ListsServiceAccount(caller, s.Deps.AccessAccounts)
+		route.AccessAccountsReach && ListsServiceAccount(caller, s.Deps.AccessAccounts)
 }
 
 func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, path core.PathValues, viewer model.Viewer) (refusal, err error) {
@@ -99,7 +100,7 @@ func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, p
 			return nil, err
 		}
 	}
-	code, message := core.SightNotFound(route.ProjectOf, route.IDs)
+	code, message := SightNotFound(route.ProjectOf, route.IDs)
 	return core.Errorf(code, "%s", message), nil
 }
 
@@ -133,3 +134,29 @@ func SightClassMessage(route core.ApiRoute) (string, bool) {
 func sightUntilPrivateMessage(what string) string {
 	return what + " does not yet hold what it answers to the projects its caller sees, so it answers no restricted member"
 }
+
+func SightNotFound(of core.ProjectPath, ids *core.IDRoute) (apicode.Code, string) {
+	row, held := core.SightRows[of]
+	if !held {
+		return apicode.NotFound, "row not found"
+	}
+	code, message := row.Code, row.Noun+" not found"
+	if ids != nil && row.Kind != "" && ids.Kind == row.Kind && !ids.NotFound.IsZero() {
+		code = ids.NotFound
+		if ids.NotFoundMessage != "" {
+			message = ids.NotFoundMessage
+		}
+	}
+	return code, message
+}
+
+func SightClassRefusal(route core.ApiRoute, viewer model.Viewer) error {
+	if message, held := SightClassMessage(route); held {
+		return core.FullMemberRefusal(message, viewer)
+	}
+	return nil
+}
+
+var (
+	PrivacyStoresReachRows = map[string]string{ProjectPrivacyStatePattern: http.MethodGet, ProjectPrivacyAckPattern: http.MethodPut}
+)

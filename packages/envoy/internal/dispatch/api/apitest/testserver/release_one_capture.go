@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -65,7 +66,7 @@ func NewReleaseOneRig(t *testing.T) *ReleaseOneRig {
 	broker.Says(apitest.ReleaseOneDaemonToken, LiveDaemonTokenOf(daemon.Jkt, apitest.ReleaseOneProject))
 	intent := NewIntentRig(t, apitest.ReleaseOneProject, listener, nil, TestServerOptions{
 		BrokerTokens:  apitest.StubBrokerTokens(t, broker),
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		AgentStream:   stream,
 	})
 	queued, ok := api.ServerDepsForTest(intent.Served).AgentPublisher.(*conversations.AgentPublishRecorder)

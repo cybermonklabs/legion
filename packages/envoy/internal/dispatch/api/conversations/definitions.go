@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -50,7 +52,7 @@ func (s *Server) requireAskedSession(w http.ResponseWriter, r *http.Request, rou
 	if core.RequestAPIVersion(r) == core.ApiV2 && errors.As(err, &refused) {
 		id := r.PathValue("id")
 		if err = missingCommentV2(id); route.ProjectOf == core.ProjectPathMessageForAPI {
-			err = core.MissingMessageV2(id)
+			err = conversationkit.MissingMessageV2(id)
 		}
 	}
 	s.WriteHandlerError(w, r, err)
@@ -73,7 +75,7 @@ func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
 			created_at + $2::interval > now()
-		from definitions where id = $1::uuid`, id, core.IntervalOf(core.SideQuestionWait)).Scan(&writer, &question, &answer, &open)
+		from definitions where id = $1::uuid`, id, conversationkit.IntervalOf(core.SideQuestionWait)).Scan(&writer, &question, &answer, &open)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false
 	}
@@ -86,14 +88,14 @@ func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		core.WriteError(w, r, apicode.ReplyForbidden, notTheDefinitionsWriter)
 		return true
 	case answer != "":
-		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentAnswered, Body: answer})
+		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentAnswered, Body: answer})
 		return true
 	case !open:
 		core.WriteError(w, r, apicode.DefinitionAnswerLate,
 			"the side question's wait has ended: a definition takes the agent's answer for "+core.SideQuestionWait.String())
 		return true
 	case body == nil:
-		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentWaiting})
+		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentWaiting})
 		return true
 	}
 	tx, err := s.Begin(ctx)
@@ -122,7 +124,7 @@ func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		s.WriteHandlerError(w, r, err)
 		return true
 	}
-	core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentAnswered, Body: kept})
+	core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentAnswered, Body: kept})
 	return true
 }
 

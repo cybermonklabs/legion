@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -98,7 +99,7 @@ func (rig *AnswersRig) CheckSendCapability(t *testing.T) {
 			committed := make(chan core.DeliveryWriteForTest, 1)
 			(*api.ServerAfterDeliveryCommitForTest(rig.Served)) = func(_ context.Context, write core.DeliveryWriteForTest) { committed <- write }
 			defer func() { (*api.ServerAfterDeliveryCommitForTest(rig.Served)) = nil }()
-			bound := rig.Fake.Now().Add(core.RelayOutcomeBoundForTest)
+			bound := rig.Fake.Now().Add(conversationkit.RelayOutcomeBoundForTest)
 			rig.Send(t, ctx, request)
 			rig.AwaitIntentOf(t, request)
 			answer := testwait.Until(t, "Send to answer while its relay is held", func() (*httptest.ResponseRecorder, bool) {

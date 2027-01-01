@@ -105,3 +105,5 @@ func (s *Server) withConfirmedSuccessors(r *http.Request, viewer refs.Viewer, ca
 	}
 	return ctx, confirmed, nil
 }
+
+type WholeIDRead func(kind string, scope refs.Scope, prefix string) (string, error)

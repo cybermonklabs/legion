@@ -290,7 +290,7 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 				listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
 					"s-takes": {Title: "takes", Capabilities: []string{"steer"}},
 				}, nil)
-				fake, stamp, queued := apitest.NewFixedStartFake(), storetest.NewStatementGate(), api.NewAgentPublishRecorder()
+				fake, stamp, queued := apitest.NewFixedStartFake(), storetest.NewStatementGate(), conversations.NewAgentPublishRecorder()
 				options := testserver.TestServerOptions{Clock: fake, Tracer: stamp}
 				options.AgentPublisher = queued
 				rig := testserver.NewIntentRig(t, "WAIT", listener, nil, options)

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -452,7 +453,7 @@ func TestARepeatUnderThePersonsKeyIsAnsweredToTheConversationAlone(t *testing.T)
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
 		name := route.Method + " " + route.Pattern
 		row, listed := apitest.DirectPostRoutes[name]
-		if !listed || !core.KeyedMethodForTest(route) || row.Rule == apitest.RuleRefusedWrite {
+		if !listed || !usecases.KeyedMethodForTest(route) || row.Rule == apitest.RuleRefusedWrite {
 			continue
 		}
 		kinds := []string{"the request"}

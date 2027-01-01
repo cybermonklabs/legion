@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -77,7 +78,7 @@ func TestTheV2ClaimFollowAndResolveCallsRunAgainstV2(t *testing.T) {
 
 func jsonMembersOf(body core.RequestBodyForTest) map[string]bool {
 	members := map[string]bool{}
-	for _, typ := range core.BodyTypesForTest(body) {
+	for _, typ := range access.BodyTypesForTest(body) {
 		for name := range core.MembersDeclaredByForTest(typ) {
 			members[name] = true
 		}

@@ -20,7 +20,7 @@ import (
 )
 
 // TestHooks is the switch of the server's test hooks (Deps.TestHooks). Enabled mounts each hook
-// at its two paths (servedDeclarations) and starts the hooks' fan-out (startTestHooks); a server
+// at its two paths (ServedDeclarations) and starts the hooks' fan-out (startTestHooks); a server
 // built without it mounts none. dispatchd-test's main turns it on. The production build's
 // TestHooks is empty.
 type TestHooks struct {
@@ -91,13 +91,13 @@ func (h *serverTestHooks) RunBeforeCommentCommit(ctx context.Context, ledger *do
 	})
 }
 
-func (h *serverTestHooks) afterDeliveryCommit(ctx context.Context, write DeliveryWrite) {
+func (h *serverTestHooks) AfterDeliveryCommitForAPI(ctx context.Context, write DeliveryWrite) {
 	if h.AfterDeliveryCommit != nil {
 		h.AfterDeliveryCommit(ctx, write)
 	}
 }
 
-func (h *serverTestHooks) afterIssueLoad(ctx context.Context, key string) {
+func (h *serverTestHooks) AfterIssueLoadForAPI(ctx context.Context, key string) {
 	if h.AfterIssueLoad != nil {
 		h.AfterIssueLoad(ctx, key)
 	}

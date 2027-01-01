@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -534,8 +535,8 @@ func TestSearchHitOfAPostDeletedSinceCarriesItsDeleteMark(t *testing.T) {
 			t.Fatalf("after the delete, the search still finds the deleted comment %s, whose windows stand: %#v", id, hit)
 		}
 	}
-	marks := core.SearchParameters{Viewer: apitest.EveryProjectViewer}
-	if err := core.ServerReadAfterPageForTest(served.Server, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), core.SearchReadsAfterPageForTest(served.SearchReads(marks)), marks, page.Results); err != nil {
+	marks := searchkit.SearchParameters{Viewer: apitest.EveryProjectViewer}
+	if err := searchkit.ServerReadAfterPageForTest(served.Server, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), searchkit.SearchReadsAfterPageForTest(searchkit.Of(served.Server).SearchReads(marks)), marks, page.Results); err != nil {
 		t.Fatalf("stamp the page answered before the delete: %v", err)
 	}
 	for _, want := range []struct {

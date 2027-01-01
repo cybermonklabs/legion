@@ -26,7 +26,7 @@ func CommentListCacheEvictedForTest(v *CommentListCache) int { return v.evicted 
 
 type CommentListCacheForTest = CommentListCache
 
-var CommentListCacheGetForTest = (*CommentListCache).get
+var CommentListCacheGetForTest = (*CommentListCache).Get
 
 func CommentListCacheHeldForTest(v *CommentListCache) int64 { return v.held }
 
@@ -40,15 +40,15 @@ func CommentListCacheOrderForTest(v *CommentListCache) *list.List { return v.Ord
 
 var CommentListCachePutForTest = (*CommentListCache).put
 
-var CommentListContinuedByForTest = (*commentList).continuedBy
+var CommentListContinuedByForTest = (*CommentList).ContinuedBy
 
 type CommentListEntryForTest = commentListEntry
 
 func CommentListEntryKeyForTest(v *commentListEntry) *CommentListKey { return &v.key }
 
-type CommentListForTest = commentList
+type CommentListForTest = CommentList
 
-var CommentListGzippedForTest = (*commentList).gzipped
+var CommentListGzippedForTest = (*CommentList).Gzipped
 
 type CommentListKeyFieldsForTest struct {
 	Filter string
@@ -56,9 +56,9 @@ type CommentListKeyFieldsForTest struct {
 	Trees  bool
 }
 
-func CommentListKeyFilterForTest(v *CommentListKey) string { return v.filter }
+func CommentListKeyFilterForTest(v *CommentListKey) string { return v.Filter }
 
-func CommentListKeyOwnerForTest(v *CommentListKey) string { return v.owner }
+func CommentListKeyOwnerForTest(v *CommentListKey) string { return v.Owner }
 
 type CommentListMarkFieldsForTest struct {
 	Comment [16]byte
@@ -66,15 +66,15 @@ type CommentListMarkFieldsForTest struct {
 	Xmin    uint32
 }
 
-type CommentListMarkForTest = commentListMark
+type CommentListMarkForTest = CommentListMark
 
-func CommentListPieceDeflatedForTest(v *commentListPiece) []byte { return v.deflated }
+func CommentListPieceDeflatedForTest(v *CommentListPiece) []byte { return v.Deflated }
 
-func CommentListPiecesForTest(v *commentList) []commentListPiece { return v.pieces }
+func CommentListPiecesForTest(v *CommentList) []CommentListPiece { return v.Pieces }
 
-var CommentListPlainForTest = (*commentList).plain
+var CommentListPlainForTest = (*CommentList).Plain
 
-func CommentListRowEncodedForTest(v *commentListRow) []byte { return v.encoded }
+func CommentListRowEncodedForTest(v *CommentListRow) []byte { return v.Encoded }
 
 type CommentListRowFieldsForTest struct {
 	CreatedAt time.Time
@@ -82,13 +82,13 @@ type CommentListRowFieldsForTest struct {
 	Id        string
 }
 
-type CommentListRowForTest = commentListRow
+type CommentListRowForTest = CommentListRow
 
-func CommentListRowIdForTest(v *commentListRow) string { return v.id }
+func CommentListRowIdForTest(v *CommentListRow) string { return v.Id }
 
-func CommentListRowsForTest(v *commentList) []*commentListRow { return v.rows }
+func CommentListRowsForTest(v *CommentList) []*CommentListRow { return v.Rows }
 
-func CommentListSizeForTest(v *commentList) int { return v.size }
+func CommentListSizeForTest(v *CommentList) int { return v.Size }
 
 type CommentListStampFieldsForTest struct {
 	Epoch     int64
@@ -97,11 +97,7 @@ type CommentListStampFieldsForTest struct {
 	Watermark int64
 }
 
-type CommentListStampForTest = commentListStamp
-
-var CommentPartiesOfForTest = commentPartiesOf
-
-var CommentStoreWriteRowNodeForTest = CommentStoreWrite.RowNode
+type CommentListStampForTest = CommentListStamp
 
 var ErrLiveSocketClosedForTest = errLiveSocketClosed
 
@@ -138,22 +134,20 @@ const MaxDeliveryWindowForTest = maxDeliveryWindow
 
 const MaxEventPageForTest = MaxEventPage
 
-var NewCommentListForTest = newCommentList
-
 func NewCommentListKeyForTest(f CommentListKeyFieldsForTest) *CommentListKey {
-	return &CommentListKey{filter: f.Filter, owner: f.Owner, trees: f.Trees}
+	return &CommentListKey{Filter: f.Filter, Owner: f.Owner, Trees: f.Trees}
 }
 
-func NewCommentListMarkForTest(f CommentListMarkFieldsForTest) *commentListMark {
-	return &commentListMark{comment: f.Comment, seq: f.Seq, xmin: f.Xmin}
+func NewCommentListMarkForTest(f CommentListMarkFieldsForTest) *CommentListMark {
+	return &CommentListMark{Comment: f.Comment, Seq: f.Seq, Xmin: f.Xmin}
 }
 
-func NewCommentListRowForTest(f CommentListRowFieldsForTest) *commentListRow {
-	return &commentListRow{createdAt: f.CreatedAt, encoded: f.Encoded, id: f.Id}
+func NewCommentListRowForTest(f CommentListRowFieldsForTest) *CommentListRow {
+	return &CommentListRow{CreatedAt: f.CreatedAt, Encoded: f.Encoded, Id: f.Id}
 }
 
-func NewCommentListStampForTest(f CommentListStampFieldsForTest) *commentListStamp {
-	return &commentListStamp{Epoch: f.Epoch, RaisedBy: f.RaisedBy, Storage: f.Storage, Watermark: f.Watermark}
+func NewCommentListStampForTest(f CommentListStampFieldsForTest) *CommentListStamp {
+	return &CommentListStamp{Epoch: f.Epoch, RaisedBy: f.RaisedBy, Storage: f.Storage, Watermark: f.Watermark}
 }
 
 func NewLiveSocketForTest2(f LiveSocketFieldsForTest) *LiveSocket {
@@ -162,24 +156,12 @@ func NewLiveSocketForTest2(f LiveSocketFieldsForTest) *LiveSocket {
 
 const OwedIndexesReadWholeForTest = owedIndexesReadWhole
 
-const OwnAgentReplyLockRootForTest = ownAgentReplyLockRoot
-
-var ReadOwnerCommentsAmongForTest = readOwnerCommentsAmong
-
 func RosterCacheBuiltForTest(v *RosterCache) *RouteRoster { return &v.built }
 
 func RouteRosterSessionsForTest(v *RouteRoster) []envoy.Session { return v.Sessions }
 
-var ServerSendSystemFrameForTest = (*Server).sendSystemFrame
-
 type ShapedMessageForTest = ShapedMessage
-
-var SideQuestionFrameForTest = sideQuestionFrame
-
-type SubscriberForTest = Subscriber
 
 var SubscriptionOwnerColumnForTest = SubscriptionOwnerColumn
 
 var UnsubscribeRequestsForTest = UnsubscribeRequests
-
-var UserAgentStatesQueryForTest = everyUserAgentStates

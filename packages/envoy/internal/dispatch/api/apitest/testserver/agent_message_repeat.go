@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,7 +24,7 @@ func MessageAttempts(t *testing.T, database *store.Store, messageID string) []mo
 	defer rows.Close()
 	attempts := []model.MessageDelivery{}
 	for rows.Next() {
-		attempt, err := core.ScanCommentDeliveryForTest(rows)
+		attempt, err := conversationkit.ScanCommentDeliveryForTest(rows)
 		if err != nil {
 			t.Fatalf("scan an attempt of %s: %v", messageID, err)
 		}

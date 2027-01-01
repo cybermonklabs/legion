@@ -15,7 +15,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -249,7 +250,7 @@ func TestTheRelayChecksItsDeadlineAfterReadingTheSessionAudience(t *testing.T) {
 		stored.LastError == nil || !strings.HasPrefix(*stored.LastError, pastBound) {
 		t.Errorf("the intent after the audience query is %+v, want past-bound failure with %q", stored, pastBound)
 	}
-	attempt, err := core.LoadCommentDeliveryForTest(ctx, f.Database.Pool, replyID, "session:s1", intent.Attempt)
+	attempt, err := conversationkit.LoadCommentDeliveryForTest(ctx, f.Database.Pool, replyID, "session:s1", intent.Attempt)
 	if err != nil {
 		t.Fatalf("read the audience-held attempt: %v", err)
 	}

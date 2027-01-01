@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -33,9 +35,9 @@ type retriedIntent struct {
 }
 
 func (s *Server) commitRetryIntent(
-	ctx context.Context, tx pgx.Tx, intent core.DeliveryIntentInsert, eventID *int64, eventSeq int64, claimedAt time.Time,
+	ctx context.Context, tx pgx.Tx, intent conversationkit.DeliveryIntentInsert, eventID *int64, eventSeq int64, claimedAt time.Time,
 ) (retriedIntent, error) {
-	id, inserted, err := core.InsertDeliveryIntentTx(ctx, tx, intent, eventID, eventSeq, claimedAt)
+	id, inserted, err := conversationkit.InsertDeliveryIntentTx(ctx, tx, intent, eventID, eventSeq, claimedAt)
 	if err != nil {
 		return retriedIntent{}, err
 	}
@@ -63,7 +65,7 @@ func loadFindingOrigin(ctx context.Context, q core.Queryer, comment model.Commen
 			and (starts_with(dedupe_id, $4) or starts_with(dedupe_id, $5))
 		order by created_at, id
 		limit 1
-	`, model.IntentPostKinds, comment.ID, target, core.TaskFixFindingIntentPrefix, core.CheckDefectNoticeKeyPrefix).Scan(&key, &origin.eventID, &origin.eventSeq)
+	`, model.IntentPostKinds, comment.ID, target, legionkit.TaskFixFindingIntentPrefix, core.CheckDefectNoticeKeyPrefix).Scan(&key, &origin.eventID, &origin.eventSeq)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", retryOrigin{}, nil
 	}

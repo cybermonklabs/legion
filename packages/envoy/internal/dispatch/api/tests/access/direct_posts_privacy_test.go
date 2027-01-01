@@ -593,8 +593,8 @@ func TestAStoredMessageOfAPrivateProjectsAgentIsHiddenAtEachStepOfTheCopy(t *tes
 //
 // Production changes that fail it: writeDirectPost answering the settled attempt or the recipients
 // of an agent that agentRosterVisibility leaves out, the repeat answering the settled attempt, which
-// takes two changes, since directPostAsItsWriterSees and core's withholdAttempts each hide it, and a
-// reply whose parent is not held to seesNamedDirectPost.
+// takes two changes, since directPostAsItsWriterSees and core's WithholdAttempts each hide it, and a
+// reply whose parent is not held to SeesNamedDirectPost.
 func TestADirectPostToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnows(t *testing.T) {
 	t.Parallel()
 	f := newDirectPostSight(t)

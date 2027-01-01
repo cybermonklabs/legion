@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -253,7 +254,7 @@ func TestAnAnswerTargetAloneAddsNoRecipientsOrDelivery(t *testing.T) {
 		if comment.Code != http.StatusOK {
 			t.Fatalf("the answer's comment: status=%d body=%s", comment.Code, comment.Body.String())
 		}
-		if got := apitest.DecodeBody[core.CommentReadForTest](t, comment).Comment; len(got.Mentions) != 0 || len(got.Deliveries) != 0 {
+		if got := apitest.DecodeBody[conversationkit.CommentReadForTest](t, comment).Comment; len(got.Mentions) != 0 || len(got.Deliveries) != 0 {
 			t.Errorf("the answer's comment = %+v, want no mentions or deliveries", got)
 		}
 		retried := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/comments/"+id+"/deliveries", map[string]any{"delivery": "aside"}, "alice")

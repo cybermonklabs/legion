@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -164,7 +165,7 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 
 			comment := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/comments/"+post, nil, "alice")
 			apitest.RequireTaken(t, "read the comment", comment, http.StatusOK)
-			read := apitest.DecodeBody[core.CommentReadForTest](t, comment).Comment
+			read := apitest.DecodeBody[conversationkit.CommentReadForTest](t, comment).Comment
 			if read.Moved == row.alone {
 				t.Errorf("the comment's read gives moved %v, want %v", read.Moved, !row.alone)
 			}

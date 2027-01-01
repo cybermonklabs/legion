@@ -13,31 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-type messageRouteKey struct{}
+type MessageRouteKey struct{}
 
-type messageRoute struct {
-	shaped bool
-}
-
-func AsMessageRoute(r *http.Request, shaped bool) *http.Request {
-	return r.WithContext(asMessageRoute(r.Context(), messageRoute{shaped: shaped}))
-}
-
-func asMessageRoute(ctx context.Context, route messageRoute) context.Context {
-	return context.WithValue(ctx, messageRouteKey{}, route)
-}
-
-// JudgeOnMessageRoute is what judge, a check of a comment write, says for a message route that makes
-// the write: judged with the rules of such a route, and with the codes the route answers.
-func JudgeOnMessageRoute(ctx context.Context, judge func(ctx context.Context) (*RuleAtCall, error)) (*RuleAtCall, error) {
-	atCall, err := judge(asMessageRoute(ctx, messageRoute{shaped: true}))
-	if atCall != nil {
-		atCall = RuleAtCallOf(messageCodeOf(atCall.Code), atCall.Detail)
-	}
-	return atCall, MessageRouteRefusal(err)
+type MessageRoute struct {
+	Shaped bool `json:"-" dispatch:"private"`
 }
 
 // MessageRouteRefusal is err with the code a message route answers for it.
@@ -47,55 +28,42 @@ func MessageRouteRefusal(err error) error {
 		return err
 	}
 	named := *refusal
-	named.Code = messageCodeOf(refusal.Code)
+	named.Code = MessageCodeOf(refusal.Code)
 	return &named
 }
 
-func MessageRouteOf(r *http.Request) (messageRoute, bool) {
+func MessageRouteOf(r *http.Request) (MessageRoute, bool) {
 	if r == nil {
-		return messageRoute{}, false
+		return MessageRoute{}, false
 	}
-	route, ok := r.Context().Value(messageRouteKey{}).(messageRoute)
+	route, ok := r.Context().Value(MessageRouteKey{}).(MessageRoute)
 	return route, ok
 }
 
-func OnMessageRoute(ctx context.Context) bool {
-	_, ok := ctx.Value(messageRouteKey{}).(messageRoute)
-	return ok
-}
-
-func AnswerPost(w http.ResponseWriter, r *http.Request, status int, value any) {
-	if route, ok := MessageRouteOf(r); ok {
-		trees := texttrees.Wanted(r)
-		value = displaymodel.Reshaped(value, func(payload any) any { return route.answer(payload, trees) })
-	}
-	WriteJSON(w, status, value)
-}
-
-func (route messageRoute) answer(value any, trees bool) any {
+func (route MessageRoute) Answer(value any, trees bool) any {
 	switch value := value.(type) {
 	case CommentWriteResponse:
-		message := route.answer(value.ShapedComment, trees)
+		message := route.Answer(value.ShapedComment, trees)
 		if shaped, ok := message.(ShapedMessage); ok && len(value.People) > 0 {
 			return IssueMessageResponse{ShapedMessage: shaped, People: value.People}
 		}
 		return message
 	case displaymodel.EditedComment:
-		return route.answer(value.ShapedComment, trees)
+		return route.Answer(value.ShapedComment, trees)
 	case displaymodel.ShapedComment:
-		if !route.shaped {
+		if !route.Shaped {
 			return MessageOfComment(value.Comment)
 		}
 		return ShapedMessageOf(value)
 	case model.Comment:
-		if !route.shaped {
+		if !route.Shaped {
 			return MessageOfComment(value)
 		}
 		return NewShapedMessage(MessageOfComment(value), trees)
 	case CommentReplyRead:
 		return ReplyRead{ShapedMessage: NewShapedMessage(MessageOfComment(value.Comment), trees), Duplicate: value.Duplicate}
 	case model.CommentDelivery:
-		return messageDeliveryOf(value)
+		return MessageDeliveryOf(value)
 	case AcceptedCommentDelivery:
 		return AcceptedMessageOf(value)
 	}
@@ -111,12 +79,12 @@ var messageRouteCodes = map[apicode.Code]apicode.Code{
 
 func messageRouteCode(r *http.Request, code apicode.Code) apicode.Code {
 	if _, ok := MessageRouteOf(r); ok {
-		return messageCodeOf(code)
+		return MessageCodeOf(code)
 	}
 	return code
 }
 
-func messageCodeOf(code apicode.Code) apicode.Code {
+func MessageCodeOf(code apicode.Code) apicode.Code {
 	if named, renamed := messageRouteCodes[code]; renamed {
 		return named
 	}
@@ -124,7 +92,7 @@ func messageCodeOf(code apicode.Code) apicode.Code {
 }
 
 func AcceptedMessageOf(accepted AcceptedCommentDelivery) AcceptedDelivery {
-	return AcceptedDelivery{MessageDelivery: messageDeliveryOf(accepted.CommentDelivery), Body: accepted.Body}
+	return AcceptedDelivery{MessageDelivery: MessageDeliveryOf(accepted.CommentDelivery), Body: accepted.Body}
 }
 
 func ShapedMessageOf(comment displaymodel.ShapedComment) ShapedMessage {
@@ -143,7 +111,7 @@ func MessageOfComment(comment model.Comment) model.Message {
 	deliveries := make([]model.MessageDelivery, 0, len(comment.Deliveries))
 	for _, delivery := range comment.Deliveries {
 		if target != nil && delivery.Target == *target {
-			attempt := messageDeliveryOf(delivery)
+			attempt := MessageDeliveryOf(delivery)
 			if comment.BroadcastID != nil && attempt.SessionID == "" {
 				attempt.SessionID = Deref(comment.DirectSessionID)
 			}
@@ -159,7 +127,7 @@ func MessageOfComment(comment model.Comment) model.Message {
 	}
 }
 
-func messageDeliveryOf(delivery model.CommentDelivery) model.MessageDelivery {
+func MessageDeliveryOf(delivery model.CommentDelivery) model.MessageDelivery {
 	return model.MessageDelivery{
 		MessageID: delivery.CommentID, Attempt: delivery.Attempt, Delivery: delivery.Delivery, SessionID: Deref(delivery.SessionID),
 		EnvelopeID: delivery.EnvelopeID, Duplicate: delivery.Duplicate, State: delivery.State, Error: delivery.Error,
@@ -190,13 +158,13 @@ func messageMentionOf(comment model.Comment) *string {
 // messageMentionSQL is messageMentionOf in SQL for the post whose id is the expression post, but for
 // an agent's answer, whose target answerTargets reads.
 func MessageMentionSQL(post string) string {
-	return `coalesce(` + addressedToSQL(post) + `,
+	return `coalesce(` + AddressedToSQL(post) + `,
 		(select min(written.target) from comment_mentions written
 		 where written.comment_id = ` + post + ` and written.added_at is null having count(*) = 1))`
 }
 
-// addressedToSQL is Comment.AddressedTo in SQL for the post whose id is the expression post.
-func addressedToSQL(post string) string {
+// AddressedToSQL is Comment.AddressedTo in SQL for the post whose id is the expression post.
+func AddressedToSQL(post string) string {
 	return `(select min(sent.target) from comment_deliveries sent
 		 where sent.comment_id = ` + post + ` and sent.queues_unknown_session having count(distinct sent.target) = 1)`
 }

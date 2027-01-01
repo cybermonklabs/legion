@@ -118,7 +118,7 @@ func TestTheAgentInboxCountsWhatTheConversationShows(t *testing.T) {
 			inbox++
 		}
 	}
-	badge := apitest.DecodeBody[core.UserAgentStatesForTest](t, read("/api/v1/me/agents/state"))["s-planner"].UnreadReplies
+	badge := apitest.DecodeBody[apiMoveInbox.UserAgentStatesForTest](t, read("/api/v1/me/agents/state"))["s-planner"].UnreadReplies
 	if conversations != 1 || inbox != 1 || badge != 1 {
 		t.Fatalf("s-planner's conversation is listed unread %d times, alice's Inbox lists it %d times and her badge counts %d unread replies; want each 1",
 			conversations, inbox, badge)
@@ -226,7 +226,7 @@ func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("alice's message marks: status=%d body=%s", response.Code, response.Body.String())
 	}
-	for _, mark := range apitest.DecodeBody[core.PageForTest[core.MarkV2ForTest]](t, response).Items {
+	for _, mark := range apitest.DecodeBody[core.PageForTest[apiMoveInbox.MarkV2ForTest]](t, response).Items {
 		listed[mark.ID] = mark.Dismissed != nil && *mark.Dismissed
 	}
 	for _, conversation := range []struct{ what, root string }{
@@ -237,7 +237,7 @@ func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s", conversation.what, response.Code, response.Body.String())
 		}
-		mark := apitest.DecodeBody[core.MarkV2ForTest](t, response)
+		mark := apitest.DecodeBody[apiMoveInbox.MarkV2ForTest](t, response)
 		if mark.Dismissed == nil || !*mark.Dismissed || mark.DismissedAt == nil {
 			t.Errorf("%s: its mark reads %s, want dismissed with its time", conversation.what, response.Body.String())
 		}

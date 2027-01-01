@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -24,9 +25,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: (&Server{Server: s}).createNoticeCommentV2, Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: noticeCommentInput{}}, BodyLimit: noticeCommentBodyLimit,
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, OwnProjectOnly: true, Replay: core.ReplayRecovered(s, s.ReplayComment),
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, OwnProjectOnly: true, Replay: core.ReplayRecovered(s, conversationkit.Of(s).ReplayComment),
 		NoCommand: "program-only:daemon notices",
-		Refusals: core.UnanchoredCommentRefusals(
+		Refusals: conversationkit.UnanchoredCommentRefusals(
 			apicode.Refusal{Condition: apicode.JSONBodyTooLarge, Code: apicode.RequestTooLarge},
 			apicode.Refusal{Condition: apicode.NoticeCallerNotDaemon, Code: apicode.NoticeDaemonRequired},
 			apicode.Refusal{Condition: apicode.NoticeRefusalMalformed, Code: apicode.NoticeArtifactRefusalInvalid},

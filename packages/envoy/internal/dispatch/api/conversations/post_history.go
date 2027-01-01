@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -190,12 +191,12 @@ func (s *Server) getCommentHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getMessageHistory(w http.ResponseWriter, r *http.Request) {
-	s.getCommentHistory(w, core.AsMessageRoute(r, true))
+	s.getCommentHistory(w, conversationkit.AsMessageRoute(r, true))
 }
 
 func (s *Server) refuseUnreadOpening(r *http.Request, missing error) error {
 	ctx := r.Context()
-	if !core.OnMessageRoute(ctx) || !core.ViewerHidesRows(ctx) {
+	if !conversationkit.OnMessageRoute(ctx) || !core.ViewerHidesRows(ctx) {
 		return nil
 	}
 	direct, _, opening, _, err := core.DirectPostOwner(ctx, s.Database(), r.PathValue("id"))

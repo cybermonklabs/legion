@@ -1,9 +1,8 @@
 package core
 
 import (
-	"cmp"
 	"context"
-	"encoding/json"
+
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,87 +12,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-type DirectPost struct {
-	Actor          model.Actor `json:"-" dispatch:"private"`
-	Session        string      `json:"-" dispatch:"private"`
-	SendRequestKey *string     `json:"-" dispatch:"private"`
-	Urgency        *string     `json:"-" dispatch:"private"`
-	ConnectedOnly  bool        `json:"-" dispatch:"private"`
-	LiveView       bool        `json:"-" dispatch:"private"`
-	ReturnPending  bool        `json:"-" dispatch:"private"`
-}
-
-func (direct *DirectPost) mentions(input CommentInput) (string, threads.Parties, error) {
-	target := "session:" + direct.Session
-	if err := checkMentionRoute(target); err != nil {
-		return "", threads.Parties{}, err
-	}
-	if len(input.Mentions) > 0 {
-		return "", threads.Parties{}, Errorf(apicode.MentionInput,
-			"a direct post goes to its session alone (%s) and takes no mentions, and this one names %s: leave mentions out, or post on an issue to reach another party",
-			target, input.Mentions[0].Target)
-	}
-	delivery := "steer"
-	if input.Delivery != nil {
-		delivery = *input.Delivery
-		if !ValidDelivery(delivery) {
-			return "", threads.Parties{}, Errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
-		}
-	}
-	return delivery, threads.Parties{Targets: []string{target}, Named: true}, nil
-}
-
-func (direct *DirectPost) author() model.Actor {
-	if direct == nil {
-		return model.Actor{}
-	}
-	return direct.Actor
-}
-
-func (direct *DirectPost) attempt() AttemptDelivery {
-	if direct == nil {
-		return AttemptDelivery{}
-	}
-	return AttemptDelivery{urgency: direct.Urgency, connectedOnly: direct.ConnectedOnly, RequestedBy: &direct.Actor}
-}
-
-func (direct *DirectPost) noted(ctx context.Context, comment model.Comment) {
-	accesslog.NoteDirectMessage(ctx, comment.ID, direct.LiveView)
-	for _, attempt := range comment.Deliveries {
-		if attempt.Attempt == 1 && model.DeliveryTaken(attempt.State) && attempt.EnvelopeID != nil {
-			accesslog.NoteDirectSend(ctx, comment.ID, *attempt.EnvelopeID)
-			return
-		}
-	}
-	accesslog.NoteDirectSend(ctx, comment.ID, "")
-}
-
-func (s *Server) awaitOneAttemptSettled(ctx context.Context, comment *model.Comment, intents []string) {
-	if len(comment.Deliveries) != 1 {
-		return
-	}
-	opened := comment.Deliveries[0]
-	s.AwaitRelayOutcome(ctx, DeliveryWrite{PostKind: model.IntentPostComment, PostID: comment.ID, IntentIDs: intents}, intents,
-		func(ctx context.Context) (bool, error) {
-			settled, err := LoadReadersAttempt(ctx, s.Deps.Store.Pool, comment.ID, opened.Target, opened.Attempt)
-			if err != nil {
-				return false, err
-			}
-			comment.Deliveries = []model.CommentDelivery{settled}
-			return settled.State != model.DeliveryStatePending, nil
-		})
-}
 
 type OwnDirectPost struct {
 	Session, Body, Delivery string          `json:"-" dispatch:"private"`
@@ -102,50 +27,6 @@ type OwnDirectPost struct {
 	BroadcastPosition       *int            `json:"-" dispatch:"private"`
 	CreatedAt               time.Time       `json:"-" dispatch:"private"`
 	Attempt                 AttemptDelivery `json:"-" dispatch:"private"`
-}
-
-func (s *Server) QueueDirectPost(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, post OwnDirectPost, attempt *model.CommentDelivery, intents *[]string,
-) (model.Comment, *model.Event, error) {
-	mentions := []model.Mention{MentionForTarget("session:"+post.Session, post.Delivery)}
-	comment := model.Comment{
-		ID: CommentRowID(), DirectSessionID: &post.Session, BroadcastID: post.BroadcastID, BroadcastPosition: post.BroadcastPosition,
-		Author: post.Author, Body: post.Body, Mentions: mentions, Deliveries: []model.CommentDelivery{},
-	}
-	reads, err := ReadNewComment(ctx, tx, comment)
-	if err != nil {
-		return model.Comment{}, nil, err
-	}
-	if !post.CreatedAt.IsZero() {
-		reads.CreatedAt = post.CreatedAt
-	}
-	reads.Project, reads.Parties = graphstore.CommentScope("", "", post.Session, post.Author)
-	stored, err := QueueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "", reads)
-	if err != nil {
-		return model.Comment{}, nil, err
-	}
-	if err := QueueExec(ledger, `
-		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-		values ($1, $2, $3, $4)
-	`, comment.ID, mentions[0].Target, mentions[0].Delivery, mentions[0].SessionID); err != nil {
-		return model.Comment{}, nil, err
-	}
-	if err := QueueMentionAttempt(ledger, comment.ID, mentions[0], post.Attempt, attempt); err != nil {
-		return model.Comment{}, nil, err
-	}
-	references, err := s.QueueCommentReferences(ctx, tx, ledger, comment, reads)
-	if err != nil {
-		return model.Comment{}, nil, err
-	}
-	event, err := s.QueueCommentCreated(ctx, tx, ledger, SessionOwner(post.Session), &comment, "", CommentThreadTarget{}, "",
-		references, CommentResolution{Mentions: mentions}, stored, reads)
-	if err != nil {
-		return model.Comment{}, nil, err
-	}
-	if err := QueueMentionIntents(ledger, comment, mentions, post.Attempt, intents); err != nil {
-		return model.Comment{}, nil, err
-	}
-	return comment, event, nil
 }
 
 func DirectPostOwner(ctx context.Context, q Queryer, id string) (direct bool, session, head string, found bool, err error) {
@@ -251,13 +132,13 @@ func (s *Server) succeedsInDirectConversation(r *http.Request, owner, session st
 	return allowed, allowed, nil
 }
 
-func (s *Server) replyOutsideOwner(r *http.Request, owner Owner, actor model.Actor, id string) error {
+func (s *Server) ReplyOutsideOwner(r *http.Request, owner Owner, actor model.Actor, id string) error {
 	if owner.SessionID != nil {
-		return errReplyOutsideOwner
+		return ErrReplyOutsideOwner
 	}
 	DropKeyedAnswer(r.Context())
 	if actor.Kind != "session" {
-		return errReplyOutsideOwner
+		return ErrReplyOutsideOwner
 	}
 	reads, err := s.sessionReadsDirectPost(r, id, actor.ID)
 	if err != nil {
@@ -265,7 +146,7 @@ func (s *Server) replyOutsideOwner(r *http.Request, owner Owner, actor model.Act
 			"post", id, "error", err)
 	}
 	if !reads {
-		return errReplyOutsideOwner
+		return ErrReplyOutsideOwner
 	}
 	place := "issue"
 	if owner.ArtifactID != nil {
@@ -290,9 +171,9 @@ func (s *Server) sessionReadsDirectPost(r *http.Request, id, session string) (bo
 	return SeesDirectPost(r.Context(), s.Database(), id, viewer)
 }
 
-// seesNamedDirectPost says whether the request's caller reads the direct post that a reply names. One
+// SeesNamedDirectPost says whether the request's caller reads the direct post that a reply names. One
 // that the caller does not read answers as an id that no post holds.
-func (s *Server) seesNamedDirectPost(ctx context.Context, q Queryer, id string) (bool, error) {
+func (s *Server) SeesNamedDirectPost(ctx context.Context, q Queryer, id string) (bool, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return false, ViewerReadRefusal(err)
@@ -312,7 +193,7 @@ func SeesDirectPost(ctx context.Context, q Queryer, id string, viewer model.View
 
 // RefuseUnreadDirectPost answers missing where the request's caller may not read the direct post id.
 func (s *Server) RefuseUnreadDirectPost(ctx context.Context, q Queryer, id string, missing error) error {
-	sees, err := s.seesNamedDirectPost(ctx, q, id)
+	sees, err := s.SeesNamedDirectPost(ctx, q, id)
 	if err == nil && !sees {
 		err = missing
 	}
@@ -378,17 +259,7 @@ var hiddenOfAttemptsQuery = withheldAttemptsQuery + `
 	select c.id::text from comment_deliveries d join comments c on c.id = d.reply_id
 	where d.comment_id = any($1::uuid[]) and c.issue_key is null and c.artifact_id is null and not ` + access.PostClause("c", "$2")
 
-// LoadReadersAttempt is LoadCommentDelivery for the request's viewer, and gives an attempt whose reply they may not read as an
-// unanswered one. A write of Dispatch's own has no viewer and gets the attempt whole.
-func LoadReadersAttempt(ctx context.Context, q Queryer, commentID, target string, attempt int) (model.CommentDelivery, error) {
-	read, err := LoadCommentDelivery(ctx, q, commentID, target, attempt)
-	if err != nil {
-		return model.CommentDelivery{}, err
-	}
-	return withoutUnreadReply(ctx, q, read)
-}
-
-func withoutUnreadReply(ctx context.Context, q Queryer, attempt model.CommentDelivery) (model.CommentDelivery, error) {
+func WithoutUnreadReply(ctx context.Context, q Queryer, attempt model.CommentDelivery) (model.CommentDelivery, error) {
 	if attempt.ReplyID == nil {
 		return attempt, nil
 	}
@@ -402,19 +273,19 @@ func withoutUnreadReply(ctx context.Context, q Queryer, attempt model.CommentDel
 	return attempt, nil
 }
 
-// withholdAttempts gives a reader who may not read what the session of a direct conversation answers (access.ConversationClause) the
+// WithholdAttempts gives a reader who may not read what the session of a direct conversation answers (access.ConversationClause) the
 // attempts to deliver a post of it as they were committed. The agent that wrote the post reads the post all the same. Any other
 // reader gets an attempt whose reply they may not read as an unanswered one. The posts and the replies are one set, as an attempt and
 // its reply are of one conversation.
-func withholdAttempts(ctx context.Context, q Queryer, posts []model.Comment) error {
+func WithholdAttempts(ctx context.Context, q Queryer, posts []model.Comment) error {
 	hidden, err := hiddenDirectPosts(ctx, q, hiddenOfAttemptsQuery, directPostIDs(posts))
 	cutAttempts(posts, hidden)
 	return err
 }
 
-// queueWithheldAttempts queues in b what withholdAttempts reads, and answers what cuts the attempts once b is sent and the posts hold
+// QueueWithheldAttempts queues in b what WithholdAttempts reads, and answers what cuts the attempts once b is sent and the posts hold
 // their attempts.
-func queueWithheldAttempts(ctx context.Context, b *pgx.Batch, posts []model.Comment) func() {
+func QueueWithheldAttempts(ctx context.Context, b *pgx.Batch, posts []model.Comment) func() {
 	viewer, held := ViewerFrom(ctx)
 	ids := directPostIDs(posts)
 	if !held || access.SeesEveryRow(viewer) || len(ids) == 0 {
@@ -464,47 +335,6 @@ func AttemptsAsCommitted(deliveries []model.CommentDelivery) []model.CommentDeli
 		CommentID: first.CommentID, Target: first.Target, Attempt: first.Attempt, Delivery: first.Delivery, State: model.DeliveryStatePending,
 		CreatedAt: first.CreatedAt, RequestedBy: first.RequestedBy, Urgency: first.Urgency, ConnectedOnly: first.ConnectedOnly,
 	}}
-}
-
-// ProjectKeptAttempt is the kept answer of one more attempt to deliver a post, on a comment route or on a message route. A caller who
-// may not read what became of it (AttemptsWithheld) gets the attempt as it was committed, with no recipient, as their first answer
-// would be now. An agent goes on reading the post that it wrote once the session that it wrote to is hidden, so its repeat reaches
-// the answer that was kept before. A reply that the caller may not read is left out of it.
-func ProjectKeptAttempt(ctx context.Context, q Queryer, stored []byte) ([]byte, error) {
-	var kept struct {
-		model.CommentDelivery
-		MessageID string `json:"message_id"`
-	}
-	if err := json.Unmarshal(stored, &kept); err != nil {
-		return nil, fmt.Errorf("decode a kept attempt: %w", err)
-	}
-	withheld, err := AttemptsWithheld(ctx, q, cmp.Or(kept.CommentID, kept.MessageID))
-	if err != nil {
-		return nil, err
-	}
-	if !withheld {
-		read, err := withoutUnreadReply(ctx, q, kept.CommentDelivery)
-		if err != nil || read.ReplyID == kept.ReplyID {
-			return stored, err
-		}
-		var members map[string]json.RawMessage
-		if err := json.Unmarshal(stored, &members); err != nil {
-			return nil, fmt.Errorf("decode a kept attempt: %w", err)
-		}
-		members["reply_id"] = json.RawMessage("null")
-		return contracts.EncodeInStoredOrder(stored, members)
-	}
-	attempt := AttemptsAsCommitted([]model.CommentDelivery{kept.CommentDelivery})[0]
-	var committed any = attempt
-	if kept.MessageID != "" {
-		attempt.CommentID = kept.MessageID
-		committed = messageDeliveryOf(attempt)
-	}
-	body, err := json.Marshal(committed)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(RecipientJSON{Body: body, Recipients: &model.WriteRecipients{Items: []model.WriteRecipient{}, EventIDs: []int64{}}})
 }
 
 func AnswersSideQuestion(route ApiRoute) bool {

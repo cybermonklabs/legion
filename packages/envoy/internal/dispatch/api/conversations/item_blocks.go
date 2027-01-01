@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -44,7 +45,7 @@ func (s *Server) getCommentBlocks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getMessageBlocks(w http.ResponseWriter, r *http.Request) {
-	s.getCommentBlocks(w, core.AsMessageRoute(r, true))
+	s.getCommentBlocks(w, conversationkit.AsMessageRoute(r, true))
 }
 
 func (s *Server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind refs.ItemKind, who model.Actor) {

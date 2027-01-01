@@ -536,7 +536,7 @@ func TestACommandPostRecordsItsOutcome(t *testing.T) {
 // relay that did not queue fails the first, and one that queued every comment the second.
 func TestADirectPostToAnUnknownSessionIsQueuedAndReachesItOnRegister(t *testing.T) {
 	t.Parallel()
-	publisher := api.NewAgentPublishRecorder()
+	publisher := conversations.NewAgentPublishRecorder()
 	rig := testserver.NewDirectPostRigOn(t, testserver.TestServerOptions{AgentPublisher: publisher})
 	const unknown = "s-unknown"
 	text := apitest.DirectText("A direct post to a session nobody knows")
@@ -577,7 +577,7 @@ func TestADirectPostToAnUnknownSessionIsQueuedAndReachesItOnRegister(t *testing.
 // every Retry of an answer fails at the edit's mention.
 func TestTheFirstRetryOfAnAnswerOnAnIssueWaitsForAnUnknownSession(t *testing.T) {
 	t.Parallel()
-	publisher := api.NewAgentPublishRecorder()
+	publisher := conversations.NewAgentPublishRecorder()
 	rig := testserver.NewDirectPostRigOn(t, testserver.TestServerOptions{AgentPublisher: publisher})
 	answered := func(t *testing.T, session string) string {
 		root := apitest.DecodeBody[model.Message](t, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/messages",

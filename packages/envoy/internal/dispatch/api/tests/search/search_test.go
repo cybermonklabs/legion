@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -746,7 +747,7 @@ func TestSearchOnlyReturnsServerInsertedMarks(t *testing.T) {
 
 func TestMarkSnippetEscapesMarkupBeforeInjectingSearchMarks(t *testing.T) {
 	t.Parallel()
-	snippet := core.MarkSnippetForTest("<script>alert(1)</script> "+apitest.MarkStart+"astrolabe"+apitest.MarkEnd+" <mark>x</mark>", apitest.MarkStart, apitest.MarkEnd)
+	snippet := searchkit.MarkSnippetForTest("<script>alert(1)</script> "+apitest.MarkStart+"astrolabe"+apitest.MarkEnd+" <mark>x</mark>", apitest.MarkStart, apitest.MarkEnd)
 	if !strings.Contains(snippet, "&lt;script&gt;") || !strings.Contains(snippet, "&lt;mark&gt;x&lt;/mark&gt;") {
 		t.Fatalf("snippet %q did not escape user markup", snippet)
 	}

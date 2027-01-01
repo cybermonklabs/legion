@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -104,7 +106,7 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 
 			first := send(s, key, body)()
 			requireGatePassed(t, "S's request", first)
-			if again := send(s, key, body)(); core.KeyedMethodForTest(route.ApiRouteForTest) {
+			if again := send(s, key, body)(); usecases.KeyedMethodForTest(route.ApiRouteForTest) {
 				requireGatePassed(t, "S's repeat", again)
 			} else {
 				apitest.RequireDirectRefusal(t, "S's repeat of a take that no key holds", again, http.StatusConflict, "ACCEPT_ALREADY_ACCEPTED", text)
@@ -587,14 +589,14 @@ func TestTheGateOfADirectPostsAnswerIsJudgedAtItsLayer(t *testing.T) {
 				gate := testserver.GateVerdict(t, func(next http.HandlerFunc) http.HandlerFunc {
 					return api.ServerGateDeliveryAnswerForTest(rig.Served, route.ApiRouteForTest, next)
 				}, request)
-				if code := api.HandlerRefusalCodeForTest(&gate.Refusal); gate.Passed != (row.refused == "") || code != row.refused {
+				if code := requestkit.HandlerRefusalCodeForTest(&gate.Refusal); gate.Passed != (row.refused == "") || code != row.refused {
 					t.Errorf("the gate passes %t and refuses with %q, want the refusal %q", gate.Passed, code, row.refused)
 				}
 				judged, err := api.ServerJudgeDeliveryAnswerForTest(rig.Served, request.Context(), rig.Database.Pool, caller,
 					core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route.ApiRouteForTest, Path: core.StepPathForTest{"id": row.post}}), sent)
 				judge := testserver.JudgeVerdict(t, rig.Served, request, judged, err)
 				if atCall := conversations.LayerJudgementAtCallForTest(&judged); atCall != nil {
-					if gate.Passed || atCall.Code.Name() != api.HandlerRefusalCodeForTest(&gate.Refusal) {
+					if gate.Passed || atCall.Code.Name() != requestkit.HandlerRefusalCodeForTest(&gate.Refusal) {
 						t.Errorf("the judge leaves %s to the call, and the gate answers %+v", atCall.Code.Name(), gate)
 					}
 				} else if judge != gate {

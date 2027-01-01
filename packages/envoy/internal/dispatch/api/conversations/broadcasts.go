@@ -20,6 +20,7 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -115,7 +116,7 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		core.WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return
 	}
-	sessions, err := s.ResolveBroadcastSessions(r.Context(), requested)
+	sessions, err := conversationkit.Of(s.Server).ResolveBroadcastSessions(r.Context(), requested)
 	if err != nil {
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
 			s.Log().Warn("dispatch: the Envoy listener did not answer for every session a broadcast names",
@@ -166,7 +167,7 @@ func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]strin
 	if err := core.BlockBoundError(itemblocks.Check("body", body)); err != nil {
 		return nil, err
 	}
-	if !core.ValidDelivery(delivery) {
+	if !conversationkit.ValidDelivery(delivery) {
 		return nil, core.Errorf(apicode.BroadcastInput, "delivery must be one of btw, aside, steer")
 	}
 	seen := make(map[string]struct{}, len(sessionIDs))
@@ -294,7 +295,7 @@ func (s *Server) WriteBroadcast(
 		return BroadcastRead{}, nil, err
 	}
 	defer tx.Rollback(ctx)
-	if err := core.HoldRequestKeyUntilBound(ctx, tx); err != nil {
+	if err := HoldRequestKeyUntilBound(ctx, tx); err != nil {
 		return BroadcastRead{}, nil, err
 	}
 	sent := BroadcastRead{broadcast: broadcast{Author: actor, Body: body, Delivery: delivery}}
@@ -312,7 +313,7 @@ func (s *Server) WriteBroadcast(
 	created := make([]*model.Event, len(recipients))
 	var intentIDs []string
 	for position, recipient := range recipients {
-		copies[position], created[position], err = s.QueueDirectPost(ctx, tx, ledger, core.OwnDirectPost{
+		copies[position], created[position], err = conversationkit.Of(s.Server).QueueDirectPost(ctx, tx, ledger, core.OwnDirectPost{
 			Session: recipient.sessionID, Body: body, Delivery: delivery, Author: actor,
 			BroadcastID: &sent.ID, BroadcastPosition: &position, CreatedAt: sent.CreatedAt,
 			Attempt: core.AttemptDelivery{RequestedBy: &actor},
@@ -345,7 +346,7 @@ func (s *Server) WriteBroadcast(
 			SessionID: recipient.sessionID, Message: core.NewShapedMessage(core.MessageOfComment(copies[position]), false), Replies: []core.ShapedMessage{},
 		}
 	}
-	s.StoreBodyDisplayTrees(ctx, sent.ID, body)
+	conversationkit.Of(s.Server).StoreBodyDisplayTrees(ctx, sent.ID, body)
 	return sent, core.AppendedEvents(created...), nil
 }
 
@@ -533,7 +534,7 @@ func (s *Server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	if replies, err = core.ReadableReplies(ctx, s.Deps.Store.Pool, replies); err != nil {
 		return nil, err
 	}
-	posts, _, err := s.HydrateComments(ctx, s.Deps.Store.Pool, who, scopeFor, append(copies, replies...))
+	posts, _, err := conversationkit.Of(s.Server).HydrateComments(ctx, s.Deps.Store.Pool, who, scopeFor, append(copies, replies...))
 	if err != nil {
 		return nil, err
 	}
@@ -570,7 +571,7 @@ func (s *Server) readComments(ctx context.Context, query string, args ...any) ([
 	defer rows.Close()
 	comments := []model.Comment{}
 	for rows.Next() {
-		comment, err := core.ScanComment(rows)
+		comment, err := conversationkit.ScanComment(rows)
 		if err != nil {
 			return nil, err
 		}

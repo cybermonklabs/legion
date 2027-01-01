@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/roleholder"
 )
@@ -42,7 +43,7 @@ func (s *Server) createDelivery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, delivery string) {
-	s.retryCommentMention(w, core.AsMessageRoute(r, true), actor, createCommentDeliveryInput{Delivery: delivery})
+	s.retryCommentMention(w, conversationkit.AsMessageRoute(r, true), actor, createCommentDeliveryInput{Delivery: delivery})
 }
 
 const AcceptedAsUserTurn = "user_turn"
@@ -84,7 +85,7 @@ func acceptTimingOf(envoyStoredAt, pluginReceiptToAcceptMS json.RawMessage) (tim
 }
 
 func (s *Server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
-	r = core.AsMessageRoute(r, true)
+	r = conversationkit.AsMessageRoute(r, true)
 	var input AcceptDeliveryInput
 	if err := core.DecodeJSON(r, &input); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -114,7 +115,7 @@ func (s *Server) replyMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, input MessageReplyInput, followUp bool, followUpErr error) {
-	r = core.AsMessageRoute(r, true)
+	r = conversationkit.AsMessageRoute(r, true)
 	reply, err := input.CommentReply(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -125,7 +126,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 
 // commentReply is the reply to the comment that message is stored as, on the attempt of its recipient.
 func (input MessageReplyInput) CommentReply(ctx context.Context, q core.Queryer, message string) (CommentReplyInput, error) {
-	if err := core.ReplyQuoteRefusal(apicode.InvalidMessage, "in_reply_to_block", input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
+	if err := conversationkit.ReplyQuoteRefusal(apicode.InvalidMessage, "in_reply_to_block", input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
 		return CommentReplyInput{}, err
 	}
 	target, err := core.MessageMention(ctx, q, message)

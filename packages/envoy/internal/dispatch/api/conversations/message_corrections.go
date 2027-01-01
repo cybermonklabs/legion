@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -14,7 +15,7 @@ type EditMessageInput struct {
 }
 
 func (s *Server) editMessage(w http.ResponseWriter, r *http.Request) {
-	r = core.AsMessageRoute(r, false)
+	r = conversationkit.AsMessageRoute(r, false)
 	if s.RefusedDirectPostWrite(w, r) || !core.RequireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return
 	}
@@ -23,7 +24,7 @@ func (s *Server) editMessage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	actor, ok := s.CorrectionActor(w, r, input.Actor)
+	actor, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -35,7 +36,7 @@ func (s *Server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 }
 
 func (s *Server) deleteMessage(w http.ResponseWriter, r *http.Request) {
-	r = core.AsMessageRoute(r, false)
+	r = conversationkit.AsMessageRoute(r, false)
 	if s.RefusedDirectPostWrite(w, r) || !core.RequireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return
 	}
@@ -43,7 +44,7 @@ func (s *Server) deleteMessage(w http.ResponseWriter, r *http.Request) {
 	if !s.DecodeOptionalJSON(w, r, &input) {
 		return
 	}
-	actor, ok := s.CorrectionActor(w, r, input.Actor)
+	actor, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
