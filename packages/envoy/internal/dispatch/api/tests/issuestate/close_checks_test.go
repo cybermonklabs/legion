@@ -1410,8 +1410,10 @@ func TestACloseSnapshotThatLacksAFactAnswersItNotKnown(t *testing.T) {
 			t.Errorf("the read recorded misses %+v, want the one landing set", (*core.CloseMissesKeysForTest(core.ViewFactsMissesForTest(facts))))
 		}
 		reader := core.NewReaderForTest(core.NoCommitNamedForTest, lacking(), map[string]core.RepositoryAnswerForTest{})
-		if _, state := core.ComparisonReaderLandingOfForTest(reader, t.Context(), apitest.CloseCheckRepo, branch, apitest.HeadCommit); state != core.MergeUnknownForTest {
-			t.Errorf("the landing on a branch whose set no statement read is %v, want not known (%v)", state, core.MergeUnknownForTest)
+		merged := delivery.MergedPullRequest{Repo: apitest.CloseCheckRepo, Number: 71, BaseRef: branch, MergeCommitSHA: apitest.HeadCommit}
+		landing := core.AfterMergeSelectionMergeOfForTest(core.ComparisonReaderNewestAfterMergeForTest(reader, t.Context(), apitest.CloseCheckRepo, "main", []delivery.MergedPullRequest{merged}))
+		if want := *core.NewMergeAnswerForTest(core.MergeAnswerFieldsForTest{State: core.MergeUnknownForTest}); landing != want {
+			t.Errorf("the landing on a branch whose set no statement read is %v, want not known (%v)", landing, want)
 		}
 	})
 	t.Run("another issue's facts and the newest head", func(t *testing.T) {

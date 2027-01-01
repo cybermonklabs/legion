@@ -269,7 +269,7 @@ type CommitPullsAnswerFieldsForTest struct {
 
 func CommitPullsAnswerPullsForTest(v *commitPullsAnswer) delivery.CommitPulls { return v.pulls }
 
-var ComparisonReaderLandingOfForTest = (*ComparisonReader).landingOf
+var ComparisonReaderNewestAfterMergeForTest = (*ComparisonReader).newestAfterMerge
 
 type ComponentsScanForTest = ComponentsScan
 
