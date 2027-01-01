@@ -313,7 +313,12 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-persons-token-proving-one-session"
 	rig.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
-	proved, err := testserver.CheckCaller(rig.Served, caller.Presenting(t, http.MethodPost, "/api/v2/me/capability-checks", token, nil))
+	request := caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)
+	actor, human, err := api.ServerOptionalActorForTest(rig.Served, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proved, err := api.ServerCallerOfForTest(rig.Served, core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor, Human: human})))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +363,7 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 							SentPath: target, Body: data,
 						})
 						decoded, err := api.ServerJudgeV2BodyForTest(rig.Served, t.Context(), rig.Database.Pool, proved, step, data)
-						if err != nil || api.LayerJudgementInputRefusalForTest(&decoded) != nil {
+						if err != nil || api.LayerJudgementRefusalForTest(&decoded) != nil {
 							t.Fatalf("decode the mark's body: %+v, %v", decoded, err)
 						}
 						judged, err := api.ServerJudgeV2AuthoritiesForTest(rig.Served, t.Context(), rig.Database.Pool, proved, step, data)

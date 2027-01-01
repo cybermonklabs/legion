@@ -23,7 +23,7 @@ func TestTheConversationReadSaysWhoMayWriteAsTheWriteItselfAnswers(t *testing.T)
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := testserver.NewWriteServingRig(t, testserver.TestServerOptions{
 		Store: storetest.OpenFilled(t, testserver.WriteFixture(t)), Oidc: issuer.Verifier(t),
-	}, true, apitest.ServeDelegationForTest)
+	}, apitest.ServeDelegationForTest)
 	classes := testserver.CredentialClasses(t, issuer, asof.CutAt(apitest.DatabaseClock(t, rig.Database).Add(-time.Hour)), rig)
 	send := func(class apitest.CredentialClass, method, path string, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()

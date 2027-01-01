@@ -835,29 +835,6 @@ func TestAClearOfTheParentAnswersAsWithNoParentWhereItsWriterDoesNotSeeIt(t *tes
 	}
 }
 
-func TestTheCheckOfAClearAnswersAsWithNoParentWhereItsCallerDoesNotSeeIt(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
-	above := rig.Issue(t, apitest.PrivateTestProject, "Above a checked issue", nil)
-	below := rig.Issue(t, apitest.BrokerTestProject, "Checked below a private issue", map[string]any{"parent": above})
-	alone := rig.Issue(t, apitest.BrokerTestProject, "Checked with no parent", nil)
-	blocker := rig.Issue(t, apitest.BrokerTestProject, "Waited for", nil)
-	rig.MakePrivate(t)
-	patch := testserver.IntrospectionRoute(t, api.ServerRoutesForTest(rig.Served), "PATCH /api/v2/issues/{key}")
-	outsider := apitest.CredentialClass{Name: "a person who is not on the list", Request: func(t *testing.T, method, path string, body any) *http.Request {
-		return apitest.NewDispatchRequest(t, method, path, body, apitest.UnlistedPerson)
-	}}
-	for _, key := range []string{below, alone} {
-		advice := testserver.DirectStepAdvice(t, rig.BrokerTokenRig, outsider, *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
-			Route: &patch, Path: "/api/v2/issues/" + key, Values: core.StepPathForTest{"key": key}, Body: []byte(`{"parent":null,"blocked_by":["` + blocker + `"]}`),
-		}))
-		if advice.Step.Verdict != "at-call" || advice.Step.Reason != "RULE_AT_CALL" || strings.Contains(advice.Raw, above) {
-			t.Errorf("the check of a null parent beside a blocker for %s answers %s, want a rule that the call itself judges and no word of %s", key, advice.Raw, above)
-		}
-	}
-}
-
 func TestAParentSetWhileAClearOfItWaitsIsNotRemoved(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})

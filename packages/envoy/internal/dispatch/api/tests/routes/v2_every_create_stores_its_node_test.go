@@ -196,7 +196,6 @@ var v2CreateCalls = map[string]createCall{
 	"POST /api/v2/session-moves":                                       {postCall: noObject},
 	"POST /api/v2/session-moves/assign":                                {postCall: noObject},
 	"POST /api/v2/session-moves/consume":                               {postCall: noObject},
-	"POST /api/v2/me/capability-checks":                                {postCall: noObject},
 	"POST /api/v2/projects/{key}/legion-outages": {
 		postCall: postCall{succeeds: true, body: map[string]any{
 			"action": "join", "item": 1, "effect": 1, "kind": "step",
