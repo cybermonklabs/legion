@@ -106,12 +106,16 @@ export function panelRun(): PanelRun | undefined {
   return state.open ? shows : undefined;
 }
 
-export function resumePanel(): void {
+export function resumePanel(login: string): void {
   if (resumed) return;
   resumed = true;
   const storage = pageStorage();
   const kept = storage === undefined ? undefined : readEntry(storage, STORED);
   if (!storedShape(kept)) return;
+  if (kept.run !== undefined && kept.run.login !== login) {
+    removeEntry(storage, STORED);
+    return;
+  }
   const run = kept.run;
   shows = run;
   told({

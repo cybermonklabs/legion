@@ -23,6 +23,7 @@ import {
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
 import { APPROVAL_KEPT } from "../plan-card/result-words";
 import type { RunContext } from "../plan-card/run-api";
+import { keptRun } from "../plan-card/run-store";
 import type { RunLevel } from "../run-states";
 import { askInPanel, keepAtSide, panelState } from "./panel-store";
 
@@ -182,6 +183,56 @@ test("words typed in the panel while its run works wait in a bubble and go when 
       expect.objectContaining({ continues: "run-1", words: "and who owns it?" }),
     ]);
     expect(panel().querySelector("[data-queued-words]")).toBeNull();
+  } finally {
+    shell.restore();
+  }
+});
+
+async function wordsWaitAtTheSide(shell: Shell): Promise<void> {
+  await askAtTheSide();
+  await followUp(shell, "and who owns it?");
+  expect(panel().querySelector("[data-queued-words]")?.textContent).toContain("and who owns it?");
+}
+
+async function firstRunBackAtTheSide(shell: Shell): Promise<void> {
+  const kept = keptRun("run-1");
+  expect(kept?.draft).toBe("and who owns it?");
+  if (kept !== undefined) act(() => keepAtSide(kept));
+  await flush();
+  expect(panelBox().value).toBe("and who owns it?");
+  expect(panel().querySelector("[data-queued-words]")).toBeNull();
+  await answered(shell, "run-1", "Two are open.");
+  await flush();
+  expect(startsSent(shell).filter((one) => Reflect.get(one as object, "continues"))).toEqual([]);
+  expect(panelBox().value).toBe("and who owns it?");
+}
+
+for (const [way, leave] of [
+  ["New", "New conversation"],
+  ["Close", "Close the panel"],
+] as const) {
+  test(`${way} while words wait for the run's end sends nothing and keeps them in that conversation's box`, async () => {
+    const shell = openShell();
+    try {
+      await wordsWaitAtTheSide(shell);
+      await shell.user.click(within(panel()).getByRole("button", { name: leave }));
+      await flush();
+      await firstRunBackAtTheSide(shell);
+    } finally {
+      shell.restore();
+    }
+  });
+}
+
+test("a new question given to the panel while words wait keeps them in the first conversation's box", async () => {
+  const shell = openShell();
+  try {
+    await wordsWaitAtTheSide(shell);
+    await askAtTheSide("what is open on DEMO-2");
+    await flush();
+    expect(startsSent(shell)).toHaveLength(2);
+    expect(panelBox().value).toBe("");
+    await firstRunBackAtTheSide(shell);
   } finally {
     shell.restore();
   }
@@ -386,7 +437,7 @@ test("widening keeps the conversation and the words not yet sent", async () => {
 });
 
 test("the panel is no modal dialog, so the page beside it stays usable", async () => {
-  const shell = openShell();
+  const shell = openShell({ bar: false });
   try {
     await askAtTheSide();
     expect(panel().getAttribute("aria-modal")).toBeNull();
@@ -442,7 +493,7 @@ async function toAnotherPage(shell: Shell): Promise<void> {
 }
 
 test("words that wait for a run's end go with the page they were typed on, not the page open when they leave", async () => {
-  const shell = openShell();
+  const shell = openShell({ bar: false });
   try {
     await askAtTheSide();
     await followUp(shell, "set this issue to P1");
@@ -462,7 +513,7 @@ test("words that wait for a run's end go with the page they were typed on, not t
 });
 
 test("waiting words from two pages go as two follow-ups in the order typed, each with its page, the later after the earlier's run", async () => {
-  const shell = openShell();
+  const shell = openShell({ bar: false });
   try {
     await askAtTheSide();
     await followUp(shell, "set this issue to P1");
@@ -492,7 +543,7 @@ async function waitOnTwoPages(shell: Shell): Promise<void> {
 }
 
 test("when the stop before the waiting words fails, every waiting line comes back to the box", async () => {
-  const shell = openShell();
+  const shell = openShell({ bar: false });
   try {
     await waitOnTwoPages(shell);
     shell.answers.set("PUT /api/v2/going-runs/run-1/state", () => {
@@ -508,7 +559,7 @@ test("when the stop before the waiting words fails, every waiting line comes bac
 });
 
 test("waiting lines of another page outlive a failed start of the line before them and go after its Try again", async () => {
-  const shell = openShell();
+  const shell = openShell({ bar: false });
   try {
     await waitOnTwoPages(shell);
     const makes = shell.answers.get("POST /api/v2/going-runs");
@@ -533,7 +584,7 @@ test("waiting lines of another page outlive a failed start of the line before th
 });
 
 test("after a failed start, Try again keeps the page it was sent from, and new words go with the page open when they are typed", async () => {
-  const shell = openShell();
+  const shell = openShell({ bar: false });
   try {
     shell.answers.set("POST /api/v2/going-runs", () => {
       throw new ApiError(500, { code: "INTERNAL", error: "down" });
@@ -552,7 +603,7 @@ test("after a failed start, Try again keeps the page it was sent from, and new w
 });
 
 test("Continue after a Stop of a waiting line's start that had no run yet keeps the later page's line waiting", async () => {
-  const shell = openShell();
+  const shell = openShell({ bar: false });
   try {
     await waitOnTwoPages(shell);
     const makes = shell.answers.get("POST /api/v2/going-runs");
@@ -638,12 +689,13 @@ test("once Dispatch no longer shows the conversation's runs, the panel's title n
   }
 });
 
-test("Close leaves the page with no panel", async () => {
+test("Close leaves the page with no panel and puts the focus on the page, as Esc does", async () => {
   const shell = openShell();
   try {
     await askAtTheSide();
     await shell.user.click(screen.getByRole("button", { name: "Close the panel" }));
     expect(screen.queryByTestId("going-side-panel")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("page"));
   } finally {
     shell.restore();
   }
@@ -1227,6 +1279,49 @@ test("growth while the view shows the end of the conversation draws no New reply
   }
 });
 
+test("a person who scrolls back to the end of the conversation loses New reply, and the view follows the new output again", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const shape: Resizable = { above: 800, high: 600, reach: 2000, wide: 400 };
+  const restore = resizableView(shape);
+  const scrollTo = async (view: HTMLElement, top: number) => {
+    view.scrollTop = top;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+  };
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    await scrollTo(view, 200);
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(screen.getByRole("button", { name: "New reply" })).toBeTruthy();
+    await scrollTo(view, 2000);
+    expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+    shape.reach = 2600;
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest." });
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(view.scrollTop).toBe(2600);
+    expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+    await scrollTo(view, 200);
+    await act(async () => {
+      resizes.grow();
+    });
+    await shell.user.click(screen.getByRole("button", { name: "New reply" }));
+    expect(view.scrollTop).toBe(800);
+  } finally {
+    restore();
+    resizes.restore();
+    shell.restore();
+  }
+});
+
 test("New reply over a waiting plan stands above the plan's foot, so it covers none of its words", async () => {
   const shell = openShell();
   const resizes = holdResizes();
@@ -1484,6 +1579,31 @@ test("after a reload the panel's conversation opens in the panel, not in a bar o
     const bar = screen.getByRole("dialog", { name: "Search" });
     expect(within(bar).queryByTestId("plan-run")).toBeNull();
     expect(searchBox().value).toBe("");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("after a reload as another person the panel stays closed and forgets the earlier person's conversation", async () => {
+  const first = openShell();
+  let stored: ReadonlyMap<string, string> = new Map();
+  try {
+    await askAtTheSide();
+    await answered(first, "run-1", "Two are open.");
+    stored = storedTab();
+  } finally {
+    first.restore();
+  }
+  const earlier = stored.get("dispatch.going-panel") ?? "";
+  expect(earlier).toContain(ASKER);
+  const shell = openShell({
+    saved: [changeRun({ id: "run-1", line: "ask", state: "done", words: ASKED })],
+    tab: new Map([["dispatch.going-panel", earlier.replaceAll(ASKER, "bo@example.com")]]),
+  });
+  try {
+    await flush();
+    expect(screen.queryByTestId("going-side-panel")).toBeNull();
+    expect(window.sessionStorage.getItem("dispatch.going-panel")).toBeNull();
   } finally {
     shell.restore();
   }

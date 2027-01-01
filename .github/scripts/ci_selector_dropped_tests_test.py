@@ -1,3 +1,4 @@
+"""The tests that a rule of the selector names for a change, and a change that removes, renames or shrinks one of them."""
 import json
 import unittest
 
@@ -160,24 +161,28 @@ class DroppedRequiredTest(RequiredFixture):
 
     def test_a_change_of_an_api_package_takes_the_larger_tests_of_its_subject_in_a_larger_run_alone(self):
         api = 'packages/envoy/internal/dispatch/api'
-        rules = {f'{api}/tests/conversations': [['go_test', 'conversations_test', []]],
-                 f'{api}/tests/routes': [['go_test', 'no_database_test', []], ['go_test', 'routes_test', []]],
-                 f'{api}/tests/issues': [['go_test', 'issue_key_census_test', []]]}
-        for package in (*rules, f'{api}/conversations', f'{api}/core'):
+        names = ('conversations', 'issuelists', 'issues', 'issuestate', 'projects', 'routes')
+        rules = {f'{api}/tests/{name}': [['go_test', f'{name}_test', []]] for name in names}
+        rules[f'{api}/tests/issues'].append(['go_test', 'issue_key_census_test', []])
+        rules[f'{api}/tests/routes'].append(['go_test', 'no_database_test', []])
+        cases = {'conversations': ['conversations'], 'core': ['routes'],
+                 'issues/issuekit': ['issuelists', 'issues', 'issuestate', 'projects']}
+        for package in (*rules, *(f'{api}/{package}' for package in cases)):
             self.write(package + '/BUILD.bazel')
         self.query_bazel(rules)
         self.base = self.commit()
         heads = {}
-        for package, tests in (('conversations', 'conversations'), ('core', 'routes')):
+        for package in cases:
             self.git('checkout', '-q', '--detach', self.base)
             self.write(f'{api}/{package}/route.go')
-            heads[self.commit()] = f'//{api}/tests/{tests}:{tests}_test'
+            heads[package] = self.commit()
         self.comparison('')
-        for head, label in heads.items():
-            with self.subTest(label=label):
-                self.git('checkout', '-q', '--detach', head)
-                self.assertIn(label, self.select(head, mode=('larger',)).stdout.splitlines())
-                self.assertNotIn(label, self.select(head).stdout.splitlines())
+        for package, tests in cases.items():
+            for mode, expected in (('larger', tests), ('required', []), ('medium', [])):
+                with self.subTest(package=package, mode=mode):
+                    self.git('checkout', '-q', '--detach', heads[package])
+                    labels = self.select(heads[package], mode=(mode,)).stdout.splitlines()
+                    self.assertEqual(expected, [name for name in names if f'//{api}/tests/{name}:{name}_test' in labels])
 
     def test_a_census_part_that_bazel_does_not_list_fails_the_selection(self):
         api = 'packages/envoy/internal/dispatch/api'

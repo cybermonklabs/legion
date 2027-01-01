@@ -13,7 +13,7 @@ import (
 
 func TestEveryNodeKindTheGraphAnswersHasARuleForWhatAnAnswerIsMadeFrom(t *testing.T) {
 	t.Parallel()
-	kinds := refs.ResolvableKinds()
+	kinds := slices.DeleteFunc(refs.VisibilityKinds(), func(kind string) bool { return !refs.ResolvesNodeKind(kind) })
 	if len(kinds) == 0 {
 		t.Fatal("the graph answers no node kind, so this census read nothing")
 	}

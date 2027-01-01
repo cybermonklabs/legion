@@ -234,6 +234,10 @@ export function leavePageSelection(at: string): void {
   if (heldSelection !== undefined && heldSelection.at !== at) holdSelection(undefined);
 }
 
+export function forgetHeldSelection(): void {
+  holdSelection(undefined);
+}
+
 export function readHeldSelection(): HeldSelection | undefined {
   return heldSelection;
 }

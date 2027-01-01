@@ -213,6 +213,28 @@ func TestAStopDuringACallsWriteKeepsWhatTheWriteMadeAndItsUndo(t *testing.T) {
 			if stops.Load() == 0 {
 				t.Fatal("control: the call reached no write route, so the run was never stopped during its write")
 			}
+			if when == "before_the_write" {
+				landings, err := goingplan.Landings(t.Context(), c.W.Db.Pool, c.Id)
+				if made := c.Comments(t, words); made != 0 || err != nil || len(landings) != 0 {
+					t.Fatalf("the call stopped before its write made %d comments and kept %+v (%v), want none: the run stopped at once", made, landings, err)
+				}
+				res := apitest.DispatchRequest(t, c.W.Alice, http.MethodGet, c.Path, nil, "")
+				apitest.RequireCommandStatus(t, "read the stopped run", res, http.StatusOK)
+				run, row := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res), c.W.ReadPlan(t, c.Path).Rows[0]
+				if run.Undoable || row.State == "done" || row.OutcomeUnknown {
+					t.Fatalf("the run stopped before its write offers Undo %t and reads its row %s (outcome unknown %t, %q), want no Undo and the row left for Continue as not made",
+						run.Undoable, row.State, row.OutcomeUnknown, row.Reason)
+				}
+				path, carried := continueCommandRun(t, c.W, c.Id)
+				if carried.Rows[0].OutcomeUnknown {
+					t.Fatal("the Continue carried the refused row as one whose change may have been made, want it as not made")
+				}
+				approveAndCarryOut(t, c.W, path, carried)
+				if made, row := c.Comments(t, words), c.W.ReadPlan(t, path).Rows[0]; made != 1 || row.State != "done" {
+					t.Fatalf("the Continue of the refused row made %d comments and reads it %s (%q), want one comment and the row done", made, row.State, row.Reason)
+				}
+				return
+			}
 			if made := c.Comments(t, words); made != 1 {
 				t.Fatalf("the call stopped %s made %d comments, want the one it wrote", when, made)
 			}

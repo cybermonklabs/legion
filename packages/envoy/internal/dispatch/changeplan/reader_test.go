@@ -1,6 +1,7 @@
 package changeplan_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"maps"
 	"slices"
@@ -115,46 +116,63 @@ func TestAMessageThatTheWordsSendToSeveralSessionsAsksWhichOne(t *testing.T) {
 	}
 }
 
-func TestTheOnlyCommentIsNotDeletedWhenTheWordsMeanAnother(t *testing.T) {
+func TestTheOnlyRecordIsNotTakenWhenTheWordsMeanAnother(t *testing.T) {
 	t.Parallel()
 	catalogue := realCatalogue(t)
-	operation, held := catalogue.Named("DELETE /api/v2/comments/{id}")
-	if !held {
-		t.Fatal("the catalogue holds no DELETE /api/v2/comments/{id}")
+	const (
+		deleteComment  = "DELETE /api/v2/comments/{id}"
+		resolveComment = "PUT /api/v2/comments/{id}/state state=resolved"
+		withdrawAsk    = "PUT /api/v2/asks/{id}/state state=retracted"
+		resolveAsk     = "PUT /api/v2/asks/{id}/state state=resolved"
+	)
+	reads := map[string]string{
+		"/api/v2/issues/DEMO-9/comments": `{"items":[{"id":"c1","author":"ben@example.com","created_at":"2026-12-30T10:02:00Z",` +
+			`"body":"The spec is ready for review. I moved the limits into their own section."}],"total":1}`,
+		"/api/v2/issues/DEMO-9/asks": `{"items":[{"id":"a1","question":"May we drop the legacy export in the next release?","state":"open"}],"total":1}`,
 	}
-	reads := map[string]string{"/api/v2/issues/DEMO-9/comments": `{"items":[{"id":"c1","author":"ben@example.com","created_at":"2026-12-30T10:02:00Z",` +
-		`"body":"The spec is ready for review. I moved the limits into their own section."}],"total":1}`}
 	for _, tc := range []struct {
 		words         string
 		chosen        map[string]float64
 		fits          float64
 		named         bool
 		deletesTheOne bool
+		operation     string
 	}{
-		{"remove the comment about the login timeout", map[string]float64{"unnamed": 0.64, "none": 0.35, "c1": 0.01}, 0.10, true, false},
-		{"delete ana's comment", map[string]float64{"none": 0.56, "unnamed": 0.40, "c1": 0.04}, 0.06, true, false},
-		{"delete the reviewer's comment", map[string]float64{"none": 0.79, "c1": 0.21}, 0.62, true, false},
-		{"delete the reviewer's comment", map[string]float64{"c1": 0.90, "none": 0.10}, 0.62, true, false},
-		{"delete the comment that ana wrote", map[string]float64{"none": 0.70, "c1": 0.30}, 0.03, true, false},
-		{"delete the comment", map[string]float64{"none": 0.87, "c1": 0.13}, 0.10, false, true},
-		{"delete it", map[string]float64{"none": 0.87, "c1": 0.13}, 0.20, false, true},
-		{"delete ben's comment", map[string]float64{"none": 0.89, "c1": 0.11}, 0.77, true, true},
-		{"delete the comment saying the spec is ready", map[string]float64{"c1": 0.96, "none": 0.04}, 0.89, true, true},
-		{"delete the comment, the one about the login timeout", map[string]float64{"none": 0.90, "c1": 0.10}, 0.10, true, false},
-		{"delete the comment - the one ana wrote", map[string]float64{"none": 0.90, "c1": 0.10}, 0.05, true, false},
-		{"delete the comment: the one about the budget", map[string]float64{"none": 0.90, "c1": 0.10}, 0.08, true, false},
+		{"remove the comment about the login timeout", map[string]float64{"unnamed": 0.64, "none": 0.35, "c1": 0.01}, 0.10, true, false, ""},
+		{"delete ana's comment", map[string]float64{"none": 0.56, "unnamed": 0.40, "c1": 0.04}, 0.06, true, false, ""},
+		{"delete the reviewer's comment", map[string]float64{"none": 0.79, "c1": 0.21}, 0.62, true, false, ""},
+		{"delete the reviewer's comment", map[string]float64{"c1": 0.90, "none": 0.10}, 0.62, true, false, ""},
+		{"delete the comment that ana wrote", map[string]float64{"none": 0.70, "c1": 0.30}, 0.03, true, false, ""},
+		{"delete the comment", map[string]float64{"none": 0.87, "c1": 0.13}, 0.10, false, true, ""},
+		{"delete it", map[string]float64{"none": 0.87, "c1": 0.13}, 0.20, false, true, ""},
+		{"delete ben's comment", map[string]float64{"none": 0.89, "c1": 0.11}, 0.77, true, true, ""},
+		{"delete the comment saying the spec is ready", map[string]float64{"c1": 0.96, "none": 0.04}, 0.89, true, true, ""},
+		{"delete the comment, the one about the login timeout", map[string]float64{"none": 0.90, "c1": 0.10}, 0.10, true, false, ""},
+		{"delete the comment - the one ana wrote", map[string]float64{"none": 0.90, "c1": 0.10}, 0.05, true, false, ""},
+		{"delete the comment: the one about the budget", map[string]float64{"none": 0.90, "c1": 0.10}, 0.08, true, false, ""},
+		{"tell the planner we ship Friday, and delete the comment, the one about the login timeout", map[string]float64{"none": 0.90, "c1": 0.10}, 0.10, true, false, ""},
+		{"add that we ship Friday to the plan, and delete the comment: the one about the login timeout", map[string]float64{"none": 0.90, "c1": 0.10}, 0.10, true, false, ""},
+		{"tell the planner we ship Friday, and delete the comment", map[string]float64{"none": 0.87, "c1": 0.13}, 0.10, false, true, ""},
+		{"tell the planner we ship Friday, and withdraw the ask, the one about the launch date", map[string]float64{"none": 0.90, "a1": 0.10}, 0.10, true, false, withdrawAsk},
+		{"tell the planner we ship Friday, and resolve the comment, the one about the login timeout", map[string]float64{"none": 0.90, "c1": 0.10}, 0.10, true, false, resolveComment},
+		{"tell the planner we ship Friday, and resolve the ask, the one about the launch date", map[string]float64{"none": 0.90, "a1": 0.10}, 0.10, true, false, resolveAsk},
 	} {
+		name := cmp.Or(tc.operation, deleteComment)
+		operation, held := catalogue.Named(name)
+		if !held {
+			t.Fatalf("the catalogue holds no %s", name)
+		}
 		request := changeplan.Request{Words: tc.words, Page: going.Page{Issue: "DEMO-9", Project: "DEMO", Path: "/issues/DEMO-9"}}
 		got, asked := changeplan.FilledAnsweredForTest(t, catalogue, operation, request, reads, map[string]map[string]float64{"path:id": tc.chosen},
 			map[string]float64{"fits:path:id": tc.fits})
 		switch {
 		case tc.deletesTheOne && !slices.Equal(got, []string{"DELETE comments/c1"}):
 			t.Errorf("%q: plan = %s, want the only comment, DELETE comments/c1", tc.words, got)
-		case !tc.deletesTheOne && (len(got) != 1 || strings.HasPrefix(got[0], "DELETE") || !strings.Contains(got[0], "?")):
-			t.Errorf("%q describes another comment than the only one: plan = %s, want a question and no row", tc.words, got)
+		case !tc.deletesTheOne && (len(got) != 1 || strings.HasPrefix(got[0], operation.Method) || !strings.Contains(got[0], "?")):
+			t.Errorf("%q describes another record than the only one: plan = %s, want a question and no %s row", tc.words, got, name)
 		}
 		if fits := slices.Contains(asked, "fits:path:id"); fits != tc.named {
-			t.Errorf("%q: asked the fits question %v, want it only where the words name something of the comment", tc.words, fits)
+			t.Errorf("%q: asked the fits question %v, want it only where the words name something of the record", tc.words, fits)
 		}
 	}
 }

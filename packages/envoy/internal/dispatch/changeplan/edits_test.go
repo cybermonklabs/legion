@@ -116,6 +116,21 @@ func TestADirectEditByOpsHoldsEachBlockItReadToTheTokenItRead(t *testing.T) {
 	}
 }
 
+func TestADirectEditByOpsOverAReadWithNoBlockTokensHoldsTheDocumentToItsToken(t *testing.T) {
+	t.Parallel()
+	source := hearing(documented(specEntry), "")
+	source.reads["/api/v2/artifacts/a-spec"] = `{"id":"a-spec","issue_key":"DEMO-7","slug":"spec","name":"spec.md","kind":"doc","markdown":` +
+		quotedJSON(specMarkdown) + `,"token":"token-of-the-document","blocks":` + rangesOf(specMarkdown) + `}`
+	source.scores = map[string]float64{"edit:direct": 0.95}
+	source.odds = map[string]map[string]float64{"edit:direct": {"direct": 0.96, none: 0.03, "suggest": 0.01}}
+	_, got := plannedListed(t, source, Request{Words: "Edit the spec of DEMO-7 directly, no suggestion: add this sentence at its end: “" + columnSentence + "”",
+		Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
+	guard := `"precondition":{"document":"token-of-the-document"}`
+	if len(got) != 1 || !strings.HasPrefix(got[0], "POST artifacts/a-spec/edits ") || !strings.Contains(got[0], guard) {
+		t.Fatalf("plan = %s, want one edit by ops that holds %s", got, guard)
+	}
+}
+
 func TestEachPlaceOfASuggestionIsARowAndADirectEditOfThemIsOne(t *testing.T) {
 	t.Parallel()
 	written := `{"blocks":{"2":"The board shows its columns.","4":"Quick to read."},"summary":"Rewords two sentences."}`

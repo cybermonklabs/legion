@@ -226,7 +226,6 @@ var sightWriteParts = map[string]int{
 	"DELETE /api/v2/asks/{id}/followers/{session_id}":                        2,
 	"PUT /api/v1/asks/{id}/followers/{session_id}":                           2,
 	"PUT /api/v2/asks/{id}/followers/{session_id}":                           2,
-	"POST /api/v1/asks/{id}/instructed-rewrites":                             2,
 	"POST /api/v2/asks/{id}/instructed-rewrites":                             2,
 	"POST /api/v1/asks/{id}/resolve":                                         2,
 	"PUT /api/v2/asks/{id}/rewrite":                                          2,
@@ -409,6 +408,7 @@ var sightWriteParts = map[string]int{
 }
 
 var sightUnsentWrites = map[string]string{
+	"PATCH /api/v2/agents/{session_id}":                                                                                 "the session itself alone, and its answer is the session's own count and reason, no project's row; every person and every other session is refused",
 	"DELETE /api/v2/credential-grants/{id}":                                                                             "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-grants/{id}/revoke":                                                                        "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-requests/machine-lookup":                                                                   "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",

@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -229,12 +228,6 @@ func DeliveryLiveEncodedKindForTest(v *deliveryLiveEncoded) string { return v.ki
 
 var DeliveryLiveKindsForTest = DeliveryLiveKinds
 
-type DeliveryLiveSpecFieldsForTest struct {
-	Issue   string
-	Kind    string
-	Project string
-}
-
 func DeliveryLiveSpecKeyForTest(v *deliveryLiveSpec) string { return v.key }
 
 func DeliveryLiveSpecKindForTest(v *deliveryLiveSpec) string { return v.kind }
@@ -314,17 +307,13 @@ type HeldRequestKeyFieldsForTest struct {
 	Status   *int
 }
 
-func HubGenerationChangeForTest(v *hubGeneration) *delivery.ChangeCursor { return &v.change }
-
 func HubGenerationInboxForTest(v *hubGeneration) *hubInbox { return v.inbox }
 
 func HubGenerationViewsForTest(v *hubGeneration) map[string]*deliveryView { return v.views }
 
-func HubHeardChangesForTest(v *hubHeard) *bool { return &v.changes }
-
 func HubHeardConnectedForTest(v *hubHeard) bool { return v.connected }
 
-func HubHeardEventsForTest(v *hubHeard) *bool { return &v.events }
+func HubHeardEventsForTest(v *hubHeard) bool { return v.events }
 
 func HubInboxHeardForTest(v *hubInbox) *hubHeard { return &v.heard }
 
@@ -467,10 +456,6 @@ func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
 
 func NewCheckStatesScheduleForTest(f CheckStatesScheduleFieldsForTest) *CheckStatesSchedule {
 	return &CheckStatesSchedule{Batch: f.Batch, MinGap: f.MinGap, Part: f.Part, Retry: f.Retry, RetryMax: f.RetryMax, Rounds: f.Rounds}
-}
-
-func NewDeliveryLiveSpecForTest(f DeliveryLiveSpecFieldsForTest) *deliveryLiveSpec {
-	return &deliveryLiveSpec{issue: f.Issue, kind: f.Kind, project: f.Project}
 }
 
 func NewGoingGrantForTest(f GoingGrantFieldsForTest) *GoingGrant {

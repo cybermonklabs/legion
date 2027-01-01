@@ -1,7 +1,7 @@
-import { runRefreshTargets } from "../features/going/plan-card/run-reads";
+import type { DispatchEvent } from "@legion/contracts";
 import { boardRefreshTargets } from "./board-refresh";
 import type { RefreshTarget } from "./query-refresh";
-import type { DispatchEvent } from "./types";
+import { runRefreshTargets } from "./run-refresh";
 
 type PageReadRefresh = (event: DispatchEvent, viewer: string | undefined) => RefreshTarget[];
 

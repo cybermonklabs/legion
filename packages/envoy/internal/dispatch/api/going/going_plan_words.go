@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -246,28 +248,39 @@ const goingRunMentionedNames = `select coalesce(string_agg(distinct named[1], ' 
 	where this.id = $1::uuid`
 
 func goingNamesIn(text string) []string {
-	names := append(goingWordsKey.FindAllString(text, -1), goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(text, " "), -1)...)
+	var names []string
+	for start := 0; start < len(text); {
+		if goingNamesApart(text[start]) {
+			start++
+			continue
+		}
+		end, capitals := start+1, false
+		for end < len(text) && !goingNamesApart(text[end]) {
+			capitals = capitals || goingCapital(text[end-1]) && (goingCapital(text[end]) || '0' <= text[end] && text[end] <= '9')
+			end++
+		}
+		if capitals {
+			part := text[start:end]
+			names = append(names, goingWordsKey.FindAllString(part, -1)...)
+			names = append(names, goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(part, " "), -1)...)
+		}
+		start = end
+	}
 	slices.Sort(names)
 	return slices.Compact(names)
 }
 
+func goingNamesApart(b byte) bool {
+	return b < utf8.RuneSelf && b != '-' && b != '_' && !goingCapital(b) && !('a' <= b && b <= 'z') && !('0' <= b && b <= '9')
+}
+
+func goingCapital(b byte) bool {
+	return 'A' <= b && b <= 'Z'
+}
+
 func goingAnswerWords(answer []byte) string {
-	decoder := json.NewDecoder(bytes.NewReader(answer))
-	var words []string
-	for {
-		token, err := decoder.Token()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			words = append(words, string(answer))
-			break
-		}
-		if word, isText := token.(string); isText {
-			words = append(words, word)
-		}
-	}
-	return strings.Join(words, "\n")
+	words, _ := goingAnswerRead(answer, false)
+	return words
 }
 
 var goingAnswerText = map[string]bool{"title": true, "name": true, "body": true, "question": true, "snippet": true,
@@ -288,24 +301,30 @@ var goingProseFields = func() map[string]bool {
 const goingProjectList = "/api/v2/projects"
 
 func goingNameWhole(value string) bool {
-	return value != "" && (text.IsIssueKey(value) || goingWordsProject.FindString(value) == value)
+	return value != "" && (text.IsIssueKey(value) || goingCapital(value[0]) && goingWordsProject.FindString(value) == value)
 }
 
-func goingIdentityNames(path string, answer []byte) []string {
-	if path == goingProjectList {
-		return nil
-	}
+func goingAnswerRead(answer []byte, identities bool) (string, []string) {
 	type container struct {
 		object, wantKey, echo bool
 		field                 string
 	}
 	var open []container
-	var names []string
+	var words, names []string
 	decoder := json.NewDecoder(bytes.NewReader(answer))
 	for {
 		token, err := decoder.Token()
 		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				words = append(words, string(answer))
+			}
 			break
+		}
+		if word, isText := token.(string); isText {
+			words = append(words, word)
+		}
+		if !identities {
+			continue
 		}
 		top := len(open) - 1
 		if delim, isDelim := token.(json.Delim); isDelim {
@@ -336,7 +355,7 @@ func goingIdentityNames(path string, answer []byte) []string {
 		}
 	}
 	slices.Sort(names)
-	return slices.Compact(names)
+	return strings.Join(words, "\n"), slices.Compact(names)
 }
 
 func goingNamesSplit(names []string) (issues, projects []string) {
@@ -394,7 +413,8 @@ func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []stri
 }
 
 func (s *Server) readNames(ctx context.Context, reader model.Actor, before model.Viewer, path string, query url.Values, answer []byte) (read, mentioned []string, err error) {
-	answered, returned, addressed := goingNamesIn(goingAnswerWords(answer)), goingIdentityNames(path, answer), goingNamesIn(path)
+	words, returned := goingAnswerRead(answer, path != goingProjectList)
+	answered, addressed := goingNamesIn(words), goingNamesIn(path)
 	seen, unseen, lost, err := s.namesSeen(ctx, reader, slices.Concat(goingNamesIn(query.Encode()), answered, returned, addressed), before)
 	if err != nil {
 		return nil, nil, err
@@ -446,6 +466,26 @@ func (b *PlanBackend) mentionsRead(ctx context.Context) ([]string, error) {
 	return b.mentions, nil
 }
 
+func (b *PlanBackend) landedAnswer(answer agentwire.CallAnswer) agentwire.CallAnswer {
+	if code, withheld := b.withheldRefusal(answer); withheld {
+		answer.Body = apirefusal.AgentBody(code, goingRowRefusedWords)
+	}
+	return answer
+}
+
+func (b *PlanBackend) withheldRefusal(answer agentwire.CallAnswer) (apicode.Code, bool) {
+	var refused struct{ Code string }
+	if b.viewer.Open || json.Unmarshal(answer.Body, &refused) != nil {
+		return apicode.Code{}, false
+	}
+	for _, code := range core.PriorityRefusals {
+		if refused.Code == code.Name() {
+			return code, true
+		}
+	}
+	return apicode.Code{}, false
+}
+
 func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) error {
 	if !b.HidesNoWords() {
 		if hidden, err := b.InputsHidden(ctx, plan.Run); err != nil || hidden {
@@ -480,7 +520,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			continue
 		}
 		var answer goingUnchanged
-		told[landing.Row] = json.Unmarshal(landing.Answer.Body, &answer) == nil && answer.Message != ""
+		told[landing.Row] = json.Unmarshal(b.landedAnswer(landing.Answer).Body, &answer) == nil && answer.Message != ""
 		unchanged[landing.Row] = answer.Unchanged
 		retries[landing.Row] = goingRowRetries(landing.Answer.Status, answer.Code)
 		if !told[landing.Row] {
@@ -662,8 +702,8 @@ func GoingRowWords(rows []goingplan.Row) ([]GoingSaid, error) {
 }
 
 // TellKeptForAPI takes out of a plan that a kept answer holds what TellForAPI leaves out of a fresh read for the
-// backend's person now: the title of each issue that they no longer see, and the words of a reason that names one. It
-// says whether it took anything out.
+// backend's person now: the title of each issue that they no longer see, the words of a reason that names one, and the
+// words of a refusal about priorities that they no longer read. It says whether it took anything out.
 func (b *PlanBackend) TellKeptForAPI(ctx context.Context, plan *goingplan.Plan) (bool, error) {
 	keys := slices.Collect(maps.Keys(plan.Titles))
 	for _, row := range plan.Rows {
@@ -673,7 +713,10 @@ func (b *PlanBackend) TellKeptForAPI(ctx context.Context, plan *goingplan.Plan) 
 	if err != nil {
 		return false, err
 	}
-	told := false
+	told, err := b.withholdPriorityReasons(ctx, plan)
+	if err != nil {
+		return false, err
+	}
 	for key := range plan.Titles {
 		if _, seen := visible[key]; !seen {
 			delete(plan.Titles, key)
@@ -683,6 +726,27 @@ func (b *PlanBackend) TellKeptForAPI(ctx context.Context, plan *goingplan.Plan) 
 	for i := range plan.Rows {
 		if reason := toldReason(plan.Rows[i].Reason, visible); reason != plan.Rows[i].Reason {
 			plan.Rows[i].Reason, told = reason, true
+		}
+	}
+	return told, nil
+}
+
+func (b *PlanBackend) withholdPriorityReasons(ctx context.Context, plan *goingplan.Plan) (bool, error) {
+	if b.viewer.Open || !slices.ContainsFunc(plan.Rows, func(row goingplan.Row) bool { return row.Reason != "" }) {
+		return false, nil
+	}
+	landings, err := goingplan.Landings(ctx, b.Q, plan.Run)
+	if err != nil {
+		return false, err
+	}
+	told := false
+	for i := range plan.Rows {
+		row := &plan.Rows[i]
+		if row.Reason != "" && slices.ContainsFunc(landings, func(landing goingplan.Landing) bool {
+			_, withheld := b.withheldRefusal(landing.Answer)
+			return withheld && landing.Plan == plan.Number && landing.Row == row.Number && landing.Effect == nil
+		}) {
+			row.Reason, told = goingRowRefusedWords, true
 		}
 	}
 	return told, nil

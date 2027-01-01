@@ -181,7 +181,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	if request.Look != nil {
 		run.steps.looked(time.Now())
 	}
-	if look.General && !look.Records && !run.heldByHits(ctx) {
+	if look.General && !look.Records && !incomplete && !run.heldByHits(ctx) {
 		return run.handOn()
 	}
 

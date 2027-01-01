@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
+import type { AuthenticatedUser } from "@legion/contracts";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
-import type { AuthenticatedUser } from "../../api/types";
 import { IconRail } from "./IconRail";
 
 const USER: AuthenticatedUser = { event_head: "7", kind: "user", login: "alice" };

@@ -15,6 +15,7 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { panelState, resetPanel } from "../panel/panel-store";
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
 import type { ChangeRun } from "../plan-card/run-api";
+import { keepRun, resetKeptRun } from "../plan-card/run-store";
 import { PLAN_READ_MS } from "../plan-card/useRun";
 import { conversation } from "./conversation-fixture";
 import { HistoryPage } from "./HistoryPage";
@@ -680,6 +681,21 @@ test("a conversation continues in the side panel from its newest turn, with the 
     });
   } finally {
     page.restore();
+  }
+});
+
+test("Continue in the panel keeps the words that the person left in the newest turn's box", async () => {
+  keepRun({ draft: "and DEMO-16 too", id: "run-2", login: "ana@example.com", typed: "" });
+  const page = open({ read: readOf() }, "/command-bar/run-1");
+  const user = userOnFakeClock();
+  try {
+    await flush();
+    await user.click(screen.getByRole("button", { name: "Continue in the panel" }));
+    const taking = panelState().taking;
+    expect(taking?.kind === "run" ? taking.run.draft : undefined).toBe("and DEMO-16 too");
+  } finally {
+    page.restore();
+    resetKeptRun();
   }
 });
 

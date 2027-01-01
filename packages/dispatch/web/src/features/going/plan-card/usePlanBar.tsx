@@ -93,6 +93,7 @@ import {
   BOUND_CODES,
   failureKept,
   GONE_ONE,
+  phaseOf,
   RECONNECTING_WORDS,
   type Run,
   type RunLocal,
@@ -1110,7 +1111,15 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     if (now !== undefined && Math.abs(now - placedAt.current) <= 1) placedTop.current = top;
     else if (now !== undefined && Math.abs(top - placedTop.current) <= 1) placedAt.current = now;
     else following.current = false;
-    if (!following.current) setBehind((lift) => (lift === undefined ? undefined : pillLift(view)));
+    if (following.current) return;
+    if (view.scrollHeight > view.clientHeight && pillLift(view) === undefined) {
+      following.current = true;
+      landsAtEnd.current = true;
+      setBehind(undefined);
+      followNewest();
+      return;
+    }
+    setBehind((lift) => (lift === undefined ? undefined : pillLift(view)));
   }, [followNewest]);
   useLayoutEffect(() => {
     if (turnKey === undefined) return;
@@ -1131,6 +1140,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   }, [followNewest]);
   const catchUp = useCallback(() => {
     following.current = true;
+    landsAtEnd.current = shownNow.current?.atEnd === true;
     placedAt.current = undefined;
     setBehind(undefined);
     followNewest();
@@ -1180,6 +1190,31 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     setFacts(now);
   };
   const mayGo = (ticket: Ticket) => mounted.current && !ticket.cancelled && !ticket.held;
+  const letGo = (now: Shown, typed: string): string => {
+    const { ticket } = now;
+    const held = queuedNow.current;
+    const lines = held?.ticket === ticket ? queuedWords(held) : "";
+    if (held?.ticket === ticket) {
+      queuedNow.current = undefined;
+      if (mounted.current) setQueued(undefined);
+    }
+    const waiting = ticket.moved ? (ticket.waiting ?? "") : "";
+    if (ticket.moved) {
+      ticket.cancelled = true;
+      ticket.waiting = undefined;
+    }
+    const before = [waiting, lines].filter((part) => part.trim() !== "");
+    if (before.length === 0) return typed;
+    return [...before, ...(typed.trim() === "" ? [] : [typed])].join("\n");
+  };
+  const keepWaiting = (now: Shown | undefined) => {
+    if (now?.id === undefined) return;
+    const typed = draftNow.current;
+    const words = letGo(now, typed);
+    if (words !== typed) keepDraft(now.id, words);
+  };
+  const keepWaitingNow = useRef(keepWaiting);
+  keepWaitingNow.current = keepWaiting;
   const loginNow = useRef(input.login);
   loginNow.current = input.login;
   const drawWaits = useRef(false);
@@ -1208,7 +1243,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       const now = shownNow.current;
       if (now === undefined) return;
       if (now.ticket.sent === undefined) now.ticket.cancelled = true;
-      if (!endedUnnamed(now)) return;
+      if (!endedUnnamed(now)) {
+        keepWaitingNow.current(now);
+        return;
+      }
       const typed = draftNow.current;
       keepBarDraft(loginNow.current, typed.trim() === "" ? wordsBack(now) : typed);
     };
@@ -1394,14 +1432,31 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       async (made) => {
         if (!ticket.cancelled) return undefined;
         const ended = await stopChangeRun(made.id, input.login).then(
-          () => true,
-          () => false
+          (run) => ({ run }),
+          () => undefined
         );
-        if (!ended) {
+        if (ended === undefined) {
           if (input.login !== undefined) {
-            keepRun({ facts: card.facts, id: made.id, login: input.login, place, typed });
+            keepRun({ earlier, facts: card.facts, id: made.id, login: input.login, place, typed });
           }
           stopLost();
+          return made.id;
+        }
+        const now = shownNow.current;
+        const changed =
+          ended.run !== undefined &&
+          (phaseOf(ended.run).phase === "result" ||
+            (ended.run.plan?.rows ?? []).some(
+              (row) => row.state === "approved" || row.state === "unknown"
+            ));
+        if (changed && mounted.current && now?.ticket === ticket && now.stopped) {
+          ticket.cancelled = false;
+          if (input.login !== undefined) {
+            keepRun({ earlier, facts: card.facts, id: made.id, login: input.login, place, typed });
+          }
+          setShown((current) =>
+            current?.ticket === ticket ? { ...current, id: made.id, stopped: false } : current
+          );
         }
         return made.id;
       },
@@ -1418,6 +1473,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         if (input.login !== undefined) {
           keepRun({
             draft: draftNow.current,
+            earlier,
             facts: card.facts,
             id: made.id,
             login: input.login,
@@ -1616,6 +1672,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   };
 
   const openKept = (kept: StoredRun, asNew = false) => {
+    if (shownNow.current?.id !== kept.id) keepWaiting(shownNow.current);
     const known = kept.facts ?? freshFacts();
     begin(known);
     setShown({
@@ -1669,6 +1726,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   }, [wantedOpen]);
 
   const askFromOutside = ({ level: asked, line, mode: chosen, place, words: said }: BarAsk) => {
+    keepWaiting(shownNow.current);
     begin(freshFacts());
     start({
       continues: undefined,
@@ -2037,17 +2095,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         toBox={toBox}
       />
     );
-  const letGo = () => {
-    const held = queuedNow.current;
-    const lines = held?.ticket === ticket ? queuedWords(held) : "";
-    if (held?.ticket === ticket) setQueued(undefined);
-    if (ticket.moved) ticket.cancelled = true;
-    const before = [ticket.moved ? (ticket.waiting ?? "") : "", lines].filter(
-      (part) => part.trim() !== ""
-    );
-    if (before.length === 0) return draft;
-    return [...before, ...(draft.trim() === "" ? [] : [draft])].join("\n");
-  };
   return {
     ask: askFromOutside,
     askBelow: undefined,
@@ -2074,7 +2121,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             const login = input.login as string;
             keepRun({
               ...(keptRun(id) ?? { id, login, place: shown.place, typed: ticket.typed }),
-              draft: letGo(),
+              draft: letGo(shown, draft),
               earlier: above,
               facts: cardNow.current.facts,
             });
@@ -2096,7 +2143,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             };
             setShown(undefined);
             setDraft("");
-            return { ...given, draft: letGo(), earlier: above, facts: cardNow.current.facts };
+            return {
+              ...given,
+              draft: letGo(shown, draft),
+              earlier: above,
+              facts: cardNow.current.facts,
+            };
           },
     kept: undefined,
     controls,
