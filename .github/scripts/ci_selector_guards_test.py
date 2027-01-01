@@ -112,9 +112,15 @@ with open(output / 'queries', 'a') as queries:
 for name, (loader, marker) in graph['repositories'].items():
     if packages is None or loader in packages:
         (output / f'external/@+_repo_rules+{name}.marker').write_text(marker)
-for label, (kind, inputs) in graph['targets'].items():
+# As Bazel's query does, the whole graph holds a test of a larger size only where the query names it outside its filter of
+# small tests.
+small = query.partition('attr(size, "^small$",')[2].partition('))')[0]
+for label, (kind, inputs, *size) in graph['targets'].items():
+    size = size[0] if size else 'small'
+    if packages is None and size != 'small' and label not in query.replace(small, ''):
+        continue
     if packages is None or label[2:].partition(':')[0] in packages and label not in graph['lost']:
-        rule = {'name': label, 'ruleClass': kind, 'ruleInput': inputs, 'attribute': [{'name': 'size', 'stringValue': 'small'}]}
+        rule = {'name': label, 'ruleClass': kind, 'ruleInput': inputs, 'attribute': [{'name': 'size', 'stringValue': size}]}
         print(json.dumps({'type': 'RULE', 'rule': rule} if kind else {'type': 'SOURCE_FILE', 'sourceFile': {'name': label}}))
 if packages is not None:
     sys.exit(graph['status'])
@@ -938,17 +944,18 @@ class KeptGraphTest(RequiredFixture):
         self.write('defs/choose.bzl', 'load("@listing//:chosen.bzl", "CHOSEN")\n')
         self.repositories = {'listing': ('provider', 'FILE:@@//listed/names 1\nDIRENTS:@@//listed 1\n')}
 
-    def read(self, chosen, *, lost=(), status=0, readers=()):
+    def read(self, chosen, *, lost=(), status=0, readers=None):
         """Commit a tree in which //provider:chosen reads this file, and give its graph to a selection: the tests that
-        the graph selects for each changed file, and the queries that Bazel answered. Each of readers is a go_test that
-        reads //provider:chosen."""
+        the graph selects for each changed file, and the queries that Bazel answered. readers gives go_tests that read
+        //provider:chosen, each with its size."""
+        readers = readers or {}
         packages = ('packages/dispatch', 'provider', 'defs', *(label[2:].partition(':')[0] for label in readers))
         sources = {f'//{package}:BUILD.bazel': ('', []) for package in packages}
         self.write('graph.json', json.dumps({
             'targets': {**sources, '//defs:choose.bzl': ('', []), f'//provider:{chosen}': ('', []),
                         '//provider:chosen': ('filegroup', [f'//provider:{chosen}']),
                         self.reader: ('sh_test', ['//provider:chosen']), self.other: ('sh_test', []),
-                        **{label: ('go_test', ['//provider:chosen']) for label in readers}},
+                        **{label: ('go_test', ['//provider:chosen'], size) for label, size in readers.items()}},
             'repositories': self.repositories, 'lost': lost, 'status': status}))
         commit = self.commit()
         workspace = self.work / commit
@@ -978,14 +985,22 @@ class KeptGraphTest(RequiredFixture):
         selected, queries = self.read('before.txt')
         self.assertEqual((['packages'], {self.reader, self.other}), (queries, selected('config/mode.txt')))
 
-    def test_a_change_that_the_text_check_of_the_reads_reads_selects_it(self):
-        """TestEachTextOfAReadHasATreeOrAReason, in the no_database part of api/tests/issues, reads what each route of
-        Dispatch answers. A change in a package that an answer comes from touches no file of that part's package, so
-        only the graph selects the part."""
-        texts = '//packages/envoy/internal/dispatch/api/tests/issues:no_database_test'
-        self.write('packages/envoy/internal/dispatch/api/tests/issues/BUILD.bazel')
-        selected, _ = self.read('before.txt', readers=[texts])
-        self.assertEqual({self.reader, texts}, selected('provider/before.txt'))
+    def test_a_change_that_a_route_census_reads_selects_it_at_any_size(self):
+        """A route census walks every route of Dispatch and judges what each answers, so a change in a package that an
+        answer comes from reaches it, though the change touches no file of its package. #15158 added two text fields
+        to a read in api/delivery and turned both of these red on main."""
+        tests = 'packages/envoy/internal/dispatch/api/tests'
+        censuses = {f'//{tests}/issues:no_database_test': 'small', f'//{tests}/access:hidden_targets_test': 'medium'}
+        builds = [label[2:].partition(':')[0] + '/BUILD.bazel' for label in censuses]
+        for build in builds:
+            self.write(build)
+        selected, queries = self.read('before.txt', readers=censuses)
+        self.assertEqual((['whole'], {self.reader, *censuses}), (queries, selected('provider/before.txt')))
+        # The graph of another base, made from the kept one, reads the censuses' packages again.
+        for build in builds:
+            self.write(build, 'changed')
+        selected, queries = self.read('before.txt', readers=censuses)
+        self.assertEqual((['packages'], {self.reader, *censuses}), (queries, selected('provider/before.txt')))
 
     def test_an_answer_that_lacks_a_target_leads_to_the_whole_graph(self):
         for lost in ('//provider:BUILD.bazel', '//provider:chosen'):
