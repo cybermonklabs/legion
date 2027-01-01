@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -334,7 +335,12 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 			states = append(states, pgx.Identifier{RowSecurityClasses[table].KeyColumn()}.Sanitize()+` = null, owner = 'session:catalog-session', parties = '{}'`)
 		}
 		moved, stood, replaced, failed, tried := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]int{}
+		diagBegan := time.Now()
+		var diagWrites, diagReads int
+		var diagUpdate, diagRead, diagTry time.Duration
+		var diagStates []string
 		for _, state := range states {
+			stateBegan, stateWrites := time.Now(), diagWrites
 			err := pgx.BeginFunc(ctx, tx, func(formed pgx.Tx) error {
 				if state != "" {
 					for step := range strings.SplitSeq(state, " then ") {
@@ -381,12 +387,19 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 						return err
 					}
 					for _, value := range written {
+						tryBegan := time.Now()
 						err := pgx.BeginFunc(ctx, formed, func(try pgx.Tx) error {
+							updateBegan := time.Now()
 							tag, err := try.Exec(ctx, "update public."+table+" t set "+assignment+" where"+held, value)
+							diagUpdate += time.Since(updateBegan)
+							diagWrites++
 							if err != nil || tag.RowsAffected() != 1 {
 								return errors.Join(err, errStampTried)
 							}
+							readBegan := time.Now()
 							after, err := read(try, column.name, column.kind, value)
+							diagRead += time.Since(readBegan)
+							diagReads++
 							if err != nil {
 								return err
 							}
@@ -400,6 +413,7 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 							}
 							return errStampTried
 						})
+						diagTry += time.Since(tryBegan)
 						if !errors.Is(err, errStampTried) && ReadSQLState(err).PgError() == nil {
 							return fmt.Errorf("write %s.%s = %s after %q: %w", table, column.name, shownValue(value), state, err)
 						}
@@ -410,6 +424,7 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 				}
 				return errStampTried
 			})
+			diagStates = append(diagStates, fmt.Sprintf("%d writes %.2fs", diagWrites-stateWrites, time.Since(stateBegan).Seconds()))
 			if err != nil && !errors.Is(err, errStampTried) {
 				if ReadSQLState(err).PgError() == nil {
 					return err
@@ -427,6 +442,8 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 			}
 			unmoved = append(unmoved, fmt.Sprintf("%s.%s (%s, %d writes)", table, column.name, column.kind, tried[column.name]))
 		}
+		t.Logf("DIAGSTAMP %s table=%s everyColumn=%t columns=%d reads=%d states=%d writes=%d afterReads=%d loop=%.2fs update=%.2fs read=%.2fs try(all)=%.2fs; per state: %s",
+			t.Name(), table, everyColumn, len(columns), len(reads), len(states), diagWrites, diagReads, time.Since(diagBegan).Seconds(), diagUpdate.Seconds(), diagRead.Seconds(), diagTry.Seconds(), strings.Join(diagStates, "; "))
 		return nil
 	})
 	if err != nil {
@@ -558,10 +575,16 @@ func TestTheStampPartsHoldEveryStampedTable(t *testing.T) {
 
 func requireEveryWriteStamps(t *testing.T, tables []string) {
 	t.Helper()
+	lap := diagLap(t)
 	database := openTestStore(t)
+	lap("open")
 	facts.LetRowsDiffer(t, database.Pool)
+	lap("letRowsDiffer")
 	beginKeyFills(t, database)
+	lap("beginKeyFills")
 	seedStampSources(t, database)
+	lap("seed")
+	defer lap("rest")
 
 	rows, err := database.Pool.Query(t.Context(), `select distinct c.relname::text from pg_trigger g join pg_class c on c.oid = g.tgrelid
 		where not g.tgisinternal and g.tgtype & 19 = 19 and g.tgname not like 'zz\_row\_security\_stamp%' and c.relname = any($1::text[])`, tables)

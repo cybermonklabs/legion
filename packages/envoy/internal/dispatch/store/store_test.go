@@ -1502,7 +1502,9 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	l.mu.Lock()
 	if rung, ok := l.rungs[version]; ok {
 		l.mu.Unlock()
+		waitBegan := time.Now()
 		testwait.Receive(t, fmt.Sprintf("the build of the template migrated through version %d", version), rung.built)
+		t.Logf("DIAGLADDER %s waited %.2fs for the rung of %d that another test builds", t.Name(), time.Since(waitBegan).Seconds(), version)
 		if rung.failed {
 			t.Fatalf("the build of the template migrated through version %d failed in the test that started it", version)
 		}
@@ -1517,9 +1519,15 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 		}
 	}
 	l.mu.Unlock()
+	buildBegan := time.Now()
 	if err := l.build(t, admin, rung, base, baseline != 0); err != nil {
 		t.Fatal(err)
 	}
+	baseVersion := -1
+	if base != nil {
+		baseVersion = base.version
+	}
+	t.Logf("DIAGLADDER %s built the rung of %d from the rung of %d (baseline %d) in %.2fs", t.Name(), version, baseVersion, baseline, time.Since(buildBegan).Seconds())
 	return name
 }
 
@@ -1541,7 +1549,9 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	from := 0
 	statement := "create database " + rung.name + " strategy file_copy"
 	if base != nil {
+		baseBegan := time.Now()
 		testwait.Receive(t, fmt.Sprintf("the build of the template migrated through version %d, which the build through version %d starts from", base.version, rung.version), base.built)
+		t.Logf("DIAGLADDER %s waited %.2fs for base rung %d before building %d", t.Name(), time.Since(baseBegan).Seconds(), base.version, rung.version)
 		if base.failed {
 			return fmt.Errorf("build the template migrated through version %d: the build through version %d, which it starts from, failed", rung.version, base.version)
 		}
