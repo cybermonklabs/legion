@@ -2,9 +2,9 @@ import { Component, type ReactNode, type RefObject } from "react";
 
 import { CONTROL, controlIn } from "../../components/control-names";
 import { pressArmed, pressMadeIn, scrollToNearest } from "../../components/focus-place";
+import { AnchoringHold } from "../../lib/native-anchoring";
 import { moveTheBox, scrollportHeight, whereTheReaderIs } from "../doc/readers-place";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
-import { AnchoringHold } from "./native-anchoring";
 import {
   type AnchorRow,
   beside,

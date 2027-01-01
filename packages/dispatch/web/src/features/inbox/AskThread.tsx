@@ -12,6 +12,7 @@ import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
+import { useAskSubmitGuard, useHeldPress } from "../../hooks/second-press";
 import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { useSending } from "../../hooks/useSending";
 import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
@@ -85,7 +86,6 @@ import {
   useReplyDraft,
   useReplyDraftSelected,
 } from "./reply-drafts";
-import { useAskSubmitGuard, useHeldPress } from "./second-press";
 import { useSendFormRef } from "./send-form-landing";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
