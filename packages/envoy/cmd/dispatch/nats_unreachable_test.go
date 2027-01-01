@@ -27,8 +27,6 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -68,7 +66,6 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 func requireServesAndConnectsLater(t *testing.T, lose func(t *testing.T, srv *testnats.Server) (restore func())) {
 	t.Helper()
 	database := storetest.Open(t)
-	seedDeliverySettings(t, database)
 	srv, natsURL := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
 	restore := lose(t, srv)
@@ -550,16 +547,10 @@ func readStreamMessagesFrom(t *testing.T, js natsgo.JetStreamContext, head uint6
 
 var deliveryDurables = []string{"delivery-events"}
 
-func seedDeliverySettings(t *testing.T, database *store.Store) {
+func seedUnreadHead(t *testing.T, database *store.Store, number int) {
 	t.Helper()
-	if _, err := delivery.PutSettings(context.Background(), database.Pool, delivery.DeliverySettings{
-		DeployRepo:           "acme/deploy",
-		DeployWorkflowPath:   ".github/workflows/deploy.yaml",
-		PRChecksWorkflowPath: ".github/workflows/pr.yaml",
-		ProductionJobNames:   []string{"production"},
-	}, model.Actor{Kind: "user", ID: dispatchTestLogin}); err != nil {
-		t.Fatalf("seed the delivery settings: %v", err)
-	}
+	migrateSQL(t, database, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at)
+		values ('acme/deploy', $1, $2, 'a-branch', 'main', 'open', now() - interval '1 hour')`, number, fmt.Sprintf("%040d", number))
 }
 
 func githubAppEnv(t *testing.T, apiBase string) map[string]string {
