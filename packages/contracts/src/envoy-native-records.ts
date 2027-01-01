@@ -1,6 +1,6 @@
 import { TMUX_LAYOUT_MAX } from "./dispatch-api-constants";
 import { utf8Bytes } from "./dispatch-text-rules";
-import { isStreamId, JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { encodeRecord, RecordReader } from "./envoy-native-record-reader";
 import {
   ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
@@ -15,7 +15,6 @@ import {
   isRandomId,
   textBytes,
 } from "./envoy-native-text";
-import { sha256Hex } from "./sha256";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 export const ENVOY_PRESENCE_PROTOCOL = 1;
@@ -318,11 +317,6 @@ export function encodeEnvoyPresence(presence: EnvoyPresence): string {
   return text;
 }
 
-export function registrationStream(identity: string): string {
-  if (!isStreamId(identity)) throw new Error(`not a stream identity: ${JSON.stringify(identity)}`);
-  return sha256Hex(textBytes(identity));
-}
-
 export interface EnvoyTransferRequest {
   readonly to: EnvoyTransferSide;
   readonly after: string;
@@ -522,9 +516,8 @@ export function decodeEnvoyTransfer(body: string | Uint8Array): EnvoyTransfer {
         (made) => made.side === "native" && (!open || deletes || !isOwn(made))
       )
     : undefined;
-  if (deletes && !(change?.side === "native" && isOwn(change))) {
-    reader.fail("delete without this move's own change to native");
-  }
+  const changedToNative = change?.side === "native" && isOwn(change);
+  if (deletes && !changedToNative) reader.fail("delete without this move's own change to native");
   if (deletes && base.to !== "native") reader.fail("delete in a move to the old side");
   if (kept && change?.start !== undefined) reader.fail("kept beside a start place");
   const last = {
@@ -533,6 +526,9 @@ export function decodeEnvoyTransfer(body: string | Uint8Array): EnvoyTransfer {
   };
   if (!open) return { ...base, state, ...last };
   const step = reader.oneOf("step", ENVOY_TRANSFER_STEPS);
+  if ((step === "logins" || step === "read") && !changedToNative) {
+    reader.fail(`the step ${step} without this move's own change to native`);
+  }
   const request = reader.has("request") ? decodeRequest(reader.object("request")) : undefined;
   if (deletes !== (step === "delete")) reader.fail("delete and the step delete come together");
   if (deletes && request?.to === "legacy") reader.fail("delete beside a request to the old side");

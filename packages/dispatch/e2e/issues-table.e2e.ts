@@ -1,9 +1,6 @@
-/** @stack real every row writes and then reads its own write: parents, ranks, epics and merges
- *  patched through the API and read back through `getIssue`, plus a refused write retried from the
- *  store and an interrupted action finished after a reload */
-import type { DispatchServiceErrorShape } from "@legion/contracts";
-import { ISSUE_CHECKS_NOT_PASSING } from "@legion/contracts/dispatch-api-constants";
-import type { Issue } from "../web/src/api/types";
+/** @stack real every row writes and then reads its own write: ranks, statuses, labels and
+ *  priorities patched through the API and read back through `getIssue`, plus a refused write
+ *  retried from the store and an interrupted action finished after a reload */
 import { CONTROL } from "../web/src/components/control-names";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { writer } from "./agent-name";
@@ -17,16 +14,14 @@ import {
 import {
   createAsk,
   createIssue,
-  createIssueArtifact,
   createMessage,
   createPriority,
   createProject,
   getIssue,
-  listIssueMessages,
   listIssues,
   patchIssue,
-  putProjectDefaultRepository,
   seedAgentStreamConversations,
+  seedQueued,
 } from "./api";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
@@ -35,20 +30,23 @@ import {
   control,
   controlRow,
   displayChoice,
+  displayTrigger,
+  expectDisplayChosen,
   filterPicker,
   listOf,
   listTrigger,
   openDisplayMenu,
   pickFromList,
 } from "./filters";
-import { frameAndTask } from "./focus";
 import { blankPlaces, withFontlessPage } from "./fontless";
 import {
   discardPending,
   dismissBanner,
   openWithFloats,
   refuseChanges,
+  refuseStartNext,
   routeFloats,
+  seedFillers,
   seedRefusedMove,
   serveNextBuild,
   updateBanner,
@@ -83,15 +81,14 @@ import {
   watchCell,
   watchShown,
 } from "./pick-writes";
-import { sql } from "./psql";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
-import { sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
+// SLOW(>=2s): eight page loads, one with no grouping and one for each of seven.
 // If this test fails because it is brittle, delete it.
-test("the project List's View menu offers every grouping it had, and each one bands the table under its heading", async ({
+test("the project List's View menu offers every grouping, and each one bands the table under its heading", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -103,28 +100,17 @@ test("the project List's View menu offers every grouping it had, and each one ba
   const groupings = (await openDisplayMenu(page))
     .getByRole("radiogroup", { exact: true, name: "Group by" })
     .locator('input[type="radio"]');
-  await expect(groupings).toHaveCount(9);
+  await expect(groupings).toHaveCount(8);
   expect(
     await groupings.evaluateAll((inputs) =>
       inputs.map((input) => (input as HTMLInputElement).value)
     ),
     "the View menu's Group by choices"
-  ).toEqual([
-    "",
-    "priority",
-    "status",
-    "epic",
-    "assignee",
-    "author",
-    "claim",
-    "created",
-    "updated",
-  ]);
+  ).toEqual(["", "priority", "status", "assignee", "author", "claim", "created", "updated"]);
   await page.keyboard.press("Escape");
   const headings: readonly [string, string][] = [
     ["priority", "No priority"],
     ["status", "Todo"],
-    ["epic", "No epic"],
     ["assignee", issue.assignee ?? "Unassigned"],
     ["author", "\\S.*"],
     ["claim", "Nobody"],
@@ -145,18 +131,16 @@ test("the project List's View menu offers every grouping it had, and each one ba
   }
 });
 
+// SLOW(>=2s): thirty-one issues seeded, then sorted, searched, grouped and paged in turn.
 // If this test fails because it is brittle, delete it.
 test("the table sorts, searches facets and fuzzy text, groups, pages and receives a second page's edit live", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Table epic" });
-  await patchIssue(epic.key, { labels: ["epic"] });
   const rows = [];
   for (let index = 0; index < 30; index++) {
     const row = await createIssue({
       project: "CORE",
-      parent: epic.key,
       title: `Searchable table work ${String(index).padStart(2, "0")}`,
     });
     rows.push(
@@ -184,7 +168,9 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
     await expect(page.locator("[data-issue-row]").first()).toContainText("Backend unrelated");
     await titleHeader.getByRole("button", { name: /^Title/ }).click();
     await expect(titleHeader).toHaveAttribute("aria-sort", "descending");
-    await expect(page.locator("[data-issue-row]").first()).toContainText("Table epic");
+    await expect(page.locator("[data-issue-row]").first()).toContainText(
+      "Searchable table work 29"
+    );
 
     await filterPicker(page, "Labels").click();
     await page.getByRole("combobox", { name: "Search Labels" }).fill("front");
@@ -193,17 +179,17 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
     await page.getByRole("option", { name: /^frontend,/ }).click();
     await page.keyboard.press("Escape");
     await expect(page.getByText("Backend unrelated", { exact: true })).toHaveCount(0);
-    await expect(page.getByText("30 of 32 issues", { exact: true })).toBeVisible();
+    await expect(page.getByText("30 of 31 issues", { exact: true })).toBeVisible();
 
     const search = page.getByRole("searchbox", { name: "Search issues" });
     await search.fill("searchble work");
-    await expect(page.getByText("30 of 32 issues", { exact: true })).toBeVisible();
+    await expect(page.getByText("30 of 31 issues", { exact: true })).toBeVisible();
     await search.fill("searchble impossible");
     await expect(page.getByText("No issues match these filters.")).toBeVisible();
     await search.fill("searchble work");
-    await chooseDisplay(page, "Group by", "epic");
+    await chooseDisplay(page, "Group by", "status");
     await page.keyboard.press("Escape");
-    await expect(page.getByText(new RegExp(`${epic.key} · Table epic`)).first()).toBeVisible();
+    await expect(table.getByRole("button", { name: "Collapse Todo, 30 issues" })).toBeVisible();
     await expect(page.getByText(/next in queue #1/)).toBeVisible();
     const perPage = listTrigger(page, "Rows per page");
     await pickFromList(perPage, "25 per page");
@@ -213,7 +199,7 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
     await page.reload();
     await expect(page.getByText("Page 2 of 2", { exact: true })).toBeVisible();
     await expect(search).toHaveValue("searchble work");
-    await expect(displayChoice(await openDisplayMenu(page), "Group by", "epic")).toBeChecked();
+    await expectDisplayChosen(await openDisplayMenu(page), "Group by", "status");
     await page.keyboard.press("Escape");
 
     const targetKey = await page.locator("[data-issue-row]").first().getAttribute("data-issue-row");
@@ -293,168 +279,12 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
   }
 });
 
+// SLOW(>=2s): a write refused and its foot settled at one size before two presses.
 // If this test fails because it is brittle, delete it.
-test("merging an epic moves open descendants through closed intermediates and preserves closed history", async ({
+test("with a refused change pending, Start next and Clear selection still take a press @foot", async ({
   browser,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const source = await createIssue({ project: "CORE", title: "Source epic" });
-  const target = await createIssue({ project: "CORE", title: "Target epic" });
-  await patchIssue(source.key, { labels: ["epic"] });
-  await patchIssue(target.key, { labels: ["epic"] });
-  const open = await createIssue({ project: "CORE", parent: source.key, title: "Open child" });
-  const closed = await createIssue({
-    project: "CORE",
-    parent: source.key,
-    title: "Completed child",
-  });
-  const grandchild = await createIssue({
-    project: "CORE",
-    parent: closed.key,
-    title: "Open below completed work",
-  });
-  await createMessage(closed.key, { body: "Completed this work." });
-  const closedBefore = await patchIssue(closed.key, { status: "done" });
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize({ width: 1600, height: 1000 });
-    await page.goto("/projects/CORE/issues?group=epic");
-    const group = page
-      .getByRole("row")
-      .filter({ has: page.getByRole("button", { name: /Source epic/ }) });
-    await group.getByRole("button", { name: "Epic actions" }).click();
-    await page.getByRole("button", { name: "Merge into another epic" }).click();
-    await page.getByRole("option", { name: target.title, exact: true }).click();
-    await page.getByRole("button", { name: "Merge…" }).click();
-    await page
-      .getByRole("dialog", { name: "Merge this epic?" })
-      .getByRole("button", { name: "Merge", exact: true })
-      .click();
-    await expect
-      .poll(() => getIssue(source.key).then((issue) => issue.status), {
-        message: `the merge into ${target.key} did not close ${source.key} as done`,
-        timeout: 0,
-      })
-      .toBe("done");
-    expect((await getIssue(open.key)).parent).toBe(target.key);
-    expect((await getIssue(grandchild.key)).parent).toBe(target.key);
-    const closedAfter = await getIssue(closed.key);
-    expect(closedAfter.parent).toBe(source.key);
-    expect(closedAfter.closed_at).toBe(closedBefore.closed_at);
-    expect((await listIssueMessages(source.key)).map((read) => read.message.body)).toContain(
-      `Merged into ${target.key} (“${target.title}”) from the issues table.`
-    );
-  } finally {
-    await context.close();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("selection actions move, remove and create an epic, whose name can then change", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const target = await createIssue({ project: "CORE", title: "Existing container" });
-  await patchIssue(target.key, { labels: ["epic"] });
-  const first = await createIssue({ project: "CORE", title: "Fix authentication cookies" });
-  const second = await createIssue({ project: "CORE", title: "Audit CSS backgrounds" });
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize({ width: 1600, height: 1000 });
-    await page.goto("/projects/CORE/issues");
-    const select = async (key: string) =>
-      page.getByRole("checkbox", { name: `Select ${key}`, exact: true }).check();
-    await select(first.key);
-    await select(second.key);
-    await page.getByRole("button", { name: "Move to epic" }).click();
-    await page.getByRole("option", { name: target.title, exact: true }).click();
-    await page.getByRole("button", { name: "Move", exact: true }).click();
-    await expect
-      .poll(async () => [(await getIssue(first.key)).parent, (await getIssue(second.key)).parent])
-      .toEqual([target.key, target.key]);
-    await expect(page.getByRole("toolbar")).toHaveCount(0);
-    await select(first.key);
-    await page.getByRole("button", { name: "Take out of epic" }).click();
-    await expect.poll(() => getIssue(first.key).then((issue) => issue.parent)).toBeNull();
-    await expect(page.getByRole("toolbar")).toHaveCount(0);
-    await select(first.key);
-    await select(second.key);
-    await page.getByRole("button", { name: "New epic from these" }).click();
-    await page
-      .getByRole("dialog", { name: "Name the new epic" })
-      .getByRole("textbox", { name: "Name" })
-      .fill("Coordinate onboarding release");
-    await page.getByRole("button", { name: "Create epic", exact: true }).click();
-    await expect.poll(() => getIssue(first.key).then((issue) => issue.parent)).not.toBeNull();
-    const epicKey = (await getIssue(first.key)).parent;
-    if (!epicKey) throw new Error("The new epic was not assigned");
-    await expect.poll(() => getIssue(second.key).then((issue) => issue.parent)).toBe(epicKey);
-    expect((await getIssue(epicKey)).labels).toContain("epic");
-    await chooseDisplay(page, "Group by", "epic");
-    await page.keyboard.press("Escape");
-    const group = page
-      .getByRole("row")
-      .filter({ has: page.getByRole("button", { name: /Coordinate onboarding release/ }) });
-    await group.getByRole("button", { name: "Epic actions" }).click();
-    await page.getByRole("button", { name: "Rename", exact: true }).click();
-    await page
-      .getByRole("dialog", { name: "Rename the epic" })
-      .getByRole("textbox", { name: "Name" })
-      .fill("Release coordination");
-    await page.getByRole("button", { name: "Rename epic", exact: true }).click();
-    await expect
-      .poll(() => getIssue(epicKey).then((issue) => issue.title))
-      .toBe("Release coordination");
-  } finally {
-    await context.close();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("New epic over an issue in progress asks nothing, and leaves the new epic in Triage with the issue under it", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const working = await createIssue({ project: "CORE", title: "Ship the parser" });
-  await patchIssue(working.key, { status: "in_progress" });
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize({ width: 1600, height: 1000 });
-    await page.goto("/projects/CORE/issues");
-    await page.getByRole("checkbox", { name: `Select ${working.key}`, exact: true }).check();
-    await page.getByRole("button", { name: "New epic from these" }).click();
-    await page
-      .getByRole("dialog", { name: "Name the new epic" })
-      .getByRole("textbox", { name: "Name" })
-      .fill("Parser rollout");
-    await page.getByRole("button", { name: "Create epic", exact: true }).click();
-    await expect.poll(() => getIssue(working.key).then((issue) => issue.parent)).not.toBeNull();
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-    const after = await getIssue(working.key);
-    if (!after.parent) throw new Error("The new epic did not take the issue");
-    expect(after.status).toBe("in_progress");
-    expect(await getIssue(after.parent)).toMatchObject({
-      labels: ["epic"],
-      parent: null,
-      status: "triage",
-      title: "Parser rollout",
-    });
-  } finally {
-    await context.close();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("with a refused change pending, New epic from these and Clear selection still take a press @foot", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Parser rollout" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  const refused = await createIssue({ project: "CORE", parent: epic.key, title: "Refused move" });
+  const refused = await seedRefusedMove();
   const other = await createIssue({ project: "CORE", title: "Ship the parser" });
   const context = await asUser(browser, "alice");
   try {
@@ -464,17 +294,16 @@ test("with a refused change pending, New epic from these and Clear selection sti
     await page.goto("/projects/CORE/issues");
     const select = (key: string) =>
       page.getByRole("checkbox", { name: `Select ${key}`, exact: true });
-    await select(refused.key).check();
-    await page.getByRole("button", { name: "Take out of epic" }).click();
-    await expect(page.getByRole("region", { name: "Pending changes" })).toContainText(refused.key);
+    await refuseStartNext(page, refused.key);
     await select(refused.key).setChecked(false);
     await select(other.key).check();
     await expectFootClear(page, "issues-table 1600x1000 pending+bar");
-    await page.getByRole("button", { name: "New epic from these" }).click({ timeout: 5_000 });
-    const naming = page.getByRole("dialog", { name: "Name the new epic" });
-    await naming.getByRole("button", { name: "Cancel" }).click();
-    await expect(naming).toHaveCount(0);
-    await page.getByRole("button", { name: "Clear selection" }).click({ timeout: 5_000 });
+    const bar = page.getByRole("toolbar", { name: "Selected issues" });
+    await bar.getByRole("button", { name: "Start next" }).click({ timeout: 5_000 });
+    await expect(page.getByRole("alert")).toHaveText(
+      "Only issues waiting in Legion's queue can start next."
+    );
+    await bar.getByRole("button", { name: "Clear selection" }).click({ timeout: 5_000 });
     await expect(select(other.key)).not.toBeChecked();
   } finally {
     await context.close();
@@ -899,13 +728,13 @@ for (const width of [390, 1280]) {
   });
 }
 
+// SLOW(>=2s): the foot settled at each size before every button of the bar is tried.
 // If this test fails because it is brittle, delete it.
 test("with the update banner shown, every control of the selection bar takes a press @phone @foot", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Parser rollout" });
-  await patchIssue(epic.key, { labels: ["epic"] });
+  await createIssue({ project: "CORE", title: "Parser rollout" });
   const other = await createIssue({ project: "CORE", title: "Ship the parser" });
   const context = await asUser(browser, "alice");
   try {
@@ -916,9 +745,12 @@ test("with the update banner shown, every control of the selection bar takes a p
     await expect(updateBanner(page)).toBeVisible();
     await page.getByRole("checkbox", { name: `Select ${other.key}`, exact: true }).check();
     const bar = page.getByRole("toolbar");
-    const epics = listTrigger(bar, "Move to epic");
-    await pickFromList(epics, epic.title);
-    const controls = [...(await bar.getByRole("button").all()), epics];
+    await expect(bar.getByRole("button")).toHaveText([
+      "Select all 2 matching",
+      "Start next",
+      "Clear selection",
+    ]);
+    const controls = await bar.getByRole("button").all();
     const own = page.viewportSize();
     if (!own) throw new Error("The project gave the page no viewport");
     const atFoot = [
@@ -936,74 +768,26 @@ test("with the update banner shown, every control of the selection bar takes a p
   }
 });
 
-// If this test fails because it is brittle, delete it.
-test("a tap just under a button of the wrapped selection bar presses that button, not the one below it", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({
-    project: "CORE",
-    title: "Move every page of the web app to one set of controls",
-  });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  const other = await createIssue({ project: "CORE", title: "Ship the parser" });
-  const context = await asUser(browser, "alice", {
-    hasTouch: true,
-    viewport: { height: 800, width: 1280 },
-  });
-  try {
-    const page = await context.newPage();
-    await page.goto("/projects/CORE/issues");
-    await page.getByRole("checkbox", { name: `Select ${other.key}`, exact: true }).check();
-    const bar = page.getByRole("toolbar", { name: "Selected issues" });
-    await pickFromList(listTrigger(bar, "Move to epic"), epic.title);
-    const upper = await bar.getByRole("button", { name: "Select all 2 matching" }).boundingBox();
-    const lower = await bar.getByRole("button", { name: "New epic from these" }).boundingBox();
-    if (upper === null || lower === null) throw new Error("A button of the bar is not drawn");
-    const foot = upper.y + upper.height;
-    const left = Math.max(upper.x, lower.x);
-    expect(lower.y, "the bar wraps").toBeGreaterThan(foot);
-    expect(left, "the two buttons share a column").toBeLessThan(
-      Math.min(upper.x + upper.width, lower.x + lower.width)
-    );
-    await page.touchscreen.tap(left + 4, foot + 7);
-    await expect(bar).toContainText("2 selected");
-  } finally {
-    await context.close();
-  }
-});
-
+// SLOW(>=2s): a write refused over a long list, then the foot settled with three floats.
 // If this test fails because it is brittle, delete it.
 test("with the bar, the banner and Pending changes shown, the table's last row scrolls clear of the floats @foot", async ({
   browser,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Parser rollout" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  const refused = await createIssue({ project: "CORE", parent: epic.key, title: "Refused move" });
+  const refused = await seedRefusedMove();
   const other = await createIssue({ project: "CORE", title: "Ship the parser" });
-  for (let index = 0; index < 40; index++) {
-    await createIssue({ project: "CORE", title: `Filler issue number ${index}` });
-  }
+  await seedFillers();
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1600, height: 1000 });
-    await page.route(`**/api/v1/issues/${refused.key}`, async (route) => {
-      if (route.request().method() === "PATCH")
-        await route.fulfill({ status: 403, json: { error: "Move refused" } });
-      else await route.continue();
-    });
-    await serveNextBuild(page);
+    await routeFloats(page, refused.key);
     await page.goto("/projects/CORE/issues");
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
     const select = (key: string) =>
       page.getByRole("checkbox", { name: `Select ${key}`, exact: true });
-    await select(refused.key).check();
-    await page.getByRole("toolbar").getByRole("button", { name: "Take out of epic" }).click();
+    await refuseStartNext(page, refused.key);
     const { pendingChanges } = namedFloats(page);
-    await expect(pendingChanges.box).toContainText(refused.key);
     await select(refused.key).setChecked(false);
     await select(other.key).check();
     for (const size of [
@@ -1022,9 +806,9 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
       await expectNamedShown([{ ...pendingChanges, controls: [] }], at);
     }
     await page.setViewportSize({ width: 1280, height: 720 });
-    const epics = listTrigger(page.getByRole("toolbar"), "Move to epic");
-    await epics.click();
-    await expect(epics).toHaveAttribute("aria-expanded", "true");
+    const perPage = listTrigger(page, "Rows per page");
+    await perPage.click();
+    await expect(perPage).toHaveAttribute("aria-expanded", "true");
     const above = await updateBanner(page).evaluate((banner) => {
       const box = banner.getBoundingClientRect();
       const found = { banner: 0, covered: [] as string[], list: 0 };
@@ -1050,29 +834,21 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
   }
 });
 
+// SLOW(>=2s): a write refused on the list, then an issue page read at its end in three sizes.
 // If this test fails because it is brittle, delete it.
 test("with a refused change pending, an issue page scrolled to its end keeps the shell's Navigation on the screen @foot", async ({
   browser,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Parser rollout" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  const refused = await createIssue({ project: "CORE", parent: epic.key, title: "Refused move" });
+  const refused = await seedRefusedMove();
   const other = await createIssue({ project: "CORE", title: "Ship the parser" });
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1600, height: 1000 });
-    await page.route(`**/api/v1/issues/${refused.key}`, async (route) => {
-      if (route.request().method() === "PATCH")
-        await route.fulfill({ status: 403, json: { error: "Move refused" } });
-      else await route.continue();
-    });
+    await refuseChanges(page, refused.key);
     await page.goto("/projects/CORE/issues");
-    await page.getByRole("checkbox", { name: `Select ${refused.key}`, exact: true }).check();
-    await page.getByRole("toolbar").getByRole("button", { name: "Take out of epic" }).click();
+    await refuseStartNext(page, refused.key);
     const pending = pendingWrites(page);
-    await expect(pending).toContainText(refused.key);
     await navigateInApp(page, `/issues/${other.key}`);
     await expect(page.getByRole("heading", { name: "Ship the parser" })).toBeVisible();
     await expect(pending).toContainText(refused.key);
@@ -1104,20 +880,12 @@ test("with a refused change pending, an issue page scrolled to its end keeps the
   }
 });
 
+// SLOW(>=2s): eighty issues seeded through the server before the page loads.
 // If this test fails because it is brittle, delete it.
 test("a live insertion above a vertically and horizontally scrolled reader keeps their row in place", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Live root epic" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  const parent = await createIssue({
-    project: "CORE",
-    parent: epic.key,
-    title: "Closed intermediate",
-  });
-  await createMessage(parent.key, { body: "Closed intermediate work." });
-  await patchIssue(parent.key, { status: "done" });
   for (let index = 0; index < 80; index++)
     await createIssue({ project: "CORE", title: `B work ${String(index).padStart(3, "0")}` });
   const context = await asUser(browser, "alice");
@@ -1125,20 +893,9 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
     const page = await context.newPage();
     await page.setViewportSize({ width: 1000, height: 800 });
     await page.goto("/projects/CORE/issues?sort=title&size=250");
-    await expect(page.getByText("81 of 81 issues", { exact: true })).toBeVisible();
+    await expect(page.getByText("80 of 80 issues", { exact: true })).toBeVisible();
     const scroller = page.getByTestId("issues-table-scroll");
     const original = await scroller.elementHandle();
-    const ancestorRequested = Promise.withResolvers<void>();
-    const ancestorReady = Promise.withResolvers<void>();
-    await page.route(
-      (url) => url.pathname === `/api/v1/issues/${parent.key}`,
-      async (route) => {
-        if (route.request().method() !== "GET") return route.fallback();
-        ancestorRequested.resolve();
-        await ancestorReady.promise;
-        await route.continue();
-      }
-    );
     await scroller.evaluate((element) => {
       element.scrollTop = 1600;
       element.scrollLeft = 600;
@@ -1155,12 +912,10 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
     const anchor = await visibleAnchor();
     if (!anchor?.key) throw new Error("No visible issue could be anchored after scrolling");
     expect(await scroller.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
-    await createIssue({ project: "CORE", parent: parent.key, title: "A newly inserted issue" });
-    await ancestorRequested.promise;
+    await createIssue({ project: "CORE", title: "A newly inserted issue" });
+    await expect(page.getByText("81 of 81 issues", { exact: true })).toBeVisible();
     expect(await original?.evaluate((element) => element.isConnected)).toBe(true);
     expect(await scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-    ancestorReady.resolve();
-    await expect(page.getByText("82 of 82 issues", { exact: true })).toBeVisible();
     await expect
       .poll(() =>
         page
@@ -1173,24 +928,28 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
   }
 });
 
+async function queueOrder(project: string): Promise<string[]> {
+  return (await listIssues(project))
+    .filter(({ labels, status }) => status === "todo" && labels?.includes("legion"))
+    .sort((a, b) => (a.rank < b.rank ? -1 : 1))
+    .map(({ key }) => key);
+}
+
+// SLOW(>=2s): four queued issues seeded, three moved, then a reload and a retry.
 // If this test fails because it is brittle, delete it.
 test("a refused bulk write retries after reload while the other operations have already landed @phone", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Bulk source" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  const rows: Issue[] = [];
-  for (const title of ["First move", "Second move", "Third move"])
-    rows.push(await createIssue({ project: "CORE", parent: epic.key, title }));
+  const anchor = await seedQueued("CORE", "Queue anchor");
+  const first = await seedQueued("CORE", "First move");
+  const second = await seedQueued("CORE", "Second move");
+  const third = await seedQueued("CORE", "Third move");
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 390, height: 844 });
-    const second = rows[1];
-    const third = rows[2];
-    if (!second || !third) throw new Error("Missing bulk fixtures");
-    await page.route(`**/api/v1/issues/${second.key}`, async (route) => {
+    await page.route(`**/api/v1/issues/${first.key}`, async (route) => {
       if (route.request().method() === "PATCH")
         await route.fulfill({
           status: 403,
@@ -1199,7 +958,7 @@ test("a refused bulk write retries after reload while the other operations have 
       else await route.continue();
     });
     await page.goto("/projects/CORE/issues");
-    for (const row of rows) {
+    for (const row of [first, second, third]) {
       await page.getByRole("checkbox", { name: `Select ${row.key}`, exact: true }).check();
       await page.evaluate(() => window.scrollTo(0, 0));
       const toolbar = page.getByRole("toolbar");
@@ -1214,43 +973,34 @@ test("a refused bulk write retries after reload while the other operations have 
         "the phone selection toolbar never covers the working table"
       ).toBe(true);
     }
-    await page.getByRole("button", { name: "Take out of epic" }).click();
-    await expect.poll(() => getIssue(third.key).then((issue) => issue.parent)).toBeNull();
-    await expect(page.getByRole("region", { name: "Pending changes" })).toContainText(
-      `Update ${second.key}`
-    );
-    await expect(page.getByRole("region", { name: "Pending changes" })).not.toContainText(
-      `Update ${third.key}`
-    );
+    await page.getByRole("toolbar").getByRole("button", { name: "Start next" }).click();
+    const landed = [second.key, third.key, anchor.key, first.key];
+    await expect.poll(() => queueOrder("CORE")).toEqual(landed);
+    const pending = pendingWrites(page);
+    await expect(pending).toContainText(`Update ${first.key}`);
+    for (const { key } of [second, third]) await expect(pending).not.toContainText(`Update ${key}`);
     await page.reload();
-    await expect(page.getByRole("region", { name: "Pending changes" })).toContainText(
-      `Update ${second.key}`
-    );
-    expect((await getIssue(third.key)).parent).toBeNull();
-    await page.unroute(`**/api/v1/issues/${second.key}`);
-    await page
-      .getByRole("region", { name: "Pending changes" })
-      .getByRole("button", { name: "Retry", exact: true })
-      .click();
+    await expect(pending).toContainText(`Update ${first.key}`);
+    expect(await queueOrder("CORE")).toEqual(landed);
+    await page.unroute(`**/api/v1/issues/${first.key}`);
+    await pending.getByRole("button", { name: "Retry", exact: true }).click();
     await expect
-      .poll(async () =>
-        Promise.all(rows.map((row) => getIssue(row.key).then((issue) => issue.parent)))
-      )
-      .toEqual([null, null, null]);
-    await expect(page.getByRole("region", { name: "Pending changes" })).toHaveCount(0);
+      .poll(() => queueOrder("CORE"))
+      .toEqual([first.key, second.key, third.key, anchor.key]);
+    await expect(pending).toHaveCount(0);
   } finally {
     await context.close();
   }
 });
 
+// SLOW(>=2s): two page loads, then seven panels opened one after another over the phone list.
 // If this test fails because it is brittle, delete it.
 test("phone headers, saved widths, popover focus and short-window paging stay usable @phone", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Phone epic" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  await createIssue({ project: "CORE", parent: epic.key, title: "Phone member" });
+  await createIssue({ project: "CORE", title: "Phone member" });
+  await createIssue({ project: "CORE", title: "Another phone member" });
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -1342,14 +1092,12 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     expect(await panel.evaluate((element) => element.contains(document.activeElement))).toBe(true);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("button", { name: "Columns", exact: true })).toBeFocused();
-    await expect(page.locator(`[data-issue-row="${epic.key}"]`)).toHaveCount(1);
-    await chooseDisplay(page, "Group by", "epic");
+    const headings = page.locator("[data-list-group-toggle]");
+    await expect(headings).toHaveCount(0);
+    await chooseDisplay(page, "Group by", "status");
     await page.keyboard.press("Escape");
-    await expect(page.locator(`[data-issue-row="${epic.key}"]`)).toHaveCount(0);
-    await expect(
-      page.getByRole("link", { name: `${epic.key} · Phone epic`, exact: true }).first()
-    ).toHaveAttribute("href", `/issues/${epic.key}`);
-    await expect(page.getByText("1 of 1 issue in 1 group", { exact: true })).toBeVisible();
+    await expect(headings).toHaveAccessibleName("Collapse Triage, 2 issues");
+    await expect(page.getByText("2 of 2 issues in 1 group", { exact: true })).toBeVisible();
     await page.setViewportSize({ width: 900, height: 400 });
     await page.getByTestId("issues-table-pager").scrollIntoViewIfNeeded();
     const pager = await page.getByTestId("issues-table-pager").boundingBox();
@@ -1670,183 +1418,32 @@ test("a session creator renders its live name, state and conversation link @phon
   }
 });
 
+// SLOW(>=2s): four queued issues seeded and three page loads around one stopped write.
 // If this test fails because it is brittle, delete it.
-test("an unavailable ancestor uses one retry policy per attempt @phone", async ({ browser }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const parent = await createIssue({ project: "CORE", title: "Unavailable ancestor" });
-  await createIssue({ project: "CORE", parent: parent.key, title: "Open child" });
-  await createMessage(parent.key, { body: "Closed ancestor." });
-  await patchIssue(parent.key, { status: "done" });
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize({ width: 390, height: 844 });
-    let attempts = 0;
-    await page.route(
-      (url) => url.pathname === `/api/v1/issues/${parent.key}`,
-      async (route) => {
-        if (route.request().method() !== "GET") return route.fallback();
-        attempts++;
-        await route.fulfill({ status: 503, json: { error: "Ancestor unavailable" } });
-      }
-    );
-    await page.goto("/projects/CORE/issues");
-    await expect(page.getByRole("alert")).toContainText("Could not load 1 ancestor");
-    expect(attempts).toBe(3);
-    await page.getByRole("button", { name: "Retry loading ancestors" }).click();
-    await expect.poll(() => attempts).toBe(6);
-    await expect(page.getByRole("alert")).toContainText("Unknown epic");
-    await expect(page.getByRole("table", { name: "Project issues table" })).toBeAttached();
-  } finally {
-    await context.close();
-  }
-});
-
-// SLOW(>=2s): upload Verification, open the table and confirm a merge.
-test("a merge whose source's close the checks refuse writes nothing", async ({ browser }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  await putProjectDefaultRepository("CORE", "acme/widgets");
-  const source = await createIssue({ project: "CORE", title: "Merge source" });
-  const target = await createIssue({ project: "CORE", title: "Merge destination" });
-  await patchIssue(source.key, { labels: ["epic"] });
-  await patchIssue(target.key, { labels: ["epic"] });
-  const member = await createIssue({
-    project: "CORE",
-    parent: source.key,
-    title: "Keep this member",
-  });
-  const seeded = await sql(`
-    WITH merged AS (
-      INSERT INTO pull_request_heads
-        (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, checked_at, merged_at)
-      VALUES ('acme/widgets', 70, '${"7".repeat(40)}', 'work', 'main', 'merged', ${sqlLiteral(source.key)},
-        'title_body', 'The source epic work', now(), now())
-      RETURNING issue_key
-    )
-    SELECT issue_key FROM merged
-  `);
-  expect(seeded).toBe(source.key);
-  await createIssueArtifact(source.key, {
-    name: "verification.md",
-    content: `:::check{#release when="before_merge" negative_control="Remove the release and the check fails."}
-The release is available.
-:::
-`,
-  });
-
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.goto("/projects/CORE/issues?group=epic");
-    const heading = page.locator("tr", {
-      has: page.getByRole("link", { name: /Merge source/ }),
-    });
-    await heading.getByRole("button", { name: "Epic actions" }).click();
-    await page.getByRole("button", { name: "Merge into another epic" }).click();
-    await page.getByRole("option", { name: target.title, exact: true }).click();
-    await page.getByRole("button", { name: "Merge…" }).click();
-    const confirmation = page.getByRole("dialog", { name: "Merge this epic?" });
-    await expect(confirmation).toBeVisible();
-
-    const root = `/api/v1/issues/${source.key}`;
-    const dryRun = `${root}/status-change`;
-    const writes = watchWritesUnder(page, [
-      root,
-      `/api/v1/issues/${target.key}`,
-      `/api/v1/issues/${member.key}`,
-    ]);
-    const refused = page.waitForResponse((response) => {
-      const path = new URL(response.url()).pathname;
-      const method = response.request().method();
-      return (
-        response.status() === 409 &&
-        ((path === dryRun && method === "POST") || (path === root && method === "PATCH"))
-      );
-    });
-    await confirmation.getByRole("button", { name: "Merge", exact: true }).click();
-    const response = await refused;
-    const answer: DispatchServiceErrorShape = await response.json();
-    expect(answer.code).toBe(ISSUE_CHECKS_NOT_PASSING);
-    const message = answer.error ?? "";
-    expect(message).toContain("release");
-    const alert = page.getByRole("alert");
-    await expect(alert).toContainText(message);
-    expect((await getIssue(member.key)).parent, "the refused merge must not move the member").toBe(
-      source.key
-    );
-    expect((await getIssue(target.key)).status).toBe(target.status);
-    expect((await getIssue(source.key)).status).toBe(source.status);
-    expect(await listIssueMessages(source.key)).toHaveLength(0);
-    await expect(alert).toHaveText(`The source epic ${source.key} remains open: ${message}`);
-    expect(writes).toEqual([{ method: "POST", path: dryRun, key: expect.any(String) }]);
-    expect(response.request().postDataJSON()).toEqual({ status: "done", dry_run: true });
-  } finally {
-    await context.close();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("a refused merge move leaves the source open without a close reason", async ({ browser }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const source = await createIssue({ project: "CORE", title: "Merge source" });
-  const target = await createIssue({ project: "CORE", title: "Merge destination" });
-  await patchIssue(source.key, { labels: ["epic"] });
-  await patchIssue(target.key, { labels: ["epic"] });
-  const bad = await createIssue({ project: "CORE", parent: source.key, title: "Refused move" });
-  const good = await createIssue({
-    project: "CORE",
-    parent: source.key,
-    title: "Independent move",
-  });
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await refuseChanges(page, bad.key);
-    await page.goto("/projects/CORE/issues?group=epic");
-    const heading = page.locator("tr", { has: page.getByRole("link", { name: /Merge source/ }) });
-    await heading.getByRole("button", { name: "Epic actions" }).click();
-    await page.getByRole("button", { name: "Merge into another epic" }).click();
-    await page.getByRole("option", { name: target.title, exact: true }).click();
-    await page.getByRole("button", { name: "Merge…" }).click();
-    await page
-      .getByRole("dialog", { name: "Merge this epic?" })
-      .getByRole("button", { name: "Merge", exact: true })
-      .click();
-    await expect(page.getByRole("alert")).toContainText(bad.key);
-    await expect.poll(() => getIssue(good.key).then((issue) => issue.parent)).toBe(target.key);
-    expect((await getIssue(source.key)).status).not.toBe("done");
-    expect(await listIssueMessages(source.key)).toHaveLength(0);
-  } finally {
-    await context.close();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("a stopped committed epic retries one key and reload finishes only its remaining adoption @phone", async ({
+test("a stopped committed Start next write retries one key and reload finishes only the move that remains @phone", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const first = await createIssue({ project: "CORE", title: "Preserve the caller identity" });
-  const closed = await createIssue({ project: "CORE", title: "Document release verification" });
+  const anchor = await seedQueued("CORE", "Queue anchor");
+  const first = await seedQueued("CORE", "Preserve the caller identity");
+  const started = await seedQueued("CORE", "Document release verification");
+  const last = await seedQueued("CORE", "Publish operator documentation");
   const context = await asUser(browser, "alice");
   const held = Promise.withResolvers<void>();
   try {
     const page = await context.newPage();
-    const posts = watchWrites(page, "POST", "/api/v1/issues");
-    const committed = dropFirstAnswer(page, "**/api/v1/issues", "POST", held.promise);
+    const path = ({ key }: { readonly key: string }) => `/api/v1/issues/${key}`;
+    const moves = watchWrites(page, "PATCH", path(last));
+    const others = watchWritesUnder(page, [path(first), path(started)]);
+    const committed = dropFirstAnswer(page, `**${path(last)}`, "PATCH", held.promise);
     await page.clock.install();
     await page.goto("/projects/CORE/issues");
-    await page.getByRole("checkbox", { name: `Select ${first.key}`, exact: true }).check();
-    await page.getByRole("checkbox", { name: `Select ${closed.key}`, exact: true }).check();
-    await page.getByRole("button", { name: "New epic from these", exact: true }).click();
-    await page
-      .getByRole("dialog", { name: "Name the new epic" })
-      .getByRole("textbox", { name: "Name" })
-      .fill("Recover one created epic");
-    await page.getByRole("button", { name: "Create epic", exact: true }).click();
-    expect(await committed).toBe(201);
+    for (const { key } of [first, started, last])
+      await page.getByRole("checkbox", { name: `Select ${key}`, exact: true }).check();
+    await page.getByRole("toolbar").getByRole("button", { name: "Start next" }).click();
+    expect(await committed).toBe(200);
     await page.clock.fastForward(SEND_DEADLINE_MS + 1);
-    const pending = page.getByRole("region", { name: "Pending changes" });
+    const pending = pendingWrites(page);
     await pending.getByRole("button", { name: "Stop trying", exact: true }).click();
     await expect(pending).toContainText("Not confirmed");
     held.resolve();
@@ -1854,32 +1451,24 @@ test("a stopped committed epic retries one key and reload finishes only its rema
     await expect(pending).toContainText("Not confirmed");
     await pending.getByRole("button", { name: "Retry", exact: true }).click();
     const interrupted = page.getByRole("region", { name: "Interrupted table action" });
-    await expect(interrupted).toContainText("not yet adopted");
-    await expect.poll(() => posts.length).toBe(2);
-    expect(posts[0]?.key).toEqual(expect.any(String));
-    expect(posts[1]?.key).toBe(posts[0]?.key);
-    const epics = (await listIssues("CORE")).filter((issue) => issue.labels?.includes("epic"));
-    expect(epics).toHaveLength(1);
-    const epic = epics[0];
-    if (!epic) throw new Error("The committed epic is missing");
-    await expect(interrupted).toContainText(epic.key);
-    expect((await getIssue(first.key)).parent).toBeNull();
-    await createMessage(closed.key, { body: "Completed while the action was interrupted." });
+    await expect(interrupted).toContainText("may still need to move up");
+    await expect.poll(() => moves.length).toBe(2);
+    expect(moves[0]?.key).toEqual(expect.any(String));
+    expect(moves[1]?.key).toBe(moves[0]?.key);
+    await expect(pending).toHaveCount(0);
+    expect(await queueOrder("CORE")).toEqual([last.key, anchor.key, first.key, started.key]);
     await expect(
       page.getByRole("region", { name: "Project issues" }).getByRole("alert")
     ).toHaveCount(0);
-    await patchIssue(closed.key, { status: "done" });
+    await patchIssue(started.key, { status: "in_progress" });
     await page.reload();
-    await expect(interrupted).toContainText(epic.key);
-    expect((await getIssue(first.key)).parent).toBeNull();
+    await expect(interrupted).toContainText(first.key);
+    expect(others).toEqual([]);
     await interrupted.getByRole("button", { name: "Finish", exact: true }).click();
-    await expect.poll(() => getIssue(first.key).then((issue) => issue.parent)).toBe(epic.key);
-    expect((await getIssue(closed.key)).parent).toBeNull();
+    await expect.poll(() => queueOrder("CORE")).toEqual([first.key, last.key, anchor.key]);
     await expect(interrupted).toHaveCount(0);
-    expect(
-      (await listIssues("CORE")).filter((issue) => issue.labels?.includes("epic"))
-    ).toHaveLength(1);
-    expect(posts).toHaveLength(2);
+    expect(others).toEqual([{ key: expect.any(String), method: "PATCH", path: path(first) }]);
+    expect(moves).toHaveLength(2);
   } finally {
     held.resolve();
     await context.close();
@@ -1954,148 +1543,6 @@ test("reload mid Start next finishes the recorded order without repeating its co
 });
 
 // If this test fails because it is brittle, delete it.
-test("reload mid merge moves current open descendants then records one reason and closes @phone", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const source = await createIssue({ project: "CORE", title: "Source workflow" });
-  const target = await createIssue({ project: "CORE", title: "Combined destination" });
-  await patchIssue(source.key, { labels: ["epic"] });
-  await patchIssue(target.key, { labels: ["epic"] });
-  const bridge = await createIssue({
-    project: "CORE",
-    parent: source.key,
-    title: "Archived intermediate",
-  });
-  const pendingChild = await createIssue({
-    project: "CORE",
-    parent: bridge.key,
-    title: "Retain the retry key",
-  });
-  const completedChild = await createIssue({
-    project: "CORE",
-    parent: source.key,
-    title: "Independent completed move",
-  });
-  await createMessage(bridge.key, { body: "Intermediate completed." });
-  await patchIssue(bridge.key, { status: "done" });
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    const completed = watchWrites(page, "PATCH", `/api/v1/issues/${completedChild.key}`);
-    let mode: "hold" | "refuse" | "through" = "hold";
-    const sourcePath = `/api/v1/issues/${source.key}`;
-    const closePreview = `${sourcePath}/status-change`;
-    const unreadableMessage = "Dispatch could not read the release check. Retry the close.";
-    let checksUnreadable = false;
-    await page.route(`**${closePreview}`, async (route) => {
-      if (
-        !checksUnreadable ||
-        route.request().method() !== "POST" ||
-        route.request().postDataJSON()?.dry_run !== true
-      )
-        return route.fallback();
-      await route.fulfill({
-        status: 503,
-        json: { code: "ISSUE_CHECKS_UNREADABLE", error: unreadableMessage, changed: [] },
-      });
-    });
-    await page.route(`**/api/v1/issues/${pendingChild.key}`, async (route) => {
-      if (route.request().method() !== "PATCH" || mode === "through") return route.fallback();
-      if (mode === "hold") return;
-      await route.fulfill({
-        headers: { "Idempotency-Key": route.request().headers()["idempotency-key"] ?? "" },
-        json: { code: "FORBIDDEN", error: "Move refused during reload" },
-        status: 403,
-      });
-    });
-    await page.goto("/projects/CORE/issues?group=epic");
-    const heading = page.locator("tr", {
-      has: page.getByRole("link", { name: /Source workflow/ }),
-    });
-    await heading.getByRole("button", { name: "Epic actions" }).click();
-    await page.getByRole("button", { name: "Merge into another epic" }).click();
-    await page.getByRole("option", { name: target.title, exact: true }).click();
-    await page.getByRole("button", { name: "Merge…" }).click();
-    await page
-      .getByRole("dialog", { name: "Merge this epic?" })
-      .getByRole("button", { name: "Merge", exact: true })
-      .click();
-    await expect
-      .poll(() => getIssue(completedChild.key).then((issue) => issue.parent), {
-        message: `the merge into ${target.key} did not move ${completedChild.key} there`,
-        timeout: 0,
-      })
-      .toBe(target.key);
-    mode = "refuse";
-    await page.reload();
-    const interrupted = page.getByRole("region", { name: "Interrupted table action" });
-    await expect(interrupted).toContainText(`Merge ${source.key} into ${target.key}`);
-    expect((await getIssue(source.key)).status).not.toBe("done");
-    expect(await listIssueMessages(source.key)).toHaveLength(0);
-    const added = await createIssue({
-      project: "CORE",
-      parent: bridge.key,
-      title: "New descendant created during interruption",
-    });
-    await expect(page.getByRole("region", { name: "Pending changes" })).toContainText("Not saved");
-    mode = "through";
-    checksUnreadable = true;
-    const attempts = watchWritesUnder(page, [
-      sourcePath,
-      `/api/v1/issues/${target.key}`,
-      ...[pendingChild, completedChild, added].map(({ key }) => `/api/v1/issues/${key}`),
-    ]);
-    const next = page.waitForResponse((response) => {
-      const path = new URL(response.url()).pathname;
-      return (
-        (path === closePreview && response.status() === 503) ||
-        (path === `/api/v1/issues/${pendingChild.key}` &&
-          response.request().method() === "PATCH" &&
-          response.ok())
-      );
-    });
-    await interrupted.getByRole("button", { name: "Finish", exact: true }).click();
-    await next;
-    expect((await getIssue(pendingChild.key)).parent).toBe(bridge.key);
-    expect((await getIssue(added.key)).parent).toBe(bridge.key);
-    expect((await getIssue(source.key)).status).toBe(source.status);
-    expect(await listIssueMessages(source.key)).toHaveLength(0);
-    await expect(page.getByRole("alert")).toHaveText(
-      `The source epic ${source.key} remains open: ${unreadableMessage}`
-    );
-    expect(attempts).toEqual([{ method: "POST", path: closePreview, key: expect.any(String) }]);
-    checksUnreadable = false;
-    await interrupted.getByRole("button", { name: "Finish", exact: true }).click();
-    await expect
-      .poll(() => getIssue(source.key).then((issue) => issue.status), {
-        message: `Finish of the merge into ${target.key} did not close ${source.key} as done`,
-        timeout: 0,
-      })
-      .toBe("done");
-    for (const child of [pendingChild, completedChild, added])
-      expect((await getIssue(child.key)).parent).toBe(target.key);
-    expect((await getIssue(bridge.key)).parent).toBe(source.key);
-    expect((await listIssueMessages(source.key)).map(({ message }) => message.body)).toEqual([
-      expect.stringContaining(`Merged into ${target.key}`),
-    ]);
-    expect(distinctKeys(completed)).toEqual([expect.any(String)]);
-    await expect(
-      page
-        .getByRole("region", { name: "Project issues", exact: true })
-        .getByText("Finished the interrupted action."),
-      "the page did not say that it finished the interrupted merge"
-    ).toBeVisible({ timeout: 0 });
-    await expect(interrupted).toHaveCount(0);
-    await page.reload();
-    await expect(interrupted).toHaveCount(0);
-    expect(await listIssueMessages(source.key)).toHaveLength(1);
-  } finally {
-    await context.close();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
 test("a status the bundle does not know leaves the whole page standing", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   await createIssue({ project: "CORE", title: "Status row" });
@@ -2118,71 +1565,73 @@ test("a status the bundle does not know leaves the whole page standing", async (
   }
 });
 
-test("an arrow key on the merge list's trigger closes no epic, and the confirmed merge does", async ({
+// SLOW(>=2s): three issues seeded and three page loads, then the bar, the headings and two menus read.
+test("an address that groups, sorts or filters by epic opens the list under its status filter alone, where an issue labelled epic is a row and nothing offers an epic", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const source = await createIssue({ project: "CORE", title: "Arrow source" });
-  const target = await createIssue({ project: "CORE", title: "Arrow target" });
-  await patchIssue(source.key, { labels: ["epic"] });
-  await patchIssue(target.key, { labels: ["epic"] });
-  const child = await createIssue({ project: "CORE", parent: source.key, title: "Arrow child" });
+  const labelled = await createIssue({
+    labels: ["epic"],
+    project: "CORE",
+    title: "Parser rollout",
+  });
+  const plain = await createIssue({ project: "CORE", title: "Ship the parser" });
+  await createIssue({ project: "CORE", title: "Read the parser" });
+  for (const { key } of [labelled, plain]) await patchIssue(key, { status: "in_progress" });
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const closes = watchWrites(page, "PATCH", `/api/v1/issues/${source.key}`);
-    const moves = watchWrites(page, "PATCH", `/api/v1/issues/${child.key}`);
-    await page.goto("/projects/CORE/issues?group=epic");
-    const heading = page.locator("tr", { has: page.getByRole("link", { name: /Arrow source/ }) });
-    await heading.getByRole("button", { name: "Epic actions" }).click();
-    const trigger = page.getByRole("button", { name: "Merge into another epic" });
-    await trigger.focus();
-    await page.keyboard.press("ArrowDown");
-    await expect(trigger).toHaveAttribute("aria-expanded", "true");
-    await frameAndTask(page);
-    expect(closes).toHaveLength(0);
-    expect(moves).toHaveLength(0);
-    expect((await getIssue(source.key)).status).not.toBe("done");
-    expect((await getIssue(child.key)).parent).toBe(source.key);
-    await expect(page.getByRole("dialog", { name: "Merge this epic?" })).toHaveCount(0);
-
-    await page.getByRole("option", { name: target.title, exact: true }).click();
-    await page.getByRole("button", { name: "Merge…" }).click();
-    const asked = page.getByRole("dialog", { name: "Merge this epic?" });
-    await expect(asked).toContainText(source.key);
-    await expect(asked).toContainText(target.key);
-    await expect(asked).toContainText("closes as done");
-    await asked.getByRole("button", { name: "Merge", exact: true }).click();
-    await expect
-      .poll(() => getIssue(source.key).then((issue) => issue.status), {
-        message: `the merge into ${target.key} did not close ${source.key} as done`,
-        timeout: 0,
-      })
-      .toBe("done");
-    expect((await getIssue(child.key)).parent).toBe(target.key);
+    const table = page.getByRole("table", { name: "Project issues table" });
+    for (const [part, value] of [
+      ["group", "epic"],
+      ["sort", "epic"],
+      ["f.epic", `${labelled.key} · ${labelled.title}`],
+    ] as const) {
+      await page.goto(
+        `/projects/CORE/issues?${new URLSearchParams({ status: "in_progress", [part]: value })}`
+      );
+      for (const { key } of [labelled, plain])
+        await expect(table.locator(`[data-issue-row="${key}"]`), `${part}, ${key}`).toBeVisible();
+      await expect(table.locator("[data-issue-row]"), `${part}'s rows`).toHaveCount(2);
+      await expect(table.locator("[data-list-group-toggle]"), `${part}'s groups`).toHaveCount(0);
+      await expect(table.locator("th[aria-sort]"), `${part}'s sort`).toHaveAttribute(
+        "data-column",
+        "queue"
+      );
+    }
+    await page.getByRole("checkbox", { exact: true, name: `Select ${labelled.key}` }).check();
+    await expect(
+      page.getByRole("toolbar", { name: "Selected issues" }).getByRole("button")
+    ).toHaveText(["Select all 2 matching", "Start next", "Clear selection"]);
+    const headings = table.locator("thead").getByRole("button");
+    await expect(headings.and(page.getByLabel("Filter Assignee"))).toHaveCount(1);
+    await expect(headings.and(page.getByLabel(/epic/i))).toHaveCount(0);
+    await page.getByRole("button", { exact: true, name: "Columns" }).click();
+    const columns = page.getByRole("dialog", { name: "Columns" });
+    await expect(columns.getByRole("checkbox", { name: "Assignee" })).toBeChecked();
+    await expect(columns.getByRole("checkbox", { name: /epic/i })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    const menu = await openDisplayMenu(page);
+    await expect(displayChoice(menu, "Group by", "assignee")).toHaveCount(1);
+    await expect(displayChoice(menu, "Group by", "epic")).toHaveCount(0);
   } finally {
     await context.close();
   }
 });
 
+// SLOW(>=2s): a project seeded and its page loaded for one key press.
 // If this test fails because it is brittle, delete it.
 test("Escape closes a panel after a click on its own text", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Hint text epic" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  await createIssue({ project: "CORE", parent: epic.key, title: "Hint text child" });
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.goto("/projects/CORE/issues?group=epic");
-    const heading = page.locator("tr", { has: page.getByRole("link", { name: /Hint text epic/ }) });
-    await heading.getByRole("button", { name: "Epic actions" }).click();
-    const hint = page.getByText("To split it, tick some of its issues");
-    await expect(hint).toBeVisible();
-    await hint.click();
+    await page.goto("/projects/CORE/issues");
+    const menu = await openDisplayMenu(page);
+    await menu.getByText("Group by", { exact: true }).click();
     await page.keyboard.press("Escape");
-    await expect(hint).toHaveCount(0);
-    await expect(heading.getByRole("button", { name: "Epic actions" })).toBeFocused();
+    await expect(menu).toHaveCount(0);
+    await expect(await displayTrigger(page)).toBeFocused();
   } finally {
     await context.close();
   }
@@ -2554,7 +2003,6 @@ const ISSUE_HEADINGS = [
   "title",
   "queue",
   "status",
-  "epic",
   "assignee",
   "author",
   "labels",
@@ -2563,14 +2011,17 @@ const ISSUE_HEADINGS = [
   "created",
 ];
 const HEADING_WIDTHS = [1280, 1279, 1024, 768, 767, 700, 390];
+const LARGE_FONT_WIDTHS = [2048, 1024, 768];
+const HEADING_WINDOW_HEIGHT = 1600;
+const ANY_WIDTH: Readonly<Record<string, number>> = {};
+const KEY_ON_A_PHONE: Readonly<Record<string, number>> = { key: 88 };
 const HEADING_PHONE_WIDTH = 390;
-const SORTED_NAME_LACKS: Readonly<Record<string, number>> = { backlog: 8 };
 const TABLES_WITH_HEADINGS = [
   {
     columns: ["order", "title", "owner", "in-flight", "waiting", "backlog", "newest"],
     funnels: ["order", "title", "owner", "newest"],
     path: "/priorities",
-    phone: { columns: ["order", "title"], funnels: ["title"] },
+    phone: { columns: ["order", "title"], funnels: ["title"], widths: ANY_WIDTH },
     row: "Heading row",
     sort: "p.sort",
   },
@@ -2578,7 +2029,7 @@ const TABLES_WITH_HEADINGS = [
     columns: ISSUE_HEADINGS,
     funnels: ISSUE_HEADINGS,
     path: "/projects/CORE/issues",
-    phone: { columns: ["title"], funnels: ["title"] },
+    phone: { columns: ["key", "title"], funnels: ["key", "title"], widths: KEY_ON_A_PHONE },
     row: "Heading issue",
     sort: "sort",
   },
@@ -2589,12 +2040,33 @@ function headingFaults(
   asked: {
     readonly columns: readonly string[];
     readonly funnels: readonly string[];
-    readonly lacks: Readonly<Record<string, number>>;
     readonly touch: boolean;
+    readonly widths: Readonly<Record<string, number>>;
   }
 ): Promise<string[]> {
-  return page.evaluate(({ columns, funnels, lacks, touch }) => {
+  return page.evaluate(({ columns, funnels, touch, widths }) => {
     const faults: string[] = [];
+    for (const [column, width] of Object.entries(widths)) {
+      const heading = document.querySelector<HTMLTableCellElement>(`th[data-column="${column}"]`);
+      const value = document.querySelector<HTMLElement>(
+        `tr[data-issue-row] > :nth-child(${(heading?.cellIndex ?? -1) + 1}) > *`
+      );
+      if (!heading || !value?.parentElement) {
+        faults.push(`${column}: no value`);
+        continue;
+      }
+      const edges = getComputedStyle(value.parentElement);
+      value.style.width = "max-content";
+      const need =
+        value.getBoundingClientRect().width +
+        Number.parseFloat(edges.borderLeftWidth) +
+        Number.parseFloat(edges.paddingLeft) +
+        Number.parseFloat(edges.paddingRight);
+      value.style.width = "";
+      const drawn = heading.getBoundingClientRect().width;
+      const expected = Math.max(width, Math.ceil(need));
+      if (drawn !== expected) faults.push(`${column}: ${drawn} px wide, not ${expected}`);
+    }
     const middle = ({ left, right }: { left: number; right: number }) => (left + right) / 2;
     const show = (control: Element) => {
       const heading = control.closest("th");
@@ -2619,7 +2091,7 @@ function headingFaults(
         continue;
       }
       const short = words.scrollWidth - words.clientWidth;
-      if (short > (lacks[column] ?? 0)) faults.push(`${column}: its name lacks ${short} px`);
+      if (short > 0) faults.push(`${column}: its name lacks ${short} px`);
       const reach = (control: Element, points: readonly (readonly [number, number])[]) =>
         points.every(([x, y]) => control.contains(document.elementFromPoint(x, y)));
       const finger = (control: Element) => {
@@ -2655,9 +2127,14 @@ function headingFaults(
   }, asked);
 }
 
-for (const touch of [true, false]) {
-  // SLOW(>=2s): four page loads, each read in seven widths.
-  test(`${touch ? "by touch" : "with a mouse"}, from 390 to 1280 px, sorted or not, each heading of Priorities and of the issues table shows its whole name and its whole funnel${touch ? ", and a finger has 44 px of its own on each of its buttons" : ""}`, async ({
+for (const { font, touch, widths } of [
+  { font: 16, touch: true, widths: HEADING_WIDTHS },
+  { font: 16, touch: false, widths: HEADING_WIDTHS },
+  { font: 24, touch: true, widths: [...LARGE_FONT_WIDTHS, HEADING_PHONE_WIDTH] },
+  { font: 32, touch: false, widths: LARGE_FONT_WIDTHS },
+]) {
+  // SLOW(>=2s): four page loads, each read in three to seven widths.
+  test(`${touch ? "by touch" : "with a mouse"}, with a font of ${font} px, sorted or not, each heading of Priorities and of the issues table shows its whole name and its whole funnel${touch ? ", and a finger has 44 px of its own on each of its buttons" : ""}`, async ({
     browser,
   }) => {
     await createPriority({ owner: "alice", title: "Heading row" });
@@ -2666,18 +2143,18 @@ for (const touch of [true, false]) {
     const context = await asUser(browser, "alice", { hasTouch: touch });
     try {
       const page = await context.newPage();
+      await setDefaultFont(page, font);
       for (const { columns, funnels, path, phone, row, sort } of TABLES_WITH_HEADINGS)
         for (const by of [[], columns]) {
-          await page.setViewportSize({ height: 844, width: 1280 });
+          await page.setViewportSize({ height: HEADING_WINDOW_HEIGHT, width: 1280 });
           await page.goto(`${path}?${sort}=${by.join(",")}`);
           await expect(page.getByRole("link", { name: row }).first()).toBeVisible();
           await expect(page.locator("th[aria-sort]")).toHaveCount(by.length);
-          for (const width of HEADING_WIDTHS) {
-            await page.setViewportSize({ height: 844, width });
+          for (const width of widths) {
+            await page.setViewportSize({ height: HEADING_WINDOW_HEIGHT, width });
             await nextFrames(page);
             const faults = await headingFaults(page, {
-              ...(width === HEADING_PHONE_WIDTH ? phone : { columns, funnels }),
-              lacks: by.length === 0 ? {} : SORTED_NAME_LACKS,
+              ...(width === HEADING_PHONE_WIDTH ? phone : { columns, funnels, widths: ANY_WIDTH }),
               touch,
             });
             expect.soft(faults, `${path} at ${width} px, sorted by [${by.join(", ")}]`).toEqual([]);
@@ -2689,8 +2166,8 @@ for (const touch of [true, false]) {
   });
 }
 
-// SLOW(>=2s): an epic and its issue seeded through the server, in a second Chromium launched with no font, where text has no size, so its clicks are dispatched.
-test("a group's fold arrow, Epic actions and the chosen row of a priority list draw their signs in a browser that has no font installed", async ({
+// SLOW(>=2s): an issue seeded through the server, in a second Chromium launched with no font, where text has no size, so its clicks are dispatched.
+test("a group's fold arrow and the chosen row of a priority list draw their signs in a browser that has no font installed", async ({
   baseURL,
   browserName,
   channel,
@@ -2699,31 +2176,18 @@ test("a group's fold arrow, Epic actions and the chosen row of a priority list d
   playwright,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Drawn sign epic" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  const child = await createIssue({ parent: epic.key, project: "CORE", title: "Drawn sign child" });
-  await patchIssue(child.key, { priority: 3 });
+  const issue = await createIssue({ priority: 3, project: "CORE", title: "Drawn sign issue" });
   const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
   await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
-    await page.goto("/projects/CORE/issues?group=epic");
-    const fold = page
-      .locator("tr", { has: page.getByRole("link", { name: /Drawn sign epic/ }) })
-      .locator("[data-list-group-toggle]");
+    await page.goto("/projects/CORE/issues?group=status");
+    const fold = page.locator("[data-list-group-toggle]");
     await expect(fold).toHaveAttribute("aria-expanded", "true");
-    const epicActions = await blankPlaces([
-      ["the fold arrow of an open group", fold],
-      [
-        "Epic actions",
-        page
-          .locator("tr", { has: page.getByRole("link", { name: /Drawn sign epic/ }) })
-          .getByRole("button", { name: /^Epic actions/ }),
-      ],
-    ]);
+    const open = await blankPlaces([["the fold arrow of an open group", fold]]);
     await fold.dispatchEvent("click");
     await expect(fold).toHaveAttribute("aria-expanded", "false");
     const folded = await blankPlaces([["the fold arrow of a folded group", fold]]);
     await page.goto("/projects/CORE");
-    const priority = listTrigger(page, `Priority of ${child.key}`);
+    const priority = listTrigger(page, `Priority of ${issue.key}`);
     await priority.dispatchEvent("click");
     await expect(priority).toHaveAttribute("aria-expanded", "true");
     const chosen = await blankPlaces([
@@ -2733,7 +2197,7 @@ test("a group's fold arrow, Epic actions and the chosen row of a priority list d
       ],
     ]);
     expect(
-      [...epicActions, ...folded, ...chosen],
+      [...open, ...folded, ...chosen],
       "the controls whose sign draws nothing without a system font"
     ).toEqual([]);
   });

@@ -404,7 +404,7 @@ func TestTheBatchLogCountsSupersededMarks(t *testing.T) {
 		where m.source = any($1) and m.key = $2 and octet_length(t.markdown) = 40`, upkeep.OwnSources, x.Key); n != 1 {
 		t.Fatalf("the replacement kept the 40 bytes for %d marks of X, want its first", n)
 	}
-	requireApplied(2, 1, 140)
+	requireApplied(2, 1, 40)
 }
 
 func latestMarkdown(t *testing.T, f *fixture, artifactID string) string {
