@@ -99,6 +99,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "shape-start-by-walkable",
     "shape-start-by-deadline",
     "shape-window",
+    "shape-restart-window",
     "shape-past-60",
     "shape-past-60-cuts",
     "shape-long-prewarm",

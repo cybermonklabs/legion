@@ -216,7 +216,7 @@ agents_load 22890 >"$load" && agents_load 27468 >"$step_load" || fail "the loads
 swap_setup
 jq --slurpfile full "$here/../testdata/mix/copy.json" '$full[0] + .' "$reuse" >"$reuse.full" && mv -- "$reuse.full" "$reuse"
 jq --slurpfile copy "$reuse" '.public_projects += [$copy[0].project_spans[].project]' "$public_projects" >"$public"
-export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-agents-order FAKE_REAL_PLAN=$long_loadgen FAKE_FAST_SLEEP="1980 $FAKE_FAST_SLEEP"
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-agents-order FAKE_REAL_PLAN=$long_loadgen FAKE_FAST_SLEEP="1800 $FAKE_FAST_SLEEP"
 mkdir -p "${shape%/*}/memory" "${shape%/*}/prewarm-stop" && printf '{"states": []}\n' >"$fake/runner$states"
 jq -n '{window_start: (now - 240 | todateiso8601), window_end: (now + 7200 | todateiso8601)}' >"${shape%/*}/prewarm-stop/meta.json"
 printf '%s\n' "$swap_start_line" "$swap_failed_line" >"$fake/followlog.dispatch-5d9c-r2"
