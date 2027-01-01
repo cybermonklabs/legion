@@ -20,7 +20,7 @@ const (
 	ran     = "\n\nThese background jobs of yours still ran then. Their results are not known, and a command among them may still run:\n"
 	done    = "\n\nThese background jobs of yours had ended before, and their results may not have reached you:\n"
 	advice  = "\n\nLook at what each job did before you start it again."
-	anew    = "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
+	anew    = "\n\nYou were started anew. So first run `dispatch task start` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
 	livesOn = "while the launcher and its adapter live on"
 	promise = "Your background job One ended. Its result is still to come."
 )
