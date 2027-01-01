@@ -694,6 +694,7 @@ type ArtifactReview struct {
 
 // ReferencesPublishedEventPayload records a late index's publication position separately from
 // the event that recorded its document version. It has no event owner and never notifies.
+// The pass that completes an index that a write left appends one even where it publishes no link.
 type ReferencesPublishedEventPayload struct {
 	ArtifactID     string `json:"artifact_id"`
 	Version        int    `json:"version"`
@@ -2037,35 +2038,16 @@ type Route struct {
 // IssueStatusTriage is the status every issue is created in: nobody has decided yet whether the
 // work is wanted. It is named because a write's advice reads it (api.computeWriteAdvice resolves
 // who owns the status only there), and one spelling is better than two.
-const IssueStatusTriage = "triage"
+const IssueStatusTriage = contracts.IssueStatusTriage
 
 // IssueStatuses is the canonical Legion issue lifecycle.
-var IssueStatuses = []string{
-	IssueStatusTriage,
-	"icebox",
-	"backlog",
-	"todo",
-	"in_progress",
-	"testing",
-	"needs_review",
-	"retro",
-	"done",
-}
+var IssueStatuses = contracts.IssueStatuses()
 
 //carry:part priorities_model.go
 
-var issueStatusSet = func() map[string]struct{} {
-	statuses := make(map[string]struct{}, len(IssueStatuses))
-	for _, status := range IssueStatuses {
-		statuses[status] = struct{}{}
-	}
-	return statuses
-}()
-
 // IsIssueStatus reports whether status belongs to the Legion lifecycle.
 func IsIssueStatus(status string) bool {
-	_, ok := issueStatusSet[status]
-	return ok
+	return contracts.IsIssueStatus(status)
 }
 
 // RoleRoutePattern and SessionRoutePattern are the two forms of an issue's delivery route, each
