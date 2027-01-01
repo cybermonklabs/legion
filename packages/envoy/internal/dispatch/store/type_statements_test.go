@@ -29,7 +29,7 @@ func TestEveryNodeTypeSaysWhatItIs(t *testing.T) {
 		if len(types) == 0 {
 			t.Fatal("the schema has no type of node, so nothing was compared")
 		}
-		return statements.KindRefusals(statements.Kinds{Ends: types})
+		return statements.KindRefusals(statements.Kinds{Nodes: types})
 	}
 	for _, problem := range refusals() {
 		t.Error(problem)
@@ -81,7 +81,7 @@ func kindsOfTheView(t *testing.T, connection *pgx.Conn) []string {
 			case isFixed && field.Name == "kind":
 				found.Links = append(found.Links, word)
 			case isFixed:
-				found.Ends = append(found.Ends, word)
+				found.Nodes = append(found.Nodes, word)
 			default:
 				var column string
 				if err := connection.QueryRow(t.Context(), `
@@ -144,7 +144,7 @@ func TestAKindLeftInACopyOfTheTemplateFailsItsTest(t *testing.T) {
 	t.Parallel()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, latestVersion)
-	kindstest.MustCheck(t, func(t testing.TB) string { return copyOfTemplate(t, admin, template) })
+	kindstest.MustCheck(t, func(t testing.TB) string { return isolatedDatabase(t, admin, template) })
 }
 
 func TestTheReadOfTheKindsTakesEveryTableThatHasOne(t *testing.T) {

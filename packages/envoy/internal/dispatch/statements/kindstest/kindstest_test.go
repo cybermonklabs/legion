@@ -26,7 +26,8 @@ func TestAKindLeftInADatabaseNeedsAStatement(t *testing.T) {
 		{"a table of a test's own with a name of the graph", `create table graph_nodes (id int); insert into graph_nodes values (1)`, nil},
 		{"kinds with statements", `create table graph_nodes ` + nodes + `; insert into graph_nodes values ('artifact', 'document'), ('document version', 'document version');
 			create table graph_tuples ` + tuples + `; insert into graph_tuples values ('mentions', 'comment', 'issue')`, nil},
-		{"a kind that the test invents", `create table graph_nodes ` + nodes + `; insert into graph_nodes values ('` + statements.InventedKind + `parcel', '` + statements.InventedKind + `box')`, nil},
+		{"kinds that the test invents", strings.ReplaceAll(`create table graph_nodes `+nodes+`; insert into graph_nodes values ('?parcel', '?box');
+			create table graph_tuples `+tuples+`; insert into graph_tuples values ('?carries', '?parcel', '?box')`, "?", statements.InventedKind), nil},
 		{"a new kind and a new type", `create table graph_nodes ` + nodes + `; insert into graph_nodes values ('parcel', 'document'), ('artifact', 'folder')`, []string{"node/folder", "node/parcel"}},
 		{"a priority", `create table priority_nodes ` + nodes + `; insert into priority_nodes values ('parcel', 'parcel')`, []string{"node/parcel"}},
 		{"a run", `create table workflow_nodes ` + nodes + `; insert into workflow_nodes values ('parcel', 'parcel')`, []string{"node/parcel"}},

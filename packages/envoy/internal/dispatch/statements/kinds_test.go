@@ -17,8 +17,8 @@ func (kinds kindStatements) refusals() []string {
 		if sort != "node" && sort != "link" || kind == "" {
 			refuse("%s names neither a node nor a link: begin the name with node/ or link/", statement.Name)
 		}
-		if strings.HasPrefix(kind, InventedKind) {
-			refuse("%s begins with %s, as only a kind that a test invents does: give it another name", statement.Name, InventedKind)
+		if problem := inventedRefusal(statement.Name); problem != "" {
+			problems = append(problems, problem)
 		}
 		switch of := "node/" + statement.Kind; {
 		case statement.Kind == "":
@@ -82,21 +82,21 @@ func TestAStatementOfAKindIsRefused(t *testing.T) {
 func TestAKindWithoutAStatementIsRefused(t *testing.T) {
 	t.Parallel()
 	kinds := readKinds(strings.Join([]string{followsLine, "node/document node | a document | kind artifact", versionLine, "node/letter text | a letter | kind parcel"}, "\n"), standingKinds)
-	node := func(kind, typ string) Kinds { return Kinds{Nodes: []NodeKind{{Kind: kind, Type: typ}}} }
+	node := func(kind, typ string) Kinds { return Kinds{Nodes: []string{kind, typ}} }
 	for _, row := range []struct {
 		name  string
 		found Kinds
 		want  string
 	}{
-		{"every kind has one", Kinds{Nodes: []NodeKind{{Kind: "artifact", Type: "document"}, {Kind: "document version", Type: "document version"}}, Ends: []string{"artifact"}, Links: []string{"follows"}}, ""},
+		{"every kind has one", Kinds{Nodes: []string{"artifact", "document", "document version"}, Links: []string{"follows"}}, ""},
 		{"a new link, found twice", Kinds{Links: []string{"follows", "carries", "carries"}}, "link/carries has no line in " + kindsPath},
 		{"a new node that is its own type", node("parcel_post", "parcel_post"), "node/parcel_post has no line"},
 		{"a new kind with a type that stands", node("folder", "document"), "node/folder has no line"},
 		{"a new type of a kind that stands", node("artifact", "folder"), "node/folder has no line"},
-		{"a new kind at the end of a link", Kinds{Ends: []string{"artifact", "folder"}}, "node/folder has no line"},
 		{"a new kind that only the line of its type names", node("parcel", "letter"), "node/parcel has no line"},
 		{"a link with the name of a node", Kinds{Links: []string{"document"}}, "link/document has no line"},
-		{"a kind that a test invents", Kinds{Nodes: []NodeKind{{Kind: InventedKind + "a", Type: InventedKind + "b"}}, Ends: []string{InventedKind + "c"}, Links: []string{InventedKind + "d"}}, ""},
+		{"a node with the name of one that a test invents", node("artifact", InventedKind+"box"), "node/invented_box begins with invented_"},
+		{"a link with the name of one that a test invents", Kinds{Links: []string{InventedKind + "by"}}, "link/invented_by begins with invented_"},
 		{"the names like it", node("document_versions", "document_versions"), "The kinds that share the most words of its name: node/document version"},
 	} {
 		checkRefusals(t, row.name, kinds.missing(row.found), row.want)

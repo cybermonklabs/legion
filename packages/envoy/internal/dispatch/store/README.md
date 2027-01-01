@@ -497,12 +497,13 @@ Its migration takes these steps in one transaction and in this order:
 2. Copy the values from old to new.
    For each pair that differs, the header of the migration names the rule that decides.
    Then give old each item of its kind that only new has: an item with a row in new alone makes the function of step 6 fail, and with it each later write of that item.
-   If old cannot hold such a row, this form does not fit: see "One lock can stand in place of steps 5 and 6" below.
+   If old cannot hold an item of its own kind, such tables do not merge by this guide.
+   For items of another kind, see "New can hold rows of a kind that old never had" below.
    If old numbers its own rows, new numbers them again in the same order, and a column of new keeps old's number until the third release: the triggers and the comparisons match rows by that column.
 
 3. Compare the two tables in both directions.
    Raise an exception if a row is missing or a value differs, unless a rule in the header covers it or the owner of the deployment accepted the loss.
-   No rule covers an item that old lacks.
+   No rule covers an item of old's kind that old lacks.
 
 4. Make a trigger on each table, `after insert or update of <value columns> or delete`, that makes the same change in the other one.
    It does nothing if the other one has the change already.
@@ -569,6 +570,19 @@ Each write of the new build goes in this order:
    From the second release on the function always answers yes, also for a new item, and the build of the first release still runs then: an update alone would change no row, give no error and lose the value.
    A value that depends on the stored one, such as a count, comes from the row that the insert meets: `do update set <count> = <new>.<count> + 1`.
    Where new has no row yet, step 3 locks nothing, and two sessions that each compute the value before they insert keep one of the two.
+
+**New can hold rows of a kind that old never had.**
+They stay in new alone, if one condition on new tells them apart and no write changes its answer for a row, for example because the condition reads a column of the key.
+The header of the migration names the condition.
+Each comparison, the triggers on new and the function of step 6 leave exactly these rows out, and the new build does not ask that function for them.
+Every other row follows all steps.
+The trigger of step 4 also runs on a delete, where a `when` cannot read `new`, so the condition goes into its function:
+
+```sql
+if (case when tg_op = 'DELETE' then old.kind else new.kind end) <> '<the kind of old>' then return null; end if;
+```
+
+Without the parentheses, plpgsql ends the `if` at the first `then`.
 
 Some tables need more:
 

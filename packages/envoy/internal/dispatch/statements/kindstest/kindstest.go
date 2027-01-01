@@ -17,8 +17,9 @@ import (
 )
 
 // Check makes t fail, when it ends, for each kind of node and of link in the database at databaseURL that has no
-// statement. Call it after the cleanup that drops the database is registered, and before the one that closes the
-// test's pool. A database that is gone, or that takes no connections, is not read, and the test's log says so.
+// statement, but for a kind that the test invented (statements.InventedKind). Call it after the cleanup that drops the
+// database is registered, and before the one that closes the test's pool. A database that is gone, or that takes no
+// connections, is not read, and the test's log says so.
 //
 // It reads Tables and not the view graph_edges, which costs more than all of them: each kind that the view gives stands
 // in one of Tables or is a word of its definition, which TestEveryKindOfTheViewSaysWhatItIs reads once. A table of one of
@@ -42,7 +43,7 @@ func Check(t testing.TB, databaseURL string) {
 }
 
 // MustCheck makes t fail unless a test that leaves a kind with no statement in the database that open gives it fails
-// through Check. Each way to open a Dispatch database for a test has a test that calls MustCheck.
+// through Check. Each function that calls Check for the tests that use it has a test that calls MustCheck.
 func MustCheck(t *testing.T, open func(t testing.TB) (databaseURL string)) {
 	t.Helper()
 	ended := &recorder{TB: t}
@@ -149,16 +150,20 @@ func read(t testing.TB, databaseURL string) (statements.Kinds, error) {
 	if err := json.Unmarshal(results[len(results)-1].Rows[0][0], &rows); err != nil {
 		return found, err
 	}
+	add := func(kinds *[]string, kind string) {
+		if kind != "" && !strings.HasPrefix(kind, statements.InventedKind) {
+			*kinds = append(*kinds, kind)
+		}
+	}
 	for _, row := range rows {
 		if row.Supertag != "" {
-			found.Nodes = append(found.Nodes, statements.NodeKind{Kind: row.Kind, Type: row.Supertag})
+			add(&found.Nodes, row.Kind)
+			add(&found.Nodes, row.Supertag)
 			continue
 		}
-		found.Links = append(found.Links, row.Kind)
-		found.Ends = append(found.Ends, row.ToKind)
-		if row.FromKind != "" {
-			found.Ends = append(found.Ends, row.FromKind)
-		}
+		add(&found.Links, row.Kind)
+		add(&found.Nodes, row.FromKind)
+		add(&found.Nodes, row.ToKind)
 	}
 	return found, nil
 }

@@ -371,23 +371,27 @@ describe("the dispatch command surface", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("dispatch --help lists every command as a row, and an unknown command's refusal names each", () => {
-    const outside = COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name);
-    expect(outside).toEqual(["proxy", "login", "envoy-credential"]);
-    const names = [...dispatchToolSpecs.map((spec) => commandName(spec.name)), ...outside];
+  test("dispatch --help lists every command with its whole statement, and an unknown command's refusal names each", () => {
+    const outside = COMMANDS_OUTSIDE_THE_SPECS.map(({ name, sentence }) => [name, sentence]);
+    expect(outside.map(([name]) => name)).toEqual(["proxy", "login", "envoy-credential"]);
+    const declared = dispatchToolSpecs.map(({ name, description }) => [
+      commandName(name),
+      description.split(/(?<=[.!?])\s/)[0],
+    ]);
     const rows = commandsHelp(hostlessTools)
       .split("\n")
-      .flatMap(
-        (line) => /^ {2}([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*) {2,}\S/.exec(line)?.[1] ?? []
-      );
-    expect(rows).toEqual(names);
-    for (const { name, sentence, help } of COMMANDS_OUTSIDE_THE_SPECS) {
-      expect(commandsHelp(hostlessTools)).toContain(`  ${sentence}\n`);
+      .flatMap((line) => {
+        const row = /^ {2}([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*) {2,}(\S.*)$/.exec(line);
+        return row === null ? [] : [row.slice(1)];
+      });
+    expect(rows).toEqual([...declared, ...outside]);
+    for (const { name, sentence, help } of COMMANDS_OUTSIDE_THE_SPECS)
       expect(help().split("\n\n")[1], name).toStartWith(sentence);
-    }
     const refused = parseCommand(["isue"], noFiles);
     if (refused.kind !== "refused") throw new Error(`isue was not refused: ${refused.kind}`);
-    expect(refused.problems.join("\n")).toContain(`the commands are: ${names.join(", ")}`);
+    expect(refused.problems.join("\n")).toContain(
+      `the commands are: ${rows.map(([name]) => name).join(", ")}`
+    );
   });
 
   test("proxy, login and envoy-credential each do a job that no other command does", () => {

@@ -2,8 +2,8 @@
 # for one that says the same.
 #
 # TestEveryKindSaysWhatItIs checks this file. Small tests give it the types of nodes of the schema, and the links that
-# documents and the references of an item can have. At the end of each test that has a database, every kind that stands in
-# that database must have a line here. Keep the lines sorted by name. A line is
+# documents and the references of an item can have. At the end of each test whose database comes from storetest, or from
+# isolatedDatabase in the tests of store, every kind in it must have a line here. Keep the lines sorted by name. A line is
 #
 #   node/<kind> <concept> | <what one such node is> | <further parts>
 #   link/<kind> <concept> | <what one such link says of its two ends> | <further parts>
