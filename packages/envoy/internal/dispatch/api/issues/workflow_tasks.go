@@ -643,7 +643,8 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		legacyOpening := boundLegacyOpening != nil && p.RepositoryID == 0 && p.PullID == 0
 		legacyPlanned := plannedCheck && assigned.RepositoryID > 0 && assigned.PullID > 0 && p.RepositoryID == 0 && p.PullID == 0 &&
 			strings.EqualFold(p.Repository, assigned.Repository) &&
-			(turn.Next || sameLaunchBinding && strings.EqualFold(p.Repository, currentRepository) && p.Revision == currentHead)
+			(turn.Next || sameLaunchBinding && strings.EqualFold(p.Repository, currentRepository) &&
+				(sameBinding || p.Revision == currentHead))
 		if assigned != nil && (p.PullRequest != assigned.Number ||
 			(!launchRepositoryMatches(p.Repository, assigned.Repository, currentRepository, "") && !(retainedIdentity && (sameLaunchBinding || turn.Next))) ||
 			(!legacyProduction && !legacyOpening && !legacyPlanned && !assigned.MatchesIdentity(p.RepositoryID, p.PullID)) ||
