@@ -45,13 +45,7 @@ type namedTestReranker struct {
 
 func (r namedTestReranker) Identity() string { return r.name }
 
-func reverseRerank(_ context.Context, _ string, inputs []rerank.Input) ([]int, error) {
-	order := make([]int, len(inputs))
-	for i := range order {
-		order[i] = len(order) - 1 - i
-	}
-	return order, nil
-}
+var reverseRerank = rerank.Reverse{}.Rerank
 
 func TestEachRerankerInputChangesThePipelineVersion(t *testing.T) {
 	versions := make(map[string]string)
