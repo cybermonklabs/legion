@@ -2,6 +2,7 @@ import { Button } from "@legion/design/ui";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { refusedOutright } from "../../../api/client";
+import { newSendKey } from "../../../lib/send-key";
 import { textPrimaryOnSurface } from "../../../theme/classes";
 import { borderDefault, surfaceBg, textMutedOnSurface } from "../../../theme/shell-classes";
 import { buildIssuePath } from "../../refs/page-routes";
@@ -18,7 +19,14 @@ import { Spinner } from "../plan-card/plan-parts";
 import { undoneWords, undoStateOf } from "../plan-card/result-words";
 import { useRun } from "../plan-card/useRun";
 import { errorWords } from "../run-states";
-import { type Filing, forgetFiling, keepFiling, keptFiling, subscribeFiling } from "./filing-store";
+import {
+  type Filing,
+  forgetFiling,
+  keepFiling,
+  keepFilingAgain,
+  keptFiling,
+  subscribeFiling,
+} from "./filing-store";
 import { useHeldNotice } from "./useHeldNotice";
 
 export const FILED_SHOWN_MS = 10_000;
@@ -40,7 +48,7 @@ function Notice({
   const navigate = useNavigate();
   const live = useRun(filing.run, filing.login);
   const [refused, setRefused] = useState<string | undefined>(undefined);
-  const [unanswered, setUnanswered] = useState(false);
+  const unanswered = filing.again?.lost === true;
   const filingAgain = useFiling();
   const run = live.run;
   const issue = filedIssue(run);
@@ -119,20 +127,26 @@ function Notice({
         <span className="min-w-0 flex-1">{said}</span>
         <Button
           onClick={() => {
-            const sent = filingAgain.send({
-              context: filing.context,
-              login: filing.login,
-              mode: filing.mode,
-              words: filing.words,
-            });
+            const key = filing.again?.key ?? newSendKey();
+            const sent = filingAgain.send(
+              {
+                context: filing.context,
+                login: filing.login,
+                mode: filing.mode,
+                words: filing.words,
+              },
+              key
+            );
             if (sent === undefined) return;
             setRefused(undefined);
-            setUnanswered(false);
+            keepFilingAgain(filing.run, { key, lost: false });
             sent.then(
-              (started) => keepFiling({ ...filing, run: started.id }),
+              (started) => keepFiling({ ...filing, again: undefined, run: started.id }),
               (error: unknown) => {
-                if (refusedOutright(error)) setRefused(errorWords(error, "") || undefined);
-                else setUnanswered(true);
+                if (refusedOutright(error)) {
+                  keepFilingAgain(filing.run, undefined);
+                  setRefused(errorWords(error, "") || undefined);
+                } else keepFilingAgain(filing.run, { key, lost: true });
               }
             );
           }}
