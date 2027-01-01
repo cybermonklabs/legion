@@ -15,7 +15,13 @@ import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
 import type { FirstLine } from "../../search/useFirstLine";
-import { forgetOpenAsk, type OpenPlace, openRunAsked, subscribeOpenAsk } from "../open-ask";
+import {
+  forgetOpenAsk,
+  type OpenPlace,
+  openAskedAsNew,
+  openRunAsked,
+  subscribeOpenAsk,
+} from "../open-ask";
 import type { ApprovalMode, RunControlsModel, RunLevel } from "../RunControls";
 import { type EndAction, reasonCode, signInEnded } from "../run-states";
 import { valueName } from "./call-values";
@@ -212,6 +218,7 @@ interface Queued {
 }
 
 interface Shown {
+  readonly atEnd: boolean;
   readonly choices: Choices | undefined;
   readonly earlier: readonly string[];
   readonly error: string | undefined;
@@ -410,6 +417,20 @@ function viewSize(view: HTMLElement): string {
 
 function showNewest(view: HTMLElement): void {
   view.scrollTop += newestOffset(view) ?? 0;
+}
+
+function focusElsewhere(box: HTMLElement | null, view: HTMLElement | null): boolean {
+  const active = document.activeElement;
+  return (
+    active !== null && active !== document.body && active !== box && view?.contains(active) !== true
+  );
+}
+
+function typingElsewhere(box: HTMLElement | null, view: HTMLElement | null): boolean {
+  return (
+    focusElsewhere(box, view) &&
+    document.activeElement?.matches("input, textarea, [contenteditable='true']") === true
+  );
 }
 
 function followGrowth(view: HTMLElement, follow: () => void): () => void {
@@ -840,7 +861,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const placedTop = useRef(0);
   const placedSize = useRef("");
   const landsAtEnd = useRef(false);
-  const openedTurn = shown?.opened === true;
+  const endTurn = shown?.atEnd === true;
   const followNewest = useCallback(() => {
     const view = viewRef.current;
     if (view === null || !following.current) return;
@@ -870,12 +891,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   }, [followNewest]);
   useLayoutEffect(() => {
     if (turnKey === undefined) return;
-    landsAtEnd.current = openedTurn;
+    landsAtEnd.current = endTurn;
     following.current = true;
     placedAt.current = undefined;
     setBehind(false);
     followNewest();
-  }, [followNewest, openedTurn, turnKey]);
+  }, [followNewest, endTurn, turnKey]);
   const watched = useRef<{ readonly stop: () => void; readonly view: HTMLElement } | undefined>(
     undefined
   );
@@ -970,14 +991,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   }, [failedKept, gone, id, phase, settled, undoOpen]);
   useEffect(() => {
     if (shown === undefined || phase !== "question") return;
-    const active = document.activeElement;
-    const box = input.inputRef.current;
-    const elsewhere =
-      active !== null &&
-      active !== document.body &&
-      active !== box &&
-      viewRef.current?.contains(active) !== true;
-    if (!elsewhere) box?.focus();
+    if (!focusElsewhere(input.inputRef.current, viewRef.current)) input.inputRef.current?.focus();
   }, [input.inputRef, phase, shown]);
   useEffect(() => {
     if (shown === undefined) return;
@@ -1017,10 +1031,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const was = lastPhase.current;
     lastPhase.current = phase;
     if (was !== "review" || phase === "review") return;
-    const active = document.activeElement;
-    if (active === null || active === document.body || viewRef.current?.contains(active)) {
-      input.inputRef.current?.focus();
-    }
+    if (!focusElsewhere(input.inputRef.current, viewRef.current)) input.inputRef.current?.focus();
   }, [input.inputRef, phase]);
   const waits = waitShown && (phase === "landing" || local.busy !== undefined);
   if (waitShown && !waits) setWaitShown(false);
@@ -1134,6 +1145,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       words,
     };
     setShown({
+      atEnd: false,
       choices,
       earlier,
       error: undefined,
@@ -1407,10 +1419,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     setShown((current) => (current?.ticket === ticket ? { ...current, stopped: true } : current));
   };
 
-  const openKept = (kept: StoredRun) => {
+  const openKept = (kept: StoredRun, asNew = false) => {
     const known = kept.facts ?? freshFacts();
     begin(known);
     setShown({
+      atEnd: !asNew,
       choices: undefined,
       earlier: kept.earlier ?? [],
       error: undefined,
@@ -1437,10 +1450,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       },
     });
     setDraft(kept.draft ?? "");
-    toBox();
+    if (!typingElsewhere(input.inputRef.current, viewRef.current)) toBox();
   };
 
-  const open = (kept: StoredRun) => whenDrawn(() => openKept(kept));
+  const open = (kept: StoredRun, asNew = false) => whenDrawn(() => openKept(kept, asNew));
 
   const askedOpen = useSyncExternalStore(subscribeOpenAsk, () => openRunAsked(input.opens));
   const toOpen = askedOpen === undefined ? undefined : mine.find((kept) => kept.id === askedOpen);
@@ -1452,8 +1465,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   useEffect(() => {
     const wanted = openWanted.current;
     if (wantedOpen === undefined || wanted === undefined) return;
+    const asNew = openAskedAsNew();
     forgetOpenAsk();
-    openNow.current(wanted);
+    openNow.current(wanted, asNew);
   }, [wantedOpen]);
 
   const words = input.words;

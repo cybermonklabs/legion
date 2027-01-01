@@ -161,5 +161,7 @@ test("a plan left waiting is in the Inbox, where it is opened and approved @phon
   await expect(card.locator("[data-plan-foot]")).toContainText("Made 1 change");
   await shots(page, info, "inbox-plan-approved");
   await expect.poll(() => priorityOf(rigging), { message: "the issue the Inbox approved" }).toBe(1);
-  await expect(card, "the card after its answer").toContainText("Command bar · answered");
+  await expect(card, "the card after its answer").toContainText(
+    `Plan · Change ${rigging} · answered`
+  );
 });
