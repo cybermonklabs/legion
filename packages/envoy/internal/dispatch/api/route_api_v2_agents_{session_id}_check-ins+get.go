@@ -15,10 +15,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"issue_key, thread_id and thread_url (dispatch://<issue_key>/comment/<thread_id>), state (active or paused), " +
 			"issue_open, interval_hours, the check-in's prompt and next_due_at, which is null while the check-in is paused or " +
 			"its issue is closed. now is Dispatch's check-in clock at the read: the session waits next_due_at - now " +
-			"and then records the reminder with POST /api/v2/check-ins/{id}/reminders. A credential that proves the session reads its check-ins of " +
-			"every project. Under a bearer credential, for the session itself alone: a credential that proves another " +
-			"session and a person's cookie are 403 SESSION_SCOPE. A credential that proves no session reads as the session " +
-			"the path names, sees only the check-ins of the projects it can see, and is 403 SESSION_SCOPE where session= " +
+			"and then records with POST /api/v2/issues/{key}/check-in/reminders, using issue_key in the path and id " +
+			"as check_in_id in the body. The list includes only check-ins of issues the credential can read. Under a " +
+			"bearer credential, for the session itself alone: a credential that proves another session and a person's " +
+			"cookie are 403 SESSION_SCOPE. A credential that proves no session reads as the session the path names and is 403 SESSION_SCOPE where session= " +
 			"names another. To such a credential, a session that Dispatch's records place in a private project the caller may " +
 			"not read answers an empty list, as a session with no check-in does, unless a secrets-broker token proved that " +
 			"session last for the caller's own person. Where the credential proves the " +

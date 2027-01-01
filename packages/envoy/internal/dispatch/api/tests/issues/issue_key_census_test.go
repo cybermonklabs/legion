@@ -234,9 +234,9 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 			issues.Run(t, issues.tour.Served, row, route, request, unborn)
 			if request.As.Token != own.Token {
 				bound, scoped := request, row
-				bound.As, scoped.status, scoped.code = own, http.StatusForbidden, "PROJECT_SCOPE"
-				if route.Scope == core.ScopeNoWriteForAPI {
-					scoped.status, scoped.code = http.StatusNotFound, "ISSUE_NOT_FOUND"
+				bound.As = own
+				if route.Scope == core.ScopeProjectForAPI || route.Scope == core.ScopeDeploymentForAPI {
+					scoped.status, scoped.code = http.StatusForbidden, "PROJECT_SCOPE"
 				}
 				issues.Run(t, issues.tour.Served, scoped, route, bound, unborn)
 			}

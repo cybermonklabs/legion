@@ -43,14 +43,18 @@ type checkInView struct {
 }
 
 type checkInReminderLine struct {
-	ID        string `json:"id"`
-	ThreadID  string `json:"thread_id"`
-	SessionID string `json:"session_id"`
-	Text      string `json:"text"`
+	ID           string `json:"id"`
+	ThreadID     string `json:"thread_id"`
+	SessionID    string `json:"session_id"`
+	SessionTitle string `json:"session_title"`
+	Text         string `json:"text"`
 }
 
 type issueCheckIn struct {
-	CheckIn   *checkInView          `json:"check_in"`
+	CheckIn *checkInView `json:"check_in"`
+}
+
+type issueCheckInReminders struct {
 	Reminders []checkInReminderLine `json:"reminders"`
 }
 
@@ -82,11 +86,20 @@ func newCheckInFixtureServing(t *testing.T, start time.Time, serving testserver.
 
 func checkInTarget(issue string) string { return "/api/v2/issues/" + issue + "/check-in" }
 
+func checkInRemindersTarget(issue string) string { return checkInTarget(issue) + "/reminders" }
+
 func (f checkInFixture) readIssue(t *testing.T, issue, as string) issueCheckIn {
 	t.Helper()
 	response := f.send(t, http.MethodGet, checkInTarget(issue), nil, as)
 	requireStatus(t, "read the issue's check-in", response, http.StatusOK, "")
 	return apitest.DecodeBody[issueCheckIn](t, response)
+}
+
+func (f checkInFixture) readReminders(t *testing.T, issue, as string) []checkInReminderLine {
+	t.Helper()
+	response := f.send(t, http.MethodGet, checkInRemindersTarget(issue), nil, as)
+	requireStatus(t, "read the issue's reminders", response, http.StatusOK, "")
+	return apitest.DecodeBody[issueCheckInReminders](t, response).Reminders
 }
 
 func (f checkInFixture) issueOf(t *testing.T, comment string) string {
@@ -498,11 +511,10 @@ func TestACheckInTakesEverySessionIDEnvoyRoutes(t *testing.T) {
 			t.Fatalf("%s lists %+v, want its check-in %s", name(session), listed.CheckIns, view.ID)
 		}
 		f.clock.Advance(2 * time.Hour)
-		path := "/api/v2/check-ins/" + view.ID + "/reminders"
 		key := "record-" + view.ID
-		first := f.asSession(t, http.MethodPost, path, session, key)
+		first := f.recordAs(t, "agent-token", issue, view.ID, session, key)
 		requireStatus(t, name(session)+" records a reminder", first, http.StatusCreated, "")
-		replayed := f.asSession(t, http.MethodPost, path, session, key)
+		replayed := f.recordAs(t, "agent-token", issue, view.ID, session, key)
 		requireStatus(t, name(session)+" replays the reminder", replayed, http.StatusCreated, "")
 		if a, b := apitest.DecodeBody[recordedReminder](t, first), apitest.DecodeBody[recordedReminder](t, replayed); a.Reminder.ID != b.Reminder.ID {
 			t.Fatalf("%s replays reminder %s, want %s", name(session), b.Reminder.ID, a.Reminder.ID)
@@ -525,7 +537,7 @@ func TestACheckInTakesEverySessionIDEnvoyRoutes(t *testing.T) {
 		http.StatusBadRequest, "INVALID_QUERY")
 }
 
-func TestTheIssuesCheckInReadGivesTheNewestRemindersOldestFirst(t *testing.T) {
+func TestTheReminderHistoryGivesTheNewestRemindersOldestFirst(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
 	thread := f.thread(t, "Report here on the hour.")
@@ -540,14 +552,14 @@ func TestTheIssuesCheckInReadGivesTheNewestRemindersOldestFirst(t *testing.T) {
 				'text', 'reminder ' || n)
 		from generate_series(0, $4::int - 1) n`, view.ID, apitest.AnswersSession, checkInStart, recorded, f.Issue, thread)
 
-	reminders := f.readIssue(t, f.Issue, "alice").Reminders
+	reminders := f.readReminders(t, f.Issue, "alice")
 	if len(reminders) != 200 {
-		t.Fatalf("the issue read answers %d reminders of %d, want 200", len(reminders), recorded)
+		t.Fatalf("the issue's history answers %d reminders of %d, want 200", len(reminders), recorded)
 	}
-	if first, last := reminders[0].Text, reminders[len(reminders)-1].Text; first != "reminder 5" || last != "reminder 204" {
-		t.Fatalf("the issue read answers reminders %q to %q, want the newest 200, reminder 5 to reminder 204", first, last)
-	}
-	for _, reminder := range reminders {
+	for index, reminder := range reminders {
+		if want := fmt.Sprintf("reminder %d", recorded-200+index); reminder.Text != want {
+			t.Fatalf("the issue's history answers %q at position %d, want %q", reminder.Text, index, want)
+		}
 		if reminder.ThreadID != thread {
 			t.Fatalf("the reminder %s names the thread %s, want %s", reminder.Text, reminder.ThreadID, thread)
 		}
@@ -599,7 +611,7 @@ func TestAMoveEndsTheOldThreadsCheckInAndStartsTheNewOne(t *testing.T) {
 	old, next := f.thread(t, "Report here on the hour."), f.thread(t, "Report here from now on.")
 	view := f.turnOn(t, old, apitest.AnswersSession, "bob")
 	f.clock.Advance(2*time.Hour + time.Minute)
-	f.recorded(t, "the reminder in the old thread", view.ID, apitest.AnswersSession)
+	f.recorded(t, "the reminder in the old thread", f.Issue, view.ID, apitest.AnswersSession)
 	if got := f.readIssue(t, f.Issue, "alice").CheckIn; got == nil || got.Mark.Kind != model.CheckInMarkSilent {
 		t.Fatalf("before the move the check-in reads %+v, want silent", got)
 	}
@@ -621,9 +633,11 @@ func TestAMoveEndsTheOldThreadsCheckInAndStartsTheNewOne(t *testing.T) {
 	if err := f.Database.Pool.QueryRow(t.Context(), `select state from check_ins where id = $1::uuid`, view.ID).Scan(&oldState); err != nil || oldState != model.CheckInStateRemoved {
 		t.Fatalf("the old thread's check-in is %q (%v), want removed", oldState, err)
 	}
-	read := f.readIssue(t, f.Issue, "alice")
-	if read.CheckIn == nil || read.CheckIn.ID != moved.ID || len(read.Reminders) != 1 || read.Reminders[0].ThreadID != old {
-		t.Fatalf("after the move the issue reads %+v, want the new check-in and the old thread's reminder", read)
+	if got := f.readIssue(t, f.Issue, "alice").CheckIn; got == nil || got.ID != moved.ID {
+		t.Fatalf("after the move the issue's check-in reads %+v, want the new check-in %s", got, moved.ID)
+	}
+	if reminders := f.readReminders(t, f.Issue, "alice"); len(reminders) != 1 || reminders[0].ThreadID != old {
+		t.Fatalf("after the move the issue's history reads %+v, want the reminder from the old thread %s", reminders, old)
 	}
 	changes := f.changes(t)
 	if last := changes[len(changes)-1]; len(changes) != 2 || last.Change != model.CheckInChangeMoved || last.CheckInID != moved.ID ||
@@ -645,8 +659,11 @@ func TestAMoveEndsTheOldThreadsCheckInAndStartsTheNewOne(t *testing.T) {
 		t.Fatalf("after the move back the check-in reads %+v, want no silence from the old thread's reminder", got)
 	}
 	requireStatus(t, "bob's removal", f.send(t, http.MethodDelete, checkInTarget(f.Issue), nil, "bob"), http.StatusOK, "")
-	if read := f.readIssue(t, f.Issue, "alice"); read.CheckIn != nil || len(read.Reminders) != 1 || read.Reminders[0].ThreadID != old {
-		t.Fatalf("after the removal the issue reads %+v, want no check-in and the removed check-in's reminder", read)
+	if got := f.readIssue(t, f.Issue, "alice").CheckIn; got != nil {
+		t.Fatalf("after the removal the issue's check-in reads %+v, want null", got)
+	}
+	if reminders := f.readReminders(t, f.Issue, "alice"); len(reminders) != 1 || reminders[0].ThreadID != old {
+		t.Fatalf("after the removal the issue's history reads %+v, want the reminder from the old thread %s", reminders, old)
 	}
 }
 
@@ -689,7 +706,7 @@ func TestDeletingTheThreadsFirstCommentRemovesItsCheckIn(t *testing.T) {
 		t.Fatalf("the delete wrote check_in.changed events %+v, want one removed change of %s", changes, view.ID)
 	}
 	f.clock.Advance(2*time.Hour + time.Minute)
-	requireStatus(t, "the session's record after the delete", f.record(t, view.ID, apitest.AnswersSession), http.StatusConflict, "CHECK_IN_REMOVED")
+	requireStatus(t, "the session's record after the delete", f.record(t, f.Issue, view.ID, apitest.AnswersSession), http.StatusConflict, "CHECK_IN_REMOVED")
 	if listed := f.listOf(t, apitest.AnswersSession).CheckIns; len(listed) != 0 {
 		t.Fatalf("the session lists %+v after the delete, want no check-in", listed)
 	}
@@ -789,7 +806,7 @@ func TestAReminderWaitingForTheRowLockIsUnansweredByAnEarlierPost(t *testing.T) 
 	held := apitest.HoldGateRow(t, f.Database, "the check-in's row", `select id from check_ins where id = $1 for update`, view.ID)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- f.record(t, view.ID, apitest.AnswersSession)
+		answered <- f.record(t, f.Issue, view.ID, apitest.AnswersSession)
 	}()
 	storetest.WaitForLockWaiters(t, held.Tx, 1)
 
@@ -817,35 +834,39 @@ func TestAReminderWaitingForTheRowLockIsUnansweredByAnEarlierPost(t *testing.T) 
 	}
 }
 
-func TestTheIssuesCheckInReadsTheCheckInAndItsRemindersAtOneTime(t *testing.T) {
+func TestTheReminderHistoryReadsSessionTitlesInItsSnapshot(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
 	view := f.turnOn(t, f.thread(t, "Report here on the hour."), apitest.AnswersSession, "bob")
+	f.clock.Advance(2 * time.Hour)
+	reminder := f.recorded(t, "the reminder for the session", f.Issue, view.ID, apitest.AnswersSession).Reminder
+	const oldTitle, newTitle = "The original session title", "The new session title"
+	apitest.SeedExec(t, f.Database, "the original session title",
+		`insert into session_titles (session_id, title, titled_at) values ($1, $2, now())
+		on conflict (session_id) do update set title = excluded.title`, apitest.AnswersSession, oldTitle)
+	read := func() *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, f.Handler, http.MethodGet, checkInRemindersTarget(f.Issue), nil, "alice")
+	}
+	requireTitle := func(step string, response *httptest.ResponseRecorder, want string) {
+		t.Helper()
+		requireStatus(t, step, response, http.StatusOK, "")
+		got := apitest.DecodeBody[issueCheckInReminders](t, response).Reminders
+		if len(got) != 1 || got[0].ID != reminder.ID || got[0].SessionTitle != want {
+			t.Fatalf("%s reads %+v, want reminder %s with session title %q", step, got, reminder.ID, want)
+		}
+	}
+	requireTitle("the history before the title update", read(), oldTitle)
+
 	held := apitest.HoldGateRow(t, f.Database, "the session titles", `lock table session_titles in access exclusive mode`)
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- apitest.DispatchRequest(t, f.Handler, http.MethodGet, checkInTarget(f.Issue), nil, "alice")
-	}()
+	go func() { answered <- read() }()
 	apitest.WaitForLockWait(t, f.Database, "%from session_titles where session_id%", answered)
-	const prompt = "Say what merged."
-	if _, err := held.Tx.Exec(t.Context(), `update check_ins set prompt = $2 where id = $1::uuid`, view.ID, prompt); err != nil {
-		t.Fatalf("change the prompt while the read waits: %v", err)
-	}
-	if _, err := held.Tx.Exec(t.Context(), `insert into events (type, actor, notify, seq, payload)
-		values ('check_in.reminded', jsonb_build_object('kind', 'session', 'id', $2::text), false, 0,
-			jsonb_build_object('check_in_id', $1::text, 'session_id', $2::text, 'issue', $5::text, 'thread_id', $6::text,
-				'due_at', $3::timestamptz, 'recorded_at', $3::timestamptz,
-				'inserted_at', to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), 'text', $4::text))`,
-		view.ID, apitest.AnswersSession, checkInStart.Add(2*time.Hour), prompt, f.Issue, view.ThreadID); err != nil {
-		t.Fatalf("record a reminder while the read waits: %v", err)
+	if _, err := held.Tx.Exec(t.Context(), `update session_titles set title = $2 where session_id = $1`, apitest.AnswersSession, newTitle); err != nil {
+		t.Fatalf("change the title while the history read waits: %v", err)
 	}
 	held.Commit(t)
-	response := <-answered
-	requireStatus(t, "the issue's check-in", response, http.StatusOK, "")
-	got := apitest.DecodeBody[issueCheckIn](t, response)
-	if got.CheckIn == nil || (got.CheckIn.Prompt == prompt) != (len(got.Reminders) == 1) {
-		t.Fatalf("one answer reads the check-in and its reminders of two times: %s", response.Body.String())
-	}
+	requireTitle("the history whose snapshot predates the title update", testwait.Receive(t, "the history after release", answered), oldTitle)
+	requireTitle("the history after the title update", read(), newTitle)
 }
 
 const checkInOutsider = "check-in-outsider@example.com"
@@ -876,22 +897,35 @@ func noGateHandler(t *testing.T, f checkInFixture, method, pattern string) http.
 func TestAReaderWhoCannotSeeAnIssueDoesNotSeeItsCheckIn(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
-	f.turnOn(t, f.thread(t, "Report here on the hour."), apitest.AnswersSession, "bob")
+	view := f.turnOn(t, f.thread(t, "Report here on the hour."), apitest.AnswersSession, "bob")
 	testserver.SeedMember(t, f.Database, f.Deps, checkInOutsider, "restricted", "")
 
-	if got := f.readIssue(t, f.Issue, "alice"); got.CheckIn == nil || got.Reminders == nil {
-		t.Fatalf("alice reads the issue's check-in as %+v", got)
+	summary := f.send(t, http.MethodGet, checkInTarget(f.Issue), nil, "alice")
+	requireStatus(t, "alice reads the issue's check-in", summary, http.StatusOK, "")
+	if members := apitest.DecodeBody[map[string]json.RawMessage](t, summary); len(members) != 1 || members["check_in"] == nil {
+		t.Fatalf("the check-in summary reads %s, want only check_in", summary.Body.String())
 	}
-	for name, handler := range map[string]http.Handler{
-		"the route":                f.Handler,
-		"the handler with no gate": noGateHandler(t, f, http.MethodGet, "/api/v2/issues/{key}/check-in"),
-	} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, checkInTarget(f.Issue), nil, checkInOutsider)
-		if response.Code != http.StatusNotFound || apitest.RefusalCode(response.Body.Bytes()) != "ISSUE_NOT_FOUND" {
-			t.Errorf("%s answers the outsider %d %s, want 404 ISSUE_NOT_FOUND", name, response.Code, response.Body.String())
-		}
-		if strings.Contains(response.Body.String(), apitest.AnswersSession) {
-			t.Errorf("%s names the check-in's session to the outsider: %s", name, response.Body.String())
+	if got := apitest.DecodeBody[issueCheckIn](t, summary).CheckIn; got == nil || got.ID != view.ID {
+		t.Fatalf("alice reads the issue's check-in as %+v, want %s", got, view.ID)
+	}
+	if got := f.readReminders(t, f.Issue, "alice"); got == nil || len(got) != 0 {
+		t.Fatalf("alice reads the issue's reminder history as %#v, want an empty array", got)
+	}
+	f.clock.Advance(2 * time.Hour)
+	f.recorded(t, "the reminder before the outsider's reads", f.Issue, view.ID, apitest.AnswersSession)
+	for _, target := range []func(string) string{checkInTarget, checkInRemindersTarget} {
+		for name, handler := range map[string]http.Handler{
+			"the route":                f.Handler,
+			"the handler with no gate": noGateHandler(t, f, http.MethodGet, target("{key}")),
+		} {
+			path := target(f.Issue)
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, checkInOutsider)
+			if response.Code != http.StatusNotFound || apitest.RefusalCode(response.Body.Bytes()) != "ISSUE_NOT_FOUND" {
+				t.Errorf("%s at %s answers the outsider %d %s, want 404 ISSUE_NOT_FOUND", name, path, response.Code, response.Body.String())
+			}
+			if strings.Contains(response.Body.String(), apitest.AnswersSession) {
+				t.Errorf("%s at %s names the check-in's session to the outsider: %s", name, path, response.Body.String())
+			}
 		}
 	}
 }

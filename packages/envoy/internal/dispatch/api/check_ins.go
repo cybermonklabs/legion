@@ -80,8 +80,16 @@ type checkInReminderView struct {
 }
 
 type issueCheckInView struct {
-	CheckIn   *titledCheckInView    `json:"check_in" description:"The issue's check-in that is not removed; null where it has none."`
+	CheckIn *titledCheckInView `json:"check_in" description:"The issue's check-in that is not removed; null where it has none."`
+}
+
+type issueCheckInRemindersView struct {
 	Reminders []checkInReminderView `json:"reminders" nullable:"false"`
+}
+
+type recordCheckInReminderInput struct {
+	CheckInID string       `json:"check_in_id" description:"The ID of the check-in that is due on the issue."`
+	Actor     *model.Actor `json:"actor,omitempty"`
 }
 
 type sessionCheckInView struct {
@@ -192,11 +200,14 @@ func (s *server) checkInTx(r *http.Request, issueKey string, actor model.Actor) 
 }
 
 func requireVisibleIssue(ctx context.Context, q core.Queryer, issueKey string, credential []byte) error {
+	return core.IssueNotFoundOf(findVisibleIssue(ctx, q, issueKey, credential), issueKey)
+}
+
+func findVisibleIssue(ctx context.Context, q core.Queryer, issueKey string, credential []byte) error {
 	defer core.AuthTimeOf(ctx).Span()()
 	var found int
-	err := q.QueryRow(ctx, `select 1 from public.issues i where i.key = $1 and `+
+	return q.QueryRow(ctx, `select 1 from public.issues i where i.key = $1 and `+
 		access.ProjectClause("i.project_key", access.ResolveArgumentSQL("$2")), issueKey, credential).Scan(&found)
-	return core.IssueNotFoundOf(err, issueKey)
 }
 
 // missingCheckInIssue is the HidesRow of the check-in writes. It answers as the path's check
@@ -449,24 +460,8 @@ func (s *server) deleteCheckIn(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getIssueCheckIn(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	if !s.RequireIssueV2(w, r, key) {
-		return
-	}
-	credential, err := core.CredentialArgumentIn(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	answer := issueCheckInView{Reminders: []checkInReminderView{}}
-	err = legionkit.Of(s.Server).InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
-		ctx, _, err := core.SnapshotViewerOf(r.Context(), tx)
-		if err != nil {
-			return err
-		}
-		if err := requireVisibleIssue(ctx, tx, key, credential); err != nil {
-			return err
-		}
+	var answer issueCheckInView
+	if s.readIssueCheckInSnapshot(w, r, func(ctx context.Context, tx pgx.Tx, key string) error {
 		views, err := s.checkInViews(ctx, tx, `ci.issue_key = $1 and ci.state <> 'removed'`, key)
 		switch {
 		case err != nil:
@@ -480,14 +475,48 @@ func (s *server) getIssueCheckIn(w http.ResponseWriter, r *http.Request) {
 			}
 			answer.CheckIn = &titledCheckInView{checkInView: views[0], SessionTitle: titles[views[0].SessionID]}
 		}
+		return nil
+	}) {
+		core.WriteJSON(w, http.StatusOK, answer)
+	}
+}
+
+func (s *server) getIssueCheckInReminders(w http.ResponseWriter, r *http.Request) {
+	var answer issueCheckInRemindersView
+	if s.readIssueCheckInSnapshot(w, r, func(ctx context.Context, tx pgx.Tx, key string) error {
+		var err error
 		answer.Reminders, err = s.checkInReminders(ctx, tx, key)
 		return err
+	}) {
+		core.WriteJSON(w, http.StatusOK, answer)
+	}
+}
+
+func (s *server) readIssueCheckInSnapshot(w http.ResponseWriter, r *http.Request, read func(context.Context, pgx.Tx, string) error) bool {
+	key := r.PathValue("key")
+	if !s.RequireIssueV2(w, r, key) {
+		return false
+	}
+	credential, err := core.CredentialArgumentIn(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	err = legionkit.Of(s.Server).InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+		ctx, _, err := core.SnapshotViewerOf(r.Context(), tx)
+		if err != nil {
+			return err
+		}
+		if err := requireVisibleIssue(ctx, tx, key, credential); err != nil {
+			return err
+		}
+		return read(ctx, tx, key)
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
+		return false
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	return true
 }
 
 type checkInRead struct {
@@ -601,17 +630,13 @@ func (s *server) listSessionCheckIns(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	where, args := `ci.session_id = $1 and ci.state <> 'removed'`, []any{session.ID}
-	if !core.CredentialProvesSession(caller) {
-		credential, err := access.CredentialArgument(caller)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		where += ` and ` + access.ProjectClause("i.project_key", access.ResolveArgumentSQL("$2"))
-		args = append(args, credential)
+	credential, err := access.CredentialArgument(caller)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
-	found, err := readCheckIns(r.Context(), pool, false, where, args...)
+	where := `ci.session_id = $1 and ci.state <> 'removed' and ` + access.ProjectClause("i.project_key", access.ResolveArgumentSQL("$2"))
+	found, err := readCheckIns(r.Context(), pool, false, where, session.ID, credential)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -634,7 +659,8 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	supplied := core.V2Body[core.ActorInput](r).Actor
+	input := core.V2Body[recordCheckInReminderInput](r)
+	supplied := input.Actor
 	session, noted, err := s.ResolveSessionOfAnyLength(r, caller, supplied)
 	if err == nil {
 		err = s.WriteAsSession(r, caller, noted, supplied)
@@ -648,8 +674,8 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ctx, id := r.Context(), r.PathValue("id")
-	tx, row, err := s.checkInReminderTx(ctx, id, session, credential, checkInReminderSession(caller))
+	ctx, issueKey := r.Context(), r.PathValue("key")
+	tx, row, err := s.checkInReminderTx(ctx, issueKey, input.CheckInID, session, credential)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -714,22 +740,28 @@ func checkInReminderMissing(id string) error {
 	return core.Errorf(apicode.CheckInNotFound, "no check-in has the id %s", id)
 }
 
-var visibleCheckInReminder = checkins.RowFrom + ` where ci.id = $1 and
-	(ci.session_id = $3 or ` + access.ProjectClause("i.project_key", access.ResolveArgumentSQL("$2")) + `)`
-
-func checkInReminderSession(caller model.Actor) string {
-	if core.CredentialProvesSession(caller) {
-		return caller.ID
+func reminderTargetMissing(ctx context.Context, q core.Queryer, issueKey, id string, credential []byte) error {
+	err := findVisibleIssue(ctx, q, issueKey, credential)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return missingCheckInIssue(issueKey)
+	case err != nil:
+		return err
+	default:
+		return checkInReminderMissing(id)
 	}
-	return ""
 }
+
+var visibleCheckInReminder = checkins.RowFrom + ` where ci.issue_key = $3 and ci.id = $1 and ` +
+	access.ProjectClause("i.project_key", access.ResolveArgumentSQL("$2"))
 
 func (s *server) canReplayCheckInReminder(w http.ResponseWriter, r *http.Request) bool {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return false
 	}
-	session, _, err := s.ResolveSessionOfAnyLength(r, caller, core.V2Body[core.ActorInput](r).Actor)
+	input := core.V2Body[recordCheckInReminderInput](r)
+	session, _, err := s.ResolveSessionOfAnyLength(r, caller, input.Actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
@@ -739,17 +771,18 @@ func (s *server) canReplayCheckInReminder(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	ctx, id := r.Context(), r.PathValue("id")
+	ctx, id := r.Context(), input.CheckInID
 	canonical, valid := access.CanonicalID(id)
 	if !valid {
 		s.WriteHandlerError(w, r, checkInReminderMissing(id))
 		return false
 	}
 	var assigned string
-	err = s.Deps.Store.Pool.QueryRow(ctx, `select ci.session_id `+visibleCheckInReminder, canonical, credential, checkInReminderSession(caller)).Scan(&assigned)
+	err = s.Deps.Store.Pool.QueryRow(ctx, `select ci.session_id `+visibleCheckInReminder,
+		canonical, credential, r.PathValue("key")).Scan(&assigned)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		err = checkInReminderMissing(id)
+		err = reminderTargetMissing(ctx, s.Deps.Store.Pool, r.PathValue("key"), id, credential)
 	case err == nil && assigned != session.ID:
 		err = checkInReminderOtherSession(id)
 	}
@@ -760,20 +793,19 @@ func (s *server) canReplayCheckInReminder(w http.ResponseWriter, r *http.Request
 	return true
 }
 
-func (s *server) checkInReminderTx(ctx context.Context, id string, session model.Actor, credential []byte, provenSession string) (pgx.Tx, checkins.Row, error) {
-	missing := checkInReminderMissing(id)
-	canonical, valid := access.CanonicalID(id)
-	if !valid {
-		return nil, checkins.Row{}, missing
-	}
+func (s *server) checkInReminderTx(ctx context.Context, issueKey, id string, session model.Actor, credential []byte) (pgx.Tx, checkins.Row, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, checkins.Row{}, err
 	}
-	var issueKey string
-	err = pool.QueryRow(ctx, `select ci.issue_key `+visibleCheckInReminder, canonical, credential, provenSession).Scan(&issueKey)
+	canonical, valid := access.CanonicalID(id)
+	if !valid {
+		return nil, checkins.Row{}, reminderTargetMissing(ctx, pool, issueKey, id, credential)
+	}
+	var found bool
+	err = pool.QueryRow(ctx, `select true `+visibleCheckInReminder, canonical, credential, issueKey).Scan(&found)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, checkins.Row{}, missing
+		return nil, checkins.Row{}, reminderTargetMissing(ctx, pool, issueKey, id, credential)
 	}
 	if err != nil {
 		return nil, checkins.Row{}, fmt.Errorf("read the issue of check-in %s: %w", id, err)
@@ -785,13 +817,13 @@ func (s *server) checkInReminderTx(ctx context.Context, id string, session model
 	var row checkins.Row
 	if err == nil {
 		row, err = checkins.ScanRow(tx.QueryRow(ctx, `select `+checkins.RowColumns+` `+visibleCheckInReminder+` for update of ci`,
-			canonical, credential, provenSession))
+			canonical, credential, issueKey))
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = reminderTargetMissing(ctx, tx, issueKey, id, credential)
+		}
 		if err != nil {
 			tx.Rollback(ctx)
 		}
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = missing
 	}
 	return tx, row, err
 }

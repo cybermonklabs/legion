@@ -36,14 +36,14 @@ func TestAPausedCheckInRefusesItsDueReminderAndKeepsItsDueTime(t *testing.T) {
 	f := newCheckInFixture(t)
 	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
 	f.clock.Set(checkInStart.Add(2 * time.Hour))
-	first := f.recorded(t, "the first reminder", view.ID, apitest.AnswersSession)
+	first := f.recorded(t, "the first reminder", f.Issue, view.ID, apitest.AnswersSession)
 	target := checkInTarget(f.Issue)
 	requireStatus(t, "bob's change to 4 hours and a new prompt", f.send(t, http.MethodPut, target,
 		map[string]any{"interval_hours": 4, "prompt": "Say what merged."}, "bob"), http.StatusOK, "")
 	f.clock.Advance(time.Hour)
 	requireStatus(t, "bob's pause", f.send(t, http.MethodPut, target, map[string]any{"state": "paused"}, "bob"), http.StatusOK, "")
 	f.clock.Set(first.Reminder.RecordedAt.Add(4 * time.Hour))
-	requireStatus(t, "a record of the paused check-in at its due time", f.record(t, view.ID, apitest.AnswersSession), http.StatusConflict, "CHECK_IN_PAUSED")
+	requireStatus(t, "a record of the paused check-in at its due time", f.record(t, f.Issue, view.ID, apitest.AnswersSession), http.StatusConflict, "CHECK_IN_PAUSED")
 	if rows, anchor := f.reminderEvents(t, view.ID), f.anchorOf(t, view.ID); rows != 1 || !anchor.Equal(first.Reminder.RecordedAt) {
 		t.Fatalf("after the refused record the check-in holds %d reminders from %s, want 1 from %s", rows, anchor, first.Reminder.RecordedAt)
 	}
@@ -155,13 +155,13 @@ func TestAFailedReminderWriteLeavesNoEventAndTheDueTime(t *testing.T) {
 	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
 	apitest.SeedExec(t, f.Database, "refuse the anchor update after the reminder event", `alter table check_ins add constraint refuse_reminder_anchor check (anchor_at = created_at) not valid`)
 	f.clock.Set(checkInStart.Add(2 * time.Hour))
-	requireStatus(t, "a record whose anchor update fails", f.record(t, view.ID, apitest.AnswersSession), http.StatusInternalServerError, "")
+	requireStatus(t, "a record whose anchor update fails", f.record(t, f.Issue, view.ID, apitest.AnswersSession), http.StatusInternalServerError, "")
 	events := apitest.CountRows(t, f.Database, `select count(*) from events where type = $1`, model.CheckInReminded)
 	if anchor := f.anchorOf(t, view.ID); events != 0 || !anchor.Equal(checkInStart) {
 		t.Fatalf("the failed record left %d check_in.reminded events and the anchor %s, want none and %s", events, anchor, checkInStart)
 	}
 	apitest.SeedExec(t, f.Database, "accept the anchor update", `alter table check_ins drop constraint refuse_reminder_anchor`)
-	if got := f.recorded(t, "the retry", view.ID, apitest.AnswersSession); !got.Reminder.DueAt.Equal(checkInStart.Add(2 * time.Hour)) {
+	if got := f.recorded(t, "the retry", f.Issue, view.ID, apitest.AnswersSession); !got.Reminder.DueAt.Equal(checkInStart.Add(2 * time.Hour)) {
 		t.Fatalf("the retry records due_at %s, want %s", got.Reminder.DueAt, checkInStart.Add(2*time.Hour))
 	}
 }
@@ -185,31 +185,24 @@ func TestAFailedMoveLeavesTheCheckInInItsThread(t *testing.T) {
 }
 
 // TestAReminderLineKeepsTheTitleOfTheSessionItReminded: after the owner gives the check-in to
-// another agent, the issue's read names the new agent's title on the check-in and the reminded
-// agent's title on the reminder.
+// another agent, the check-in shows the new agent's title and the reminder shows the reminded agent's title.
 func TestAReminderLineKeepsTheTitleOfTheSessionItReminded(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
 	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
 	f.clock.Set(checkInStart.Add(2 * time.Hour))
-	f.recorded(t, "the reminder", view.ID, apitest.AnswersSession)
+	f.recorded(t, "the reminder", f.Issue, view.ID, apitest.AnswersSession)
 	requireStatus(t, "bob's agent change", f.send(t, http.MethodPut, checkInTarget(f.Issue), map[string]any{"session_id": apitest.AnswersOther}, "bob"), http.StatusOK, "")
 	for session, title := range map[string]string{apitest.AnswersSession: "The reminded agent", apitest.AnswersOther: "The new agent"} {
 		apitest.SeedExec(t, f.Database, "the title of "+session, `insert into session_titles (session_id, title, titled_at) values ($1, $2, now())
 			on conflict (session_id) do update set title = excluded.title`, session, title)
 	}
-	response := f.send(t, http.MethodGet, checkInTarget(f.Issue), nil, "alice")
-	requireStatus(t, "alice reads the issue's check-in", response, http.StatusOK, "")
-	read := apitest.DecodeBody[struct {
-		CheckIn   checkInView `json:"check_in"`
-		Reminders []struct {
-			SessionID    string `json:"session_id"`
-			SessionTitle string `json:"session_title"`
-		} `json:"reminders"`
-	}](t, response)
-	if read.CheckIn.SessionTitle != "The new agent" || len(read.Reminders) != 1 || read.Reminders[0].SessionID != apitest.AnswersSession ||
-		read.Reminders[0].SessionTitle != "The reminded agent" {
-		t.Fatalf("the issue's check-in reads %s, want the new agent's title on the check-in and the reminded agent's on the reminder", response.Body.String())
+	if got := f.readIssue(t, f.Issue, "alice").CheckIn; got == nil || got.SessionTitle != "The new agent" {
+		t.Fatalf("the issue's check-in reads %+v, want the new agent's title", got)
+	}
+	if reminders := f.readReminders(t, f.Issue, "alice"); len(reminders) != 1 || reminders[0].SessionID != apitest.AnswersSession ||
+		reminders[0].SessionTitle != "The reminded agent" {
+		t.Fatalf("the issue's history reads %+v, want one reminder for %s with the reminded agent's title", reminders, apitest.AnswersSession)
 	}
 }
 
@@ -237,10 +230,10 @@ func TestTheCheckInClockHookMovesTheCheckInClock(t *testing.T) {
 	f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{TestHooks: true, CheckInClock: checkins.NewOffsetClock(clocktest.New(checkInStart))})
 	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
 	for index, hook := range []string{"/api/v1/check-ins/_test/clock", "/api/v2/_test/check-ins/clock"} {
-		requireStatus(t, "a record before "+hook, f.record(t, view.ID, apitest.AnswersSession), http.StatusConflict, "CHECK_IN_NOT_DUE")
+		requireStatus(t, "a record before "+hook, f.record(t, f.Issue, view.ID, apitest.AnswersSession), http.StatusConflict, "CHECK_IN_NOT_DUE")
 		ahead := time.Duration(2*(index+1)) * time.Hour
 		requireStatus(t, hook, f.send(t, http.MethodPost, hook, map[string]any{"offset_seconds": int64(ahead / time.Second)}, "alice"), http.StatusOK, "")
-		if got := f.recorded(t, "a record after "+hook, view.ID, apitest.AnswersSession); !got.Now.Equal(checkInStart.Add(ahead)) {
+		if got := f.recorded(t, "a record after "+hook, f.Issue, view.ID, apitest.AnswersSession); !got.Now.Equal(checkInStart.Add(ahead)) {
 			t.Fatalf("after %s the record reads now %s, want %s", hook, got.Now, checkInStart.Add(ahead))
 		}
 	}

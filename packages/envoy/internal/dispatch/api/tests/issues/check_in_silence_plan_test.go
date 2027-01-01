@@ -128,11 +128,13 @@ func TestSilentSinceSkipsOlderEventsWhileItsIndexIsOwed(t *testing.T) {
 	thread := f.thread(t, "Report here every two hours.")
 	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
 	f.clock.Advance(2 * time.Hour)
-	reminder := f.recorded(t, "a reminder while the index is owed", view.ID, apitest.AnswersSession).Reminder
-	read := f.readIssue(t, f.Issue, "alice")
-	if read.CheckIn == nil || read.CheckIn.Mark.Kind != model.CheckInMarkSilent || read.CheckIn.Mark.Since == nil ||
-		!read.CheckIn.Mark.Since.Equal(reminder.RecordedAt) || len(read.Reminders) != 1 || read.Reminders[0].ID != reminder.ID {
-		t.Fatalf("issue check-in reads %+v, want silent since %s and reminder %s", read, reminder.RecordedAt, reminder.ID)
+	reminder := f.recorded(t, "a reminder while the index is owed", f.Issue, view.ID, apitest.AnswersSession).Reminder
+	if got := f.readIssue(t, f.Issue, "alice").CheckIn; got == nil || got.Mark.Kind != model.CheckInMarkSilent ||
+		got.Mark.Since == nil || !got.Mark.Since.Equal(reminder.RecordedAt) {
+		t.Fatalf("issue check-in reads %+v, want silent since %s", got, reminder.RecordedAt)
+	}
+	if reminders := f.readReminders(t, f.Issue, "alice"); len(reminders) != 1 || reminders[0].ID != reminder.ID {
+		t.Fatalf("the issue's history reads %+v, want only reminder %s", reminders, reminder.ID)
 	}
 	check := func(plan json.RawMessage) func(testing.TB) {
 		return func(t testing.TB) {

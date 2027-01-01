@@ -448,8 +448,9 @@ func callerWrites() map[string]callerRequest {
 	plain("PUT /api/v1/artifacts/_test/safe-delete", map[string]any{})
 	plain("PUT /api/v1/artifacts/_test/room-faults", map[string]any{})
 	plain("PUT /api/v1/artifacts/_test/room-limit", map[string]any{"full": false})
-	add("POST /api/v2/check-ins/{id}/reminders", func(t *testing.T, tour *testserver.RouteTour) callerSend {
-		return callerSend{target: "/api/v2/check-ins/" + testserver.TourDueCheckInOf(t, tour, apitest.TourSession) + "/reminders", body: none}
+	add("POST /api/v2/issues/{key}/check-in/reminders", func(t *testing.T, tour *testserver.RouteTour) callerSend {
+		issueKey, id := testserver.TourDueCheckInOf(t, tour, apitest.TourSession)
+		return callerSend{target: "/api/v2/issues/" + issueKey + "/check-in/reminders", body: map[string]any{"check_in_id": id}}
 	})
 	hook("POST /api/v1/check-ins/_test/clock", func(_ *testing.T, _ *testserver.RouteTour, pattern string) callerSend {
 		return callerSend{target: pattern, body: map[string]any{"offset_seconds": 0}}

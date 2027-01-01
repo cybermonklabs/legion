@@ -153,7 +153,7 @@ var v2CreateCalls = map[string]createCall{
 			}, "alice")
 		},
 	},
-	"POST /api/v2/check-ins/{id}/reminders": {
+	"POST /api/v2/issues/{key}/check-in/reminders": {
 		postCall: postCall{succeeds: true},
 		sendPrepared: func(t *testing.T, rig *testserver.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
 			t.Helper()
@@ -168,8 +168,8 @@ var v2CreateCalls = map[string]createCall{
 				where thread_id = $1::uuid and state = 'active' returning id::text`, thread).Scan(&checkIn); err != nil {
 				t.Fatalf("bring the check-in of thread %s due: %v", thread, err)
 			}
-			return apitest.BearerRequest(t, rig.Handler, method, strings.Replace(pattern, "{id}", checkIn, 1),
-				map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}})
+			return apitest.BearerRequest(t, rig.Handler, method, fixture.Path(pattern),
+				map[string]any{"check_in_id": checkIn, "actor": map[string]any{"kind": "session", "id": "s1"}})
 		},
 	},
 	"POST /api/v2/artifacts/{id}/restores":                             {postCall: noObject},

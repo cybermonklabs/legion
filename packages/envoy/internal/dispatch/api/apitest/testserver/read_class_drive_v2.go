@@ -107,6 +107,7 @@ func init() {
 	sessionCheckIns.Volatile = []apitest.VolatileMember{{Path: "now", Reason: apitest.ReadTime}}
 	ReadRowDrives["GET /api/v2/agents/{session_id}/check-ins"] = sessionCheckIns
 	read("/issues/{key}/check-in", "/issues/$issue/check-in", `\bfrom\s+public\.check_ins\s+ci\b`)
+	read("/issues/{key}/check-in/reminders", "/issues/$issue/check-in/reminders", `\bfrom\s+check_ins\s+ci\s+cross\s+join\s+lateral\b`)
 	read("/artifacts/{id}/versions", "/artifacts/$notes/versions", `\bfrom\s+artifact_versions\s+v\s+where\b`)
 	read("/asks", "/asks?project=$project&include=thread&limit=10", `\bfrom\s+asks\s+a\b`)
 	asks := ReadRowDrives["GET /api/v2/asks"]
