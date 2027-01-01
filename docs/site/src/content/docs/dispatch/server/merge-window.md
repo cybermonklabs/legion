@@ -217,6 +217,7 @@ For such a pull request, that sweep removes the positive evidence from an observ
 Dispatch reports `success` when it clears a pull request and `failure` when it finds a reason to hold it.
 If unread facts prevent judgment, Dispatch reports `action_required`.
 This includes an unqueued head in a repository whose GitHub observations have fallen behind by more than 15 minutes.
+For a repository not read yet (no complete read of GitHub, or no complete read of its readiness facts), the 15 minutes count from the first pass that found it so (`merge_window_passes.not_read_since`), and a pass that finds it read clears that time: a release that adds a condition to a complete read gives a repository that the window has watched for weeks its 15 minutes from its first pass.
 A confirmed hold or queue wait at a shared head can still determine a `failure` when another pull request's facts are unread.
 A confirmed queue entry or merge group keeps its `success` while Dispatch recovers a repository read.
 GitHub blocks a merge on `action_required` when that check is required.

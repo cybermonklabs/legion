@@ -521,8 +521,13 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		m.wake = sooner(m.wake, m.now.Add(time.Minute))
 		return
 	}
-	s = GiveWayUnreadSince(s, state.watched, m.now)
-	m.unread, m.wake = s.Unread, sooner(giveWayAt(s, state.watched), s.rulesRetryAt)
+	if err := e.keepNotReadSince(ctx, lease, m.repo, s.Unread == notReadYet, &state, m.now); err != nil {
+		log.Error("dispatch: merge window: keep when the passes began to find the repository not read", "error", err)
+		m.wake = sooner(m.wake, m.now.Add(time.Minute))
+		return
+	}
+	s = GiveWayUnreadSince(s, state.notReadSince, m.now)
+	m.unread, m.wake = s.Unread, sooner(giveWayAt(s, state.notReadSince), s.rulesRetryAt)
 	if s.Published, err = e.published(ctx, lease, m.repo, s); err != nil {
 		log.Error("dispatch: merge window: read the runs published at heads whose queue move waits", "error", err)
 		m.wake = sooner(m.wake, m.now.Add(time.Minute))
@@ -576,7 +581,7 @@ func (m *member) markGiveWayMint(state passState) {
 	if !m.snapshot.GiveWay || m.token != "" {
 		return
 	}
-	since := state.watched.Truncate(time.Microsecond)
+	since := state.notReadSince.Truncate(time.Microsecond)
 	if m.snapshot.readAt != nil {
 		since = m.snapshot.readAt.Truncate(time.Microsecond)
 	}
