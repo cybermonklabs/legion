@@ -104,7 +104,7 @@ export function IssueTitleRow({
   return (
     <div
       // biome-ignore lint/plugin/literal-style: the side margins cancel the title box's padding and 1 px border, so its words line up with the rows around it
-      className="-mx-[calc(var(--spacing)+1px)] -mt-px -mb-px grid min-w-0 any-pointer-coarse:min-[761px]:mt-3"
+      className="-mx-[calc(var(--spacing)+1px)] -mt-px -mb-px grid min-w-0 any-pointer-coarse:max-[761px]:-mb-0.5 any-pointer-coarse:min-[761px]:mt-3"
     >
       <h1
         aria-hidden={editing ? true : undefined}
