@@ -10,9 +10,17 @@ import (
 var browserSpreadAttr = []byte("pmdoc-browser-spread")
 
 func browserListSpacing(root ast.Node, source []byte) error {
-	lines := newSourceLines(source)
-	lines.held = heldCodeLines(root, lines)
-	spread := readSpreads(root, lines)
+	var lines sourceLines
+	var spread map[ast.Node]bool
+	prepared := false
+	prepare := func() {
+		if !prepared {
+			lines = newSourceLines(source)
+			lines.held = heldCodeLines(root, lines)
+			spread = readSpreads(root, lines)
+			prepared = true
+		}
+	}
 	return ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
@@ -21,11 +29,13 @@ func browserListSpacing(root ast.Node, source []byte) error {
 		case *ast.Paragraph, *ast.TextBlock, *ast.Heading:
 			return ast.WalkSkipChildren, nil
 		case *ast.ListItem:
+			prepare()
 			node.SetAttribute(browserSpreadAttr, spread[node])
 			if emptyItemEndsOuterItem(node, lines) {
 				return ast.WalkStop, fmt.Errorf("%w: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not", ErrSchema)
 			}
 		case *ast.List:
+			prepare()
 			node.SetAttribute(browserSpreadAttr, spread[node])
 		}
 		return ast.WalkContinue, nil

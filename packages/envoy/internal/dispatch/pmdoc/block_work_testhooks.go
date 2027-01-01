@@ -5,8 +5,9 @@ package pmdoc
 import "sync/atomic"
 
 var (
-	blockWork atomic.Pointer[func(bytes int)]
-	readBacks atomic.Pointer[func(bytes int)]
+	blockWork    atomic.Pointer[func(bytes int)]
+	readBacks    atomic.Pointer[func(bytes int)]
+	writeRenders atomic.Pointer[func(markdown string)]
 )
 
 func countBlockWork(bytes int) { countWork(&blockWork, bytes) }
@@ -47,4 +48,17 @@ func CountBlockWorkForTest(report func(bytes int)) (stop func()) {
 func CountReadBacksForTest(report func(bytes int)) (stop func()) {
 	previous := readBacks.Swap(&report)
 	return func() { readBacks.Store(previous) }
+}
+
+func countWriteRender(markdown string) {
+	if report := writeRenders.Load(); report != nil {
+		(*report)(markdown)
+	}
+}
+
+// CountWriteRendersForTest reports the renders made to check an upload's
+// Markdown. The recorder must be safe for concurrent use.
+func CountWriteRendersForTest(report func(markdown string)) (stop func()) {
+	previous := writeRenders.Swap(&report)
+	return func() { writeRenders.Store(previous) }
 }

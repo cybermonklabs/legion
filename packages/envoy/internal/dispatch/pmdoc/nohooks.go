@@ -16,6 +16,8 @@ func countReadBack(int) {}
 
 func afterSchemaRun() {}
 
+func countWriteRender(string) {}
+
 func countTreeWork(int) {}
 
 func countToken() {}

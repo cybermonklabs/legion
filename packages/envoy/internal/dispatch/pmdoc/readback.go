@@ -22,12 +22,13 @@ var shapeOnly = skip{all: true, text: true}
 func (s skip) has(name string) bool { return s.all || s.names[name] }
 
 type WrittenReadBack struct {
-	Markdown string
-	Tree     *Node
-	refused  error
-	reading  TextReading
-	schema   Schema
-	written  *RenderedDocument
+	Markdown          string
+	Tree              *Node
+	refused           error
+	reading           TextReading
+	schema            Schema
+	written           *RenderedDocument
+	reusableRendering bool
 }
 
 // AsStored is r without the document that it read back, and what the text of stored reads back as,
@@ -36,10 +37,29 @@ type WrittenReadBack struct {
 func (r WrittenReadBack) AsStored(stored *RenderedDocument) (WrittenReadBack, TextReading) {
 	written := r.written
 	r.written = nil
+	r.reusableRendering = false
 	if written == nil || written.Markdown == stored.Markdown {
 		return r, r.reading
 	}
 	return r, written.ReadChanges(stored.Tree, stored.Markdown, stored.Layout, written.RunsTo(stored.Tree))
+}
+
+// RenderingOf returns the checked rendering of a parsed document if upload
+// cleanup preserved its tree. Pass the cleaned copy, while the parsed tree is
+// still intact.
+func (r WrittenReadBack) RenderingOf(tree *Node) *RenderedDocument {
+	written := r.written
+	if !r.reusableRendering || written == nil || written.Schema != ServedSchema() {
+		return nil
+	}
+	if !equalNode(written.Tree, tree, func(a, b *Node) bool {
+		return attrsEqual(a.Attrs, b.Attrs) && sameRawAttrMap(a.Attrs.Block, b.Attrs.Block)
+	}) {
+		return nil
+	}
+	matched := *written
+	matched.Tree = tree
+	return &matched
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -169,20 +189,24 @@ func refusedMisread(refused error) misread {
 }
 
 func documentMisread(doc *Node, given *WrittenReadBack) (read WrittenReadBack, found misread, refused error, err error) {
-	rendering, offsets, layout, err := RenderWithLayout(doc)
+	schema := ServedSchema()
+	renderer, err := renderDocument(doc, maxSpanCells, true, true)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return WrittenReadBack{}, misread{}, err, nil
 		}
 		return WrittenReadBack{}, misread{}, nil, err
 	}
-	if given != nil && SameRendering(given.Markdown, rendering) {
-		given.Markdown = rendering
+	markdown := renderer.b.String()
+	countWriteRender(markdown)
+	if given != nil && SameRendering(given.Markdown, markdown) {
+		given.Markdown = markdown
 	}
-	reading, refused, err := storedMisread(doc, rendering, given)
+	reading, refused, err := storedMisread(doc, markdown, given)
 	read, found = reading.read, reading.misread()
 	if refused == nil && err == nil && found.reason == "" {
-		read.written = &RenderedDocument{Tree: doc, Markdown: rendering, Offsets: offsets, Layout: layout.WithReading(read.reading), Schema: read.schema}
+		read.written = &RenderedDocument{Tree: doc, Markdown: markdown, Offsets: renderer.blockOffsets, Layout: renderer.layout.WithReading(read.reading), Schema: read.schema}
+		read.reusableRendering = !renderer.spansCutShort && read.schema == schema && schema == ServedSchema()
 	}
 	return read, found, refused, err
 }

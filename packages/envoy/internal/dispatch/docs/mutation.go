@@ -908,7 +908,7 @@ func seedRendering(markdown string, working stillWorking) (seeded renderedTree, 
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
-	seeded, err = seedOf(tree, func() (renderedTree, error) { return wholeDocumentRendering(tree, working) })
+	seeded, err = seedOf(tree, func() (renderedTree, error) { return wholeDocumentRendering(tree, read, working) })
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
@@ -937,12 +937,14 @@ func seedOf(tree *pmdoc.Node, rendered func() (renderedTree, error)) (renderedTr
 	return seeded, nil
 }
 
-func wholeDocumentRendering(tree *pmdoc.Node, working stillWorking) (whole renderedTree, err error) {
+func wholeDocumentRendering(tree *pmdoc.Node, read pmdoc.WrittenReadBack, working stillWorking) (whole renderedTree, err error) {
 	if err := working(); err != nil {
 		return renderedTree{}, err
 	}
 	whole.tree = tree
-	if whole.markdown, whole.offsets, whole.layout, err = renderTreeWithLayout(tree); err != nil {
+	if rendering := read.RenderingOf(tree); rendering != nil {
+		whole.markdown, whole.offsets, whole.layout = rendering.Markdown, rendering.Offsets, rendering.Layout
+	} else if whole.markdown, whole.offsets, whole.layout, err = renderTreeWithLayout(tree); err != nil {
 		return renderedTree{}, err
 	}
 	return fittedRendering(whole, renderingOf(whole.markdown), working)

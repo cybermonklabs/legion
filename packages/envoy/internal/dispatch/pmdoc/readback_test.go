@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -208,6 +209,46 @@ func assertRenders(t *testing.T, cases []struct{ markdown, want string }) {
 		if _, err := ParseForWrite(c.markdown, nil); err != nil {
 			t.Errorf("ParseForWrite(%q) = %v, want it stored", c.markdown, err)
 		}
+	}
+}
+
+func TestAReadBackReusesTheFullRenderingOfTheSameTree(t *testing.T) {
+	t.Parallel()
+	const markdown = "Before.\n\n**New.**\n"
+	after, _, kept, err := ParseWritten(markdown, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy := after.Clone()
+	reused := kept.RenderingOf(copy)
+	if reused == nil || reused.Tree != copy || reused.Markdown != markdown {
+		t.Fatalf("the same tree reused %+v, want its own tree and Markdown %q", reused, markdown)
+	}
+	_, offsets, layout, err := RenderWithLayout(copy)
+	if err != nil || !reflect.DeepEqual(reused.Offsets, offsets) || !reflect.DeepEqual(reused.Layout, layout.WithReading(kept.reading)) {
+		t.Fatalf("the retained offsets or layout differ from a full render, which returned %v", err)
+	}
+	copy.Children[1].Attrs.BlockID = Some("different")
+	if reused := kept.RenderingOf(copy); reused != nil {
+		t.Fatalf("a different block ID reused offsets %+v", reused.Offsets)
+	}
+}
+
+func TestAReadBackRenderDistinguishesNullFromEmptyStringLists(t *testing.T) {
+	t.Parallel()
+	const markdown = ":::plan_task{#task skills=\"[]\"}\nBody.\n:::\n"
+	doc, _, kept, err := ParseWritten(markdown, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := doc.Clone()
+	changed.Children[0].Attrs.Block["skills"] = []string(nil)
+	rendered, err := Render(changed)
+	if !doc.EqualWithBlockIDs(changed) || err != nil || !strings.Contains(rendered, `skills="null"`) || rendered == kept.Markdown {
+		t.Fatalf("the control must render an equal tree differently with null skills: %q, %v", rendered, err)
+	}
+	if reused := kept.RenderingOf(changed); reused != nil {
+		t.Fatalf("the null skills reused %q from the empty skills", reused.Markdown)
 	}
 }
 
