@@ -1,5 +1,5 @@
 import { parseDispatchReference } from "../../refs/routes";
-import { type AssembledTree, answerRowId, rowIdOf, type TreeRow } from "../assemble";
+import { type AssembledTree, answerRowId, firstLineIn, rowIdOf, type TreeRow } from "../assemble";
 import { type NodeState, nodeAddress } from "../conversation-wire";
 
 const STANDING: ReadonlySet<NodeState> = new Set(["live", "proposed", "settled"]);
@@ -49,19 +49,77 @@ export function furtherSources(tree: AssembledTree, row: TreeRow): readonly stri
   return found;
 }
 
+/** The row above a statement that decided it: the nearest answered question or person's post,
+ *  past agents' posts and other statements; a question answered after the statement was written
+ *  gives its answer, and a constraint is what forced the statement. An open question, a check or
+ *  the top of the tree above it gives none. */
+function decisionAbove(tree: AssembledTree, row: TreeRow): string | undefined {
+  for (let up = row.parent; up !== null; ) {
+    const above = tree.rows.get(up);
+    if (above === undefined) return undefined;
+    if (above.kind === "answer" || above.kind === "constraint") return above.id;
+    if (above.kind === "question") {
+      const answer = answerRowId(above.id);
+      return tree.rows.has(answer) ? answer : undefined;
+    }
+    if (above.kind === "post" && above.person) return above.id;
+    if (above.kind !== "post" && above.kind !== "requirement") return undefined;
+    up = above.parent;
+  }
+  return undefined;
+}
+
+/** The decisions of a statement, each once: the one above it in the tree, then each node its
+ *  `informed_by` names, in that order. */
+export function decisionsOf(tree: AssembledTree, row: TreeRow): readonly string[] {
+  const above = decisionAbove(tree, row);
+  const further = furtherSources(tree, row).filter((id) => id !== above);
+  return above === undefined ? further : [above, ...further];
+}
+
+/** The decisions of a statement that the tree does not already draw it under: neither a row above
+ *  it nor the answer of a question above it. */
+export function decisionsNotAbove(tree: AssembledTree, row: TreeRow): readonly string[] {
+  const above = new Set<string>();
+  for (let up = row.parent; up !== null; up = tree.rows.get(up)?.parent ?? null) above.add(up);
+  return decisionsOf(tree, row).filter((id) => {
+    const decided = tree.rows.get(id);
+    return !above.has(id) && !(decided?.kind === "answer" && above.has(decided.parent ?? ""));
+  });
+}
+
 export interface SpecGroup {
-  readonly source: string | null;
+  readonly decisions: readonly string[];
   readonly requirements: readonly string[];
 }
 
+/** The standing statements in the tree's order, each run that shares the same decisions as one
+ *  group. */
 export function specGroups(tree: AssembledTree): readonly SpecGroup[] {
-  const groups: { source: string | null; requirements: string[] }[] = [];
+  const groups: { decisions: readonly string[]; requirements: string[] }[] = [];
   for (const row of rowsOf(tree, "requirement")) {
+    const decisions = decisionsOf(tree, row);
     const last = groups.at(-1);
-    if (last !== undefined && last.source === row.parent) last.requirements.push(row.id);
-    else groups.push({ requirements: [row.id], source: row.parent });
+    const same =
+      last?.decisions.length === decisions.length &&
+      decisions.every((id, at) => last.decisions[at] === id);
+    if (last !== undefined && same) last.requirements.push(row.id);
+    else groups.push({ decisions, requirements: [row.id] });
   }
   return groups;
+}
+
+/** Each statement's and check's address with its first words, so that a row's words that cite it
+ *  read those words from the tree and not from a read. */
+export function rowWordsOf(tree: AssembledTree, max: number): ReadonlyMap<string, string> {
+  const words = new Map<string, string>();
+  for (const id of tree.order) {
+    const row = tree.rows.get(id);
+    if (row?.address === undefined) continue;
+    if (row.kind !== "requirement" && row.kind !== "check") continue;
+    words.set(row.address, firstLineIn(tree, row, max));
+  }
+  return words;
 }
 
 export interface VerificationEntry {
