@@ -136,15 +136,18 @@ turns, together = int(os.environ.get('TURNS', 3)), int(os.environ.get('TOGETHER'
 def seen(port):
     status, text, *_ = get(port, '/_count', 5); return json.loads(text) if status == 200 else None
 fast, embedded, unasked = [], 0, collections.Counter(); long_before, ended, broke = {p: (seen(p) or {}).get('long', 0) for held in ports.values() for p in held}, collections.Counter(), []
+EACH = os.environ.get('EACH')  # a command that is run right before and right after each pass of each program, with '<pass>-before' or '<pass>-after'
 SHUFFLE = os.environ.get('SHUFFLE', '')  # a seed: each pass asks all searches in one new order, the same for each program
 if SHUFFLE: print(f'ORDER: all {len(rows)} searches together, a new order in each pass from seed {SHUFFLE} and the pass, the same for each program')
 for turn in range(turns + 1):
     for name, port in (servers if turn % 2 else servers[::-1]):
         if turn > int(FEW.get(name, turns)): continue
+        if EACH and os.system(f'{EACH} {turn}-before'): print('PROVES NOTHING: the command before a pass failed')
         answers = []; mixed = list(enumerate(rows)); SHUFFLE and random.Random(f'{SHUFFLE} {turn}').shuffle(mixed); place = {i: at_place for at_place, (i, _) in enumerate(mixed)} if SHUFFLE else {}
         for part in [mixed] if SHUFFLE else ([r for r in enumerate(rows) if 'named' not in r[1]], [r for r in enumerate(rows) if 'mix' in r[1]], [r for r in enumerate(rows) if 'named' in r[1] and 'mix' not in r[1]]):  # the recorded ones, then those that name an issue as production asks them, then the others that name one
             if not part: continue
             with concurrent.futures.ThreadPoolExecutor(together) as pool: answers += zip((i for i, _ in part), pool.map(lambda one: ask(name, ports[name][one[0] % len(ports[name])], one[1]['target'], one[1]), part))
+        if EACH and os.system(f'{EACH} {turn}-after'): print('PROVES NOTHING: the command after a pass failed')
         answers = [a for _, a in sorted(answers, key=lambda a: a[0])]
         for i, (row, (ms, status, body, embedded_for)) in enumerate(zip(rows, answers)):
             if status == 'closed' or ms >= 9_950: ended[ports[name][i % len(ports[name])]] += 1
