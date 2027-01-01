@@ -19,7 +19,7 @@ import (
 )
 
 // copiedKinds are the kinds that a search at a cut compares by their copies, in the order of the fill.
-var copiedKinds = []string{"ask_part", "issue", "message_block"}
+var copiedKinds = []string{"ask_part", "issue"}
 
 type copiedSearch struct {
 	cutReadsCorpus
@@ -295,8 +295,7 @@ func TestASearchAtACutReadsTheCopiesOfTheKindsThatTheFillLeft(t *testing.T) {
 	}{
 		{"the fill stands at its first kind", copiedKinds[0], false, s.vector, nil},
 		{"the fill left the parts of asks", copiedKinds[1], false, s.vector, copiedKinds[:1]},
-		{"the fill left the issues too", copiedKinds[2], false, s.vector, copiedKinds[:2]},
-		{"the fill waits before the comments", "comment_block", false, s.vector, copiedKinds},
+		{"the fill left the issues too", "message_block", false, s.vector, copiedKinds},
 		{"the fill is done", "document_block", true, s.vector, copiedKinds},
 		{"the query is too short", "document_block", true, scaled(0.05), nil},
 		{"the query is too long", "document_block", true, scaled(2000), nil},
