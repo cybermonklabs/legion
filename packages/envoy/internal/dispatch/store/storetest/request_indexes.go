@@ -242,8 +242,8 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/goingrun.Create":                            {"issues", "projects"},
 	"internal/dispatch/issuetree.(*StoreSource).conversationNodes": {"artifacts", "asks", "comments", "messages"},
 	"internal/dispatch/refs.writeWindows":                          {"embeddings"},
-	"internal/dispatch/sessionanswers.PositionAt":                  {"events"},
-	"internal/dispatch/sessionanswers.list":                        {"asks", "comments", "events", "messages"},
+	"internal/dispatch/sessionanswers.PositionAt":                  {"asks", "events", "session_owners"},
+	"internal/dispatch/sessionanswers.list":                        {"asks", "comments", "events", "messages", "session_owners"},
 	"internal/dispatch/workflowstore.readTaskWorkflowFacts":        {"artifact_reviews"},
 }
 
