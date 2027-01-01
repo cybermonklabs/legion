@@ -207,6 +207,7 @@ func startWaiting(t *testing.T) *waitingSession {
 	signed, places := h.signsIn(h.login(everyone), 2, "ses_waits")
 	w := &waitingSession{mailHub: h, door: openDeafDoor(t, h.store.URLs()[0]), s: signed[0], own: places[0]}
 	w.r = h.run(runsAs{url: w.door.url})
+	w.r.keepsItsLogins(t)
 	w.r.clock.Advance(catchup.ApartFor)
 	h.comes("the replica to take heartbeats from the queue alone", w.r, func() bool {
 		return slices.Equal(w.r.service.Queues(), []string{natsgrant.CatchupQueue})
@@ -263,6 +264,7 @@ func TestWhileTheServersOfTheLogAreAwayTheSessionTriesAgain(t *testing.T) {
 	w.hearsThatItIsAway("catchup-store")
 	_, answer := w.triesAgain()
 	requireUnavailable(t, answer)
+	w.r.renewsItsLogins(t)
 	w.log = hubOf(t, w.log.store, startsAgain())
 	w.isOwedAll()
 }
@@ -271,7 +273,6 @@ func TestWhileTheStoresOfTheMailAreOutOfReachEachPresenceStands(t *testing.T) {
 	w := startWaiting(t)
 	letsIn := w.door.bars(natsgrant.KindCatchupStore)
 	w.hearsThatItIsAway("catchup-store-native")
-	w.r.keepsItsLogins(t)
 	for range 6 * time.Minute / recordEvery {
 		tryAgain(t, recordEvery, w.r)
 	}
@@ -295,6 +296,7 @@ func TestWhileTheServersOfTheMailAreAwayTheServiceHearsNobody(t *testing.T) {
 	w.r.awaitAttending(t, false)
 	tryAgain(t, recordEvery, w.r)
 	w.r.awaitLastTry(t, "held_back")
+	w.r.renewsItsLogins(t)
 	w.hub = hubWithoutPresences(t, w.store, startsAgain())
 	w.r.awaitReady(t, http.StatusOK)
 	w.s = w.login(everyone).of(w.s.id)
