@@ -629,7 +629,9 @@ func TestOutboxKeepsAPersonsHandoverRowWhoseLandingTheDatabaseRefused(t *testing
 // Dispatch is refused as changed and lands nothing, and a key whose first request Dispatch has not
 // settled keeps the row until Dispatch answers. When a person moved the root back to backlog, or on
 // to icebox, after the write whose reply was lost, the retry finds the todo in Dispatch's events,
-// writes nothing, and lands the record from the answer the key's replay reads. When Dispatch
+// writes nothing, and lands the record from the answer the key's replay reads. A person who moved the
+// root back to backlog and took its legion label off leaves the handover unwanted, and the retry still
+// lands the record from the key's replay before it finishes the row. When Dispatch
 // committed the write and lost its answer, the retry lands the record at the daemon's own event of
 // the write past the reading, and keeps the row while Dispatch shows no event past that reading.
 // Each retry replays the exact key its record names, whatever form the first attempt wrote: a
@@ -647,6 +649,7 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 		personTodo bool
 		stored     string
 		movedTo    string
+		unlabelled bool
 		committed  bool
 		eventLate  bool
 		malformed  bool
@@ -659,6 +662,8 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 		{name: "the write never reached Dispatch and a person moved the root to todo", personTodo: true, sends: 2},
 		{name: "Dispatch took the write and a person moved the root back to backlog", took: true, movedTo: "backlog", statuses: []string{"todo"}, landed: 4, sends: 2},
 		{name: "Dispatch took the write and a person moved the root on to icebox", took: true, movedTo: "icebox", statuses: []string{"todo"}, landed: 4, sends: 2},
+		{name: "Dispatch took the write and a person moved the root back to backlog and took its legion label off", took: true, movedTo: "backlog", unlabelled: true,
+			statuses: []string{"todo"}, landed: 4, sends: 2},
 		{name: "Dispatch committed the write and lost its answer", took: true, committed: true, statuses: []string{"todo"}, landed: 4, sends: 2},
 		{name: "Dispatch committed the write and shows no event past the reading yet", took: true, committed: true, eventLate: true, statuses: []string{"todo"}, landed: 4, sends: 3},
 		{name: "Dispatch committed the write, and an event Dispatch holds past the write's own cannot be decoded", took: true, committed: true, malformed: true, statuses: []string{"todo"}, landed: 4, sends: 2},
@@ -709,10 +714,15 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 				client.issue.Status, client.issue.LastSeq = "todo", 4
 			}
 			if tc.movedTo != "" {
+				moved := map[string]any{"key": key, "status": tc.movedTo, "changed": []string{"status"}}
 				client.issue.Status, client.issue.LastSeq = tc.movedTo, 5
+				if tc.unlabelled {
+					client.issue.HandedOver, client.issue.Labels = false, nil
+					moved["labels"], moved["changed"] = []string{}, []string{"status", "labels"}
+				}
 				client.events = append(client.events,
 					issueEvent(key, 4, "issue.updated", dispatch.Actor{Kind: "session", ID: "ses-daemon"}, map[string]any{"key": key, "status": "todo", "changed": []string{"status"}}),
-					issueEvent(key, 5, "issue.updated", dispatch.Actor{Kind: "user", ID: person}, map[string]any{"key": key, "status": tc.movedTo, "changed": []string{"status"}}))
+					issueEvent(key, 5, "issue.updated", dispatch.Actor{Kind: "user", ID: person}, moved))
 			}
 			if tc.committed {
 				client.committed = true
