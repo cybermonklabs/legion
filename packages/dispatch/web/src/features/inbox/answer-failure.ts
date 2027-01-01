@@ -2,22 +2,29 @@ import { ApiError, apiErrorMessage, type WriteMethod } from "../../api/client";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { stoppedNote } from "../writes/useKeyedWrite";
 
+export const QUESTION_CHANGED = "Your answer was not saved, because the question changed.";
+
 export interface AskAnswerFailure {
   message: string;
   retryable: boolean;
 }
 
-const CARD_FORM_NEXT_STEP = "To send these findings to the author, choose Answer.";
+function cardFormNextStep(send: string): string {
+  return `To send these findings to the author, choose ${send}.`;
+}
 
 export function withRefusalReason(reason: string, note: string): string {
   if (note.startsWith(reason)) return note;
   return note.trim() === "" ? reason : `${reason}\n\n${note}`;
 }
 
-export function answerFailure(answer: {
-  readonly error: Error;
-  readonly method: WriteMethod | undefined;
-}): AskAnswerFailure {
+export function answerFailure(
+  answer: {
+    readonly error: Error;
+    readonly method: WriteMethod | undefined;
+  },
+  findingsSend: string = ASK_FORM_WORDS.answer
+): AskAnswerFailure {
   const stopped = stoppedNote(answer, "your answer", "saved");
   if (stopped !== undefined) {
     return { message: stopped, retryable: true };
@@ -48,10 +55,7 @@ export function answerFailure(answer: {
       case "ASK_RESOLVED":
         return { message: "This ask was closed, so your answer was not saved.", retryable: false };
       case "ASK_EDITED":
-        return {
-          message: "Your answer was not saved, because the question changed.",
-          retryable: false,
-        };
+        return { message: QUESTION_CHANGED, retryable: false };
       case "CAP_EXCEEDED":
         return {
           message: apiErrorMessage(
@@ -61,10 +65,13 @@ export function answerFailure(answer: {
           retryable: false,
         };
       case "SPEC_FORM":
-        return { message: `${error.refusal}\n${CARD_FORM_NEXT_STEP}`, retryable: false };
+        return {
+          message: `${error.refusal}\n${cardFormNextStep(findingsSend)}`,
+          retryable: false,
+        };
     }
   }
-  return { message: "Could not save your answer.", retryable: true };
+  return { message: apiErrorMessage(error, "Could not save your answer."), retryable: true };
 }
 
 export function clarificationFailure(clarification: {
@@ -76,6 +83,6 @@ export function clarificationFailure(clarification: {
       clarification,
       ASK_FORM_WORDS.stopped.clarification,
       ASK_FORM_WORDS.stopped.clarification_done
-    ) ?? ASK_FORM_WORDS.clarification_failed
+    ) ?? apiErrorMessage(clarification.error, ASK_FORM_WORDS.clarification_failed)
   );
 }

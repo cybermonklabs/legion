@@ -33,9 +33,14 @@ type ArchitectureSourceWrite struct {
 	core.WriteRecipientFieldsForTest
 }
 
+type architectureSyncWrite struct {
+	core.Page[apitest.ArchitectureSourceResponse]
+	core.WriteRecipientFieldsForTest
+}
+
 func PutSource(t *testing.T, handler http.Handler, project, repo, branch string) apitest.ArchitectureSourceResponse {
 	t.Helper()
-	saved := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath(project, repo), map[string]string{"branch": branch}, "alice")
+	saved := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/projects/"+project+"/architecture-sources/"+repo, map[string]string{"branch": branch}, "alice")
 	if saved.Code != http.StatusOK {
 		t.Fatalf("put %s source %s: status=%d body=%s", project, repo, saved.Code, saved.Body.String())
 	}
@@ -44,9 +49,13 @@ func PutSource(t *testing.T, handler http.Handler, project, repo, branch string)
 
 func SyncSource(t *testing.T, handler http.Handler, project, repo string) apitest.ArchitectureSourceResponse {
 	t.Helper()
-	synced := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourcePath(project, repo)+"/sync", nil, "alice")
+	synced := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/"+project+"/architecture-syncs", map[string]any{"repos": []string{repo}}, "alice")
 	if synced.Code != http.StatusOK {
 		t.Fatalf("sync %s source %s: status=%d body=%s", project, repo, synced.Code, synced.Body.String())
 	}
-	return apitest.DecodeStrict[ArchitectureSourceWrite](t, synced).ArchitectureSourceResponse
+	sources := apitest.DecodeStrict[architectureSyncWrite](t, synced).Items
+	if len(sources) != 1 {
+		t.Fatalf("sync %s source %s answered %q, want that source alone", project, repo, apitest.SourceStrings(sources))
+	}
+	return sources[0]
 }

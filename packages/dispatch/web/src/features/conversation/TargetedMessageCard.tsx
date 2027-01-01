@@ -1,74 +1,31 @@
-import {
-  DELETED_POST_DELIVERY_ERROR,
-  type DeliveryAttemptState,
-} from "@legion/contracts/dispatch-api-constants";
-import type { ReactNode } from "react";
+import { Button } from "@legion/design/ui";
+import { type ReactNode, useId } from "react";
 
-import type { Actor, AgentStateRow, MessageDeliveryMode } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import type { Actor, MessageDeliveryMode } from "../../api/types";
+import { armHeldClick, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
-import {
-  secondaryButtonBorder,
-  secondaryButtonText,
-  textMutedOnSurface,
-} from "../../theme/shell-classes";
-import { type AgentPart, AgentParts } from "../refs/AgentName";
+import { secondaryButtonBorder, textMutedOnSurface } from "../../theme/shell-classes";
+import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import type { DwellRef } from "../shell/useDwell";
+import { Avatar } from "./Avatar";
 import {
-  acceptedParts,
+  capabilitiesForTarget,
   duplicateText,
-  endedByDeleteText,
-  failedSendWords,
-  failureGuidance,
   isSafeRetry,
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
   withdrawnText,
-  withGuidance,
 } from "./delivery";
+import { deliveryHeadline, failedText, type TargetedMessageAttempt } from "./delivery-headline";
 import { ReplyButton } from "./ReplyButton";
 import { useTabAgents } from "./tab-values";
-
-export function capabilitiesForTarget(
-  target: string | null | undefined,
-  agents: readonly Pick<AgentStateRow, "capabilities" | "roles" | "session_id">[] | undefined
-): readonly string[] | undefined {
-  if (target === null || target === undefined || agents === undefined) return undefined;
-  if (target.startsWith("session:")) {
-    const held = agents.find((agent) => `session:${agent.session_id}` === target);
-    return held === undefined ? undefined : (held.capabilities ?? []);
-  }
-  if (target.startsWith("role:")) {
-    const role = target.slice("role:".length);
-    const held = agents.find((agent) => (agent.roles ?? []).includes(role));
-    return held === undefined ? undefined : (held.capabilities ?? []);
-  }
-  return undefined;
-}
 
 export type RetryCapabilities =
   | { readonly judged: readonly string[] | undefined }
   | { readonly tabTarget: string | null | undefined };
-
-export interface TargetedMessageAttempt {
-  readonly acceptedAs?: "user_turn" | null;
-  readonly attempt: number;
-  readonly answeredWithError?: boolean;
-  readonly createdAt: string;
-  readonly delivery: MessageDeliveryMode;
-  readonly duplicate?: boolean;
-  readonly error?: string | null;
-  readonly firstTriedAt?: string | undefined;
-  readonly keptForRole?: boolean;
-  readonly neverTried?: boolean;
-  readonly state: DeliveryAttemptState;
-  readonly stoppedAt?: string | undefined;
-  readonly targetName?: AgentPart;
-  readonly withdrawnAt?: string | null;
-}
 
 export function RoleTarget({ target }: { target: string | null }): ReactNode {
   return target?.startsWith("role:") ? (
@@ -78,52 +35,6 @@ export function RoleTarget({ target }: { target: string | null }): ReactNode {
 
 export function takenAsUserTurn(deliveries: readonly TargetedMessageAttempt[]): boolean {
   return deliveries.at(-1)?.acceptedAs === "user_turn";
-}
-
-function failedText(
-  attempt: Pick<TargetedMessageAttempt, "error" | "firstTriedAt" | "stoppedAt">
-): string {
-  if (attempt.error === DELETED_POST_DELIVERY_ERROR) return endedByDeleteText;
-  return `Failed: ${failedSendWords(attempt.error ?? "delivery failed", {
-    first_tried_at: attempt.firstTriedAt,
-    stopped_at: attempt.stoppedAt,
-  })}`;
-}
-
-function deliveryHeadline(
-  answeredBy: Actor | undefined,
-  delivery: TargetedMessageAttempt | undefined,
-  targetName: AgentPart,
-  retryRow: boolean
-): { parts: AgentPart[]; asking: boolean } {
-  if (answeredBy !== undefined)
-    return { parts: ["Answered by ", { actor: answeredBy }], asking: false };
-  if (delivery?.withdrawnAt != null) return { parts: [withdrawnText], asking: false };
-  if (delivery?.acceptedAs === "user_turn" && delivery.state !== "failed") {
-    return { parts: acceptedParts(targetName, delivery.delivery), asking: false };
-  }
-  if (delivery?.state === "failed") {
-    const cause = failedText(delivery);
-    const guidance = retryRow ? failureGuidance(delivery, "card") : undefined;
-    return {
-      parts: [guidance === undefined ? cause : withGuidance(cause, guidance)],
-      asking: false,
-    };
-  }
-  if (delivery?.state === "queued") {
-    return {
-      parts: queuedAttemptParts(targetName, delivery.keptForRole === true),
-      asking: false,
-    };
-  }
-  const mode = delivery?.delivery ?? "steer";
-  if (delivery?.state === "pending")
-    return { parts: ["Sending to ", targetName, ` (${MODE_LABELS[mode]})`], asking: false };
-  if (mode === "btw") {
-    return { parts: ["Asking ", targetName, ` (${MODE_LABELS.btw}) ·`], asking: true };
-  }
-  if (delivery?.duplicate === true) return { parts: [duplicateText], asking: false };
-  return { parts: ["Sent to ", targetName, ` (${MODE_LABELS[mode]})`], asking: false };
 }
 
 function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart): AgentPart[] {
@@ -175,6 +86,52 @@ function otherModeLabel(mode: MessageDeliveryMode, again: boolean): string {
   return mode === "steer" ? "Send again" : `Send again as ${MODE_LABELS[mode]}`;
 }
 
+function DeliveryModeRetry({
+  children,
+  description,
+  onRetry,
+  refusal,
+  retrying,
+  targetName,
+}: {
+  readonly children: string;
+  readonly description?: string | undefined;
+  readonly onRetry: () => void;
+  readonly refusal: string | undefined;
+  readonly retrying: boolean;
+  readonly targetName: AgentPart;
+}): ReactNode {
+  const agentText = useAgentText(targetName);
+  const reasonId = useId();
+  const reason =
+    refusal === undefined
+      ? undefined
+      : { id: reasonId, words: `${agentText.part(targetName)} ${refusal}` };
+  return (
+    <div>
+      <div className="flex items-center max-xl:any-pointer-coarse:min-h-11">
+        <Button
+          aria-description={description}
+          onClick={(event) => {
+            armHeldClick(event);
+            onRetry();
+          }}
+          pending={retrying}
+          {...refusedFor(reason)}
+          wrap
+        >
+          {children}
+        </Button>
+      </div>
+      {refusal === undefined ? null : (
+        <p className={`mt-1 text-xs any-pointer-coarse:mt-2 ${textMutedOnSurface}`} id={reasonId}>
+          <AgentParts parts={[targetName, ` ${refusal}`]} />
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function DeliveryRetry({
   capabilities,
   latest,
@@ -203,109 +160,72 @@ export function DeliveryRetry({
     steer: taken?.includes("steer") !== false,
   };
   return (
-    <div className="mt-3 flex flex-wrap gap-3">
+    <div className="mt-3 flex flex-wrap gap-3 xl:any-pointer-coarse:gap-y-4">
       {!sameModeRetry ? null : (
-        <div>
-          <button
-            className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            disabled={!supports[mode]}
-            {...heldPress(retrying, () => onRetry(mode))}
-            type="button"
-          >
-            Retry
-          </button>
-          {supports[mode] ? null : (
-            <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
-              <AgentParts parts={[targetName, ` does not support ${MODE_LABELS[mode]}.`]} />
-            </p>
-          )}
-        </div>
+        <DeliveryModeRetry
+          onRetry={() => onRetry(mode)}
+          refusal={supports[mode] ? undefined : `does not support ${MODE_LABELS[mode]}.`}
+          retrying={retrying}
+          targetName={targetName}
+        >
+          Retry
+        </DeliveryModeRetry>
       )}
       {mode === "btw" ? null : (
-        <div>
-          <button
-            aria-description={otherModeDescription}
-            className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            disabled={!supports.btw}
-            {...heldPress(retrying, () => onRetry("btw"))}
-            type="button"
-          >
-            {otherModeLabel("btw", again)}
-          </button>
-          {supports.btw ? null : (
-            <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
-              <AgentParts parts={[targetName, ` does not support ${MODE_LABELS.btw}.`]} />
-            </p>
-          )}
-        </div>
+        <DeliveryModeRetry
+          description={otherModeDescription}
+          onRetry={() => onRetry("btw")}
+          refusal={supports.btw ? undefined : `does not support ${MODE_LABELS.btw}.`}
+          retrying={retrying}
+          targetName={targetName}
+        >
+          {otherModeLabel("btw", again)}
+        </DeliveryModeRetry>
       )}
       {mode === "steer" ? null : (
-        <div>
-          <button
-            aria-description={otherModeDescription}
-            className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            disabled={!supports.steer}
-            {...heldPress(retrying, () => onRetry("steer"))}
-            type="button"
-          >
-            {otherModeLabel("steer", again)}
-          </button>
-          {supports.steer ? null : (
-            <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
-              <AgentParts
-                parts={[
-                  targetName,
-                  ` does not support ${MODE_LABELS.steer}`,
-                  supports.btw ? ` — use ${MODE_LABELS.btw}.` : ".",
-                ]}
-              />
-            </p>
-          )}
-        </div>
+        <DeliveryModeRetry
+          description={otherModeDescription}
+          onRetry={() => onRetry("steer")}
+          refusal={
+            supports.steer
+              ? undefined
+              : `does not support ${MODE_LABELS.steer}${supports.btw ? ` — use ${MODE_LABELS.btw}.` : "."}`
+          }
+          retrying={retrying}
+          targetName={targetName}
+        >
+          {otherModeLabel("steer", again)}
+        </DeliveryModeRetry>
       )}
     </div>
   );
 }
 
-interface TargetedMessageCardProps {
+interface TargetedMessageProps {
   readonly answeredBy?: Actor;
-  readonly body: ReactNode;
+  readonly author?: Actor;
   readonly capabilities: RetryCapabilities;
-  readonly current?: boolean;
+  readonly children: ReactNode;
   readonly deleted: PostDeletion | null;
   readonly deliveries: readonly TargetedMessageAttempt[];
-  readonly header: ReactNode;
   readonly onReply?: () => void;
   readonly onRetry?: (delivery: MessageDeliveryMode) => void;
   readonly replyDisabled?: boolean;
-  readonly register?: DwellRef;
   readonly retrying?: boolean;
   readonly targetName: AgentPart;
-  readonly thread?: ReactNode;
-  readonly turnID: string;
 }
 
 export function TargetedMessageCard({
-  answeredBy,
-  body,
-  capabilities,
+  children,
   current = false,
-  deleted,
-  deliveries,
-  header,
-  onReply,
-  onRetry,
   register,
-  replyDisabled = false,
-  retrying = false,
-  targetName,
-  thread,
   turnID,
-}: TargetedMessageCardProps): ReactNode {
-  const retry =
-    answeredBy === undefined && !takenAsUserTurn(deliveries) && resendable(deleted)
-      ? onRetry
-      : undefined;
+}: {
+  readonly children: ReactNode;
+  readonly current?: boolean;
+  readonly register?: DwellRef;
+  readonly turnID: string;
+}): ReactNode {
   return (
     <li
       aria-current={current ? "true" : undefined}
@@ -313,11 +233,35 @@ export function TargetedMessageCard({
       data-turn={turnID}
       ref={register}
     >
+      {children}
+    </li>
+  );
+}
+
+export function TargetedMessage({
+  answeredBy,
+  author,
+  capabilities,
+  children,
+  deleted,
+  deliveries,
+  onReply,
+  onRetry,
+  replyDisabled = false,
+  retrying = false,
+  targetName,
+}: TargetedMessageProps): ReactNode {
+  const retry =
+    answeredBy === undefined && !takenAsUserTurn(deliveries) && resendable(deleted)
+      ? onRetry
+      : undefined;
+  return (
+    <>
       <div className="flex gap-3">
-        {header}
-        <div className="min-w-0 flex-1">{body}</div>
+        {author === undefined ? null : <Avatar actor={author} />}
+        <div className="min-w-0 flex-1">{children}</div>
         {onReply === undefined || deleted !== null ? null : (
-          <ReplyButton className="self-start" disabled={replyDisabled} onClick={onReply} />
+          <ReplyButton disabled={replyDisabled} onClick={onReply} />
         )}
       </div>
       <DeliveryStatus
@@ -335,7 +279,6 @@ export function TargetedMessageCard({
           targetName={targetName}
         />
       )}
-      {thread}
-    </li>
+    </>
   );
 }

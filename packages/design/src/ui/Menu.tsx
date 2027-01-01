@@ -4,9 +4,11 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   useContext,
+  useLayoutEffect,
+  useRef,
   useState,
 } from "react";
-import { buttonLook } from "./Button";
+import { buttonLook } from "./button-look";
 import {
   isInputMethodKey,
   PANEL_MARKER,
@@ -16,13 +18,17 @@ import {
   usePopupFinalFocus,
   usePopupLayer,
 } from "./layers";
-import { CHECK_PATH, LIST_MARK, LIST_ROW, MENU_POPUP, MENU_ROW } from "./list-row";
+import { CHECK_PATH, LIST_MARK, MENU_POPUP, MENU_ROW } from "./list-row";
 import { usePaletteMark } from "./PaletteScope";
+import { useAnchorWatch } from "./popup-rules";
 
+const NO_MENU = { close: () => {}, held: false };
 const MenuContext = createContext<{
+  close: () => void;
   held: boolean;
   finalFocus?: BaseMenu.Popup.Props["finalFocus"];
-}>({ held: false });
+  open?: boolean;
+}>(NO_MENU);
 
 export type MenuProps<Payload = unknown> = BaseMenu.Root.Props<Payload> & {
   held?: boolean;
@@ -36,15 +42,20 @@ export function Menu<Payload = unknown>({
   held = false,
   modal = false,
   restoreFocusTo,
+  actionsRef,
   ...props
 }: MenuProps<Payload>) {
   const [uncontrolledOpen, setOpen] = useState(defaultOpen);
   const open = controlledOpen ?? uncontrolledOpen;
   const finalFocus = usePopupFinalFocus(open, restoreFocusTo);
+  const ownActions = useRef<BaseMenu.Root.Actions | null>(null);
+  const actions = actionsRef ?? ownActions;
+  const close = () => actions.current?.close();
   return (
-    <MenuContext.Provider value={{ held, finalFocus }}>
+    <MenuContext.Provider value={{ close, held, finalFocus, open }}>
       <BaseMenu.Root
         {...props}
+        actionsRef={actions}
         modal={modal}
         open={open}
         onOpenChange={(next, details) => {
@@ -65,22 +76,44 @@ export function Menu<Payload = unknown>({
   );
 }
 
-function keepInputMethodKeyOut(event: ReactKeyboardEvent) {
-  const { key, nativeEvent, target } = event;
-  if (key !== "Enter" && key !== " ") return;
-  if (!(target instanceof Element) || !target.matches('[role^="menuitem"]')) return;
+const isPressKey = (key: string) => key === "Enter" || key === " ";
+
+function keepFromItems(event: ReactKeyboardEvent) {
+  const { key, nativeEvent, repeat, target } = event;
+  if (!isPressKey(key) || !(target instanceof Element)) return;
+  if (!target.matches('[role^="menuitem"]')) return;
   if (isInputMethodKey(nativeEvent)) event.stopPropagation();
+  else if (repeat) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}
+
+function useHighlightAtFocus(positioner: HTMLElement | null) {
+  useLayoutEffect(() => {
+    if (positioner === null) return;
+    const rows = new MutationObserver(() => {
+      const row = document.activeElement;
+      if (row === null || !positioner.contains(row)) return;
+      if (row.matches('[role^="menuitem"]:not([data-highlighted])'))
+        row.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    });
+    rows.observe(positioner, { childList: true, subtree: true });
+    return () => rows.disconnect();
+  }, [positioner]);
 }
 
 export type MenuTriggerProps<Payload = unknown> = Omit<
   BaseMenu.Trigger.Props<Payload>,
   "className"
-> & { className?: string; keepSelection?: boolean };
+> & { className?: string; keepSelection?: boolean; variant?: "ghost" | "plain" };
 
 export function MenuTrigger<Payload = unknown>({
   keepSelection = false,
+  variant = "ghost",
   className,
   render,
+  onKeyDown,
   onMouseDown,
   ...props
 }: MenuTriggerProps<Payload>) {
@@ -92,8 +125,14 @@ export function MenuTrigger<Payload = unknown>({
       {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
-      className={render ? className : `${buttonLook("ghost", false)} ${className ?? ""}`}
+      className={render ? className : `${buttonLook(variant, false)} ${className ?? ""}`}
       aria-disabled={held || props["aria-disabled"] || undefined}
+      onKeyDown={(event) => {
+        if (event.repeat && isPressKey(event.key)) {
+          event.preventDefault();
+          event.preventBaseUIHandler();
+        } else onKeyDown?.(event);
+      }}
       onMouseDown={(event) => {
         if (keepSelection) event.preventDefault();
         onMouseDown?.(event);
@@ -106,46 +145,8 @@ export type MenuPopupProps = Omit<BaseMenu.Popup.Props, "className" | "finalFocu
   Pick<BaseMenu.Positioner.Props, "side" | "align" | "sideOffset" | "alignOffset" | "anchor"> & {
     className?: string;
     container?: PortalContainer | null;
+    staysInWindow?: boolean;
   };
-
-function triggerOf(menu: HTMLElement, anchor: MenuPopupProps["anchor"]) {
-  const own = menu.ownerDocument.querySelector(`[aria-controls="${CSS.escape(menu.id)}"]`);
-  if (own !== null) return own;
-  const place = typeof anchor === "function" ? anchor() : anchor;
-  const anchored = place && "current" in place ? place.current : place;
-  return anchored instanceof Element ? anchored : null;
-}
-
-function takeKeyOnce(event: ReactKeyboardEvent<HTMLElement>, anchor: MenuPopupProps["anchor"]) {
-  const { currentTarget: menu, key, target } = event;
-  if (key !== "Enter" && key !== " ") return;
-  if (!(target instanceof Element) || !target.matches('[role^="menuitem"]')) return;
-  if (!menu.contains(target)) return;
-  if (event.repeat) {
-    event.preventDefault();
-    event.stopPropagation();
-    return;
-  }
-  const trigger = triggerOf(menu, anchor);
-  const page = menu.ownerDocument;
-  const hold = new AbortController();
-  const heard = { capture: true, signal: hold.signal };
-  const release = () => hold.abort();
-  page.addEventListener(
-    "keydown",
-    (next) => {
-      if (next.key !== key || isInputMethodKey(next)) return;
-      if (!next.repeat) release();
-      else if (trigger !== null && next.composedPath().includes(trigger)) {
-        next.preventDefault();
-        next.stopPropagation();
-      }
-    },
-    heard
-  );
-  page.addEventListener("keyup", (next) => next.key === key && release(), heard);
-  page.defaultView?.addEventListener("blur", release, { signal: hold.signal });
-}
 
 export function MenuPopup({
   className,
@@ -155,12 +156,17 @@ export function MenuPopup({
   alignOffset,
   anchor,
   container,
+  staysInWindow = false,
   onKeyDown,
-  onKeyDownCapture,
   ...props
 }: MenuPopupProps) {
   const placement = usePopupLayer(container);
-  const { finalFocus } = useContext(MenuContext);
+  const { close, finalFocus, open } = useContext(MenuContext);
+  const [positioner, setPositioner] = useState<HTMLDivElement | null>(null);
+  const button = useAnchorWatch(positioner, open === true && staysInWindow, anchor, close);
+  useHighlightAtFocus(positioner);
+  const palette = usePaletteMark();
+  if (staysInWindow && open !== undefined && button.waits) return null;
   return (
     <BaseMenu.Portal container={placement.container}>
       <BaseMenu.Positioner
@@ -169,21 +175,20 @@ export function MenuPopup({
         sideOffset={sideOffset}
         alignOffset={alignOffset}
         anchor={anchor}
+        positionMethod={staysInWindow ? "fixed" : "absolute"}
+        ref={setPositioner}
+        sticky={staysInWindow && button.out}
         className={placement.layer}
-        onKeyDownCapture={keepInputMethodKeyOut}
+        onKeyDownCapture={keepFromItems}
       >
         <BaseMenu.Popup
           {...props}
           {...PANEL_MARKER}
-          {...usePaletteMark()}
+          {...palette}
           finalFocus={finalFocus}
           onKeyDown={(event) => {
             onKeyDown?.(event);
             stopPopupKey(event);
-          }}
-          onKeyDownCapture={(event) => {
-            onKeyDownCapture?.(event);
-            takeKeyOnce(event, anchor);
           }}
           className={`${MENU_POPUP} ${placement.layer} ${className ?? ""}`}
         />
@@ -218,7 +223,7 @@ export function MenuCheckboxItem({ children, className, ...props }: MenuCheckbox
       label={nameOf(props.label, children)}
       {...usePaletteMark()}
       data-design-focus=""
-      className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
+      className={`${MENU_ROW} ${className ?? ""}`}
     >
       <span className={LIST_MARK}>
         <BaseMenu.CheckboxItemIndicator>
@@ -245,7 +250,7 @@ export function MenuRadioItem({ children, className, ...props }: MenuRadioItemPr
       label={nameOf(props.label, children)}
       {...usePaletteMark()}
       data-design-focus=""
-      className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
+      className={`${MENU_ROW} ${className ?? ""}`}
     >
       <span className={LIST_MARK}>
         <BaseMenu.RadioItemIndicator>
@@ -291,7 +296,7 @@ export function MenuGroupLabel({ className, ...props }: MenuGroupLabelProps) {
 export type MenuSubProps = Omit<BaseMenu.SubmenuRoot.Props, "closeParentOnEsc">;
 export function MenuSub(props: MenuSubProps) {
   return (
-    <MenuContext.Provider value={{ held: false }}>
+    <MenuContext.Provider value={NO_MENU}>
       <BaseMenu.SubmenuRoot {...props} closeParentOnEsc={false} />
     </MenuContext.Provider>
   );
@@ -307,7 +312,7 @@ export function MenuSubTrigger({ className, ...props }: MenuSubTriggerProps) {
       label={nameOf(props.label, props.children)}
       {...usePaletteMark()}
       data-design-focus=""
-      className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
+      className={`${MENU_ROW} ${className ?? ""}`}
     />
   );
 }

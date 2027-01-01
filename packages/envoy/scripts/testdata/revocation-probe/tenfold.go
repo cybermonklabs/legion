@@ -61,21 +61,32 @@ const (
 	checkSteady     = 64 * time.Second
 )
 
-// checkScheduled is, for each interval at which every token may be validated again (--scalar-cycle),
-// the validations of one steady phase. A broker's answer is used for at most six seconds, so programs
-// in use ask again every six, and loss mode does too; eight is what a tenfold run that names no interval
-// offers.
-var checkScheduled = map[time.Duration]int{8 * time.Second: 173600, 6 * time.Second: 231467}
+// checkCycles are the intervals at which every token may be validated again (--scalar-cycle). A broker's
+// answer is used for at most six seconds, so programs in use ask again every six, and loss mode does too;
+// eight is what a tenfold run that names no interval offers.
+var checkCycles = []time.Duration{8 * time.Second, 6 * time.Second}
 
 const (
 	defaultScalarCycle = 8 * time.Second
 	lossScalarCycle    = 6 * time.Second
 )
 
-// checkRate is the validations a second that the check asks for. A run that names a number of tokens
-// (loss mode) is held to that number in place of checkPopulation, and to the same part of the rate.
+// checkValidations is the validations that the check asks for in one steady phase: one of each token
+// every cycle. A run that names a number of tokens (loss mode) is held to that number in place of
+// checkPopulation.
+func checkValidations(cycle time.Duration, tokens int) float64 {
+	return float64(tokens) * checkSteady.Seconds() / cycle.Seconds()
+}
+
+// checkRate is checkValidations a second.
 func checkRate(cycle time.Duration, tokens int) float64 {
-	return float64(checkScheduled[cycle]) * float64(tokens) / checkPopulation / checkSteady.Seconds()
+	return checkValidations(cycle, tokens) / checkSteady.Seconds()
+}
+
+// placesTheCheck allows less than one validation of difference: a phase places a whole number of them,
+// and the part that a run of few tokens has to place need not be one.
+func placesTheCheck(scheduled int, cycle time.Duration, tokens int) bool {
+	return math.Abs(float64(scheduled)-checkValidations(cycle, tokens)) < 1
 }
 
 // scheduledBefore is how many validations the open-loop schedule places in the first span of a run,
@@ -1330,8 +1341,8 @@ func (w *tenfoldWorld) reportWrong(probe builtCommit) []string {
 		wrong = append(wrong, fmt.Sprintf("%d unaffected tokens are registered, %d of them distinct, not %d", tokens, distinct, population))
 	}
 	for _, phase := range w.stats[1:] {
-		if rate, want := phase.scheduledRate(), checkRate(w.o.scalarCycle, population); rate != want {
-			wrong = append(wrong, fmt.Sprintf("the %s phase's schedule placed %d validations in its %s, %g a second, not %g", phase.name, phase.scheduled, phase.end.Sub(phase.start), rate, want))
+		if !placesTheCheck(phase.scheduled, w.o.scalarCycle, population) {
+			wrong = append(wrong, fmt.Sprintf("the %s phase's schedule placed %d validations in its %s, not %.1f", phase.name, phase.scheduled, phase.end.Sub(phase.start), checkValidations(w.o.scalarCycle, population)))
 		}
 		_, counted := w.unheldAt[phase.name]
 		switch steady, read := phase.steady(); {

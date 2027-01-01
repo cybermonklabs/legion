@@ -11,16 +11,18 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const previousBuildVariable = "DISPATCH_PREVIOUS_BUILD"
@@ -104,6 +106,7 @@ type twoBuilds struct {
 	*dispatchPair
 	build      previousBuild
 	executable twoBuildExecutable
+	heartbeat  time.Duration
 }
 
 func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecutable) *store.Store { //nolint:unused,nolintlint // used by the twobuild rows
@@ -224,16 +227,40 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			}
 			stop(t, p)
 			releaseProcessExit(t, p.Process, 0)
+			for _, hold := range endLiveHolds(t, db) {
+				if step.binary.earlier {
+					t.Logf("the stopped earlier build %s left a live hold, which ends here: %s", commit, hold)
+				} else {
+					t.Errorf("the stopped build %s left a live hold: %s; want none, so that the next server can take it at once", commit, hold)
+				}
+			}
 		}
 		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3)`, i+1, commit, step.step)
 	}
 }
 
+func endLiveHolds(t *testing.T, db *store.Store) []string { //nolint:unused,nolintlint // used by the twobuild rows
+	t.Helper()
+	rows, err := db.Pool.Query(testwait.Context(t), `
+		update duty_holds held set expires_at = now()
+		from (select name, expires_at - now() as remaining from duty_holds where expires_at > now()) live
+		where held.name = live.name
+		returning live.name || ', with ' || live.remaining || ' left'`)
+	if err != nil {
+		t.Fatalf("end the live holds: %v", err)
+	}
+	ended, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the live holds that ended: %v", err)
+	}
+	return ended
+}
+
 func declareClickHouseDurable(t *testing.T, natsURL string) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	_, js := streamCheckBus(t, natsURL)
-	durable := bus.ClickHouseDurableConfig()
-	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+	durable := envoybustest.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
 		t.Fatalf("declare ClickHouse's durable: %v", err)
 	}
 }
@@ -355,6 +382,11 @@ func earlierBuildFirst(ctx context.Context, db *store.Store, earlierCommit strin
 }
 
 func (b *twoBuilds) options(env map[string]string) dispatchOptions {
+	if b.heartbeat > 0 {
+		quick := map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": b.heartbeat.String()}
+		maps.Copy(quick, env)
+		env = quick
+	}
 	return dispatchOptions{NATSURL: b.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env}
 }
 
@@ -475,4 +507,42 @@ func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *d
 		return readWith(protocols, process.Output), one
 	})
 	return registered.read[0]
+}
+
+func blockAskOf(t *testing.T, p *dispatchProcess, issueKey, blockID string) string {
+	t.Helper()
+	return listedAskOf(t, p, "/api/v1/issues/"+issueKey+"/asks?state=all", blockID)
+}
+
+func listedAskOf(t *testing.T, p *dispatchProcess, listing, blockID string) string {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	var id string
+	testwait.Until(t, fmt.Sprintf("GET %s to list an ask of the block %s", listing, blockID), func() (string, bool) {
+		var asks []blockAsk
+		if _, err := tryGetJSON(reading, p, listing, &asks); err != nil {
+			failOnAnswer(t, err)
+			return err.Error(), false
+		}
+		for _, ask := range asks {
+			if ask.BlockID != nil && *ask.BlockID == blockID {
+				id = ask.ID
+				return "", true
+			}
+		}
+		return fmt.Sprintf("%+v", asks), false
+	})
+	return id
+}
+
+type blockAsk struct {
+	ID      string  `json:"id"`
+	BlockID *string `json:"block_id"`
+}
+
+func (a blockAsk) String() string {
+	if a.BlockID == nil {
+		return a.ID + " from no block"
+	}
+	return a.ID + " from block " + *a.BlockID
 }
