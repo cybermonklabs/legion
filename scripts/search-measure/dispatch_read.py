@@ -6,7 +6,9 @@ routes, so no URL and no token is ever written into this repository:
 
 - Through `dispatch proxy` (`dispatch proxy --help`): where DISPATCH_PROXY_SOCKET is set, the
   caller names no token, and the server is DISPATCH_URL, each GET goes to that unix socket with no
-  bearer, and the proxy sends it to the session's Dispatch with the session's broker token.
+  bearer, and the proxy sends it to the session's Dispatch with the session's broker token. The
+  proxy sends no /healthz, which Dispatch answers without a credential, so that GET goes
+  straight to DISPATCH_URL with none.
 - Through the local `dispatch` command (`dispatch api --path <path>`): where DISPATCH_SEARCH_CLI
   is 1, the server is the session's own Dispatch and the caller names no token, each GET runs as
   that command, which signs the request with the session's own sign-in. The command takes the
@@ -14,13 +16,14 @@ routes, so no URL and no token is ever written into this repository:
   standard error, which this client raises as DispatchRefused with the status the command names.
   A session whose Dispatch credential is neither a bearer nor a broker token reaches Dispatch
   this way and no other. Of the paths with a query it takes only those whose query names an
-  include or a page.
+  include, an exclude or a page.
 - With a bearer, in every other case: the token the caller names, else the trimmed contents of
   the file DISPATCH_TOKEN_FILE names (DISPATCH_TOKEN is read when the file is not set). A server
   other than DISPATCH_URL is always read this way, since the proxy sends to the session's
   Dispatch alone.
 """
 
+import contextlib
 import functools
 import http.client
 import io
@@ -36,6 +39,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from quality_set import Diagnostic, with_diagnostics
 
 SEARCH_QUALITY_VERSION = "1"
 SEARCH_USER_AGENT = f"dispatch-search-quality/{SEARCH_QUALITY_VERSION}"
@@ -91,7 +96,7 @@ class _ProxyConnection(http.client.HTTPConnection):
 
 class ReadOnlyDispatch:
 
-    def __init__(self, base=None, token=None, timeout=120.0, user_agent=None):
+    def __init__(self, base=None, token=None, timeout=120.0, user_agent=None, pace=0.0):
         dispatch_url = os.environ.get("DISPATCH_URL")
         base = base or dispatch_url
         if not base:
@@ -120,6 +125,9 @@ class ReadOnlyDispatch:
             self.proxy_socket, self.token = None, token or _token()
         self.timeout = timeout
         self.user_agent = user_agent
+        self.pace = pace
+        self._turn = threading.Lock()
+        self._next_start = 0.0
         self.opener = urllib.request.build_opener(_SameOriginRedirect())
 
     def get(self, path, tries=5):
@@ -143,27 +151,55 @@ class ReadOnlyDispatch:
         send = self._send_proxied if self.proxy_socket else (self._send_cli if self.cli else self._send)
         if self.cli:
             send = functools.partial(self._send_cli, raw=raw)
+        if self.proxy_socket and path == "/healthz":
+            send = self._send_open
         for attempt in range(tries):
             if attempt:
                 time.sleep(1.0 * attempt)
-            try:
-                return send(path, headers, decode)
-            except DispatchRefused:
-                raise
-            except urllib.error.HTTPError as error:
-                whole = error.read()
-                body = whole[:400].decode("utf-8", "replace")
-                last, status = f"{error.code} {body}", error.code
-                if error.code < 500:
-                    raise DispatchRefused(error.code, body, _problem_code(whole)) from error
-            except Exception as error:  # noqa: BLE001 - a transport error is worth another try
-                last, status = repr(error), None
+            with self._in_turn():
+                try:
+                    return send(path, headers, decode)
+                except DispatchRefused:
+                    raise
+                except urllib.error.HTTPError as error:
+                    try:
+                        whole = error.read()
+                    except Exception as unread:  # noqa: BLE001 - a body cut short is worth another try
+                        last, status = f"{error.code} {unread!r}", error.code
+                        continue
+                    finally:
+                        error.close()
+                    body = whole[:400].decode("utf-8", "replace")
+                    last, status = f"{error.code} {body}", error.code
+                    if error.code < 500:
+                        raise DispatchRefused(error.code, body, _problem_code(whole)) from error
+                except Exception as error:  # noqa: BLE001 - a transport error is worth another try
+                    last, status = repr(error), None
         raise DispatchUnanswered(path, status, last)
+
+    @contextlib.contextmanager
+    def _in_turn(self):
+        """With a pace, one try at a time, the read of an error body included, each starting at least
+        pace seconds after the one before."""
+        if self.pace <= 0:
+            yield
+            return
+        with self._turn:
+            wait = self._next_start - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            self._next_start = time.monotonic() + self.pace
+            yield
 
     def _send(self, path, headers, decode):
         request = urllib.request.Request(self.base + path, headers=headers, method="GET")
 
         request.add_unredirected_header("Authorization", "Bearer " + self.token)
+        with self.opener.open(request, timeout=self.timeout) as answer:
+            return decode(answer)
+
+    def _send_open(self, path, headers, decode):
+        request = urllib.request.Request(self.base + path, headers=headers, method="GET")
         with self.opener.open(request, timeout=self.timeout) as answer:
             return decode(answer)
 
@@ -181,8 +217,8 @@ class ReadOnlyDispatch:
             # `dispatch api` records each path it sends in the session's own results.jsonl, so a
             # query that can hold a person's or an agent's search words does not go this way.
             # This refusal names no path, so the query reaches no message of this client either.
-            raise DispatchRefused(None, "a path whose query names more than an include or a page does "
-                                        "not go through the dispatch command; name a token for this read")
+            raise DispatchRefused(None, "a path whose query names more than an include, an exclude or a page "
+                                        "does not go through the dispatch command; name a token for this read")
         done = subprocess.run(["dispatch", "api", "--path", path], capture_output=True,
                               timeout=self.timeout, check=False)
         if done.returncode == 0:
@@ -237,7 +273,7 @@ class ReadOnlyDispatch:
                                      io.BytesIO(body))
 
 
-_CLI_QUERY_KEYS = frozenset({"include", "limit", "offset"})
+_CLI_QUERY_KEYS = frozenset({"include", "exclude", "limit", "offset"})
 
 # What `dispatch api` prints for each answer it refuses: its first word is Dispatch's own code,
 # and the command exposes no status of its own, so the code word is the only machine-readable
@@ -255,6 +291,7 @@ _CLI_STATUSES = {
     "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE": 500,
     "AGENT_SECRETS_REFUSAL_UNDECLARED": 502,
     "AGENT_SECRETS_UNAVAILABLE": 503,
+    "API_ROUTE_ENDED": 410,
     "ARTIFACT_DELETED": 410,
     "ARTIFACT_NOT_FOUND": 404,
     "ASK_NOT_FOUND": 404,
@@ -304,6 +341,7 @@ _CLI_STATUSES = {
     "RATE_LIMITED": 503,
     "RECOVERY_UNREADABLE": 503,
     "REFERENCES_TIMEOUT": 503,
+    "REQUEST_BODIES_BUSY": 503,
     "REQUEST_ENDED": 503,
     "REQUEST_TIMEOUT": 503,
     "REWRITE_NO_MODEL": 503,
@@ -317,6 +355,7 @@ _CLI_STATUSES = {
     "SEARCH_ITEMS_NOT_FILLED": 503,
     "SEARCH_TIMEOUT": 503,
     "SERVICE_UNAVAILABLE": 503,
+    "SESSION_UNRECORDED": 503,
     "SHUTTING_DOWN": 503,
     "SIGNIN_UNAVAILABLE": 503,
     "SLOW_WRITE_CUT_OFF": 503,
@@ -349,7 +388,7 @@ _CLI_RETRY_CODES = frozenset({
 })
 
 # dispatch_read_test reads the package packages/envoy/internal/dispatch/api/apicode and
-# requires every code the server answers with a 5xx to be above, so a code the server adds cannot
+# requires every code whose statuses are all 5xx to be above, so a code the server adds cannot
 # quietly become a refusal this client never tries again.
 
 
@@ -472,14 +511,30 @@ class DispatchUnanswered(RuntimeError):
         self.status = status
 
 
+def read_bearer(path):
+    """The bearer in the file at path, without surrounding white space. ValueError names what is wrong
+    with a file that holds none: it is empty, or the bearer holds a character outside printable ASCII.
+    OSError and UnicodeError say the file cannot be read."""
+    with open(path, encoding="utf-8") as handle:
+        token = handle.read().strip()
+    if not token:
+        raise ValueError("bearer file is empty")
+    if not all("!" <= character <= "~" for character in token):
+        raise ValueError("invalid bearer file contents")
+    return token
+
+
 def _token():
     path = os.environ.get("DISPATCH_TOKEN_FILE")
     if path:
-        with open(path) as handle:
-            token = handle.read().strip()
-        if not token:
-            raise RuntimeError("DISPATCH_TOKEN_FILE is empty")
-        return token
+        try:
+            return read_bearer(path)
+        except (OSError, UnicodeError) as error:
+            with_diagnostics(error, Diagnostic("DISPATCH_TOKEN_FILE", "cannot read bearer file"))
+            raise
+        except ValueError as error:
+            raise with_diagnostics(RuntimeError(f"DISPATCH_TOKEN_FILE: {error}"),
+                                   Diagnostic("DISPATCH_TOKEN_FILE", str(error))) from None
     token = os.environ.get("DISPATCH_TOKEN", "").strip()
     if not token:
         raise RuntimeError("DISPATCH_TOKEN is required when DISPATCH_TOKEN_FILE is not set")
@@ -492,7 +547,7 @@ def program_wrong(error):
     That is so for every item, so it is never one item that cannot be read.
     """
     return isinstance(error, AnswerMalformed) or (
-        isinstance(error, DispatchRefused) and error.code in ("NO_ROUTE", "QUERY_KEY_UNKNOWN"))
+        isinstance(error, DispatchRefused) and error.code in ("API_ROUTE_ENDED", "NO_ROUTE", "QUERY_KEY_UNKNOWN"))
 
 
 def page_of(answer, route):

@@ -6,17 +6,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:       http.MethodGet,
 	Pattern:      "/api/v1/issues/{key}/artifacts/{slug}/blocks",
-	Caller:       core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:        core.SightPathForAPI,
+	Caller:       routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:        routing.SightPath,
 	Description:  "An issue document's blocks and tokens, by slug or unambiguous filename.",
-	Handler:      (*core.Server).GetArtifactBlocks,
+	Handler:      func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).GetArtifactBlocks(w, r) },
 	Successor:    core.DeletedFor(http.MethodGet, "/issues/{key}/artifacts?slug={slug}&include=blocks"),
-	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: core.AsOfBlocksAtACut, WriteNote: core.DocsCompactionNote},
+	Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: AsOfBlocksAtACut, WriteNote: core.DocsCompactionNote},
 	Shape:        core.RouteShape{Status: http.StatusOK, Response: []model.ArtifactBlock{}, Params: core.AsOfQuery{}},
 	AbsentFields: asof.BlockFields("/*"),
 })

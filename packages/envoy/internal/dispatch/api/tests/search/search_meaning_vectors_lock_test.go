@@ -10,11 +10,13 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -39,7 +41,7 @@ func holdSearchBeforeItsWalk(t *testing.T, w *vectorArmWorld, target string) hel
 	t.Helper()
 	reached, proceed := make(chan struct{}), make(chan struct{})
 	var first, released sync.Once
-	w.served.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
+	w.served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
 		first.Do(func() { close(reached) })
 		<-proceed
 		return nil
@@ -130,9 +132,9 @@ func TestARebuildInPlaceWaitsForASearchThatReadItsGraph(t *testing.T) {
 				t.Errorf("%s finished while the search had read its graph and not yet walked it", row.name)
 			}
 			comments, documents, shape, degraded := w.searchAnswerOf(t, target, held)
-			if !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) || shape != core.SearchShapeMeaningScopedForTest+core.SearchShapeVectorsForTest || degraded != "" {
+			if !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) || shape != searchkit.SearchShapeMeaningScopedForTest+searchkit.SearchShapeVectorsForTest || degraded != "" {
 				t.Errorf("the search answered the comments %v and documents %v with shape %q marked %q, want %s and %s by meaning with %q, unmarked",
-					comments, documents, shape, degraded, w.comment, w.document, core.SearchShapeMeaningScopedForTest+core.SearchShapeVectorsForTest)
+					comments, documents, shape, degraded, w.comment, w.document, searchkit.SearchShapeMeaningScopedForTest+searchkit.SearchShapeVectorsForTest)
 			}
 			if err := r.wait(t, row.name+" to finish once the search ended"); err != nil {
 				t.Fatalf("%s: %v", row.statement, err)
@@ -207,7 +209,44 @@ func TestASearchWalksNoGraphAConcurrentReindexSwapsInAfterItsRead(t *testing.T) 
 	}
 	w.prewarm(t, project)
 	if comments, documents, shape := w.meaningHits(t, target); !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) ||
-		shape != core.SearchShapeMeaningScopedForTest+core.SearchShapeVectorsForTest {
+		shape != searchkit.SearchShapeMeaningScopedForTest+searchkit.SearchShapeVectorsForTest {
 		t.Fatalf("control: after the pass that read the new graph the search answered the comments %v and documents %v with shape %q", comments, documents, shape)
+	}
+}
+
+// TestASearchHoldsUpAMigrationOfTheQueueAndNoWrite holds a search before its walk. A write of
+// embedding_queue, as the embedder's and the search upkeep's, must then take its table lock, and a
+// migration's exclusive lock must wait for the search on embedding_queue as on embeddings, and no
+// longer.
+func TestASearchHoldsUpAMigrationOfTheQueueAndNoWrite(t *testing.T) {
+	t.Parallel()
+	const project = "VQLK"
+	w := newVectorArmWorld(t, project)
+	graphs(t, w.database)
+	w.prewarm(t, project)
+	held := holdSearchBeforeItsWalk(t, w, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode())
+	conn := ownConnection(t, w.database)
+	lock := func(table, mode, wait string) error {
+		_, err := conn.Exec(t.Context(), "begin; set local lock_timeout = '"+wait+"'; lock table public."+table+" in "+mode+" mode")
+		if _, ended := conn.Exec(t.Context(), "rollback"); ended != nil {
+			t.Fatalf("end the lock of %s: %v", table, ended)
+		}
+		return err
+	}
+	tables := []string{"embeddings", "embedding_queue"}
+	for _, table := range tables {
+		if err := lock(table, "row exclusive", "200ms"); err != nil {
+			t.Errorf("a write's lock of %s beside the held search: %v", table, err)
+		}
+		if err := lock(table, "access exclusive", "200ms"); !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			t.Errorf("a migration's lock of %s beside the held search: %v, want it to wait past its bound (%s)", table, err, pgerrcode.LockNotAvailable)
+		}
+	}
+	held.release()
+	testwait.Receive(t, "the held search's answer", held.answer)
+	for _, table := range tables {
+		if err := lock(table, "access exclusive", "10s"); err != nil {
+			t.Errorf("a migration's lock of %s once the search ended: %v", table, err)
+		}
 	}
 }

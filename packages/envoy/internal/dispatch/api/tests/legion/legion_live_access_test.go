@@ -4,7 +4,9 @@ package legion_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
@@ -12,11 +14,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -95,7 +98,7 @@ func TestAReaderWhoLosesAnIssuesProjectByAnotherWriteIsRefusedAtOnce(t *testing.
 			world.recordPhase(t, "reviewing")
 			requireIssueDelta(t, "alice's delta", world.alice, "reviewing", []string{"VAULT-1"})
 			world.hub.Settle(t)
-			world.bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+			world.bob.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe"})
 			world.bob.Refusal(t, "", "INVALID_FRAME")
 		})
 	}
@@ -189,11 +192,7 @@ func TestALegionViewChecksItsOwnReadersWhereTheCheckOfAnAccessChangeFails(t *tes
 	world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
 	world.hub.Settle(t)
 
-	lost := make(chan struct{})
-	gate.Arm(func(query pgx.TraceQueryStartData) bool { return query.SQL == access.VisibleProjectsSQL }, func(ctx context.Context, conn *pgx.Conn) {
-		_ = conn.Close(ctx)
-		close(lost)
-	})
+	lost := testserver.LoseNextAccessCheck(gate)
 	mark := world.hub.Mark()
 	world.writeGroup(t)
 	testwait.Receive(t, "the check to lose its connection", lost)
@@ -220,6 +219,37 @@ func TestABoardsReaderToldThatItsDaemonIsMissingIsToldTheLossOfItsProject(t *tes
 
 	world.hide(t, "VAULT")
 	bob.Refusal(t, "board", "PROJECT_NOT_FOUND")
+}
+
+func TestAPrivateProjectsBoardOpensForAMemberItListsAndNotForAnother(t *testing.T) {
+	t.Parallel()
+	const carol = "carol@example.com"
+	world := newIssueViewWorld(t)
+	apitest.NameLegionDaemon(t, world.rig.Handler, "VAULT", "http://legion-vault.invalid:13370")
+	apitest.SeedLegionObservation(t, world.rig.Database, "VAULT", "VAULT-1", legion.FieldPhase, `"planning"`, world.hub.Clock.Now())
+	testserver.SeedMember(t, world.rig.Database, world.hub.Deps, carol, "full", "VAULT")
+	world.hide(t, "VAULT")
+	world.notices.Run(t)
+
+	bob := world.rig.DialBuild(t, "dev", apitest.AsUser(issueViewBob))
+	bob.Send(t, testserver.DeliverySubscribe("missing", testserver.LegionView("NOWHERE")))
+	missing := bob.Refusal(t, "missing", "PROJECT_NOT_FOUND")
+	bob.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("VAULT")))
+	if hidden := bob.Refusal(t, "board", "PROJECT_NOT_FOUND"); hidden.Message != missing.Message {
+		t.Errorf("bob's view of the hidden VAULT's board is refused with %q, want the missing NOWHERE's %q", hidden.Message, missing.Message)
+	}
+
+	listed := world.rig.DialBuild(t, "dev", apitest.AsUser(carol))
+	listed.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("VAULT")))
+	var board core.LegionBoardResponseForTest
+	if body := listed.Snapshot(t, "board").Body; json.Unmarshal(body, &board) != nil {
+		t.Fatalf("carol's snapshot of VAULT's board is %s, want a board", body)
+	}
+	if card := testserver.LegionCard(t, board, "VAULT-1"); card.Title != issueViewBlockerTitle {
+		t.Errorf("carol's card for VAULT-1 has the title %q, want %q", card.Title, issueViewBlockerTitle)
+	}
+	bob.Send(t, testserver.DeliverySubscribe("next", testserver.LegionView("NOWHERE")))
+	bob.Refusal(t, "next", "PROJECT_NOT_FOUND")
 }
 
 // TestABrowserAndATokenThatSeeAlikeHoldALegionViewEach: VAULT is private and hidden from bob, so his
@@ -441,7 +471,7 @@ func TestAnOldCheckLeavesASubscriptionThatItDidNotList(t *testing.T) {
 	mark := world.hub.Mark()
 	held.Let()
 	world.hub.WaitFor(t, mark, "the held check to end", testserver.NoteIs("access checked"))
-	second.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+	second.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe"})
 	second.Refusal(t, "", "INVALID_FRAME")
 
 	world.recordPhase(t, "reviewing")
@@ -473,6 +503,61 @@ func TestALossIsToldWhileAccessKeepsChanging(t *testing.T) {
 	}, func(context.Context, *pgx.Conn) {})
 	world.writeGroup(t)
 	world.bob.Refusal(t, "issue", "NOT_FOUND")
+}
+
+// TestAReaderWhoLeavesAPrivateProjectWhileACheckMovesThemIsSentNothingOfIt: VAULT is private, and its
+// issue VAULT-1 blocks LIVE-1, which bob's live view does not name. Bob comes onto VAULT's access list, and
+// the check that this owes has read what he sees when he opens a second page, whose view names VAULT-1, and
+// is taken off the list again. That check then moves his first page into the view of the second, and its next
+// frame is a snapshot that does not name VAULT-1. Control: have moveSubLocked pass the epoch of that moment
+// and the first page is sent the body kept there, which does.
+func TestAReaderWhoLeavesAPrivateProjectWhileACheckMovesThemIsSentNothingOfIt(t *testing.T) {
+	t.Parallel()
+	for name, view := range map[string]core.DeliveryLiveView{
+		"one issue": legionIssueSubscription("LIVE-1"), "the board": testserver.LegionView("LIVE"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			world := newIssueViewWorld(t)
+			check := holdHubAt(t, world.hub.Hub, "readers read")
+			world.hide(t, "VAULT")
+			world.notices.Run(t)
+			open := func(names bool) *testserver.SocketClient {
+				page := world.rig.DialBuild(t, "dev", apitest.AsUser(issueViewBob))
+				page.Send(t, testserver.DeliverySubscribe("view", view))
+				if body := string(page.Snapshot(t, "view").Body); strings.Contains(body, "VAULT-1") != names {
+					t.Fatalf("the first snapshot of %s on bob's page names VAULT-1: %t, want %t: %s", name, !names, names, body)
+				}
+				return page
+			}
+			page := open(false)
+			world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
+			world.hub.Settle(t)
+			world.hub.SettlePastQuiet(t)
+
+			by := model.Actor{Kind: "user", ID: issueViewAlice}
+			check.armed.Store(true)
+			apitest.AccessWrite(t, world.rig.Database, "list bob for VAULT", func(tx pgx.Tx) error {
+				_, _, err := access.AddPrincipal(t.Context(), tx, world.hub.Deps.Events, "VAULT", access.PrincipalPerson, issueViewBob, by)
+				return err
+			})
+			testwait.Receive(t, "the check that bob's place on VAULT's list owes", check.reached)
+			open(true)
+			epoch := api.ServerSocketAccessForTest(world.rig.Served).Epoch()
+			apitest.AccessWrite(t, world.rig.Database, "take bob off VAULT's list", func(tx pgx.Tx) error {
+				_, _, err := access.RemovePrincipal(t.Context(), tx, world.hub.Deps.Events, "VAULT", access.PrincipalPerson, issueViewBob, by)
+				return err
+			})
+			testwait.Receive(t, "the sockets to hear that bob's access changed again", epoch)
+			check.release()
+
+			world.hub.Settle(t)
+			world.hub.SettlePastQuiet(t)
+			if body := string(page.Snapshot(t, "view").Body); strings.Contains(body, "VAULT-1") {
+				t.Errorf("bob's first page is sent VAULT-1 in %s after he left VAULT's list: %s", name, body)
+			}
+		})
+	}
 }
 
 // TestAReaderWhoIsGivenAnIssuesProjectHearsOfItAndIsServed: LIVE is private and bob's live view of

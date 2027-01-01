@@ -1,16 +1,16 @@
 package apicode
 
 var (
-	CommentMissing = Condition{"comment missing"}
-	MessageMissing = Condition{"message missing"}
+	CommentMissing = shared("comment missing", CommentNotFound)
+	MessageMissing = shared("message missing", MessageNotFound)
 )
 
 var (
-	BroadcastMissing = Condition{"broadcast missing"}
+	BroadcastMissing = shared("broadcast missing", BroadcastNotFound)
 )
 
 var (
-	DeliveryMissing = Condition{"delivery missing"}
+	DeliveryMissing = shared("delivery missing", DeliveryNotFound)
 )
 
 var (
@@ -18,7 +18,7 @@ var (
 	// followers, which an ask's thread has none of: the ask's are its own.
 	CommentInAskThread = Condition{"comment in an ask's thread"}
 	// ThreadWithoutRoot is a comment whose thread reaches no root comment within the replies a
-	// walk up the thread reads (threadreach.MaxDepth), on a route of a comment thread's
+	// walk up the thread reads (recipients.MaxDepth), on a route of a comment thread's
 	// followers, which name a thread by its root.
 	ThreadWithoutRoot = Condition{"comment thread without a root"}
 )
@@ -110,12 +110,6 @@ var (
 	// SuggestionDecided is an accept, a reject or a resolve of a suggestion another caller already
 	// accepted or rejected.
 	SuggestionDecided = Condition{"suggestion already decided"}
-)
-
-var (
-	// CommentBodyMoved is a PUT of a comment's body whose If-Match names no ETag of the body the
-	// comment holds now: another save, or an index of its blocks, changed it after the editor read it.
-	CommentBodyMoved = Condition{"comment body moved"}
 )
 
 var (

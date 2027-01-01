@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { faultsOfOrder } from "../../test/native/session-orders/control-orders";
+import { faultsOfOrder } from "../../test/native/session-orders/faults-of-order";
 
 const orders = [
   {
@@ -147,6 +147,108 @@ const orders = [
     start: "a whole list beside all else",
     order:
       "list is answered → the host ends the session → list is answered late, and its topics have to wait → the log and the records are restored → an older mail is answered → the connection breaks → all is healed",
+  },
+  {
+    name: "a receipt goes no further than the reading that a page from the start began, also once a read has found no list",
+    start: "a refusal beside a mailbox that came and went",
+    order:
+      "a message gets a second number → heartbeat is answered by another copy of the service → heartbeat is answered by another copy of the service → mail is answered with more → the host follows the name of its subagent → list is refused as malformed → the session moves on its path → all is healed",
+  },
+  {
+    name: "a page of a full record ends each try of its read, and the page of a newer try may be dropped",
+    start: "reads without an answer beside a place that is answered lower",
+    order:
+      "mail is answered late → mail is answered from a full record → mail gets its late answer → all is healed",
+  },
+  {
+    name: "an end waits for the page behind a wait that can show a refused message",
+    start: "a handled message before the first page of a new connection",
+    order:
+      "mail is answered from behind → another program has handled a copy → the host ends the session → the host refuses the oldest → all is healed",
+  },
+  {
+    name: "a page with a wait lets no live copy go on before the next page, also once the wait is over",
+    start: "a put-off message behind a mailbox that came and went",
+    order:
+      "heartbeat is answered → mail is answered with a wait → the log and the records are restored → another program ends a topic → heartbeat is answered by another copy of the service → list is answered → a late live copy comes → all is healed",
+  },
+  {
+    name: "a page of a full record lets no live copy go on before a normal page",
+    start: "a put-off message behind a mailbox that came and went",
+    order:
+      "heartbeat is answered → mail is answered from a full record → the log and the records are restored → another program ends a topic → heartbeat is answered by another copy of the service → list is answered → a late live copy comes → all is healed",
+  },
+  {
+    name: "a heartbeat's removal counts for nothing once the end has gone out",
+    start: "an ask for the list beside a whole one",
+    order:
+      "the service takes a topic off → heartbeat is answered late → the host handles the oldest and gives the end a second → heartbeat gets its late answer → all is healed",
+  },
+  {
+    name: "a heartbeat ends no told removal once the end has gone out",
+    start: "a removal to save beside an ask for the list",
+    order:
+      "the connection breaks → the log and the records are restored → the host has saved → a connection stands → the host ends the session → heartbeat is answered late → the host handles the oldest → heartbeat gets its late answer → all is healed",
+  },
+  {
+    name: "a gap that a page named while its receipt was out waits with a place that was answered lower",
+    start: "a read for a gap",
+    order:
+      "a copy comes live → a copy comes live → mail is answered with more → the host handles the oldest → the host handles the oldest → the host handles the oldest → receipt is answered → mail is answered → receipt is answered with a lower place → all is healed",
+  },
+  {
+    name: "an end waits on a new connection for the receipt of an empty page that had no answer",
+    start: "a place whose tries before the last are answered lower",
+    order:
+      "receipt is answered late → the host ends the session → the mailboxes are restored → heartbeat is answered → mail is answered late → receipt gets its late answer → mail gets its late answer → a new connection takes the place of the old one → all is healed",
+  },
+  {
+    name: "a late answer to a receipt that names the mailbox of its own call asks for no read",
+    start: "a read for a gap",
+    order:
+      "the host handles the oldest → receipt is answered late → the mailboxes are restored → time passes → mail is answered → receipt is answered → receipt gets its late answer → all is healed",
+  },
+  {
+    name: "an end may wait for a receipt that the service calls malformed, though the pause of a lower place is longer",
+    start: "reads without an answer beside a place that is answered lower",
+    order:
+      "the log and the records are restored → mail is answered from behind → list is answered, and its topics have to wait → list is answered late → list gets its late answer → receipt is refused as malformed → the host ends the session → all is healed",
+  },
+  {
+    name: "a follow made once more waits out the time that `later` named, also where a whole list has taken the topic",
+    start: "idle",
+    order:
+      "the host follows its topic once more → list is answered, and its topics have to wait → the newest list in both are restored → heartbeat is answered by another copy of the service → list is answered → all is healed",
+  },
+  {
+    name: "a copy waits behind a put-off one that another program of the host has handled",
+    start: "a handled copy beside two open ones",
+    order:
+      "heartbeat is answered by another copy of the service → the host puts off the newest → another program has handled a copy → time passes → the host puts off the oldest → the records are restored → receipt is answered late → all is healed",
+  },
+  {
+    name: "a gap that a receipt called malformed has named goes again at once after the regular heartbeat",
+    start: "reads without an answer beside a place that is answered lower",
+    order:
+      "the log and the records are restored → mail is answered from behind → list is answered, and its topics have to wait → list is answered late → list gets its late answer → receipt is refused as malformed → heartbeat is answered → the host ends the session → all is healed",
+  },
+  {
+    name: "an end may wait for a receipt called malformed though the pause of an older try without use is longer",
+    start: "a put-off message behind a mailbox that came and went",
+    order:
+      "the program stops → time passes → receipt hears of the mailbox that it names → time passes → receipt is refused as malformed → receipt is refused as malformed → all is healed",
+  },
+  {
+    name: "a receipt owes its place again where a page from the start has shown it lower while another mailbox was the present one",
+    start: "a place whose tries before the last are answered lower",
+    order:
+      "the host follows the name of its subagent → heartbeat is answered by another copy of the service → the host ends the session → mail is answered → a copy is stored, and its live copy is late → time passes → mail is answered from behind → receipt is answered → a new connection takes the place of the old one → all is healed",
+  },
+  {
+    name: "a page of a left mailbox ends the row of reads that found no list",
+    start: "a remembered list beside two unsaved ones",
+    order:
+      "the host has saved → list is answered, and its topics have to wait → receipt is answered by another copy of the service → mail is answered from a full record → the old stay ends, and the session moves on its path → all is healed",
   },
 ];
 

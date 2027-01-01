@@ -2,12 +2,14 @@ import { isToldByList } from "./answer-gaps";
 import { confirmingFaults } from "./confirming";
 import { SESSION, sees } from "./context";
 import { holdingSurely } from "./dropped";
-import { elsewhereFaults } from "./elsewhere";
+import { elsewhereFaults, sentElsewhere } from "./elsewhere";
 import { endingFaults } from "./ending";
+import { isLastTry } from "./ending-owed";
 import { type Asked, type Facts, UNANSWERED_MS, UNREAD } from "./facts";
 import { isForFull } from "./full-page";
 import { gapName } from "./host";
 import type { Seen } from "./judge";
+import { burstFaults, burstWith } from "./list-burst";
 import { listFaults, replacesOlder } from "./lists";
 import { momentOf } from "./nothing";
 import { pauseFaults, sentRow } from "./overtaken";
@@ -20,6 +22,9 @@ import { restoredTopics } from "./restoration";
 import { begins } from "./standstill";
 import { callKey, type SessionRequest } from "./types";
 import { surelyWaits, waitsOfCall, waitUntil } from "./waits";
+
+/** @internal The library slows a kind of call down after 64 whose answers settle nothing, so a round has to show before that. */
+const MOST_AT_ONCE = 40;
 
 const goesFreed = (facts: Facts, key: string): Facts => ({
   ...facts,
@@ -56,6 +61,8 @@ export function sentFacts(
           one.id === UNREAD &&
           (verb === "list" ||
             id <= facts.movedAt ||
+            one.mayGoAgain === true ||
+            (verb === "receipt" && isLastTry(facts, key, now)) ||
             (verb === "mail" && id <= Math.max(facts.invalidatedThrough, ...facts.doubts.values())))
         )
     )
@@ -74,16 +81,18 @@ export function sentFacts(
   if (waits.some((wait) => waitUntil(wait) > now)) fail("before_wait");
   if (facts.bad.has(key) && !facts.freed.has(key)) fail("after_bad_request");
   faults.push(...elsewhereFaults(facts, request, now));
-  let next = facts.freed.has(key) ? goesFreed(facts, key) : facts;
+  let next = sentElsewhere(facts.freed.has(key) ? goesFreed(facts, key) : facts, request);
   if (verb === "list") {
     faults.push(...listFaults(facts, request.request, host, now));
     faults.push(...pauseFaults(facts, request.request, { host, now }));
-    next = { ...next, overtaken: sentRow(next.overtaken, request.request) };
+    next = { ...next, overtaken: sentRow(next.overtaken, request.request, now) };
     if (!("end" in request.request)) {
       const list = request.request;
       faults.push(...confirmingFaults(facts, list, now));
       if (list.start && facts.listObservations.some((one) => restoredTopics(one).length > 0))
         faults.push("follows: a restored topic's notice is not saved before the sign-in");
+      if (facts.listObservations.some((one) => one.saysKnown && !one.wasSaved))
+        faults.push("follows: a list goes out before the host has saved that the service knew one");
       if (facts.storedList === undefined && !list.start) fail("no_start");
       if (list.new_session && facts.storedList !== undefined) fail("new_session");
       if (
@@ -130,10 +139,14 @@ export function sentFacts(
   if (verb === "receipt") {
     const receipt = request.request;
     if (!isForFull(facts, receipt)) {
-      const result = receiptSent(facts, receipt, now);
+      const result = receiptSent(facts, receipt, now, isLastTry(facts, key, now));
       faults.push(...result.faults);
       next = { ...next, receipts: result.receipts };
     }
+    next = {
+      ...next,
+      namedGaps: new Set([...facts.namedGaps, ...receipt.gaps.map(gapName)]),
+    };
     const place = receipt.places.get(SESSION);
     if (place !== undefined && receipt.mailbox_id === facts.store) {
       if (reading !== undefined && place.seq > reading.seq) fail("beyond_reading");
@@ -200,11 +213,15 @@ export function sentFacts(
     last?.text === text &&
     last.causes === facts.causes &&
     last.progress === facts.progress &&
-    now - last.at < UNANSWERED_MS
+    now - last.at < UNANSWERED_MS &&
+    !((verb === "receipt" || verb === "refuse") && isLastTry(facts, key, now))
   )
     faults.push(`6: the same ${verb} goes again without a pause, a step forward or a cause`);
-  const burst = { at: now, calls: facts.burst.at === now ? facts.burst.calls + 1 : 1 };
-  if (burst.calls > 100) faults.push("6: calls go round without a pause");
+  const change =
+    request.verb === "list" && !("end" in request.request) ? request.request : undefined;
+  const burst = burstWith(facts, change, now);
+  faults.push(...burstFaults(burst));
+  if (burst.calls > MOST_AT_ONCE) faults.push("6: calls go round without a pause");
   const isOlder = ([id, one]: readonly [number, Asked]): readonly [number, Asked] => {
     const isSame =
       callKey(one.request) === key ||
@@ -216,6 +233,7 @@ export function sentFacts(
     id: call.toString(16).padStart(32, "0"),
     at: now,
     link: facts.link,
+    rights: facts.rights,
     store: facts.store,
     target,
     moment: momentOf(facts),

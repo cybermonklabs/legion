@@ -3,14 +3,9 @@
 package core
 
 import (
-	"context"
-
 	"net/http"
 
-	pgx "github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
@@ -18,37 +13,15 @@ import (
 
 var AnswerNotModifiedForTest = AnswerNotModified
 
+var ApiRouteBodyLimitForTest = ApiRoute.BodyLimitForAPI
+
 var ApiRouteRichRefusalsForTest = ApiRoute.RichRefusals
 
 func ApiRouteStoresNothingForTest(v *ApiRoute) bool { return v.StoresNothing }
 
 var ApiRouteTagsItsAnswersForTest = ApiRoute.TagsItsAnswers
 
-func ArtifactUploadInputContentForTest(v *artifactUploadInput) []byte { return v.content }
-
-func ArtifactUploadPreparationErrForTest(v *ArtifactUploadPreparation) error { return v.Err }
-
-type ArtifactUploadPreparationForTest = ArtifactUploadPreparation
-
-func ArtifactUploadPreparationInputForTest(v *ArtifactUploadPreparation) *artifactUploadInput {
-	return &v.Input
-}
-
-const AsOfCallerForTest = AsOfCallerForAPI
-
-const AsOfMemberReadsForTest = AsOfMemberReadsForAPI
-
 var AttachEventTreesForTest = AttachEventTrees
-
-func BindRequestKeyRecoveryForTest[T RecoveryPoint](ctx context.Context, tx pgx.Tx, point T) error {
-	return BindRequestKeyRecovery[T](ctx, tx, point)
-}
-
-const CallerAuthorForTest = CallerAuthorForAPI
-
-const CallerIssueCloserForTest = CallerIssueCloserForAPI
-
-const CallerIssueCreatorForTest = CallerIssueCreatorForAPI
 
 func CallerKindFactsAuthForTest(v *CallerKindFacts) string { return v.Auth }
 
@@ -92,40 +65,9 @@ func CallerKindFactsSocketGateForTest(v *CallerKindFacts) func(s *Server, next h
 	return v.SocketGate
 }
 
-const CallerPageOrBrokerTokenForTest = callerPageOrBrokerToken
-
-const CallerProjectControllerForTest = CallerProjectControllerForAPI
-
-const CallerSettingsForTest = CallerSettingsForAPI
-
-const CallerSignInApproveForTest = CallerSignInApproveForAPI
-
-const CallerSignInPersonForTest = CallerSignInPersonForAPI
-
-const CallerSubscriptionRemoverForTest = CallerSubscriptionRemoverForAPI
-
-const CallerTaskExecutionDaemonForTest = CallerTaskExecutionDaemonForAPI
-
-const CallerTaskReleaseForTest = CallerTaskReleaseForAPI
-
-const CallerThePersonForTest = CallerThePersonForAPI
-
-const CallerUndeclaredForTest = CallerUndeclaredForAPI
-
-const CanonicalWriteValueHeaderForTest = canonicalWriteValueHeader
-
-type CiSupersedingRunFieldsForTest struct {
-	Id      int64
-	Outcome ciSupersession
-}
-
 func CloseCheckReadRefusalForTest(v *CloseCheckRead) error { return v.Refusal }
 
 var DeclaredSocketForTest = DeclaredSocket
-
-var DeclaresMemberForTest = DeclaresMember
-
-var DeliverWriteAnswerForTest = deliverWriteAnswer
 
 const DocumentSocketPatternForTest = DocumentSocketPattern
 
@@ -142,94 +84,33 @@ type EventListOptionsFieldsForTest struct {
 	Limit      int
 }
 
-var GzipListAnswerForTest = gzipListAnswer
-
 func HeldRequestKeyStatusForTest(v *HeldRequestKey) **int { return &v.Status }
 
 var HeldRequestKeyStoredSuccessForTest = HeldRequestKey.StoredSuccess
 
-type IdRouteForTest = IdRoute
+var LegionManagedStatusSQLForTest = LegionManagedStatusSQL
 
-var IfNoneMatchMatchesForTest = IfNoneMatchMatches
-
-var KeyedAnswerDeliverForTest = (*KeyedAnswer).Deliver
-
-var KeyedAnswerFinalStatusForTest = (*KeyedAnswer).FinalStatus
-
-func KeyedAnswerPassedForTest(v *KeyedAnswer) bool { return v.Passed }
-
-func KeyedAnswerRecipientsForTest(v *KeyedAnswer) *model.WriteRecipients { return v.Recipients }
-
-const KeyedBookkeepingForTest = KeyedBookkeeping
-
-const KindLogForTest = KindLogForAPI
-
-const KindStreamForTest = KindStreamForAPI
-
-var MarkCISupersessionForTest = markCISupersession
+type LegionOutageInputForTest = LegionOutageInput
 
 const MaxEventIDsForTest = MaxEventIDs
 
-const ModuleAPIForTest = ModuleAPI
-
-const NearCopyChecksPageMaxForTest = NearCopyChecksPageMax
-
 func NewCallerKindFactsForTest(f CallerKindFactsFieldsForTest) *CallerKindFacts {
 	return &CallerKindFacts{Auth: f.Auth, code: f.Code, LateGate: f.LateGate, LateRefuses: f.LateRefuses, LateRefusesUnlisted: f.LateRefusesUnlisted, Message: f.Message, Name: f.Name, OwnSession: f.OwnSession, Refuses: f.Refuses, RefusesUnlisted: f.RefusesUnlisted, Services: f.Services}
-}
-
-func NewCiSupersedingRunForTest(f CiSupersedingRunFieldsForTest) *ciSupersedingRun {
-	return &ciSupersedingRun{Id: f.Id, outcome: f.Outcome}
 }
 
 func NewEventListOptionsForTest(f EventListOptionsFieldsForTest) *EventListOptions {
 	return &EventListOptions{Descending: f.Descending, Limit: f.Limit}
 }
 
-func NewPageForTest[T any](items []T, total int, query PageQuery) Page[T] {
-	return NewPage[T](items, total, query)
-}
-
-func NewRouteRefForTest(f RouteRefFieldsForTest) *RouteRef {
-	return &RouteRef{Module: f.Module, Row: f.Row}
-}
-
-const NotCIResultRoleForTest = notCIResultRole
-
 var PastAnswerServeForTest = (*PastAnswer).Serve
-
-var PersonNodeTitleTreesForTest = PersonNodeTitleTrees
-
-var PreparedArtifactUploadForTest = preparedArtifactUpload
-
-const PriorityLevelsForTest = priorityLevels
 
 type PrioritySideForTest = PrioritySide
 
-const ProjectRepositoriesPatternForTest = projectRepositoriesPattern
+var RecoveryHandleBindForTest = RecoveryHandle[RunReportRecovery].Bind
 
-type ReceivingBodiesForTest = ReceivingBodies
-
-var ReceivingBodiesReceivedForTest = (*ReceivingBodies).Received
-
-func RequestKeyClaimAttemptForTest(v *RequestKeyClaim) int { return v.Attempt }
-
-func RequestKeyClaimLoginForTest(v *RequestKeyClaim) string { return v.Login }
-
-func ResolvedCallerErrForTest(v *ResolvedCaller) error { return v.Err }
-
-func ResolvedCallerHumanForTest(v *ResolvedCaller) bool { return v.Human }
-
-var ResolvesForTest = Resolves
-
-const ReviewerHasTesterForTest = reviewerHasTester
+func RecoveryRouteHandlerForTest(v *RecoveryRoute) http.HandlerFunc { return v.Handler }
 
 type RouteIndexV2EntryForTest = RouteIndexV2Entry
-
-type RouteRefFieldsForTest struct {
-	Module string
-	Row    bool
-}
 
 func RouteRefIndexForTest(v *RouteRef) int { return v.Index }
 
@@ -243,47 +124,27 @@ var RouteRegistryDeclarationsForTest = (*routeRegistry).declarations
 
 func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { return &v.rows }
 
-type RunReportRecoveryForTest = RunReportRecovery
-
-type CommentRecoveryForTest = commentRecovery
-
-type UploadRecoveryForTest = uploadRecovery
-
-type SeenDocumentKeyForTest = seenDocumentKey
-
 var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
 
 var ServerGateDaemonWriterForTest = (*Server).gateDaemonWriter
 
 var ServerReadEventsAfterIDOnLogForTest = (*Server).readEventsAfterIDOnLog
 
-const ServiceListPrivacyStoresForTest = serviceListPrivacyStores
+var ServerReadEventsAheadForTest = (*Server).readEventsAhead
+
+var ServerRunTestHookForTest = (*Server).runTestHook
 
 var SnapshotViewerOfForTest = SnapshotViewerOf
 
 var SocketMountsForTest = SocketMounts
 
-const StoredSuccessorValueForTest = StoredSuccessorValue
+var TestHookFanoutHeldKeysForTest = (*TestHookFanout).heldKeys
 
-const SuccessorRelForTest = SuccessorRel
+const TestHookLockNamespaceForTest = testHookLockNamespace
 
-var V2AsOfForTest = v2AsOf
-
-var V2IssueListTextKeyNameForTest = v2IssueListTextKey.Name
-
-var V2ReaderSeesEveryProjectForTest = v2ReaderSeesEveryProject
-
-var WholeDurationUnitsForTest = WholeDurationUnits
+const TestHookPollForTest = testHookPoll
 
 var WriteErrorAtForTest = writeErrorAt
-
-var WriteEventCaptureFinishForTest = (*writeEventCapture).finish
-
-type WriteEventCaptureForTest = writeEventCapture
-
-func WriteEventCaptureIdsForTest(v *writeEventCapture) []int64 { return v.ids }
-
-func WriteEventCaptureObserveFuncForTest(v *writeEventCapture) func(id int64) { return v.observe }
 
 type ActorInputForTest = ActorInput
 
@@ -291,5 +152,3 @@ type ActorInputForTest = ActorInput
 // names has a package of its own.
 
 const MaintenanceSweepBatchForTest = MaintenanceSweepBatch
-
-var RequestKeyLoginForTest = RequestKeyLogin

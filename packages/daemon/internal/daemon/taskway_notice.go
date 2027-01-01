@@ -9,17 +9,21 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
 const (
-	taskNoticeFirstRepeat = 30 * time.Second
-	taskNoticeLongest     = 5 * time.Minute
-	taskNoticePace        = 5 * time.Second
+	// taskNoticeRetry is the wait before the daemon tries a notice again that could not go out.
+	taskNoticeRetry = 30 * time.Second
+	taskNoticePace  = 5 * time.Second
 )
 
 // taskWaitingNotice is the payload of the message that tells an agent a task waits for it. The text
@@ -32,24 +36,25 @@ type taskWaitingNotice struct {
 	Launch  uint64 `json:"launch"`
 }
 
+// taskNoticeState is the one notice of a launch for the session it is bound to.
 type taskNoticeState struct {
 	session string
 	nextAt  time.Time
-	gap     time.Duration
-	sent    int
-	done    bool
+	triedAt time.Time
+	// reached is the time of the newest report that messages reach the session again, if one came since the notice was tried.
+	reached time.Time
+	sent    bool
+	read    bool
 }
 
-func (s *taskNoticeState) due(now time.Time, wanted bool) bool {
-	return (!s.done || wanted) && !now.Before(s.nextAt)
-}
+func (s *taskNoticeState) due(now time.Time) bool { return !s.sent && !s.read && !now.Before(s.nextAt) }
 
 type taskwayNotices struct {
 	registry  *taskway.Registry
-	agents    *taskway.Agents
 	launches  taskwayLaunchReader
 	authority taskwayLaunchAuthority
 	hold      func(context.Context, string) (taskWorkHold, error)
+	waits     func(context.Context, []store.SavedTaskLaunch) (bool, error)
 	send      func(context.Context, notify.Message) error
 	project   string
 	now       func() time.Time
@@ -62,19 +67,18 @@ type taskwayNotices struct {
 	taken chan struct{}
 }
 
-func newTaskwayNotices(registry *taskway.Registry, agents *taskway.Agents, launches taskwayLaunchReader, authority taskwayLaunchAuthority,
-	hold func(context.Context, string) (taskWorkHold, error), send func(context.Context, notify.Message) error,
-	project string, now func() time.Time, log *slog.Logger,
+func newTaskwayNotices(registry *taskway.Registry, launches taskwayLaunchReader, authority taskwayLaunchAuthority,
+	hold func(context.Context, string) (taskWorkHold, error), waits func(context.Context, []store.SavedTaskLaunch) (bool, error),
+	send func(context.Context, notify.Message) error, project string, now func() time.Time, log *slog.Logger,
 ) *taskwayNotices {
-	return &taskwayNotices{registry: registry, agents: agents, launches: launches, authority: authority, hold: hold, send: send,
+	return &taskwayNotices{registry: registry, launches: launches, authority: authority, hold: hold, waits: waits, send: send,
 		project: project, now: now, log: log, told: map[claim.Token]map[claim.TaskLaunch]*taskNoticeState{},
 		refusals: &taskCustodyRefusals{},
 		pace:     taskNoticePace, taken: make(chan struct{}, 1)}
 }
 
-// run says it again while the daemon lives. A pass reads the claim's launches, and asks Dispatch
-// only about a launch whose next notice is due, because an agent that was told a minute ago is no
-// reason to ask anything of anybody.
+// run sends each launch its one notice. A pass reads the claim's launches, and asks Dispatch only about a launch whose
+// notice has not gone out.
 func (n *taskwayNotices) run(ctx context.Context) {
 	ticker := time.NewTicker(n.pace)
 	defer ticker.Stop()
@@ -89,23 +93,72 @@ func (n *taskwayNotices) run(ctx context.Context) {
 	}
 }
 
-func (n *taskwayNotices) shorten(token claim.Token) {
-	now, wanted := n.now(), n.agents.WantsTask(token)
-	n.mu.Lock()
-	for _, held := range n.told[token] {
-		if held.done && !wanted {
-			continue
+// reached takes a report that messages reach session again. A notice tried before the report can be lost, and Envoy gives
+// a message whose key it knows to nobody a second time, so the notice goes out under a key of its own for this report.
+// Where it was tried just now, it goes out at least one taskNoticePace later: a burst of reports brings no burst of messages.
+func (n *taskwayNotices) reached(session string, at time.Time) {
+	n.again(func(held *taskNoticeState) bool {
+		if held.session != session || held.triedAt.IsZero() {
+			return false
 		}
-		held.gap = taskNoticeFirstRepeat
-		if soon := now.Add(taskNoticeFirstRepeat); soon.Before(held.nextAt) {
-			held.nextAt = soon
+		held.reached = at
+		return true
+	})
+}
+
+// resumed takes the end of a project pause: each notice goes out again under its own key, so Envoy gives it only to an
+// agent that it did not reach.
+func (n *taskwayNotices) resumed() {
+	n.again(func(*taskNoticeState) bool { return true })
+}
+
+func (n *taskwayNotices) again(of func(*taskNoticeState) bool) {
+	now := n.now()
+	n.mu.Lock()
+	for _, launches := range n.told {
+		for _, held := range launches {
+			if held.read || !of(held) {
+				continue
+			}
+			held.sent, held.nextAt = false, now
+			if earliest := held.triedAt.Add(taskNoticePace); now.Before(earliest) {
+				held.nextAt = earliest
+			}
 		}
 	}
 	n.mu.Unlock()
+	n.lookNow()
+}
+
+func (n *taskwayNotices) lookNow() {
 	select {
 	case n.taken <- struct{}{}:
 	default:
 	}
+}
+
+// noticeEvents hands the notices what makes them go out again, once it is stored: the report that messages reach a session
+// again, and the end of a project pause.
+type noticeEvents struct{ w *workflowRuntime }
+
+func (h noticeEvents) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	var again func(*taskwayNotices)
+	switch fact := fact.(type) {
+	case intake.ProjectResumed:
+		again = (*taskwayNotices).resumed
+	case intake.ListenerWake:
+		if fact.Kind == intake.ListenerWakeReady {
+			again = func(n *taskwayNotices) { n.reached(fact.Session, fact.At) }
+		}
+	}
+	if again != nil {
+		pg.OnCommit(ctx, func() {
+			if notices := h.w.taskNotices.Load(); notices != nil {
+				again(notices)
+			}
+		})
+	}
+	return intake.Result{}, nil
 }
 
 func (n *taskwayNotices) pass(ctx context.Context) {
@@ -131,6 +184,7 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 	if len(due) == 0 {
 		return nil
 	}
+	var ready []store.SavedTaskLaunch
 	var sendErrors error
 	for _, row := range due {
 		hold, err := n.hold(ctx, row.Issue)
@@ -152,14 +206,25 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 		case err != nil:
 			sendErrors = errors.Join(sendErrors, err, n.refusals.refused(ctx, token, row, err))
 			continue
-		case read && !n.agents.WantsTask(token):
+		case read:
 			n.finished(token, row.TaskLaunch)
 			continue
 		case !word.Eligible || word.TaskText == nil || word.TaskText.BoundAt == nil:
 			continue
 		}
-		if err := n.sendOne(ctx, token, row); err != nil {
-			sendErrors = errors.Join(sendErrors, err)
+		ready = append(ready, row)
+	}
+	if len(ready) == 0 {
+		return sendErrors
+	}
+	// A message would end a wait that the agent declared, so it goes out after the end of that wait.
+	waits, err := n.waits(ctx, open)
+	sendErrors = errors.Join(sendErrors, err)
+	for _, row := range ready {
+		if waits || err != nil {
+			n.askLater(token, row.TaskLaunch)
+		} else {
+			sendErrors = errors.Join(sendErrors, n.sendOne(ctx, token, row))
 		}
 	}
 	return sendErrors
@@ -168,7 +233,7 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 // dueOf keeps one state for each open launch of the claim, drops what no longer stands open, and
 // answers the launches whose notice is due now.
 func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch) []store.SavedTaskLaunch {
-	now, wanted := n.now(), n.agents.WantsTask(token)
+	now := n.now()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if len(open) == 0 {
@@ -183,10 +248,10 @@ func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch) 
 		}
 		state, ok := held[row.TaskLaunch]
 		if !ok || state.session != row.Session {
-			state = &taskNoticeState{session: row.Session, gap: taskNoticeFirstRepeat}
+			state = &taskNoticeState{session: row.Session}
 		}
 		kept[row.TaskLaunch] = state
-		if state.due(now, wanted) {
+		if state.due(now) {
 			due = append(due, row)
 		}
 	}
@@ -198,7 +263,7 @@ func (n *taskwayNotices) finished(token claim.Token, launch claim.TaskLaunch) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if state, ok := n.told[token][launch]; ok {
-		state.done = true
+		state.read = true
 	}
 }
 
@@ -206,7 +271,7 @@ func (n *taskwayNotices) askLater(token claim.Token, launch claim.TaskLaunch) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if state, ok := n.told[token][launch]; ok {
-		state.nextAt = n.now().Add(taskNoticeFirstRepeat)
+		state.nextAt = n.now().Add(taskNoticeRetry)
 	}
 }
 
@@ -214,31 +279,35 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 	if n.send == nil {
 		return fmt.Errorf("the daemon cannot tell %s of its task without a session sender", row.Session)
 	}
+	payload, err := json.Marshal(taskWaitingNotice{Kind: "task-waiting", Issue: row.Issue, Task: row.Task,
+		Attempt: row.Attempt, Launch: row.Launch})
+	if err != nil {
+		return err
+	}
+	text := fmt.Sprintf("A task of %s waits for you: %s, attempt %s, launch %d.\nRun `dispatch task start` when you are ready: it starts the task and prints its text.",
+		row.Issue, row.Task, row.Attempt, row.Launch)
+	key := fmt.Sprintf("legion-task-waiting/%s/%s/%d", row.Issue, row.Attempt, row.Launch)
+
 	n.mu.Lock()
 	state, ok := n.told[token][row.TaskLaunch]
 	if !ok {
 		n.mu.Unlock()
 		return nil
 	}
-	n.mu.Unlock()
-
-	payload, err := json.Marshal(taskWaitingNotice{Kind: "task-waiting", Issue: row.Issue, Task: row.Task,
-		Attempt: row.Attempt, Launch: row.Launch})
-	if err != nil {
-		return err
+	// This is set before the send, so a report or the end of a pause that comes while the send is out stands.
+	state.sent, state.triedAt = true, n.now()
+	if !state.reached.IsZero() {
+		key = fmt.Sprintf("%s/reached/%d", key, state.reached.UnixMilli())
 	}
-	text := fmt.Sprintf("A task of %s waits for you: %s, attempt %s, launch %d.\nRead it with `dispatch start-task`, and take it when you are ready.",
-		row.Issue, row.Task, row.Attempt, row.Launch)
-	now := n.now()
-	key := fmt.Sprintf("legion-task-waiting/%s/%s/%d/%d", row.Issue, row.Attempt, row.Launch, now.UnixNano())
+	n.mu.Unlock()
 	err = n.send(ctx, notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
 		Text: text, Payload: string(payload), IdempotencyKey: key, LiveOnly: true})
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	state.sent++
-	if state.sent > 1 {
-		state.gap = min(state.gap*2, taskNoticeLongest)
+	if err != nil {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if state.sent {
+			state.sent, state.nextAt = false, n.now().Add(taskNoticeRetry)
+		}
 	}
-	state.nextAt = now.Add(state.gap)
 	return err
 }

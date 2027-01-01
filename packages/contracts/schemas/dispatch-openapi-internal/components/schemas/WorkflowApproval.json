@@ -1,0 +1,45 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "gates": {
+      "items": {
+        "$ref": "#/components/schemas/WorkflowPublishedGate"
+      },
+      "type": "array"
+    },
+    "latest_version": {
+      "type": "integer"
+    },
+    "retired": {
+      "type": "boolean"
+    },
+    "review": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ArtifactReview"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sequence": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "artifact_id",
+    "latest_version",
+    "review",
+    "sequence",
+    "retired",
+    "gates"
+  ],
+  "type": "object"
+}

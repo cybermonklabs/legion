@@ -16,7 +16,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -24,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -96,12 +96,14 @@ func TestADegradedAnswerNamesTheFirstCauseOfItsReasonInOrder(t *testing.T) {
 	for _, row := range []struct {
 		name, shape, fallback, answered, reason, cause string
 		noted                                          [][2]string
-		vectorArms                                     bool
+		vectorArms, uncounted                          bool
+		versions                                       *store.TextVersions
 	}{
 		{name: "an unmarked answer", shape: "meaning-every"},
 		{name: "one missing graph", noted: [][2]string{{"meaning_partial", "graph_missing"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_missing"},
 		{name: "a held graph, then a cold one", noted: [][2]string{{"meaning_partial", "graph_held"}, {"meaning_partial", "graph_cold"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold"},
-		{name: "a cold graph of a search that asked for the vector arms", noted: [][2]string{{"meaning_partial", "graph_cold"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold", vectorArms: true},
+		{name: "a cold graph of a search that asked for the vector arms", noted: [][2]string{{"meaning_partial", "graph_cold"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold", vectorArms: true, uncounted: true},
+		{name: "a meaning timeout at a past time of a search that asked for the vector arms", answered: "meaning_timeout", reason: "meaning_timeout", vectorArms: true, versions: &store.TextVersions{}},
 		{name: "a cold graph, then a held one", noted: [][2]string{{"meaning_partial", "graph_cold"}, {"meaning_partial", "graph_held"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_cold"},
 		{name: "a short walk, a failed reach, then a missing graph", noted: [][2]string{{"meaning_partial", "filter_budget"}, {"meaning_partial", "reach_failed"}, {"meaning_partial", "graph_missing"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "graph_missing"},
 		{name: "a short walk alone", noted: [][2]string{{"meaning_partial", "filter_budget"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "filter_budget"},
@@ -117,23 +119,23 @@ func TestADegradedAnswerNamesTheFirstCauseOfItsReasonInOrder(t *testing.T) {
 			registry := metrics.New()
 			served.SearchDegraded = search.RegisterSearchDegradedForTest(registry)
 			before := searchDegradedCounts(t, registry)
-			trace := core.NewSearchTrace()
-			core.SearchTraceTakeForTest(trace, directSearchOrigin(), core.SearchParameters{Text: "lighthouse " + row.name, Limit: core.SearchDefaultLimit, VectorArms: row.vectorArms})
-			core.SearchTraceNoteShapeForTest(trace, row.shape)
-			core.SearchTraceNoteEmbeddingForTest(trace, 0, row.fallback)
+			trace := searchkit.NewSearchTrace()
+			searchkit.SearchTraceTakeForTest(trace, directSearchOrigin(), searchkit.SearchParameters{Text: "lighthouse " + row.name, Limit: searchkit.SearchDefaultLimit, VectorArms: row.vectorArms, Versions: row.versions})
+			searchkit.SearchTraceNoteShapeForTest(trace, row.shape)
+			searchkit.SearchTraceNoteEmbeddingForTest(trace, 0, row.fallback)
 			for _, noted := range row.noted {
-				core.SearchTraceNoteDegradedForTest(trace, noted[0], noted[1])
+				searchkit.SearchTraceNoteDegradedForTest(trace, noted[0], noted[1])
 			}
-			core.SearchTraceSettleForTest(trace, t.Context(), displaymodel.SearchResponse{Degraded: row.answered}, nil)
+			searchkit.SearchTraceSettleForTest(trace, t.Context(), displaymodel.SearchResponse{Degraded: row.answered}, nil)
 			api.ServerStoreSearchRecordForTest(served, t.Context(), trace)
 			api.ServerDetachedForTest(served).Wait()
-			record := searchRecordThroughAPI(t, handler, core.SearchTraceIdForTest(trace))
+			record := searchRecordThroughAPI(t, handler, searchkit.SearchTraceIdForTest(trace))
 			if core.Deref(record.Degraded) != row.reason || core.Deref(record.DegradedCause) != row.cause {
 				t.Errorf("the record of %q holds degraded %q and degraded_cause %q, want %q and %q", row.name,
 					core.Deref(record.Degraded), core.Deref(record.DegradedCause), row.reason, row.cause)
 			}
 			rise := int64(0)
-			if row.reason != "" && !row.vectorArms {
+			if row.reason != "" && !row.uncounted {
 				rise = 1
 			}
 			requireSearchDegradedCountChange(t, registry, before, row.reason, row.cause, rise)
@@ -193,7 +195,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			filled := walkTwinBaseFilled(t)
-			if row.cause == core.SearchCauseFilterBudget {
+			if row.cause == searchkit.SearchCauseFilterBudget {
 				filled = filteredBaseFilled(t)
 			}
 			database := storetest.OpenFilled(t, filled)
@@ -213,8 +215,8 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 				options.Embedder = &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"meridian": embeddingSignals(entered)}}
 			}
 			handler, _, _, served := testserver.NewRegisteredTestServer(t, options)
-			served.MeaningArmsInline = true
-			parameters := core.SearchParameters{Text: "meridian", Limit: search.SearchMaxLimitForTest, Viewer: apitest.EveryProjectViewer, Clock: clocktest.Held()}
+			served.Hooks.MeaningArmsInline = true
+			parameters := searchkit.SearchParameters{Text: "meridian", Limit: search.SearchMaxLimitForTest, Viewer: apitest.EveryProjectViewer, Clock: clocktest.Held()}
 			ctx, cancel := context.WithCancel(core.WithHeldViewerForTest(t.Context(), parameters.Viewer))
 			defer cancel()
 			type result struct {
@@ -240,7 +242,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			case "embedding timeout":
 				drive = func() {
 					started()
-					fake.Advance(core.SearchEmbedTimeoutForTest)
+					fake.Advance(searchkit.SearchEmbedTimeoutForTest)
 				}
 			case "embedding canceled":
 				drive = func() {
@@ -250,7 +252,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			case "meaning timeout":
 				(*api.ServerSearchBoundForTest(served)) = armsBoundForTest
 				(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
-				served.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
+				served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
 					return []string{`select pg_sleep(60)`}
 				}
 			case "meaning timeout with the arms off":
@@ -267,7 +269,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			case "cold issue share":
 				apitest.SeedExec(t, database, "forget HOME's issue graph", `delete from public.meaning_vectors_residency where graph_oid = to_regclass($1)`, "public."+store.MeaningGraphName("meaning_vectors_p_home", "issue"))
 				served.MeaningColdBudget = -1
-				served.BeforeMeaningItem = func(_ context.Context, item core.MeaningItemSeenForTest) []string {
+				served.Hooks.BeforeMeaningItem = func(_ context.Context, item core.MeaningItemSeenForTest) []string {
 					if core.MeaningItemSeenColdForTest(&item) {
 						return []string{fmt.Sprintf("select pg_sleep(%.3f)", (core.MeaningItemSeenShareForTest(&item) + time.Second).Seconds())}
 					}
@@ -276,13 +278,13 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			case "reach fails":
 				apitest.SeedExec(t, database, "make the reach unavailable", `alter table public.meaning_vectors_residency rename to unavailable_residency`)
 			case "filter budget":
-				(*core.SearchParametersTextForTest(&parameters)), (*core.SearchParametersAuthorForTest(&parameters)) = filteredQuery, filteredAuthor
-				served.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+				(*searchkit.SearchParametersTextForTest(&parameters)), (*searchkit.SearchParametersAuthorForTest(&parameters)) = filteredQuery, filteredAuthor
+				served.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
 					kind.L, kind.OneProjectDepth, kind.D = filteredDepth, filteredDepth, filteredMergeDepth
 					return kind
 				}
-				served.MeaningFilteredTuning = func(graph string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
-					(*core.MeaningFilteredBudgetAllowanceForTest(&budget)), (*core.MeaningFilteredBudgetPassRowsForTest(&budget)), (*core.MeaningFilteredBudgetExactWindowsForTest(&budget)) = core.SearchStatementBoundForAPI, filteredAmpleRows, filteredAmpleRows
+				served.Hooks.MeaningFilteredTuning = func(graph string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+					(*core.MeaningFilteredBudgetAllowanceForTest(&budget)), (*core.MeaningFilteredBudgetPassRowsForTest(&budget)), (*core.MeaningFilteredBudgetExactWindowsForTest(&budget)) = searchkit.SearchStatementBoundForAPI, filteredAmpleRows, filteredAmpleRows
 					if graph == "comment" {
 						(*core.MeaningFilteredBudgetExactWindowsForTest(&budget)) = 1
 					}
@@ -290,7 +292,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 				}
 			}
 			if strings.HasPrefix(row.cause, "embed_") || row.cause == "no_embedder" {
-				served.MeaningArmsInline = false
+				served.Hooks.MeaningArmsInline = false
 			}
 			if row.name == "held comment graph" || row.name == "cold document and held comment" {
 				drive, finish = holdDegradedGraphSwap(t, served, database, "public."+store.MeaningGraphName("meaning_vectors_p_home", "comment"), answered)
@@ -368,7 +370,7 @@ func holdDegradedGraphSwap[A any](t *testing.T, served *api.ServerForTest, datab
 	var once sync.Once
 	release := sync.OnceFunc(func() { close(proceed) })
 	testcleanup.Add(t, release)
-	served.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
+	served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
 		once.Do(func() { close(taken) })
 		<-proceed
 		return nil
@@ -414,18 +416,18 @@ func TestASearchRecordRefusesADegradedReasonOrCauseOutsideItsLists(t *testing.T)
 		{name: "a reason outside the list", reason: "slow", refusedBy: "search_records_degraded_check"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			trace := core.NewSearchTrace()
-			core.SearchTraceTakeForTest(trace, directSearchOrigin(), core.SearchParameters{Text: "lighthouse " + row.name, Limit: core.SearchDefaultLimit})
-			core.SearchTraceNoteDegradedForTest(trace, row.reason, row.cause)
-			core.SearchTraceSettleForTest(trace, t.Context(), displaymodel.SearchResponse{Degraded: row.reason}, nil)
-			err := core.ServerInsertSearchRecordForTest(served.Server, t.Context(), trace, "marks-test")
-			var refusal *pgconn.PgError
+			trace := searchkit.NewSearchTrace()
+			searchkit.SearchTraceTakeForTest(trace, directSearchOrigin(), searchkit.SearchParameters{Text: "lighthouse " + row.name, Limit: searchkit.SearchDefaultLimit})
+			searchkit.SearchTraceNoteDegradedForTest(trace, row.reason, row.cause)
+			searchkit.SearchTraceSettleForTest(trace, t.Context(), displaymodel.SearchResponse{Degraded: row.reason}, nil)
+			err := searchkit.ServerInsertSearchRecordForTest(served.Server, t.Context(), trace, "marks-test")
+			refusal := store.ReadSQLState(err)
 			switch {
 			case row.refusedBy == "" && err != nil:
 				t.Fatalf("the record of %s/%s was refused: %v", row.reason, row.cause, err)
 			case row.refusedBy == "":
 				oneSearchRecord(t, database, "id = $1::uuid", trace.RecordID())
-			case !errors.As(err, &refusal) || refusal.Code != pgerrcode.CheckViolation || refusal.ConstraintName != row.refusedBy:
+			case !refusal.Is(pgerrcode.CheckViolation) || refusal.PgError().ConstraintName != row.refusedBy:
 				t.Fatalf("the record of %s/%s answered %v, want SQLSTATE %s from %s", row.reason, row.cause, err, pgerrcode.CheckViolation, row.refusedBy)
 			}
 		})

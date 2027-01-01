@@ -1,16 +1,15 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import type { CredentialPendingResponse } from "@legion/contracts";
 import { focusManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { api, isRetryableQueryError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
 import { DispatchQueryClient, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import type { CredentialPendingResponse } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { Inbox } from "./Inbox";
 

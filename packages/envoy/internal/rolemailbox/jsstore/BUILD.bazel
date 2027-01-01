@@ -8,9 +8,11 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/rolemailbox/jsstore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/rolemailbox",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
@@ -27,9 +29,12 @@ go_test(
     ],  # keep
     deadline = 60,  # keep
     race = "on",  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
         ":jsstore",
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/rolemailbox/rolemailboxtest",

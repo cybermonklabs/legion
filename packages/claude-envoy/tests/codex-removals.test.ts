@@ -2,9 +2,11 @@ import { expect, test } from "bun:test"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
+import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
+import { NATIVE } from "./codex-native-session"
 import { codexConversations, type RelayedFrame } from "./codex-record-fixture"
 
 const openConversation = codexConversations()
@@ -16,9 +18,10 @@ const FORMS = [ISSUE, TOPIC]
 const RELEASE = "POST /v1/interests/unsubscribe"
 const EVENT = "dispatch-7"
 const TEAM = "notifications.team.deploys"
+const OTHER_TEAM = "notifications.team.reviews"
 const ALICE = { kind: "user", id: "alice" }
 
-const removal: RelayedFrame = {
+const removal = (): RelayedFrame => ({
   subject: legacyAgentSubject(THREAD),
   payload: JSON.stringify({
     event_id: EVENT,
@@ -32,11 +35,12 @@ const removal: RelayedFrame = {
     payload: JSON.stringify({
       issue_key: "CORE-2",
       type: "subscription.removed",
+      created_at: new Date().toISOString(),
       actor: ALICE,
       payload: { session_id: THREAD, by: ALICE, topics: [TOPIC] },
     }),
   }),
-}
+})
 
 const forms = (topics: readonly string[] = []): readonly string[] =>
   FORMS.filter((topic) => topics.includes(topic))
@@ -54,7 +58,7 @@ test.each(["as a message", "in Dispatch's list at the start"] as const)(
     await run.start(journal)
     if (how === "as a message") {
       expect(forms(run.registrations.at(-1)?.topics)).toEqual(FORMS)
-      run.send(removal)
+      run.send(removal())
     }
     await run.until("the report", () => run.unsubscribeReports.length > 0)
     expect(run.releases).toContain(RELEASE)
@@ -68,13 +72,33 @@ test.each(["as a message", "in Dispatch's list at the start"] as const)(
   },
 )
 
+test("a topic that one of two Codex programs on a thread left is not put back by the other", async () => {
+  useRowGuard(ROW_MS)
+  const run = openConversation(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  await run.callTool("envoy_subscribe", { topics: [TEAM] })
+  const beside = await run.startBeside(journal)
+  await beside("envoy_subscribe", { topics: [OTHER_TEAM] })
+  await run.until("both topics at the listener", () =>
+    [TEAM, OTHER_TEAM].every((topic) => run.listed().includes(topic)),
+  )
+  const [first] = run.registrations
+  await run.callTool("envoy_unsubscribe", { topics: [TEAM] })
+  const before = run.registrations.length
+  const later = () =>
+    run.registrations.slice(before).filter(({ instance }) => instance !== first?.instance)
+  await run.until("two registrations of the second program", () => later().length > 1)
+  expect(later().at(-1)?.topics).not.toContain(TEAM)
+})
+
 async function cutOff() {
   useRowGuard(ROW_MS)
   const run = openConversation(THREAD, { follows: FORMS })
   const journal = run.rollout({ made: 1 })
   run.refuseReleases(true)
   await run.start(journal)
-  run.send(removal)
+  run.send(removal())
   await run.until("the unsubscribe at the listener", () => run.releases.includes(RELEASE))
   return { run, journal }
 }
@@ -144,6 +168,83 @@ handles.write = async function (bytes, ...rest) {
   }
 }
 
+function followSaveHeldUntilTheStop(directory: string, topic: string) {
+  const reached = join(directory, "save-held-until-the-stop")
+  const preload = join(directory, "hold-a-save-until-the-stop.ts")
+  writeFileSync(
+    preload,
+    `import { writeFileSync } from "node:fs"
+import { open } from "node:fs/promises"
+import { setTimeout as delay } from "node:timers/promises"
+const stopping = Promise.withResolvers()
+process.stdin.once("end", stopping.resolve)
+const { fetch } = globalThis
+globalThis.fetch = Object.assign((input, init) => {
+  if (init?.method === "DELETE") stopping.resolve()
+  return fetch(input, init)
+}, fetch)
+const probe = await open(import.meta.path)
+const handles = Object.getPrototypeOf(probe)
+await probe.close()
+const { write } = handles
+handles.write = async function (bytes, ...rest) {
+  const isHeld =
+    Buffer.isBuffer(bytes) &&
+    /"kind":"(follow-change|native-session)"/.test(bytes.toString()) &&
+    bytes.includes(${JSON.stringify(topic)})
+  if (isHeld) {
+    writeFileSync(${JSON.stringify(reached)}, "")
+    await stopping.promise
+    await delay(${2 * SHUTDOWN_SETTLE_MS})
+  }
+  return await write.call(this, bytes, ...rest)
+}
+`,
+  )
+  return { preload, isReached: () => existsSync(reached) }
+}
+
+test("a follow that waits behind a slow save as the server stops holds at the next start", async () => {
+  useRowGuard(ROW_MS)
+  const run = openConversation(THREAD)
+  const journal = run.rollout({ made: 1 })
+  const save = followSaveHeldUntilTheStop(run.root, TEAM)
+  await run.start(journal, { preload: save.preload })
+  run.callTool("envoy_subscribe", { topics: [TEAM] }).catch(() => undefined)
+  await run.until("the save of the first follow", save.isReached)
+  run.callTool("envoy_subscribe", { topics: [OTHER_TEAM] }).catch(() => undefined)
+  await run.until(
+    "a registration with the topic whose save waits",
+    () => run.registrations.at(-1)?.topics.includes(OTHER_TEAM) === true,
+  )
+  await run.end()
+
+  await run.start(journal)
+  const topics = run.firstRegistration()?.topics ?? []
+  expect([TEAM, OTHER_TEAM].filter((topic) => topics.includes(topic))).toEqual([TEAM, OTHER_TEAM])
+})
+
+test("a follow that waits behind a slow save as the server stops on the native path holds at the next start", async () => {
+  useRowGuard(ROW_MS)
+  const run = openConversation(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  const save = followSaveHeldUntilTheStop(run.root, TEAM)
+  await run.start(journal, { native: NATIVE, preload: save.preload })
+  await run.callTool("envoy_whoami", {})
+  run.callTool("envoy_subscribe", { topics: [TEAM] }).catch(() => undefined)
+  await run.until("the save of the first follow", save.isReached)
+  run.callTool("envoy_subscribe", { topics: [OTHER_TEAM] }).catch(() => undefined)
+  await run.callTool("envoy_whoami", {})
+  await run.end()
+
+  await run.start(journal, { native: NATIVE })
+  const { libraries } = await run.native.look()
+  expect(libraries.at(-1)?.startChanges.map(({ topic, kind }) => [topic, kind])).toEqual([
+    [TEAM, "follow"],
+    [OTHER_TEAM, "follow"],
+  ])
+})
+
 test("a list of follows that waited behind the save of an unsubscribe does not bring the topic back after a kill", async () => {
   useRowGuard(ROW_MS)
   const run = openConversation(THREAD, { follows: FORMS })
@@ -151,7 +252,7 @@ test("a list of follows that waited behind the save of an unsubscribe does not b
   const saves = followSavesHeldFromTheClaimOn(run.root)
   run.refuseReleases(true)
   await run.start(journal, { preload: saves.preload })
-  run.send(removal)
+  run.send(removal())
   await run.until("the save of the claim", () => saves.isReached(1))
   run.callTool("envoy_subscribe", { topics: [TEAM] }).catch(() => undefined)
   await run.until(

@@ -30,7 +30,7 @@ type contentWriteProbe struct {
 
 func undeclaredDocumentRoutes() map[string]bool {
 	routes := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))) {
 		if route.Method == http.MethodGet || route.WritesContent {
 			continue
 		}
@@ -90,7 +90,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	questions := apitest.UploadDocument(t, handler, owner, "questions.md", questionBlocks(
 		"answered", "declined", "resolved", "handed_on", "followed_v1", "followed_v2", "moved_v2", "snoozed")).Artifact
 	rewrites := apitest.UploadDocument(t, handler, owner, "rewrites.md",
-		questionBlocks("rewritten_v1", "rewritten_v2", "instructed_v1", "instructed_v2")).Artifact
+		questionBlocks("rewritten_v2", "instructed_v2", "put_v2")).Artifact
 	threads := apitest.UploadDocument(t, handler, owner, "threads.md", "Threads.\n\nA passage the comments quote.\n").Artifact
 	testserver.AwaitSettled(t, tour.Database, removedV1.ID, removedV2.ID, reviewed.ID, plan.ID, premortem.ID, choices.ID, questions.ID, rewrites.ID, threads.ID)
 	question := func(block string) string { return askOfBlock(t, handler, owner+"/asks", questions.ID, block) }
@@ -102,10 +102,19 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			return apitest.DispatchRequest(t, handler, method, target, body, "alice")
 		}
 	}
-	instructedRewrite := func(version, id string) func(t *testing.T) *httptest.ResponseRecorder {
+	replacement := func(target string, document model.Artifact, content string) func(t *testing.T) *httptest.ResponseRecorder {
 		return func(t *testing.T) *httptest.ResponseRecorder {
 			t.Helper()
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/asks/"+id+"/instructed-rewrites",
+			// The modules' probes run after the v1 rename, and the slug alone outlives it.
+			return apitest.DispatchRequest(t, handler, http.MethodPost, target, map[string]any{
+				"name": document.Slug, "content": content, "precondition": apitest.UploadBase(t, handler, document.ID),
+			}, "alice")
+		}
+	}
+	instructedRewrite := func(method, id, route string) func(t *testing.T) *httptest.ResponseRecorder {
+		return func(t *testing.T) *httptest.ResponseRecorder {
+			t.Helper()
+			response := apitest.DispatchRequest(t, handler, method, "/api/v2/asks/"+id+"/"+route,
 				askroutes.AskRewriteInput{Instructions: apitest.TourContentWriteInstructions}, "alice")
 			if response.Code != http.StatusAccepted {
 				return response
@@ -115,12 +124,12 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			if err := tour.Database.Pool.QueryRow(t.Context(), `
 				select asks.question, ask_rewrites.instructions from asks
 				join ask_rewrites on ask_rewrites.ask_id = asks.id where asks.id = $1`, id).Scan(&question, &instructions); err != nil {
-				t.Fatalf("%s: read the rewritten ask and run: %v", version, err)
+				t.Fatalf("%s: read the rewritten ask and run: %v", route, err)
 			}
 			const wantQuestion = "Which store keeps these records?"
 			if question != wantQuestion || instructions != apitest.TourContentWriteInstructions {
 				t.Errorf("%s: question = %q, instructions = %q; want model wording %q and run instructions %q",
-					version, question, instructions, wantQuestion, apitest.TourContentWriteInstructions)
+					route, question, instructions, wantQuestion, apitest.TourContentWriteInstructions)
 			}
 			return response
 		}
@@ -159,88 +168,87 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	}
 	reply := map[string]any{"actor": map[string]any{"kind": "session", "id": apitest.TourRecipient}, "attempt": 1, "body": "It can ship."}
 	followedThread := remark(t)
-	const threadFollower, askFollowerV1, askFollowerV2 = "session-probe-thread", "session-probe-follows-v1", "session-probe-follows-v2"
+	const (
+		threadFollower = "session-probe-thread"
+		askFollowerV1  = "session-probe-follows-v1"
+	)
 	risks := make([]documents.PremortemEntry, 0, 11)
 	for risk := range 11 {
 		risks = append(risks, documents.PremortemEntry{Risk: risk, Checks: []string{}, Reason: fmt.Sprintf("No check of this issue covers risk %d.", risk)})
 	}
 	snoozedUntil := time.Now().Add(3 * time.Hour).UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano)
 
-	probes := []contentWriteProbe{
+	f := &contentProbeFixture{
+		tour:              tour,
+		handler:           handler,
+		issueKey:          issue.Key,
+		askID:             askID,
+		spec:              spec,
+		notes:             notes,
+		projectNotes:      projectNotes,
+		rebuiltV2:         rebuiltV2,
+		removedV2:         removedV2,
+		reviewed:          reviewed,
+		plan:              plan,
+		questions:         questions,
+		rewrites:          rewrites,
+		threads:           threads,
+		question:          question,
+		rewritten:         rewritten,
+		followedV2:        followedV2,
+		followedThread:    followedThread,
+		threadFollower:    threadFollower,
+		snoozed:           snoozed,
+		snoozedUntil:      snoozedUntil,
+		request:           request,
+		replacement:       replacement,
+		instructedRewrite: instructedRewrite,
+		insert:            insert,
+		suggest:           suggest,
+		remark:            remark,
+		mentioned:         mentioned,
+		reply:             reply,
+	}
+	// A route can need more than one probe, which apitest.JoinRows refuses.
+	probes := slices.Concat([]contentWriteProbe{
 		{"POST /api/v1/issues/{key}/artifacts", notes.ID, http.StatusCreated,
-			request(http.MethodPost, owner+"/artifacts", map[string]string{"name": "notes.md", "content": "Notes, uploaded at v1.\n"})},
-		{"POST /api/v2/issues/{key}/artifacts", notes.ID, http.StatusCreated,
-			request(http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "notes.md", "content": "Notes, uploaded at v2.\n"})},
+			replacement(owner+"/artifacts", notes, "Notes, uploaded at v1.\n")},
 		{"POST /api/v1/projects/{key}/artifacts", projectNotes.ID, http.StatusCreated,
-			request(http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]string{"name": "project-notes.md", "content": "Project notes at v1.\n"})},
-		{"POST /api/v2/projects/{key}/artifacts", projectNotes.ID, http.StatusCreated,
-			request(http.MethodPost, "/api/v2/projects/TEST/artifacts", map[string]string{"name": "project-notes.md", "content": "Project notes at v2.\n"})},
+			replacement("/api/v1/projects/TEST/artifacts", projectNotes, "Project notes at v1.\n")},
 		{"POST /api/v1/artifacts/{id}/edits", spec, http.StatusOK,
 			request(http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", insert("Added at v1."))},
-		{"POST /api/v2/artifacts/{id}/edits", spec, http.StatusOK,
-			request(http.MethodPost, "/api/v2/artifacts/"+spec+"/edits", insert("Added at v2."))},
 		{"POST /api/v1/issues/{key}/artifacts/{slug}/edits", notes.ID, http.StatusOK,
 			request(http.MethodPost, owner+"/artifacts/"+notes.Slug+"/edits", insert("Added by the issue's slug."))},
 		{"POST /api/v1/projects/{key}/artifacts/{slug}/edits", projectNotes.ID, http.StatusOK,
 			request(http.MethodPost, "/api/v1/projects/TEST/artifacts/"+projectNotes.Slug+"/edits", insert("Added by the project's slug."))},
 		{"POST /api/v1/artifacts/{id}/rebuild", rebuiltV1, http.StatusOK,
 			request(http.MethodPost, "/api/v1/artifacts/"+rebuiltV1+"/rebuild", map[string]any{"markdown": "Rebuilt at v1.\n"})},
-		{"POST /api/v2/artifacts/{id}/rebuilds", rebuiltV2, http.StatusOK,
-			request(http.MethodPost, "/api/v2/artifacts/"+rebuiltV2+"/rebuilds", map[string]any{"markdown": "Rebuilt at v2.\n"})},
 		{"PATCH /api/v1/asks/{id}", spec, http.StatusOK,
 			request(http.MethodPatch, "/api/v1/asks/"+askID, map[string]string{"question": "Which one, at v1?"})},
-		{"PATCH /api/v2/asks/{id}", spec, http.StatusOK,
-			request(http.MethodPatch, "/api/v2/asks/"+askID, map[string]string{"question": "Which one, at v2?"})},
 
 		{"PATCH /api/v1/artifacts/{id}", notes.ID, http.StatusOK,
 			request(http.MethodPatch, "/api/v1/artifacts/"+notes.ID, map[string]string{"name": "Field notes"})},
-		{"PATCH /api/v2/artifacts/{id}", notes.ID, http.StatusOK,
-			request(http.MethodPatch, "/api/v2/artifacts/"+notes.ID, map[string]string{"name": "Notes again"})},
 		{"DELETE /api/v1/artifacts/{id}", removedV1.ID, http.StatusNoContent,
 			request(http.MethodDelete, "/api/v1/artifacts/"+removedV1.ID, nil)},
-		{"DELETE /api/v2/artifacts/{id}", removedV2.ID, http.StatusNoContent,
-			request(http.MethodDelete, "/api/v2/artifacts/"+removedV2.ID, nil)},
 		{"POST /api/v1/artifacts/{id}/versions", spec, http.StatusCreated,
 			request(http.MethodPost, "/api/v1/artifacts/"+spec+"/versions", map[string]string{"summary": "Named at v1"})},
 		{"POST /api/v1/issues/{key}/artifacts/{slug}/versions", notes.ID, http.StatusCreated,
 			request(http.MethodPost, owner+"/artifacts/"+notes.Slug+"/versions", map[string]string{"summary": "Named by the issue's slug"})},
 		{"POST /api/v1/projects/{key}/artifacts/{slug}/versions", projectNotes.ID, http.StatusCreated,
 			request(http.MethodPost, "/api/v1/projects/TEST/artifacts/"+projectNotes.Slug+"/versions", map[string]string{"summary": "Named by the project's slug"})},
-		{"POST /api/v2/artifacts/{id}/versions", spec, http.StatusCreated,
-			request(http.MethodPost, "/api/v2/artifacts/"+spec+"/versions", map[string]string{"summary": "Named at v2"})},
 		{"POST /api/v1/artifacts/{id}/approval-requests", spec, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 		}},
-		{"POST /api/v2/artifacts/{id}/approval-requests", notes.ID, http.StatusCreated,
-			request(http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/approval-requests", map[string]any{"summary": "Approve the notes."})},
 		{"POST /api/v1/artifacts/{id}/asks", projectNotes.ID, http.StatusCreated,
 			request(http.MethodPost, "/api/v1/artifacts/"+projectNotes.ID+"/asks", map[string]any{"question": "Which way do the notes go, at v1?"})},
-		{"POST /api/v2/artifacts/{id}/asks", projectNotes.ID, http.StatusCreated,
-			request(http.MethodPost, "/api/v2/artifacts/"+projectNotes.ID+"/asks", map[string]any{"question": "Which way do the notes go, at v2?"})},
 		{"POST /api/v1/artifacts/{id}/comments", projectNotes.ID, http.StatusCreated,
 			request(http.MethodPost, "/api/v1/artifacts/"+projectNotes.ID+"/comments", map[string]any{"body": "The notes read well at v1."})},
-		{"POST /api/v2/artifacts/{id}/comments", projectNotes.ID, http.StatusCreated,
-			request(http.MethodPost, "/api/v2/artifacts/"+projectNotes.ID+"/comments", map[string]any{"body": "The notes read well at v2."})},
 		{"POST /api/v1/artifacts/{id}/reviews", reviewed.ID, http.StatusCreated,
 			request(http.MethodPost, "/api/v1/artifacts/"+reviewed.ID+"/reviews", map[string]any{"state": "approved", "reason": "It reads well."})},
 		{"POST /api/v1/artifacts/{id}/versions/{number}/reviews", reviewed.ID, http.StatusCreated,
 			request(http.MethodPost, "/api/v1/artifacts/"+reviewed.ID+"/versions/1/reviews", map[string]any{"state": "approved"})},
-		{"POST /api/v2/artifacts/{id}/reviews", reviewed.ID, http.StatusCreated,
-			request(http.MethodPost, "/api/v2/artifacts/"+reviewed.ID+"/reviews", map[string]any{"state": "approved"})},
 		{"POST /api/v1/artifacts/{id}/plan-reviews", plan.ID, http.StatusCreated,
 			request(http.MethodPost, "/api/v1/artifacts/"+plan.ID+"/plan-reviews", map[string]any{"version": 1})},
-		{"POST /api/v2/artifacts/{id}/plan-reviews", plan.ID, http.StatusCreated,
-			request(http.MethodPost, "/api/v2/artifacts/"+plan.ID+"/plan-reviews", map[string]any{"version": 1})},
-		{"POST /api/v1/artifacts/{id}/restores", notes.ID, http.StatusConflict,
-			request(http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/restores", nil)},
-		{"POST /api/v2/artifacts/{id}/restores", notes.ID, http.StatusConflict,
-			request(http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/restores", nil)},
-		{"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}", projectNotes.ID, http.StatusAccepted, func(t *testing.T) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+projectNotes.ID+"/subscribers/"+tour.SubscribeToDocument(t, projectNotes.ID), nil, "alice")
-		}},
-		{"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}", projectNotes.ID, http.StatusAccepted, func(t *testing.T) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+projectNotes.ID+"/subscribers/"+tour.SubscribeToDocument(t, projectNotes.ID), nil, "alice")
-		}},
 		{"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep", choices.ID, http.StatusOK,
 			request(http.MethodPost, "/api/v1/artifacts/"+choices.ID+"/blocks/d1/keep",
 				map[string]any{"text_sha256": decisionread.TextSum(":::decision{#d1 replaced=\"false\"}\n" + apitest.KeptWords + "\n:::\n")})},
@@ -272,32 +280,9 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			return apitest.SessionRequest(t, handler, http.MethodDelete, "/api/v1/asks/"+followedV1+"/followers/"+askFollowerV1,
 				map[string]any{"actor": map[string]any{"kind": "session", "id": askFollowerV1}})
 		}},
-		{"PUT /api/v2/asks/{id}/followers/{session_id}", questions.ID, http.StatusOK,
-			request(http.MethodPut, "/api/v2/asks/"+followedV2+"/followers/"+askFollowerV2, nil)},
-		{"DELETE /api/v2/asks/{id}/followers/{session_id}", questions.ID, http.StatusNoContent,
-			request(http.MethodDelete, "/api/v2/asks/"+followedV2+"/followers/"+askFollowerV2, nil)},
-		{"PUT /api/v2/asks/{id}/state", questions.ID, http.StatusOK,
-			request(http.MethodPut, "/api/v2/asks/"+question("moved_v2")+"/state", map[string]any{"state": "answered", "selected": []string{"Postgres"}, "expected_edited_at": nil})},
-		{"PUT /api/v1/me/asks/{id}/snooze", questions.ID, http.StatusOK,
-			request(http.MethodPut, "/api/v1/me/asks/"+snoozed+"/snooze", map[string]any{"snoozed_until": snoozedUntil})},
-		{"DELETE /api/v1/me/asks/{id}/snooze", questions.ID, http.StatusNoContent,
-			request(http.MethodDelete, "/api/v1/me/asks/"+snoozed+"/snooze", nil)},
-		{"PATCH /api/v2/me/marks/{kind}/{id}", questions.ID, http.StatusOK,
-			request(http.MethodPatch, "/api/v2/me/marks/ask/"+snoozed, map[string]any{"snoozed_until": snoozedUntil})},
-		{"POST /api/v1/asks/{id}/rewrites", rewrites.ID, http.StatusAccepted,
-			request(http.MethodPost, "/api/v1/asks/"+rewritten("rewritten_v1")+"/rewrites", nil)},
-		{"POST /api/v2/asks/{id}/rewrites", rewrites.ID, http.StatusAccepted,
-			request(http.MethodPost, "/api/v2/asks/"+rewritten("rewritten_v2")+"/rewrites", nil)},
-		{"POST /api/v1/asks/{id}/instructed-rewrites", rewrites.ID, http.StatusAccepted,
-			instructedRewrite("v1", rewritten("instructed_v1"))},
-		{"POST /api/v2/asks/{id}/instructed-rewrites", rewrites.ID, http.StatusAccepted,
-			instructedRewrite("v2", rewritten("instructed_v2"))},
 
 		{"POST /api/v1/comments/{id}/accept", spec, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+suggest(t, "Context", "Background")+"/accept", map[string]any{}, "alice")
-		}},
-		{"PUT /api/v2/comments/{id}/state", spec, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/comments/"+suggest(t, "Background", "Setting")+"/state", map[string]string{"state": "accepted"}, "alice")
 		}},
 		{"PATCH /api/v1/comments/{id}", threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+remark(t), map[string]any{"body": "A remark, edited at v1."}, "alice")
@@ -329,28 +314,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		{"POST /api/v1/comments/{id}/reply", threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+mentioned(t)+"/reply", reply)
 		}},
-		{"PATCH /api/v2/comments/{id}", threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+remark(t), map[string]any{"body": "A remark, edited at v2."}, "alice")
-		}},
-		{"DELETE /api/v2/comments/{id}", threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/comments/"+remark(t), nil, "alice")
-		}},
-		{"PUT /api/v2/comments/{id}/body", threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
-			id := remark(t)
-			_, etag := testserver.CommentBodyRead(t, handler, id)
-			saved := apitest.NewDispatchRequest(t, http.MethodPut, "/api/v2/comments/"+id+"/body", map[string]any{"body": "A remark, saved over the body it read."}, "alice")
-			saved.Header.Set("If-Match", etag)
-			answered := httptest.NewRecorder()
-			handler.ServeHTTP(answered, saved)
-			return answered
-		}},
-		{"POST /api/v2/comments/{id}/deliveries", threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+mentioned(t)+"/deliveries", map[string]any{"delivery": "btw"}, "alice")
-		}},
-		{"POST /api/v2/comments/{id}/replies", threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
-			return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+mentioned(t)+"/replies", reply)
-		}},
-	}
+	}, slices.Concat(apitest.RowsFor(&contentWriteProbesByModule, f)...))
 
 	table := map[string]bool{}
 	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))) {
@@ -403,6 +367,40 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	t.Logf("%d of %d routes declared WritesContent reached a content write of the document service; %d undeclared routes of a document, an ask or a comment were each sent a request",
 		reached, len(declared), len(undeclared))
 }
+
+type contentProbeFixture struct {
+	tour              *testserver.RouteTour
+	handler           http.Handler
+	issueKey          string
+	askID             string
+	spec              string
+	notes             model.Artifact
+	projectNotes      model.Artifact
+	rebuiltV2         string
+	removedV2         model.Artifact
+	reviewed          model.Artifact
+	plan              model.Artifact
+	questions         model.Artifact
+	rewrites          model.Artifact
+	threads           model.Artifact
+	question          func(block string) string
+	rewritten         func(block string) string
+	followedV2        string
+	followedThread    string
+	threadFollower    string
+	snoozed           string
+	snoozedUntil      string
+	request           func(method, target string, body any) func(t *testing.T) *httptest.ResponseRecorder
+	replacement       func(target string, document model.Artifact, content string) func(t *testing.T) *httptest.ResponseRecorder
+	instructedRewrite func(method, id, route string) func(t *testing.T) *httptest.ResponseRecorder
+	insert            func(words string) map[string]any
+	suggest           func(t *testing.T, quote, replaceWith string) string
+	remark            func(t *testing.T) string
+	mentioned         func(t *testing.T) string
+	reply             map[string]any
+}
+
+var contentWriteProbesByModule apitest.ModuleRows[func(f *contentProbeFixture) []contentWriteProbe]
 
 func contentWritesUnder(route, document string) int {
 	apitest.RecordedContentWrites.Lock()

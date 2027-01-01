@@ -22,20 +22,13 @@ export {
   LegionClaimRequest,
   LegionCompactResponse,
   LegionFreshSessionResponse,
+  LegionIssueRetryResponse,
 } from "./legion-claim-recovery";
 
 const nonEmptyString = z.string().min(1);
 const issueKey = z.string().regex(DISPATCH_KEY_PATTERN);
 const timestamp = z.iso.datetime({ offset: true });
 
-export const LegionRepositoryVisibilityResponse = /* @__PURE__ */ lazySchema(
-  "LegionRepositoryVisibilityResponse",
-  () =>
-    z.object({
-      visibility: z.string(),
-      readAt: timestamp,
-    })
-);
 const dispatchPriority = /* @__PURE__ */ lazySchema("dispatchPriority", () =>
   z.number().int().min(0).max(3).nullable().optional()
 );
@@ -101,6 +94,7 @@ export const LEGION_CLAIM_STATES = [
   "starting",
   "running",
   "failed to start",
+  "exhausted",
   "launch_uncertain",
   "launching",
   "shim_connected",
@@ -121,12 +115,20 @@ const legionLocator = /* @__PURE__ */ lazySchema("legionLocator", () =>
       runtime: z.literal("tmux"),
       claim: optionalNonEmptyString,
       incarnation: optionalNonEmptyString,
-      tmux: z.object({ window: optionalNonEmptyString, pane: optionalNonEmptyString }).optional(),
+      outsideTask: optionalBoolean,
+      tmux: z
+        .object({
+          window: optionalNonEmptyString,
+          pane: optionalNonEmptyString,
+          generation: optionalPositiveInt,
+        })
+        .optional(),
     }),
     z.object({
       runtime: z.literal("sandbox"),
       claim: optionalNonEmptyString,
       incarnation: optionalNonEmptyString,
+      outsideTask: optionalBoolean,
       sandbox: z
         .object({
           namespace: optionalNonEmptyString,
@@ -260,6 +262,13 @@ const legionClaimView = /* @__PURE__ */ lazySchema("legionClaimView", () =>
     registrationDeadline: optionalTimestamp,
     launchFailures: optionalNonnegativeInt,
     launchFailureLimit: optionalPositiveInt,
+  })
+);
+
+// An architect never spends a retry budget, so the daemon serves no architect `exhausted`.
+const legionArchitectClaimView = /* @__PURE__ */ lazySchema("legionArchitectClaimView", () =>
+  legionClaimView.extend({
+    state: z.enum(LEGION_CLAIM_STATES).exclude(["exhausted"]),
   })
 );
 
@@ -713,7 +722,7 @@ const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
     ancestry: z.array(issueKey).optional(),
     waits: z.array(legionWaitView).optional(),
     submittedReviews: z.array(legionSubmittedReview).optional(),
-    architect: legionClaimView.optional(),
+    architect: legionArchitectClaimView.optional(),
     priority: dispatchPriority,
     resolvedPriority: dispatchPriority,
     priorityFrom: issueKey.optional(),
@@ -1056,6 +1065,7 @@ export const LEGION_RELEASED_CLAIM_ENDS = [
   "working",
   "idle",
   "failed",
+  "exhausted",
   "retired",
   "unknown",
   "operator",
@@ -1216,6 +1226,14 @@ const legionPaused = /* @__PURE__ */ lazySchema("legionPaused", () =>
   })
 );
 
+const legionKeptVolumes = /* @__PURE__ */ lazySchema("legionKeptVolumes", () =>
+  z.object({
+    claims: z.number().int().nonnegative(),
+    limit: z.number().int().nonnegative().optional(),
+    refusals: z.number().int().nonnegative(),
+  })
+);
+
 export const LegionStateResponse = /* @__PURE__ */ lazySchema("LegionStateResponse", () =>
   z.object({
     daemon: daemonInfo.optional(),
@@ -1238,6 +1256,7 @@ export const LegionStateResponse = /* @__PURE__ */ lazySchema("LegionStateRespon
     lowestPluginContract: z.number().int().positive().optional(),
     intakeGiveUps: legionIntakeGiveUps.optional(),
     projectRelease: LegionProjectReleaseResponse.optional(),
+    keptVolumes: legionKeptVolumes.optional(),
   })
 );
 

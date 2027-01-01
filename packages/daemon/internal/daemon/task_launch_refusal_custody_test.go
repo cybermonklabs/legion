@@ -5,10 +5,15 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func newClosedRetroRig(t *testing.T) *pacedLaunchRig {
@@ -60,7 +65,7 @@ func newOutsideLaunchRig(t *testing.T, key string) (*pacedLaunchRig, *dispatch.W
 	p := runPacedLaunchRig(t, st, &source, key, func(ctx context.Context, p *pacedLaunchRig, read dispatch.WorkflowSnapshot) error {
 		slot := taskSlots(read)[0]
 		attempt, _ := taskAttemptOf(read, slot.Attempt)
-		return p.w.applyOutsideTask(ctx, read, slot, attempt, p.dispatch)
+		return p.w.applyOutsideTask(ctx, read, slot, attempt, p.dispatch, nil)
 	})
 	p.dispatch.change(func() {
 		p.dispatch.team = func() (dispatch.WorkflowSnapshot, error) {
@@ -80,6 +85,155 @@ func TestARefusedOutsideLaunchStartsFromAPacedRead(t *testing.T) {
 			p, _ := newOutsideLaunchRig(t, key)
 			p.refusedUntilConfirmed("")
 		})
+	}
+}
+
+func TestAnOutsideTaskStartsAfterAStopEndedALaunchThatDispatchNeverGot(t *testing.T) {
+	t.Parallel()
+	p, _ := newOutsideLaunchRig(t, "default/build")
+	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
+	p.deliverSettled()
+	if held := p.dispatch.snapshot.Attempts[0].Launches; len(held) != 0 {
+		t.Fatalf("Dispatch holds launches %+v, want none", held)
+	}
+	p.startsAfterAStop()
+}
+
+func TestAnOutsideTaskStartsAfterAStopEndedALaunchThatDispatchConfirmed(t *testing.T) {
+	t.Parallel()
+	p, _ := newOutsideLaunchRig(t, "default/build")
+	p.refuseBeforeTheProcess(staleLaunch)
+	p.deliverSettled()
+	if held := p.dispatch.snapshot.Attempts[0].Launches; len(held) != 1 || held[0].Session != "" || held[0].Placement.Revision != "" {
+		t.Fatalf("Dispatch holds launches %+v, want launch 1 with no session and no revision", held)
+	}
+	p.startsAfterAStop()
+}
+
+func (p *pacedLaunchRig) startsAfterAStop() {
+	t := p.t
+	t.Helper()
+	p.waiting(1, staleLaunch.Code)
+	p.w.dispatch = newImportingLaunchDispatch(p.dispatch)
+	if err := store.Transact(p.ctx, p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update issues set stopped_by = key where key = $1`, custodyTestIssue); err != nil {
+			return err
+		}
+		if _, err := store.EndUnstartedOutsideTaskLaunches(ctx, tx, custodyTestIssue); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update issues set stopped_by = '' where key = $1`, custodyTestIssue)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if stopped := p.launch(); stopped.Launch != 1 || stopped.EndedAt == nil {
+		t.Fatalf("the stop left launch %+v, want launch 1 ended", stopped)
+	}
+	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
+	p.deliverSettled()
+	if next, spawns := p.launch(), len(p.rt.CallsOf("Spawn")); next.Launch != 2 || next.ProcessGeneration == 0 || spawns != 1 {
+		t.Fatalf("the pass after the stop left launch %+v after %d spawns, want one process of launch 2", next, spawns)
+	}
+}
+
+func newRetiredScratchLaunch(t *testing.T) (*backlogReopenRig, *supervise.Machine, store.SavedTaskLaunch) {
+	t.Helper()
+	r := newBacklogReopenRig(t)
+	st, sup := r.w.bootStore, r.w.outbox.supervisor
+	sup.deps.TaskClaim = st.HasTaskClaim
+	r.reconcile("to take the task")
+	r.reconcile("to start it")
+	_, slot := r.read()
+	last, found, err := st.LatestTaskLaunch(r.ctx, r.issue, slot.Key, slot.Attempt)
+	if err != nil || !found || last.Launch != 1 || last.ProcessLocator == nil {
+		t.Fatalf("the started launch is %+v, found %t, %v; want launch 1 with its process", last, found, err)
+	}
+	m, unpin, found, err := sup.MachineOf(r.ctx, last.Claim)
+	if err != nil || !found {
+		t.Fatalf("load the worker: found %t, %v", found, err)
+	}
+	t.Cleanup(unpin)
+	m.Wait()
+	if err := r.rt.Stop(r.ctx, *last.ProcessLocator); err != nil {
+		t.Fatal(err)
+	}
+	gone := runtime.Observation{Locator: *last.ProcessLocator, Kind: runtime.Gone, At: time.Now()}
+	if err := m.Handle(r.ctx, supervise.RuntimeObservation{Observation: gone}); err != nil {
+		t.Fatal(err)
+	}
+	m.Wait()
+	if err := st.RecordTaskProcessExit(r.ctx, last); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.client.RetireReportLaunch(r.ctx, r.issue, slot.Attempt, last.Launch); err != nil {
+		t.Fatal(err)
+	}
+	return r, m, last
+}
+
+func TestScratchDispatchConfirmsALaunchAfterTheOnesItNeverGot(t *testing.T) {
+	t.Parallel()
+	r, m, last := newRetiredScratchLaunch(t)
+	st := r.w.bootStore
+	for range 2 {
+		next := last.TaskLaunch
+		next.Launch++
+		reserved, err := st.ReserveTaskLaunch(r.ctx, next, last.TeamRun, last.Claim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.EndUnstartedTaskLaunch(r.ctx, reserved); err != nil {
+			t.Fatal(err)
+		}
+		last = reserved
+	}
+	if _, err := st.Pool().Exec(r.ctx, `update task_agent_launches set process_generation = 1 where issue = $1 and launch = 2`, r.issue); err != nil {
+		t.Fatal(err)
+	}
+	r.reconcile("after two launches that Dispatch never got")
+	m.Wait()
+	snapshot, _ := r.read()
+	attempt, _ := taskAttemptOf(snapshot, last.Attempt)
+	if held := attempt.Launches; len(held) != 2 || !held[0].Retired || held[1].Number != 4 || held[1].Retired {
+		t.Fatalf("Dispatch holds launches %+v, want launch 1 retired and launch 4 confirmed", held)
+	}
+	if spawns := len(r.rt.CallsOf("Spawn")); spawns != 2 {
+		t.Fatalf("the task's process started %d times, want once more for launch 4", spawns)
+	}
+}
+
+func TestScratchDispatchEndsALaunchThatItConfirmedWithNoSessionAndNoRevision(t *testing.T) {
+	t.Parallel()
+	r, m, last := newRetiredScratchLaunch(t)
+	next := last.TaskLaunch
+	next.Launch++
+	reserved, err := r.w.bootStore.ReserveTaskLaunch(r.ctx, next, last.TeamRun, last.Claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, slot := r.read()
+	attempt, _ := taskAttemptOf(before, reserved.Attempt)
+	binding, err := taskLaunchBinding(before, attempt, slot, reserved, taskAgentKey(before, attempt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err := r.client.ConfirmTaskLaunch(r.ctx, r.issue, reserved.Attempt, reserved.Launch, binding)
+	if err != nil || confirmed.Placement == nil || confirmed.Placement.Revision != "" {
+		t.Fatalf("Dispatch confirmed launch 2 at %+v, %v; want a placement with no revision", confirmed.Placement, err)
+	}
+	if err := r.w.bootStore.EndUnstartedTaskLaunch(r.ctx, reserved); err != nil {
+		t.Fatal(err)
+	}
+	r.reconcile("after a launch that Dispatch confirmed and no process served")
+	m.Wait()
+	snapshot, _ := r.read()
+	attempt, _ = taskAttemptOf(snapshot, reserved.Attempt)
+	if held := attempt.Launches; len(held) != 3 || !held[0].Retired || !held[1].Retired || held[2].Number != 3 || held[2].Retired {
+		t.Fatalf("Dispatch holds launches %+v, want launches 1 and 2 retired and launch 3 confirmed", held)
+	}
+	if spawns := len(r.rt.CallsOf("Spawn")); spawns != 2 {
+		t.Fatalf("the task's process started %d times, want once more for launch 3", spawns)
 	}
 }
 

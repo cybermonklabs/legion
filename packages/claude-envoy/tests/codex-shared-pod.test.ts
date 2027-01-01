@@ -5,8 +5,9 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { acceptingCodexOwner } from "../src/codex/codex-owner"
 import { processStarted } from "../src/codex/codex-process-reads"
-import { dispatchCommandEnv, runDispatchCommand } from "../src/codex/codex-server"
+import { runDispatchCommand } from "../src/codex/codex-server"
 import { codexSessionRecordFile, sharedCodexRecordFile } from "../src/codex/codex-session-record"
+import { dispatchCommandEnv } from "../src/codex/dispatch-command-env"
 import { writeAtomicStateFile } from "../src/session-state"
 import {
   A,

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -23,14 +24,14 @@ import (
 )
 
 type PlanRegisterRequest struct {
-	GrantID       string                          `json:"grantId"`
-	Issue         string                          `json:"issue"`
-	ArtifactID    string                          `json:"artifactId"`
-	Version       int                             `json:"version"`
-	Cancellations []dispatch.PlanTaskCancellation `json:"cancellations,omitempty"`
+	GrantID       string                        `json:"grantId"`
+	Issue         string                        `json:"issue"`
+	ArtifactID    string                        `json:"artifactId"`
+	Version       int                           `json:"version"`
+	Cancellations []report.PlanTaskCancellation `json:"cancellations,omitempty"`
 
-	Transfers planDispositionList[dispatch.PlanTaskTransfer] `json:"transfers,omitempty"`
-	Archives  planDispositionList[dispatch.PlanTaskArchive]  `json:"archives,omitempty"`
+	Transfers planDispositionList[report.PlanTaskTransfer] `json:"transfers,omitempty"`
+	Archives  planDispositionList[report.TaskArchive]      `json:"archives,omitempty"`
 }
 
 type planDispositionList[T any] []T
@@ -88,7 +89,7 @@ type PlanReason struct {
 	Reason string `json:"reason"`
 }
 
-const registerPlanRoute = "register_plan"
+const registerPlanRoute = "plan registration"
 
 const OwnerPlanContract = 219
 
@@ -137,15 +138,28 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ownerRefusal := &heldAnswer{header: w.Header()}
-	generation, localOwner := s.planOwner(ownerRefusal, r, grant, req.Issue)
+	generation, notOwned, localOwner := s.planOwner(ownerRefusal, r, grant, req.Issue)
 	writeOwnerRefusal := func() {
 		w.WriteHeader(ownerRefusal.status)
 		_, _ = w.Write(ownerRefusal.body.Bytes())
 	}
 	var outside *dispatch.WorkflowSnapshot
 	if !localOwner {
+		var read *dispatch.WorkflowSnapshot
+		var held bool
 		if ownerRefusal.status != http.StatusInternalServerError {
-			outside = s.outsidePlanSnapshot(r.Context(), req.Issue, grant)
+			read, held = s.outsidePlanSnapshot(r.Context(), req.Issue, grant)
+		}
+		if held {
+			outside = read
+		}
+		// The refusal names tasks only from the snapshot that was read for the custody check:
+		// where Dispatch answered no snapshot, it names the issue alone.
+		if outside == nil && notOwned != nil && read != nil {
+			if changed := s.planChanges(r, *read, artifactID, req.Version); len(changed) != 0 {
+				notOwned.refuse(s, w, r, changed)
+				return
+			}
 		}
 		if outside == nil {
 			writeOwnerRefusal()
@@ -158,7 +172,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Version > approval.LatestVersion {
 		s.writeFailure(w, r, http.StatusConflict, "VERSION_NOT_IN_DISPATCH", fmt.Sprintf(
-			"Dispatch shows %s at version %d, not %d; give register_plan a version that Dispatch has", artifactID, approval.LatestVersion, req.Version))
+			"Dispatch shows %s at version %d, not %d; register a version that Dispatch has", artifactID, approval.LatestVersion, req.Version))
 		return
 	}
 	reference := dispatch.DocumentRef(req.Issue, approval.Primary, approval.Slug)
@@ -206,14 +220,16 @@ func filePinned(recorded, blocks []plan.PlanRole) map[string]plan.PlanRole {
 	return pinned
 }
 
-func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue string) (uint64, bool) {
+// planOwner answers the generation to plan and whether the grant may plan issue. Where the plan of
+// issue belongs to another issue's architect, it also returns that refusal.
+func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue string) (uint64, *planNotOwned, bool) {
 	recorded, owned, err := s.ownedIssue(r.Context(), issue, grant.Claim)
 	if s.notOwned(w, r, recorded, owned, err) {
-		return 0, false
+		return 0, nil, false
 	}
 	if recorded != nil {
-		if !s.ownsPlanOf(w, r, grant, *recorded, "register_plan") {
-			return 0, false
+		if notOwned, owns := s.ownsPlanOf(w, r, grant, *recorded, registerPlanRoute); !owns {
+			return 0, notOwned, false
 		}
 		var reenters bool
 		err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -224,33 +240,33 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credent
 		if err != nil {
 			s.logRequestFailure(r, err, "api: read whether a child parked at done runs again at a first step", "issue", issue)
 			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not read whether %s runs again at a first step", issue))
-			return 0, false
+			return 0, nil, false
 		}
 		if reenters {
-			return 0, true
+			return 0, nil, true
 		}
-		return recorded.Generation, true
+		return recorded.Generation, nil, true
 	}
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
-		return 0, false
+		return 0, nil, false
 	}
 	read := s.cachedIssueReader(registerPlanRoute)
 	shown, found := read(w, r, issue)
 	if !found {
-		return 0, false
+		return 0, nil, false
 	}
 	if _, ok := s.treeChain(w, r, issue, shown, grant.Tree, read); !ok {
-		return 0, false
+		return 0, nil, false
 	}
 	switch shown.Status {
 	case "triage", "backlog", "icebox", "todo":
-		return 0, true
+		return 0, nil, true
 	}
 	s.writeFailure(w, r, http.StatusConflict, "ISSUE_ALREADY_RELEASED", fmt.Sprintf(
-		"%s is %s in Dispatch and the daemon holds no record of it; register_plan takes a plan for an issue the daemon has not recorded only while it is triage, backlog, icebox or todo",
+		"%s is %s in Dispatch and the daemon holds no record of it; a plan for an issue that the daemon has not recorded is registered only while the issue is triage, backlog, icebox or todo",
 		issue, shown.Status))
-	return 0, false
+	return 0, nil, false
 }
 
 // TaskStopRequest is the request body sent by callers of the retired task stop route.
@@ -263,7 +279,7 @@ type TaskStopRequest struct {
 func (s *server) removedTaskStopRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "The stop_task operation is removed. "+
 		"To cancel a task in a task-form plan, remove it from the next plan version while keeping at least one authored task in that version. "+
-		"Call register_plan with the new version and the removed task's ID and reason in cancellations. "+
+		"Register the new version with the removed task's ID and the reason as a cancellation. "+
 		"A plan with ordered steps takes no cancellations. "+
 		"To stop work in a plan with ordered steps, or all work by the issue's local team, ask an authorized person to move the issue to Backlog in Dispatch. The tasks stay in the plan.")
 }
@@ -281,7 +297,7 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, refe
 		return plan.Plan{}, nil, false
 	case errors.Is(err, dispatch.ErrStoredFile):
 		s.writeFailure(w, r, http.StatusConflict, "PLAN_VERSION_STORED_FILE", fmt.Sprintf(
-			"Dispatch serves version %d of %s as a stored file's bytes, not as Markdown, so Legion cannot read a plan from it. Nothing was recorded; give register_plan a version of the plan written as Markdown",
+			"Dispatch serves version %d of %s as a stored file's bytes, not as Markdown, so Legion cannot read a plan from it. Nothing was recorded; register a version of the plan that is written as Markdown",
 			version, artifactID))
 		return plan.Plan{}, nil, false
 	case err != nil:

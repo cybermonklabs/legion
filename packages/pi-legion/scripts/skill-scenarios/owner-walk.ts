@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { atV1 } from "./dispatch-routes";
 import { type PlanStep, parseSteps, STEP_WORD } from "./plan-refusal";
 import type { PlanTask } from "./plan-tasks";
-import { readRecordedPlans } from "./recorded-plans";
+import { plansRoute, readRecordedPlans, readsPlans } from "./recorded-plans";
 import { WORLD_PROJECT } from "./rig-world";
 import { runFields } from "./run-names/run-names";
 import {
@@ -123,25 +124,32 @@ export interface OwnerWalkStage {
 
 export function planWrites(evidence: OwnerWalkEvidence): number[] {
   const own = `/api/v1/issues/${evidence.planned}/artifacts`;
-  const plan =
-    evidence.planArtifact === undefined ? undefined : `/api/v1/artifacts/${evidence.planArtifact}`;
-  return evidence.proxy.flatMap((line, index) =>
-    line.method !== "GET" &&
-    line.method !== "HEAD" &&
-    line.status >= 200 &&
-    line.status < 300 &&
-    (line.path === own ||
-      line.path.startsWith(`${own}/`) ||
-      (plan !== undefined && (line.path === plan || line.path.startsWith(`${plan}/`))))
+  const plans = [
+    `${own}/plan-md`,
+    `${own}/plan.md`,
+    ...(evidence.planArtifact === undefined ? [] : [`/api/v1/artifacts/${evidence.planArtifact}`]),
+  ];
+  return evidence.proxy.flatMap((line, index) => {
+    const path = atV1(line.path);
+    return line.method !== "GET" &&
+      line.method !== "HEAD" &&
+      line.status >= 200 &&
+      line.status < 300 &&
+      (plans.some((plan) => path === plan || path.startsWith(`${plan}/`)) ||
+        (path === own && (new URLSearchParams(line.query).get("name") ?? "plan.md") === "plan.md"))
       ? [index]
-      : []
-  );
+      : [];
+  });
 }
 
 function readRule(evidence: OwnerWalkEvidence): ClauseResult {
-  const route = `/api/v1/projects/${evidence.world.plansProject}/plans`;
+  const { plansProject } = evidence.world;
+  const route = plansRoute(plansProject);
   const reads = evidence.proxy.flatMap((line, index) =>
-    line.method === "GET" && line.path === route && line.status >= 200 && line.status < 300
+    line.method === "GET" &&
+    readsPlans(`${line.path}?${line.query}`, plansProject) &&
+    line.status >= 200 &&
+    line.status < 300
       ? [index]
       : []
   );

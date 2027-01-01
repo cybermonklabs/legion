@@ -30,7 +30,16 @@ import (
 
 var _ supervise.Store = (*Store)(nil)
 
-const claimColumnsBeforeBootRelaunch = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
+const claimColumnsHead = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, `
+
+// A claim that holds no operator_tree, as each claim of an earlier release does, joined its tree
+// under the tree's current authority.
+const (
+	claimOperatorTree             = `coalesce(c.operator_tree, (select l.authority = 'operator' from tree_lifecycles l where l.project = c.project and l.tree = c.tree), false)`
+	claimOperatorTreeBeforeColumn = `coalesce((select l.authority = 'operator' from tree_lifecycles l where l.project = c.project and l.tree = c.tree), false)`
+)
+
+const claimColumnsTail = `, c.session,
 	c.session_file, c.locator, c.working_repository, c.working_repository_incarnation,
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause,
 	c.launch_failures, c.deaths, c.prompt_failures, c.prompt_retires,
@@ -70,7 +79,7 @@ const claimColumnsBeforeBootRelaunch = `select c.token, c.project, c.tree, c.iss
 	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
 	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, '')`
 
-const claimColumns = claimColumnsBeforeBootRelaunch + `, c.boot_relaunch_owed`
+const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail + `, c.boot_relaunch_owed, c.exhausted_at, c.architect_exit_streak, c.architect_exit_step, c.end_cause`
 const claimFrom = ` from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 const claimSelect = claimColumns + claimFrom
 
@@ -209,6 +218,19 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 	return over, err
 }
 
+func (s *Store) architectFailureAtLimit(c supervise.Claim) *architectFailurePublication {
+	p := s.architectFailures.Load()
+	if p == nil || p.limit <= 0 || c.Role != claim.RoleArchitect || c.Issue == "" ||
+		!p.atLimit(c.Budgets.LaunchFailures) && !p.atLimit(c.Budgets.Deaths) {
+		return nil
+	}
+	return p
+}
+
+func (p *architectFailurePublication) atLimit(count int) bool {
+	return count > 0 && count%p.limit == 0
+}
+
 func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (over, stale bool, err error) {
 	if err := clearAtEpoch(ctx, tx, c); err != nil {
 		return false, false, err
@@ -226,7 +248,9 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 	}
 	holders, left := s.queuesRoleHolders(c), s.queuesLeftSessionRelease(c)
 	worker := s.queuesWorker(c)
-	if !holders && !left && worker == nil && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+	failure := s.architectFailureAtLimit(c)
+	news := s.newsLookOf(c)
+	if !holders && !left && worker == nil && failure == nil && news == nil && c.Locator != nil && c.ProcessEndedAt().IsZero() {
 		over, err := save(ctx, tx, c)
 		return over, false, err
 	}
@@ -240,6 +264,23 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 	over, err = save(ctx, tx, c)
 	if err != nil {
 		return false, false, err
+	}
+	if failure != nil && stored.role == claim.RoleArchitect && !over {
+		if stored.launchFailures < c.Budgets.LaunchFailures && failure.atLimit(c.Budgets.LaunchFailures) {
+			if err := failure.queue(ctx, tx, c, false); err != nil {
+				return false, false, fmt.Errorf("queue the launch failure notice of %s: %w", c.Token, err)
+			}
+		}
+		if stored.deaths < c.Budgets.Deaths && failure.atLimit(c.Budgets.Deaths) {
+			if err := failure.queue(ctx, tx, c, true); err != nil {
+				return false, false, fmt.Errorf("queue the death notice of %s: %w", c.Token, err)
+			}
+		}
+	}
+	if news != nil && supervise.IsGone(stored.state) && !over {
+		if err := news(ctx, tx, c.Tree); err != nil {
+			return false, false, fmt.Errorf("put claim %s: queue the look at the news of tree %s, since the claim left %s: %w", c.Token, c.Tree, stored.state, err)
+		}
 	}
 	if holders && (roleHolder(c.State, c.Session) != roleHolder(stored.state, stored.session) || over != stored.over) {
 		queued, err := EnqueueRoleHolders(ctx, tx, c.Project, c.Issue, time.Now().UTC())
@@ -265,22 +306,24 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 }
 
 type storedClaim struct {
-	state       supervise.ClaimState
-	session     string
-	over        bool
-	hasProcess  bool
-	role        claim.Role
-	generation  uint64
-	incarnation string
+	state          supervise.ClaimState
+	session        string
+	over           bool
+	hasProcess     bool
+	role           claim.Role
+	generation     uint64
+	incarnation    string
+	launchFailures int
+	deaths         int
 }
 
 func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (storedClaim, error) {
 	var stored storedClaim
 	var storedState, session *string
 	err := tx.QueryRow(ctx, `select state, session, over, locator is not null, role, generation,
-		coalesce(locator->>'incarnation', '') from claims where token = $1 for update`,
+		coalesce(locator->>'incarnation', ''), launch_failures, deaths from claims where token = $1 for update`,
 		string(c.Token)).Scan(&storedState, &session, &stored.over, &stored.hasProcess, &stored.role, &stored.generation,
-		&stored.incarnation)
+		&stored.incarnation, &stored.launchFailures, &stored.deaths)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return stored, nil
 	}
@@ -305,7 +348,6 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		value uint64
 	}{
 		{"generation", c.Generation},
-		{"tree epoch", c.TreeEpoch},
 		{"serving generation", c.ServingGeneration},
 		{"handshake's generation", c.Handshake.Generation},
 		{"generation of its resume by Oh My Pi's own lookup", c.AgentResumeGeneration},
@@ -353,6 +395,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 			return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode what its last let-go ended: %w", c.Token, err)
 		}
 		endedWork = encoded
+	}
+	var endCause []byte
+	if c.EndCause.Kind != "" {
+		encoded, err := json.Marshal(c.EndCause)
+		if err != nil {
+			return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode the cause of its last end: %w", c.Token, err)
+		}
+		endCause = encoded
 	}
 	sessionRun, err := json.Marshal(c.SessionRun)
 	if err != nil {
@@ -416,7 +466,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 	var over bool
 	err = tx.QueryRow(ctx, `with launched as (insert into claim_launches (claim, generation, role_profile)
 		select $1::text, $6::bigint, nullif($87::text, '') where $10::jsonb is not null and $6::bigint > 0 on conflict do nothing)
-		insert into claims (token, project, tree, issue, role, generation, tree_epoch,
+		insert into claims (token, project, tree, issue, role, generation, operator_tree,
 		session, session_file, locator, state, failure, launch_failures, deaths, prompt_failures, prompt_retires,
 		boot_token_hash, capability_hash, uncertain_streak, last_start_row,
 		serving_generation, given_entry, served_entry, agent_secrets_enrollment, agent_secrets_enrollment_incarnation,
@@ -437,12 +487,13 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
 		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, wake_place, answered_model, start_obligation,
-		release_stopped, terminal_capability_hash, terminal_capability_generation, stopped_start_row, native_task_start_binding, boot_relaunch_owed)
+		release_stopped, terminal_capability_hash, terminal_capability_generation, stopped_start_row, native_task_start_binding, boot_relaunch_owed,
+		exhausted_at, architect_exit_streak, architect_exit_step, end_cause)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''),
 		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
 		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
 		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99)
+		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99, $101, $102, $103, $104::jsonb)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -454,8 +505,10 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		-- short word, which PostgreSQL stores inline, so the same role sent again is the same datum.
 		project = case when claims.project = excluded.project then claims.project else excluded.project end,
 		tree = case when claims.tree = excluded.tree then claims.tree else excluded.tree end,
+		-- The mark says that the claim's own tree was opened again, so it does not follow the claim into another.
+		tree_left = case when claims.tree = excluded.tree then claims.tree_left else false end,
 		issue = case when claims.issue = excluded.issue then claims.issue else excluded.issue end,
-		role = excluded.role, generation = excluded.generation, tree_epoch = excluded.tree_epoch,
+		role = excluded.role, generation = excluded.generation, operator_tree = excluded.operator_tree,
 		session = case when claims.session = excluded.session then claims.session else excluded.session end,
 		session_file = excluded.session_file,
 		locator = excluded.locator, state = excluded.state, failure = excluded.failure,
@@ -522,10 +575,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		death_charged = excluded.death_charged,
 		failure_cause = excluded.failure_cause,
 		failed_at = excluded.failed_at,
+		exhausted_at = excluded.exhausted_at,
 		pending_cause = excluded.pending_cause,
 		leak_check_cause = excluded.leak_check_cause,
 		ended_work = excluded.ended_work,
 		end_kept_task = excluded.end_kept_task,
+		end_cause = excluded.end_cause,
 		release_stopped = excluded.release_stopped,
 		session_run = excluded.session_run,
 		handshake_entry = excluded.handshake_entry,
@@ -539,6 +594,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		session_agent = excluded.session_agent,
 		role_entries = excluded.role_entries,
 		launch_failure_times = excluded.launch_failure_times,
+		architect_exit_streak = excluded.architect_exit_streak,
+		architect_exit_step = excluded.architect_exit_step,
 		readmissions = excluded.readmissions,
 		wake_place = excluded.wake_place,
 		answered_model = excluded.answered_model,
@@ -600,8 +657,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 			then null else claims.activity_next_reminder_at end,
 		updated_at = now()
 		returning claims.over`,
-		string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), int64(c.TreeEpoch),
-		c.Session, c.SessionFile, locator, string(c.State), c.Failure,
+		string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), c.OperatorTree,
+		c.Session, c.SessionFile, locator, storedClaimState(c.State), c.Failure,
 		c.Budgets.LaunchFailures, c.Budgets.Deaths, c.Budgets.PromptFailures, c.Budgets.PromptRetires,
 		c.BootTokenHash, c.CapabilityHash, c.UncertainStreak, c.LastStartRow, int64(c.ServingGeneration), c.GivenEntry, c.ServedEntry,
 		enrollmentID, enrollmentIncarnation,
@@ -624,12 +681,38 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
 		answeredModel, startObligation, c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
-		c.StoppedStartRow, c.NativeTaskStartBinding, c.BootRelaunchOwed, c.BootRelaunchCancelled,
+		c.StoppedStartRow, c.NativeTaskStartBinding, c.BootRelaunchOwed, c.BootRelaunchCancelled, exhaustedAtOf(c),
+		c.ArchitectExitStreak, string(c.ArchitectExitStep), endCause,
 	).Scan(&over)
 	if err != nil {
 		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
 	}
 	return over, nil
+}
+
+// A claim that spent its budget is stored as 'failed' with exhausted_at set, so that a released daemon
+// that knows no 'exhausted' state reads it as the failed claim it was before.
+func storedClaimState(state supervise.ClaimState) string {
+	if state == supervise.StateExhausted {
+		return string(supervise.StateFailed)
+	}
+	return string(state)
+}
+
+func exhaustedAtOf(c supervise.Claim) *time.Time {
+	if c.State != supervise.StateExhausted {
+		return nil
+	}
+	return instant(c.FailedAt)
+}
+
+// A released daemon that fails the claim again writes its own failed_at and leaves exhausted_at as it was, so
+// the mark names the failure it was written with only while the two times agree.
+func claimStateOf(state string, exhaustedAt, failedAt *time.Time) supervise.ClaimState {
+	if state == string(supervise.StateFailed) && exhaustedAt != nil && failedAt != nil && exhaustedAt.Equal(*failedAt) {
+		return supervise.StateExhausted
+	}
+	return supervise.ClaimState(state)
 }
 
 func refusedRow(rule, format string, args ...any) error {
@@ -644,6 +727,7 @@ type int4Column struct {
 func claimInt4Columns(c supervise.Claim) []int4Column {
 	return []int4Column{
 		{"launch_failures", c.Budgets.LaunchFailures},
+		{"architect_exit_streak", c.ArchitectExitStreak},
 		{"deaths", c.Budgets.Deaths},
 		{"prompt_failures", c.Budgets.PromptFailures},
 		{"prompt_retires", c.Budgets.PromptRetires},
@@ -751,17 +835,41 @@ func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]
 	if !errors.As(err, &pgErr) || pgErr.Code != "42703" {
 		return claims, err
 	}
-	var hasBootRelaunch bool
-	if checkErr := tx.QueryRow(ctx, `select exists (
-		select 1 from pg_attribute where attrelid = 'claims'::regclass
-		and attname = 'boot_relaunch_owed' and not attisdropped
-	)`).Scan(&hasBootRelaunch); checkErr != nil {
+	rows, checkErr := tx.Query(ctx, `select attname::text from pg_attribute where attrelid = 'claims'::regclass and not attisdropped`)
+	if checkErr != nil {
 		return nil, errors.Join(err, fmt.Errorf("check the live claims schema: %w", checkErr))
 	}
-	if hasBootRelaunch {
+	stored, checkErr := pgx.CollectRows(rows, pgx.RowTo[string])
+	if checkErr != nil {
+		return nil, errors.Join(err, fmt.Errorf("check the live claims schema: %w", checkErr))
+	}
+	older, missing := claimColumnsStored(stored)
+	if !missing {
 		return nil, err
 	}
-	return read(claimColumnsBeforeBootRelaunch + `, false` + claimFrom)
+	return read(older + claimFrom)
+}
+
+// claimColumnsStored selects a claim from a claims table that lacks some of the newest columns, as
+// the table of an earlier release does until this release's migrations run. missing is false where
+// the table has them all.
+func claimColumnsStored(stored []string) (columns string, missing bool) {
+	operatorTree := claimOperatorTree
+	if !slices.Contains(stored, "operator_tree") {
+		operatorTree, missing = claimOperatorTreeBeforeColumn, true
+	}
+	columns = claimColumnsHead + operatorTree + claimColumnsTail
+	for _, column := range []struct{ name, absent string }{
+		{"boot_relaunch_owed", "false"}, {"exhausted_at", "null::timestamptz"},
+		{"architect_exit_streak", "0"}, {"architect_exit_step", "''"}, {"end_cause", "null::jsonb"},
+	} {
+		if slices.Contains(stored, column.name) {
+			columns += ", c." + column.name
+			continue
+		}
+		columns, missing = columns+", "+column.absent, true
+	}
+	return columns, missing
 }
 
 func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
@@ -1088,21 +1196,90 @@ func RecordClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, sto
 // claim write keeps the greater of the stored mark and its own (upsertClaim), so that a save from a snapshot older
 // than a stop does not lower it; a lift is this write of its own. It lowers only a stored mark no newer than mark,
 // the one the lift read: a stop recorded after it (RecordClaimStartStop, or a later stop's own mark) still holds.
+//
+// A start at or before the stop finished without acting, so a lift queues again the step of an architect that such a
+// start would have brought (QueueStoppedSteps), and the look at the news. The step comes first: its start tells the news.
 func (s *Store) LiftClaimStop(ctx context.Context, token claim.Token, mark int64) error {
-	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `update claims set stopped_start_row = 0
-			where token = $1 and stopped_start_row <> 0 and stopped_start_row <= greatest($2::bigint, 0)`,
-			string(token), mark); err != nil {
+	steps := s.stoppedStepsOf(token)
+	lift := func(ctx context.Context, tx pgx.Tx) error {
+		var issue, tree string
+		err := tx.QueryRow(ctx, `update claims set stopped_start_row = 0
+			where token = $1 and stopped_start_row <> 0 and stopped_start_row <= greatest($2::bigint, 0)
+			returning issue, tree`, string(token), mark).Scan(&issue, &tree)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
 			return fmt.Errorf("lift stop mark %d of claim %s: %w", mark, token, err)
 		}
+		if steps != nil && issue != "" {
+			if err := (*steps)(ctx, tx, issue, token); err != nil {
+				return fmt.Errorf("lift stop mark %d of claim %s: queue the step of %s that the stop cancelled: %w", mark, token, issue, err)
+			}
+		}
+		if queue := s.newsLooks.Load(); queue != nil && tree != "" {
+			if err := (*queue)(ctx, tx, tree); err != nil {
+				return fmt.Errorf("lift stop mark %d of claim %s: queue the look at the news of tree %s: %w", mark, token, tree, err)
+			}
+		}
 		return nil
-	})
+	}
+	if steps != nil {
+		return TransactKept(ctx, s.pool, "lift the stop of an architect", lift)
+	}
+	return Transact(ctx, s.pool, lift)
 }
 
+const claimStopHolds = `select stopped_start_row <> 0 and last_start_row <= greatest(stopped_start_row, 0) from claims where token = $1`
+
+// ClaimStopHolds reads the stored claim as supervise.Claim.StopHolds does.
+func ClaimStopHolds(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
+	return readClaimStopHolds(ctx, tx, token, claimStopHolds)
+}
+
+// KeepClaimStop answers as ClaimStopHolds does, and no write lifts the stop before tx ends.
+func KeepClaimStop(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
+	return readClaimStopHolds(ctx, tx, token, claimStopHolds+" for share")
+}
+
+// ClaimWasGivenRow says whether the claim took a task or a message from that row of the outbox.
+func ClaimWasGivenRow(ctx context.Context, tx pgx.Tx, token claim.Token, row int64) (given bool, err error) {
+	err = tx.QueryRow(ctx, `select $2 = any(delivered_rows) from claims where token = $1`, string(token), row).Scan(&given)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether claim %s was given outbox row %d: %w", token, row, err)
+	}
+	return given, nil
+}
+
+func readClaimStopHolds(ctx context.Context, tx pgx.Tx, token claim.Token, query string) (holds bool, err error) {
+	err = tx.QueryRow(ctx, query, string(token)).Scan(&holds)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether the stop of claim %s holds: %w", token, err)
+	}
+	return holds, nil
+}
+
+const claimStartStop = `select stopped_start_row from claims
+	where token = $1 and stopped_start_row > 0 and stopped_start_row >= $2`
+
 func ClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, start int64) (int64, error) {
+	return readClaimStartStop(ctx, tx, claimStartStop, token, start)
+}
+
+// KeepClaimStartStop answers as ClaimStartStop does, and no write lifts that stop before tx ends.
+func KeepClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, start int64) (int64, error) {
+	return readClaimStartStop(ctx, tx, claimStartStop+" for share", token, start)
+}
+
+func readClaimStartStop(ctx context.Context, tx pgx.Tx, query string, token claim.Token, start int64) (int64, error) {
 	var stop int64
-	err := tx.QueryRow(ctx, `select stopped_start_row from claims
-		where token = $1 and stopped_start_row > 0 and stopped_start_row >= $2`, string(token), start).Scan(&stop)
+	err := tx.QueryRow(ctx, query, string(token), start).Scan(&stop)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
 	}
@@ -1137,7 +1314,12 @@ func (s *Store) claimWhere(ctx context.Context, where string, arg any) (supervis
 }
 
 func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
-	return s.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error { return putDelivery(ctx, tx, token, d) })
+	return s.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.lookOnceTaken(ctx, tx, token, d); err != nil {
+			return err
+		}
+		return putDelivery(ctx, tx, token, d)
+	})
 }
 
 type storedTaskLaunch struct {
@@ -1290,6 +1472,9 @@ func (s *Store) PutClaimAndDeliveryResultTx(ctx context.Context, tx pgx.Tx, c su
 	if stale && replaysPauseStop(ctx, c) {
 		return over, false, nil
 	}
+	if err := s.lookOnceTaken(ctx, tx, c.Token, d); err != nil {
+		return over, false, err
+	}
 	if err := putDelivery(ctx, tx, c.Token, d); err != nil {
 		return false, false, err
 	}
@@ -1308,16 +1493,22 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 		}
 		var assignmentID, phaseName, planTask string
 		var assignmentRevision, issueGeneration, assignmentEntry int64
+		var untaken bool
 		err = tx.QueryRow(ctx,
 			`delete from pending_task_deliveries where claim_token=$1 and delivery_id=$2
-			 returning phase_assignment_id, phase_assignment_revision, generation, phase, plan_task, phase_assignment_entry`,
+			 returning phase_assignment_id, phase_assignment_revision, generation, phase, plan_task, phase_assignment_entry, confirmed_at is null`,
 			string(c.Token), deliveryID,
-		).Scan(&assignmentID, &assignmentRevision, &issueGeneration, &phaseName, &planTask, &assignmentEntry)
+		).Scan(&assignmentID, &assignmentRevision, &issueGeneration, &phaseName, &planTask, &assignmentEntry, &untaken)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fencedRefusal(ctx, tx, c.Token, fmt.Sprintf("retire delivery %s on %s", deliveryID, c.Token))
 		}
 		if err != nil {
 			return fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, err)
+		}
+		if news := s.newsLookOf(c); news != nil && untaken {
+			if err := news(ctx, tx, c.Tree); err != nil {
+				return fmt.Errorf("retire delivery %s on %s: queue the look at the news of tree %s: %w", deliveryID, c.Token, c.Tree, err)
+			}
 		}
 		if completion := c.CompletionWrite; completion.Revision != 0 &&
 			(assignmentID != deliveryID || uint64(completion.Revision) != uint64(assignmentRevision) ||
@@ -1393,7 +1584,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		token, role, state                                   string
 		cause, pendingCause                                  string
 		failedAt                                             *time.Time
-		generation, treeEpoch                                int64
+		generation                                           int64
 		agentResumeGeneration                                int64
 		reviewLaunchGeneration                               int64
 		locator                                              []byte
@@ -1435,7 +1626,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		deathDigest, failureDigest                           []byte
 		outcomes                                             []byte
 		abandoned                                            []byte
-		endedWork                                            []byte
+		endedWork, endCause                                  []byte
 		sessionRun                                           []byte
 		updateOpened, updateTasked                           *time.Time
 		updateSignalled, updateTold                          *time.Time
@@ -1472,8 +1663,9 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		startOwed                                            *time.Time
 		wakePlace, answeredModel                             []byte
 		terminalCapabilityGeneration                         int64
+		exhaustedAt                                          *time.Time
 	)
-	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &treeEpoch, &c.Session,
+	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &c.OperatorTree, &c.Session,
 		&c.SessionFile, &locator, &working, &workingIncarnation,
 		&state, &c.Failure, &c.PodEnd, &cause, &failedAt, &pendingCause, &c.LeakCheckCause,
 		&c.Budgets.LaunchFailures, &c.Budgets.Deaths, &c.Budgets.PromptFailures,
@@ -1504,7 +1696,8 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
 		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &pluginContractFloor,
-		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &c.NativeTaskStartBinding, &c.BootRelaunchOwed)
+		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &c.NativeTaskStartBinding, &c.BootRelaunchOwed, &exhaustedAt,
+		&c.ArchitectExitStreak, &c.ArchitectExitStep, &endCause)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -1544,10 +1737,10 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	if len(c.Readmissions) == 0 {
 		c.Readmissions = nil
 	}
-	c.Token, c.Role, c.State = claim.Token(token), claim.Role(role), supervise.ClaimState(state)
+	c.Token, c.Role, c.State = claim.Token(token), claim.Role(role), claimStateOf(state, exhaustedAt, failedAt)
 	c.FailureCause, c.PendingCause = supervise.FailureCause(cause), supervise.FailureCause(pendingCause)
 	c.FailedAt = orZero(failedAt)
-	c.Generation, c.TreeEpoch, c.ServingGeneration = uint64(generation), uint64(treeEpoch), uint64(servingGeneration)
+	c.Generation, c.ServingGeneration = uint64(generation), uint64(servingGeneration)
 	c.AgentResumeGeneration = uint64(agentResumeGeneration)
 	c.CompletedPhase.Generation, c.CompletedPhase.Phase = uint64(completedGeneration), phase.Phase(completedPhase)
 	c.ReviewLaunchGeneration = uint64(reviewLaunchGeneration)
@@ -1574,6 +1767,11 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	if endedWork != nil {
 		if err := json.Unmarshal(endedWork, &c.EndedWork); err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: decode what its last let-go ended: %w", token, err)
+		}
+	}
+	if endCause != nil {
+		if err := json.Unmarshal(endCause, &c.EndCause); err != nil {
+			return supervise.Claim{}, fmt.Errorf("read claim %s: decode the cause of its last end: %w", token, err)
 		}
 	}
 	if err := json.Unmarshal(sessionRun, &c.SessionRun); err != nil {

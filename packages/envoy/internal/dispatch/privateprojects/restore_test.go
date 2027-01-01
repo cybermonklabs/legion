@@ -17,8 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -713,6 +711,27 @@ func TestAProjectTheRestoredDatabaseDoesNotHaveIsMadeAgainPrivate(t *testing.T) 
 	require.Equal(t, "public", r.visibility(t, "LOST"))
 }
 
+func TestAKeyDeletedByHandOfAProjectThatTheRestoredDatabaseLacksIsWrittenAgain(t *testing.T) {
+	t.Parallel()
+	r := newPublicRig(t)
+	r.restoredBeforeCreated(t)
+	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
+	require.NoError(t, err)
+	require.NoError(t, kv.Delete("LOST"))
+	writer := r.restarted(t)
+	writer.pass(t.Context())
+	r.requireKeys(t, "LOST")
+	const writtenAgain = "dispatch: wrote a project's key in the private-projects bucket again, since its deletion is not Dispatch's and the database does not have the project; the next pass makes the project as a private one"
+	require.Equal(t, []string{writtenAgain + ": LOST"}, r.alerts(t))
+	r.logs = &logtest.Buffer{}
+	writer.Logger = slog.New(slog.NewJSONHandler(r.logs, nil))
+	named := r.value(t, "LOST")
+	writer.pass(t.Context())
+	r.requireMadeAgainOnce(t, firstAdmin)
+	require.Equal(t, named, r.newestRow(t, "LOST"))
+	r.requireFivePassesChangeNothing(t, writer)
+}
+
 func TestTwoProcessesMakeALostProjectAgainOnce(t *testing.T) {
 	r := newPublicRig(t)
 	r.restoredBeforeCreated(t)
@@ -1077,9 +1096,9 @@ func TestUnreadPrivacyMetadataNeverChangesTheProjectsDecision(t *testing.T) {
 			value, err := r.admin.GetLastMsg(stream, testnats.KVSubject(topology.PrivateProjectsBucket, key))
 			require.NoError(t, err)
 			newest, systemEvents := r.newestRow(t, "ONE"), r.dispatchEvents(t, "ONE")
-			unread := bustest.StartUnreadableCopies(t, r.server, topology.PrivateProjectsBucket)
-			unread.FailWhere(func(read bustest.StoredRead) bool {
-				if read.Kind != bustest.LastRead || read.Subject != testnats.KVSubject(topology.PrivateProjectsBucket, key) {
+			unread := envoybustest.StartUnreadableCopies(t, r.server, topology.PrivateProjectsBucket)
+			unread.FailWhere(func(read envoybustest.StoredRead) bool {
+				if read.Kind != envoybustest.LastRead || read.Subject != testnats.KVSubject(topology.PrivateProjectsBucket, key) {
 					return false
 				}
 				current, err := r.admin.GetLastMsg(stream, read.Subject)
@@ -1117,11 +1136,11 @@ func TestUnreadPrivacyMetadataNeverChangesTheProjectsDecision(t *testing.T) {
 				require.Equal(t, before.State.LastSeq, pass.sequence, "pass %d wrote project metadata or the completion marker", i+1)
 				require.Equal(t, failed, pass.state, "pass %d did not report the unread listing", i+1)
 			}
-			require.Contains(t, r.logs.String(), bus.ErrUnreadableSubject.Error())
+			require.Contains(t, r.logs.String(), envoybustest.ErrUnreadableSubject.Error())
 			require.Contains(t, r.logs.String(), key)
 			result, err := writer.sync(t.Context())
-			require.ErrorIs(t, err, bus.ErrUnreadableSubject)
-			var named *bus.UnreadKeysError
+			require.ErrorIs(t, err, envoybustest.ErrUnreadableSubject)
+			var named *envoybustest.UnreadKeysError
 			require.ErrorAs(t, err, &named)
 			require.Equal(t, []string{key}, named.Keys)
 			require.False(t, result.Compared)

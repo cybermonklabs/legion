@@ -10,8 +10,15 @@ import {
 } from "react";
 
 import type { AssembledTree } from "./assemble";
-import { type LiftPlace, type LinePlace, type LinesPage, treeLineStore } from "./tree-line-store";
 import {
+  type LiftPlace,
+  type LinePlace,
+  type LinesPage,
+  type TreeLineStore,
+  treeLineStore,
+} from "./tree-line-store";
+import {
+  type FrozenEdit,
   type Line,
   type LineKind,
   newLineKey,
@@ -31,9 +38,11 @@ export interface TreeLines {
   readonly lines: readonly Line[];
   readonly live: string | null;
   readonly sending: ReadonlySet<string>;
+  readonly store: Pick<TreeLineStore, "snapshot" | "subscribe" | "sync">;
   open(place: LinePlace, kind?: LineKind, respondsTo?: string): string;
   reopen(key: string): void;
   type(key: string, text: string): void;
+  write(line: Line, text: string): void;
   holdDatePicker(key: string, open: boolean): void;
   setNegative(key: string, text: string): void;
   setKind(key: string, kind: LineKind, text: string, place?: LiftPlace): void;
@@ -50,6 +59,7 @@ export function useTreeLines({
   readAt,
   readAgain,
   onCreated,
+  onEdited,
 }: {
   readonly issueKey: string;
   readonly login: string;
@@ -57,6 +67,7 @@ export function useTreeLines({
   readonly readAt: number;
   readonly readAgain: () => void;
   readonly onCreated?: (key: string, stored: StoredNode) => void;
+  readonly onEdited?: (line: Line, edit: FrozenEdit, answer: unknown) => void;
 }): TreeLines {
   const client = useQueryClient();
   const store = treeLineStore(login, issueKey);
@@ -67,7 +78,10 @@ export function useTreeLines({
       .lines.filter((line) =>
         line.stored === undefined
           ? line.create === undefined || saysMore(line, line.create)
-          : line.edit === undefined && line.failed === undefined && unsaved(line)
+          : line.savedText !== undefined &&
+            line.edit === undefined &&
+            line.failed === undefined &&
+            unsaved(line)
       );
     const neverSent = waiting.filter(
       (line) => line.stored === undefined && line.create === undefined && line.failed === undefined
@@ -75,7 +89,16 @@ export function useTreeLines({
     return (neverSent.at(-1) ?? waiting.at(-1))?.key ?? null;
   });
   const datePicker = useRef<string | null>(null);
-  const now: LinesPage = { client, datePicker, live, onCreated, readAgain, readAt, treeNow };
+  const now: LinesPage = {
+    client,
+    datePicker,
+    live,
+    onCreated,
+    onEdited,
+    readAgain,
+    readAt,
+    treeNow,
+  };
   const page = useRef(now);
   page.current = now;
 
@@ -135,6 +158,14 @@ export function useTreeLines({
     [showLive, store]
   );
 
+  const write = useCallback(
+    (line: Line, text: string) => {
+      store.open(line);
+      store.type(line.key, text);
+    },
+    [store]
+  );
+
   return useMemo(
     () => ({
       drop: store.drop,
@@ -149,8 +180,10 @@ export function useTreeLines({
       sending: shown.sending,
       setKind: store.setKind,
       setNegative: store.setNegative,
+      store,
       type: store.type,
+      write,
     }),
-    [holdDatePicker, leave, live, open, remove, reopen, shown, store]
+    [holdDatePicker, leave, live, open, remove, reopen, shown, store, write]
   );
 }

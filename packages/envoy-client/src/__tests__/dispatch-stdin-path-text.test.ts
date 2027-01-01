@@ -329,7 +329,7 @@ describe("a planted spec built from fresh schemas, parsed by the real parser in 
       process.stdout.write(JSON.stringify(cases));
     `;
     const child = Bun.spawnSync([process.execPath, "-e", script], {
-      env: { PATH: process.env.PATH ?? "", ...bunCacheOff },
+      env: { PATH: process.env["PATH"] ?? "", ...bunCacheOff },
       timeout: 30_000,
     });
     expect(child.stderr.toString()).toBe("");
@@ -338,7 +338,7 @@ describe("a planted spec built from fresh schemas, parsed by the real parser in 
       string,
       { parsed: ParsedCommand; reads: string[] }
     >;
-    expect(cases.valid?.parsed).toEqual({
+    expect(cases["valid"]?.parsed).toEqual({
       kind: "call",
       tool: "dispatch_planted",
       args: { shape: { quote: "x" }, tags: ["x"], count: 1 },
@@ -602,12 +602,12 @@ describe("the command against a server that records every request", () => {
   test("prose that mentions a stdin path reaches the server once, in the field of the request that carries it, and the same command with only a stdin path sends nothing, as a separate value and after =", async () => {
     for (const [target, field, argv] of [
       [
-        "POST /api/v1/issues/INFRA-6037/asks",
+        "POST /api/v2/issues/INFRA-6037/asks",
         "question",
         ["ask", "--issue", "INFRA-6037", "--question", prose, "--option", "A", "--option", "B"],
       ],
       [
-        `PATCH /api/v1/asks/${ASK_ID}`,
+        `PATCH /api/v2/asks/${ASK_ID}`,
         "question",
         ["edit-ask", "--ask", ASK_ID, "--question", prose],
       ],
@@ -617,7 +617,7 @@ describe("the command against a server that records every request", () => {
         ["comment", "--issue", "INFRA-6037", "--body", prose],
       ],
       [
-        "POST /api/v1/issues/INFRA-6037/messages",
+        "POST /api/v2/issues/INFRA-6037/messages",
         "body",
         ["message", "--issue", "INFRA-6037", "--body", prose],
       ],

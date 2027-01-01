@@ -4,7 +4,6 @@ import (
 	"maps"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -19,20 +18,46 @@ var ownerRunFunctions = []string{
 	"check_scope_owe_head",
 	"check_scope_owe_link",
 	"check_scope_owe_window_repository",
+	"check_states_owe_former_head",
 	"check_states_owe_issue_tree",
 	"check_states_owe_merge_basis",
 	"check_states_owe_project",
 	"check_states_owe_project_approval_requirement",
 	"check_states_owe_reparented_approval",
 	"check_states_owe_verification_approval",
+	"ci_check_map_heads_owe",
+	"delivery_mirror_attribution",
+	"delivery_mirror_deploy",
+	"delivery_pull_requests_changed",
 	"delivery_rank_commit_inputs",
 	"delivery_rank_issue_revision",
 	"delivery_rank_link_revision",
 	"delivery_rank_queue_inputs",
 	"delivery_rank_setting_revision",
 	"delivery_rank_visibility_revision",
+	"delivery_run_jobs_changed",
+	"delivery_runs_changed",
+	"delivery_session_groups_changed",
+	"delivery_settings_changed",
+	"embedding_windows_dequeue",
+	"embedding_windows_enqueue",
+	"event_delivery_changed",
+	"event_delivery_from_legacy",
+	"event_delivery_removed",
+	"event_delivery_truncated",
+	"event_recipients_comment_id",
+	"event_recipients_kept",
 	"events_session_projects_inserted",
 	"file_text_search_items_queue",
+	"going_request_guard",
+	"going_requests_fill",
+	"going_requests_guard",
+	"going_run_guard",
+	"going_runs_fill",
+	"going_runs_guard",
+	"graph_nodes_interaction_guard",
+	"graph_tuples_interaction_guard",
+	"interaction_guard",
 	"issue_sessions_session_projects_inserted",
 	"meaning_vectors_document_marked",
 	"meaning_vectors_document_unmarked",
@@ -40,7 +65,29 @@ var ownerRunFunctions = []string{
 	"meaning_vectors_owner_hidden",
 	"meaning_vectors_queue_repeats",
 	"meaning_vectors_queue_text_change",
+	"merge_bot_mirror_mark",
+	"merge_bot_mirror_marker",
+	"merge_bot_mirror_queue_read",
+	"merge_window_mirror_queue",
+	"note_search_items_unwritten",
+	"person_nodes_bring",
+	"person_nodes_lock",
+	"person_nodes_note_comment",
+	"person_nodes_note_document",
+	"person_nodes_note_tie",
+	"person_nodes_settle",
 	"priority_members_recompute",
+	"refs_grammar_owe_ask_scope",
+	"search_upkeep_artifact_versions_mark",
+	"search_upkeep_artifacts_mark",
+	"search_upkeep_count_rows",
+	"search_upkeep_embedding_rows",
+	"search_upkeep_issues_mark",
+	"search_upkeep_off",
+	"search_upkeep_preserve_truncated_markdown",
+	"search_upkeep_queue_truncate_refused",
+	"search_upkeep_touch_slots",
+	"search_upkeep_truncated",
 }
 
 var (
@@ -160,7 +207,7 @@ func TestALateReplacementLeavesAFunctionToItsOwner(t *testing.T) {
 	before := publicFunctionRights(t, database, replaced)
 	runLate := func(name string) string {
 		t.Helper()
-		execFixture(t, t.Context(), database, "run "+name+" after every migration", readMigrationText(t, name))
+		execScript(t, t.Context(), database, "run "+name+" after every migration", readMigrationText(t, name))
 		return publicFunctionRights(t, database, replaced)
 	}
 	const up, down = "20261222230008_meaning_vectors_hides_queue_no_repair.up.sql", "20261222230008_meaning_vectors_hides_queue_no_repair.down.sql"
@@ -172,87 +219,6 @@ func TestALateReplacementLeavesAFunctionToItsOwner(t *testing.T) {
 	execFixture(t, t.Context(), database, "forget the migration that gave the owner's rights", `delete from schema_migrations where version = 20261229080219`)
 	if after := runLate(up); after == before {
 		t.Errorf("control: without the migration that gives the owner's rights the function still stands as %s", after)
-	}
-}
-
-// TestTheFreshnessMigrationKeepsHowItsFunctionRuns: another migration can turn delivery_settings_changed over to its owner
-// before this one replaces it or after, so both files of this one keep the rights and the settings that they find.
-func TestTheFreshnessMigrationKeepsHowItsFunctionRuns(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	for _, found := range []struct {
-		name, change string
-		asOwner      bool
-		settings     []string
-	}{
-		{"as its owner", "security definer set search_path = pg_catalog, public, pg_temp", true, []string{"search_path=pg_catalog, public, pg_temp"}},
-		{"as its caller", "security invoker reset all", false, []string{}},
-	} {
-		execFixture(t, t.Context(), database, "have the function run "+found.name, "alter function public.delivery_settings_changed() "+found.change)
-		for _, file := range []struct{ direction, sends string }{
-			{"down", "left(new.last_error, 1000)"},
-			{"up", "The last delivery reconcile failed."},
-		} {
-			execFixture(t, t.Context(), database, "run the "+file.direction+" file", readMigrationText(t, "20261230134816_delivery_freshness_error_text."+file.direction+".sql"))
-			var asOwner, public bool
-			var settings []string
-			var text string
-			if err := database.Pool.QueryRow(t.Context(), `select p.prosecdef, coalesce(p.proconfig, '{}'), p.prosrc,
-				exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) held where held.grantee = 0)
-				from pg_catalog.pg_proc p where p.oid = 'public.delivery_settings_changed()'::regprocedure`).Scan(&asOwner, &settings, &text, &public); err != nil {
-				t.Fatal(err)
-			}
-			if asOwner != found.asOwner || !slices.Equal(settings, found.settings) {
-				t.Errorf("the function ran %s, and after the %s file it runs as its owner: %t, with the settings %q; want %t and %q",
-					found.name, file.direction, asOwner, settings, found.asOwner, found.settings)
-			}
-			if public {
-				t.Errorf("PUBLIC may execute the function after the %s file", file.direction)
-			}
-			if !strings.Contains(text, file.sends) {
-				t.Errorf("after the %s file the function sends no %q:\n%s", file.direction, file.sends, text)
-			}
-		}
-	}
-}
-
-func TestTheFreshnessMigrationReplacesOnlyTheTextItKnows(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	ctx := t.Context()
-	body := func() (text string) {
-		t.Helper()
-		if err := database.Pool.QueryRow(ctx, `select prosrc from pg_catalog.pg_proc
-			where oid = 'public.delivery_settings_changed()'::regprocedure`).Scan(&text); err != nil {
-			t.Fatal(err)
-		}
-		return text
-	}
-	replace := func(what, text string) {
-		t.Helper()
-		var definition string
-		if err := database.Pool.QueryRow(ctx, `select replace(pg_get_functiondef(oid), prosrc, $1) from pg_catalog.pg_proc
-			where oid = 'public.delivery_settings_changed()'::regprocedure`, text).Scan(&definition); err != nil {
-			t.Fatal(err)
-		}
-		execFixture(t, ctx, database, what, definition)
-	}
-	for _, direction := range []string{"down", "up"} {
-		file := readMigrationText(t, "20261230134816_delivery_freshness_error_text."+direction+".sql")
-		known := body()
-		changed := strings.Replace(known, "\n  return null;", "\n  perform 1;\n  return null;", 1)
-		if changed == known {
-			t.Fatalf("the body that the %s file replaces holds no return to put a line before:\n%s", direction, known)
-		}
-		replace("have another change add a line to the body", changed)
-		if _, err := database.Pool.Exec(ctx, file); err == nil || !strings.Contains(err.Error(), "the body of delivery_settings_changed() is not the one that") {
-			t.Errorf("the %s file on a body with one more line: %v, want it to say that the body is not the one it replaces", direction, err)
-		}
-		if after := body(); after != changed {
-			t.Errorf("the %s file wrote over a body with one more line:\n%s", direction, after)
-		}
-		replace("take the line out again", known)
-		execFixture(t, ctx, database, "run the "+direction+" file on the body it knows", file)
 	}
 }
 

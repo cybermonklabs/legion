@@ -49,6 +49,7 @@ type twoTreeBuild struct {
 	Entries        string              `json:"entries"`
 	SourceEvidence string              `json:"sourceEvidence"`
 	SeedSources    *twoTreeSeedSources `json:"seedSources,omitempty"`
+	Plugins        string              `json:"plugins,omitempty"`
 	Digests        map[string]string   `json:"digests"`
 }
 
@@ -256,6 +257,7 @@ type twoTreeHarness struct {
 	t                              *testing.T
 	cfg                            config.Config
 	home, profile, proxy, ca, work string
+	configChecked                  string
 	process                        *exec.Cmd
 	exited                         chan struct{}
 	logs                           *syncBuffer
@@ -415,14 +417,18 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		env = append(env, "LEGION_CLAUDE_PATH="+h.claudeLauncher, "LEGION_BUN_PATH="+h.claude.Bun,
 			"LEGION_CLAUDE_PLUGIN_DIR="+filepath.Join(h.work, "claude-active"))
 	}
-	check := exec.CommandContext(testwait.Context(h.t), path, "config", "check", "--config", cfg)
-	check.Dir, check.Env = h.home, env
-	check.ExtraFiles = []*os.File{h.socket}
-	checked, err := check.CombinedOutput()
-	if err != nil {
-		h.t.Fatalf("config-check: %s refused the harness's legion.yaml: %v\n%s", server.Commit, err, checked)
+	// The daemon judges its config at each start. This check only names the program that refuses it.
+	if checked := server.Digests["legion"]; h.configChecked != checked {
+		h.configChecked = checked
+		check := exec.CommandContext(testwait.Context(h.t), path, "config", "check", "--config", cfg)
+		check.Dir, check.Env = h.home, env
+		check.ExtraFiles = []*os.File{h.socket}
+		output, err := check.CombinedOutput()
+		if err != nil {
+			h.t.Fatalf("config-check: %s refused the harness's legion.yaml: %v\n%s", server.Commit, err, output)
+		}
+		h.observe("config-check", map[string]any{"commit": server.Commit, "output": string(output)})
 	}
-	h.observe("config-check", map[string]any{"commit": server.Commit, "output": string(checked)})
 	cmd := exec.Command(daemonPath, "start", "--config", cfg)
 	cmd.Dir, cmd.Env = h.home, env
 	cmd.ExtraFiles = []*os.File{h.socket}

@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,7 +22,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -30,18 +34,48 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// TestTaskWorkflowImportContinuesAReleasedWriterLive imports the work the legion-v34.1.0 writer left.
 func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
+	runTaskWorkflowImport(t, taskWorkflowImportInput(t, "legion-v34.1.0"), taskImportAnyTurn)
+}
+
+// TestTaskWorkflowImportContinuesAnOpenTurnLive imports the work the legion-v35.2.2 writer left
+// while its implementer's turn is still open.
+func TestTaskWorkflowImportContinuesAnOpenTurnLive(t *testing.T) {
+	runTaskWorkflowImport(t, taskWorkflowImportInput(t, "legion-v35.2.2"), taskImportOpenTurn)
+}
+
+// TestTaskWorkflowImportContinuesAnIdleImplementerLive imports the work the legion-v35.2.2 writer
+// left while its implementer is idle between two turns.
+func TestTaskWorkflowImportContinuesAnIdleImplementerLive(t *testing.T) {
+	runTaskWorkflowImport(t, taskWorkflowImportInput(t, "legion-v35.2.2"), taskImportIdleTurn)
+}
+
+type taskImportTurn int
+
+const (
+	taskImportAnyTurn taskImportTurn = iota
+	taskImportOpenTurn
+	taskImportIdleTurn
+)
+
+func taskWorkflowImportInput(t *testing.T, release string) *twoTreeInputs {
+	t.Helper()
 	const setup = "scripts/e2e/composed-workflows.sh --cases upgrade --seed writers"
 	if os.Getenv("LEGION_E2E_TASK_UPGRADE") != "1" {
 		t.Skip(setup + " supplies exact earlier writer binaries and live services")
 	}
 	fixtureenv.Live(t)
 	requireHandoffReportInputs(t, setup, "LEGION_E2E_TWO_TREE_INPUT", liveOmpPathEnv, liveNATSURLEnv, "LEGION_TEST_PG_DSN",
-		"LEGION_E2E_PREBUILT_ENVOY", "LEGION_E2E_TASK_UPGRADE_DISPATCH")
+		"LEGION_E2E_PREBUILT_ENVOY", "LEGION_E2E_TASK_UPGRADE_DISPATCH", coveredMigrationsDispatchEnv)
 	input := loadTwoTreeInputs(t)
+	if input.Server.Ref != release {
+		t.Fatalf("this import needs the %s writer, and the driver run supplies %s", release, input.Server.Ref)
+	}
 	switch input.Server.Ref {
 	case "legion-v34.1.0":
 		if input.Server.Commit != "6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865" || input.Server.Tree != "60d69bceeb87b719c7974917acf60bf62518b3a8" {
@@ -57,22 +91,63 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	if input.Server.Commit == input.Client.Commit || input.Old != nil || input.ViaSupport || input.Controls["twoTree"] != "" || input.Controls["rollback"] != "" {
 		t.Fatal("this case needs the pinned earlier writer and a separate candidate")
 	}
-	if input.Server.Ref == "legion-v35.2.2" {
-		t.Run("open_turn", func(t *testing.T) {
-			runTaskWorkflowImport(t, input, true)
-		})
-		return
-	}
-	runTaskWorkflowImport(t, input, false)
+	return input
 }
 
-func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool) {
+func readRateLaneLive(t *testing.T, js jetstream.JetStream) {
+	t.Helper()
+	if _, err := js.CreateConsumer(t.Context(), githubrateevents.Stream, jetstream.ConsumerConfig{
+		Durable: githubrateevents.ClickHouseDurable, FilterSubjects: []string{rateLane}, AckPolicy: jetstream.AckExplicitPolicy,
+	}); err != nil {
+		t.Fatalf("declare ClickHouse's durable on %s: %v", githubrateevents.Stream, err)
+	}
+}
+
+const coveredMigrationsDispatchEnv = "LEGION_E2E_COVERED_MIGRATIONS_DISPATCH"
+
+// runCoveredRelease runs the last Dispatch release that holds the migrations the newest baseline covers on d's database,
+// until that release has copied the delivery state of the older events. The candidate refuses a database that lacks
+// either. It leaves d stopped, with its own executable.
+func runCoveredRelease(t *testing.T, d *scratchDispatch) {
+	t.Helper()
+	candidate := d.binary
+	d.binary = os.Getenv(coveredMigrationsDispatchEnv)
+	d.start()
+	conn, err := pgx.Connect(t.Context(), d.database)
+	if err != nil {
+		t.Fatalf("connect to the database of the last release that holds the covered migrations: %v", err)
+	}
+	defer conn.Close(context.Background())
+	testwait.Until(t, "the last release that holds the covered migrations to copy the delivery state", func() (struct{}, bool) {
+		var seeded bool
+		if err := conn.QueryRow(t.Context(), `select seeded from event_delivery_rollout`).Scan(&seeded); err != nil {
+			t.Fatalf("read whether the delivery state is copied: %v", err)
+		}
+		return struct{}{}, seeded
+	})
+	if !d.stop() {
+		t.Fatal("the last release that holds the covered migrations did not stop")
+	}
+	d.binary = candidate
+}
+
+func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTurn) {
 	t.Helper()
 	writerInput := *input
 	writerInput.Old = &writerInput.Server
 	r := newLateCompletionLive(t, runtime.BackendOmp, &writerInput, "task-import", "")
+	readRateLaneLive(t, r.js)
 	worker := r.token(claim.RoleImplementer)
 	tester := r.token(claim.RoleTester)
+	keepTurnOpen, idleBetweenTurns := turn == taskImportOpenTurn, turn == taskImportIdleTurn
+	const originalLaunch = 1
+	assertUnchangedLaunch := func(at string, current api.OperatorClaim) {
+		t.Helper()
+		if current.Generation != originalLaunch {
+			t.Fatalf("%s: original implementer relaunched at generation %d in state %s (in turn %t), want launch %d",
+				at, current.Generation, current.State, current.InTurn, originalLaunch)
+		}
+	}
 	var continuation *paneCall
 	if keepTurnOpen {
 		// Hold the model's next response so staging the report does not end the worker's turn.
@@ -106,6 +181,12 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 	}
 	wantPlacement, checkoutHead := retainedWriterPlacement(t, r, run, originalWorkspace)
 	out := filepath.Dir(os.Getenv("LEGION_E2E_TWO_TREE_INPUT"))
+	if idleBetweenTurns {
+		out = filepath.Join(out, "idle_between_turns")
+		if err := os.MkdirAll(out, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	writeTaskImportEvidence(t, out, "task-import-original-open-launch.json", map[string]any{
 		"issue": r.key, "writer": input.Server.Commit, "attempt": run, "session": original.Session,
 		"launch": original.Claim.Generation, "workerPID": original.HostPID, "workspace": originalWorkspace,
@@ -240,6 +321,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 	if !r.dispatch.stop() {
 		t.Fatal("the earlier Dispatch writer did not stop before changing to the candidate binary")
 	}
+	runCoveredRelease(t, r.dispatch.scratchDispatch)
 	r.dispatch.binary = candidateDispatch
 	r.dispatch.env = append(r.dispatch.env,
 		"DISPATCH_GITHUB_API_BASE="+github,
@@ -310,6 +392,20 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 		where issue = $1 and kind = 'step' and role = 'tester'`, r.key).Scan(&positionalStarts); err != nil || positionalStarts != 0 {
 		t.Fatalf("the changed Dispatch head caused %d positional tester starts during the blocked import: %v", positionalStarts, err)
 	}
+	turnEnds := func() int {
+		count := 0
+		for _, record := range daemonMessages(t, h.logs.String(), "supervise: a turn ended") {
+			_, reported := record["sequence"]
+			if record["claim"] == string(worker) && !reported && record["endRead"] != false {
+				count++
+			}
+		}
+		return count
+	}
+	var endedBeforeReport int
+	if idleBetweenTurns {
+		endedBeforeReport = turnEnds()
+	}
 	r.implementerCall.release()
 	if result := r.implementerCall.awaitResult(t, time.Minute); result.isError {
 		t.Fatalf("the original worker could not retain its report: %s", result.text)
@@ -319,6 +415,13 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 		r.await("the original implementer's turn to stay open after staging the report", time.Minute, func() bool {
 			return r.claim(worker).InTurn
 		})
+	} else if idleBetweenTurns {
+		r.await("the supervisor to observe the original implementer's turn end and retire its prompt", time.Minute, func() bool {
+			current := r.claim(worker)
+			assertUnchangedLaunch("while waiting for the turn to end", current)
+			return turnEnds() > endedBeforeReport && current.Pending == nil && claimHeldIn(current, supervise.StateIdle, nil)
+		})
+		t.Log("the original implementer is idle before the daemon restarts")
 	}
 	staged, err := store.ReadTaskWorkflowReports(t.Context(), r.st.Pool(), r.key)
 	if err != nil || len(staged) != 1 || staged[0].Attempt != run || staged[0].Session != original.Session || staged[0].Launch != original.Claim.Generation {
@@ -341,7 +444,9 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 	if attempt.Report != nil || startedTester() {
 		t.Fatalf("the committed import did work before applying the original writer's report: %+v", committed.Attempts)
 	}
-	if keepTurnOpen && !r.claim(worker).InTurn {
+	current := r.claim(worker)
+	assertUnchangedLaunch("after committing the import", current)
+	if keepTurnOpen && !current.InTurn {
 		t.Fatal("the original implementer's turn ended before import committed")
 	}
 	if current := h.pane(worker); !sameRollbackPane(original, current) || taskImportWorkspace(t, current) != originalWorkspace {
@@ -401,6 +506,11 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 	standing, open, err := r.st.OpenPause(t.Context(), r.cfg.Project)
 	if err != nil || !open || standing.ID != paused.ID || startedTester() {
 		t.Fatalf("the original project pause did not hold across the two candidate boots: %+v, %t, %v", standing, open, err)
+	}
+	for _, current := range r.d.claims() {
+		if current.Token == worker {
+			assertUnchangedLaunch("after recovering the report receipt", current)
+		}
 	}
 	heldWorkspace, err := os.Stat(originalWorkspace)
 	if err != nil || !os.SameFile(workspaceIdentity, heldWorkspace) {

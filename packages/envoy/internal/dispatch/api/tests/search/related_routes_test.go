@@ -15,8 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -43,7 +44,7 @@ func expectNothingWritten(t *testing.T, database *store.Store, before map[string
 	}
 }
 
-func TestRelatedRouteGetWithATitleFindsTheRareWordMatchAndWritesNothing(t *testing.T) {
+func TestRelatedRouteWithATitleFindsTheRareWordMatchAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	apitest.CreateSuggestionProject(t, handler, "RGET")
@@ -53,7 +54,7 @@ func TestRelatedRouteGetWithATitleFindsTheRareWordMatchAndWritesNothing(t *testi
 	target := apitest.CreateSearchIssue(t, handler, "RGET", "Dashboard ledger for zymurgy batches", "")
 	before := relatedWrites(t, database)
 
-	suggestions := apitest.GetRelated(t, handler, "RGET", url.Values{"title": {"Zymurgy ledger totals are wrong on the dashboard"}})
+	suggestions := apitest.RelatedSearch(t, handler, "RGET", map[string]any{"title": "Zymurgy ledger totals are wrong on the dashboard"})
 	if suggestions.Outcome != "found" || !slices.Equal(apitest.RelatedOwners(suggestions), []string{target}) {
 		t.Fatalf("suggestions = %+v, want %s alone, found", suggestions, target)
 	}
@@ -83,10 +84,10 @@ func TestRelatedSuggestionPreservesANowPrivatePlanBinding(t *testing.T) {
 	testserver.RefreshTermStats(t, rig.Database, apitest.BrokerTestProject)
 
 	producerPath := "/api/v1/issues/" + producer
-	path := "/api/v1/projects/" + apitest.BrokerTestProject + "/related?title=orrery&keywords_only=true"
+	path := "/api/v2/projects/" + apitest.BrokerTestProject + "/related-searches"
 	check := func(t *testing.T, token string, seesPrivate bool) {
 		t.Helper()
-		request := rig.Caller.Presenting(t, http.MethodGet, path, token, nil)
+		request := rig.Caller.Presenting(t, http.MethodPost, path, token, map[string]any{"title": "orrery", "keywords_only": true})
 		request.Header.Set("Dispatch-Trees", "1")
 		response := rig.Serve(request)
 		apitest.RequireTaken(t, "find the public plan by its prose", response, http.StatusOK)
@@ -94,7 +95,7 @@ func TestRelatedSuggestionPreservesANowPrivatePlanBinding(t *testing.T) {
 		i := slices.IndexFunc(answer.Related, func(item displaymodel.WriteSuggestion) bool {
 			return item.Kind == "document" && item.ID == plan.ID && item.Owner.Key == consumer
 		})
-		if answer.Outcome != core.RelatedFoundForTest || answer.Search != core.RelatedKeywordsOnlyForTest || i < 0 {
+		if answer.Outcome != searchkit.RelatedFoundForTest || answer.Search != searchkit.RelatedKeywordsOnlyForTest || i < 0 {
 			t.Fatalf("related check did not find public plan %s by its prose: %s", plan.ID, response.Body)
 		}
 		item := answer.Related[i]
@@ -151,13 +152,6 @@ func TestRelatedRoutePostChecksALongSpec(t *testing.T) {
 		t.Fatalf("suggestions = %+v, want %s alone, its spec holding the words at the long text's end", suggestions, target)
 	}
 	expectNothingWritten(t, database, before)
-
-	tooLong := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/RPOST/related?"+url.Values{
-		"title": {"Quarterly notes"}, "text": {spec},
-	}.Encode(), nil, "alice")
-	if tooLong.Code != http.StatusBadRequest || !strings.Contains(tooLong.Body.String(), `"code":"CAP_EXCEEDED"`) {
-		t.Fatalf("GET of the long spec: status=%d body=%s, want 400 CAP_EXCEEDED", tooLong.Code, tooLong.Body.String())
-	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -172,12 +166,12 @@ func TestRelatedRouteExcludeIssueLeavesItsOwnItemsOut(t *testing.T) {
 	elsewhere := apitest.CreateSearchIssue(t, handler, "ROTHER", "Unrelated", "")
 	before := relatedWrites(t, database)
 
-	params := url.Values{"title": {"Zymurgy ledger"}}
-	if owners := apitest.RelatedOwners(apitest.GetRelated(t, handler, "REXCL", params)); !slices.Contains(owners, excluded) {
+	check := map[string]any{"title": "Zymurgy ledger"}
+	if owners := apitest.RelatedOwners(apitest.RelatedSearch(t, handler, "REXCL", check)); !slices.Contains(owners, excluded) {
 		t.Fatalf("related owners without exclude_issue = %v, want %s among them", owners, excluded)
 	}
-	params.Set("exclude_issue", excluded)
-	suggestions := apitest.GetRelated(t, handler, "REXCL", params)
+	check["exclude_issue"] = excluded
+	suggestions := apitest.RelatedSearch(t, handler, "REXCL", check)
 	for _, item := range suggestions.Related {
 		if item.Owner.Key == excluded || item.ID == excluded {
 			t.Fatalf("related = %+v, want nothing of %s", suggestions.Related, excluded)
@@ -189,9 +183,9 @@ func TestRelatedRouteExcludeIssueLeavesItsOwnItemsOut(t *testing.T) {
 	expectNothingWritten(t, database, before)
 
 	for _, key := range []string{elsewhere, "REXCL-99", "not-a-key"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/REXCL/related?"+url.Values{
-			"title": {"Zymurgy ledger"}, "exclude_issue": {key},
-		}.Encode(), nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/REXCL/related", map[string]any{
+			"title": "Zymurgy ledger", "exclude_issue": key,
+		}, "alice")
 		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"EXCLUDE_ISSUE_INPUT"`) {
 			t.Fatalf("exclude_issue %s: status=%d body=%s, want 400 EXCLUDE_ISSUE_INPUT", key, response.Code, response.Body.String())
 		}
@@ -212,13 +206,13 @@ func TestRelatedRouteKeywordsOnlySkipsMeaning(t *testing.T) {
 	apitest.ProcessAllPending(t, database, embedder)
 	before := relatedWrites(t, database)
 
-	if meaning := apitest.GetRelated(t, handler, "RKEY", url.Values{"title": {text}}); meaning.Search != "meaning_and_keywords" {
+	if meaning := apitest.RelatedSearch(t, handler, "RKEY", map[string]any{"title": text}); meaning.Search != "meaning_and_keywords" {
 		t.Fatalf("suggestions without keywords_only = %+v, want the meaning search to answer", meaning)
 	}
 	embedder.CallsMu.Lock()
 	calls := embedder.Calls
 	embedder.CallsMu.Unlock()
-	suggestions := apitest.GetRelated(t, handler, "RKEY", url.Values{"title": {text}, "keywords_only": {"true"}})
+	suggestions := apitest.RelatedSearch(t, handler, "RKEY", map[string]any{"title": text, "keywords_only": true})
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" || suggestions.SearchNote != "keywords only was asked for" ||
 		!slices.Contains(apitest.RelatedOwners(suggestions), key) {
 		t.Fatalf("suggestions = %+v, want %s found by keywords only, as asked", suggestions, key)
@@ -229,42 +223,33 @@ func TestRelatedRouteKeywordsOnlySkipsMeaning(t *testing.T) {
 		t.Fatalf("the embedder was called %d times for a keywords-only check, want none", embedder.Calls-calls)
 	}
 	expectNothingWritten(t, database, before)
-
-	bad := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/RKEY/related?title=x&keywords_only=yes", nil, "alice")
-	if bad.Code != http.StatusBadRequest || !strings.Contains(bad.Body.String(), `"code":"INVALID_QUERY"`) {
-		t.Fatalf("keywords_only=yes: status=%d body=%s, want 400 INVALID_QUERY", bad.Code, bad.Body.String())
-	}
 }
 
 // If this test fails because it is brittle, delete it.
-func TestRelatedRouteBareGetIsNotMadeAndAnUnknownProjectIs404(t *testing.T) {
+func TestRelatedRouteBlankTextIsNotMadeAndAnUnknownProjectIs404(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	apitest.CreateSuggestionProject(t, handler, "RBARE")
 	apitest.CreateSearchIssue(t, handler, "RBARE", "Zymurgy ledger drifts", "")
 	before := relatedWrites(t, database)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/RBARE/related", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/RBARE/related-searches", map[string]any{"title": ""}, "alice")
 	if response.Code != http.StatusOK {
-		t.Fatalf("bare GET: status=%d body=%s", response.Code, response.Body.String())
+		t.Fatalf("a blank check: status=%d body=%s", response.Code, response.Body.String())
 	}
 	if body := response.Body.String(); !strings.Contains(body, `"related":[]`) {
-		t.Fatalf("bare GET body = %s, want related as an empty array", body)
+		t.Fatalf("a blank check's body = %s, want related as an empty array", body)
 	}
 	suggestions := apitest.DecodeBody[apitest.TestSuggestions](t, response)
 	if suggestions.Outcome != "not_made" || suggestions.Missing != "the text holds no word to search for" || suggestions.Search != "" {
-		t.Fatalf("bare GET = %+v, want not made for a blank text", suggestions)
+		t.Fatalf("a blank check = %+v, want not made for a blank text", suggestions)
 	}
 	expectNothingWritten(t, database, before)
 
-	for _, method := range []string{http.MethodGet, http.MethodPost} {
-		var body any
-		if method == http.MethodPost {
-			body = map[string]string{"title": "Zymurgy"}
-		}
-		missing := apitest.DispatchRequest(t, handler, method, "/api/v1/projects/NOPE/related?title=Zymurgy", body, "alice")
+	for _, target := range []string{"/api/v1/projects/NOPE/related", "/api/v2/projects/NOPE/related-searches"} {
+		missing := apitest.DispatchRequest(t, handler, http.MethodPost, target, map[string]string{"title": "Zymurgy"}, "alice")
 		if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"PROJECT_NOT_FOUND"`) {
-			t.Fatalf("%s related of an unknown project: status=%d body=%s, want 404 PROJECT_NOT_FOUND", method, missing.Code, missing.Body.String())
+			t.Fatalf("%s of an unknown project: status=%d body=%s, want 404 PROJECT_NOT_FOUND", target, missing.Code, missing.Body.String())
 		}
 	}
 }
@@ -295,7 +280,7 @@ func seedRelatedChecks(t *testing.T, database *store.Store, askID string, checks
 				 outcome, search, reason, keyword_ms, total_ms)
 			values ($1, $2, $3, $4, $5, $6, 'user', 'alice', $7, $8, $9, $10, $11)
 		`, check.at, check.project, check.kind, check.issue, ask, block, check.outcome,
-			core.NullableTextForTest(check.search), core.NullableTextForTest(check.reason), check.keywordMS, check.totalMS); err != nil {
+			searchkit.NullableTextForTest(check.search), searchkit.NullableTextForTest(check.reason), check.keywordMS, check.totalMS); err != nil {
 			t.Fatalf("seed related_checks %+v: %v", check, err)
 		}
 	}
@@ -434,10 +419,10 @@ func TestRelatedItemsListOpenIssuesBeforeAnyOtherItem(t *testing.T) {
 		t.Fatalf("open the document ask: status=%d body=%s", ask.Code, ask.Body.String())
 	}
 
-	suggestions := apitest.GetRelated(t, handler, "RORDER", url.Values{"title": {"The " + subject}})
+	suggestions := apitest.RelatedSearch(t, handler, "RORDER", map[string]any{"title": "The " + subject})
 	owners := apitest.RelatedOwners(suggestions)
-	if len(owners) != core.SuggestionRelatedCountForTest {
-		t.Fatalf("related owners = %v, want %d of them", owners, core.SuggestionRelatedCountForTest)
+	if len(owners) != searchkit.SuggestionRelatedCountForTest {
+		t.Fatalf("related owners = %v, want %d of them", owners, searchkit.SuggestionRelatedCountForTest)
 	}
 	for _, key := range []string{byTitle, bySpec, byComment} {
 		if !slices.Contains(owners, key) {
@@ -465,18 +450,18 @@ func TestRelatedRouteExcludeIssuesLeavesEveryNamedIssueOut(t *testing.T) {
 	keeper := apitest.CreateSearchIssue(t, handler, "REXCLS", "The "+subject+" at the quarter", "")
 	before := relatedWrites(t, database)
 
-	params := url.Values{"title": {"The " + subject}}
-	if owners := apitest.RelatedOwners(apitest.GetRelated(t, handler, "REXCLS", params)); len(owners) != 3 {
+	check := map[string]any{"title": "The " + subject}
+	if owners := apitest.RelatedOwners(apitest.RelatedSearch(t, handler, "REXCLS", check)); len(owners) != 3 {
 		t.Fatalf("related owners without an exclusion = %v, want all three", owners)
 	}
-	params["exclude_issues"] = []string{parent, child}
-	suggestions := apitest.GetRelated(t, handler, "REXCLS", params)
+	check["exclude_issues"] = []string{parent, child}
+	suggestions := apitest.RelatedSearch(t, handler, "REXCLS", check)
 	if owners := apitest.RelatedOwners(suggestions); !slices.Equal(owners, []string{keeper}) {
 		t.Fatalf("related owners = %v, want only %s", owners, keeper)
 	}
 	expectNothingWritten(t, database, before)
 
-	single := apitest.GetRelated(t, handler, "REXCLS", url.Values{"title": {"The " + subject}, "exclude_issue": {parent}})
+	single := apitest.RelatedSearch(t, handler, "REXCLS", map[string]any{"title": "The " + subject, "exclude_issue": parent})
 	if owners := apitest.RelatedOwners(single); slices.Contains(owners, parent) {
 		t.Fatalf("related owners = %v, want nothing of %s", owners, parent)
 	}
@@ -490,7 +475,7 @@ func TestRelatedRouteExcludeIssuesLeavesEveryNamedIssueOut(t *testing.T) {
 	if owners := apitest.RelatedOwners(apitest.DecodeBody[apitest.TestSuggestions](t, body)); !slices.Equal(owners, []string{keeper}) {
 		t.Fatalf("POST related owners = %v, want only %s", owners, keeper)
 	}
-	tooMany := make([]string, apiMoveSearch.RelatedExcludeLimitForTest+1)
+	tooMany := make([]string, search.RelatedExcludeLimitForTest+1)
 	for index := range tooMany {
 		tooMany[index] = keeper
 	}
@@ -512,8 +497,8 @@ func TestRelatedRouteExcludedIssuesLeaveTheSearchWindowNotJustItsResults(t *test
 	const keeperWord = "zymurgy"
 	keeper := apitest.CreateSearchIssue(t, handler, "RWIN", "Ledger totals in "+keeperWord, "")
 	words := []string{keeperWord}
-	excluded := make([]string, 0, core.SuggestionSearchDepthForTest+1)
-	for index := range core.SuggestionSearchDepthForTest + 1 {
+	excluded := make([]string, 0, searchkit.SuggestionSearchDepthForTest+1)
+	for index := range searchkit.SuggestionSearchDepthForTest + 1 {
 		first, second := fmt.Sprintf("quo%cvex", 'a'+index), fmt.Sprintf("pli%czor", 'a'+index)
 		words = append(words, first, second)
 		excluded = append(excluded, apitest.CreateSearchIssue(t, handler, "RWIN",
@@ -521,13 +506,13 @@ func TestRelatedRouteExcludedIssuesLeaveTheSearchWindowNotJustItsResults(t *test
 	}
 	before := relatedWrites(t, database)
 
-	params := url.Values{"title": {"Ledger totals in " + strings.Join(words, " ")}}
-	if owners := apitest.RelatedOwners(apitest.GetRelated(t, handler, "RWIN", params)); slices.Contains(owners, keeper) {
+	check := map[string]any{"title": "Ledger totals in " + strings.Join(words, " ")}
+	if owners := apitest.RelatedOwners(apitest.RelatedSearch(t, handler, "RWIN", check)); slices.Contains(owners, keeper) {
 		t.Fatalf("related owners without an exclusion = %v, want %s below the window the %d excluded issues fill",
 			owners, keeper, len(excluded))
 	}
-	params["exclude_issues"] = excluded
-	suggestions := apitest.GetRelated(t, handler, "RWIN", params)
+	check["exclude_issues"] = excluded
+	suggestions := apitest.RelatedSearch(t, handler, "RWIN", check)
 	if suggestions.Outcome != "found" || !slices.Equal(apitest.RelatedOwners(suggestions), []string{keeper}) {
 		t.Fatalf("suggestions = %+v, want %s alone, found: the excluded issues leave the window rather than its results",
 			suggestions, keeper)

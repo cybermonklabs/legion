@@ -39,6 +39,7 @@ func endQueuedSession(m *Machine, ctx context.Context, ev Event) error {
 
 func endSession(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestEnd)
+	m.askEnd(askedEnd(request))
 	if endFenced(m.claim, request) || m.endNamesAnotherStart(request) {
 		return nil
 	}
@@ -50,7 +51,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		}
 	}
 	reason := request.Reason
-	cutShort := m.startCutShort()
+	cutShort := m.endCutStartShort(request)
 	if m.pauseEnded(request) && !cutShort {
 		m.log.Info("supervise: the pause this end names has ended; nothing is ended", "pause", request.Pause, "reason", reason)
 		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, ErrPauseEnded)
@@ -102,13 +103,20 @@ func (m *Machine) cutShortEndFailed(request RequestEnd, cutShort bool, err error
 	if !cutShort {
 		return err
 	}
+	m.arm(TimerPause, m.deps.Timeouts.Probe, "")
+	if m.claim.State == StateQueued {
+		if m.owedWrite != nil {
+			m.log.Warn("supervise: the write of the end of the start it cut short failed; the claim's next decision, at the probe interval at the latest, writes the end again",
+				"pause", request.Pause, "retry", m.deps.Timeouts.Probe, "error", err)
+		}
+		return err
+	}
 	if m.launchRecordsNoProcess() {
 		m.startMu.Lock()
 		m.startStopped = true
 		m.startMu.Unlock()
 	}
 	m.cutShortEnd = &request
-	m.arm(TimerPause, m.deps.Timeouts.Probe, "")
 	m.log.Warn("supervise: the end of the start it cut short failed; the claim's next decision, at the probe interval at the latest, ends it again",
 		"pause", request.Pause, "state", m.claim.State, "retry", m.deps.Timeouts.Probe, "error", err)
 	return err
@@ -117,7 +125,7 @@ func (m *Machine) cutShortEndFailed(request RequestEnd, cutShort bool, err error
 func (m *Machine) endCutShortAgain(ctx context.Context) error {
 	request := m.cutShortEnd
 	m.cutShortEnd = nil
-	if request == nil || !m.startCutShort() {
+	if request == nil || !m.endCutStartShort(*request) {
 		return nil
 	}
 	m.log.Info("supervise: ending again the start an end cut short", "pause", request.Pause, "reason", request.Reason)
@@ -125,19 +133,33 @@ func (m *Machine) endCutShortAgain(ctx context.Context) error {
 }
 
 func (m *Machine) oweLaunchOfPauseEnd(ctx context.Context, request RequestEnd, cutShort bool) error {
-	if request.Pause == 0 || !m.pauseEndOwesLaunch() || cutShort && m.pauseEnded(request) {
+	if request.Pause == 0 || !m.pauseEndOwesLaunch() {
+		return nil
+	}
+	if cutShort && m.pauseEnded(request) {
+		m.oweLaunchAfterTheResume(request.Pause)
 		return nil
 	}
 	err := m.owePauseLaunch(ctx, request.Pause)
 	if cutShort && errors.Is(err, ErrPauseEnded) {
-		m.log.Info("supervise: the pause ended while its end cut the claim's start short; the start is ended, and the pause owes it nothing",
-			"pause", request.Pause)
+		m.oweLaunchAfterTheResume(request.Pause)
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, err)
 	}
 	return nil
+}
+
+func (m *Machine) oweLaunchAfterTheResume(pause int64) {
+	if m.deps.PauseLaunchOwed == nil || claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree) {
+		m.log.Info("supervise: the pause ended while its end cut the claim's start short; the start is ended, and the pause owes it nothing",
+			"pause", pause)
+		return
+	}
+	m.pauseOwed = pause
+	m.log.Info("supervise: the pause ended while its end cut the claim's start short, so the pause owes that start its launch",
+		"pause", pause)
 }
 
 func (m *Machine) pauseEndOwesLaunch() bool {
@@ -167,6 +189,19 @@ func (m *Machine) startCutShort() bool {
 	return m.startStopped && m.launchRecordsNoProcess()
 }
 
+func (m *Machine) endCutStartShort(request RequestEnd) bool {
+	if request.Pause != 0 && m.releaseCutTheStart() {
+		return false
+	}
+	return m.startCutShort()
+}
+
+func (m *Machine) releaseCutTheStart() bool {
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
+	return m.cutStartAttempt != "" && m.cutStartAttempt == m.startAttempt
+}
+
 func (m *Machine) endNow(ctx context.Context, kind endKind, release bool) error {
 	if m.claim.Locator == nil {
 		return m.ended(ctx, kind, stopOwed)
@@ -179,6 +214,9 @@ func (m *Machine) endNow(ctx context.Context, kind endKind, release bool) error 
 
 func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error {
 	cause := kind.cause()
+	if asked := m.endCauseOf(kind); asked != nil {
+		m.recordEndCause(*asked)
+	}
 	loc, session, file := cloneLocator(m.claim.Locator), m.claim.Session, m.claim.SessionFile
 	after := m.letGo(ctx, cause)
 	if loc != nil || stops == releaseAfter {
@@ -196,7 +234,11 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	}
 	m.claim.State, m.claim.BootRelaunchOwed = StateQueued, false
 	m.claim.BootRelaunchCancelled = true
+	m.cutShortEnd = nil
 	m.claim.EndKeptTask = m.endKeepsTask(kind)
+	if kind != exitEnd {
+		m.claim.ArchitectExitStep = ""
+	}
 	m.claim.ProjectReleaseStopped = kind == releaseEnd
 	if kind == askedStopEnd {
 		m.claim.StoppedStartRow = stopMarkOf(max(m.stopRow, m.claim.LastStartRow))
@@ -209,6 +251,10 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	write := m.persist
 	if kind == releaseEnd && m.claim.UpdateRound != "" {
 		write = m.leaveRoundForRelease
+	}
+	if kind == askedStopEnd && m.claim.Role == claim.RoleArchitect && !m.claim.treeRoot() {
+		stored := write
+		write = func(ctx context.Context) error { return m.durableWrite(ctx, StateQueued, stored) }
 	}
 	if err := write(ctx); err != nil {
 		return err
@@ -414,6 +460,7 @@ func (m *Machine) endOverADeadProcess(ctx context.Context, kind endKind) error {
 
 func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestFreshSession)
+	m.askEnd(askedEnd(request))
 	if err := askedBy(m, "fresh session", request.By); err != nil {
 		return err
 	}

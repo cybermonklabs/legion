@@ -29,7 +29,8 @@ func confirmedRecord(now time.Time) Record {
 	a := Answer{PullRequest: testPR, State: "OPEN", Head: "h", Base: "main", Mergeable: Conflicting, Seq: r.OwedSeq}
 	r.Apply(a, now)
 	r.Apply(a, now.Add(ConfirmWait))
-	r.Published("h", []string{"s1"})
+	r.Published("h")
+	r.recordDelivery("h", "s1")
 	return r
 }
 
@@ -60,7 +61,8 @@ func TestReviewReturningSHAKeepsDeliveryHistory(t *testing.T) {
 		at := now.Add(time.Duration(2*i+2) * ConfirmWait)
 		r.Apply(a, at)
 		r.Apply(a, at.Add(ConfirmWait))
-		r.Published(a.Head, []string{"s1"})
+		r.Published(a.Head)
+		r.recordDelivery(a.Head, "s1")
 	}
 	r.Owe("")
 	a := Answer{PullRequest: testPR, State: "OPEN", Head: "h", Base: "main", Mergeable: Conflicting, Seq: r.OwedSeq}

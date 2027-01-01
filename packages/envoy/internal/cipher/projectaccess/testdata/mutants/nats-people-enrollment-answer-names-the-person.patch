@@ -1,0 +1,15 @@
+# nats-people-enrollment-answer-names-the-person: the answer to an enrollment that no known kind allows names the person.
+# package: ./internal/cipher/enroll/
+# must fail: TestARestrictedMembersSignInSessionMustNameItsProjects/Dispatch_answers_a_member_kind_the_broker_does_not_know
+# must fail: TestARestrictedMembersSignInSessionMustNameItsProjects/the_kept_member_kind_cannot_be_read_while_Dispatch_is_down
+--- a/packages/envoy/internal/cipher/enroll/enroll.go
++++ b/packages/envoy/internal/cipher/enroll/enroll.go
+@@ -519,8 +519,6 @@
+ 		slog.WarnContext(ctx, "broker: a session naming no project enrolled unchecked, since Dispatch could not be asked what kind of member its person is",
+ 			"person", *in.Operator, "runtime_id", in.RuntimeID, "error", err)
+ 		return nil
+-	case errors.Is(err, projectaccess.ErrUnknownMemberKind), errors.Is(err, projectaccess.ErrKeptUnread):
+-		err = &projectaccess.UnreadKindError{Err: err}
+ 	}
+ 	return fmt.Errorf("%w: %w", ErrProjectsUnchecked, err)
+ }

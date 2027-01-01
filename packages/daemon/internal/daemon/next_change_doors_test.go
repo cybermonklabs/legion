@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -22,7 +24,8 @@ import (
 // committed todo. The change is a new generation of the same issue in its own tree, its approved
 // document keeps its approved version, and it follows the earlier merge. A request seen two times
 // starts one change. A closed issue whose work never merged takes today's path and starts no next
-// change.
+// change. A merged child of a parent that runs or is in backlog starts its own next change the same way, under the
+// same parent in the same tree, and its parent keeps its generation and phase.
 //
 // Each row gives the issue worker (taskIssueQueue) Dispatch's history of the root: its close at 15
 // and the todo at 16 that clears it, written by a person or by the controller's session with
@@ -37,14 +40,25 @@ func TestEachDoorOfARequestOnMergedWorkStartsOneNextChange(t *testing.T) {
 		name       string
 		controller bool
 		merged     bool
+		under      string
 		reads      []string
+		historical *record.CheckOutcome
 	}{
 		{name: "a person's todo", merged: true, reads: []string{live}},
 		{name: "the controller's todo", controller: true, merged: true, reads: []string{live}},
-		{name: "the startup snapshot of a person's todo", merged: true, reads: []string{boot}},
+		{name: "the startup snapshot of a person's todo with no earlier production check", merged: true, reads: []string{boot, live}},
+		{name: "the startup snapshot with an open production check", merged: true, reads: []string{boot, live}, historical: new(record.CheckOutcome(""))},
+		{name: "the startup snapshot with a passed production check", merged: true, reads: []string{boot, live}, historical: new(record.CheckRecorded)},
+		{name: "the startup snapshot with a production check that did not run", merged: true, reads: []string{boot, live}, historical: new(record.CheckNotRun)},
+		{name: "the startup snapshot with a production check that found a defect", merged: true, reads: []string{boot, live}, historical: new(record.CheckDefect)},
 		{name: "the startup snapshot of the controller's todo", controller: true, merged: true, reads: []string{boot}},
 		{name: "a person's todo read by its event and then at the daemon's start", merged: true, reads: []string{live, boot}},
 		{name: "the controller's todo read at the daemon's start and then by its event", controller: true, merged: true, reads: []string{boot, live}},
+		{name: "a person's todo on a merged child of a running parent", under: "running", merged: true, reads: []string{live}},
+		{name: "the controller's todo on a merged child of a running parent read by its event and then at the daemon's start",
+			under: "running", controller: true, merged: true, reads: []string{live, boot}},
+		{name: "a person's todo on a merged child whose open parent is in backlog", under: "backlog", merged: true, reads: []string{live}},
+		{name: "the controller's todo on a merged child whose open parent is in backlog", under: "backlog", controller: true, merged: true, reads: []string{live}},
 		{name: "a person's todo on a closed root whose work never merged", reads: []string{live, boot}},
 		{name: "the controller's todo on a closed root whose work never merged", controller: true, reads: []string{live, boot}},
 	} {
@@ -74,9 +88,34 @@ func TestEachDoorOfARequestOnMergedWorkStartsOneNextChange(t *testing.T) {
 				todo.Payload["status_role"] = "controller"
 				requester = claim.RoleController
 			}
-			r := newLateFailRig(t, []record.Issue{closed},
-				[]dispatch.WorkflowSnapshot{{Issue: key, Project: lateFailProject, Revision: todo.Seq, Status: "todo", Open: true, Labeled: true}},
+			parentKey := "LEGION-7340"
+			parent := record.Issue{Key: parentKey, Tree: parentKey, Project: lateFailProject, Title: parentKey, Rank: "A", HandedOver: true,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 3,
+				Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 10}
+			if tc.under == "backlog" {
+				parent.Phase, parent.Status, parent.DispatchStatus = phase.Admitted, "backlog", "backlog"
+			}
+			snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: lateFailProject, Revision: todo.Seq, Status: "todo", Open: true, Labeled: true}
+			issues := []record.Issue{closed}
+			if tc.under != "" {
+				closed.Tree, closed.Parent = parentKey, &parentKey
+				close.Payload["parent"], todo.Payload["parent"] = parentKey, parentKey
+				snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: parentKey, TaskKey: "task-" + key}
+				issues = []record.Issue{parent, closed}
+			}
+			r := newLateFailRig(t, issues, []dispatch.WorkflowSnapshot{snapshot,
+				{Issue: parentKey, Project: lateFailProject, Revision: parent.LastDispatchSeq, Status: parent.Status, Open: true, Labeled: true}},
 				[]lateFailEvent{close, todo})
+			if tc.under == "running" {
+				if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: parentKey, Index: 0, AdmittedAt: closedAt}); err != nil {
+						return err
+					}
+					return openTreeTx(ctx, tx, lateFailProject, parentKey)
+				}); err != nil {
+					t.Fatalf("give %s its slot and open its tree: %v", parentKey, err)
+				}
+			}
 			approved := 2
 			putOutboxGate(t, r.pool, r.records, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "spec-" + key,
 				LatestVersion: approved, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 9, At: closedAt.Add(-2 * time.Hour)}, EverOpened: true})
@@ -88,13 +127,50 @@ func TestEachDoorOfARequestOnMergedWorkStartsOneNextChange(t *testing.T) {
 					t.Fatalf("record the merge of %s: %v", key, err)
 				}
 			}
+			if tc.historical != nil {
+				check := record.ProductionCheck{
+					Issue: key, Project: closed.Project, Tree: closed.Tree, Repo: merge.Repo, Number: merge.Number, MergeSHA: merge.SHA,
+					OpenedAt: merge.MergedAt, BoundAt: closedAt.Add(time.Hour), Generation: closed.Generation,
+					Role: claim.RoleTester, Looks: 1, LookOpen: *tc.historical == "", Outcome: *tc.historical,
+				}
+				check.OpenedGeneration = closed.Generation
+				if check.Outcome == record.CheckDefect {
+					check.FailedLooks = 1
+				}
+				if !check.LookOpen {
+					check.ClosedAt = &closedAt
+				}
+				if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					return r.records.PutProductionCheck(ctx, tx, check)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checksBefore := r.productionChecks(key)
+			wantChecks := 0
+			if tc.historical != nil {
+				wantChecks = 1
+			}
+			if len(checksBefore) != wantChecks {
+				t.Fatalf("before the request: got %d production checks, want %d", len(checksBefore), wantChecks)
+			}
+			if tc.historical != nil {
+				check := checksBefore[0]
+				open := *tc.historical == ""
+				if check.Outcome != *tc.historical || check.Open() != open || check.LookOpen != open ||
+					check.Generation != closed.Generation || check.Repo != merge.Repo || check.Number != merge.Number || check.MergeSHA != merge.SHA {
+					t.Fatalf("invalid historical fixture for outcome %q, open %t: %+v", *tc.historical, open, check)
+				}
+			}
+			lastRow := r.lastRow()
 			admission := admit.New(r.records, r.engine, 0, lateFailProject, quietLogger())
 			r.queue.lifecycleHandlers = admit.Handlers(r.records, lateFailProject, r.engine, admission)
-			if got := r.issue(key); (got.Merge.Number == 43 && got.Merge.SHA == mergeSHA) != tc.merged || got.VerifiedClosedRoot() != tc.merged {
-				t.Fatalf("premise: %s stands with merge %+v, at its verified close %t; want its work merged and closed on its checks %t",
-					key, got.Merge, got.VerifiedClosedRoot(), tc.merged)
+			if got := r.issue(key); (got.Merge.Number == 43 && got.Merge.SHA == mergeSHA) != tc.merged || (got.ClosedOnChecksAt != nil) != tc.merged {
+				t.Fatalf("premise: %s stands with merge %+v, closed on its checks at %v; want its work merged and closed on its checks %t",
+					key, got.Merge, got.ClosedOnChecksAt, tc.merged)
 			}
 
+			firstRead := time.Now().Truncate(time.Microsecond)
 			for _, read := range tc.reads {
 				hint := intake.IssueHint{Issue: key, Revision: todo.Seq, Reload: true}
 				if read == live {
@@ -110,8 +186,16 @@ func TestEachDoorOfARequestOnMergedWorkStartsOneNextChange(t *testing.T) {
 			t.Logf("%s after %v: phase %s, status %s, tree %s, generation %d, re-admitted at %d, next change %d of %d following #%d, requests %+v, approved version %v",
 				key, tc.reads, got.Phase, got.Status, got.Tree, got.Generation, got.ReadmittedGeneration, got.NextChange, got.NextChanges,
 				got.NextChangeFollows, requests, gate.ApprovedVersion)
-			if got.Generation != 4 || got.Tree != key || got.Parent != nil {
-				t.Fatalf("%s after the todo = generation %d in tree %s under %v; want generation 4 of its own tree", key, got.Generation, got.Tree, got.Parent)
+			wantTree, wantParent, gotParent := key, "", ""
+			if tc.under != "" {
+				wantTree, wantParent = parentKey, parentKey
+			}
+			if got.Parent != nil {
+				gotParent = *got.Parent
+			}
+			if got.Generation != 4 || got.Tree != wantTree || gotParent != wantParent {
+				t.Fatalf("%s after the todo = generation %d in tree %s under %q; want generation 4 in tree %s under %q",
+					key, got.Generation, got.Tree, gotParent, wantTree, wantParent)
 			}
 			if !tc.merged {
 				if got.NextChange != 0 || got.NextChanges != 0 || got.ReadmittedGeneration != 4 {
@@ -123,6 +207,39 @@ func TestEachDoorOfARequestOnMergedWorkStartsOneNextChange(t *testing.T) {
 			if got.NextChange != 4 || got.NextChanges != 1 {
 				t.Fatalf("%s after %v = next change %d of %d; want one next change, at generation 4", key, tc.reads, got.NextChange, got.NextChanges)
 			}
+			checksAfter := r.productionChecks(key)
+			if len(checksAfter) != len(checksBefore) {
+				t.Fatalf("after the request: got %d production checks, want %d historical checks", len(checksAfter), len(checksBefore))
+			}
+			if len(checksBefore) == 1 && checksBefore[0].Open() {
+				check := &checksAfter[0]
+				if check.Open() || check.Outcome != record.CheckNotRun || check.LookOpen || check.ClosedAt.Before(firstRead) {
+					t.Fatalf("the request did not retire the historical open check as not run: %+v", *check)
+				}
+				checksBefore[0].ClosedAt, checksBefore[0].Outcome, checksBefore[0].LookOpen = check.ClosedAt, record.CheckNotRun, false
+			}
+			if !reflect.DeepEqual(checksAfter, checksBefore) {
+				t.Fatalf("the request changed the historical production checks: got %+v, want %+v", checksAfter, checksBefore)
+			}
+			if tc.historical != nil {
+				check := checksBefore[0]
+				applyFact(t, r.pool, "legacy-check", check.ID(), intake.CheckWakeDue{
+					Issue: key, Look: check.Looks, OpenedAt: check.OpenedAt, WakeAt: firstRead, Reason: "The previous daemon queued a production check.",
+				}, r.engine)
+				if afterWake := r.productionChecks(key); !reflect.DeepEqual(afterWake, checksAfter) {
+					t.Fatalf("the earlier daemon's wake changed historical production checks: got %+v, want %+v", afterWake, checksAfter)
+				}
+			}
+			var starts, testers int
+			if err := r.pool.QueryRow(t.Context(), `select
+				(select count(*) from outbox where id > $2 and issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
+					and (payload->>'role' = 'tester' or payload ? 'checkLook')),
+				(select count(*) from claims where issue = $1 and role = 'tester')`, key, lastRow).Scan(&starts, &testers); err != nil {
+				t.Fatalf("read the historical tester's starts and claims: %v", err)
+			}
+			if starts != 0 || testers != 0 {
+				t.Fatalf("the next change or legacy wake queued %d production starts and left %d tester claims, want neither", starts, testers)
+			}
 			if got.NextChangeFollows != 43 || got.NextChangeFollowsRepo != "acme/widgets" || got.Merge.Number != 43 || got.Merge.SHA != mergeSHA {
 				t.Fatalf("%s's next change follows #%d of %q with merge %+v; want it to follow #43 of acme/widgets, whose merge %s it keeps",
 					key, got.NextChangeFollows, got.NextChangeFollowsRepo, got.Merge, mergeSHA)
@@ -130,11 +247,31 @@ func TestEachDoorOfARequestOnMergedWorkStartsOneNextChange(t *testing.T) {
 			if gate.ApprovedVersion == nil || *gate.ApprovedVersion != approved {
 				t.Fatalf("%s's primary document after its next change started is approved at %v; want version %d as before", key, gate.ApprovedVersion, approved)
 			}
+			if tc.under != "" {
+				if held := r.issue(parentKey); held.Generation != parent.Generation || held.Phase != parent.Phase || held.Status != parent.Status ||
+					held.Tree != parentKey || held.Parent != nil || held.NextChanges != 0 {
+					t.Fatalf("%s's parent after the request = generation %d, %s/%s in tree %s, next changes %d; want it as it was: generation %d, %s/%s in its own tree",
+						key, held.Generation, held.Phase, held.Status, held.Tree, held.NextChanges, parent.Generation, parent.Phase, parent.Status)
+				}
+			}
 			if len(requests) != 1 || requests[0].Role != requester || requests[0].CarriedBy != 4 {
 				t.Fatalf("%s's next change carries the requests %+v; want one request of the %s, carried by generation 4", key, requests, requester)
 			}
 		})
 	}
+}
+
+func (r *lateFailRig) productionChecks(key string) []record.ProductionCheck {
+	r.t.Helper()
+	var checks []record.ProductionCheck
+	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		checks, err = r.records.ProductionChecksOfIssue(ctx, tx, key)
+		return err
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	return checks
 }
 
 func (r *lateFailRig) issue(key string) record.Issue {

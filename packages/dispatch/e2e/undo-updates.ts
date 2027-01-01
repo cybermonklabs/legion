@@ -1,10 +1,13 @@
 import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
-import { createComment, patchIssue, publishAgentStreamFrame } from "./api";
+import { createComment, patchIssue, publishAgentStreamFrame, uploadIssueFile } from "./api";
+import { isApiPath } from "./api-path";
 import { holdFirstRequest } from "./editor";
+import { versionPath } from "./file-kinds";
 import { routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { expect, type Locator, type Page } from "./test";
 import { at, commentBox, liveComposer, SELECT_ALL, shownNewMarks } from "./undo-reading";
 import { longestPause, RUN_PAUSE, settled, typeWhileLanding } from "./undo-timing";
@@ -42,15 +45,18 @@ async function holdLiveSocket(page: Page): Promise<Hold> {
 export async function holdReads(page: Page): Promise<Hold> {
   const waiting: (() => Promise<void>)[] = [];
   let holding = false;
-  await page.route(/\/api\/v1\//, async (route) => {
-    if (!holding || route.request().method() !== "GET") {
-      await route.fallback();
-      return;
+  await page.route(
+    ({ pathname }) => isApiPath(pathname),
+    async (route) => {
+      if (!holding || route.request().method() !== "GET") {
+        await route.fallback();
+        return;
+      }
+      const response = await route.fetch();
+      if (holding) waiting.push(() => route.fulfill({ response }));
+      else await route.fulfill({ response });
     }
-    const response = await route.fetch();
-    if (holding) waiting.push(() => route.fulfill({ response }));
-    else await route.fulfill({ response });
-  });
+  );
   return {
     held: () => waiting.length,
     hold: () => {
@@ -393,14 +399,19 @@ export async function acrossNewMarks(page: Page): Promise<LandedRun> {
 
 export async function acrossFailedPicture(page: Page): Promise<TypedRun> {
   const world = await seedWritingBoxes();
-  const slug = "absent-layout-png";
+  const { artifact } = await uploadIssueFile(world.host, {
+    bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+    contentType: "image/png",
+    name: "layout.png",
+  });
+  const absentVersion = versionPath(artifact, 9);
   const embedding = await createComment(world.host, {
-    body: `![The absent layout](dispatch://${world.host}/artifact/${slug}@v1)`,
+    body: `![The absent layout](dispatch://${world.host}/artifact/${artifact.slug}@v9)`,
   });
   const answer = Promise.withResolvers<void>();
   let asked = 0;
   await page.route(
-    new RegExp(`/api/v1/issues/${world.host}/artifacts/${slug}/versions/1(\\?|$)`),
+    ({ pathname }) => pathname === absentVersion,
     async (route) => {
       asked += 1;
       await answer.promise;
@@ -413,7 +424,7 @@ export async function acrossFailedPicture(page: Page): Promise<TypedRun> {
   await expect(field).toHaveValue("");
   const pictures = page
     .locator(`[data-turn="comment:${embedding.id}"]`)
-    .locator(`img[src*="/artifacts/${slug}/versions/1"]`);
+    .locator(`img[src*="${absentVersion}"]`);
   await expect.poll(() => pictures.count()).toBeGreaterThan(0);
   await expect.poll(() => asked).toBeGreaterThan(0);
   const failed = () =>

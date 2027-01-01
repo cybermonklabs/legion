@@ -1,11 +1,15 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "inbox",
     srcs = [
+        "nohooks.go",
         "read.go",
         "rows.go",
         "statement.go",
+        "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/inbox",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -39,5 +43,6 @@ go_test(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/modeltest",
     ],
 )

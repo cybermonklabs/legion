@@ -15,18 +15,6 @@ case ${1:-} in
     exec bun run e2e:embedder:run -- --output "$output"
     ;;
   chromium-alone|chromium-bus|firefox-alone|webkit-alone)
-    projects=()
-    for project in "$@"; do
-      case $project in
-        chromium-alone|chromium-bus|firefox-alone|webkit-alone)
-          projects+=("--project=$project")
-          ;;
-        *)
-          echo "e2e/sealed-browser-run.sh: $project is neither a lone nor a bus project" >&2
-          exit 2
-          ;;
-      esac
-    done
     export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\""
     export PLAYWRIGHT_BLOB_OUTPUT_DIR="$TEST_UNDECLARED_OUTPUTS_DIR/blob-report"
     export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$1.zip"
@@ -42,7 +30,7 @@ case ${1:-} in
     log=$worker_logs/dispatch.log
     status=0
     bunx playwright test --config e2e/playwright.config.ts \
-      "${projects[@]}" --workers=1 --output "$output" |& tee "$log" || status=$?
+      "--project=$1" --workers=1 --output "$output" |& tee "$log" || status=$?
     sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$log" | tail -n 1 > "$rows/alone-$1.txt"
     for postgres_log in "$real_scratch"/dispatch-e2e-run-*/worker-0/postgres.log; do
       [[ -f "$postgres_log" ]] || continue
@@ -58,7 +46,7 @@ case ${1:-} in
     exit "$status"
     ;;
   *)
-    echo 'usage: e2e/sealed-browser-run.sh <embedder | chromium-alone|chromium-bus|firefox-alone|webkit-alone ...>' >&2
+    echo 'usage: e2e/sealed-browser-run.sh <embedder | chromium-alone|chromium-bus|firefox-alone|webkit-alone>' >&2
     exit 2
     ;;
 esac

@@ -1,11 +1,17 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // TestAWritesCommittedCallbackRunsOnceItsRowIsStored catches a callback that runs before the
@@ -52,7 +58,7 @@ func TestAWritesCommittedCallbackRunsOnceItsRowIsStored(t *testing.T) {
 						t.Errorf("the callback found %d stored rows, %v, want the write's one", stored, err)
 					}
 				}, nil
-			})
+			}, nil)
 			err := row.write(ctx, id)
 			if (err == nil) != row.stores {
 				t.Fatalf("the write answered %v, want stored=%t", err, row.stores)
@@ -74,7 +80,7 @@ func TestARequestPoolsWriteIsCheckedBeforeItTakesAConnection(t *testing.T) {
 	t.Parallel()
 	system, request := openRequestProbe(t)
 	viewer := Viewer{Sees: []string{"PUB"}}
-	asViewer := WithOwnerRules(WithViewer(t.Context(), viewer), "POST /probe", []OwnerRule{probeRule})
+	asViewer := WithOwnerRules(WithViewer(t.Context(), viewer), "POST /probe", []ownerrule.Rule{probeRule})
 	insert := func(ctx context.Context, tx pgx.Tx, id int, project string) error {
 		_, err := tx.Exec(ctx, `insert into rls_probe values ($1, $2)`, id, project)
 		return err
@@ -124,7 +130,7 @@ func TestARequestPoolsWriteIsCheckedBeforeItTakesAConnection(t *testing.T) {
 					t.Errorf("the check ran after %d connections were taken, want none", held)
 				}
 				return nil, refused
-			}), id); !errors.Is(err, refused) {
+			}, nil), id); !errors.Is(err, refused) {
 				t.Errorf("the refused write answered %v, want the check's refusal", err)
 			}
 			if rows := stored(); rows != 0 {
@@ -139,12 +145,133 @@ func TestARequestPoolsWriteIsCheckedBeforeItTakesAConnection(t *testing.T) {
 						t.Errorf("the callback found %d stored rows, want the write's one", rows)
 					}
 				}, nil
-			}), id); err != nil {
+			}, nil), id); err != nil {
 				t.Fatal(err)
 			}
 			if checks != 1 || commits != 1 {
 				t.Errorf("the admitted write was checked %d times and confirmed %d times, want once each", checks, commits)
 			}
 		})
+	}
+}
+
+// TestAWriteIsCheckedOnceBeforeItWaitsForItsTurn catches a check that runs when the write's turn has
+// come: one that gets no answer would then hold up each later write of the same owner.
+func TestAWriteIsCheckedOnceBeforeItWaitsForItsTurn(t *testing.T) {
+	t.Parallel()
+	database, issue := openTestStore(t), turnIssues(1)[0]
+	if _, err := database.Pool.Exec(turnBackground(t), `create table checked_writes (id int)`); err != nil {
+		t.Fatalf("make the table of the checked write: %v", err)
+	}
+	process := newTurnProcess(t, database, "write-checked", defaultTurnLimits)
+	release := holdOutside(t, database, issue)
+	first := process.start(turnBackground(t), "the write at the lock", lockEach(issue))
+	process.awaitCounts("the first write at the lock", turnCounts{inLine: 1})
+
+	var checks, asked, commits atomic.Int64
+	refused := errors.New("the credential ended")
+	checked := func(answer error) context.Context {
+		return WithBeforeWrite(turnRequestContext(t), func(context.Context) (func(), error) {
+			checks.Add(1)
+			return func() { commits.Add(1) }, answer
+		}, func(context.Context, pgx.Tx) error { asked.Add(1); return nil })
+	}
+	if _, err := process.pool.BeginInTurn(checked(refused), lockEach(issue)); !errors.Is(err, refused) {
+		t.Fatalf("a write that its check refuses got %v while its issue is busy, want the refusal at once", err)
+	}
+	checks.Store(0)
+	write := process.start(checked(nil), "the checked write", func(ctx context.Context, tx pgx.Tx) error {
+		if err := LockOwner(ctx, tx, issue); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into checked_writes values (1)`)
+		return err
+	})
+	process.awaitCounts("the checked write behind it", turnCounts{inLine: 1, inMemory: 1})
+	release()
+	for _, each := range []struct {
+		result <-chan turnWriteResult
+		what   string
+	}{{first, "the first write"}, {write, "the checked write"}} {
+		if err := process.granted(each.result, each.what).Commit(turnBackground(t)); err != nil {
+			t.Fatalf("commit %s: %v", each.what, err)
+		}
+	}
+	if checks.Load() != 1 || asked.Load() != 1 || commits.Load() != 1 {
+		t.Errorf("the write was checked %d times, asked again before its commit %d times and confirmed %d times, want once each", checks.Load(), asked.Load(), commits.Load())
+	}
+	process.requireNobodyLeft()
+}
+
+// TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork catches a check moved
+// behind BEGIN, into a read-only transaction, or onto independent bookkeeping.
+func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	refused := errors.New("refused before acquiring a connection")
+	var checks atomic.Int64
+	ctx := WithBeforeWrite(poolguard.WithTransactionTracking(t.Context()), func(ctx context.Context) (func(), error) {
+		if got := checks.Add(1); got > 3 {
+			t.Errorf("independent work re-entered the check at call %d", got)
+			return nil, refused
+		}
+		if poolguard.HoldsPooledConnection(ctx) {
+			t.Error("the check ran with a pooled connection held")
+		}
+		if acquired := database.Pool.Stat().AcquiredConns(); acquired != 0 {
+			t.Errorf("the check ran after %d connections were acquired, want none", acquired)
+		}
+		var one int
+		if err := database.Pool.QueryRow(ctx, `select 1`).Scan(&one); err != nil || one != 1 {
+			t.Errorf("the check could not use the pool before acquisition: %d, %v", one, err)
+		}
+		independent := AsideFromRequest(ctx)
+		tx, err := database.Pool.Begin(independent)
+		if err != nil {
+			t.Fatalf("the check could not resolve through independent work: %v", err)
+		}
+		_ = tx.Rollback(independent)
+		return nil, refused
+	}, nil)
+	for _, begin := range []func() (pgx.Tx, error){
+		func() (pgx.Tx, error) { return database.Pool.Begin(ctx) },
+		func() (pgx.Tx, error) { return database.Pool.BeginTx(ctx, pgx.TxOptions{}) },
+		func() (pgx.Tx, error) { return database.Pool.BeginTxWithAcquireBound(ctx, ctx, pgx.TxOptions{}) },
+	} {
+		if tx, err := begin(); !errors.Is(err, refused) {
+			if tx != nil {
+				_ = tx.Rollback(ctx)
+			}
+			t.Errorf("write transaction answered %v, want the check's refusal", err)
+		}
+	}
+	if got := checks.Load(); got != 3 {
+		t.Fatalf("the three write entries made %d checks, want three", got)
+	}
+	for _, options := range []pgx.TxOptions{{AccessMode: pgx.ReadOnly}, {IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}} {
+		tx, err := database.Pool.BeginTx(ctx, options)
+		if err != nil {
+			t.Fatalf("open a read-only transaction: %v", err)
+		}
+		if err := tx.QueryRow(ctx, `select 1`).Scan(new(int)); err != nil {
+			t.Errorf("read the snapshot: %v", err)
+		}
+		if nested, err := database.Pool.Begin(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
+			if nested != nil {
+				_ = nested.Rollback(ctx)
+			}
+			t.Errorf("nested transaction answered %v, want the existing pool guard", err)
+		}
+		_ = tx.Rollback(ctx)
+	}
+	for _, independent := range []context.Context{t.Context(), AsideFromRequest(ctx)} {
+		tx, err := database.Pool.Begin(independent)
+		if err != nil {
+			t.Fatalf("open independent work: %v", err)
+		}
+		_ = tx.Rollback(independent)
+	}
+	if got := checks.Load(); got != 3 {
+		t.Errorf("read-only, nested or independent work made %d additional checks, want none", got-3)
 	}
 }

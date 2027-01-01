@@ -2,73 +2,66 @@ package issues
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
+	"sync"
 
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"cmp"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"strings"
 )
 
-type stepIdentityInput struct {
-	Actor      *model.Actor `json:"actor"`
-	Task       *string      `json:"task"`
-	Step       *int         `json:"step"`
-	Kind       *string      `json:"kind" enum:"step,retro,merge"`
-	Role       *string      `json:"role"`
-	Type       *string      `json:"type"`
-	Agent      *string      `json:"agent"`
-	Generation *int64       `json:"generation"`
+type stepWriteInput struct {
+	Actor *model.Actor `json:"actor"`
+	report.StepWrite
 }
 
-func (input stepIdentityInput) identityWrite() workflowstore.StepWrite {
+type stepRatingInput struct {
+	Actor *model.Actor `json:"actor"`
+	report.StepRatingWrite
+}
+
+type stepExperimentInput struct {
+	Actor *model.Actor `json:"actor"`
+	report.StepExperimentWrite
+}
+
+type stepCommitsInput struct {
+	Actor *model.Actor `json:"actor"`
+	report.StepCommitsWrite
+}
+
+func identityWrite(input report.StepIdentity) workflowstore.StepWrite {
 	return workflowstore.StepWrite{
 		Task: input.Task, Kind: input.Kind, Role: input.Role, Type: input.Type, Agent: input.Agent,
 		Generation: input.Generation, Place: input.Step,
 	}
 }
 
-type stepRecordInput struct {
-	stepIdentityInput
-	Session     *string            `json:"session"`
-	Model       *string            `json:"model"`
-	SetModel    *string            `json:"set_model"`
-	Profile     *string            `json:"profile"`
-	Answers     *[]stepAnswerInput `json:"answers"`
-	StartedAt   *time.Time         `json:"started_at"`
-	EndedAt     *time.Time         `json:"ended_at"`
-	Result      *string            `json:"result" enum:"passed,failed,stopped"`
-	ReturnedTo  *int               `json:"returned_to"`
-	Report      *string            `json:"report"`
-	Repo        *string            `json:"repo"`
-	PullRequest *int               `json:"pull_request"`
-}
-
-type stepWriteInput struct {
-	stepRecordInput
-	EndCommit    *string `json:"end_commit"`
-	StartOrdinal *int64  `json:"start_ordinal" minimum:"1"`
-}
-
-type stepAnswerInput struct {
-	Model string `json:"model" required:"true"`
-	Calls int64  `json:"calls" required:"true"`
-}
-
-func (input stepRecordInput) write() workflowstore.StepWrite {
-	write := input.identityWrite()
+func runWrite(input report.StepRun) workflowstore.StepWrite {
+	write := identityWrite(input.StepIdentity)
 	write.Session, write.Model, write.SetModel, write.Profile = input.Session, input.Model, input.SetModel, input.Profile
 	write.Result, write.Report, write.ReturnedTo = input.Result, input.Report, input.ReturnedTo
 	write.StartedAt, write.EndedAt = input.StartedAt, input.EndedAt
@@ -89,25 +82,6 @@ func (input stepRecordInput) write() workflowstore.StepWrite {
 	return write
 }
 
-type stepRatingInput struct {
-	stepRecordInput
-	Rating       *int    `json:"rating" required:"true"`
-	RatingReason *string `json:"rating_reason" required:"true"`
-}
-
-type stepExperimentInput struct {
-	stepRecordInput
-	Experiment *string `json:"experiment" required:"true"`
-	Variant    *string `json:"variant" required:"true"`
-}
-
-type stepCommitsInput struct {
-	stepIdentityInput
-	StartCommit *string `json:"start_commit"`
-	EndCommit   *string `json:"end_commit"`
-	FixCheck    *string `json:"fix_check"`
-}
-
 func (s *Server) putIssueStep(w http.ResponseWriter, r *http.Request) {
 	var input stepWriteInput
 	if err := core.DecodeJSON(r, &input); err != nil {
@@ -122,7 +96,7 @@ func (s *Server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input 
 	if !ok {
 		return
 	}
-	write := input.write()
+	write := runWrite(input.StepRun)
 	write.StartOrdinal = input.StartOrdinal
 	if assignee {
 		write.EndCommit = input.EndCommit
@@ -150,7 +124,7 @@ func (s *Server) putIssueStepRatingFrom(w http.ResponseWriter, r *http.Request, 
 			"rating is required: the rating route writes a retro's rating, %d to %d, with its rating_reason", contracts.PlanRatingLeast, contracts.PlanRatingMost))
 		return
 	}
-	write := input.write()
+	write := runWrite(input.StepRun)
 	write.Rating = &workflowstore.StepRating{Rating: *input.Rating}
 	if input.RatingReason != nil {
 		write.Rating.Reason = lineending.ToLF(*input.RatingReason)
@@ -178,7 +152,7 @@ func (s *Server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Reque
 			"experiment and variant are required: the experiment route writes the experiment and the variant of the run's issue")
 		return
 	}
-	write := input.write()
+	write := runWrite(input.StepRun)
 	write.Experiment = &workflowstore.StepExperiment{}
 	if input.Experiment != nil {
 		write.Experiment.Experiment = *input.Experiment
@@ -202,7 +176,7 @@ func (s *Server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	if input.FixCheck != nil {
 		apiform.WarnLoneCR(r.Context(), "fix_check", *input.FixCheck)
 	}
-	write := input.identityWrite()
+	write := identityWrite(input.StepIdentity)
 	write.StartCommit, write.EndCommit, write.FixCheck = input.StartCommit, input.EndCommit, input.FixCheck
 	unchanged := func(stored workflowstore.StepRead) bool {
 		return apiform.ChangesNothing(input, commitsHeld(input, stored), apiform.NoSetterRecorded, "")
@@ -211,6 +185,10 @@ func (s *Server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write workflowstore.StepWrite, actor model.Actor, key string, assignee bool, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
+	shown := func(steps []workflowstore.StepRead, record model.StepRecord) model.StepRecord {
+		record.Attempt = workflowstore.AttemptSeen(steps, record.ID, core.RunSeen(r.Context()))
+		return record
+	}
 	if unchanged != nil && !assignee {
 		if id, err := uuid.Parse(r.PathValue("id")); err == nil {
 			steps, err := workflowstore.IssueSteps(r.Context(), s.Deps.Store.Pool, key)
@@ -220,22 +198,17 @@ func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 			}
 			index := slices.IndexFunc(steps, func(step workflowstore.StepRead) bool { return step.ID == id.String() })
 			if index >= 0 && unchanged(steps[index]) {
-				core.WriteJSON(w, http.StatusOK, steps[index].Record())
+				routing.WriteJSON(w, http.StatusOK, shown(steps, steps[index].Record()))
 				return
 			}
 		}
 	}
 
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	project, ok := s.lockRecordedIssue(w, r, tx, key)
+	tx, project, ok := s.beginRecordWrite(w, r, key)
 	if !ok {
 		return
 	}
+	defer tx.Rollback(r.Context())
 	write.ID, write.Issue, write.Project = r.PathValue("id"), key, &project
 	put := workflowstore.PutStep
 	if assignee {
@@ -254,7 +227,7 @@ func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		core.WriteError(w, r, apicode.StepInput, err.Error())
 		return
 	case errors.Is(err, workflowstore.ErrStepOtherIssue):
-		core.WriteError(w, r, apicode.StepOtherIssue, err.Error())
+		core.WriteError(w, r, apicode.StepOtherIssue, otherIssueText(r.Context(), err))
 		return
 	case errors.Is(err, workflowstore.ErrStepOtherWriter):
 		core.WriteError(w, r, apicode.StepWriter, err.Error()+"; otherwise "+core.IssueDaemonText("a step record", key))
@@ -276,7 +249,7 @@ func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 	record := steps[index].Record()
 	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
 		return model.StepRecorded.New(model.Event{}, actor, model.StepRecordedEventPayload{StepRecord: record, Changed: changed})
-	}, record)
+	}, shown(steps, record))
 }
 
 func (s *Server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, set []string, eventOf func(changed []string) model.Event, record any, appended ...model.Event) {
@@ -294,7 +267,7 @@ func (s *Server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pg
 		return
 	}
 	s.Publish(r.Context(), appended...)
-	core.WriteJSON(w, http.StatusOK, record)
+	routing.WriteJSON(w, http.StatusOK, record)
 }
 
 const stepAssigneeText = "A credential that acts for a person, a sign-in, a personal agent token or a broker token " +
@@ -323,9 +296,11 @@ func (s *Server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *mo
 	return actor, false, ok
 }
 
+const assigneeQuery = `select assignee from issues where key = $1`
+
 func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {
 	var assignee *string
-	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
+	if err := tx.QueryRow(ctx, assigneeQuery, key).Scan(&assignee); err != nil {
 		return fmt.Errorf("read the assignee of %s: %w", key, err)
 	}
 	if assignee == nil || model.CanonicalLogin(*assignee) != actor.ID {
@@ -340,22 +315,31 @@ func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor m
 	return nil
 }
 
-func (s *Server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pgx.Tx, key string) (string, bool) {
-	err := core.RefuseMissingIssue(r.Context(), tx, key)
-	if err == nil {
-		err = store.LockOwnersShared(r.Context(), tx, store.IssueOwner(key))
+// lockRecordedIssue takes the lock that the writes of key's plan, steps and attestations share, so
+// they do not wait for each other, and answers the issue's project.
+func lockRecordedIssue(ctx context.Context, tx pgx.Tx, key string) (project string, err error) {
+	if err := core.RefuseMissingIssue(ctx, tx, key); err != nil {
+		return "", err
 	}
+	if err := store.LockOwnersShared(ctx, tx, store.IssueOwner(key)); err != nil {
+		return "", err
+	}
+	return issues.ProjectOf(ctx, tx, key)
+}
+
+// beginRecordWrite opens the transaction of a write of key's steps or attestations once the write
+// has its turn, and answers the issue's project. It answers a refusal itself.
+func (s *Server) beginRecordWrite(w http.ResponseWriter, r *http.Request, key string) (pgx.Tx, string, bool) {
 	var project string
-	if err == nil {
-		err = tx.QueryRow(r.Context(), `
-		select project_key from issues where key = $1
-	`, key).Scan(&project)
-	}
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		project, err = lockRecordedIssue(ctx, tx, key)
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
-		return "", false
+		return nil, "", false
 	}
-	return project, true
+	return tx, project, true
 }
 
 func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
@@ -365,5 +349,351 @@ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, read)
+	caller, _, admitted := core.AdmittedCallerOf(r)
+	if admitted && core.RouteScopeRefusal(caller.Credential, routing.Scopes{model.ScopePerson}) == nil {
+		read.ConversationSessions, err = s.stepConversationSessions(r.Context(), w, key, read.Tasks)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	routing.WriteJSON(w, http.StatusOK, read)
+}
+
+func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWriter, key string, tasks []model.StepTask) ([]string, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil || viewer.Restricted {
+		return nil, err
+	}
+	handoffs, err := s.readHandoffSummaries(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	recorded, err := recordedStepConversations(ctx, s.Deps.Store.Pool, viewer, StepRecordsOf(tasks), handoffs)
+	if err != nil {
+		return nil, err
+	}
+	return s.openStepConversations(ctx, w, viewer, recorded)
+}
+
+type stepConversations struct {
+	rooted   []string
+	rootless map[string]struct{}
+}
+
+func recordedStepConversations(ctx context.Context, q store.Queryer, viewer model.Viewer, runs []model.StepRecord, handoffs []model.HandoffSummary) (stepConversations, error) {
+	var sessions []string
+	for _, run := range runs {
+		if run.Session != "" {
+			sessions = append(sessions, run.Session)
+		}
+	}
+	for _, handoff := range handoffs {
+		if handoff.StepSession != nil {
+			sessions = append(sessions, *handoff.StepSession)
+		}
+	}
+	recorded := stepConversations{rootless: make(map[string]struct{})}
+	if len(sessions) == 0 {
+		return recorded, nil
+	}
+
+	roots := seenStepConversationRoots
+	if access.SeesEveryRow(viewer) {
+		roots = everyStepConversationRoots
+	}
+	rows, err := q.Query(ctx, roots, sessions, access.VisibilityArgument(viewer))
+	if err != nil {
+		return stepConversations{}, fmt.Errorf("read recorded conversations: %w", err)
+	}
+	var id string
+	var hasRoot bool
+	if _, err := pgx.ForEachRow(rows, []any{&id, &hasRoot}, func() error {
+		if text.IsSessionID(id) && id != "." && id != ".." {
+			if hasRoot {
+				recorded.rooted = append(recorded.rooted, id)
+			} else {
+				recorded.rootless[id] = struct{}{}
+			}
+		}
+		return nil
+	}); err != nil {
+		return stepConversations{}, fmt.Errorf("collect recorded conversations: %w", err)
+	}
+	return recorded, nil
+}
+
+func (s *Server) openStepConversations(ctx context.Context, w http.ResponseWriter, viewer model.Viewer, recorded stepConversations) ([]string, error) {
+	open := recorded.rooted
+	if len(recorded.rootless) == 0 {
+		slices.Sort(open)
+		return open, nil
+	}
+
+	roster := s.RouteRosterOrUnknown(ctx)
+	var listed []string
+	if roster.Answered {
+		for _, session := range roster.Sessions {
+			if _, matches := recorded.rootless[session.SessionID]; matches {
+				listed = append(listed, session.SessionID)
+			}
+		}
+	}
+	visible, err := s.AgentRosterVisibility(ctx, w, listed, nil)
+	if err != nil {
+		return nil, err
+	}
+	readable, err := s.sessionsWithReadableContent(ctx, viewer, slices.Collect(maps.Keys(visible.Seen)))
+	if err != nil {
+		return nil, err
+	}
+	open = append(open, s.sessionsWithLiveReplay(ctx, readable)...)
+	slices.Sort(open)
+	return open, nil
+}
+
+func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) []string {
+	source := s.Deps.AgentStream
+	if source == nil || len(ids) == 0 {
+		return nil
+	}
+	ctx, cancel := s.Clock().WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	answers := make([]bool, len(ids))
+	var probes sync.WaitGroup
+	for i, id := range ids {
+		if _, invalid := core.AgentStreamSessionID(id); invalid != "" {
+			continue
+		}
+		probes.Go(func() {
+			_, err := source.Replay(ctx, id)
+			answers[i] = err == nil
+		})
+	}
+	probes.Wait()
+	var live []string
+	for i, id := range ids {
+		if answers[i] {
+			live = append(live, id)
+		}
+	}
+	return live
+}
+
+// sessionsWithReadableContent keeps the sessions whose live view the viewer may open, by the rule
+// readsSessionContent applies, so Steps links no session whose page would show nothing.
+func (s *Server) sessionsWithReadableContent(ctx context.Context, viewer model.Viewer, ids []string) ([]string, error) {
+	if len(ids) == 0 || access.SeesEveryRow(viewer) {
+		return ids, nil
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx,
+		`select listed.id from unnest($1::text[]) as listed (id) where `+access.SessionContentClause("listed.id", "$2"),
+		ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which recorded sessions the reader may open: %w", err)
+	}
+	readable, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("collect the recorded sessions the reader may open: %w", err)
+	}
+	return readable, nil
+}
+
+// The roots that Steps counts are the roots that the conversation page lists
+// (agentConversationRoots in api/conversations): the same two sources, the roots targeted at the
+// session and the roots that one of its deliveries names, each passed by
+// core.AgentConversationRootClause for the same kind of viewer. So a session with a root is named
+// with no further check, and the page shows the reader that root.
+var (
+	everyStepConversationRoots = stepConversationRoots(true)
+	seenStepConversationRoots  = stepConversationRoots(false)
+)
+
+func stepConversationRoots(seesEveryRow bool) string {
+	readable := core.AgentConversationRootClause(seesEveryRow, "m", "session.id", "$2")
+	return `
+	select session.id, exists (
+		select from messages m
+		where m.in_reply_to is null and m.target = 'session:' || session.id
+		  and ` + readable + `
+	) or exists (
+		select from message_deliveries d join messages m on m.id = d.message_id
+		where d.session_id = session.id and m.in_reply_to is null
+		  and ` + readable + `
+	)
+	from (select distinct id from unnest($1::text[]) session(id)) session`
+}
+
+// ReadIssueSteps reads an issue's historical and native steps from one snapshot.
+func (s *Server) ReadIssueSteps(ctx context.Context, key string) (model.IssueSteps, error) {
+	var read model.IssueSteps
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
+		if err != nil {
+			return err
+		}
+		project, _, err := core.IssueProject(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if project == "" || !core.ProjectSeen(ctx)(project) {
+			return pgx.ErrNoRows
+		}
+		read, err = issueStepsInSnapshot(ctx, tx, key)
+		return err
+	})
+	return read, err
+}
+
+// ProjectKeptRun is a kept answer that is a run of a step, with the attempt that the request's viewer counts now.
+func ProjectKeptRun(ctx context.Context, q store.Queryer, stored []byte) ([]byte, error) {
+	var run model.StepRecord
+	var members map[string]json.RawMessage
+	if err := errors.Join(json.Unmarshal(stored, &run), json.Unmarshal(stored, &members)); err != nil {
+		return nil, fmt.Errorf("decode a kept run: %w", err)
+	}
+	steps, err := workflowstore.IssueSteps(ctx, q, run.Issue)
+	if err != nil {
+		return nil, err
+	}
+	attempt := workflowstore.AttemptSeen(steps, run.ID, core.RunSeen(ctx))
+	if attempt == run.Attempt {
+		return stored, nil
+	}
+	members["attempt"] = strconv.AppendInt(nil, int64(attempt), 10)
+	return contracts.EncodeInStoredOrder(stored, members)
+}
+
+func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (model.IssueSteps, error) {
+	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, core.RunSeen(ctx))
+	if err != nil {
+		return model.IssueSteps{}, err
+	}
+	plans, err := workflowstore.IssuesPlans(ctx, q, []string{key})
+	if err != nil {
+		return model.IssueSteps{}, err
+	}
+	versions := plans[key].Versions
+	if err := RedactVisiblePlanVersions(ctx, q, versions); err != nil {
+		return model.IssueSteps{}, err
+	}
+	native, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx))
+	if err != nil {
+		return model.IssueSteps{}, err
+	}
+	read := IssueStepTasks(key, versions, steps)
+	if len(native) != 0 {
+		recorded := make(map[string]bool, len(steps))
+		for _, step := range steps {
+			recorded[step.ID] = true
+		}
+		native = slices.DeleteFunc(native, func(step model.StepRecord) bool { return recorded[step.ID] })
+		read.Tasks = AppendNativeStepTasks(read.Tasks, native)
+	}
+	return read, nil
+}
+
+func AppendNativeStepTasks(tasks []model.StepTask, native []model.StepRecord) []model.StepTask {
+	indexes := make(map[string]int, len(tasks))
+	for index, task := range tasks {
+		indexes[task.Task] = index
+	}
+	for _, step := range native {
+		index, known := indexes[step.Task]
+		if !known {
+			index = len(tasks)
+			indexes[step.Task] = index
+			tasks = append(tasks, model.StepTask{Task: step.Task, Document: step.PlanDocument})
+		}
+		tasks[index].Steps = append(tasks[index].Steps, step)
+	}
+	return tasks
+}
+
+func StepRecordsOf(tasks []model.StepTask) []model.StepRecord {
+	runs := 0
+	for _, task := range tasks {
+		runs += len(task.Steps)
+	}
+	records := make([]model.StepRecord, 0, runs)
+	for _, task := range tasks {
+		records = append(records, task.Steps...)
+	}
+	return records
+}
+
+func IssueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workflowstore.StepRead) model.IssueSteps {
+	read := model.IssueSteps{Issue: issue, Tasks: []model.StepTask{}}
+	tasks := map[string]int{}
+	var plan *workflowstore.Plan
+	if len(plans) > 0 {
+		plan = &plans[len(plans)-1].Plan
+	}
+	if plan != nil {
+		type stepOf struct {
+			task string
+			step int
+			role string
+		}
+		newest := map[stepOf]string{}
+		for _, step := range steps {
+			if step.Generation == plan.Generation && step.Kind == workflowstore.StepKindStep {
+				newest[stepOf{step.Task, step.Place, step.Role}] = step.Result
+			}
+		}
+		document := stepPlanDocument(plan.Document)
+		for _, task := range plan.Tasks {
+			tasks[task.ID] = len(read.Tasks)
+			planned := model.StepTask{Task: task.ID, Document: document, Planned: make([]model.PlannedStep, 0, len(task.Steps)), Steps: []model.StepRecord{}}
+			for _, word := range task.Steps {
+				for _, name := range workflowstore.JoinedSteps(word) {
+					place := len(planned.Planned) + 1
+					role, _, _ := strings.Cut(name, ":")
+					state := contracts.PlannedStepNotStarted
+					if result, ran := newest[stepOf{task.ID, place, role}]; ran {
+						state = cmp.Or(result, contracts.PlannedStepRunning)
+					}
+					planned.Planned = append(planned.Planned, model.PlannedStep{Step: place, Name: name, State: state})
+				}
+			}
+			if task.Needs != nil {
+				needs := append([]string{}, (*task.Needs)...)
+				planned.Needs = &needs
+			}
+			read.Tasks = append(read.Tasks, planned)
+		}
+	}
+	for _, step := range steps {
+		index, known := tasks[step.Task]
+		if !known {
+			index = len(read.Tasks)
+			tasks[step.Task] = index
+			read.Tasks = append(read.Tasks, model.StepTask{Task: step.Task})
+		}
+		record := step.Record()
+		record.PlanDocument = stepPlanDocument(planInForce(plans, step))
+		read.Tasks[index].Steps = append(read.Tasks[index].Steps, record)
+	}
+	return read
+}
+
+func planInForce(plans []workflowstore.MadePlan, step workflowstore.StepRead) *workflowstore.PlanDocument {
+	for index := len(plans) - 1; index >= 0; index-- {
+		plan := &plans[index]
+		if plan.Plan.Generation == step.Generation && (step.StartedAt == nil || !plan.Made.After(*step.StartedAt)) {
+			document := plan.Plan.Document
+			if document == nil || document.Version == 0 {
+				return nil
+			}
+			return document
+		}
+	}
+	return nil
+}
+
+func stepPlanDocument(document *workflowstore.PlanDocument) *model.StepPlanDocument {
+	if document == nil {
+		return nil
+	}
+	return &model.StepPlanDocument{ArtifactID: document.ArtifactID, Version: document.Version}
 }

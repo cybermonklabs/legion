@@ -13,12 +13,12 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenertest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/relaywire"
 )
 
 // OpenRequest is an open unsubscribe request as Dispatch names it to the program, in a message or
@@ -193,7 +193,7 @@ type SessionProgramMessage struct {
 func (p *SessionProgram) Take(t testing.TB) SessionProgramMessage {
 	t.Helper()
 	frame := p.messages.Next(t).Msg
-	message := SessionProgramMessage{Subject: frame.Header.Get(bus.RelayHeaderSubject)}
+	message := SessionProgramMessage{Subject: frame.Header.Get(relaywire.HeaderSubject)}
 	if err := json.Unmarshal(frame.Data, &message.Envelope); err != nil {
 		t.Fatalf("decode %s's message on %s: %v: %s", p.Session, message.Subject, err, frame.Data)
 	}
@@ -255,10 +255,16 @@ func (p *SessionProgram) register(t testing.TB) {
 	if p.messages == nil {
 		p.messages, p.epoch = listenertest.StartStandIn(t, p.NATS, p.Session, listenertest.Done), id.New()
 	}
-	p.listener(t, http.MethodPost, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
+	const path = "/v1/interests/subscribe"
+	registration := listenerwire.SubscribeRequest{
 		SessionID: p.Session, Dir: "/", Title: p.Session, Topics: slices.Concat([]string{}, p.Saved.Follows),
 		Capabilities: []string{}, Plugin: "session-program", Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: p.epoch},
+	}
+	answer := testwait.Until(t, "the message bus to answer the registration of "+p.Session, func() (UnsubscribeAnswer, bool) {
+		answer := send(t, http.MethodPost, p.Listener+path, nil, registration)
+		return answer, answer.Status != http.StatusServiceUnavailable || answer.Code() != listenerwire.CodeBusUnanswered
 	})
+	p.requireOK(t, http.MethodPost, path, answer)
 }
 
 func (p *SessionProgram) requestsURL() string {
@@ -267,7 +273,12 @@ func (p *SessionProgram) requestsURL() string {
 
 func (p *SessionProgram) listener(t testing.TB, method, path string, body any) {
 	t.Helper()
-	if answer := send(t, method, p.Listener+path, nil, body); answer.Status != http.StatusOK {
+	p.requireOK(t, method, path, send(t, method, p.Listener+path, nil, body))
+}
+
+func (p *SessionProgram) requireOK(t testing.TB, method, path string, answer UnsubscribeAnswer) {
+	t.Helper()
+	if answer.Status != http.StatusOK {
 		t.Fatalf("the listener answered %s %s of %s with %s", method, path, p.Session, answer)
 	}
 }

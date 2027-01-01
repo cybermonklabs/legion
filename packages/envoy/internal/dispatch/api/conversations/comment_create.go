@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 )
 
 func loadStoredSuggestion(ctx context.Context, tx pgx.Tx, id string) (string, error) {
@@ -21,6 +22,6 @@ func loadStoredSuggestion(ctx context.Context, tx pgx.Tx, id string) (string, er
 
 const maxCommentMentions = contracts.MaxCommentMentions
 
-func (s *Server) createComment(w http.ResponseWriter, r *http.Request) {
-	s.CreateCommentFor(w, r, core.IssueOwner(r.PathValue("key")))
+func (s *Server) createComment(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.CommentRecovery]) {
+	conversationkit.Of(s.Server).CreateCommentFor(w, r, core.IssueOwner(r.PathValue("key")), recovery)
 }

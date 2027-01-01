@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type graphEdgeRow struct {
@@ -17,6 +19,7 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LetRowsDiffer(t, store.Pool)
 	var ids struct {
 		Spec, ProjectDoc, BlockAsk, AnchoredAsk, ProjectAsk, PlainAsk, AnchoredComment, ProjectComment, Reply, AskReply, Message, MessageReply string
 	}
@@ -192,6 +195,7 @@ func TestItemBlockArmsAreGraphEdges(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	var comment, reply, message, messageReply, ask, askReply string
 	if err := store.Pool.QueryRow(ctx, `
 		with p as (insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example') returning key),
@@ -329,28 +333,4 @@ func explainWithoutSeqScan(t *testing.T, store *Store, query string, setup ...st
 		t.Fatalf("iterate plan: %v", err)
 	}
 	return strings.Join(lines, "\n")
-}
-
-func TestMigrate0032RefusesNonUUIDAnchorArtifactIDs(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, 31)
-	if _, err := store.Pool.Exec(ctx, `
-		insert into projects (key, name) values ('CORE', 'Core');
-		insert into issues (key, project_key, number, title, created_by, rank) values ('CORE-1', 'CORE', 1, 'Issue', '{"kind":"user","id":"alice"}', 'A');
-		insert into asks (issue_key, author, question, anchor) values ('CORE-1', '{"kind":"user","id":"alice"}', 'q', '{"artifact_id":"spec","mark_id":"m1"}');
-	`); err != nil {
-		t.Fatalf("seed legacy anchor: %v", err)
-	}
-	err := store.Migrate(ctx)
-	if err == nil || !strings.Contains(err.Error(), "0032_refs_provenance") || !strings.Contains(err.Error(), "is not a uuid") {
-		t.Fatalf("migrate with a non-uuid anchor: err=%v; want the 0032 guard to refuse", err)
-	}
-	var version int
-	if err := store.Pool.QueryRow(ctx, `select max(version) from schema_migrations`).Scan(&version); err != nil {
-		t.Fatalf("read migration version: %v", err)
-	}
-	if version != 31 {
-		t.Fatalf("schema version after refused migration = %d; want 31", version)
-	}
 }

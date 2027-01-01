@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import type { IssueCollaboratorAgent } from "@legion/contracts";
+import type { IssueCollaboratorAgent, Message } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
@@ -9,7 +9,6 @@ import { heldNotDisabled } from "../../../__tests__/held-press";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { Message } from "../../../api/types";
 import { relativeTimeLabel } from "../../../components/list/relative-time";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
@@ -239,15 +238,27 @@ describe("New thread (R10, R11, R15)", () => {
     const user = userEvent.setup();
     try {
       await openNewThread(user);
-      expect(sendButton(), "Send is offered with no agent and no words").toBeDisabled();
+      expect(sendButton(), "Send is offered with no agent and no words").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
       await user.type(messageField(), WORDS);
-      expect(sendButton(), "Send is offered with no agent chosen").toBeDisabled();
+      expect(sendButton(), "Send is offered with no agent chosen").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
       await user.click(option(PLANNER_ROLE) as HTMLElement);
       expect(option(PLANNER_ROLE)).toHaveAttribute("aria-selected", "true");
       expect(option(STOPPED_ROLE)).toHaveAttribute("aria-selected", "false");
-      expect(sendButton(), "Send is not offered once an agent and words are there").toBeEnabled();
+      expect(
+        sendButton(),
+        "Send is not offered once an agent and words are there"
+      ).not.toHaveAttribute("aria-disabled");
       await user.clear(messageField());
-      expect(sendButton(), "Send is offered with no words").toBeDisabled();
+      expect(sendButton(), "Send is offered with no words").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
     } finally {
       at.done();
     }
@@ -304,7 +315,10 @@ describe("New thread (R10, R11, R15)", () => {
       await user.click(option(PLANNER_ROLE) as HTMLElement);
       await user.click(messageField());
       await user.paste(" \n\t\n ");
-      expect(sendButton(), "Send is offered for whitespace alone").toBeDisabled();
+      expect(sendButton(), "Send is offered for whitespace alone").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
       await user.clear(messageField());
       await user.paste("\n    code\n1) b  \n");
       await user.click(sendButton());

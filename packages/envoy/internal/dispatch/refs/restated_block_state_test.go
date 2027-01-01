@@ -48,7 +48,7 @@ func TestAReindexLeavesAProposedRequirementProposed(t *testing.T) {
 
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return graphstore.Write(ctx, tx, []graphstore.Node{{
-			Kind: BlockNodeKind, ID: document.address(requirement), Supertag: BlockSupertag,
+			Type: graphstore.TypeBlock, ID: document.address(requirement),
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateProposed,
 			MadeAt: first.at.Add(time.Second), MadeBy: writer, SourceEvent: graphstore.NoEvent,
 		}}, nil)
@@ -202,4 +202,48 @@ func requireBlockState(t *testing.T, document parentDocument, blockID, state, vi
 		}
 	}
 	return node.Visibility
+}
+
+func TestAGoneBlockKeepsTheTypeThatANewerBuildStored(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := parentDatabase(t)
+	writer := model.Actor{Kind: "user", ID: "alice"}
+	document := newParentDocument(t, database, "NEWER", "newer-md")
+	const typed, other, newerType = "n-typed", "b", "newer_type"
+
+	index := func(number int, doc blockDoc) {
+		t.Helper()
+		record := document.writeVersion(t, number, doc.markdown, writer)
+		if won, _ := document.indexVersion(t, number, doc, record); !won {
+			t.Fatalf("version %d did not become the version the document's blocks stand at", number)
+		}
+	}
+	index(1, blockDoc{markdown: "aa\nbb\n", blocks: []pmdoc.BlockOffset{
+		{ID: typed, Type: "paragraph", From: 0, To: 3}, {ID: other, Type: "paragraph", From: 3, To: 6},
+	}})
+	if _, declared := graphstore.DeclaredType(BlockNodeKind, newerType); declared {
+		t.Fatalf("graphstore declares the type %q, which stands for one of a newer build", newerType)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('supertag', $1, 'supertag', $2, $3, '{}', now(), '{"kind":"system","id":"newer-build"}', 0)
+	`, newerType, graphstore.VisibilityProject, graphstore.StateLive); err != nil {
+		t.Fatalf("store the type of a newer build: %v", err)
+	}
+	if stored, err := database.Pool.Exec(ctx, `update graph_nodes set supertag = $3 where kind = $1 and id = $2`,
+		BlockNodeKind, document.address(typed), newerType); err != nil || stored.RowsAffected() != 1 {
+		t.Fatalf("store the block's node as a newer build does: %v, %v", stored, err)
+	}
+
+	index(2, blockDoc{markdown: "bb\n", blocks: []pmdoc.BlockOffset{{ID: other, Type: "paragraph", From: 0, To: 3}}})
+	var state, storedType string
+	if err := database.Pool.QueryRow(ctx, `select state, supertag from graph_nodes where kind = $1 and id = $2`,
+		BlockNodeKind, document.address(typed)).Scan(&state, &storedType); err != nil {
+		t.Fatalf("read the gone block's node: %v", err)
+	}
+	if state != graphstore.StateGone || storedType != newerType {
+		t.Errorf("the block that version 2 lost stands as %q with the type %q, want %q with %q",
+			state, storedType, graphstore.StateGone, newerType)
+	}
 }

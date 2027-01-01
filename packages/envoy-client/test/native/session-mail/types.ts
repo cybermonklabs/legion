@@ -9,6 +9,7 @@ import type {
   SessionMailPageGap,
   SessionPlace,
   SessionRefuseReason,
+  SessionReplaced,
 } from "@legion/contracts/envoy-native";
 
 export interface Clock {
@@ -16,7 +17,7 @@ export interface Clock {
   setTimer(ms: number, run: () => void): () => void;
 }
 
-export type Verb = "list" | "mail" | "receipt" | "refuse" | "heartbeat";
+export type Verb = "list" | "mail" | "receipt" | "refuse" | "read" | "heartbeat";
 export interface Frame {
   readonly subject: string;
   readonly headers: NativeHeaders;
@@ -65,6 +66,8 @@ export interface Settings {
   isFanoutHeld: boolean;
   pageSize: number;
   seesUpTo?: bigint;
+  /** @internal The store of the CI events gives no answer. */
+  isCiStoreSilent?: boolean;
   /** @internal Numbers at which the log gives no answer. */
   unreadableLog?: readonly bigint[];
   /** @internal Numbers at which the log says that it has nothing, though it has lower and higher ones. */
@@ -92,6 +95,9 @@ export interface StoredList {
   readonly writtenRecords: string;
   count: bigint;
   ended: boolean;
+  /** @internal Who gets the session's direct mail since its replacement, and when the log stored that. Then `list` is the one
+   * before the replacement, and `ended` says whether that was the session's own end. */
+  readonly handover?: { readonly to: string; readonly since: number; readonly storedAt: number };
   writtenAt: number;
   context: string;
   scope: CanonicalScope;
@@ -113,6 +119,11 @@ export interface Message {
   /** @internal Its writing's place among all writes. */
   readonly since: number;
   readonly isDamaged: boolean;
+  /** @internal The daemon's instruction to this session alone. */
+  readonly isInstruction?: true;
+  readonly mentions: readonly string[];
+  /** @internal The text of the CI event of which the body is the reference, as long as its store has it. */
+  readonly event?: string;
   readonly origin_subject: string;
   readonly publisher: string;
 }
@@ -173,7 +184,26 @@ export interface SessionRecord {
   }[];
   gaps: SessionMailPageGap[];
   told: bigint[];
+  /** @internal How far others have handled the mailbox of this session. */
+  others_place?: SessionPlace;
+  /** @internal The newest copy of which a loss of a store hides who has handled it. */
+  maybe_up_to?: bigint;
+  /** @internal The session has signed in over a handover. */
+  woke?: true;
+  /** @internal The highest number of the log that any former reader had handled when this session took its mail back, or confirmed in
+   * a mailbox of its own. */
+  former_handled?: { readonly log_id: string; readonly log_seq: bigint };
   handled?: SessionHandled;
+  /** @internal What an operator gives again of this mailbox: the handled copies from `next` to `to`. */
+  given_again?: {
+    next: bigint;
+    readonly to: bigint;
+    readonly since: number;
+    readonly given_at: number;
+  };
+  /** @internal The copies of this mailbox that a server brought late. */
+  late?: readonly { readonly seq: bigint; readonly given_at: number }[];
+  last_given_at?: number;
   context?: string;
   /** @internal The move for which the place was last set, and whether the first list after it still has to come. */
   place_set_for?: bigint;
@@ -188,10 +218,32 @@ export interface SessionRecord {
     readonly since: number;
   };
 }
+
+/** @internal The sessions that one has named as replaced, the newest first. They give nobody any mail: only a handover does. */
+export interface ReplacedNames {
+  readonly sessions: readonly {
+    readonly session: string;
+    readonly since: number;
+    /** @internal A move back to the old path took its mail away again. */
+    readonly isBack?: true;
+  }[];
+  readonly left_out: number;
+  readonly left_out_since?: number;
+}
+
+/** @internal Who waits for the mail of a session that has to be gone first. The former reader comes last, and only once the session has
+ * been gone for five minutes. */
+export interface OpenLook {
+  readonly since: number;
+  readonly askers: readonly string[];
+  readonly former?: { readonly reader: string; readonly leftAt?: number };
+}
 export interface RecordStore {
   id: string;
   sessions: Map<string, SessionRecord>;
   lists: Map<string, StoredList>;
+  names: Map<string, ReplacedNames>;
+  looks: Map<string, OpenLook>;
 }
 export interface MailboxStore {
   id: string;
@@ -221,6 +273,8 @@ export interface FanoutStore {
   /** @internal The first place that was written under this bucket's identity. */
   readonly began?: { readonly log_id: string; readonly log_seq: bigint };
   rows: Map<string, FanoutRow>;
+  /** @internal The sessions for which fan-out is behind, and the place that it had then. */
+  behind: Map<string, { readonly log_id: string; readonly log_seq: bigint }>;
 }
 export interface Moment {
   readonly log: LogStore;
@@ -279,11 +333,19 @@ export interface ServiceState extends Moment {
   }[];
   topicRules: Map<string, TopicRule>;
   cameBy: Map<string, bigint>;
+  /** @internal The identity that the log had at each session's move, from the record of that move. */
+  movedUnder: Map<string, string>;
   /** @internal What each session followed on the old path, from the record of its move. */
   oldTopics: Map<string, readonly string[]>;
+  /** @internal The sessions whose newest move led back to the old path. */
+  back: Set<string>;
+  /** @internal The answers to a name in `replaces` that a test sets in place of what the stores say. */
+  replacedWords: Map<string, SessionReplaced>;
   /** @internal For a number in the log, when a look for a `base` first found nothing there. */
   emptyLooks: Map<string, number>;
   holds: Record<string, number>;
+  /** @internal Until when the read of one message runs that each session has asked for last. */
+  reading: Map<string, number>;
   serial: number;
   connectionSerial: number;
   noticeSerial: number;

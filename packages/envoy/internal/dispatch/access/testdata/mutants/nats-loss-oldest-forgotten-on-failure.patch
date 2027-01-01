@@ -1,0 +1,13 @@
+# nats-loss-oldest-forgotten-on-failure: a failed request makes the gauge forget the note, so its alarm never comes
+# package: ./internal/dispatch/access/lossnotes/
+# must fail: TestEachLossIsSentUntilItsYes
+--- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
++++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
+@@ -110,6 +110,7 @@
+ 	batchSize := min(len(losses), cipherwire.MaxAccessLosses)
+ 	batch := losses[:batchSize:batchSize]
+ 	if err := s.broker.TellLosses(ctx, cipherwire.AccessLosses{Losses: batch}); err != nil {
++		s.oldest.Store(nil)
+ 		return false, err
+ 	}
+ 	s.setOldestWaiting(losses[batchSize:])

@@ -86,13 +86,13 @@ const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carrie
 // ReviewOrder sorts a document's reviews newest first by the order their events committed: the
 // event sequence each review kept on its document's owner, then, for a review recorded before the
 // sequence was kept, its own time and id. Every review written once migration 0120 committed
-// carries a sequence, whichever release wrote it: this release's QueueReview writes it, and the
+// carries a sequence, whichever release wrote it: this release's queueReview writes it, and the
 // migration's deferred trigger gives one to a review the release before it writes during a
 // rollout or a rollback. A row without one was committed before that migration, so every row that
 // carries a sequence is newer than every row without one, which `nulls last` says. created_at is
 // the review's transaction start, so it places two reviews only when neither carries a sequence.
-// This holds only while QueueReview is the one writer of the table: an insert into or update of
-// artifact_reviews anywhere else in the module could leave a review with no sequence. Its id is
+// This holds only while queueReview is the one function that inserts a review or sets its
+// sequence: another one could leave a review with no sequence. Its id is
 // the table's column, artifact_reviews.id: a bare `id` in an order by names the output column
 // ReviewColumns selects, `id::text`, which orders the same and which no index holds, so
 // artifact_reviews_by_artifact_event_seq could not give the order whole. Every read that orders by
@@ -227,42 +227,6 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 		return nil
 	})
 	return nil
-}
-
-// ReviewHashFill counts rows pinned by the repair and rows whose version has no stored text.
-type ReviewHashFill struct{ Filled, Unhashable int }
-
-// FillReviewContentHashes pins old reviews in bounded batches, newest first in ReviewOrder, so a
-// batch is the same set of rows on every process that runs it. The update trigger derives the
-// true hash and marks its provenance backfill; an existing pin never moves.
-func FillReviewContentHashes(ctx context.Context, q store.Queryer) (ReviewHashFill, error) {
-	var result ReviewHashFill
-	for {
-		rows, err := q.Query(ctx, `
-			update artifact_reviews set content_sha256 = artifact_version_text_sha256(artifact_id, version)
-			where content_sha256 is null and id in (
-				select id from artifact_reviews
-				where content_sha256 is null and artifact_version_text_sha256(artifact_id, version) is not null
-				order by `+ReviewOrder+`
-				limit 500
-			)`)
-		if err != nil {
-			return result, fmt.Errorf("fill review content hashes: %w", err)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return result, fmt.Errorf("fill review content hashes: %w", err)
-		}
-		filled := int(rows.CommandTag().RowsAffected())
-		result.Filled += filled
-		if filled == 0 {
-			break
-		}
-	}
-	if err := q.QueryRow(ctx, `select count(*) from artifact_reviews where content_sha256 is null`).Scan(&result.Unhashable); err != nil {
-		return result, fmt.Errorf("count unhashable reviews: %w", err)
-	}
-	return result, nil
 }
 
 const latestApprovedReviewQuery = `

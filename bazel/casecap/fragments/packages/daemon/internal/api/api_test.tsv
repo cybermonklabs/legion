@@ -15,7 +15,7 @@
 ["TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded"]	300
 ["TestACheckReportNamesNoStepToReturnTo"]	300
 ["TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused"]	300
-["TestACheckReportOfAPendingWithoutAWakeIsRefusedAndTheSameReportWithOneIsRecorded"]	300
+["TestACheckReportOfAPendingWithAWakeIsRefusedAndTheSameReportWithoutOneIsRecorded"]	300
 ["TestACheckReportOfAReplacedChecksLookIsRefused"]	300
 ["TestACheckReportWhoseLookMovedDuringItsReadIsRefusedWhenItApplies"]	300
 ["TestAClaimLeavingItsRunningStatesRevokesItsSecretAndGrants"]	300
@@ -127,11 +127,8 @@
 ["TestARegisteredPlanStoresItsNeedsAsTaskIds"]	300
 ["TestARegistrationNamesTheSessionItsClaimAbandonedUntilAReleaseFreesIt"]	300
 ["TestARegistrationOfTheAbandonedSessionItselfReplacesNone"]	300
-["TestARegistrationOnAnAncestorAcceptedAfterItsReadIsRefused"]	300
-["TestARegistrationOverAStepWhoseBasisMovedIsItsOwnFact"]	300
 ["TestARegistrationWhoseReadOfThePlanInForceFailsRecordsNothing"]	300
 ["TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable"]	300
-["TestARegistrationWithNoBasisAfterOneOnABasisIsItsOwnFact"]	300
 ["TestARelaunchRegistersTheResumedSession"]	300
 ["TestARelaunchableCheckerOnAnOlderPluginIsAnsweredByItsMachine"]	300
 ["TestAReleaseRecordsTheBootTokenItsClaimCarries"]	300
@@ -147,20 +144,18 @@
 ["TestAResetOfAFailedCheckRoleGivesItsWholeBudgetAtEveryDoor"]	300
 ["TestARestartRefusedAfterTheForgetAnswersTheRefusal"]	300
 ["TestARestartThatFailsAfterTheForgetStaysAFailure"]	300
-["TestARetiredClaimsRefusalNamesTheBootTokenOperation"]	300
 ["TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry"]	300
 ["TestARetroReportWithNoRatingIsTaken"]	300
 ["TestARetryOfAFailedArchitectAnswersWhileItsStartRuns"]	300
 ["TestASecondAcceptanceOfAnIssueWaitsForTheFirstToSettle"]	300
 ["TestASecondCompactionOfAClaimBeingCompactedIsRefused"]	300
 ["TestASecondControllerSecretRevokesTheFirst"]	300
-["TestASecondRegistrationAtOneVersionCarriesWhatItsOwnReadFound"]	300
 ["TestASessionTheDaemonLeavesBehindHasItsClaimReleasedOnEveryRoute"]	300
 ["TestAStaleRegistrationsRefusalIsFlushedWholeBeforeItsStop"]	300
 ["TestAStampNumbersTheEntriesInItsOrder"]	300
 ["TestAStampOfAnotherSetOfEntriesIsRefused"]	300
 ["TestAStartRefusalWithNULAndAnInvalidByteIsStoredWithReplacementCharacters"]	300
-["TestAStartThatFailsAfterTheAnswerReachesTheClaimsState"]	300
+["TestAStartThatFailsAfterTheAnswerReachesTheClaimsStateWhileTheArchitectRetries"]	300
 ["TestAStartTheReleaseRefusesAtTheRuntimeAfterTheRouteAnsweredLogsNoError"]	300
 ["TestAStateSeqOfZeroIsServedAtItsContract"]	300
 ["TestAStepRowOfAnotherProjectsIssueNamesThisDaemonsOwnClaim"]	300
@@ -223,8 +218,6 @@
 ["TestArchitectureRouteRefusalsExposeTheFactResultAndGrantState"]	300
 ["TestAttestationFormAndReplayAreDecidedBeforeGitHub"]	300
 ["TestAwaitingChildrenNarrowsToAdmittedAndChildrenFirstBelowItsContract"]	300
-["TestBasisGateOpenings"]	300
-["TestBasisGateRefusals"]	300
 ["TestBootOutcomeOfAnInMemoryRetiredClaimNamesTheRetirement"]	300
 ["TestBothClaimShapesCarryTheLeakCheckCause"]	300
 ["TestCapabilityReportViewPartitionsTheRowsAndNeverMarshalsNull"]	300
@@ -285,7 +278,6 @@
 ["TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture"]	300
 ["TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody"]	300
 ["TestEveryEntryHasOneFixture"]	300
-["TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact"]	300
 ["TestEveryOperatorAnswerAboutOneClaimCarriesItsStoredStep"]	300
 ["TestEveryRecordedRequestFieldIsReadByName"]	300
 ["TestEveryRouteWriterTakesTheSharedBarrier"]	300
@@ -293,14 +285,6 @@
 ["TestEveryValueStripFollowsThePodsLowestContract"]	300
 ["TestEveryValueStripHoldsBackAValueNoRowDeclares"]	300
 ["TestFailureCausesGolden"]	300
-["TestGateRegistrationCarriesAChangesRequestDispatchAlreadyShows"]	300
-["TestGateRegistrationCarriesAnApprovalDispatchAlreadyShows"]	300
-["TestGateRegistrationCarriesTheOpenRequestAndItsTurn"]	300
-["TestGateRegistrationCarriesThePersonsReviewOfAnOlderVersion"]	300
-["TestGateRegistrationIsItsOwnFactInEachGeneration"]	300
-["TestGateRegistrationReadsTheReviewListOnceAndOnlyWhereAStepIsGated"]	300
-["TestGateRegistrationRefusesAVersionDispatchDoesNotShow"]	300
-["TestGateRegistrationRefusesAnotherIssuesDocumentAndAChildIssue"]	300
 ["TestGatedStepsAnswerAStepOnAnAncestorsBasisInItsOwnWords"]	300
 ["TestGatedStepsAnswerEachConfiguredStepsOwnState"]	300
 ["TestGatedStepsOfAnIssueWithNoneAreLeftOffTheWire"]	300
@@ -312,7 +296,6 @@
 ["TestHandoffCompleteRefusesALooksCallWhereNoCheckIsOpen"]	300
 ["TestHandoffCompleteRequestRatedGolden"]	300
 ["TestHandoffCompleteTakesAReportOnALaterChecksLookAsANewFact"]	300
-["TestHashGateRegistrationsTakeDispatchVerdict"]	300
 ["TestHealthGolden"]	300
 ["TestHealthNamesTheDaemonsProject"]	300
 ["TestHealthzAnswersWithoutTheStore"]	300
@@ -355,7 +338,6 @@
 ["TestPauseStateTxReadsThePauseThroughTheStatesSnapshot"]	300
 ["TestPlanRatingCasesGolden"]	300
 ["TestPluginSourceOfMasksOnlyTheURLForm"]	300
-["TestProjectReleaseHandsAnAnswerToItsRoundToTheRelease"]	300
 ["TestProjectReleaseOverlapsControllerRetry"]	300
 ["TestProjectReleaseRefusalContractBoundary"]	300
 ["TestProjectReleaseRefusesEveryStartAndPromptOfARole"]	300
@@ -381,8 +363,6 @@
 ["TestRegisterAnswers500AndNoSecretWhenTheStoreRefusesTheWrite"]	300
 ["TestRegisterAnswersAnEmptyPromptAgentsListWhenTheDaemonHasNone"]	300
 ["TestRegisterBeforeTheHelloRegisters"]	300
-["TestRegisterGateStepRefusals"]	300
-["TestRegisterGateTakesOnlyAPersonsApprovalFromTheRead"]	300
 ["TestRegisterIssuesASecretWhoseHashIsStoredBeforeTheResponse"]	300
 ["TestRegisterPlanAnswersADocumentItCannotRead"]	300
 ["TestRegisterPlanAnswersAPlanOfManyCausesWithinABound"]	300
@@ -407,7 +387,6 @@
 ["TestReleasedContractsGolden"]	300
 ["TestReplacedSessionLeavesAnotherAgentsSessionUnhanded"]	300
 ["TestReportDefectAnswersEachCase"]	300
-["TestRepositoryVisibilityRequiresCurrentLaunch"]	300
 ["TestRetiredBootOutcomeDoesNotAcceptAReplacedLaunch"]	300
 ["TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory"]	300
 ["TestRetryDoesNotJoinALaterOperatorLifetimeOfThePreviousTree"]	300
@@ -424,7 +403,6 @@
 ["TestSettingsOfNamesAProjectsExperiments"]	300
 ["TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn"]	300
 ["TestSettingsOfNamesTheExchangeAudienceOnlyWhereItIsSet"]	300
-["TestSettingsOfNamesThePrivateNameRuleFileByItsPathAlone"]	300
 ["TestSettingsOfServesTheListedModels"]	300
 ["TestSettingsOfTheHooksNamesEachHookAndNoWords"]	300
 ["TestSettingsOfTheSandboxShowsEachMember"]	300
@@ -476,7 +454,6 @@
 ["TestTheControllersP0BoundRoutesSetAndClearTheBoundTheNextPassReads"]	300
 ["TestTheControllersRetryWhoseStartWaitsForASlotNamesTheWait"]	300
 ["TestTheCountOfClaimsLeftToRefreshIsServedAsANumber"]	300
-["TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument"]	300
 ["TestTheDaemonRegistersEachRoleSession"]	300
 ["TestTheDaemonRegistersTheIdItChose"]	300
 ["TestTheDefectCallsAnswerTheirGoldens"]	300
@@ -484,7 +461,6 @@
 ["TestTheEdgesOfTheContractACallerIsServed"]	300
 ["TestTheExemptionsFromTheStaleRefusalStandWithAHeader"]	300
 ["TestTheFailureRecordOverTheRoutes"]	300
-["TestTheGateBasisIsReadFromDispatchsBlocks"]	300
 ["TestTheGiveUpRoutesDiscardThroughBothDoors"]	300
 ["TestTheGiveUpRoutesRecordTheOperatorForAControllerGrantTheOperatorMinted"]	300
 ["TestTheGiveUpRoutesRefuseADaemonWithNoIntakeAndADaemonThatIsStopping"]	300

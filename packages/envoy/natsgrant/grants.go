@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonAccount string) (map[string]Permissions, error) {
@@ -20,6 +21,10 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 	if err != nil {
 		return nil, err
 	}
+	nativeSession, err := NativeSession(sessionID, contextID)
+	if err != nil {
+		return nil, err
+	}
 	list := strings.Join(projects, ", ")
 	grants := map[string]Permissions{
 		"SessionPattern()":    SessionPattern(),
@@ -31,7 +36,10 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		"StepDown()":          StepDown(),
 		"OSSVFind()":          OSSVFind(),
 		"OSSVFindConsumers()": OSSVFindConsumers(),
+		"SessionWatch()":      SessionWatch(),
 		"Topology()":          Topology(),
+		"Fanout()":            Fanout(),
+		"FanoutAnswer()":      FanoutAnswer(),
 		"ClickHouse()":        ClickHouse(),
 		"ConsumerAge()":       ConsumerAge(),
 		"ConsumerDrill()":     ConsumerDrill(),
@@ -56,11 +64,13 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 
 		"HeldClientsOperator()":              HeldClientsOperator(),
 		"OperatorHeldIn(" + bus.Stream + ")": OperatorHeldIn([]string{bus.Stream}),
+		"OperatorReleasedIn(released)":       OperatorReleasedIn(RoleServiceStores()),
 		"WithFlowControlDeny(HoldProbe())":   WithFlowControlDeny(HoldProbe()),
 		"WithRoleLeaseKeyDeny(HoldProbe())":  WithRoleLeaseKeyDeny(HoldProbe()),
 	}
 	grants["Session("+sessionID+")"] = session
 	grants["RoleSession("+sessionID+", "+contextID+")"] = roleSession
+	grants["NativeSession("+sessionID+", "+contextID+")"] = nativeSession
 	grants["ProofFrontier("+list+")"] = frontier
 	scoped, err := WithinProjects(Daemon(), projects, daemonAccount)
 	if err != nil {
@@ -80,12 +90,25 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		grants["WebhookListener("+id+")"] = WebhookListener(id, storeWords)
 		grants["WebhookListenerHost("+id+")"] = WebhookListenerHost(id, storeWords)
 		grants["Dispatch("+id+")"] = Dispatch(id, storeWords)
+		grants["DispatchListener("+id+")"] = DispatchListener(id, storeWords)
 		grants["Host("+id+")"] = Host(id)
 		grants["Edge("+id+", "+list+")"] = edge
-		// A machine id that is not one subject token gives a Dispatch no caller at the role service.
 		if roleDispatch, err := RoleDispatch(id); err == nil {
 			grants["RoleDispatch("+id+")"] = roleDispatch
 		}
+		scope, err := RoleListenerScope(id, true, nil)
+		if err != nil {
+			return nil, err
+		}
+		listenerContext, err := native.ListenerContextID(bus.ListenerSpelling(id), scope)
+		if err != nil {
+			return nil, err
+		}
+		roleListener, err := RoleListener(id, scope)
+		if err != nil {
+			return nil, err
+		}
+		grants["RoleListener("+id+", "+listenerContext+")"] = roleListener
 	}
 	return grants, nil
 }

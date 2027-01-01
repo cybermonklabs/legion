@@ -221,7 +221,10 @@ test("Change answer leaves loose focus alone after the reader's later control go
   try {
     await observer.setViewportSize({ height: 900, width: 1440 });
     await openAnswered(observer, other.id);
-    await expect(answerEntries(observer, other.id)).toHaveCount(1);
+    await expect(
+      answerCard(observer, other.id).locator('[data-ask-result="answered"]')
+    ).toContainText("Hold");
+    await expect(answerEntries(observer, other.id)).toHaveCount(0);
     await observer.mouse.move(0, 0);
     await observer.getByRole("searchbox", { name: "Search asks" }).focus();
     await page.bringToFront();
@@ -360,10 +363,13 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
       await expect(row).toContainText(question);
     }
     await selectRow(page, changed.id);
-    await expect(answerEntries(page, changed.id, "answer")).toContainText("Ship");
-    await expect(answerEntries(page, changed.id, "answer")).toContainText("Freeze after the run.");
+    const result = (id: string) => answerCard(page, id).locator('[data-ask-result="answered"]');
+    await expect(result(changed.id)).toContainText("Ship");
+    await expect(result(changed.id)).toContainText("Freeze after the run.");
+    await expect(answerEntries(page, changed.id)).toHaveCount(0);
     await selectRow(page, anchored.id);
-    await expect(answerEntries(page, anchored.id, "answer")).toContainText("Ship");
+    await expect(result(anchored.id)).toContainText("Ship");
+    await expect(answerEntries(page, anchored.id)).toHaveCount(0);
     await selectRow(page, replied.id);
     await expect(answerEntries(page, replied.id, "reply")).toContainText("Replied:");
     await expect(answerEntries(page, replied.id, "reply")).toContainText("Does nightly count?");
@@ -411,7 +417,7 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     await expect(entries.nth(0)).toContainText("Hold");
     await expect(entries.nth(0)).not.toContainText("Changed since");
     await expect(entries.nth(1)).toContainText("Changed since");
-    await expect(card).toContainText("Answered by alice");
+    await expect(card.locator('[data-ask-result="answered"]')).toContainText("You answered");
     await expect(card.locator('ul[aria-label="Options"] li[data-selected="true"]')).toContainText(
       "Hold"
     );
@@ -487,6 +493,48 @@ test("an issue page's decided ask offers Change answer to its answerer alone, an
     await expect(turn.getByRole("button", { name: "Change answer" })).toHaveCount(0);
   } finally {
     await bob.close();
+  }
+});
+
+// SLOW(>=2s): a cold load of the Conversation by touch, then a tap on each of two neighbours
+test("on a touch screen 1280 px wide, a tap on the lower edge of Show 1 earlier answer opens it, and one just over Change answer opens the form", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Tap at an answer" });
+  const ask = await createAsk(issue.key, { options: shipOrHold, question: "Ship it?" }, session);
+  const first = await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
+  if (first.answer === null) throw new Error("the first answer is not in its write's response");
+  await answerAsk(ask.id, {
+    expected_answer_at: first.answer.at,
+    expected_edited_at: null,
+    selected: ["Hold"],
+  });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const turn = page.locator(`[data-turn="ask:${ask.id}"]`);
+    const earlier = turn.getByText("Show 1 earlier answer", { exact: true });
+    const change = turn.getByRole("button", { exact: true, name: "Change answer" });
+    await expect(change).toBeVisible();
+    const above = await earlier.boundingBox();
+    const below = await change.boundingBox();
+    if (above === null || below === null) throw new Error("a control of the record is not drawn");
+    const x = below.x + below.width / 2;
+    await page.touchscreen.tap(x, above.y + above.height - 1);
+    await expect(turn.locator("details[open]")).toContainText("Ship");
+    await expect(change).toBeVisible();
+
+    const moved = await change.boundingBox();
+    if (moved === null) throw new Error("Change answer is not drawn");
+    await page.touchscreen.tap(x, moved.y - 10);
+    await expect(turn.getByRole("radio", { name: "Hold" })).toBeChecked();
+  } finally {
+    await context.close();
   }
 });
 

@@ -4,9 +4,10 @@ import { holdingSurely, isReadingHeld } from "./dropped";
 import type { Facts } from "./facts";
 import { gapName, type Host } from "./host";
 import type { Seen } from "./judge";
-import { duePlace } from "./receipts";
+import { duePlace, ownPlace } from "./receipts";
 import { startOwed } from "./restoration";
 import { callKey, type SessionAnswer } from "./types";
+import { isPageOpen } from "./waits";
 
 const STILL_MS = 2 * 60_000;
 
@@ -19,12 +20,14 @@ export const hostCall = (name: string): string => `host ${name}`;
  * before or, without that, from this one on. */
 export const CONNECTION = "connection";
 
-const isReadOwed = ({ fullOn, highestHeard, page, pageThrough, reached, slept }: Facts): boolean =>
+const isReadOwed = (facts: Facts): boolean =>
+  isPageOpen(facts) || facts.pageThrough === undefined || hasMoreToRead(facts);
+
+/** @internal More is known than a page has shown, or the last page has said that more is to come. A wait that a page names says neither. */
+const hasMoreToRead = ({ fullOn, highestHeard, page, reached, slept }: Facts): boolean =>
   fullOn !== undefined ||
-  pageThrough === undefined ||
-  highestHeard > reached ||
   page?.page.more === true ||
-  page?.page.retry_after_ms !== undefined ||
+  highestHeard > reached ||
   slept.isLost ||
   slept.after !== undefined;
 
@@ -54,20 +57,22 @@ function brings(
     const name = gapName(gap);
     return !before.gaps.has(name) && !before.broughtGaps.has(name);
   });
-  if (known.includes(undefined) || !isReadOwed(after)) return "yes";
+  const isAtEnd = after.pageThrough !== undefined && !hasMoreToRead(after);
+  if (known.includes(undefined) || isAtEnd) return "yes";
   const isFurther = after.reached > before.reached;
-  const isBack =
-    after.store !== before.store && after.reached <= (after.heardBefore.get(after.store) ?? -1n);
+  const isBack = after.reached <= (after.heardBefore.get(after.store) ?? -1n);
   const asked = before.open.get(call)?.request;
-  const isFromStart = asked?.verb === "mail" && !asked.request.after.has(SESSION);
+  const from = asked?.verb === "mail" ? asked.request.after.get(SESSION) : undefined;
+  const isFromStart = asked?.verb === "mail" && from === undefined;
+  const isRisen = from !== undefined && (own?.through.get(SESSION)?.seq ?? 0n) > from;
   if (isFurther && !isBack && !isFromStart) return "yes";
-  return isFurther || hasNewGap || known.some((one) => one?.confirmed === "over")
-    ? "perhaps"
-    : "no";
+  const mayBeNew = known.some((one) => one?.confirmed === "over" || one?.mayBeNew);
+  return isFurther || isRisen || hasNewGap || mayBeNew ? "perhaps" : "no";
 }
 
 /** @internal Any answer but "try again" moves the calls of its own kind, and those alone, but for one to a list that a
- * sign-in has replaced. Reads move only with their mail. */
+ * sign-in has replaced. Reads move only with their mail. Where a page names a wait and more is to be read, the next standstill
+ * begins with that page. */
 export function movedBy(
   before: Facts,
   after: Facts,
@@ -94,9 +99,14 @@ export function movedBy(
     "result" in answer &&
     "status" in answer.result &&
     answer.result.status === "stored";
+  const isHeld =
+    "result" in answer &&
+    "retry_after_ms" in answer.result &&
+    answer.result.retry_after_ms !== undefined &&
+    hasMoreToRead(after);
   return {
     ...after,
-    stands: moves(after.stands, key, isOut, now),
+    stands: moves(after.stands, key, isOut || isHeld, now),
     mayStandSince:
       key === "mail" ? (mail === "perhaps" ? mailSince(after) : undefined) : after.mayStandSince,
     signedAt: isSignIn ? now : after.signedAt,
@@ -106,24 +116,19 @@ export function movedBy(
 const owesFrom = (facts: Facts, now: number): Facts => ({
   ...facts,
   owedAt: startOwed(facts) ? (facts.owedAt ?? now) : undefined,
+  receiptOwedAt: duePlace(facts) > facts.confirmedPlace ? (facts.receiptOwedAt ?? now) : undefined,
 });
 
 const refusedStand = (facts: Facts, now: number): Facts => {
-  const { bad, confirmedPlace } = facts;
-  const owed = [
-    ...(bad.has("list") && startOwed(facts) ? ["list"] : []),
-    ...(bad.has("receipt") && duePlace(facts) > confirmedPlace ? ["receipt"] : []),
-  ];
-  return owed.length === 0
-    ? facts
-    : { ...facts, stands: owed.reduce((stands, key) => begins(stands, key, now), facts.stands) };
+  const isOwed = facts.bad.has("receipt") && ownPlace(facts) > facts.confirmedPlace;
+  return isOwed ? { ...facts, stands: begins(facts.stands, "receipt", now) } : facts;
 };
 
 /** @internal Where nothing asks for a read any more, a lost answer to one that is out is no standstill. The word of a heartbeat that
  * gaps wait asks for one until a page has come, and so does the question which mailbox stands. Where the service refuses the reads,
  * none goes out, and the standstill begins once something asks for one: also a sign-in since the last page, and a message that only
- * a dropped copy has shown. Nor does a receipt or a sign-in go out where the service refuses those, so what is still owed after an
- * answer stands still from then on. */
+ * a dropped copy has shown. Nor does a receipt go out where the service refuses it, so one that is still owed after an answer
+ * stands still from then on. */
 export function readsRest(before: Facts, { host, now }: Pick<Seen, "host" | "now">): Facts {
   const facts = owesFrom(refusedStand(before, now), now);
   const isAsked =
@@ -142,16 +147,22 @@ export function readsRest(before: Facts, { host, now }: Pick<Seen, "host" | "now
 const mailSince = ({ mayStandSince, stands }: Facts): number | undefined =>
   mayStandSince ?? stands.get("mail") ?? stands.get(CONNECTION);
 
+const isConfirming = (key: string): boolean => key === "receipt" || key.startsWith("refuse/");
+
 /** @internal The host hears of a standstill only where something has stood still for two minutes, or can have for a library that
- * still knows what a page has shown. What the host has put off stands still since the host was first asked. */
+ * still knows what a page has shown. What the host has put off stands still since the host was first asked. Mail that
+ * waits for a sign-in stands still since that is owed, whatever its tries have heard. */
 export function toldFaults(before: Facts, { host, now }: Seen): readonly string[] {
   const facts = owesFrom(before, now);
-  const { mayStandSince, putOff, stands } = facts;
+  const { mayStandSince, owedAt = now, putOff, stands } = facts;
+  if (now - owedAt >= STILL_MS) return [];
   const names = new Set([...host.open.map(({ name }) => name), ...putOff.keys()].map(hostCall));
   if (mayStandSince !== undefined && now - mayStandSince >= STILL_MS) return [];
   const isStill = [...stands].some(
     ([key, since]) =>
-      now - (key === "list" ? Math.max(since, facts.owedAt ?? now) : since) >= STILL_MS &&
+      key !== "list" &&
+      !isConfirming(key) &&
+      now - since >= STILL_MS &&
       (!key.startsWith("host ") || names.has(key))
   );
   return isStill
@@ -159,15 +170,39 @@ export function toldFaults(before: Facts, { host, now }: Seen): readonly string[
     : ["silence: the host hears of a standstill, and nothing has stood still for two minutes"];
 }
 
-/** @internal Reads that bring nothing for two minutes are told, whatever else has an answer. */
+/** @internal The same for the word on the receipts. */
+export function toldReceiptFaults({ stands }: Facts, { now }: Seen): readonly string[] {
+  return [...stands].some(([key, since]) => isConfirming(key) && now - since >= STILL_MS)
+    ? []
+    : ["silence: the host hears that its receipts stand still, and none has for two minutes"];
+}
+
+/** @internal Reads that bring nothing for two minutes are told, whatever else has an answer, and so is a receipt without one. */
 export function silenceDemands(facts: Facts, now: number): readonly string[] {
   const since = facts.stands.get("mail");
-  return !facts.isSilent &&
+  const receiptSince = facts.stands.get("receipt");
+  const faults: string[] = [];
+  if (
+    !facts.isSilent &&
     isReadOwed(facts) &&
     since !== undefined &&
     now - Math.max(since, facts.signedAt) >= STILL_MS
-    ? ["silence: the reads stand still for two minutes, and the host does not hear of it"]
-    : [];
+  )
+    faults.push("silence: the reads stand still for two minutes, and the host does not hear of it");
+  if (!facts.isSilent && facts.question === "open" && now - (facts.owedAt ?? now) >= STILL_MS)
+    faults.push(
+      "silence: the mail waits two minutes for the host's whole list, and the host does not hear of it"
+    );
+  if (
+    !facts.isReceiptSilent &&
+    duePlace(facts) > facts.confirmedPlace &&
+    receiptSince !== undefined &&
+    now - Math.max(receiptSince, facts.receiptOwedAt ?? now) >= STILL_MS
+  )
+    faults.push(
+      "silence: a receipt stands still for two minutes, and the host does not hear of it"
+    );
+  return faults;
 }
 
 /** @internal When the host has asked for each of its changes. */

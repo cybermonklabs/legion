@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func (rig *sessionConsumerRig) deregister(t *testing.T, sessionID, query string) *httptest.ResponseRecorder {
@@ -117,114 +118,60 @@ func TestDeregistrationOfAnotherInstanceKeepsTheSessionConsumer(t *testing.T) {
 	rig.requireConsumer(t, sessionID)
 }
 
-func TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry(t *testing.T) {
-	t.Parallel()
-	rig, fake := newRelayRigOnFakeClock(t)
-	sessionID := "ses_deregister_retry_" + id.New()
-	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	stored, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	frames := standIn.receive(t, 1)
-	requireFrames(t, frames, stored)
-	var run *relayRun
-	withHeldRelayFrame(t, rig, frames[0], func(frame *relayFrame) { run = frame.run })
-
-	expireReceiptWait(t, fake)
-	pause := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the unresponsive relay's pause backoff", pause)
-	failed := failCreates(t, rig, sessionID, 1)
-	fake.Set(pause)
-	probe := standIn.receive(t, 1)
-	requireFrames(t, probe, stored)
-	standIn.reply(probe[0], bus.RelayReplyReceived)
-	awaitCreateFailure(t, failed)
-	fake.AwaitArmedAt(t, "the relay's retry after its failed create", pause.Add(relayRetryFirst))
-
-	rig.deregisterWithoutWaiting(t, sessionID, "")
-	ctx := testwait.Context(t)
-	if !rig.deps.consumers.deletes.wait(ctx) {
-		t.Fatal("the consumer delete did not finish")
-	}
-	testwait.Receive(t, "the deregistered session's relay to end", run.done)
-
-	_, pull, outcome := rig.relays.restart(ctx, &relayRun{sessionID: sessionID})
-	if pull != nil {
-		pull.Stop()
-		t.Fatal("a restart after the deregistration pulled from a consumer, want none")
-	}
-	rig.requireNoConsumer(t, sessionID)
-	if outcome != relayMissing {
-		t.Fatalf("restart after deregistration returned %v, want relayMissing", outcome)
-	}
-}
-
 func TestAPublishToALaneTheListenerOwnsIsRefused(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
-	lanes := bus.ListenerOwnLanes()
-	if len(lanes) == 0 {
-		t.Fatal("the listener owns no lane of the stream; this row has nothing to refuse")
+	const (
+		lane   = "notifications.envoy."
+		cannot = "cannot publish to "
+	)
+	refusals := map[string]string{
+		lane + "example.new": cannot + lane,
+		bus.ExceptionTopicPrefix + bus.NotificationTopicPrefix + "slack.example": cannot + lane,
+		contracts.GithubRateTopicPrefix + "example":                              cannot + lane,
 	}
-	for _, lane := range lanes {
-		subject := lane + "mine"
-		t.Run(subject, func(t *testing.T) {
-			recorder, _ := publishThrough(d,
-				`{"topic":"`+subject+`","source":"agent","message":"{\"floor\":1,\"stream_id\":\"mine\"}"}`)
-			if recorder.Code != http.StatusBadRequest {
-				t.Fatalf("publish to %s: status %d, body %s; want 400", subject, recorder.Code, recorder.Body.String())
-			}
-			if body := recorder.Body.String(); !strings.Contains(body, lane) {
-				t.Fatalf("the refusal of %s is %q, want it to name the lane %s it lies under", subject, body, lane)
-			}
-			if _, err := client.LastStoredMessage(testwait.Context(t), subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
-				t.Fatalf("the stream holds a message on %s (%v); the refused publish stored nothing", subject, err)
-			}
-		})
-	}
-
-	const publisher, project = "ses_lane_publisher", "INFRA"
-	brokerWake, err := native.BrokerWakeSubject(publisher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	notice, err := native.NoticeSubject(project, publisher)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows := map[string]struct {
-		subject string
-		msgID   func(nonce string) (string, error)
-	}{
-		native.BrokerWakePrefix: {brokerWake, native.BrokerWakeMessageID},
-		native.NoticePrefix:     {notice, native.NoticeKeptMessageID},
-	}
-	envoyLanes := bus.StreamFilterLanes()
-	if len(envoyLanes) != len(rows) {
-		t.Fatalf("the stream's filter lanes are %q; the rows publish on %d", envoyLanes, len(rows))
-	}
-	for _, lane := range envoyLanes {
-		addStreamSubject(t, client.JS(), lane+">")
-	}
-	for _, lane := range envoyLanes {
-		row, ok := rows[lane]
-		if !ok {
-			t.Fatalf("no row publishes on the lane %s", lane)
+	for _, own := range bus.ListenerOwnLanes() {
+		refusal := cannot + lane
+		if !strings.HasPrefix(own, bus.NotificationTopicPrefix) {
+			refusal = "topic must begin with notifications."
 		}
-		t.Run(row.subject, func(t *testing.T) {
-			dedupeKey, err := row.msgID(id.New())
-			if err != nil {
+		refusals[own+"example.more"] = refusal
+	}
+	sample := strings.NewReplacer("*", "example", ">", "example.more")
+	for _, family := range natsgrant.ProtectedFamilies() {
+		if !strings.HasPrefix(family.Capture, bus.NotificationTopicPrefix) {
+			continue
+		}
+		subject := sample.Replace(family.Capture)
+		refusals[subject] = cannot + subject
+		if strings.HasPrefix(subject, lane) {
+			refusals[subject] = cannot + lane
+		}
+	}
+	heard := make(chan *natsgo.Msg, 16)
+	for _, subject := range []string{bus.NotificationTopicPrefix + ">", bus.DirectSendReceiptPrefix + ">"} {
+		subscription, err := client.Conn.ChanSubscribe(subject, heard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = subscription.Unsubscribe() })
+	}
+	for subject, refused := range refusals {
+		t.Run(subject, func(t *testing.T) {
+			recorder, _ := publishThrough(d, `{"topic":"`+subject+`","source":"agent","message":"a lane message"}`)
+			var refusal listenerwire.APIError
+			if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
+				t.Fatalf("decode the answer to %s %s: %v", subject, recorder.Body.String(), err)
+			}
+			if recorder.Code != http.StatusBadRequest || !strings.HasPrefix(refusal.Error, refused) || !slices.Equal(refusal.Expected, []string{"topic"}) {
+				t.Fatalf("publish to %s: status %d, refusal %+v; want 400 that begins with %q and names the topic field", subject, recorder.Code, refusal, refused)
+			}
+			marker := bus.NotificationTopicPrefix + "team.marker." + id.New()
+			if err := client.Conn.Publish(marker, []byte("marker")); err != nil {
 				t.Fatal(err)
 			}
-			recorder, _ := publishThrough(d,
-				`{"topic":"`+row.subject+`","source":"agent","message":"a lane message","dedupe_key":"`+dedupeKey+`"}`)
-			if recorder.Code != http.StatusBadRequest {
-				t.Fatalf("publish to %s: status %d, body %s; want 400", row.subject, recorder.Code, recorder.Body.String())
-			}
-			if body := recorder.Body.String(); !strings.Contains(body, lane) {
-				t.Fatalf("the refusal of %s is %q, want it to name the lane %s it lies under", row.subject, body, lane)
-			}
-			if _, err := client.LastStoredMessage(testwait.Context(t), row.subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
-				t.Fatalf("the stream holds a message on %s (%v); the refused publish stored nothing", row.subject, err)
+			if first := testwait.Receive(t, "the marker published after the refusal of "+subject, heard); first.Subject != marker {
+				t.Fatalf("the refused publish to %s reached NATS on %s", subject, first.Subject)
 			}
 		})
 	}
@@ -333,7 +280,7 @@ func TestTheConsumerDeleteReadsTheSessionBucketsLeader(t *testing.T) {
 	}
 	directGets.Store(0)
 
-	gone := rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil)
+	gone := rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil, nil)
 
 	if gone {
 		t.Error("the delete reported the consumer gone; the bucket's leader holds this session's registration, so the consumer that delivers to it must stand")

@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { disarm } from "../../__tests__/armed-press";
 import {
   BODY,
   commentA,
@@ -18,12 +19,13 @@ import {
   REFUSED_NOTE,
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { keptWriteOf, reloadWith } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
-import type { IssueAskRow, IssueDetails, Message } from "../../api/types";
+import type { Comment, IssueAskRow, IssueDetails, Message } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { answeredAsk, thread as askRead } from "../inbox/ask-card-fixture";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -32,7 +34,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { replyRow } from "../threads/replies-fixture";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import asksOpenBody from "./fixtures/asks-open.json";
 import issueBody from "./fixtures/issue.json";
 import { replySendKey, threadQuery } from "./ThreadItem";
@@ -559,6 +561,41 @@ test(`${HOST} · a thread goes when Retry sends the ask reply that a reload inte
   }
 });
 
+test(`${HOST} · an ask reply that a reload interrupted and that lands by itself leaves the reader in the row`, async () => {
+  serveThreads();
+  const item = threadItem("ask");
+  const sends = answerIssueComments().mockImplementation(() => new Promise(() => {}));
+  spies.push(sends);
+  const before = signedInAsReader(newQueryClient());
+  const interrupted = drawList([item], before);
+  await writeDraft(interrupted.user, await replyBox(item));
+  await interrupted.user.click(itemView(item).getByRole("button", { name: "Reply" }));
+  await waitFor(() => expect(sends).toHaveBeenCalledTimes(1));
+  const key = sends.mock.calls[0]?.[2].key ?? "";
+  const kept = keptWriteOf(key);
+  interrupted.unmount();
+  writesOf(before).clear();
+
+  const landing = Promise.withResolvers<Comment>();
+  sends.mockImplementation(() => landing.promise);
+  const { client, writes } = reloadWith(key, kept, 0);
+  const page = drawList([item], client);
+  try {
+    await waitFor(() => expect(sends).toHaveBeenCalledTimes(2));
+    const editor = await replyBox(item);
+    act(() => editor.focus());
+    page.move([]);
+    await act(async () => landing.resolve({ ...comment("saved-reply"), body: BODY }));
+    await waitFor(() => expect(writes.rows()).toEqual([]));
+    await afterFrameAndTasks();
+    expect((await replyBox(item)).value).toBe("");
+    expect(document.activeElement).toBe(editor);
+  } finally {
+    page.unmount();
+    writes.clear();
+  }
+});
+
 function answerThreadSends(answer: () => Promise<ReturnType<typeof comment>>): () => number {
   const asks = answerIssueComments().mockImplementation(answer);
   const comments = spyOn(api, "createComment").mockImplementation(answer);
@@ -594,8 +631,13 @@ for (const kind of ["comment", "message"] as const) {
       });
       expect((await itemView(item).findByRole("status")).textContent).toContain(BODY);
       expect(itemView(item).queryByRole("textbox", { name: "Reply" })).toBeNull();
-      expect(itemView(item).getByRole("button", { name: "Discard my draft" })).toBeTruthy();
+      const discard = itemView(item).getByRole("button", { name: "Discard my draft" });
+      await page.user.click(discard);
+      expect(discard.isConnected).toBe(false);
+      await afterFrameAndTasks();
+      expect(screen.getByTestId(itemId(item)).contains(document.activeElement)).toBe(true);
     } finally {
+      disarm();
       page.unmount();
     }
   });

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"strings"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -15,9 +13,5 @@ func formSession(subject string) (session string, underForm bool) {
 }
 
 func formDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, session string) {
-	if strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix) {
-		storedForwardDelivery(cfg, message, item, session)
-		return
-	}
 	agentSubjectDelivery(cfg, message, item, session)
 }

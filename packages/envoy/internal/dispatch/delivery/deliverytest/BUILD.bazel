@@ -2,22 +2,8 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "deliverytest",
-    srcs = [
-        "deliverytest.go",
-        "held_write.go",
-        "linear.go",
-    ],
+    srcs = ["heads.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = [
-        "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/delivery/deliveryseed",
-        "//packages/envoy/internal/dispatch/delivery/linearhistory",
-        "//packages/envoy/internal/dispatch/events",
-        "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/testcleanup",
-        "//packages/envoy/internal/testwait",
-        "@com_github_jackc_pgx_v5//:pgx",
-    ],
+    deps = ["//packages/envoy/internal/dispatch/delivery"],
 )

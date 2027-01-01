@@ -26,6 +26,8 @@ type Wire = {
   document?: { artifact_id: string; version: number };
   tasks?: Wire[];
   steps?: Wire[];
+  items?: Wire[] | null;
+  total: number;
   holders?: Wire[];
   number: number;
   pull_request?: number;
@@ -326,14 +328,27 @@ function validateIssue(target: Target, issue: Wire, run: Manifest) {
   );
 }
 
+async function readRows(api: (path: string) => Promise<Wire>, path: string): Promise<Wire[]> {
+  const rows: Wire[] = [];
+  for (;;) {
+    const page = await api(`${path}?limit=200&offset=${rows.length}`);
+    if (!Array.isArray(page?.items) || !Number.isSafeInteger(page.total))
+      throw new Error(`invalid page of ${path}`);
+    rows.push(...page.items);
+    if (rows.length >= page.total) return rows;
+    if (page.items.length === 0)
+      throw new Error(`${path} gave ${rows.length} of its ${page.total} rows`);
+  }
+}
+
 async function readEvents(
-  api: (path: string) => Promise<Wire[]>,
+  api: (path: string) => Promise<Wire>,
   path: string,
   after = 0
 ): Promise<Wire[]> {
   const events: Wire[] = [];
   for (;;) {
-    const page = await api(`${path}/events?after=${after}&limit=200`);
+    const page = (await api(`${path}/events?after=${after}&limit=200`))?.items;
     if (!Array.isArray(page)) throw new Error("invalid event page");
     events.push(...page);
     if (page.length < 200) return events;
@@ -344,12 +359,31 @@ async function readEvents(
   }
 }
 
-const routeNames = {
-  steps: "steps",
-  handoffs: "handoffs",
-  roles: "role-holders",
-  results: "results",
-};
+async function readSteps(api: (path: string) => Promise<Wire>, issue: string) {
+  const page = await api(`/api/v2/issues/${issue}/step-tasks?limit=200`);
+  if (!Number.isSafeInteger(page?.total)) throw new Error("invalid step task page");
+  const tasks = page.items ?? [];
+  if (page.total > tasks.length)
+    throw new Error(`${issue} has ${page.total} step tasks, more than one page holds`);
+  return { issue, tasks };
+}
+
+const capturedIssueMembers = [
+  "approval_gate",
+  "blocks",
+  "children",
+  "comment_count",
+  "conversation_nodes",
+  "design_gates",
+  "open_asks",
+  "plan_needs",
+  "progress",
+  "pull_request",
+  "reach",
+  "referenced_by_count",
+].join(",");
+
+const roleHolderSetPath = (issue: string) => `/api/v2/issues/${issue}/role-holder-set`;
 
 export type DiscoveryReads = {
   dispatch: <T = Wire>(target: Target, dir: string, path: string) => Promise<T>;
@@ -363,8 +397,7 @@ export async function discover(
   reads: DiscoveryReads = { dispatch, github }
 ) {
   const repo = `repos/${target.repo}`;
-  const issuePath = `/api/v1/issues/${run.issue}`;
-  const steps = await reads.dispatch(target, dir, `${issuePath}/steps`);
+  const steps = await readSteps((path) => reads.dispatch(target, dir, path), run.issue);
   const refs = await reads.github<Wire[]>(
     target,
     `${repo}/git/matching-refs/heads/${encodeURIComponent(`legion/${run.issue}`)}`
@@ -381,7 +414,7 @@ export async function discover(
   }
   const candidates = new Set(run.pulls);
   const pulls = [...run.pulls];
-  for (const task of steps.tasks ?? []) {
+  for (const task of steps.tasks) {
     for (const step of task.steps ?? []) {
       if (step.repo === target.repo && step.pull_request && Number.isSafeInteger(step.pull_request))
         candidates.add(step.pull_request);
@@ -449,7 +482,7 @@ async function capture(
   await mkdir(out, { mode: 0o700 });
   const files: string[] = [];
   const errors: Record<string, string> = {};
-  const path = `/api/v1/issues/${run.issue}`;
+  const path = `/api/v2/issues/${run.issue}`;
   const api = (p: string) => dispatch(target, dir, p);
   const get = async <T>(name: string, read: () => Promise<T>) => {
     try {
@@ -466,17 +499,20 @@ async function capture(
     await discover(target, dir, run);
     return { branches: run.branches, pulls: run.pulls };
   });
-  await get("issue.json", () => api(path));
-  await get("events.json", () => readEvents((p) => dispatch<Wire[]>(target, dir, p), path));
-  const steps = await get("steps.json", () => api(`${path}/${routeNames.steps}`));
-  const holders = await get("role-holders.json", () => api(`${path}/${routeNames.roles}`));
-  const handoffs = await get("handoffs.json", () =>
-    dispatch<Wire[]>(target, dir, `${path}/${routeNames.handoffs}`)
-  );
-  await get("results.json", () => api(`${path}/${routeNames.results}`));
+  await get("issue.json", () => api(`${path}?include=${capturedIssueMembers}`));
+  await get("events.json", () => readEvents(api, path));
+  const steps = await get("steps.json", () => readSteps(api, run.issue));
+  const holders = await get("role-holders.json", () => api(roleHolderSetPath(run.issue)));
+  const handoffs = await get("handoffs.json", () => readRows(api, `${path}/handoffs`));
+  await get("results.json", async () => ({
+    issue: run.issue,
+    checks: await readRows(api, `${path}/checks`),
+  }));
   await get("results.txt", () => cli(target, dir, ["results", "--issue", run.issue]));
-  await get("board.json", () => api(`/api/v1/projects/${target.project}/legion/board`));
-  await get("daemon.json", () => api(`/api/v1/projects/${target.project}/legion/daemon`));
+  await get("issues.json", () =>
+    api(`/api/v2/issues?project=${target.project}&open=true&limit=250`)
+  );
+  await get("daemon.json", () => api(`/api/v2/projects/${target.project}/legion/daemon`));
   const doc = steps?.tasks?.find((task) => task.document?.artifact_id)?.document;
   const draftArgs = ["doc-read", "--issue", run.issue, "--artifact", "plan-md"];
   await get("plan.md", () =>
@@ -484,14 +520,14 @@ async function capture(
   );
   if (doc && idPattern.test(doc.artifact_id) && Number.isSafeInteger(doc.version)) {
     await get("plan-version.json", () =>
-      api(`/api/v1/artifacts/${doc.artifact_id}/versions/${doc.version}?blocks=true`)
+      api(`/api/v2/artifacts/${doc.artifact_id}/versions/${doc.version}?include=blocks`)
     );
   } else errors["plan-version.json"] = "no selected immutable plan was recorded";
   await get("plan-blocks.txt", () => cli(target, dir, [...draftArgs, "--blocks"]));
   await mkdir(join(out, "handoff-bodies"), { mode: 0o700 });
   for (const { id } of handoffs ?? []) {
     if (typeof id === "string" && idPattern.test(id))
-      await get(`handoff-bodies/${id}.json`, () => api(`/api/v1/handoffs/${id}`));
+      await get(`handoff-bodies/${id}.json`, () => api(`/api/v2/handoffs/${id}`));
   }
   let pulls: Wire[] | undefined;
   if (inventory === undefined)
@@ -547,7 +583,9 @@ async function capture(
   await mkdir(join(out, "sessions"), { mode: 0o700 });
   for (const session of sessions) {
     if (!idPattern.test(session)) continue;
-    await get(`sessions/${session}-messages.json`, () => api(`/api/v1/agents/${session}/messages`));
+    await get(`sessions/${session}-messages.json`, () =>
+      readRows(api, `/api/v2/agents/${session}/messages`)
+    );
     const reader = env.STAGING_RUN_TRANSCRIPT_READER;
     if (reader?.startsWith("/")) {
       await get(`sessions/${session}.json`, () => nativeRecord([reader, "--session", session]));
@@ -659,7 +697,7 @@ async function main() {
     );
     if (v.parent) {
       requireInput(issuePattern.test(v.parent), "invalid parent issue key");
-      const parent = await api(`/api/v1/issues/${v.parent}`);
+      const parent = await api(`/api/v2/issues/${v.parent}`);
       requireInput(
         parent.project === target.project &&
           parent.repo === target.repo &&
@@ -723,7 +761,7 @@ async function main() {
         run.pulls.every((number) => Number.isSafeInteger(number) && number > 0),
       "manifest contains a foreign branch or invalid pull request number"
     );
-    const path = `/api/v1/issues/${run.issue}`;
+    const path = `/api/v2/issues/${run.issue}`;
     const issue = await api(path);
     validateIssue(target, issue, run);
     requireInput(Number.isSafeInteger(issue.last_seq), "issue has no native last event sequence");
@@ -825,19 +863,19 @@ async function main() {
               break;
             }
           } else if (v["until-event"]) {
-            result = (await readEvents((p) => dispatch<Wire[]>(target, dir, p), path, after)).find(
+            result = (await readEvents(api, path, after)).find(
               (event) => event.type === v["until-event"]
             );
             if (result) break;
           } else if (v["until-plan"]) {
-            const steps = await api(`${path}/steps`);
-            result = steps.tasks?.find(
+            const steps = await readSteps(api, run.issue);
+            result = steps.tasks.find(
               (task) => task.document?.artifact_id && task.document.version > 0
             )?.document;
             if (result) break;
           } else if (v.completed || v.commit || v["fix-check"] || v["after-capture"]) {
-            const steps = await api(`${path}/steps`);
-            result = (steps.tasks ?? [])
+            const steps = await readSteps(api, run.issue);
+            result = steps.tasks
               .flatMap((task) => task.steps ?? [])
               .find(
                 (step) =>
@@ -851,7 +889,7 @@ async function main() {
               );
             if (result) break;
           } else {
-            const holders = await api(`${path}/role-holders`);
+            const holders = await api(roleHolderSetPath(run.issue));
             result = (holders.holders ?? []).find(
               (holder) =>
                 holder.role === v["until-role"] && (!v.session || holder.session === v.session[0])

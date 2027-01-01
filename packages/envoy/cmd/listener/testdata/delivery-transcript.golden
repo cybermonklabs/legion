@@ -12,7 +12,7 @@ counter envoy_session_delivery_outcomes_total{outcome="done"} 2
 counter envoy_session_delivery_outcomes_total{outcome="received"} 2
 counter envoy_session_delivery_outcomes_total{outcome="sent"} 2
 input a Dispatch event of the session's project naming an issue of a private project
-frame: shown=notifications.agent.ses_infra_intruder event=dispatch-41 delivered=1 body 6de050ae3d4d
+frame: shown=notifications.agent.ses_infra_intruder event=dispatch-41 delivered=1 body 00d05b3770bb
 frame: shown=notifications.agent.ses_infra_intruder event=<the marker> delivered=1 body 3faeb2717e3d
 counter envoy_session_delivery_outcomes_total{outcome="done"} 2
 counter envoy_session_delivery_outcomes_total{outcome="received"} 2
@@ -69,7 +69,7 @@ the socket forwarded: shown=notifications.agent.PRIV.ses_corpus_socket event=<th
 input a Dispatch event of a project the socket's token does not hold
 the socket answered done
 input a Dispatch event of the token's project naming another project's issue
-the socket forwarded: shown=notifications.agent.ses_corpus_socket event=dispatch-41 body 9b024632b005
+the socket forwarded: shown=notifications.agent.ses_corpus_socket event=dispatch-41 body e3efd4a292e2
 == row 4
 input the owner's notice of the session's message too large to relay
 the socket forwarded: shown=notifications.agent.ses_corpus_socket_notice event=<id> notice{reason=too_large event=<the input> topic=notifications.agent.ses_corpus_socket_notice}
@@ -1156,49 +1156,28 @@ counter test_messages_received{source="agent",topic_prefix="notifications.role"}
 == row 11
 input a copy of a session with a live holder sender at the max minus 1
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes
+relay frame header bytes notifications.agent.ses_corpus_holder: 301
+the first bound the input meets: the relay frame its holder reads, 8192 bytes
+the input: status 200, outcome accepted, holder=ses_corpus_holder
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
+stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7219 x}
 stored notifications.agent.ses_corpus_holder: event=<the next message> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 2
-counter test_messages_delivered{delivery_status="failed"} 1
+counter test_messages_delivered{delivery_status="delivered"} 3
 input a copy of a session with a live holder sender at the max
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes
+relay frame header bytes notifications.agent.ses_corpus_holder: 301
+the first bound the input meets: the relay frame its holder reads, 8192 bytes
+the input: status 200, outcome accepted, holder=ses_corpus_holder
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
+stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7220 x}
 stored notifications.agent.ses_corpus_holder: event=<the next message> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 2
-counter test_messages_delivered{delivery_status="failed"} 1
+counter test_messages_delivered{delivery_status="delivered"} 3
 input a copy of a session with a live holder sender at the max plus 1
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes
-the next message: status 200, outcome accepted, holder=ses_corpus_holder
-stored notifications.agent.ses_corpus_holder: event=<the calibration> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_holder: event=<the next message> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 2
-counter test_messages_delivered{delivery_status="failed"} 1
-input a copy of a session with a live holder sender at the max minus 1 with the path's bytes
-the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-relay frame header bytes notifications.role.corpus-route: 295
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, which reaches a session in a relay frame of <n> bytes with the relay's headers, against the server's max payload of <n> bytes
-the next message: status 200, outcome accepted, holder=ses_corpus_holder
-stored notifications.agent.ses_corpus_holder: event=<the calibration> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_holder: event=<the next message> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 2
-counter test_messages_delivered{delivery_status="failed"} 1
-input a copy of a session with a live holder sender at the max with the path's bytes
-the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-relay frame header bytes notifications.role.corpus-route: 295
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, which reaches a session in a relay frame of <n> bytes with the relay's headers, against the server's max payload of <n> bytes
-the next message: status 200, outcome accepted, holder=ses_corpus_holder
-stored notifications.agent.ses_corpus_holder: event=<the calibration> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_holder: event=<the next message> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 2
-counter test_messages_delivered{delivery_status="failed"} 1
-input a copy of a session with a live holder sender at the max plus 1 with the path's bytes
-the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-relay frame header bytes notifications.role.corpus-route: 295
+relay frame header bytes notifications.agent.ses_corpus_holder: 301
+the first bound the input meets: the relay frame its holder reads, 8192 bytes
 the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, which reaches a session in a relay frame of <n> bytes with the relay's headers, against the server's max payload of <n> bytes
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
@@ -1207,49 +1186,28 @@ counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_messages_delivered{delivery_status="failed"} 1
 input a copy of a daemon with a live holder sender at the max minus 1
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes
+relay frame header bytes notifications.agent.ses_corpus_holder: 301
+the first bound the input meets: the relay frame its holder reads, 8192 bytes
+the input: status 200, outcome accepted, holder=ses_corpus_holder
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=agent source_event=<id> source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
+stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=<id> source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7263 x}
 stored notifications.agent.ses_corpus_holder: event=<the next message> source=agent source_event=<id> source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 2
-counter test_messages_delivered{delivery_status="failed"} 1
+counter test_messages_delivered{delivery_status="delivered"} 3
 input a copy of a daemon with a live holder sender at the max
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes
+relay frame header bytes notifications.agent.ses_corpus_holder: 301
+the first bound the input meets: the relay frame its holder reads, 8192 bytes
+the input: status 200, outcome accepted, holder=ses_corpus_holder
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=agent source_event=<id> source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
+stored notifications.agent.ses_corpus_holder: event=<the input> source=agent source_event=<id> source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7264 x}
 stored notifications.agent.ses_corpus_holder: event=<the next message> source=agent source_event=<id> source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 2
-counter test_messages_delivered{delivery_status="failed"} 1
+counter test_messages_delivered{delivery_status="delivered"} 3
 input a copy of a daemon with a live holder sender at the max plus 1
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes
-the next message: status 200, outcome accepted, holder=ses_corpus_holder
-stored notifications.agent.ses_corpus_holder: event=<the calibration> source=agent source_event=<id> source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_holder: event=<the next message> source=agent source_event=<id> source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 2
-counter test_messages_delivered{delivery_status="failed"} 1
-input a copy of a daemon with a live holder sender at the max minus 1 with the path's bytes
-the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-relay frame header bytes notifications.role.corpus-route: 295
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, which reaches a session in a relay frame of <n> bytes with the relay's headers, against the server's max payload of <n> bytes
-the next message: status 200, outcome accepted, holder=ses_corpus_holder
-stored notifications.agent.ses_corpus_holder: event=<the calibration> source=agent source_event=<id> source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_holder: event=<the next message> source=agent source_event=<id> source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 2
-counter test_messages_delivered{delivery_status="failed"} 1
-input a copy of a daemon with a live holder sender at the max with the path's bytes
-the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-relay frame header bytes notifications.role.corpus-route: 295
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, which reaches a session in a relay frame of <n> bytes with the relay's headers, against the server's max payload of <n> bytes
-the next message: status 200, outcome accepted, holder=ses_corpus_holder
-stored notifications.agent.ses_corpus_holder: event=<the calibration> source=agent source_event=<id> source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_holder: event=<the next message> source=agent source_event=<id> source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 2
-counter test_messages_delivered{delivery_status="failed"} 1
-input a copy of a daemon with a live holder sender at the max plus 1 with the path's bytes
-the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-relay frame header bytes notifications.role.corpus-route: 295
+relay frame header bytes notifications.agent.ses_corpus_holder: 301
+the first bound the input meets: the relay frame its holder reads, 8192 bytes
 the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, which reaches a session in a relay frame of <n> bytes with the relay's headers, against the server's max payload of <n> bytes
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=agent source_event=<id> source_session=legion-daemon:EXAMPLE topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
@@ -1258,171 +1216,82 @@ counter test_messages_delivered{delivery_status="delivered"} 2
 counter test_messages_delivered{delivery_status="failed"} 1
 input a copy of a dispatch with a live holder sender at the max minus 1
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
+relay frame header bytes notifications.agent.ses_corpus_holder: 301
+the first bound the input meets: the forward of a copy for a session, 8192 bytes
+the input: status 200, outcome accepted, holder=ses_corpus_holder
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
+stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7496 x}
 stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 2
+counter test_messages_delivered{delivery_status="delivered"} 3
 input a copy of a dispatch with a live holder sender at the max
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
+relay frame header bytes notifications.agent.ses_corpus_holder: 301
+the first bound the input meets: the forward of a copy for a session, 8192 bytes
+the input: status 200, outcome accepted, holder=ses_corpus_holder
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
+stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7497 x}
 stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 2
+counter test_messages_delivered{delivery_status="delivered"} 3
 input a copy of a dispatch with a live holder sender at the max plus 1
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
+relay frame header bytes notifications.agent.ses_corpus_holder: 301
+the first bound the input meets: the forward of a copy for a session, 8192 bytes
 the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
 stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
-input a copy of a dispatch with a live holder sender at the max minus 1 with the path's bytes
-the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-relay frame header bytes notifications.role.corpus-route: 295
-the input: status 200, outcome accepted, holder=ses_corpus_holder
-the next message: status 200, outcome accepted, holder=ses_corpus_holder
-stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7384 x}
-stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 3
-input a copy of a dispatch with a live holder sender at the max with the path's bytes
-the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-relay frame header bytes notifications.role.corpus-route: 295
-the input: status 200, outcome accepted, holder=ses_corpus_holder
-the next message: status 200, outcome accepted, holder=ses_corpus_holder
-stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7385 x}
-stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 3
-input a copy of a dispatch with a live holder sender at the max plus 1 with the path's bytes
-the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-relay frame header bytes notifications.role.corpus-route: 295
-the input: status 200, outcome accepted, holder=ses_corpus_holder
-the next message: status 200, outcome accepted, holder=ses_corpus_holder
-stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7386 x}
-stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 3
+counter test_messages_delivered{delivery_status="failed"} 1
 input a copy of a dispatch kept for a time with a live holder sender at the max minus 1
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
+relay frame header bytes notifications.agent.ses_corpus_holder: 301
+the first bound the input meets: the forward of a copy for a session, 8192 bytes
+the input: status 200, outcome accepted, holder=ses_corpus_holder
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
+stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7410 x}
 stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 2
+counter test_messages_delivered{delivery_status="delivered"} 3
 input a copy of a dispatch kept for a time with a live holder sender at the max
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
+relay frame header bytes notifications.agent.ses_corpus_holder: 301
+the first bound the input meets: the forward of a copy for a session, 8192 bytes
+the input: status 200, outcome accepted, holder=ses_corpus_holder
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
+stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7411 x}
 stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 2
+counter test_messages_delivered{delivery_status="delivered"} 3
 input a copy of a dispatch kept for a time with a live holder sender at the max plus 1
 the calibration: status 200, outcome accepted, holder=ses_corpus_holder
+relay frame header bytes notifications.agent.ses_corpus_holder: 301
+the first bound the input meets: the forward of a copy for a session, 8192 bytes
 the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
 the next message: status 200, outcome accepted, holder=ses_corpus_holder
 stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
 stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
 counter test_messages_delivered{delivery_status="delivered"} 2
-input a copy of a dispatch kept for a time with a live holder sender at the max minus 1 with the path's bytes
-the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-relay frame header bytes notifications.role.corpus-route: 295
-the input: status 200, outcome accepted, holder=ses_corpus_holder
-the next message: status 200, outcome accepted, holder=ses_corpus_holder
-stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7384 x}
-stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 3
-input a copy of a dispatch kept for a time with a live holder sender at the max with the path's bytes
-the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-relay frame header bytes notifications.role.corpus-route: 295
-the input: status 200, outcome accepted, holder=ses_corpus_holder
-the next message: status 200, outcome accepted, holder=ses_corpus_holder
-stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7385 x}
-stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 3
-input a copy of a dispatch kept for a time with a live holder sender at the max plus 1 with the path's bytes
-the calibration: status 200, outcome accepted, holder=ses_corpus_holder
-relay frame header bytes notifications.role.corpus-route: 295
-the input: status 200, outcome accepted, holder=ses_corpus_holder
-the next message: status 200, outcome accepted, holder=ses_corpus_holder
-stored notifications.agent.ses_corpus_holder: event=<the calibration> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_holder: event=<the input> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary={159 x}… payload={7386 x}
-stored notifications.agent.ses_corpus_holder: event=<the next message> source=dispatch source_event=dispatch-post:message:<uuid> topic=notifications.role.corpus-route key=envoy.role.forward.publish.<uuid> summary="the next message" payload=""
-counter test_messages_delivered{delivery_status="delivered"} 3
+counter test_messages_delivered{delivery_status="failed"} 1
 input a copy of a unanswered with a live holder sender at the max minus 1
 the calibration: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the calibration stored nothing, so the input is sized by the route's own bound
+the first bound the input meets: the request body limit, 4194304 bytes
 the input: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
 the next message: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
 input a copy of a unanswered with a live holder sender at the max
 the calibration: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the calibration stored nothing, so the input is sized by the route's own bound
+the first bound the input meets: the request body limit, 4194304 bytes
 the input: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
 the next message: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
 input a copy of a unanswered with a live holder sender at the max plus 1
 the calibration: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the calibration stored nothing, so the input is sized by the route's own bound
-the input: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the next message: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-input a copy of a unanswered with a live holder sender at the max minus 1 with the path's bytes
-the calibration: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the calibration stored nothing, so the input is sized by the route's own bound
-relay frame header bytes notifications.role.corpus-route: 295
-the input: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the next message: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-input a copy of a unanswered with a live holder sender at the max with the path's bytes
-the calibration: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the calibration stored nothing, so the input is sized by the route's own bound
-relay frame header bytes notifications.role.corpus-route: 295
-the input: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the next message: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-input a copy of a unanswered with a live holder sender at the max plus 1 with the path's bytes
-the calibration: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the calibration stored nothing, so the input is sized by the route's own bound
-relay frame header bytes notifications.role.corpus-route: 295
-the input: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
+the first bound the input meets: the request body limit, 4194304 bytes
+the input: status 413, outcome too_large, error=body too large: the limit is <n> bytes (4 MiB)
 the next message: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
 input a copy of a session with no holder sender at the max minus 1
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the input: status 413, outcome too_large, error=keep the role corpus-route message on its kept lane under envoy.caller.publish.<uuid>:notifications.envoy.kept.role.corpus-route: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes
-the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
-kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
-kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>}"
-ERROR "listener kept role message publish failed" error=keep the role corpus-route message on its kept lane under envoy.caller.publish.<uuid>:notifications.envoy.kept.role.corpus-route: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<id> machine_id=test role=corpus-route ts=<time>
-counter test_messages_delivered{delivery_status="failed"} 1
-counter test_messages_delivered{delivery_status="kept"} 2
-input a copy of a session with no holder sender at the max
-the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the input: status 413, outcome too_large, error=keep the role corpus-route message on its kept lane under envoy.caller.publish.<uuid>:notifications.envoy.kept.role.corpus-route: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes
-the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
-kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
-kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>}"
-ERROR "listener kept role message publish failed" error=keep the role corpus-route message on its kept lane under envoy.caller.publish.<uuid>:notifications.envoy.kept.role.corpus-route: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<id> machine_id=test role=corpus-route ts=<time>
-counter test_messages_delivered{delivery_status="failed"} 1
-counter test_messages_delivered{delivery_status="kept"} 2
-input a copy of a session with no holder sender at the max plus 1
-the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the input: status 413, outcome too_large, error=keep the role corpus-route message on its kept lane under envoy.caller.publish.<uuid>:notifications.envoy.kept.role.corpus-route: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes
-the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
-kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
-kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>}"
-ERROR "listener kept role message publish failed" error=keep the role corpus-route message on its kept lane under envoy.caller.publish.<uuid>:notifications.envoy.kept.role.corpus-route: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<id> machine_id=test role=corpus-route ts=<time>
-counter test_messages_delivered{delivery_status="failed"} 1
-counter test_messages_delivered{delivery_status="kept"} 2
-input a copy of a session with no holder sender at the max minus 1 with the path's bytes
-the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
+the first bound the input meets: the kept lane, 8192 bytes
 the input: status 202, outcome accepted, kept=true kept_reason=unclaimed
 the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
@@ -1432,8 +1301,9 @@ stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topi
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 counter test_messages_delivered{delivery_status="kept"} 3
-input a copy of a session with no holder sender at the max with the path's bytes
+input a copy of a session with no holder sender at the max
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
+the first bound the input meets: the kept lane, 8192 bytes
 the input: status 202, outcome accepted, kept=true kept_reason=unclaimed
 the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
@@ -1443,8 +1313,9 @@ stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topi
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 counter test_messages_delivered{delivery_status="kept"} 3
-input a copy of a session with no holder sender at the max plus 1 with the path's bytes
+input a copy of a session with no holder sender at the max plus 1
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
+the first bound the input meets: the kept lane, 8192 bytes
 the input: status 413, outcome too_large, error=keep the role corpus-route message on its kept lane under envoy.caller.publish.<uuid>:notifications.envoy.kept.role.corpus-route: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes
 the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
@@ -1457,42 +1328,7 @@ counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_delivered{delivery_status="kept"} 2
 input a copy of a daemon with no holder sender at the max minus 1
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the input: status 413, outcome too_large, error=keep the role corpus-route message on its kept lane under envoy.caller.publish.<uuid>:notifications.envoy.kept.role.corpus-route: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes
-the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
-kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
-kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>}"
-ERROR "listener kept role message publish failed" error=keep the role corpus-route message on its kept lane under envoy.caller.publish.<uuid>:notifications.envoy.kept.role.corpus-route: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<id> machine_id=test role=corpus-route ts=<time>
-counter test_messages_delivered{delivery_status="failed"} 1
-counter test_messages_delivered{delivery_status="kept"} 2
-input a copy of a daemon with no holder sender at the max
-the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the input: status 413, outcome too_large, error=keep the role corpus-route message on its kept lane under envoy.caller.publish.<uuid>:notifications.envoy.kept.role.corpus-route: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes
-the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
-kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
-kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>}"
-ERROR "listener kept role message publish failed" error=keep the role corpus-route message on its kept lane under envoy.caller.publish.<uuid>:notifications.envoy.kept.role.corpus-route: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<id> machine_id=test role=corpus-route ts=<time>
-counter test_messages_delivered{delivery_status="failed"} 1
-counter test_messages_delivered{delivery_status="kept"} 2
-input a copy of a daemon with no holder sender at the max plus 1
-the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the input: status 413, outcome too_large, error=keep the role corpus-route message on its kept lane under envoy.caller.publish.<uuid>:notifications.envoy.kept.role.corpus-route: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes
-the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
-kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
-kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>}"
-ERROR "listener kept role message publish failed" error=keep the role corpus-route message on its kept lane under envoy.caller.publish.<uuid>:notifications.envoy.kept.role.corpus-route: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<id> machine_id=test role=corpus-route ts=<time>
-counter test_messages_delivered{delivery_status="failed"} 1
-counter test_messages_delivered{delivery_status="kept"} 2
-input a copy of a daemon with no holder sender at the max minus 1 with the path's bytes
-the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
+the first bound the input meets: the kept lane, 8192 bytes
 the input: status 202, outcome accepted, kept=true kept_reason=unclaimed
 the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
@@ -1502,8 +1338,9 @@ stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topi
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 counter test_messages_delivered{delivery_status="kept"} 3
-input a copy of a daemon with no holder sender at the max with the path's bytes
+input a copy of a daemon with no holder sender at the max
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
+the first bound the input meets: the kept lane, 8192 bytes
 the input: status 202, outcome accepted, kept=true kept_reason=unclaimed
 the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
@@ -1513,8 +1350,9 @@ stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topi
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 counter test_messages_delivered{delivery_status="kept"} 3
-input a copy of a daemon with no holder sender at the max plus 1 with the path's bytes
+input a copy of a daemon with no holder sender at the max plus 1
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
+the first bound the input meets: the kept lane, 8192 bytes
 the input: status 413, outcome too_large, error=keep the role corpus-route message on its kept lane under envoy.caller.publish.<uuid>:notifications.envoy.kept.role.corpus-route: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes
 the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
@@ -1527,24 +1365,31 @@ counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_delivered{delivery_status="kept"} 2
 input a copy of a dispatch with no holder sender at the max minus 1
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
+the first bound the input meets: admission of a copy for a session, 8192 bytes
+the input: status 202, outcome accepted, kept=true kept_reason=unclaimed
 the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
+kept notifications.envoy.kept.role.corpus-route: event=<the input> source_event=dispatch-post:message:<uuid> payload={7572 x}
 kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=dispatch-post:message:<uuid> payload=""
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-counter test_messages_delivered{delivery_status="kept"} 2
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+counter test_messages_delivered{delivery_status="kept"} 3
 input a copy of a dispatch with no holder sender at the max
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
+the first bound the input meets: admission of a copy for a session, 8192 bytes
+the input: status 202, outcome accepted, kept=true kept_reason=unclaimed
 the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
+kept notifications.envoy.kept.role.corpus-route: event=<the input> source_event=dispatch-post:message:<uuid> payload={7573 x}
 kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=dispatch-post:message:<uuid> payload=""
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-counter test_messages_delivered{delivery_status="kept"} 2
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+counter test_messages_delivered{delivery_status="kept"} 3
 input a copy of a dispatch with no holder sender at the max plus 1
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
+the first bound the input meets: admission of a copy for a session, 8192 bytes
 the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
 the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
@@ -1552,59 +1397,33 @@ kept notifications.envoy.kept.role.corpus-route: event=<the next message> source
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 counter test_messages_delivered{delivery_status="kept"} 2
-input a copy of a dispatch with no holder sender at the max minus 1 with the path's bytes
-the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the input: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
-kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
-kept notifications.envoy.kept.role.corpus-route: event=<the input> source_event=dispatch-post:message:<uuid> payload={7561 x}
-kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=dispatch-post:message:<uuid> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-counter test_messages_delivered{delivery_status="kept"} 3
-input a copy of a dispatch with no holder sender at the max with the path's bytes
-the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the input: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
-kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
-kept notifications.envoy.kept.role.corpus-route: event=<the input> source_event=dispatch-post:message:<uuid> payload={7562 x}
-kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=dispatch-post:message:<uuid> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-counter test_messages_delivered{delivery_status="kept"} 3
-input a copy of a dispatch with no holder sender at the max plus 1 with the path's bytes
-the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the input: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
-kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
-kept notifications.envoy.kept.role.corpus-route: event=<the input> source_event=dispatch-post:message:<uuid> payload={7563 x}
-kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=dispatch-post:message:<uuid> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-counter test_messages_delivered{delivery_status="kept"} 3
 input a copy of a dispatch kept for a time with no holder sender at the max minus 1
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
+the first bound the input meets: admission of a copy for a session, 8192 bytes
+the input: status 202, outcome accepted, kept=true kept_reason=unclaimed
 the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.for.120.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
+kept notifications.envoy.kept.for.120.role.corpus-route: event=<the input> source_event=dispatch-post:message:<uuid> payload={7572 x}
 kept notifications.envoy.kept.for.120.role.corpus-route: event=<the next message> source_event=dispatch-post:message:<uuid> payload=""
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-counter test_messages_delivered{delivery_status="kept"} 2
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+counter test_messages_delivered{delivery_status="kept"} 3
 input a copy of a dispatch kept for a time with no holder sender at the max
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
+the first bound the input meets: admission of a copy for a session, 8192 bytes
+the input: status 202, outcome accepted, kept=true kept_reason=unclaimed
 the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.for.120.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
+kept notifications.envoy.kept.for.120.role.corpus-route: event=<the input> source_event=dispatch-post:message:<uuid> payload={7573 x}
 kept notifications.envoy.kept.for.120.role.corpus-route: event=<the next message> source_event=dispatch-post:message:<uuid> payload=""
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-counter test_messages_delivered{delivery_status="kept"} 2
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+counter test_messages_delivered{delivery_status="kept"} 3
 input a copy of a dispatch kept for a time with no holder sender at the max plus 1
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
+the first bound the input meets: admission of a copy for a session, 8192 bytes
 the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
 the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.for.120.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
@@ -1612,321 +1431,169 @@ kept notifications.envoy.kept.for.120.role.corpus-route: event=<the next message
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 counter test_messages_delivered{delivery_status="kept"} 2
-input a copy of a dispatch kept for a time with no holder sender at the max minus 1 with the path's bytes
-the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the input: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
-kept notifications.envoy.kept.for.120.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
-kept notifications.envoy.kept.for.120.role.corpus-route: event=<the input> source_event=dispatch-post:message:<uuid> payload={7475 x}
-kept notifications.envoy.kept.for.120.role.corpus-route: event=<the next message> source_event=dispatch-post:message:<uuid> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-counter test_messages_delivered{delivery_status="kept"} 3
-input a copy of a dispatch kept for a time with no holder sender at the max with the path's bytes
-the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the input: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
-kept notifications.envoy.kept.for.120.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
-kept notifications.envoy.kept.for.120.role.corpus-route: event=<the input> source_event=dispatch-post:message:<uuid> payload={7476 x}
-kept notifications.envoy.kept.for.120.role.corpus-route: event=<the next message> source_event=dispatch-post:message:<uuid> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-counter test_messages_delivered{delivery_status="kept"} 3
-input a copy of a dispatch kept for a time with no holder sender at the max plus 1 with the path's bytes
-the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the input: status 202, outcome accepted, kept=true kept_reason=unclaimed
-the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
-kept notifications.envoy.kept.for.120.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
-kept notifications.envoy.kept.for.120.role.corpus-route: event=<the input> source_event=dispatch-post:message:<uuid> payload={7477 x}
-kept notifications.envoy.kept.for.120.role.corpus-route: event=<the next message> source_event=dispatch-post:message:<uuid> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-counter test_messages_delivered{delivery_status="kept"} 3
 input a copy of a unanswered with no holder sender at the max minus 1
 the calibration: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the calibration stored nothing, so the input is sized by the route's own bound
+the first bound the input meets: the request body limit, 4194304 bytes
 the input: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
 the next message: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
 input a copy of a unanswered with no holder sender at the max
 the calibration: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the calibration stored nothing, so the input is sized by the route's own bound
+the first bound the input meets: the request body limit, 4194304 bytes
 the input: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
 the next message: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
 input a copy of a unanswered with no holder sender at the max plus 1
 the calibration: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the calibration stored nothing, so the input is sized by the route's own bound
-the input: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the next message: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-input a copy of a unanswered with no holder sender at the max minus 1 with the path's bytes
-the calibration: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the calibration stored nothing, so the input is sized by the route's own bound
-relay frame header bytes notifications.role.corpus-route: 295
-the input: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the next message: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-input a copy of a unanswered with no holder sender at the max with the path's bytes
-the calibration: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the calibration stored nothing, so the input is sized by the route's own bound
-relay frame header bytes notifications.role.corpus-route: 295
-the input: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the next message: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-input a copy of a unanswered with no holder sender at the max plus 1 with the path's bytes
-the calibration: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
-the calibration stored nothing, so the input is sized by the route's own bound
-relay frame header bytes notifications.role.corpus-route: 295
-the input: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
+the first bound the input meets: the request body limit, 4194304 bytes
+the input: status 413, outcome too_large, error=body too large: the limit is <n> bytes (4 MiB)
 the next message: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
 == row 12
 input a copy of a dispatch with a live holder sender at the max minus 1
 the calibration: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
+the first bound the input meets: admission of a copy for a session, 8192 bytes
+the input: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
 the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
 kept notifications.envoy.kept.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
+kept notifications.envoy.kept.role.corpus-send-role: event=<the input> source_event=<id> payload={7528 x}
 kept notifications.envoy.kept.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 input a copy of a dispatch with a live holder sender at the max
 the calibration: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
+the first bound the input meets: admission of a copy for a session, 8192 bytes
+the input: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
 the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
 kept notifications.envoy.kept.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
+kept notifications.envoy.kept.role.corpus-send-role: event=<the input> source_event=<id> payload={7529 x}
 kept notifications.envoy.kept.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 input a copy of a dispatch with a live holder sender at the max plus 1
 the calibration: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
+the first bound the input meets: admission of a copy for a session, 8192 bytes
 the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
 the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
 kept notifications.envoy.kept.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-input a copy of a dispatch with a live holder sender at the max minus 1 with the path's bytes
-the calibration: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-the input: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-kept notifications.envoy.kept.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
-kept notifications.envoy.kept.role.corpus-send-role: event=<the input> source_event=<id> payload={7519 x}
-kept notifications.envoy.kept.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-input a copy of a dispatch with a live holder sender at the max with the path's bytes
-the calibration: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-the input: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-kept notifications.envoy.kept.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
-kept notifications.envoy.kept.role.corpus-send-role: event=<the input> source_event=<id> payload={7520 x}
-kept notifications.envoy.kept.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-input a copy of a dispatch with a live holder sender at the max plus 1 with the path's bytes
-the calibration: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-the input: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-kept notifications.envoy.kept.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
-kept notifications.envoy.kept.role.corpus-send-role: event=<the input> source_event=<id> payload={7521 x}
-kept notifications.envoy.kept.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 input a copy of a dispatch kept for a time with a live holder sender at the max minus 1
 the calibration: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
+the first bound the input meets: admission of a copy for a session, 8192 bytes
+the input: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
 the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
+kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the input> source_event=<id> payload={7528 x}
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 input a copy of a dispatch kept for a time with a live holder sender at the max
 the calibration: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
+the first bound the input meets: admission of a copy for a session, 8192 bytes
+the input: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
 the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
+kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the input> source_event=<id> payload={7529 x}
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 input a copy of a dispatch kept for a time with a live holder sender at the max plus 1
 the calibration: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
+the first bound the input meets: admission of a copy for a session, 8192 bytes
 the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
 the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-input a copy of a dispatch kept for a time with a live holder sender at the max minus 1 with the path's bytes
-the calibration: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-the input: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the input> source_event=<id> payload={7417 x}
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-input a copy of a dispatch kept for a time with a live holder sender at the max with the path's bytes
-the calibration: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-the input: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the input> source_event=<id> payload={7418 x}
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-input a copy of a dispatch kept for a time with a live holder sender at the max plus 1 with the path's bytes
-the calibration: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-the input: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the input> source_event=<id> payload={7419 x}
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 input a copy of a dispatch with no holder sender at the max minus 1
 the calibration: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
-the calibration stored nothing, so the input is sized by the route's own bound
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
+the first bound the input meets: admission of a copy for a session, 8192 bytes
+the input: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
 the next message: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
 input a copy of a dispatch with no holder sender at the max
 the calibration: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
-the calibration stored nothing, so the input is sized by the route's own bound
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
+the first bound the input meets: admission of a copy for a session, 8192 bytes
+the input: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
 the next message: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
 input a copy of a dispatch with no holder sender at the max plus 1
 the calibration: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
-the calibration stored nothing, so the input is sized by the route's own bound
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
-the next message: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
-input a copy of a dispatch with no holder sender at the max minus 1 with the path's bytes
-the calibration: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
-the calibration stored nothing, so the input is sized by the route's own bound
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
-the next message: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
-input a copy of a dispatch with no holder sender at the max with the path's bytes
-the calibration: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
-the calibration stored nothing, so the input is sized by the route's own bound
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
-the next message: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
-input a copy of a dispatch with no holder sender at the max plus 1 with the path's bytes
-the calibration: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
-the calibration stored nothing, so the input is sized by the route's own bound
+the first bound the input meets: admission of a copy for a session, 8192 bytes
 the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
 the next message: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
 input a copy of a dispatch kept for a time with no holder sender at the max minus 1
 the calibration: status 202, outcome accepted, kept=true recipient=ses_corpus_target
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
+the first bound the input meets: admission of a copy for a session, 8192 bytes
+the input: status 202, outcome accepted, kept=true recipient=ses_corpus_target
 the next message: status 202, outcome accepted, kept=true recipient=ses_corpus_target
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
+kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the input> source_event=<id> payload={7528 x}
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 input a copy of a dispatch kept for a time with no holder sender at the max
 the calibration: status 202, outcome accepted, kept=true recipient=ses_corpus_target
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
+the first bound the input meets: admission of a copy for a session, 8192 bytes
+the input: status 202, outcome accepted, kept=true recipient=ses_corpus_target
 the next message: status 202, outcome accepted, kept=true recipient=ses_corpus_target
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
+kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the input> source_event=<id> payload={7529 x}
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 input a copy of a dispatch kept for a time with no holder sender at the max plus 1
 the calibration: status 202, outcome accepted, kept=true recipient=ses_corpus_target
+the first bound the input meets: admission of a copy for a session, 8192 bytes
 the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
 the next message: status 202, outcome accepted, kept=true recipient=ses_corpus_target
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-input a copy of a dispatch kept for a time with no holder sender at the max minus 1 with the path's bytes
-the calibration: status 202, outcome accepted, kept=true recipient=ses_corpus_target
-the input: status 202, outcome accepted, kept=true recipient=ses_corpus_target
-the next message: status 202, outcome accepted, kept=true recipient=ses_corpus_target
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the input> source_event=<id> payload={7417 x}
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-input a copy of a dispatch kept for a time with no holder sender at the max with the path's bytes
-the calibration: status 202, outcome accepted, kept=true recipient=ses_corpus_target
-the input: status 202, outcome accepted, kept=true recipient=ses_corpus_target
-the next message: status 202, outcome accepted, kept=true recipient=ses_corpus_target
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the input> source_event=<id> payload={7418 x}
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-input a copy of a dispatch kept for a time with no holder sender at the max plus 1 with the path's bytes
-the calibration: status 202, outcome accepted, kept=true recipient=ses_corpus_target
-the input: status 202, outcome accepted, kept=true recipient=ses_corpus_target
-the next message: status 202, outcome accepted, kept=true recipient=ses_corpus_target
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the input> source_event=<id> payload={7419 x}
-kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 == row 12b
 input a copy of a session sender at the max minus 1
 the calibration: status 200, outcome accepted, recipient=ses_corpus_target
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, which reaches a session in a relay frame of <n> bytes with the relay's headers, against the server's max payload of <n> bytes
-the next message: status 200, outcome accepted, recipient=ses_corpus_target
-stored notifications.agent.ses_corpus_target: event=<the calibration> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_target: event=<the next message> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary="the next message" payload=""
-input a copy of a session sender at the max
-the calibration: status 200, outcome accepted, recipient=ses_corpus_target
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, which reaches a session in a relay frame of <n> bytes with the relay's headers, against the server's max payload of <n> bytes
-the next message: status 200, outcome accepted, recipient=ses_corpus_target
-stored notifications.agent.ses_corpus_target: event=<the calibration> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_target: event=<the next message> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary="the next message" payload=""
-input a copy of a session sender at the max plus 1
-the calibration: status 200, outcome accepted, recipient=ses_corpus_target
-the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, which reaches a session in a relay frame of <n> bytes with the relay's headers, against the server's max payload of <n> bytes
-the next message: status 200, outcome accepted, recipient=ses_corpus_target
-stored notifications.agent.ses_corpus_target: event=<the calibration> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_target: event=<the next message> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary="the next message" payload=""
-input a copy of a session sender at the max minus 1 with the path's bytes
-the calibration: status 200, outcome accepted, recipient=ses_corpus_target
 relay frame header bytes notifications.agent.ses_corpus_target: 301
+the first bound the input meets: the relay frame the session reads, 8192 bytes
 the input: status 200, outcome accepted, recipient=ses_corpus_target
 the next message: status 200, outcome accepted, recipient=ses_corpus_target
 stored notifications.agent.ses_corpus_target: event=<the calibration> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary={159 x}… payload={300 x}
 stored notifications.agent.ses_corpus_target: event=<the input> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary={159 x}… payload={7248 x}
 stored notifications.agent.ses_corpus_target: event=<the next message> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary="the next message" payload=""
-input a copy of a session sender at the max with the path's bytes
+input a copy of a session sender at the max
 the calibration: status 200, outcome accepted, recipient=ses_corpus_target
 relay frame header bytes notifications.agent.ses_corpus_target: 301
+the first bound the input meets: the relay frame the session reads, 8192 bytes
 the input: status 200, outcome accepted, recipient=ses_corpus_target
 the next message: status 200, outcome accepted, recipient=ses_corpus_target
 stored notifications.agent.ses_corpus_target: event=<the calibration> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary={159 x}… payload={300 x}
 stored notifications.agent.ses_corpus_target: event=<the input> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary={159 x}… payload={7249 x}
 stored notifications.agent.ses_corpus_target: event=<the next message> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary="the next message" payload=""
-input a copy of a session sender at the max plus 1 with the path's bytes
+input a copy of a session sender at the max plus 1
 the calibration: status 200, outcome accepted, recipient=ses_corpus_target
 relay frame header bytes notifications.agent.ses_corpus_target: 301
+the first bound the input meets: the relay frame the session reads, 8192 bytes
 the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, which reaches a session in a relay frame of <n> bytes with the relay's headers, against the server's max payload of <n> bytes
 the next message: status 200, outcome accepted, recipient=ses_corpus_target
 stored notifications.agent.ses_corpus_target: event=<the calibration> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary={159 x}… payload={300 x}
 stored notifications.agent.ses_corpus_target: event=<the next message> source=agent source_event=<id> source_session=ses_corpus_sender topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary="the next message" payload=""
 input a copy of a dispatch sender at the max minus 1
 the calibration: status 200, outcome accepted, recipient=ses_corpus_target
+relay frame header bytes notifications.agent.ses_corpus_target: 301
+the first bound the input meets: admission of a copy for a session, 8192 bytes
 the input: status 200, outcome accepted, recipient=ses_corpus_target
 the next message: status 200, outcome accepted, recipient=ses_corpus_target
 stored notifications.agent.ses_corpus_target: event=<the calibration> source=dispatch source_event=<id> topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary={159 x}… payload={300 x}
@@ -1934,6 +1601,8 @@ stored notifications.agent.ses_corpus_target: event=<the input> source=dispatch 
 stored notifications.agent.ses_corpus_target: event=<the next message> source=dispatch source_event=<id> topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary="the next message" payload=""
 input a copy of a dispatch sender at the max
 the calibration: status 200, outcome accepted, recipient=ses_corpus_target
+relay frame header bytes notifications.agent.ses_corpus_target: 301
+the first bound the input meets: admission of a copy for a session, 8192 bytes
 the input: status 200, outcome accepted, recipient=ses_corpus_target
 the next message: status 200, outcome accepted, recipient=ses_corpus_target
 stored notifications.agent.ses_corpus_target: event=<the calibration> source=dispatch source_event=<id> topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary={159 x}… payload={300 x}
@@ -1941,33 +1610,11 @@ stored notifications.agent.ses_corpus_target: event=<the input> source=dispatch 
 stored notifications.agent.ses_corpus_target: event=<the next message> source=dispatch source_event=<id> topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary="the next message" payload=""
 input a copy of a dispatch sender at the max plus 1
 the calibration: status 200, outcome accepted, recipient=ses_corpus_target
+relay frame header bytes notifications.agent.ses_corpus_target: 301
+the first bound the input meets: admission of a copy for a session, 8192 bytes
 the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
 the next message: status 200, outcome accepted, recipient=ses_corpus_target
 stored notifications.agent.ses_corpus_target: event=<the calibration> source=dispatch source_event=<id> topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_target: event=<the next message> source=dispatch source_event=<id> topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary="the next message" payload=""
-input a copy of a dispatch sender at the max minus 1 with the path's bytes
-the calibration: status 200, outcome accepted, recipient=ses_corpus_target
-relay frame header bytes notifications.agent.ses_corpus_target: 301
-the input: status 200, outcome accepted, recipient=ses_corpus_target
-the next message: status 200, outcome accepted, recipient=ses_corpus_target
-stored notifications.agent.ses_corpus_target: event=<the calibration> source=dispatch source_event=<id> topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_target: event=<the input> source=dispatch source_event=<id> topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary={159 x}… payload={7378 x}
-stored notifications.agent.ses_corpus_target: event=<the next message> source=dispatch source_event=<id> topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary="the next message" payload=""
-input a copy of a dispatch sender at the max with the path's bytes
-the calibration: status 200, outcome accepted, recipient=ses_corpus_target
-relay frame header bytes notifications.agent.ses_corpus_target: 301
-the input: status 200, outcome accepted, recipient=ses_corpus_target
-the next message: status 200, outcome accepted, recipient=ses_corpus_target
-stored notifications.agent.ses_corpus_target: event=<the calibration> source=dispatch source_event=<id> topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_target: event=<the input> source=dispatch source_event=<id> topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary={159 x}… payload={7379 x}
-stored notifications.agent.ses_corpus_target: event=<the next message> source=dispatch source_event=<id> topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary="the next message" payload=""
-input a copy of a dispatch sender at the max plus 1 with the path's bytes
-the calibration: status 200, outcome accepted, recipient=ses_corpus_target
-relay frame header bytes notifications.agent.ses_corpus_target: 301
-the input: status 200, outcome accepted, recipient=ses_corpus_target
-the next message: status 200, outcome accepted, recipient=ses_corpus_target
-stored notifications.agent.ses_corpus_target: event=<the calibration> source=dispatch source_event=<id> topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary={159 x}… payload={300 x}
-stored notifications.agent.ses_corpus_target: event=<the input> source=dispatch source_event=<id> topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary={159 x}… payload={7380 x}
 stored notifications.agent.ses_corpus_target: event=<the next message> source=dispatch source_event=<id> topic=notifications.agent.ses_corpus_target key=agent.ses_corpus_target.<uuid> summary="the next message" payload=""
 == row 13
 input a copy of a session sender at the max minus 1

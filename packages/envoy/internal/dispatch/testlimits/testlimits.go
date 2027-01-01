@@ -3,18 +3,14 @@
 // its own.
 package testlimits
 
-import (
-	"fmt"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
+import "github.com/sjawhar/envoy/internal/dispatch/store"
 
 // MaxProcessesAtOnce is the most Dispatch server processes one test binary runs at once against
 // one Postgres. The count is the binary's, not one test's: parallel root tests in the binary share
 // its slots. It is not the server's: a lane can run other package binaries on the same server at
-// once (a CI test leg can run cmd/dispatch's dispatch_basebuild_test and dispatch_twobuild_*
-// targets, each a binary of its own outside the sandbox, on the job's one Postgres), and their
-// connections take none of these process slots. A process counts from its start until it exits,
+// once (a CI test leg can run several of cmd/dispatch's dispatch_twobuild_* targets, each a binary
+// of its own outside the sandbox, on the job's one Postgres), and their connections take none of
+// these process slots. A process counts from its start until it exits,
 // which is what it holds connections for.
 // Every start takes one of this many slots first (dispatchSlots,
 // cmd/dispatch/process_slots_test.go, says how), and a test that asks for more at once is refused
@@ -35,7 +31,7 @@ const MaxProcessesAtOnce = 8
 // any of its builds, can run: the floor below which the binary's take of the test connection
 // budget never lowers MaxProcessesAtOnce (storetest.RunProcesses, testdb.TakeSlots's fewest).
 // TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget
-// (cmd/dispatch/connection_budget_test.go, untagged, so in every build of cmd/dispatch) starts
+// (cmd/dispatch/connection_budget_test.go, in every build of cmd/dispatch with testhooks) starts
 // MaxProcessesAtOnce processes at once in a serial test, so the floor is MaxProcessesAtOnce and no
 // take lowers the processes: twobuild's priority-members row needs 2 and multiprocess's rows 3, and
 // no test holds a process across t.Parallel. PoolBudget gives each process its share of a smaller
@@ -71,33 +67,5 @@ const ServerConnections = RequiredConnections + SuiteHeadroom
 // MaxProcessesAtOnce processes of store.ConnectionsPerTestProcess each, the test hooks' listener
 // counted, beside SuiteHeadroom. The Bazel PostgreSQL service allows that full budget, and the
 // pod's legion-testpg allows it plus the superuser reserve, so PoolBudget does not scale down its
-// pools there.
+// pools there. A pod's legion-testpg allows 1183 connections, and CI's Postgres allows 1255.
 const FullSizeServerConnections = MaxProcessesAtOnce*store.ConnectionsPerTestProcess + SuiteHeadroom
-
-// MinServerConnections is the fewest connections a test server must allow beyond its superuser
-// reserve for a suite to run at all: MaxProcessesAtOnce processes with every pool at its smallest
-// (store.MinBudget), beside SuiteHeadroom.
-func MinServerConnections() int { return MaxProcessesAtOnce*store.MinBudget() + SuiteHeadroom }
-
-// PoolBudget is how many connections each of MaxProcessesAtOnce Dispatch processes may open, beside
-// SuiteHeadroom, on a server that allows maxConnections with reserved of them kept for superusers:
-// that server's share, rounded down. It answers zero, no budget, on a server that allows
-// FullSizeServerConnections beyond its reserve. A share below store.MinBudget is refused, and the
-// error names the max_connections the server needs.
-func PoolBudget(maxConnections, reserved int) (int, error) {
-	if maxConnections-reserved >= FullSizeServerConnections {
-		return 0, nil
-	}
-	budget := (maxConnections - reserved - SuiteHeadroom) / MaxProcessesAtOnce
-	if budget >= store.MinBudget() {
-		return budget, nil
-	}
-	return 0, fmt.Errorf("a Postgres that allows %d connections with %d of them reserved for superusers leaves each "+
-		"of testlimits.MaxProcessesAtOnce=%d Dispatch processes %d beside the %d the suite opens itself "+
-		"(testlimits.SuiteHeadroom), and one process needs %d with every pool at its smallest (store.MinBudget). "+
-		"Restart the server with -c max_connections=%d or more (testlimits.MinServerConnections plus the reserve). "+
-		"From %d (testlimits.FullSizeServerConnections plus the reserve), "+
-		"PoolBudget gives no budget",
-		maxConnections, reserved, MaxProcessesAtOnce, max(budget, 0), SuiteHeadroom, store.MinBudget(),
-		MinServerConnections()+reserved, FullSizeServerConnections+reserved)
-}

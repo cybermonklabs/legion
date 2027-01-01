@@ -87,6 +87,7 @@ export interface AgentStreamOptions {
   readonly paneCards?: Pick<PaneCardInbox, "take" | "move">
   readonly turnStop?: ClaudeStop
   readonly now?: () => number
+  readonly startedAt?: number
   readonly warn: (text: string) => void
   readonly observe?: (event: ModEvent, paneCard: boolean) => void
   readonly tagFor?: (row: string) => string | undefined
@@ -114,6 +115,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const { link, turnStop, warn } = options
   const isPane = options.isPane === true
   const now = options.now ?? Date.now
+  const processStarted = options.startedAt ?? now()
   let session = options.sessionId
   let runtimeSession = options.followsSessionId
     ? session
@@ -186,7 +188,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       publisher.noteSubagents(subagents)
       hold.publish(plan, subagents)
     },
-    startedAt: now(),
+    startedAt: processStarted,
     transcriptCursor: (agentId) => childPages?.cursor(agentId),
   })
   work.publish()
@@ -420,12 +422,20 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     }
     const current = (): boolean => !control.stopped && transcript === owner
     let releaseFirstRead: (() => void) | undefined
+    let earlier: number | undefined
+    let earlierEnded = false
+    const endEarlier = (): void => {
+      if (earlierEnded) return
+      earlierEnded = true
+      if (earlier !== undefined) publisher.turnEnded(framesSubject(), earlier)
+    }
     const owner = followClaudeTranscriptEvents({
       backfill: (rows, through) => {
         if (current()) placement.backfill(rows, through)
       },
       caughtUp: () => {
         if (!current()) return
+        endEarlier()
         work.historyRead()
         releaseFirstRead?.()
         endFirstRead()
@@ -437,8 +447,13 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       failed: () => {
         if (current()) stopTranscript()
       },
-      place: (uuid, time, takesPlace, ownEvent) =>
-        current() ? placement.place(uuid, time, takesPlace, ownEvent) : undefined,
+      place: (uuid, time, takesPlace, ownEvent) => {
+        if (!current()) return undefined
+        if (time !== undefined && time >= processStarted) endEarlier()
+        const position = placement.place(uuid, time, takesPlace, ownEvent)
+        if (!earlierEnded && position !== undefined) earlier = Math.max(earlier ?? 0, position.at)
+        return position
+      },
       ready: reader.readIdentities(),
       record: (row) => {
         if (current()) placement.record(row)
@@ -775,15 +790,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
           : event
       options.observe?.(named, paneCard !== undefined)
       if (control.stopped) continue
-      if (awaitsSessionEvent) {
-        if (
-          (event.kind === "hello" || event.kind === "session-id") &&
-          event.sessionId === runtimeSession
-        ) {
-          awaitsSessionEvent = false
-        }
+      if (event.kind === "hello" || event.kind === "session-id") {
+        awaitsSessionEvent = event.sessionId !== runtimeSession
         continue
       }
+      if (awaitsSessionEvent) continue
       const firstStep =
         event.kind === "step" && (event.turnId !== lastStepTurn || event.index !== lastStepIndex)
       if (firstStep) {
