@@ -49,7 +49,5 @@ func TestAFrameNamedAfterAListedProjectKeepsItsSourcesBeforeItIsAppended(t *test
 		t.Fatalf("before the loss the run does not show the frame:\n%s", says)
 	}
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-	if says := barRunSays(t, w.Bob, run.RunField.ID); strings.Contains(says, "Issues in VAULT") {
-		t.Errorf("after bob lost VAULT the run still shows the frame named after it:\n%s", says)
-	}
+	requireRunGoneTo(t, w.Bob, apitest.CommandBarRuns+"/"+run.RunField.ID, true, "after bob lost VAULT, the run whose frame is named after it", "Issues in VAULT", "VAULT")
 }

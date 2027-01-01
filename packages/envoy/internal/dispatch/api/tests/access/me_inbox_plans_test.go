@@ -17,6 +17,7 @@ import (
 	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const meInboxPath = "/api/v2/me/inbox"
@@ -153,8 +154,8 @@ func TestACommandBarPlanThatWaitsIsInItsPersonsInboxAndAnApprovalHoursLaterResum
 	requireWaitingConversationsAreTheInboxPlans(t, w.Alice, 1)
 	requireWaitingConversationsAreTheInboxPlans(t, w.Bob, 0)
 
+	facts.Exec(t, w.Db.Pool, `update going_runs set created_at = created_at - interval '5 hours' where id = $1`, id)
 	for _, statement := range []string{
-		`update going_runs set created_at = created_at - interval '5 hours' where id = $1`,
 		`update going_run_events set created_at = created_at - interval '5 hours' where run_id = $1`,
 		`update going_run_steps set created_at = created_at - interval '5 hours' where run_id = $1`,
 	} {
@@ -228,9 +229,7 @@ func TestAnExpiredCommandBarPlanLeavesTheInbox(t *testing.T) {
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Pier rota")
 	id, _ := w.ParkProposal(t, "Rename the pier rota", apitest.E4Rename(t, issue, "Pier schedule"))
-	if _, err := w.Db.Pool.Exec(t.Context(), `update going_runs set created_at = now() - interval '7 days 1 minute' where id = $1`, id); err != nil {
-		t.Fatal(err)
-	}
+	facts.Exec(t, w.Db.Pool, `update going_runs set created_at = now() - interval '7 days 1 minute' where id = $1`, id)
 	inbox := readMeInbox(t, w.Alice, "")
 	if plans := inboxPlans(inbox); len(plans) != 0 || inbox.Counts.PlansWaiting != 0 ||
 		slices.ContainsFunc(inbox.Items, func(item apiMoveInbox.MeInboxEntryForTest) bool { return item.Type == "plan" }) {

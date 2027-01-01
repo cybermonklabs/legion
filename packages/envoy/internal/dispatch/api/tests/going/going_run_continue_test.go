@@ -250,6 +250,12 @@ func TestAContinueCarriesNoWordsOfADocumentItsPersonLost(t *testing.T) {
 			}
 			if tc.loss == "before" {
 				w.LeaveVault(t, vault)
+				requireFollowUpRefused(t, w, w.Alice, apitest.RunIDOf(path), "alice left VAULT, which the conversation was given a document of, before the last Continue",
+					secret, notes.Key, "VAULT")
+				if count := comments(t); count != 0 {
+					t.Errorf("the comment stands %d times after the refused Continue, want none", count)
+				}
+				return
 			}
 			last := continued(t, path)
 			claim(t)
@@ -283,17 +289,6 @@ func TestAContinueCarriesNoWordsOfADocumentItsPersonLost(t *testing.T) {
 				if said := apitest.DispatchRequest(t, w.Alice, http.MethodGet, last+part, nil, "").Body.String(); strings.Contains(said, secret) {
 					t.Errorf("after alice left VAULT, GET %s holds the document's words: %s", last+part, said)
 				}
-			}
-			if tc.loss != "before" {
-				return
-			}
-			ended := apitest.DecodeBody[struct {
-				State      string
-				StopReason string `json:"stop_reason"`
-			}](t, apitest.DispatchRequest(t, w.Alice, http.MethodGet, last, nil, ""))
-			if ended.State != "stopped" || ended.StopReason == "" || strings.Contains(ended.StopReason, secret) ||
-				strings.Contains(ended.StopReason, notes.Key) || strings.Contains(ended.StopReason, "VAULT") {
-				t.Errorf("the Continue that carries nothing ended %s with %q, want it stopped with why, naming nothing of the document", ended.State, ended.StopReason)
 			}
 		})
 	}
