@@ -12,10 +12,12 @@
 // put in an experiment's group, it also writes the run's identity with the experiment and the
 // variant after each of the run's own writes, in any order with them too. It writes a run's plan
 // under one id too, when the work starts and again at each later version of the owner's plan that
-// Legion takes. So a write never refuses for its order, and makes the node when none exists. A
-// run's write sets each field the node does not hold yet, but returned_to, which only the write
-// that sets the result sets, and leaves each field it holds (PutStep); it sets the experiment and
-// the variant together or neither. A plan's source, document, version and tasks are one fact.
+// Legion takes. So a write makes the node when none exists and never refuses for its order, but
+// for an edit of a plan's text: it names the version it edits, and is refused ErrTaskStale where
+// the plan holds another. A run's write sets each field the node does not hold yet, but
+// returned_to, which only the write that sets the result sets, and leaves each field it holds
+// (PutStep); it sets the experiment and the variant together or neither. A plan's source,
+// document, version and tasks are one fact.
 // A higher version replaces it whole. The same version of the same source and document can fill
 // missing block IDs or attesters without replacing recorded fields (PutPlan). The reads
 // of an issue answer each run with its attempt, which no write stores (IssueSteps), and the plan of
