@@ -4,7 +4,7 @@ name: Go repository contents probe
 
 on:
   push:
-    branches: [exp/repofetch-base-r3cc4]
+    branches: [exp/repofetch-base-r3cc419]
 
 permissions:
   contents: read

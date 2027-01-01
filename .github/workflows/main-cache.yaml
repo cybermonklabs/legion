@@ -475,6 +475,8 @@ jobs:
           LEGION_INVENTORY_OWN_OUTPUT_BASES: 'true'
         run: |
           set -euo pipefail
+          # Build and test gets the processors first (inventory-priority.sh).
+          bash .github/scripts/inventory-priority.sh $$ 150 || echo '::warning::The test inventory keeps normal priority.'
           if [[ ${LEGION_INVENTORY_BESIDE_BUILD:-} != "$TESTED_SHA" ]]; then
             echo 'The previous step checked the test inventory.'
             exit 0
