@@ -369,6 +369,33 @@ describe("the readers", () => {
     );
   });
 
+  test("biome-ignore: an HTML script is JavaScript, a style is CSS, and a textarea holds no comment", async () => {
+    const root = scratch();
+    write(root, {
+      "packages/dispatch/web/src/e.html": [
+        '<script>const sample = "<tag"; const zz = "// biome-ignore lint/suspicious/noDebugger: string data";</script>',
+        "<!-- biome-ignore lint/a11y/useAltText: after a script -->",
+        '<img src="c.png">',
+        '<script type="module">',
+        "// biome-ignore lint/suspicious/noDebugger: script line",
+        "debugger;",
+        "</script>",
+        "<STYLE>",
+        'a::after { content: "/* biome-ignore lint/complexity/noImportantStyles: css string */"; }',
+        "/* biome-ignore lint/suspicious/noDuplicateProperties: style block */",
+        "a { color: red; color: blue; }",
+        "</STYLE>",
+        "<textarea><!-- biome-ignore lint/a11y/useAltText: textarea text --></textarea>",
+        "",
+      ].join("\n"),
+    });
+    expect((await biomeIgnore.read(root))?.map(({ key }) => JSON.parse(key).slice(1))).toEqual([
+      ["lint/a11y/useAltText", "after a script"],
+      ["lint/suspicious/noDebugger", "script line"],
+      ["lint/suspicious/noDuplicateProperties", "style block"],
+    ]);
+  });
+
   test("biome-ignore refuses a rule part that holds ( and names the file, the line and the directive", async () => {
     const root = scratch();
     write(root, {

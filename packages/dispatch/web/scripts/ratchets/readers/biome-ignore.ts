@@ -23,10 +23,13 @@ interface CommentSyntax {
   block: readonly (readonly [string, string])[];
   strings: readonly string[];
   // An HTML tag (`<` and a letter, `/` or `!`) runs to its `>`, past quoted attribute values.
+  // Biome reads a script element's content as JavaScript, a style element's as CSS, and a
+  // textarea's as text.
   tags?: boolean;
 }
+const CSS_SYNTAX: CommentSyntax = { line: [], block: [["/*", "*/"]], strings: ['"', "'"] };
 const TEXT_SYNTAX: readonly (readonly [RegExp, CommentSyntax])[] = [
-  [/\.css$/u, { line: [], block: [["/*", "*/"]], strings: ['"', "'"] }],
+  [/\.css$/u, CSS_SYNTAX],
   [/\.jsonc?$/u, { line: ["//"], block: [["/*", "*/"]], strings: ['"'] }],
   [/\.(?:graphql|gql)$/u, { line: ["#"], block: [], strings: ['"""', '"'] }],
   [
@@ -43,6 +46,7 @@ const TEXT_SYNTAX: readonly (readonly [RegExp, CommentSyntax])[] = [
   ],
 ];
 const TAG_START = /<[A-Za-z/!]/y;
+const RAW_TEXT_START = /<(script|style|textarea)(?=[\s/>])/iy;
 const EXHAUSTIVE_DEPS = "lint/correctness/useExhaustiveDependencies";
 const COMMENT_DIRECTIVE = /^[^\S\r\n]*\*?[^\S\r\n]*(biome-ignore(?:-all|-start)?)[^\S\r\n]+/gmu;
 
@@ -135,7 +139,8 @@ function scriptRecords(path: string, text: string): RatchetEntry[] {
 }
 
 // The comments of a file in a text format, as the ranges of their bodies. A string runs to its
-// closing quote, past a backslash escape, or to the end of its line. An HTML tag runs to its `>`.
+// closing quote, past a backslash escape, or to the end of its line. An HTML tag runs to its `>`,
+// and a script, style or textarea element's content runs to its closing tag.
 function textComments(syntax: CommentSyntax, text: string): { start: number; end: number }[] {
   const comments: { start: number; end: number }[] = [];
   let at = 0;
@@ -170,6 +175,8 @@ function textComments(syntax: CommentSyntax, text: string): { start: number; end
     }
     TAG_START.lastIndex = at;
     if (syntax.tags && TAG_START.test(text)) {
+      RAW_TEXT_START.lastIndex = at;
+      const element = RAW_TEXT_START.exec(text)?.[1].toLowerCase();
       at += 2;
       while (at < text.length && text[at] !== ">") {
         const quote = text[at];
@@ -177,11 +184,34 @@ function textComments(syntax: CommentSyntax, text: string): { start: number; end
         at = close === -1 ? text.length : close + 1;
       }
       at++;
+      if (element !== undefined && at < text.length) {
+        const closeTag = new RegExp(`</${element}`, "giu");
+        closeTag.lastIndex = at;
+        const end = closeTag.exec(text)?.index ?? text.length;
+        for (const comment of embeddedComments(element, text.slice(at, end))) {
+          comments.push({ start: at + comment.start, end: at + comment.end });
+        }
+        at = end;
+      }
       continue;
     }
     at++;
   }
   return comments;
+}
+
+// The comments of a script, style or textarea element's content, as the ranges of their bodies.
+function embeddedComments(element: string, text: string): { start: number; end: number }[] {
+  if (element === "textarea") return [];
+  if (element === "style") return textComments(CSS_SYNTAX, text);
+  const source = ts.createSourceFile(
+    "script.ts",
+    text,
+    ts.ScriptTarget.Latest,
+    false,
+    ts.ScriptKind.TS
+  );
+  return commentRanges(source).map(({ pos, end }) => ({ start: pos + 2, end }));
 }
 
 function textRecords(
