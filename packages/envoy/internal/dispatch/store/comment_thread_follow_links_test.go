@@ -16,6 +16,8 @@ const (
 	followedIssueComment    = "7c000000-0000-4000-8000-000000000001"
 	followedDocument        = "7c000000-0000-4000-8000-0000000000d1"
 	followedDocumentComment = "7c000000-0000-4000-8000-000000000002"
+
+	followingSessionNode = "live project, stated state:live visibility:project"
 )
 
 type followLink struct {
@@ -24,14 +26,17 @@ type followLink struct {
 	At            time.Time
 	Who           string
 	Cause         int64
-	HasNode       bool
+	Node          string
 }
 
 func followLinks(t *testing.T, db *Store, session string) []followLink {
 	t.Helper()
 	rows, err := db.Pool.Query(t.Context(), `
 		select link.from_id, link.to_id, link.asserted, link.at, link.who->>'id', link.source_event,
-		       exists (select from graph_nodes node where node.kind = link.to_kind and node.id = link.to_id)
+		       coalesce((select node.state || ' ' || node.visibility || ', stated ' ||
+		                        coalesce((select string_agg(stated.kind || ':' || stated.to_id, ' ' order by stated.kind) from graph_tuples stated
+		                                  where stated.from_kind = node.kind and stated.from_id = node.id and stated.to_kind = 'value'), 'nothing')
+		                 from graph_nodes node where node.kind = link.to_kind and node.id = link.to_id), '')
 		from graph_tuples link
 		where link.from_kind = 'comment' and link.kind = 'followed_by' and link.to_kind = 'session' and link.to_id = $1
 		order by link.seq`, session)
@@ -107,7 +112,10 @@ func inTransaction(t *testing.T, db *Store, write func(tx pgx.Tx)) error {
 
 func followedBefore(t *testing.T, db *Store, root, session string, follows bool, by string) followLink {
 	t.Helper()
-	link := followLink{Root: root, Session: session, Follows: follows, Who: by, HasNode: len(session) <= 1024}
+	link := followLink{Root: root, Session: session, Follows: follows, Who: by}
+	if len(session) <= 1024 {
+		link.Node = followingSessionNode
+	}
 	if err := inTransaction(t, db, func(tx pgx.Tx) {
 		link.At, link.Cause = followAsBefore(t, t.Context(), tx, root, session, follows, by)
 	}); err != nil {
@@ -154,7 +162,7 @@ func TestTheMigrationLinksAFollowAsItStandsWhenTheTableIsLocked(t *testing.T) {
 	still := followedBefore(t, db, followedIssueComment, "still", true, "alice")
 	followedBefore(t, db, followedIssueComment, "busy", true, "alice")
 
-	busy := followLink{Root: followedIssueComment, Session: "busy", Who: "carol", HasNode: true}
+	busy := followLink{Root: followedIssueComment, Session: "busy", Who: "carol", Node: followingSessionNode}
 	migration := make(chan error, 1)
 	if err := inTransaction(t, db, func(tx pgx.Tx) {
 		followAsBefore(t, ctx, tx, followedIssueComment, "busy", false, "bob")
@@ -185,7 +193,7 @@ func TestAStoredFollowHasItsLinkFromTheCommitOn(t *testing.T) {
 	requireFollowLinks(t, db, "after a follow on a document", "reader", onDocument)
 
 	t.Run("a statement of the transaction takes the link before the commit, and the commit adds none", func(t *testing.T) {
-		link := followLink{Root: followedIssueComment, Session: "early", Follows: true, Who: "alice", HasNode: true}
+		link := followLink{Root: followedIssueComment, Session: "early", Follows: true, Who: "alice", Node: followingSessionNode}
 		if err := inTransaction(t, db, func(tx pgx.Tx) {
 			link.At, link.Cause = followAsBefore(t, ctx, tx, followedIssueComment, "early", true, "alice")
 			count := func() (links int) {
