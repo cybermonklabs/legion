@@ -302,13 +302,15 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 	h.Kit.Answer(w, http.StatusOK, routing.NewPage(rows, listed.Total, query.PageQuery))
 }
 
-// RowsV2 reads the asks of a list as /api/v2 shows them, without their threads.
-func (h *Routes) RowsV2(ctx context.Context, who model.Actor, list asks.Case, trees bool) ([]displaymodel.AskV2, error) {
+// RowsV2 reads the asks of a list as /api/v2 shows them, without their threads, and names those that
+// the list leaves out since a stored value of each cannot be read.
+func (h *Routes) RowsV2(ctx context.Context, who model.Actor, list asks.Case, trees bool) ([]displaymodel.AskV2, []*asks.UndecodableError, error) {
 	listed, err := h.Asks.Show(ctx, nil, asks.Reader{Who: who}, list, asking.Showing{})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return finishedV2(ctx, listed, including{}, h.Kit.Trees(ctx, trees))
+	rows, err := finishedV2(ctx, listed, including{}, h.Kit.Trees(ctx, trees))
+	return rows, listed.Undecoded, err
 }
 
 func finishedV2(ctx context.Context, shown asking.Shown, include including, reader *texttrees.Reader) ([]displaymodel.AskV2, error) {

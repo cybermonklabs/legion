@@ -1,0 +1,14 @@
+# nats-catchup-mail-page-without-the-gate: a page of mail goes out without asking whether the server's build and the settings of the store are the right ones.
+# package: ./internal/catchup/
+# must fail: TestARefusedBuildOrStoreStopsTheMailAlone
+--- a/packages/envoy/internal/catchup/list.go
++++ b/packages/envoy/internal/catchup/list.go
+@@ -132,7 +132,7 @@
+ 		outcome = answer.Refusal.Code
+ 	default:
+ 		var result Result
+-		if err = form.noRoom; err == nil {
++		if err = form.noRoom; err == nil && form.verb != native.SessionCallVerbMail {
+ 			err = s.askGate(ctx, p)
+ 		}
+ 		if err == nil && form.turn != nil {
