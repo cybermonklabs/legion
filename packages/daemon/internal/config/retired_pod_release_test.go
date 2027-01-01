@@ -48,3 +48,23 @@ func TestAnIdleReleaseBlockLoadsUnreadWithAWarning(t *testing.T) {
 		})
 	}
 }
+
+// Scratch probe (not for merge): the legion.yaml files theorem-labs/agent-infra renders for
+// LINUX and OSSV (legion/testdata/{linux,ossv}-legion.yaml at agent-infra main 2027-01-01).
+func TestProbeAgentInfraRenderedLegionYAMLLoads(t *testing.T) {
+	env := func(name string) string {
+		if name == "LEGION_POSTGRES_DSN" {
+			return "postgres://legion@127.0.0.1:5432/legion"
+		}
+		return ""
+	}
+	for _, file := range []string{"linux-legion.yaml", "ossv-legion.yaml"} {
+		t.Run(file, func(t *testing.T) {
+			cfg, err := LoadForValidation("testdata/zz-agent-infra/"+file, env)
+			if err != nil {
+				t.Fatalf("LoadForValidation(%s): %v", file, err)
+			}
+			t.Logf("%s loads; warnings %q", file, cfg.Warnings)
+		})
+	}
+}
