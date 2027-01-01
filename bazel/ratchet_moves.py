@@ -39,6 +39,14 @@ def git(*args):
     return subprocess.check_output(['git', '--no-replace-objects', *args])
 
 
+def slow_label(label):
+    """The name that the slow-test list gives a target of the size list: a split test's own for its
+    first part, which the size list names by the part's label."""
+    import slow_tests as slow
+
+    return label.removesuffix(slow.FIRST_PART)
+
+
 def repeated_moves(base, head):
     """Trace unchanged pairs of target budgets through consecutive first-parent transfers."""
     import size_ratchet as size
@@ -55,7 +63,8 @@ def repeated_moves(base, head):
     def snapshot(commit):
         rows = size.read_exceptions(git('show', f'{commit}:{size.EXCEPTIONS}'), commit)
         times = slow.read_rows(git('show', f'{commit}:{slow.EXCEPTIONS}').decode(), commit)
-        return rows, {label: note for (label, case), (_, note) in times.items() if case == slow.TARGET}
+        targets = {slow_label(label): label for label in rows}
+        return rows, {targets.get(label, label): note for (label, case), (_, note) in times.items() if case == slow.TARGET}
 
     rows, times = snapshot(base)
     paths = {label: (label,) for label in rows}
@@ -64,7 +73,7 @@ def repeated_moves(base, head):
         new, notes = snapshot(commit)
         targets = new.keys() | notes.keys()
         uses = Counter(row.moved_from for row in new.values())
-        mentions = Counter(match[1] for note in notes.values() if (match := slow.MOVED.fullmatch(note)))
+        mentions = Counter(slow_label(match[1]) for note in notes.values() if (match := slow.MOVED.fullmatch(note)))
         following = {}
         for label, row in new.items():
             source = row.moved_from
@@ -74,12 +83,12 @@ def repeated_moves(base, head):
                 cycle = ' -> '.join((*paths[source], label))
                 sys.exit(f'test budget transfer cycle at {commit}: {cycle}')
             elif (label not in seen and source in paths and source not in targets
-                  and rows[source].budget == row.budget and notes.get(label) == f'moved from {source}'):
+                  and rows[source].budget == row.budget and notes.get(label) == f'moved from {slow_label(source)}'):
                 path = (*paths[source], label)
             else:
                 continue
             if not set(path[:-1]) & targets and all(
-                uses[prior] == mentions[prior] == (1 if prior == source else 0) for prior in path[:-1]
+                uses[prior] == mentions[slow_label(prior)] == (1 if prior == source else 0) for prior in path[:-1]
             ):
                 following[label] = path
         paths = following
@@ -110,9 +119,10 @@ def prepare(base, head, directory):
     paths = repeated_moves(base, head)
     if not paths:
         return
-    moves = {label: path[0] for label, path in paths.items()}
+    sizes = {label: path[0] for label, path in paths.items()}
+    times = {slow_label(label): slow_label(source) for label, source in sizes.items()}
     (directory / 'intermediates').write_text(''.join(f'{step}\n' for path in paths.values() for step in path[1:-1]))
-    for name in ('test-size-exceptions.tsv', 'slow-tests.tsv'):
+    for name, moves in (('test-size-exceptions.tsv', sizes), ('slow-tests.tsv', times)):
         path = Path('bazel') / name
         original = git('show', f'{head}:{path}')
         if path.is_symlink() or path.read_bytes() != original:
@@ -130,7 +140,7 @@ def prepare(base, head, directory):
         if resolved != moves.keys():
             sys.exit(f'incomplete move history for {path}')
         (directory / name).write_bytes(''.join(output).encode())
-    for label, source in sorted(moves.items()):
+    for label, source in sorted(sizes.items()):
         print(f'test inventory: {label} traces back to {source} at {base}')
 
 

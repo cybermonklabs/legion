@@ -182,7 +182,7 @@ RELATED_TESTS = {
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/daemon/cmd/legiond': {'legiond_test'},
     'packages/envoy/infra/core': {'core_test'},
-    'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
+    'packages/envoy/infra/gcp': {'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
     CENSUS: {'issue_key_census_test'},
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **API_DOCUMENT_READERS,

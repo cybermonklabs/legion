@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
+import ratchet_moves
 import slow_tests
 from bazel_patterns import RuleGraph
 
@@ -1241,6 +1242,55 @@ class Limits(unittest.TestCase):
         head = [rule("//pkg:new_test"), rule("//pkg:new_test_shard_2"), rule("//pkg:new_test_shard_3")]
         self.assertEqual(self.check(head, base, {ROWS_FILE: rows}), [])
 
+    def test_the_first_shard_compares_with_the_target_it_splits_at_the_change_base(self):
+        """Before and after the first shard of //pkg:go_test takes the name go_test_shard_1."""
+        for name, old in (("the target's own name", "//pkg:go_test"), ("its shard name", "//pkg:go_test_shard_1")):
+            with self.subTest(base=name):
+                base = [rule(old, "medium", "moderate"), rule("//pkg:go_test_shard_2", "medium", "moderate")]
+                second = rule("//pkg:go_test_shard_2", "medium", "moderate")
+                self.assertEqual(self.check([rule("//pkg:go_test_shard_1", "medium", "moderate"), second], base), [])
+                for raised, reason in ((("medium", "long"), "timeout rose from moderate to long"),
+                                       (("large", "moderate"), "size rose from medium to large"),
+                                       (("medium", "moderate", 2), "shard_count rose from 1 to 2")):
+                    problems = self.check([rule("//pkg:go_test_shard_1", *raised), second], base)
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn(f"//pkg:go_test: {reason}", problems[0])
+
+    def test_a_raised_deadline_of_the_first_shard_is_refused(self):
+        problems = self.check([rule("//pkg:go_test_shard_1", "medium", "moderate", tags=["deadline:120"])],
+                              [rule("//pkg:go_test", "medium", "moderate", tags=["deadline:90"])])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("//pkg:go_test: its limit rose from 90 s to 120 s", problems[0])
+
+    def test_a_target_beside_its_own_first_shard_is_still_compared(self):
+        base = [rule("//pkg:go_test", "small", "short"), rule("//pkg:go_test_shard_1", "small", "short")]
+        for raised in ("//pkg:go_test", "//pkg:go_test_shard_1"):
+            with self.subTest(raised=raised):
+                head = [rule(label, "medium" if label == raised else "small", "short")
+                        for label in ("//pkg:go_test", "//pkg:go_test_shard_1")]
+                problems = self.check(head, base)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(f"{raised}: size rose from small to medium", problems[0])
+
+    def test_a_row_of_a_split_target_covers_all_its_shards(self):
+        rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test%s\n"
+        head = [rule(f"//pkg:new_test_shard_{number}") for number in (1, 2, 3)]
+        for first, sources in (("", ("",)), ("_shard_1", ("", "_shard_1"))):
+            base = [rule(f"//pkg:old_test{part}") for part in (first, "_shard_2", "_shard_3")]
+            for source in sources:
+                with self.subTest(base=first, source=source):
+                    self.assertEqual(self.check(head, base, {ROWS_FILE: rows % source}), [])
+                    problems = self.check([*head, rule("//pkg:new_test_shard_4")], base, {ROWS_FILE: rows % source})
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn("//pkg:new_test_shard_4: a new test above 60 s", problems[0])
+
+    def test_a_split_target_can_move_a_cut_allowance_to_an_added_shard(self):
+        family = "//pkg:go_test\t-\t-\tmoved from //pkg:former_test\n"
+        shard = "//pkg:go_test_shard_3\t-\t-\tmoved from //pkg:donor_test\n"
+        kept = [rule("//pkg:go_test_shard_1"), rule("//pkg:go_test_shard_2")]
+        self.assertEqual(self.check([*kept, rule("//pkg:go_test_shard_3")], [*kept, rule("//pkg:donor_test")],
+                                    {ROWS_FILE: family + shard}, {ROWS_FILE: family}), [])
+
     def test_a_moved_target_keeps_the_shard_count_of_the_target_it_moves_from(self):
         rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
         base = [rule("//pkg:old_test", shards=4)]
@@ -1541,6 +1591,47 @@ class TargetlessRows(unittest.TestCase):
     def test_a_manual_test_keeps_its_row(self):
         inner = rule("//pkg:inner_test", "small", tags=("manual", "ci-inner"))
         self.assertEqual(self.refusals("//pkg:inner_test\tTestSlow\t75\tslow\n", [inner]), [])
+
+
+class RepeatedMoves(unittest.TestCase):
+    """A target that moved twice since the change base: each list's row names the target of the base."""
+
+    def prepared(self, part):
+        """Both lists as ratchet_moves writes them after //pkg:one_test moved to two_test, then to
+        three_test, where part is what the name of the size list's row has after the target's."""
+        def size_list(name, source=None):
+            return f"//pkg:{name}{part}\tmedium\tmoderate\t-" + (f"\t//pkg:{source}{part}" if source else "") + "\n"
+
+        def slow_list(name, source):
+            return f"//pkg:{name}\t-\t-\tmoved from //pkg:{source}\n"
+
+        trees = {"base": (size_list("one_test"), slow_list("one_test", "first_test")),
+                 "once": (size_list("two_test", "one_test"), slow_list("two_test", "one_test")),
+                 "twice": (size_list("three_test", "two_test"), slow_list("three_test", "two_test"))}
+
+        def git(command, *args):
+            if command == "rev-list":
+                return b"once\ntwice\n" if "--reverse" in args else b"twice once\nonce base\n"
+            commit, _, path = args[0].partition(":")
+            return trees[commit][path == ROWS_FILE].encode()
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(contextlib.chdir(root))
+        (root / "bazel").mkdir()
+        (root / "out").mkdir()
+        for path, text in zip(("bazel/test-size-exceptions.tsv", ROWS_FILE), trees["twice"]):
+            (root / path).write_text(text)
+        with mock.patch.object(ratchet_moves, "git", git), contextlib.redirect_stdout(io.StringIO()):
+            ratchet_moves.prepare("base", "twice", root / "out")
+        return [(root / "out" / name).read_text() for name in ("test-size-exceptions.tsv", "slow-tests.tsv", "intermediates")]
+
+    def test_a_target_and_the_first_part_of_a_split_test_trace_back_to_the_base(self):
+        for part in ("", "_shard_1"):
+            with self.subTest(part=part):
+                size, slow, intermediates = self.prepared(part)
+                self.assertEqual(size, f"//pkg:three_test{part}\tmedium\tmoderate\t-\t//pkg:one_test{part}\n")
+                self.assertEqual(slow, "//pkg:three_test\t-\t-\tmoved from //pkg:one_test\n")
+                self.assertEqual(intermediates, f"//pkg:two_test{part}\n")
 
 
 if __name__ == "__main__":
