@@ -435,20 +435,65 @@ func TestAPartOfEmptyParagraphsAloneReadsBack(t *testing.T) {
 				if err := RefuseMisreadWrite(edit.before, edit.after, nil); err != nil {
 					t.Errorf("%s: the operation was refused: %v", what, err)
 				}
-				previous, err := Render(edit.before)
-				if err != nil {
-					t.Fatal(err)
-				}
-				markdown, err := Render(edit.after)
-				if err != nil {
-					t.Fatal(err)
-				}
-				verdict, err := RefuseMisreadStored(edit.before, previous, edit.after, markdown, nil)
-				if err != nil || verdict.Refusal != nil || len(verdict.Excused) > 0 || !verdict.Reading.Known() {
-					t.Errorf("%s: refused %v, excused %v (%v), want its text read back as the document", what, verdict.Refusal, verdict.Excused, err)
+				if _, verdict := judgeEditedText(t, edit.before, edit.after); verdict.Refusal != nil || len(verdict.Excused) > 0 || !verdict.Reading.Known() {
+					t.Errorf("%s: refused %v, excused %v, want its text read back as the document", what, verdict.Refusal, verdict.Excused)
 				}
 			}
 		}
+	}
+}
+
+func judgeEditedText(t *testing.T, before, after *Node) (string, StoredVerdict) {
+	t.Helper()
+	previous, err := Render(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, err := Render(after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verdict, err := RefuseMisreadStored(before, previous, after, markdown, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return markdown, verdict
+}
+
+func TestADocumentOfEmptyParagraphsAloneReadsBack(t *testing.T) {
+	t.Parallel()
+	before, err := Parse("One.\n\nTwo.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnsureBlockIDs(before)
+	before.Children[0].Children = nil
+	after := cloneNode(before)
+	after.Children[1].Children = nil
+	if _, verdict := judgeEditedText(t, before, after); verdict.Refusal != nil || len(verdict.Excused) > 0 || !verdict.Reading.Known() {
+		t.Errorf("refused %v, excused %v, want its text read back as the document", verdict.Refusal, verdict.Excused)
+	}
+}
+
+func TestEmptyParagraphsWhoseTextDoesNotParseAreRefused(t *testing.T) {
+	t.Parallel()
+	before, err := Parse("- Outer.\n\n  - Inner.\n\n    Two.\n\n    Three.\n\n  After.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnsureBlockIDs(before)
+	inner := func(doc *Node) *Node { return doc.Children[0].Children[0].Children[1].Children[0] }
+	inner(before).Children[1].Children, inner(before).Children[2].Children = nil, nil
+	before = SettleDerived(before, before, nil)
+	after := cloneNode(before)
+	inner(after).Children[0].Children = nil
+	after = SettleDerived(before, after, nil)
+	markdown, verdict := judgeEditedText(t, before, after)
+	if _, err := Parse(markdown); !errors.Is(err, ErrSchema) {
+		t.Fatalf("the text %q parses (%v), so nothing here is tested", markdown, err)
+	}
+	if verdict.Refusal == nil || verdict.Block != "" {
+		t.Errorf("the text %q was refused with %v at the block %q, want a refusal that names no block", markdown, verdict.Refusal, verdict.Block)
 	}
 }
 
