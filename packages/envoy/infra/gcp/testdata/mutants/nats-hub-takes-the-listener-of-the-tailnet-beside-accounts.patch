@@ -1,7 +1,7 @@
 # nats-hub-takes-the-listener-of-the-tailnet-beside-accounts: a hub with accounts takes its own session listener where the tailnet entry declares it.
 # package: ./infra/gcp/
-# must fail: TestAccountGateCompareRefusesAListenerBesideAccounts/tailnet.listener/step=first-hold/streamsOperatorMade=false
-# must fail: TestAccountGateCompareRefusesAListenerBesideAccounts/tailnet.listener/step=containment/streamsOperatorMade=false
+# must fail: TestAccountGateCompareRefusesAListenerBesideAccounts/listener-of-the-tailnet/first-hold/streams-of-the-listener
+# must fail: TestAccountGateCompareRefusesAListenerBesideAccounts/listener-of-the-tailnet/containment/streams-of-the-listener
 --- a/packages/envoy/infra/gcp/clusteredhub.go
 +++ b/packages/envoy/infra/gcp/clusteredhub.go
 @@ -568,7 +568,7 @@

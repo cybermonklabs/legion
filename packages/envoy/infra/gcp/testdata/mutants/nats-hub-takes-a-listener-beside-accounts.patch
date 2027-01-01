@@ -1,7 +1,7 @@
 # nats-hub-takes-a-listener-beside-accounts: a hub with accounts takes its own session listener, which makes the stream of all messages before AccountGate has compared the servers.
 # package: ./infra/gcp/
-# must fail: TestAccountGateCompareRefusesAListenerBesideAccounts/listener/step=first-hold/streamsOperatorMade=false
-# must fail: TestAccountGateCompareRefusesAListenerBesideAccounts/listener/step=containment/streamsOperatorMade=false
+# must fail: TestAccountGateCompareRefusesAListenerBesideAccounts/listener/first-hold/streams-of-the-listener
+# must fail: TestAccountGateCompareRefusesAListenerBesideAccounts/listener/containment/streams-of-the-listener
 --- a/packages/envoy/infra/gcp/clusteredhub.go
 +++ b/packages/envoy/infra/gcp/clusteredhub.go
 @@ -568,7 +568,7 @@

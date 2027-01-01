@@ -6,7 +6,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
@@ -120,26 +119,28 @@ func TestAccountGateCompareHasNoHookOnAHubWithoutAccounts(t *testing.T) {
 // The same hub without accounts is right, and one with accounts keeps its websocket.
 func TestAccountGateCompareRefusesAListenerBesideAccounts(t *testing.T) {
 	t.Parallel()
-	for input, move := range map[string]func(*gcp.ClusteredNatsHubArgs){
-		"listener":                    func(args *gcp.ClusteredNatsHubArgs) { standaloneListener(args) },
-		"listener beside the tailnet": func(args *gcp.ClusteredNatsHubArgs) { ownListener(args) },
-		"tailnet.listener":            func(*gcp.ClusteredNatsHubArgs) {},
+	for name, row := range map[string]struct {
+		setting string
+		move    func(*gcp.ClusteredNatsHubArgs)
+	}{
+		"listener":                    {"listener", func(args *gcp.ClusteredNatsHubArgs) { standaloneListener(args) }},
+		"listener-beside-the-tailnet": {"listener", func(args *gcp.ClusteredNatsHubArgs) { ownListener(args) }},
+		"listener-of-the-tailnet":     {"tailnet.listener", func(*gcp.ClusteredNatsHubArgs) {}},
 	} {
 		for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
-			for _, operatorMade := range []*bool{nil, pulumi.BoolRef(true)} {
-				t.Run(fmt.Sprintf("%s/step=%s/streamsOperatorMade=%t", input, step, operatorMade != nil), func(t *testing.T) {
+			for streams, operatorMade := range map[string]*bool{"streams-of-the-listener": nil, "streams-of-an-operator": pulumi.BoolRef(true)} {
+				t.Run(fmt.Sprintf("%s/%s/%s", name, step, streams), func(t *testing.T) {
 					t.Parallel()
 					args, tailnet := accountLayoutArgs(), clusteredArgs()
 					args.Users = slices.DeleteFunc(args.Users, func(u gcp.NATSUserArgs) bool { return u.Name == "example-operator" })
 					args.Tailnet, args.TailnetAuthKey, args.StreamsOperatorMade = tailnet.Tailnet, tailnet.TailnetAuthKey, operatorMade
-					move(args)
+					row.move(args)
 					_, err := gcp.ResolveClusteredNatsHub(args)
 					require.NoError(t, err, "without accounts the hub is right")
 
 					args.AccountLayout = string(step)
 					registered, err := runClustered(t, "example-clustered-hub", args, nil)
-					setting, _, _ := strings.Cut(input, " ")
-					requireInputError(t, err, setting)
+					requireInputError(t, err, row.setting)
 					require.ErrorContains(t, err, "accountLayout")
 					require.Empty(t, registered.Types())
 				})

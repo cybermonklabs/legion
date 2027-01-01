@@ -1,7 +1,7 @@
 # nats-hub-takes-a-listener-beside-accounts-of-operator-made-streams: a hub with accounts takes its own session listener where an operator makes the streams, so the listener waits for a stream that nothing makes before the comparison.
 # package: ./infra/gcp/
-# must fail: TestAccountGateCompareRefusesAListenerBesideAccounts/listener/step=first-hold/streamsOperatorMade=true
-# must fail: TestAccountGateCompareRefusesAListenerBesideAccounts/tailnet.listener/step=containment/streamsOperatorMade=true
+# must fail: TestAccountGateCompareRefusesAListenerBesideAccounts/listener/first-hold/streams-of-an-operator
+# must fail: TestAccountGateCompareRefusesAListenerBesideAccounts/listener-of-the-tailnet/containment/streams-of-an-operator
 --- a/packages/envoy/infra/gcp/clusteredhub.go
 +++ b/packages/envoy/infra/gcp/clusteredhub.go
 @@ -568,7 +568,7 @@
