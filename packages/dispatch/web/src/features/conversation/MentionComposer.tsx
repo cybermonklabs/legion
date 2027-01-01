@@ -3,7 +3,7 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
-import { Button, type Segment, SegmentedControl } from "@legion/design/ui";
+import { Button, SegmentedControl, type SegmentedControlProps } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -1945,7 +1945,7 @@ function ComposerKindSwitch({
   );
 }
 
-const KIND_PARTS: readonly [Segment<ComposerKind>, Segment<ComposerKind>, Segment<ComposerKind>] = [
+const KIND_PARTS: SegmentedControlProps<ComposerKind>["parts"] = [
   { label: "Comment", value: "comment" },
   { label: "Suggest", value: "suggestion" },
   { label: "Ask", value: "ask" },

@@ -1,4 +1,4 @@
-import { Button, Chip, CONTROL_WRAP, XL_CLEARANCE_FOR_32 } from "@legion/design/ui";
+import { Button, Chip, CONTROL_WRAP, MD_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -88,6 +88,29 @@ function rowAround(node: Element | null): HTMLElement | null {
 }
 
 type PaneView = AttachmentView | "no-work";
+
+function scopeCounts(
+  totals: ArchitectureTree["totals"]
+): readonly { readonly label: string; readonly view: PaneView }[] {
+  const noWork =
+    totals.components_without_work === 1
+      ? "component with no tracked work"
+      : "components with no tracked work";
+  const retired = totals.retired_links === 1 ? "issue points" : "issues point";
+  return [
+    { label: `${totals.components_without_work} ${noWork}`, view: "no-work" },
+    { label: `${totals.unassigned} unassigned`, view: "unassigned" },
+    { label: `${totals.not_architectural} not architectural`, view: "none" },
+    ...(totals.retired_links === 0
+      ? []
+      : [
+          {
+            label: `${totals.retired_links} ${retired} at retired components`,
+            view: "retired" as const,
+          },
+        ]),
+  ];
+}
 
 const VIEWS: readonly PaneView[] = ["none", "no-work", "retired", "unassigned"];
 
@@ -397,7 +420,7 @@ function ArchitectureTreeView({
   return (
     <div className="space-y-4" data-testid="architecture-pane">
       <header
-        className={`flex flex-col gap-y-1 text-sm ${XL_CLEARANCE_FOR_32} ${textSecondaryOnCanvas}`}
+        className={`flex flex-col gap-y-1 text-sm ${MD_CLEARANCE_FOR_28} ${textSecondaryOnCanvas}`}
       >
         {sources.map((source) => (
           <SourceLine
@@ -413,37 +436,17 @@ function ArchitectureTreeView({
             {tree.totals.issues_done}/{tree.totals.issues_total} issues done
           </span>
           <span aria-hidden="true">·</span>
-          <Chip
-            label={`${tree.totals.components_without_work} ${
-              tree.totals.components_without_work === 1
-                ? "component with no tracked work"
-                : "components with no tracked work"
-            }`}
-            onClick={() => setView(view === "no-work" ? null : "no-work")}
-            selected={view === "no-work"}
-            size="page"
-          />
-          <Chip
-            label={`${tree.totals.unassigned} unassigned`}
-            onClick={() => setView(view === "unassigned" ? null : "unassigned")}
-            selected={view === "unassigned"}
-            size="page"
-          />
-          <Chip
-            label={`${tree.totals.not_architectural} not architectural`}
-            onClick={() => setView(view === "none" ? null : "none")}
-            selected={view === "none"}
-            size="page"
-          />
-          {tree.totals.retired_links === 0 ? null : (
+          {scopeCounts(tree.totals).map((count) => (
             <Chip
               data-control={CONTROL.chip}
-              label={`${tree.totals.retired_links} ${tree.totals.retired_links === 1 ? "issue points" : "issues point"} at retired components`}
-              onClick={() => setView(view === "retired" ? null : "retired")}
-              selected={view === "retired"}
+              key={count.view}
+              label={count.label}
+              onClick={() => setView(view === count.view ? null : count.view)}
+              selected={view === count.view}
               size="page"
+              smallOnPhone
             />
-          )}
+          ))}
         </p>
       </header>
 

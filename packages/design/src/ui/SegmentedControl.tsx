@@ -1,6 +1,6 @@
 import type { ComponentPropsWithRef } from "react";
 import {
-  APP_FLOOR_OFF,
+  APP_HEIGHT_FLOOR_OFF,
   BAR_FACE,
   type BarSize,
   CHOSEN_EDGE,
@@ -20,7 +20,7 @@ export interface Segment<Value extends string = string> {
 
 const CHOSEN = `${CHOSEN_EDGE} font-semibold shadow-sm bg-surface text-text`;
 const UNCHOSEN = "font-medium bg-transparent text-text-muted hover:text-text";
-const PAGE_FACE = `${CONTROL_FACE} ${APP_FLOOR_OFF} px-3`;
+const PAGE_FACE = `${CONTROL_FACE} ${APP_HEIGHT_FLOOR_OFF} px-3`;
 
 export type SegmentedControlProps<Value extends string = string> = Omit<
   ComponentPropsWithRef<"fieldset">,
@@ -87,7 +87,10 @@ export function SegmentedControl<Value extends string>({
                 {counted ? (
                   <>
                     {" "}
-                    <span className="rounded-full bg-surface-muted-strong px-1 text-xs font-semibold tabular-nums">
+                    <span
+                      {...palette}
+                      className="rounded-full bg-surface-muted-strong px-1 text-xs font-semibold tabular-nums"
+                    >
                       {part.count}
                     </span>
                   </>

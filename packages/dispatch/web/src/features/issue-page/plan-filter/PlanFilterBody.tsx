@@ -19,7 +19,7 @@ import { roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
 import { LoadingLine } from "../../../components/LoadingLine";
 import { pageHairBorder, textMutedOnCanvas } from "../../../theme/classes";
-import { pageMutedText, pressClearance } from "../../../theme/shell-classes";
+import { pageMutedText } from "../../../theme/shell-classes";
 import {
   type KnownReferences,
   namesBlockByLine,
@@ -294,7 +294,7 @@ export function PlanFilterBody({
           `[data-testid="issue-column"]`), so the box adds 12 px, and nothing at 760 px and
           below. */}
       {empty ? null : (
-        <div className={`mb-3 ${pressClearance}`}>
+        <div className="mb-3">
           <PaletteScope name="page">
             <SegmentedControl
               data-plan-switch=""
