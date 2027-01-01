@@ -30,6 +30,8 @@ const (
 	sightPersonsScope     = "it needs the person scope, which a daemon's token does not hold"
 	sightWholeDeployments = "its caller rule refuses every token that names a project"
 	sightDirectAlone      = "it shows the member direct texts and broadcasts alone, which their own sessions and people read"
+	sightSessionsAlone    = "it shows the member ids of sessions alone, which the walk does not count"
+	sightSentAlone        = "it shows the member only the issue that its call names"
 )
 
 var sightDaemonExempt = map[string]string{}
@@ -43,12 +45,27 @@ var sightNeverCompared = map[string]string{
 	"GET /api/v2/agents/{session_id}/messages":       sightPersonsScope,
 	"GET /api/v1/agents/{session_id}/stream/history": sightPersonsScope,
 	"GET /api/v2/agents/{session_id}/stream/history": sightPersonsScope,
+	"GET /api/v1/artifacts/{id}/subscribers":         sightSessionsAlone,
+	"GET /api/v2/artifacts/{id}/subscribers":         sightSessionsAlone,
+	"GET /api/v1/asks/{id}/followers":                sightSessionsAlone,
+	"GET /api/v1/broadcasts":                         sightDirectAlone,
+	"GET /api/v2/broadcasts":                         sightDirectAlone,
+	"GET /api/v1/broadcasts/{id}":                    sightDirectAlone,
+	"GET /api/v2/broadcasts/{id}":                    sightDirectAlone,
 	"GET /api/v1/inbox":                              sightPersonsScope,
-	"GET /api/v1/people/{login}/nodes":               sightPersonsScope,
-	"GET /api/v2/nodes":                              sightPersonsScope,
-	"GET /api/v1/settings/project-default-assignees": sightPersonsScope,
-	"GET /api/v2/projects/{key}/access":              sightPersonsScope,
+	"GET /api/v1/issues/{key}/subscribers":           sightSessionsAlone,
+	"GET /api/v2/issues/{key}/subscribers":           sightSessionsAlone,
 	"GET /api/v2/legion/admission-blocks":            sightWholeDeployments,
+	"GET /api/v2/nodes":                              sightPersonsScope,
+	"GET /api/v1/people/{login}/nodes":               sightPersonsScope,
+	"GET /api/v2/projects/{key}/access":              sightPersonsScope,
+	"GET /api/v2/projects/{key}/controller":          sightSessionsAlone,
+	"GET /api/v2/projects/{key}/legion/fence":        sightSessionsAlone,
+	"GET /api/v1/projects/{key}/plans":               sightSentAlone,
+	"GET /api/v2/projects/{key}/plans":               sightSentAlone,
+	"GET /api/v1/settings/new-issue":                 sightSessionsAlone,
+	"GET /api/v2/settings/new-issue":                 sightSessionsAlone,
+	"GET /api/v1/settings/project-default-assignees": sightPersonsScope,
 }
 
 var sightReceivedByTheCaller = map[string][2]string{
