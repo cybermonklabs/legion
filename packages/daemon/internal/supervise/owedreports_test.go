@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -94,6 +95,81 @@ func TestAnAskedStopOfAChildsOwnArchitectIsReportedOnceItsRowHoldsIt(t *testing.
 			t.Fatalf("the daemon was told %v once the write landed, want the stop", seen)
 		}
 	})
+}
+
+// TestAWorkersEndIsReportedWhereItLeavesTheClaimOver: a worker's stop, asked or the daemon's own, and its own exit
+// leave its claim queued with no process. On an issue that left the workflow (a done issue) the store marks that
+// claim over, and the end reports the queued state with the mark, so the daemon's task observation can wake the
+// issue's task reconcile. On an open issue the end reports nothing, as before. A write the database did not take
+// owes the report to the write that lands, which makes it only where that write leaves the claim over.
+func TestAWorkersEndIsReportedWhereItLeavesTheClaimOver(t *testing.T) {
+	t.Parallel()
+	worker := queuedClaim()
+	ends := []struct {
+		name string
+		end  func(h *harness) Event
+	}{
+		{"an operator's stop", func(*harness) Event { return RequestStop{Claim: worker.Token, By: AskedByOperator, Asked: true} }},
+		{"the controller's stop", func(*harness) Event { return RequestStop{Claim: worker.Token, By: AskedByController, Asked: true} }},
+		{"the daemon's own stop", func(*harness) Event { return RequestStop{Claim: worker.Token, By: AskedByDaemon} }},
+		{"the worker's own exit", func(h *harness) Event {
+			return RequestExit{Claim: worker.Token, Generation: h.generation(), Session: h.claim().Session, Reason: "done"}
+		}},
+	}
+	for _, tc := range ends {
+		for _, done := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, issue done %t", tc.name, done), func(t *testing.T) {
+				t.Parallel()
+				h := newHarnessOf(t, worker)
+				h.reach(StateIdle)
+				if done {
+					h.store.leaveWorkflow(worker.Issue)
+				}
+				reports := watchReports(h)
+				h.must(tc.end(h))
+				h.wantState(StateQueued)
+				requireOverReport(t, reports(), done)
+			})
+		}
+	}
+	for _, done := range []bool{true, false} {
+		t.Run(fmt.Sprintf("a stop whose write failed, issue done %t", done), func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessOf(t, worker)
+			h.reach(StateIdle)
+			if done {
+				h.store.leaveWorkflow(worker.Issue)
+			}
+			reports := watchReports(h)
+			h.store.fail("PutClaim", brokenConnection())
+			if err := h.handle(RequestStop{Claim: worker.Token, By: AskedByOperator, Asked: true}); err == nil {
+				t.Fatal("the stop whose write failed returned no error")
+			}
+			if seen := reports(); len(seen) != 0 {
+				t.Fatalf("the daemon was told %v while the write was still owed", states(seen))
+			}
+			h.store.fail("PutClaim", nil)
+			h.must(RequestStop{Claim: worker.Token, By: AskedByOperator, Asked: true})
+			requireOverReport(t, reports(), done)
+		})
+	}
+}
+
+// requireOverReport requires one queued report of a claim the store marked over where over, and none otherwise.
+func requireOverReport(t *testing.T, seen []reported, over bool) {
+	t.Helper()
+	if !over {
+		if len(seen) != 0 {
+			t.Fatalf("the end on an open issue told the daemon %v, want nothing", states(seen))
+		}
+		return
+	}
+	if !slices.Equal(states(seen), []ClaimState{StateQueued}) {
+		t.Fatalf("the end on a done issue told the daemon %v, want [queued]", states(seen))
+	}
+	if c := seen[0].claim; !ClaimOver(&c) {
+		t.Fatalf("the reported claim is %s, over %t; want it queued and over", c.State, c.Over)
+	}
 }
 
 func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
