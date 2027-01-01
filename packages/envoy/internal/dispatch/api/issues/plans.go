@@ -298,9 +298,9 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	} else {
-		var ok bool
-		project, ok = s.lockRecordedIssue(w, r, tx, key)
-		if !ok {
+		project, err = lockRecordedIssue(ctx, tx, key)
+		if err != nil {
+			s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 			return
 		}
 		if err := s.refuseLegacyPlanWrite(r, tx, key, project, input.Actor); err != nil {
@@ -389,6 +389,11 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			}
 		}
 	}
+	carried, err := readCarriedPlanWorkflow(ctx, tx, key, previous)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	checkAttestations := taskForm && holder.Current
 	var priorWorkflow *workflowstore.TaskWorkflow
 	if checkAttestations && previous.TaskForm() && !previous.FixedGroup() {
@@ -414,6 +419,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		selected, appended, err = s.syncSelectedPlan(r, tx, planSelection{
 			issue: key, project: project, actor: input.Actor, written: &written, previous: previous,
 			taskForm: taskForm, trees: dependencies.Trees, reasons: reasons, archives: archives, pullReads: pullReads,
+			carried:           carried,
 			checkAttestations: checkAttestations, priorWorkflow: priorWorkflow,
 		}, eligibility)
 	}
@@ -566,6 +572,7 @@ type planSelection struct {
 	reasons           map[string]string
 	archives          map[string]workflowstore.TaskArchive
 	pullReads         taskPullReads
+	carried           *workflowstore.TaskWorkflow
 	checkAttestations bool
 	priorWorkflow     *workflowstore.TaskWorkflow
 }
@@ -613,7 +620,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		appended = append(appended, written)
 	}
 	if write.previous.TaskForm() {
-		if err := endChangedPlanApprovals(ctx, tx, write.issue, write.previous, selected); err != nil {
+		if err := endChangedPlanApprovals(ctx, tx, write.issue, write.previous, selected, write.carried); err != nil {
 			return nil, nil, err
 		}
 	}

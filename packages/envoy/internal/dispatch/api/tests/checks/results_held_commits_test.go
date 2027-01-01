@@ -25,7 +25,7 @@ import (
 
 type heldRig struct {
 	standIn  testserver.ReadThroughStandIn
-	handler  http.Handler
+	handler  *testserver.DaemonStepHandler
 	database *store.Store
 	served   *api.ServerForTest
 	stamps   *clocktest.Fake

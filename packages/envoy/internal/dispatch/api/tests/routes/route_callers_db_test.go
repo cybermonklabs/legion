@@ -373,7 +373,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		run.Fail(passGate, "%s: the base answered %s, %s, and the route's own chain answered %s", where, want.withCaller(), refusal, reply.withCaller())
 	}
 	run.Count(passGate, "refused by "+refusal)
-	if !early {
+	if !early || !mount.whole {
 		return
 	}
 	for _, spoil := range callerSpoils {

@@ -159,13 +159,13 @@ var daemonRecordProofRefusal = apicode.Refusal{Condition: apicode.DaemonRecordSe
 
 func stepWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
-		core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
+		core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
 		stepOfAnotherIssueRefusal, stepWriterRefusal,
 	}, more...)
 }
 
 func attestationWriteRefusals() []apicode.Refusal {
-	return []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal, daemonRecordProofRefusal}
+	return []apicode.Refusal{core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal, daemonRecordProofRefusal}
 }
 
 const issueClaimText = "The status does not move. Answers the issue with legion_managed_status beside it: true when " +

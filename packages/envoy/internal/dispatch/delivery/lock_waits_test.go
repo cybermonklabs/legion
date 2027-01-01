@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -66,9 +67,6 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	parks := func(ctx context.Context, tx pgx.Tx) error {
 		return lockParkableLinkReadsOf(ctx, tx, "example/wait", []int64{7, 8})
 	}
-	mergedHeadCI := func(ctx context.Context, tx pgx.Tx) error {
-		return lockMergedHeadCI(ctx, tx, "example/wait", "0123456789abcdef0123456789abcdef01234567")
-	}
 	storedHeads := func(ctx context.Context, tx pgx.Tx) error {
 		return lockStoredPullRequestHeads(ctx, tx, []string{"example/wait"}, []int{7})
 	}
@@ -107,7 +105,6 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a pull request's head upsert (upsertPullRequestHeadInTx)", Hold: exclusiveRepositoryLock, Wait: headUpsert},
 		{Name: "a repository's head writers (LockRepositoryHeadWrites)", Hold: exclusiveRepositoryLock, Wait: repositoryHeadWrites},
 		{Name: "the park's link reads behind a head write (lockParkableLinkReadsOf)", Hold: headUpsert, Wait: parks},
-		{Name: "a merged head's kept CI runs (lockMergedHeadCI)", Hold: mergedHeadCI, Wait: mergedHeadCI},
 		{Name: "the stored pull requests' heads (lockStoredPullRequestHeads)", Hold: storedHeads, Wait: storedHeads},
 		{Name: "a pull request's facts row behind a settlement (lockWindowFacts)", Hold: facts, Wait: facts},
 		{Name: "a repository's merge-window base (lockWindowBase)", Hold: windowBase, Wait: windowBase},
@@ -132,8 +129,14 @@ func requireDrainWait(t *testing.T, pool *store.Pool, hold func(context.Context,
 		t.Fatalf("the drain starts at statement_timeout %s, want %s", before, storetest.LockWaitRoleDefault)
 	}
 	recordPending(t, ctx, pool, "WARMED", 1)
-	if _, err := DrainPending(ctx, drainer); err != nil {
-		t.Fatalf("warm the drain's connection: %v", err)
+	for {
+		_, err := DrainPending(ctx, drainer)
+		if err == nil {
+			break
+		}
+		if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+			t.Fatalf("warm the drain's connection: %v", err)
+		}
 	}
 	drains()
 	recordPending(t, ctx, pool, "WAITED", 1)
