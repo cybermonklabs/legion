@@ -47,7 +47,7 @@ func stagingStallReason(s Staging, now time.Time) string {
 	// StagingStallAfter) end first, and then the run has no result and the commit is tested again
 	// (spec R21). The stall ends a staging whose push cannot get even that far.
 	if s.Tester != TesterBuild && !push.SentAt.IsZero() && push.Run == 0 && now.Sub(push.SentAt) >= StagingRunGrace+StagingStallAfter {
-		return "the staging push's run was not found within 40 minutes of its send"
+		return fmt.Sprintf("the staging push's run was not found within %d minutes of its send", (StagingRunGrace+StagingStallAfter)/time.Minute)
 	}
 	if !push.CompletedAt.IsZero() && now.Sub(push.CompletedAt) >= StagingStallAfter {
 		return "the completed staging run had no verdict within 30 minutes of its completion observation"
