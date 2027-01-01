@@ -738,7 +738,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 	apigoing2.RegisterGoingState(s.Server, slices.Concat(composedV1, composedV2))
 	s.RouteIndex = routeIndexEntries(composedV1)
 	s.RouteIndexV2 = requestkit.RouteIndexV2Entries(composedV2)
-	s.CapabilityRoutes = composedV2
+	s.V2Routes = composedV2
 	s.openAPI = ServedOpenAPI{
 		root: core.VersionPrefix(core.ApiV2), render: renderV2OpenAPIDocument,
 		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, routes)), invocationsDeclared: s.Deps.InvocationsDeclared,
@@ -874,9 +874,6 @@ func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.Ha
 			handler = layer.wrap(s, route, handler)
 		}
 	}
-	// Outermost, so every layer and the handler read a task workflow under the server's settings
-	// (core.Deps.WorkflowContext), as the check states settler and the merge bot gate do. It reads
-	// the settings at the request, not when the route was mounted.
 	layered := handler
 	return func(w http.ResponseWriter, r *http.Request) {
 		layered(w, r.WithContext(s.Deps.WorkflowContext(r.Context())))
