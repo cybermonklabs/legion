@@ -1,5 +1,5 @@
 // The agent harness's session protocol at the bounds its checks use. protocol.qnt holds the
-// protocol with its bounds as constants, bounds.qnt the instance every check reads and
+// protocol with its bounds as constants, bounds.qnt the instance these checks read and
 // agentsession_ind.qnt the inductive check; README.md says what each part stands for and which
 // module each check reads.
 
