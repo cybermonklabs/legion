@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"net/http"
 	"net/url"
@@ -2119,27 +2118,6 @@ func requireRunMembers(t *testing.T, builds *twoBuilds, document *passDocument, 
 	}
 }
 
-const readingTextFunctionMigration = "migrations/20261222010749_artifact_version_text_functions.up.sql"
-
-func readingBuildTextFunction(t *testing.T) string {
-	t.Helper()
-	migration, err := fs.ReadFile(store.Migrations(), readingTextFunctionMigration)
-	if err != nil {
-		t.Fatalf("read the embedded migration %s: %v", readingTextFunctionMigration, err)
-	}
-	const create, end = "create function artifact_version_text(p_artifact uuid, p_number integer)", "end $$;"
-	text := string(migration)
-	start := strings.Index(text, create)
-	if start < 0 {
-		t.Fatalf("%s holds no statement that starts %q", readingTextFunctionMigration, create)
-	}
-	length := strings.Index(text[start:], end)
-	if length < 0 {
-		t.Fatalf("%s holds no %q after %q", readingTextFunctionMigration, end, create)
-	}
-	return "create or replace function" + strings.TrimPrefix(text[start:start+length+len(end)], "create function")
-}
-
 func passTestTook(t *testing.T, began time.Time, cliReads time.Duration) {
 	t.Helper()
 	took := time.Since(began)
@@ -2184,10 +2162,10 @@ func readingBuildWritesAndReads(t *testing.T, key string, document *passDocument
 // download=true body and each build's own CLI, by text and SHA-256, none as a file
 // (readPassVersions). Versions 1 to 19 are members whose delta_base names version 20, the run's top
 // (requireRunMembers), and the reading build reads version 1 as written. The control installs the
-// reading build's own artifact_version_text (readingBuildTextFunction), which refuses a delta whose
-// base is not the version after it: the reading build's read of version 1 then fails, and the
-// function refuses it with SQLSTATE XX001 naming malformed delta metadata; this build's function
-// then goes back in place. The test takes at most passTestDeadline once its two server slots are
+// artifact_version_text of a build before runs had members, which refuses a delta whose base is not
+// the version after it: the reading build's read of version 1 then fails, and the function refuses
+// it with SQLSTATE XX001 naming malformed delta metadata; this build's function then goes back in
+// place. The test takes at most passTestDeadline once its two server slots are
 // reserved, and logs its time.
 func TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites(t *testing.T) {
 	t.Parallel()
@@ -2200,7 +2178,7 @@ func TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites(t *testing.T) {
 		t.Errorf("the %s reads %s version 1, a member of the run whose top is version 20, as\n%s\nwant\n%s", reading.name, run.name, text, run.versions[0].text)
 	}
 
-	t.Run("control: with its own text function, the reading build's read of a run's member fails, naming malformed delta metadata", func(t *testing.T) {
+	t.Run("control: with a text function that refuses a run's member, the reading build's read of a run's member fails, naming malformed delta metadata", func(t *testing.T) {
 		var ours string
 		if err := builds.database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.artifact_version_text(uuid, integer)'::regprocedure)`).Scan(&ours); err != nil {
 			t.Fatalf("read this build's artifact_version_text: %v", err)
@@ -2211,16 +2189,21 @@ func TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites(t *testing.T) {
 				t.Fatalf("install %s: %v", what, err)
 			}
 		}
-		install("the reading build's artifact_version_text", readingBuildTextFunction(t))
+		const anyLaterBase, nextVersionOnly = "or v_row.delta_base <= v_number\n", "or v_row.delta_base <> v_number + 1\n"
+		refusing := strings.Replace(ours, anyLaterBase, nextVersionOnly, 1)
+		if refusing == ours {
+			t.Fatalf("this build's artifact_version_text holds no %q", anyLaterBase)
+		}
+		install("the refusing artifact_version_text", refusing)
 		defer install("this build's artifact_version_text again", ours)
 		var text *string
 		err := builds.database.Pool.QueryRow(ctx, `select artifact_version_text($1::uuid, 1)`, run.id).Scan(&text)
 		if refusal := store.ReadSQLState(err); !refusal.Is(pgerrcode.DataCorrupted) || !strings.Contains(refusal.PgError().Message, "malformed delta metadata") {
-			t.Errorf("with the reading build's own artifact_version_text, a read of %s version 1, a member of the run whose top is version 20, answers %v; want SQLSTATE %s naming malformed delta metadata", run.name, err, pgerrcode.DataCorrupted)
+			t.Errorf("with the refusing artifact_version_text, a read of %s version 1, a member of the run whose top is version 20, answers %v; want SQLSTATE %s naming malformed delta metadata", run.name, err, pgerrcode.DataCorrupted)
 		}
 		path := "/api/v1/artifacts/" + run.id + "/versions/1"
 		if answer := reading.process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin)); answer.status == http.StatusOK {
-			t.Errorf("with its own artifact_version_text, the %s answers GET %s, %s version 1, with 200 %s; want the read to fail", reading.name, path, run.name, abbreviatedBody(answer.body))
+			t.Errorf("with the refusing artifact_version_text, the %s answers GET %s, %s version 1, with 200 %s; want the read to fail", reading.name, path, run.name, abbreviatedBody(answer.body))
 		}
 	})
 	passTestTook(t, began, cliReads)
