@@ -1864,8 +1864,9 @@ The four share one module, which pins their dependency versions, and one image; 
   Where every due mark of an issue is such a mark and none of its `before_merge` checks rests on CI, the settler deletes the marks and settles nothing, since no state of the issue can have changed; one statement does that for all such issues of a pass.
   It drops them before it lists the issues it settles, because a pass settles a limited number of issues, and the dropped ones must not take those places.
   It knows that no check rests on CI from its own last settle of the issue, and only while the same version of the same document stands, approved or not as before, so a new version, an approval, another document and a restart each bring a whole settle first.
-  Where no approval applies, an edit that is stored does too.
+  Where no approved version stands, an edit that is stored does too.
   There a settle reads the live text, so the settler remembers this only if the stored version names no CI check either: when somebody takes an edit back, the text is the stored version again and no mark follows.
+  If that version can't be read, the settle still stands, and the settler only remembers nothing.
   An issue with a task workflow is always settled whole, because its joined merges and its reviews read CI whatever its checks rest on.
   A write that changes anything else a check state is computed from calls `check_states_owe`: under a CI mark, the published state could stay as it was.
 
