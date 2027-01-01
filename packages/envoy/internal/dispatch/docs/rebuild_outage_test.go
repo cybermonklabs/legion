@@ -143,19 +143,28 @@ func TestARebuildIsRefusedWhereAnotherProcessOpensTheDocumentDuringItsWaitForAGi
 		close(paused)
 		select {
 		case <-taking:
-			markOutage(t, service, room)
 		case <-ctx.Done():
 		}
 	})
+	persistence := service.persistence.pgVersioned()
+	hearsRemote := persistence.openElsewhere
+	persistence.openElsewhere = func(asked string) bool {
+		if err := testwait.Receive(t, "the give-up to end", ended); err != nil {
+			t.Errorf("give the document up: %v", err)
+		}
+		var free int
+		if err := database.Pool.QueryRow(ctx, `select 1 from doc_room_state where artifact_id = $1 for update skip locked`, room).Scan(&free); !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("the rebuild looked for another process's page before it took the document: its ownership row was not locked (%v)", err)
+		}
+		markOutage(t, service, room)
+		return hearsRemote(asked)
+	}
 	go func() { ended <- service.roomOwners.Release(ctx, pausedGiveUp{database.Pool, pause}, room) }()
 	testwait.Receive(t, "the give-up to reach its statement", paused)
 
 	_, err := attemptRebuild(service, room, capRebuildUpload, func() {})
 
 	rebuildRefused(t, service, room, "a document opened during the wait", err, roomOpenElsewhere, closeThenUpload, history)
-	if err := testwait.Receive(t, "the give-up to end", ended); err != nil {
-		t.Fatalf("give the document up: %v", err)
-	}
 }
 
 func TestAStandaloneRebuildWithoutABusReplacesAnUnownedDocument(t *testing.T) {
