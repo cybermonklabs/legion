@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -100,14 +102,20 @@ func TestEachIssuesObligationOutlivesItsDeadArchitectAndReachesItsCurrentArchite
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateLaunching)
 	architectClaim(t, sup, "LEGION-2", supervise.StateLaunching)
-	limits := supervise.Limits{LaunchFailures: 3}
+	w := &workflowRuntime{log: quietLogger(), pool: pool, records: records, limits: supervise.Limits{LaunchFailures: 3}}
 	queueFailure := func(issue string, count int) {
-		notice := architectFailingNotice(failingArchitect(t, issue, count), limits)
-		enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, notice, time.Now()))
+		t.Helper()
+		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			return w.queueArchitectFailure(ctx, tx, failingArchitect(t, issue, count), false)
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	queueFailure("LEGION-2", 3)
-	waitForOutboxRows(t, pool, 1)
+	if got := outboxRows(t, pool); got != 1 {
+		t.Fatalf("the child's failure queued %d notices, want one for its parent", got)
+	}
 	worker := record.Notice{Kind: "worker-died", Role: claim.RoleTester, Phase: phase.Testing,
 		Reason: "LEGION-3's tester ran out of launches", Failure: &record.NoticeFailure{Cause: string(supervise.CauseProviderError),
 			Detail: "launch failures ran out: 529 overloaded", StartFailure: "529 overloaded",
@@ -116,7 +124,9 @@ func TestEachIssuesObligationOutlivesItsDeadArchitectAndReachesItsCurrentArchite
 	for _, failures := range []int{3, 6} {
 		queueFailure("LEGION-1", failures)
 	}
-	waitForOutboxRows(t, pool, 4)
+	if got := outboxRows(t, pool); got != 4 {
+		t.Fatalf("the issue failures queued %d notices, want four separate issue notices", got)
+	}
 
 	publisher := &everyTopicPublisher{holderPublisher: &holderPublisher{}}
 	publisher.setAbsent(architectTopic(t, "LEGION-1"), architectTopic(t, "LEGION-2"))
