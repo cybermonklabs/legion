@@ -6,13 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/merge-window/tail", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:    core.SightOpenOnlyForAPI,
-		Resource: "tail", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
+		Method: http.MethodGet, Pattern: "/merge-window/tail", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight:    routing.SightOpenOnly,
+		Resource: "tail", Kind: routing.KindReport, Read: core.ReadNoHistory,
 		Description: "The one removal of the tail of the merge queue of repo (owner/name, read in lower case) that comes when a queue cap first applies to it, " +
 			"the plan `envoy-dispatch merge-window-tail <owner/name>` prints: made from one read of the merge window's facts, in one read-only transaction, " +
 			"at the repository's effective cap from this process's setting (DISPATCH_MERGE_WINDOW_QUEUE_CAPS) and the recorded base-branch required checks. " +
@@ -41,6 +42,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.RepositoryPathInvalidRefusal,
 			{Condition: apicode.MergeBotRepositoryUnserved, Code: apicode.NotFound},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

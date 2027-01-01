@@ -12,7 +12,6 @@ go_library(
         "logfields.go",
         "nohooks.go",
         "policy.go",
-        "refusalform_names.go",
         "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/apirefusal",

@@ -44,7 +44,7 @@ type V2DecoderKey struct {
 	Pattern     string             `json:"-" dispatch:"private"`
 	QueryType   reflect.Type       `json:"-" dispatch:"private"`
 	BodyType    reflect.Type       `json:"-" dispatch:"private"`
-	BodyKind    BodyKind           `json:"-" dispatch:"private"`
+	BodyKind    routing.BodyKind   `json:"-" dispatch:"private"`
 	Optional    bool               `json:"-" dispatch:"private"`
 	TextChecked bool               `json:"-" dispatch:"private"`
 	List        routing.ListBounds `json:"-" dispatch:"private"`

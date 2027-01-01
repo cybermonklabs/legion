@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -74,7 +74,7 @@ func requireDeclaredProjectScope(t *testing.T, route string, response *httptest.
 	t.Helper()
 	code, _ := testserver.RefusalOf(t, response)
 	if response.Code != http.StatusForbidden || code != apicode.ProjectScope.Name() ||
-		response.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+		response.Header().Get("Content-Type") != refusalform.ProblemContentType {
 		t.Errorf("%s answered %d %s under %q, want 403 PROJECT_SCOPE as a problem",
 			route, response.Code, response.Body.String(), response.Header().Get("Content-Type"))
 	}

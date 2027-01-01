@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -46,9 +47,9 @@ func TestASubscriberListFromAListenerThatIgnoresIdsIsRefused(t *testing.T) {
 			default:
 				t.Errorf("listener received subject %q, want %q or %q", subject, wantSubject, wantProject)
 			}
-			core.WriteJSON(w, http.StatusOK, rows)
+			routing.WriteJSON(w, http.StatusOK, rows)
 		case "GET /v1/sessions":
-			core.WriteJSON(w, http.StatusOK, []listenerwire.SessionInfo{
+			routing.WriteJSON(w, http.StatusOK, []listenerwire.SessionInfo{
 				{SessionID: "live", Title: "planner", LastSeen: 1800000000000},
 				{SessionID: "elsewhere", Title: "another issue's follower", LastSeen: 1800000000001},
 			})

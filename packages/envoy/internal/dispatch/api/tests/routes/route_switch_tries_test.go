@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type triedPaint struct {
@@ -53,14 +54,14 @@ func triedPosts(writes *atomic.Int32) core.RouteRowForTest {
 			if !tried {
 				writes.Add(1)
 			}
-			core.WriteJSON(w, http.StatusOK, map[string]any{"entry": r.Pattern, "tried": tried})
+			routing.WriteJSON(w, http.StatusOK, map[string]any{"entry": r.Pattern, "tried": tried})
 		}
 	}
 	row, ofIssue := faultPosts(), map[string]string{"key": "issue"}
 	row.Body.Arms["paint"], row.Body.Arms["count"] = reflect.TypeFor[triedPaintPost](), reflect.TypeFor[triedCountPost]()
 	row.Cases["paint"] = core.Case{Entry: faultEntry(http.MethodPost, "/issues/{key}/made-up-paints", triedPaint{}), Path: ofIssue}
 	counted := faultEntry(http.MethodPost, "/issues/{key}/made-up-counts", faultNote{})
-	counted.Kind, counted.Scope = core.KindComputationForAPI, core.ScopeNoWriteForAPI
+	counted.Kind, counted.Scope = routing.KindComputation, routing.ScopeNoWrite
 	row.DryRun["count"] = core.Case{Entry: counted, Path: ofIssue}
 	for name := range row.Cases {
 		changeCase(&row, name, func(held *core.Case) { held.Entry.Handler = answers(true) })
@@ -190,7 +191,7 @@ func TestALimitedMemberIsToldAtASwitchThatTheListIsNotForThem(t *testing.T) {
 	rig := newSwitchRig(t)
 	entry := testserver.ServedRow(t, rig.Served, http.MethodGet, "/broadcasts")
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/made-up-broadcasts", Versions: core.OnlyV2ForAPI, Query: entry.Query, Shape: entry.Shape, List: entry.List,
+		Method: http.MethodGet, Pattern: "/made-up-broadcasts", Versions: routing.OnlyV2, Query: entry.Query, Shape: entry.Shape, List: entry.List,
 		Cases: core.Cases{"broadcast": {Entry: entry}},
 	})
 	const limited = "limited@example.com"

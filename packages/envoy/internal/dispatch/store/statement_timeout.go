@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
@@ -218,7 +219,7 @@ func (b *LockBatch) QueueKeys(s advisorystore.KeyStatement) *advisorystore.KeyAn
 }
 
 // QueueReadAsOwner queues the reads that queue puts on b to run as the tables' owner, as the function QueueReadAsOwner does.
-func (b *LockBatch) QueueReadAsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, queue func(*pgx.Batch)) error {
+func (b *LockBatch) QueueReadAsOwner(ctx context.Context, tx pgx.Tx, rule ownerrule.Rule, queue func(*pgx.Batch)) error {
 	return QueueReadAsOwner(ctx, tx, &b.batch, rule, queue)
 }
 

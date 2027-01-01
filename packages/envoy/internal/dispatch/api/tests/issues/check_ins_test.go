@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -1011,7 +1012,7 @@ func TestTheEarlyRecordsRefusalDeclaresItsDueTimeAndNow(t *testing.T) {
 	var collect func(node map[string]any)
 	collect = func(node map[string]any) {
 		if reference, named := node["$ref"].(string); named {
-			node = apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, api.SchemaPrefix))
+			node = apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, routing.SchemaPrefix))
 		}
 		arms, _ := node["anyOf"].([]any)
 		for _, arm := range arms {
@@ -1052,7 +1053,7 @@ func TestTheCheckInClockHooksDeclareTheOffsetBody(t *testing.T) {
 		body := apitest.OpenAPIAt(document, "paths", path, "post", "requestBody")
 		schema := apitest.OpenAPIAt(body, "content", "application/json", "schema")
 		ref, _ := schema["$ref"].(string)
-		offset := apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, api.SchemaPrefix), "properties", "offset_seconds")
+		offset := apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, routing.SchemaPrefix), "properties", "offset_seconds")
 		if body["required"] != true || offset["type"] != "integer" {
 			t.Errorf("%s declares requestBody %v and offset_seconds %v, want a required JSON body with an integer offset", path, body, offset)
 		}
