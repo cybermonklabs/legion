@@ -238,25 +238,31 @@ function CommentBody({
 }
 
 function CommentByline({
+  above = false,
   comment,
   deleted,
+  edited = true,
   elementTiming,
   reference,
   staticActor = false,
 }: {
+  above?: boolean;
   comment: ThreadComment;
   deleted: PostDeletion | null;
+  edited?: boolean;
   elementTiming?: string;
   reference?: PagedReferenceRoute;
   staticActor?: boolean;
 }): ReactNode {
   return (
-    <p className={`mt-2 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
+    <p
+      className={`${above ? "mb-2" : "mt-2"} flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}
+    >
       {}
-      <span {...{ elementtiming: elementTiming }}>
+      <span key={elementTiming ?? ""} {...{ elementtiming: elementTiming }}>
         <AgentName actor={comment.author} inline kind={staticActor ? "static" : undefined} /> ·{" "}
         <Timestamp at={comment.created_at} />
-        <EditedMark at={comment.edited_at} deleted={deleted} />
+        {edited ? <EditedMark at={comment.edited_at} deleted={deleted} /> : null}
       </span>
       {reference === undefined ? null : <CopyRefButton route={reference} />}
     </p>
@@ -904,6 +910,14 @@ export function ThreadCard({
             >
               {}
               <span className="block">
+                <CommentByline
+                  above
+                  comment={root}
+                  deleted={rootDeleted}
+                  edited={!showProsePreview}
+                  elementTiming={proseHasWords || showSuggestionDiff ? undefined : elementtiming}
+                  staticActor
+                />
                 {showSuggestionDiff ? (
                   <>
                     {root.anchor?.orphaned ? (
@@ -940,14 +954,6 @@ export function ThreadCard({
                     onTextPaint={onTextPaint}
                   />
                 ) : null}
-                {proseHasWords || showSuggestionDiff ? null : (
-                  <CommentByline
-                    comment={root}
-                    deleted={rootDeleted}
-                    elementTiming={elementtiming}
-                    staticActor
-                  />
-                )}
                 {thread.replies.length === 0 ? null : (
                   <p className={`mt-2 text-xs ${textMutedOnSurfaceMuted}`}>
                     {thread.replies.length} {thread.replies.length === 1 ? "reply" : "replies"} ·

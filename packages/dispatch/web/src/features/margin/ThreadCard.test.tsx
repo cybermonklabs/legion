@@ -248,6 +248,39 @@ test("a collapsed preview flattens a list-only body onto one line with no nested
     view.unmount();
   }
 });
+
+test("a folded card says who wrote it and when above its words, once", async () => {
+  const editedRoot = comment("root-1", "Root comment", root.created_at, {
+    edited_at: "2026-09-10T00:04:00Z",
+  });
+  const view = renderCard(thread({ root: { comment: editedRoot, kind: "comment" } }), {
+    expanded: false,
+  });
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    const words = await within(card).findByText("Root comment");
+    const times = card.querySelectorAll(`time[datetime="${root.created_at}"]`);
+    expect(times, "the folded card draws its comment's time once").toHaveLength(1);
+    const byline = times[0]?.closest("p");
+    expect(byline, "the folded card draws no line with its comment's time").not.toBeNull();
+    expect(byline?.textContent).toStartWith("alice · ");
+    const quote = within(card).getByText("selected text");
+    for (const [what, below] of [
+      ["the quote", quote],
+      ["the words", words],
+    ] as const) {
+      expect(
+        byline?.compareDocumentPosition(below) ?? 0,
+        `the byline does not stand above ${what}`
+      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+    expect(card.textContent?.match(/edited/g) ?? []).toHaveLength(1);
+    expect(within(card).getByRole("button", { expanded: false })).toContainElement(byline ?? null);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a resolved comment thread names its resolver and exposes Reopen", async () => {
   const user = userEvent.setup();
   const onAction = spyOn({ call: () => {} }, "call");
