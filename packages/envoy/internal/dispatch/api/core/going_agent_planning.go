@@ -115,7 +115,7 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 		}
 		claimed.RowsWait = goingRowsWait(plan)
 	} else {
-		carry, err := goingCarryOf(ctx, pool, run.Continues, run.Words, run.Login)
+		carry, err := goingCarryOf(ctx, pool, run.Continues, run.Words, caller.Actor)
 		if err != nil {
 			return nil, err
 		}

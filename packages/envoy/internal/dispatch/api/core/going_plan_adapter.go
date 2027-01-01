@@ -93,7 +93,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 				return 0, err
 			}
 		}
-		carry, err := goingCarryOf(ctx, tx, run.Continues, run.Words, login)
+		carry, err := goingCarryOf(ctx, tx, run.Continues, run.Words, caller.Actor)
 		if err != nil {
 			return 0, err
 		}
