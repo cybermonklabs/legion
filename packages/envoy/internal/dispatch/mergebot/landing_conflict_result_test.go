@@ -46,38 +46,19 @@ func (w *waitingLanding) requireMerges(t *testing.T, when string, want ...string
 	}
 }
 
-// GitHub can give no conflict result for a pull request for hours. The landing waits one minute for
-// that of the unit it merges next, and then asks GitHub with the merge call itself.
-func TestALandingMergesWithoutAConflictResultGitHubNeverGives(t *testing.T) {
+// GitHub can give no conflict result for a pull request for hours. The bot does not use GitHub's
+// own conflict result (dispatch://INFRA-7964/spec#b-r-ready): git's answer decides, so the landing
+// merges each unit in the step in which git merges it cleanly.
+func TestALandingMergesWithoutWaitingForAConflictResultGitHubDoesNotGive(t *testing.T) {
 	w := newWaitingLanding(t, 2)
 	w.noConflictResult(1, 2)
 	w.step(t)
-	w.stepAfter(t, mergebot.MergeCallWait-time.Second)
-	w.requireMerges(t, "in the first minute")
-	w.stepAfter(t, time.Second)
-	w.requireMerges(t, "after a minute", "merge #1 head-1")
-	w.landSteps(t, w.g, 1)
-	w.requireMerges(t, "right after the first merge", "merge #1 head-1")
-	w.stepAfter(t, mergebot.MergeCallWait)
-	w.requireMerges(t, "a minute after the first merge", "merge #1 head-1", "merge #2 head-2")
+	w.requireMerges(t, "in the first step", "merge #1 head-1")
+	w.landSteps(t, w.g, 2)
+	w.requireMerges(t, "right after the first merge", "merge #1 head-1", "merge #2 head-2")
 	if !landed(t, w.stagingRig) {
 		t.Fatal("the landing did not end after its last merge")
 	}
-}
-
-func TestALandingTimesUnknownFromItsFirstObservation(t *testing.T) {
-	w := newWaitingLanding(t, 1)
-	w.readiness.Snapshot.Rules.MergeQueue = true
-	w.step(t)
-	w.stepAfter(t, 2*time.Minute)
-	w.readiness.Snapshot.Rules.MergeQueue = false
-	w.noConflictResult(1)
-	w.step(t)
-	w.requireMerges(t, "when UNKNOWN first appears")
-	w.stepAfter(t, 59*time.Second)
-	w.requireMerges(t, "59 seconds after first seeing UNKNOWN")
-	w.stepAfter(t, time.Second)
-	w.requireMerges(t, "60 seconds after first seeing UNKNOWN", "merge #1 head-1")
 }
 
 type landingRESTPull struct {
@@ -89,21 +70,33 @@ func (g landingRESTPull) PullRequest(ctx context.Context, repo string, number in
 	return g.reads.PullRequest(ctx, repo, number)
 }
 
-func TestLandingUsesTheLiveGitHubConflictResult(t *testing.T) {
+// The landing waits for git's answer for the tested head, and makes the merge call in the step in
+// which git answers cleanly. GitHub's conflict result neither starts nor ends that wait: the live one
+// (`mergeable` in GET /repos/{owner}/{repo}/pulls/{number}: null, true, false or absent), which the
+// real reader reads from a stand-in GitHub, and the one the merge window stored.
+func TestALandingWaitsForGitWhateverGitHubsConflictResultSays(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, mergeable string
-		storedUnknown   bool
-		waits           bool
+		name, mergeable, stored string
 	}{
-		{"live UNKNOWN overrides stored MERGEABLE", "null", false, true},
-		{"live MERGEABLE resolves stored UNKNOWN", "true", true, false},
-		{"live CONFLICTING resolves stored UNKNOWN", "false", true, false},
+		{"live null", "null", ""},
+		{"live null, stored UNKNOWN", "null", mergewindow.MergeableUnknown},
+		{"live true, stored UNKNOWN", "true", mergewindow.MergeableUnknown},
+		{"live false, stored UNKNOWN", "false", mergewindow.MergeableUnknown},
+		{"live false, stored CONFLICTING", "false", mergewindow.MergeableConflicting},
+		{"no live answer, stored UNKNOWN", "", mergewindow.MergeableUnknown},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := newWaitingLanding(t, 1)
-			if row.storedUnknown {
+			switch row.stored {
+			case mergewindow.MergeableUnknown:
 				w.noConflictResult(1)
+			case mergewindow.MergeableConflicting:
+				w.conflictAtGitHub(1, mergewindow.MergeableConflicting, mergewindow.PullRequestVerdict{Number: 1, Kind: mergewindow.Free})
+			}
+			mergeable := ""
+			if row.mergeable != "" {
+				mergeable = `,"mergeable":` + row.mergeable
 			}
 			baseURL := githubtest.Server(t, githubtest.Spec{Token: "read-token", Handle: func(rw http.ResponseWriter, req *http.Request) {
 				if req.Method != http.MethodGet || req.URL.Path != "/repos/"+stagingRepo+"/pulls/1" {
@@ -116,8 +109,8 @@ func TestLandingUsesTheLiveGitHubConflictResult(t *testing.T) {
 					http.Error(rw, "pull request unread", http.StatusNotFound)
 					return
 				}
-				_, _ = fmt.Fprintf(rw, `{"head":{"sha":%q},"base":{"ref":%q,"sha":%q},"merged":%t,"merge_commit_sha":%q,"mergeable":%s}`,
-					pull.Head, pull.Base, pull.BaseSHA, pull.Merged, pull.MergeCommit, row.mergeable)
+				_, _ = fmt.Fprintf(rw, `{"head":{"sha":%q},"base":{"ref":%q,"sha":%q},"merged":%t,"merge_commit_sha":%q%s}`,
+					pull.Head, pull.Base, pull.BaseSHA, pull.Merged, pull.MergeCommit, mergeable)
 			}})
 			client, err := githubapp.NewRepositoryReader(baseURL, func(context.Context, string, string) (string, int64, time.Time, error) {
 				return "read-token", 7, time.Now().Add(time.Hour), nil
@@ -127,29 +120,37 @@ func TestLandingUsesTheLiveGitHubConflictResult(t *testing.T) {
 			}
 			w.b.StagingGitHub = landingRESTPull{w.g, mergebotgithub.New(client)}
 
+			w.builder.changeFails = 1
 			w.step(t)
-			if row.waits {
-				w.requireMerges(t, "when the REST response first shows no conflict result")
-				w.stepAfter(t, 59*time.Second)
-				w.requireMerges(t, "59 seconds after the REST response showed no conflict result")
-				w.stepAfter(t, time.Second)
-			}
-			w.requireMerges(t, "when the live conflict result permits a merge call", "merge #1 head-1")
+			w.requireMerges(t, "while git has not answered")
+			w.requireOpen(t, "while git has not answered")
+			w.builder.changeFails = 0
+			w.stepAfter(t, time.Second)
+			w.requireMerges(t, "in the step in which git answered", "merge #1 head-1")
 		})
 	}
 }
 
-// Only the unit that merges next needs its conflict result: the one of a later member can change
-// with each merge before it.
-func TestALandingMergesWhileALaterMemberHasNoConflictResult(t *testing.T) {
-	w := newWaitingLanding(t, 2)
-	w.noConflictResult(2)
-	w.step(t)
-	w.requireMerges(t, "with no conflict result for the later member", "merge #1 head-1")
+// Only the unit that merges next needs git's answer: that of a later member can change with each
+// merge before it. Neither git's silence nor GitHub's on a later member holds an earlier unit.
+func TestALandingMergesWhileALaterMemberHasNoAnswer(t *testing.T) {
+	for name, hold := range map[string]func(*waitingLanding){
+		"GitHub gives no conflict result for #2": func(w *waitingLanding) { w.noConflictResult(2) },
+		"git has not answered for #2":            func(w *waitingLanding) { w.builder.changeFails = 2 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWaitingLanding(t, 2)
+			hold(w)
+			w.step(t)
+			w.requireMerges(t, "while the later member has no answer", "merge #1 head-1")
+		})
+	}
 }
 
 // GitHub's first refusal of a merge call ends nothing while main stands: the bot takes its success
-// back and calls again a minute later, with or without a conflict result.
+// back and calls again a minute later. With or without a conflict result, the first call goes out in
+// the first step.
 func TestALandingCallsAgainAfterGitHubRefusesItsMerge(t *testing.T) {
 	for _, row := range []struct {
 		name     string
@@ -167,10 +168,6 @@ func TestALandingCallsAgainAfterGitHubRefusesItsMerge(t *testing.T) {
 			}
 			w.g.refuse[1] = row.refusal
 			w.step(t)
-			if row.noResult {
-				w.requireMerges(t, "before a minute")
-				w.stepAfter(t, mergebot.MergeCallWait)
-			}
 			w.requireMerges(t, "at the first call", "merge #1 head-1")
 			w.requireOpen(t, "after a refusal")
 			if w.g.check("head-1") != "failure" || !strings.Contains(w.g.text("head-1"), row.refusal) {
@@ -639,7 +636,7 @@ func TestALandingWaitsForARequiredCheckThatOnlyTheTestMergeShows(t *testing.T) {
 }
 
 // GitHub can give the test merge of a pull request while its conflict result is late. The required
-// check that this merge shows then counts, and the landing sends its call after a minute.
+// check that this merge shows then counts, and the landing does not wait for the conflict result.
 func TestALandingTakesARequiredCheckFromTheTestMergeThatGitHubGave(t *testing.T) {
 	const check = "merge-ref-check"
 	for _, row := range []struct {
@@ -665,8 +662,8 @@ func TestALandingTakesARequiredCheckFromTheTestMergeThatGitHubGave(t *testing.T)
 			o := w.pull(1).GitHubReadiness
 			o.MergeCommit, o.MergeChecks = "test-merge-1", &shown
 			w.step(t)
-			w.stepAfter(t, mergebot.MergeCallWait)
-			w.requireMerges(t, "after a minute", row.merges...)
+			w.step(t)
+			w.requireMerges(t, "in the second step", row.merges...)
 		})
 	}
 }
