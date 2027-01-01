@@ -88,8 +88,8 @@ func (w *AsOfThreadWorld) ReadNow(t *testing.T, target string) any {
 type EventReads struct{ apitest.ListReadStatements }
 
 func (r *EventReads) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	for _, queued := range data.Batch.QueuedQueries {
-		r.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: queued.SQL, Args: queued.Arguments})
+	for index, queued := range data.Batch.QueuedQueries {
+		r.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: queued.SQL, Args: apitest.SentArguments(ctx, data.Batch, index)})
 	}
 	return ctx
 }

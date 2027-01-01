@@ -119,6 +119,7 @@ go_test(
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
