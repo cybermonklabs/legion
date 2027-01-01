@@ -2,7 +2,6 @@ import { Collapsible } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
-  type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
   type ReactNode,
@@ -54,7 +53,7 @@ import { IN_ANSWER } from "./TreeAnswer";
 import { TreeBlankLine } from "./TreeBlankLine";
 import type { BulletAct, BulletItem } from "./TreeBulletMenu";
 import { TreeCrumbs } from "./TreeCrumbs";
-import { type LineHands, TreeLineItem } from "./TreeLine";
+import { TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
@@ -68,15 +67,12 @@ import {
   isAtRest,
   isLineKey,
   kindsReachable,
-  kindsTyped,
   kindsUnder,
   type Line,
   type LineKind,
   type LineWords,
   nodeRowOf,
   placeAmong,
-  placeOfKind,
-  readKindTag,
   rowLine,
   rowOfLineKey,
   type StoredNode,
@@ -93,6 +89,7 @@ import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
 import { useConversationTree } from "./useConversationTree";
+import { useLineHands } from "./useLineHands";
 import { type Opening, openingBefore, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
@@ -998,124 +995,19 @@ function ReadersTree({
     select: setSelected,
     startEdit,
   };
-  const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown, zoom });
-  linesNow.current = { itemOf, kindsAt, lineOf, lines, shown, zoom };
-
-  const lineHands = useMemo<LineHands>(() => {
-    const previousOf = (key: string): string | undefined => {
-      const { shown: order } = linesNow.current;
-      const at = order.indexOf(key);
-      return at > 0 ? order[at - 1] : undefined;
-    };
-    const parentOf = (id: string): string | null | undefined =>
-      linesNow.current.itemOf.get(id)?.parent;
-    const pick = (key: string, kind: LineKind, rest: string) => {
-      const { kindsAt: kinds, lines: held } = linesNow.current;
-      const place = placeOfKind(key, kind, parentOf, kinds);
-      if (place === undefined) return;
-      held.setKind(key, kind, rest, place === "here" ? undefined : place);
-    };
-    const reachable = (key: string) => kindsReachable(key, parentOf, linesNow.current.kindsAt);
-    const closeTo = (target: string | undefined) => {
-      if (target === undefined) return;
-      setSelected(target);
-      focusRowSoon(target);
-    };
-    return {
-      keyDown: (key: string, event: KeyboardEvent<HTMLTextAreaElement>) => {
-        if (event.defaultPrevented || event.nativeEvent.isComposing) return;
-        const { itemOf: items, kindsAt: kinds, lineOf: byKey, lines: held } = linesNow.current;
-        const line = byKey.get(key);
-        const item = items.get(key);
-        if (line === undefined || item === undefined) return;
-        const typed = line.stored === undefined ? kindsTyped(line.text, reachable(key)) : [];
-        if ((event.key === "Enter" || event.key === "Tab") && typed[0] !== undefined) {
-          event.preventDefault();
-          pick(key, typed[0], "");
-          return;
-        }
-        if (cut.keyDown(event)) return;
-        if (event.key === "Enter" && !event.shiftKey) {
-          event.preventDefault();
-          if (line.text.trim() === "") return;
-          const after = kinds(item.parent);
-          const nextKind: LineKind = after.includes("post") ? "post" : (after[0] ?? "post");
-          const next = held.open({ after: key, parent: item.parent }, nextKind);
-          held.leave(key);
-          setSelected(next);
-          return;
-        }
-        if (event.key === "Tab") {
-          event.preventDefault();
-          if (line.stored !== undefined) {
-            const saved = treeNow.current.rows.get(storedRowId(line.stored));
-            if (saved !== undefined)
-              moveNow.current(saved.id, event.shiftKey ? "outdent" : "indent");
-            return;
-          }
-          if (line.create !== undefined) return;
-          if (event.shiftKey) {
-            if (item.parent === null || item.parent === linesNow.current.zoom) return;
-            const up = items.get(item.parent);
-            held.move(key, { after: item.parent, parent: up?.parent ?? null });
-            return;
-          }
-          const before = previousOf(key);
-          const sibling = before === undefined ? undefined : items.get(before);
-          if (sibling === undefined) return;
-          let target: string | undefined = before;
-          let cursor = sibling;
-          while (cursor.depth > item.depth) {
-            const up = cursor.parent === null ? undefined : items.get(cursor.parent);
-            if (up === undefined) break;
-            target = up.id;
-            cursor = up;
-          }
-          if (target === undefined || cursor.depth !== item.depth || target === item.parent) return;
-          if (!kinds(target).includes(line.kind)) return;
-          const last = [...items.values()].filter(
-            (each) => each.parent === target && each.id !== key
-          );
-          held.move(key, { after: last.at(-1)?.id ?? null, parent: target });
-          return;
-        }
-        if (event.key === "Escape") {
-          event.preventDefault();
-          if (holdsNoWords(line) && line.stored === undefined) {
-            const back = previousOf(key);
-            held.remove(key);
-            closeTo(back);
-            return;
-          }
-          held.leave(key);
-          closeTo(key);
-          return;
-        }
-        if (
-          event.key === "Backspace" &&
-          line.text === "" &&
-          holdsNoWords(line) &&
-          line.stored === undefined &&
-          line.create === undefined
-        ) {
-          event.preventDefault();
-          const back = previousOf(key);
-          held.remove(key);
-          closeTo(back);
-        }
-      },
-      leave: (key: string) => linesNow.current.lines.leave(key),
-      holdDatePicker: (key, open) => linesNow.current.lines.holdDatePicker(key, open),
-      typeNegative: (key: string, text: string) => linesNow.current.lines.setNegative(key, text),
-      pickKind: (key: string, kind: LineKind) => pick(key, kind, ""),
-      type: (key: string, text: string) => {
-        const { lines: held } = linesNow.current;
-        const tag = readKindTag(text, reachable(key));
-        if (tag !== undefined) pick(key, tag.kind, tag.rest);
-        else held.type(key, text.replace(/^\s+/u, ""));
-      },
-    };
-  }, [cut, focusRowSoon]);
+  const lineHands = useLineHands({
+    cut,
+    focusRowSoon,
+    itemOf,
+    kindsAt,
+    lineOf,
+    lines,
+    moveNow,
+    setSelected,
+    shown,
+    treeNow,
+    zoom,
+  });
 
   useTreeKeys({
     acts,
