@@ -232,6 +232,15 @@ func refuseBeginOptions(options pgx.TxOptions) error {
 	return &RefusedMethodError{Method: refused}
 }
 
+func (t *classedTx) isWithin(outer *classedTx) bool {
+	for level := t; level != nil; level = level.parent {
+		if level == outer {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *transactionState) holdsWrite() bool {
 	for level := s.active; level != nil; level = level.parent {
 		if level.wrote {

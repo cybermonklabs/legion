@@ -1195,7 +1195,7 @@ The four share one module, which pins their dependency versions, and one image; 
   PostgreSQL applies the policy of a partitioned table only to a statement that names that table, so each partition carries the same policy from the transaction that makes it.
   Under a policy an index serves a request only for a leakproof comparison.
   Where there is none, a request takes the keys of readable rows from a function that runs as the owner and applies the policy's rule before any limit (the store's README, "The policies and the look-ups").
-  No handler calls one yet.
+  So far only the write of an item's search windows calls one (`dispatch_embedding_window_keys`).
 
 - A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
   A route that checks the credential of a command-bar run declares the rule for it, as the review of a plan does.

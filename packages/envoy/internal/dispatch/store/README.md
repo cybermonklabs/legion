@@ -991,7 +991,7 @@ Each transaction that `Begin`, `BeginTx` or `BeginTxWithAcquireBound` of a `Pool
 A read, a lock and a write of a bookkeeping table leave it as it is.
 The release of a savepoint hands its record to the level outside, and a rollback to it drops the record.
 An end of a savepoint that failed keeps the record, because the server may have rolled nothing back.
-On a request pool the same type carries the viewer and the role, and takes its steps as `dispatch_app`.
+On a request pool the same type carries the viewer and the role, and takes its steps as the role that `dispatch_role_for_build` names.
 The statements by which the store sets them are reads, and the text of a begin, which holds the viewer's names, reaches no class and no cache.
 A begin query or a commit query of a caller's own (`pgx.TxOptions`) is refused, and so is an `IsoLevel`, an `AccessMode` or a `DeferrableMode` that is none of `pgx`'s constants, since `pgx` sends each as it stands.
 Begin a transaction that needs a setting before its first statement with `Pool.BeginSet`, which sends the settings in one message behind the begin.

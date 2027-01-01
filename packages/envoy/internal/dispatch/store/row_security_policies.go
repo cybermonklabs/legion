@@ -239,25 +239,3 @@ func ReadsUnfinished(open, projects string) string {
 	return "(select " + open + " and (not coalesce(public.dispatch_privacy_active(), true)" +
 		" or public.dispatch_projects_cover_all(" + projects + ")))"
 }
-
-// rowSecurityPartitionStatements protect a partition that a server makes, each as a statement of its own. The policy's
-// text takes its rights from RequestRole alone, and the run of migrations that would make the rights of OpenRole equal is
-// over.
-func rowSecurityPartitionStatements(classes RowSecurityList, parent, name string) ([]string, error) {
-	table, found := classes[parent]
-	if !found {
-		return nil, fmt.Errorf("row security: unknown partitioned table %q", parent)
-	}
-	partitions := maps.Clone(classes)
-	table.PartitionOf = parent
-	partitions[name] = table
-	policy, err := rowSecurityPolicySQL(partitions, name)
-	if err != nil {
-		return nil, err
-	}
-	statements := strings.Split(strings.TrimSuffix(policy, ";\n"), ";\n")
-	if table.Class == RowSecurityServer {
-		statements = append(statements, fmt.Sprintf("revoke all on %s from %s", pgx.Identifier{"public", name}.Sanitize(), OpenRole))
-	}
-	return statements, nil
-}

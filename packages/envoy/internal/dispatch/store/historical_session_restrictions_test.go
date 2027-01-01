@@ -424,6 +424,7 @@ func TestAnOlderSessionThatResumesIsMarked(t *testing.T) {
 	t.Parallel()
 	database := openBeforeHistoricalSessions(t)
 	applyHistoricalSessions(t, database)
+	migrateAbove(t, database, historicalSessionVersion, latestVersion)
 	plantEarlierEvent(t, database, map[string]any{"kind": "session", "id": "actor"})
 	plantEarlierEvent(t, database, map[string]any{"kind": "user", "id": "inside", "act": map[string]any{"session": "acting"}})
 	changeRow(t, database, `insert into session_owners (session_id, login) values ('tied', 'inside')`)

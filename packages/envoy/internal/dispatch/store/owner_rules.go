@@ -71,7 +71,8 @@ const (
 
 // AsOwner runs a declared operation on the same transaction and gives back the role that the transaction got at its start.
 // It does not ask the database for the role again, since a second answer could differ from the first.
-// Failed restoration rolls back the transaction; nested owner operations and system transactions do not switch roles.
+// Failed restoration rolls back tx, and the whole transaction where fn ended the savepoint that tx is. Nested owner
+// operations and system transactions do not switch roles.
 // It refuses an fn that leaves a savepoint of tx.Begin open: a later rollback to it would bring the owner's role back.
 func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) error) error {
 	if err := checkOwnerRule(ctx, rule); err != nil {
@@ -85,23 +86,28 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) err
 		RollbackDetached(ctx, tx)
 		return fmt.Errorf("run as the owner for the rule %q: %w", rule, err)
 	}
+	state := stateOf(tx)
+	level := state.active
+	giveUp := func() {
+		if err := RollbackDetached(ctx, tx); errors.Is(err, pgx.ErrTxClosed) {
+			RollbackDetached(ctx, &state.root)
+		}
+	}
 	role.asOwner = true
 	defer func() {
 		if role.asOwner {
 			role.asOwner = false
-			RollbackDetached(ctx, tx)
+			giveUp()
 		}
 	}()
-	state := stateOf(tx)
-	level := state.active
 	failed := fn(tx)
 	role.asOwner = false
-	if state.active != level && !level.closed {
-		RollbackDetached(ctx, tx)
+	if !level.isWithin(state.active) {
+		giveUp()
 		return errors.Join(failed, fmt.Errorf("the operation of the rule %q left a savepoint open", rule))
 	}
 	if _, err := tx.Exec(ctx, switchBackSQL); err != nil {
-		RollbackDetached(ctx, tx)
+		giveUp()
 		return errors.Join(failed, fmt.Errorf("give the transaction its role back after the rule %q: %w", rule, err))
 	}
 	return failed

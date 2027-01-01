@@ -1427,6 +1427,32 @@ func TestAProcessSkipsStatementsSentByTestsAloneChild(t *testing.T) {
 	}
 }
 
+func TestAStatementOfATransactionNamesWhoSentIt(t *testing.T) {
+	t.Parallel()
+	request := requestStoreWithOwnerRunControls(t)
+	ctx, sent := WithOwnRequestStatements(requestContext(t.Context()))
+	if err := pgx.BeginFunc(ctx, request.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "select 1"); err != nil {
+			return err
+		}
+		return store.SendRequestStatementForTest(ctx, tx, "select 2")
+	}); err != nil {
+		t.Fatalf("send in a transaction: %v", err)
+	}
+	first := &pgx.Batch{}
+	first.Queue("select 3")
+	snapshot, err := request.Pool.ReadSnapshot(ctx, first)
+	if err != nil {
+		t.Fatalf("send with the begin of a snapshot: %v", err)
+	}
+	snapshot.Release(ctx)
+
+	server, testsOnly := sent.serverStatements()
+	if testsOnly != 2 || len(server) != 1 || !strings.HasPrefix(server[0].place, "internal/dispatch/store.SendRequestStatementForTest (testhooks.go:") {
+		t.Errorf("the server sent %+v and the test %d statements, want one of SendRequestStatementForTest and two of the test", server, testsOnly)
+	}
+}
+
 func TestPromotingATestStatementToAProductionSenderKeepsProductionPlaceAndArguments(t *testing.T) {
 	t.Parallel()
 	request := requestStoreWithOwnerRunControls(t)

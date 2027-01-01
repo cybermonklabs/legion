@@ -375,37 +375,22 @@ func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, n
 			}
 			return nil
 		}
-		var held, protected bool
+		var held bool
 		if err := tx.QueryRow(ctx, `select exists(select from pg_class c join pg_namespace n on n.oid = c.relnamespace
-				where n.nspname = 'public' and c.relname = $1),
-			(select relrowsecurity from pg_class where oid = 'public.text_trees'::regclass)`, name).Scan(&held, &protected); err != nil {
+				where n.nspname = 'public' and c.relname = $1)`, name).Scan(&held); err != nil {
 			return fmt.Errorf("read whether %s exists: %w", name, err)
 		}
 		if held {
 			return errTextTreeNameHeld
 		}
-		batch, steps := &pgx.Batch{}, []string{"create"}
-		batch.Queue(`create table ` + pgx.Identifier{"public", name}.Sanitize() + ` (like public.text_trees including all)`)
-		if protected {
-			protection, err := rowSecurityPartitionStatements(RowSecurityClasses, "text_trees", name)
-			if err != nil {
-				return fmt.Errorf("protect %s: %w", name, err)
-			}
-			for _, statement := range protection {
-				batch.Queue(statement)
-				steps = append(steps, "protect")
-			}
+		if _, err := tx.Exec(ctx, `create table `+pgx.Identifier{"public", name}.Sanitize()+` (like public.text_trees including all)`); err != nil {
+			return fmt.Errorf("create %s: %w", name, err)
 		}
-		batch.Queue(attachTextTreePartitionSQL(name, version, version+1))
-		results := tx.SendBatch(ctx, batch)
-		for _, step := range append(steps, "attach") {
-			if _, err := results.Exec(); err != nil {
-				_ = results.Close()
-				return fmt.Errorf("%s %s: %w", step, name, err)
-			}
+		if err := protectPartition(ctx, tx, "text_trees", name); err != nil {
+			return err
 		}
-		if err := results.Close(); err != nil {
-			return fmt.Errorf("create and attach %s: %w", name, err)
+		if err := attachTextTreePartition(ctx, tx, name, version, version+1); err != nil {
+			return fmt.Errorf("attach %s: %w", name, err)
 		}
 		return nil
 	})

@@ -18,7 +18,7 @@ var (
 // RequestRole, just before it is sent: each member of a batch and each statement of a transaction, with its text as it
 // goes to the database and its arguments. It leaves out what runs as the owner and the SQL that the store adds itself.
 // The arguments are the caller's data; an observer decides whether and where to retain them.
-// A test process calls it once, before it opens a pool. With no observer a pool sends its statements unwrapped.
+// A test process calls it once, before it opens a pool.
 func ObserveRequestStatementsForTest(observe func(ctx context.Context, sql string, args []any)) {
 	observeRequestStatement = observe
 }

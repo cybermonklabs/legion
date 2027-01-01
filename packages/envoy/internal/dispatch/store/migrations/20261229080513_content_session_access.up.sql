@@ -20,7 +20,7 @@ $$;
 
 -- A row alone is no record that a session used Dispatch: 20261229080511 and 20261229080512 give one to each session in the
 -- listener's list. Such a row holds no person, no project and no list, and is marked seen_before, and a use leaves one of
--- these in it or makes a row without the mark. Only a credential that lost its whole list leaves none. The key fill makes rows that look like the migrations' for the sessions
+-- these in it or makes a row without the mark. Only a credential of no person that lost its whole list leaves none. The key fill makes rows that look like the migrations' for the sessions
 -- that stored entries name. So where the row says nothing, an entry of the session or a person tied to it decides.
 create function public.dispatch_session_recorded(session_id text) returns boolean
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp

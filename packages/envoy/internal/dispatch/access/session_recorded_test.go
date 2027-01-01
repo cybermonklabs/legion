@@ -5,6 +5,7 @@ package access
 import (
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"slices"
 	"testing"
 
@@ -18,7 +19,8 @@ import (
 
 // TestARowThatOnlyAMigrationMadeShowsNoAgent runs the two migrations that give each agent of the listener's list a row, and
 // then the key fill, over agents with and without a trace in Dispatch. While a project is private, each form of the session
-// rule passes to a full member the agents with a trace, and one without as soon as it uses Dispatch.
+// rule passes to a full member the agents with a trace, and one without as soon as it uses Dispatch. The first use gives
+// the agent its person, by whom the copies of events that go to it are judged.
 func TestARowThatOnlyAMigrationMadeShowsNoAgent(t *testing.T) {
 	t.Parallel()
 	const (
@@ -27,6 +29,7 @@ func TestARowThatOnlyAMigrationMadeShowsNoAgent(t *testing.T) {
 
 		byNobody, byPerson, inPublic, inPrivate = "listed-used-by-nobody", "listed-used-by-a-person", "listed-used-in-public", "listed-used-in-private"
 		withLostList                            = "listed-used-with-a-lost-list"
+		byOutsider, byTwo                       = "listed-used-by-an-outsider", "listed-used-by-two-people"
 	)
 	ctx := testwait.Context(t)
 	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, liveSessionRows))
@@ -57,7 +60,7 @@ func TestARowThatOnlyAMigrationMadeShowsNoAgent(t *testing.T) {
 		(0, 'user_state.updated', '{"kind":"session","id":"unlisted-wrote"}', '{}', false),
 		(0, 'user_state.updated', '{"kind":"user","id":"alice@example.com","act":{"session":"listed-acted"}}', '{}', false)`)
 	exec(`insert into session_owners (session_id, login) values ('listed-tied', 'alice@example.com')`)
-	early := []string{"listed-unused", byNobody, byPerson, inPublic, inPrivate, withLostList, "listed-wrote", "listed-acted", "listed-tied"}
+	early := []string{"listed-unused", byNobody, byPerson, inPublic, inPrivate, withLostList, byOutsider, byTwo, "listed-wrote", "listed-acted", "listed-tied"}
 	list(early...)
 	if err := storetest.MigrateThrough(ctx, database, liveSessionRows); err != nil {
 		t.Fatalf("make the rows of the live sessions: %v", err)
@@ -143,12 +146,23 @@ func TestARowThatOnlyAMigrationMadeShowsNoAgent(t *testing.T) {
 		{Session: byPerson, Person: "alice@example.com"},
 		{Session: inPublic, Projects: []string{"PUB"}},
 		{Session: inPrivate, Projects: []string{"PRIV", "PUB"}},
-		{Session: withLostList, Person: "alice@example.com", Lost: true},
+		{Session: withLostList, Person: "carol@example.com", Lost: true},
+		{Session: byOutsider, Person: "carol@example.com"},
+		{Session: byTwo, Person: "carol@example.com"},
+		{Session: byTwo, Person: "alice@example.com"},
+		{Session: byTwo, Person: "carol@example.com"},
 	} {
 		if _, err := store.RecordSessionUse(ctx, database.Pool, use); err != nil {
 			t.Fatalf("record the use %+v: %v", use, err)
 		}
 	}
-	want("after a use", outside, with(byNobody, byPerson, inPublic)...)
-	want("after a use", inside, with(byNobody, byPerson, inPublic, inPrivate)...)
+	want("after a use", outside, with(byNobody, byPerson, inPublic, withLostList, byOutsider, byTwo)...)
+	want("after a use", inside, with(byNobody, byPerson, inPublic, inPrivate, withLostList, byOutsider, byTwo)...)
+
+	outOfSight, err := CopiesOutOfSight(ctx, database.Pool, []SessionCopy{
+		{byOutsider, "PRIV"}, {byOutsider, "PUB"}, {withLostList, "PRIV"}, {byTwo, "PRIV"}, {byPerson, "PRIV"}, {byNobody, "PRIV"},
+	})
+	if want := map[SessionCopy]bool{{byOutsider, "PRIV"}: true, {withLostList, "PRIV"}: true}; err != nil || !maps.Equal(outOfSight, want) {
+		t.Errorf("after a use, the copies whose agent's person may not see the project are %v (%v), want %v", outOfSight, err, want)
+	}
 }

@@ -61,8 +61,9 @@ type SessionUse struct {
 // no person (used_without_list_by). Such a use sees the public projects, and a limited member's only those that the member
 // sees. A row that the key fill or an older build made keeps null, for no recorded use, until such a use. A credential
 // that lost its whole list is a use by its person and never one without a list.
-// Every other use leaves a person, a project or a list in the row, which is how dispatch_session_recorded tells it from the
-// row that a migration made for a session of the listener's list.
+// Each use leaves a person, a project or a list in the row, except one by no person whose list is lost. That is how
+// dispatch_session_recorded tells it from the row that a migration made for a session of the listener's list. Such a row
+// takes the person of the first use after it, as a row that the use makes does.
 // The row names the only person whose credentials used the session, and nobody once another person's
 // credential, or one of no person, has, or where Dispatch held writes or an owner of the session
 // before the row.
@@ -152,7 +153,8 @@ const recordSessionUse = `
 		from credential c left join first_use on true
 		cross join lateral (select case when c.broker or (first_use.is_first and c.person is not null) then c.project end as project) placed
 		on conflict (id) do update set
-			person = case when held.person = $2::text then held.person end,
+			person = case when held.person = $2::text then held.person
+				when held.person is null and not public.dispatch_session_recorded(held.id) then nullif($2::text, '') end,
 			project_key = coalesce(held.project_key, (select c.project from credential c where ` + laterUsePlaces + `)),
 			placed_by_broker = coalesce(held.placed_by_broker, (select c.broker from credential c where ` + laterUsePlaces + `)),
 			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || $4::text[]) listed order by listed),
@@ -160,6 +162,7 @@ const recordSessionUse = `
 				then array(select distinct used from unnest(held.used_without_list_by || $2::text) used order by used)
 				else held.used_without_list_by end
 		where held.person <> $2::text
+			or held.person is null and $2::text <> '' and not public.dispatch_session_recorded(held.id)
 			or not held.target_project_keys @> $4::text[]
 			or cardinality($4::text[]) = 0 and not $6::boolean and not coalesce(held.used_without_list_by @> array[$2::text], false)
 			or held.project_key is null and exists (select from credential c where ` + laterUsePlaces + `)

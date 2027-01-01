@@ -678,6 +678,34 @@ func TestAnOwnerStepLeavesNoSavepointOpen(t *testing.T) {
 		_ = tx.Rollback(ctx)
 	}
 
+	for _, c := range []struct {
+		name, refusal string
+		next          func(outer pgx.Tx) error
+	}{
+		{"the savepoint that the step began in ends", "give the transaction its role back", leave},
+		{"another savepoint stays open after it", "left a savepoint open", savepoint(leave)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tx, err := p.request.Begin(p.outsider)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			inner, err := tx.Begin(p.outsider)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = AsOwner(p.outsider, inner, probeRule, func(pgx.Tx) error {
+				return errors.Join(inner.Commit(p.outsider), c.next(tx))
+			})
+			var role string
+			read := tx.QueryRow(p.outsider, current).Scan(&role)
+			if err == nil || !strings.Contains(err.Error(), c.refusal) || !errors.Is(read, pgx.ErrTxClosed) {
+				t.Errorf("the step ends with %v and the transaction works as %q (%v), want %q and the transaction closed", err, role, read, c.refusal)
+			}
+		})
+	}
+
 	t.Run("control: a savepoint that the store does not know brings the owner back", func(t *testing.T) {
 		tx, err := p.request.Begin(p.outsider)
 		if err != nil {
