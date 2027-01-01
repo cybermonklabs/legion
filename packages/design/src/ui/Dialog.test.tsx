@@ -28,12 +28,13 @@ test("a card near the top keeps its width and its corners at every size", () => 
   expect(card).toEqual(expect.arrayContaining(["top-20", "max-w-sm", "rounded-lg"]));
 });
 
-test("a full sheet covers the window and draws no line, corner or shadow", () => {
+test("a full sheet covers the window, leaves the room at its edges to its parts, and draws no line, corner or shadow", () => {
   const sheet = classesOf({ placement: "full" });
-  expect(sheet).toContain("inset-0");
+  expect(sheet).toEqual(expect.arrayContaining(["inset-0", "flex", "flex-col"]));
   expect(
-    sheet.filter((name) => /^(?:border(?:-[lrtb])?$|rounded|shadow|max-w-)/.test(name))
+    sheet.filter((name) => /^(?:border(?:-[lrtb])?$|rounded|shadow|max-w-|p-)/.test(name))
   ).toEqual([]);
+  expect(classesOf({ placement: "right" })).toContain("p-4");
 });
 
 test("a dialog whose owner draws again keeps its popup's ref", () => {

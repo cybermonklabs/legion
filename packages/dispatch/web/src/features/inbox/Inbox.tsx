@@ -899,13 +899,6 @@ function ThreadsRefused({ focus = false }: { focus?: boolean }): ReactNode {
   );
 }
 
-/**
- * What the Inbox's header line holds around its search box, by where the Inbox stands. On the
- * page, the title is the page's `h1` and the line ends in the **Done** control (`DoneControl`).
- * In the drawer, the title heads the dialog and the line ends in the Done control and then its
- * close button, which the drawer hands `useDialog` as the dialog's first focus
- * (`initialFocusRef`), so the ref is the drawer's and the button is drawn here.
- */
 export type InboxHeader =
   | { readonly kind: "page" }
   | {
@@ -949,11 +942,6 @@ export interface InboxProps {
    *  list's place until the reader goes back. False keeps the card in the row, no selection and
    *  nothing written to `?item=`, at every width, which is what the drawer is. */
   pane?: boolean;
-  /** The box the host scrolls these rows in, where that is neither the window nor the list's
-   *  own column: the drawer scrolls them in its `aside`, so the viewport anchor must read and
-   *  move that element's `scrollTop` - `window.scrollBy` moves nothing there, and the row the
-   *  reader's hand is on jumps by the height of a row removed above it. Ignored while the
-   *  reading column shows, where the list column is the box that scrolls. */
   scroller?: RefObject<HTMLElement | null>;
 }
 

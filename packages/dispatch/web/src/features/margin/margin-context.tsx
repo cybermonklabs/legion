@@ -279,7 +279,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
           source = into;
           return true;
         }
-        const sheet = into.closest<HTMLElement>('aside[data-margin-sheet][role="dialog"]');
+        const sheet = into.closest<HTMLElement>('[data-margin-sheet][role="dialog"]');
         const openingStop =
           into.matches('[data-testid="details-close"]') ||
           (sheet !== null && (into === sheet || into === firstFocusableIn(sheet, () => true)));

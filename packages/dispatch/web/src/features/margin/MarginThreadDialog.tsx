@@ -1,8 +1,9 @@
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
 
+import { PHONE_THREAD_ATTRIBUTE } from "../../lib/browser-timing-draws";
 import { borderDefault } from "../../theme/shell-classes";
-import { useMarginDrawer } from "../issue-page/margin-slot";
+import type { MarginDrawer } from "../issue-page/margin-slot";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { AppDialog } from "../shell/AppDialog";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
@@ -10,7 +11,7 @@ import { useCloseOnLink } from "./details-links";
 
 interface MarginThreadDialogProps {
   readonly children: ReactNode;
-  readonly drawer: boolean;
+  readonly drawer: MarginDrawer | undefined;
   readonly onClose: () => void;
   readonly open: boolean;
   readonly replySending: boolean;
@@ -27,14 +28,13 @@ export function MarginThreadDialog({
 }: MarginThreadDialogProps): ReactNode {
   return (
     <AppDialog
-      className="flex flex-col p-0!"
-      data-margin-sheet=""
-      {...(drawer ? { [NO_HOVER_PREVIEW_ATTRIBUTE]: "" } : {})}
       label="Thread"
       onClose={onClose}
       open={open}
       placement="full"
       restoreFocusTo={restoreFocusTo}
+      {...{ [PHONE_THREAD_ATTRIBUTE]: "" }}
+      {...(drawer === undefined ? {} : { [NO_HOVER_PREVIEW_ATTRIBUTE]: "" })}
     >
       {open ? (
         <>
@@ -50,11 +50,16 @@ export function MarginThreadDialog({
   );
 }
 
-function ThreadBox({ children, drawer }: { children: ReactNode; drawer: boolean }): ReactNode {
+function ThreadBox({
+  children,
+  drawer,
+}: {
+  children: ReactNode;
+  drawer: MarginDrawer | undefined;
+}): ReactNode {
   const box = useRef<HTMLDivElement>(null);
-  const details = useMarginDrawer();
-  useDetailsFocusKeeper(box, drawer);
-  useCloseOnLink(box, drawer, () => details?.setOpen(false, "reader"));
+  useDetailsFocusKeeper(box, drawer !== undefined);
+  useCloseOnLink(box, drawer !== undefined, () => drawer?.setOpen(false, "reader"));
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-4" ref={box} tabIndex={-1}>
       {children}

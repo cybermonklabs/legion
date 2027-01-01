@@ -40,7 +40,7 @@ import {
   putIssueState,
   putProjectDefaultRepository,
 } from "./api";
-import { listOf } from "./filters";
+import { listOf, pickFromList } from "./filters";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
   closeDetails,
@@ -90,8 +90,9 @@ import {
 } from "./issue-page-h";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
-import { assigneeTrigger, expectHeaderDrawn } from "./issue-page-p";
+import { assigneeTrigger, expectHeaderDrawn, priorityTrigger } from "./issue-page-p";
 import { modKey } from "./keyboard-palette";
+import { pendingWrites } from "./keyed-writes";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
@@ -2509,6 +2510,62 @@ test("a marked card that reaches Details after the reader's first act leaves Det
     released.resolve();
     await alice.close();
   }
+});
+
+// SLOW(>=2s): the issue page loads at a phone's width and Details opens.
+test("at 390 px Add lists Assignee, which closes Details and opens the header's list of people @phone-only", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { two } = seeded.keys;
+    await page.setViewportSize(viewportAt(390));
+    await gotoIssue(page, `/issues/${two}/conversation`);
+    await openDetails(page);
+    const details = page.getByRole("dialog", { exact: true, name: CONTROL_LABELS.details });
+    await expect(details, "Details is no dialog at 390 px").toBeVisible();
+    await addControl(page).click();
+    await openMenu(page)
+      .getByRole("menuitem", { exact: true, name: PROPERTY_LABELS.assignee })
+      .click();
+    await expect(details, "Add's Assignee left Details open over the header").toBeHidden();
+    await expect(
+      listOf(assigneeTrigger(page, two)),
+      "Add's Assignee opened no list of the header's assignee control"
+    ).toBeVisible();
+  });
+});
+
+// SLOW(>=2s): the issue page loads at a phone's width, Details opens and a write is refused.
+test("at 390 px a change refused while Details is open can be read and discarded in the corner @phone-only", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { two } = seeded.keys;
+    const answer = Promise.withResolvers<void>();
+    await page.route(`**/api/v1/issues/${two}`, async (route) => {
+      if (route.request().method() !== "PATCH") return route.fallback();
+      await answer.promise;
+      return route.fulfill({
+        json: { code: "ISSUE_INPUT", error: "Dispatch refused the priority" },
+        status: 400,
+      });
+    });
+    await page.setViewportSize(viewportAt(390));
+    await gotoIssue(page, `/issues/${two}/conversation`);
+    await pickFromList(priorityTrigger(page, two), /^P2/);
+    await openDetails(page);
+    const details = page.getByRole("dialog", { exact: true, name: CONTROL_LABELS.details });
+    await expect(details, "Details is no dialog at 390 px").toBeVisible();
+    await expect(page.getByRole("main"), "the page behind Details is read").toHaveCount(0);
+    answer.resolve();
+    const refused = pendingWrites(page);
+    await expect(refused).toContainText("Dispatch refused the priority");
+    const discard = refused.getByRole("button", { exact: true, name: "Discard" });
+    await expect(discard, "a screen reader cannot reach the refused change").toBeVisible();
+    await discard.click();
+    await expect(refused).toHaveCount(0);
+    await expect(details, "the press in the corner closed Details").toBeVisible();
+  });
 });
 
 // SLOW(>=2s): the issue page loads, Details opens at a narrow width and the comments read is refused.

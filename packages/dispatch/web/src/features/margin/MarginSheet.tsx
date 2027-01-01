@@ -499,7 +499,7 @@ export function MarginSheet({
           ) : null}
         </SheetBody>
         <MarginThreadDialog
-          drawer={drawer}
+          drawer={drawer ? marginDrawer : undefined}
           onClose={sheet.closeThread}
           open={threadOpen && owner !== undefined}
           replySending={sheet.replySending}

@@ -21,6 +21,10 @@ function partsBeside(
   });
 }
 
+export function hiddenByModal(part: Element): boolean {
+  return covered.has(part);
+}
+
 function cover(part: Element): void {
   if (part.getAttribute("aria-hidden") === "true") return;
   part.setAttribute("aria-hidden", "true");

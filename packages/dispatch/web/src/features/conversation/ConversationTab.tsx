@@ -27,6 +27,7 @@ import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
+import { PHONE_THREAD_ATTRIBUTE } from "../../lib/browser-timing-draws";
 import { useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas, textPrimaryOnSurfaceMuted } from "../../theme/classes";
@@ -620,13 +621,13 @@ export const ConversationTab = memo(function ConversationTab({
           {}
           {phoneThread === undefined && phone.replyTo === null ? null : (
             <AppDialog
-              className="flex flex-col p-0!"
               keepMounted
               label="Thread"
               onClose={phone.leave}
               open={phoneThread !== undefined}
               placement="full"
               popupRef={setThreadSheet}
+              {...{ [PHONE_THREAD_ATTRIBUTE]: "" }}
             >
               <header className={`flex items-center border-b px-1 py-3 ${borderDefault}`}>
                 <div className="flex min-h-11 items-center">

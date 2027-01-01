@@ -10,9 +10,10 @@ import { AnchoredPanel } from "../../components/AnchoredPanel";
 import { heldPress } from "../../components/held-press";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { KeptView } from "./KeptPanel";
 import { KeymapProvider } from "./KeymapProvider";
 import { useKeymap } from "./keymap";
-import { type UseDialogOptions, useDialog } from "./useDialog";
+import { dialogOpen, type UseDialogOptions, useDialog } from "./useDialog";
 
 function Dialog({
   label,
@@ -137,6 +138,49 @@ test("while a dialog that stays in the page is open, the page behind it is not r
   expect(view.queryByRole("button", { name: "Behind" })).toBeNull();
   view.rerender(page(false));
   expect(view.getByRole("button", { name: "Behind" })).toBeVisible();
+});
+
+test("a dialog in a hidden view holds neither the page nor its keys, and takes the focus again with its view", async () => {
+  let closes = 0;
+  let pressed = 0;
+  function PageKey(): ReactNode {
+    useKeymap("global", [
+      { effect: "moves nothing", id: "test.p", keys: "p", label: "P", run: () => (pressed += 1) },
+    ]);
+    return null;
+  }
+  const page = (shown: boolean) => (
+    <KeymapProvider>
+      <PageKey />
+      <button type="button">Other view</button>
+      <KeptView shown={shown}>
+        <Dialog label="Reviews" onClose={() => (closes += 1)} open />
+      </KeptView>
+    </KeymapProvider>
+  );
+  const user = userEvent.setup();
+  const view = render(page(true));
+  await act(afterFrameAndTasks);
+  expect(focusedName()).toBe("First control of Reviews");
+  expect(view.queryByRole("button", { name: "Other view" })).toBeNull();
+  await user.keyboard("p");
+  expect(pressed, "a key of the page went past the open dialog").toBe(0);
+
+  view.rerender(page(false));
+  await act(afterFrameAndTasks);
+  expect(dialogOpen()).toBe(false);
+  const other = view.getByRole("button", { name: "Other view" });
+  expect(document.body).toHaveFocus();
+  await user.click(other);
+  await user.keyboard("p{Escape}");
+  expect([pressed, closes], "the hidden dialog still takes the keys").toEqual([1, 0]);
+
+  view.rerender(page(true));
+  await act(afterFrameAndTasks);
+  expect(focusedName()).toBe("First control of Reviews");
+  expect(view.queryByRole("button", { name: "Other view" })).toBeNull();
+  await user.keyboard("{Escape}");
+  expect(closes).toBe(1);
 });
 
 function Notice(): ReactNode {

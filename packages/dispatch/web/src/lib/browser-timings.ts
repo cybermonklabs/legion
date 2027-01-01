@@ -13,6 +13,7 @@ import {
   type DrawVisibility,
   type ElementPaint,
   elementDraw,
+  MARGIN_OR_PHONE_THREAD,
   untilBound,
   visible,
 } from "./browser-timing-draws";
@@ -691,7 +692,7 @@ function describeSavedRow(press: NamedWritePress, main: Element): SavedRowTarget
     }
     case TIMING_MARK.issueComment: {
       const margin =
-        press.target instanceof Element ? press.target.closest("[data-margin-sheet]") : null;
+        press.target instanceof Element ? press.target.closest(MARGIN_OR_PHONE_THREAD) : null;
       return {
         narrowedResults: (key) => `[data-issue-comment-result="${key}"]`,
         results: COMMENT_ROW,

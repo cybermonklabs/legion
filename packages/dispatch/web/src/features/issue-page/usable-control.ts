@@ -1,9 +1,8 @@
+import { ariaHiddenByPage } from "../../lib/aria-hidden";
 import { canHoldFocus, FOCUS_ATTRIBUTES } from "./focus-keeper";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
 const BUSY = '[aria-disabled="true"]';
-
-const ARIA_HIDDEN = '[aria-hidden="true"]';
 
 export const USABLE_CONTROL_ATTRIBUTES = [
   ...FOCUS_ATTRIBUTES,
@@ -13,24 +12,13 @@ export const USABLE_CONTROL_ATTRIBUTES = [
   "style",
 ] as const;
 
-function ariaHiddenBelow(control: Element, bound: Element | null): boolean {
-  for (
-    let node: Element | null = control;
-    node !== null && node !== bound;
-    node = node.parentElement
-  ) {
-    if (node.matches(ARIA_HIDDEN)) return true;
-  }
-  return false;
-}
-
 export function usableControl(control: Element | null): boolean {
   if (control === null || control.matches(BUSY)) return false;
   const details = control.closest(`aside[${DETAILS_ATTRIBUTE}]`);
   if (details?.hasAttribute("hidden") === true) {
-    return canHoldFocus(control, details) && !ariaHiddenBelow(control, details);
+    return canHoldFocus(control, details) && !ariaHiddenByPage(control, details);
   }
-  if (!canHoldFocus(control) || ariaHiddenBelow(control, details)) return false;
+  if (!canHoldFocus(control) || ariaHiddenByPage(control, details)) return false;
   return (
     typeof control.checkVisibility !== "function" ||
     control.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true })

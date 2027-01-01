@@ -247,7 +247,7 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
     >
       {row.status === "refused" ? (
         <>
-          <span className={`min-w-0 flex-1 ${dangerText}`}>
+          <span aria-live="polite" className={`min-w-0 flex-1 ${dangerText}`}>
             {checking !== undefined
               ? notHeld
                 ? KEPT_EDIT_WORDS.notHeldInPending
