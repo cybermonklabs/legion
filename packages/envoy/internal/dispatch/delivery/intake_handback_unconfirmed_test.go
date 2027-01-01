@@ -578,9 +578,9 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	waitFor(t, durable.handBacksSettled, func() string {
 		return "control: no flush on the moving link confirmed the first delivery's hand-back once nats.go took it"
 	})
-	if !earlier.sealed || earlier.publishing != 1 || client.CarriesUnconfirmed() {
+	if !earlier.handBacks.Stopped() || earlier.handBacks.Running() != 1 || client.CarriesUnconfirmed() {
 		t.Fatalf("control: the first delivery is not sealed with its hand-back still counted as landing (sealed %v, publishing %d), or the connection carries a mark no flush confirmed (%v)",
-			earlier.sealed, earlier.publishing, client.CarriesUnconfirmed())
+			earlier.handBacks.Stopped(), earlier.handBacks.Running(), client.CarriesUnconfirmed())
 	}
 
 	relay.Freeze()
