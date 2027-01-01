@@ -1211,7 +1211,7 @@ func (s *Server) readIssueDetails(ctx context.Context, who model.Actor, read *Is
 	if batch.Len() == 0 {
 		return nil
 	}
-	if err := s.Deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+	if err := s.Deps.Store.Pool.SendBatch(asof.WithLiteralBatchPlanProbe(ctx), batch).Close(); err != nil {
 		return err
 	}
 	applyArtifacts()
