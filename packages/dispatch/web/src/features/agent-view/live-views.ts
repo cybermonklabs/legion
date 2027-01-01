@@ -1,4 +1,4 @@
-import { AGENT_STREAM_WATCH_TTL_MS } from "@legion/contracts/agent-stream";
+import { AGENT_STREAM_WATCH_TTL_MS } from "@legion/contracts/agent-stream-constants";
 import { isSessionId } from "@legion/contracts/dispatch-text-rules";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";

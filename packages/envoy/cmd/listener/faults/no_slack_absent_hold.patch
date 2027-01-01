@@ -1,12 +1,11 @@
---- a/packages/envoy/cmd/listener/private_frames.go
-+++ b/packages/envoy/cmd/listener/private_frames.go
-@@ -91,7 +91,8 @@
- 
- func privateFrameVerdict(held mailAccess, current func() (private []string, readable bool), present func() bool, scope copyScope) frameVerdict {
- 	if scope.refusal == "" {
--		if verdict := privateListVerdict(privateOriginFamily(scope.origin), present); verdict.action != framePass {
-+		readable := func() bool { _, known := current(); return known }
-+		if verdict := privateListVerdict(privateOriginFamily(scope.origin), readable); verdict.action != framePass {
- 			return verdict
- 		}
+--- a/packages/envoy/cmd/listener/private_projects.go
++++ b/packages/envoy/cmd/listener/private_projects.go
+@@ -263,7 +263,7 @@
+ 	case view == nil:
+ 		return visible.PrivateList{State: visible.ListUnread}
+ 	case view.absent:
+-		return visible.PrivateList{State: visible.ListAbsent}
++		return visible.PrivateList{State: visible.ListWhole}
  	}
+ 	return visible.PrivateList{State: visible.ListWhole, Projects: view.projects}
+ }

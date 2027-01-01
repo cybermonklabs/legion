@@ -24,9 +24,10 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const budgetSampleEvery = 100 * time.Millisecond
@@ -263,13 +264,15 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 			t.Fatalf("let the standbys' takes of %s go: %v", names[i], err)
 		}
 		released := time.Now()
-		for !slices.ContainsFunc(processes[1:], func(p *dispatchProcess) bool { return p.loggedLine(logLine(bound, "name", durable)) }) {
-			if time.Since(released) > budgetTakeOverWithin {
-				t.Fatalf("no surviving process bound %s within %v of the test letting the takes of its hold go\n%s",
-					durable, budgetTakeOverWithin, processes[1].Output.String())
+		untilWithin(t, budgetTakeOverWithin, testwait.Poll, "a surviving process to bind "+durable+" once the test lets the takes of its hold go", func() (withOutput[[]int], bool) {
+			var binders []int
+			for survivor, process := range processes[1:] {
+				if process.loggedLine(logLine(bound, "name", durable)) {
+					binders = append(binders, survivor+1)
+				}
 			}
-			time.Sleep(50 * time.Millisecond)
-		}
+			return readWith(binders, processes[1].Output), len(binders) > 0
+		})
 		t.Logf("a surviving process bound %s %v after the test let the takes of its hold go", durable, time.Since(released).Round(time.Millisecond))
 	}
 	phase = time.Now()
@@ -315,7 +318,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 }
 
 func outOfConnections(output string) bool {
-	return store.TextNamesSQLState(output, pgerrcode.TooManyConnections) || strings.Contains(output, "remaining connection slots")
+	return sqlstatetest.InText(output, pgerrcode.TooManyConnections) || strings.Contains(output, "remaining connection slots")
 }
 
 func TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections(t *testing.T) {

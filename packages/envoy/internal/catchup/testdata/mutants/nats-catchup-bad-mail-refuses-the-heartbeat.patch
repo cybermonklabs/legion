@@ -1,0 +1,15 @@
+# nats-catchup-bad-mail-refuses-the-heartbeat: a mail part of no valid form refuses the whole heartbeat, and the presence is missing.
+# package: ./internal/catchup/
+# must fail: TestAFaultOfTheMailPartLeavesThePresence
+--- a/packages/envoy/internal/catchup/heartbeat.go
++++ b/packages/envoy/internal/catchup/heartbeat.go
+@@ -50,6 +50,9 @@
+ 	replies, err := native.SessionServiceReplyPrefix(sid, contextID)
+ 	if err == nil {
+ 		request, err = native.DecodeHeartbeatRequest(msg.Data, sid)
++		if err == nil && request.MailFault != "" {
++			err = fmt.Errorf("%s", request.MailFault)
++		}
+ 	}
+ 	reply := replies + "." + request.RequestID
+ 	if err != nil {

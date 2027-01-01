@@ -92,7 +92,7 @@ func FollowRefusal(sessionID, topic string) Refusal {
 	case under(agentTopicPrefix) && !strings.ContainsAny(agentName(topic), ".*>"):
 		return Refusal{NothingToday, SessionTopicReasonNameOfAnotherSession}
 	case under(githubRateTopicPrefix):
-		return Refusal{OnlyOldPath, SessionTopicReasonPrivateLane}
+		return Refusal{}
 	case under(agentTopicPrefix), under(roleTopicPrefix), under(legionTopicPrefix), under(envoyTopicPrefix), under(DispatchAgentPrefix), under(GithubMergeStatePrefix):
 		return Refusal{NothingToday, SessionTopicReasonPrivateLane}
 	}
