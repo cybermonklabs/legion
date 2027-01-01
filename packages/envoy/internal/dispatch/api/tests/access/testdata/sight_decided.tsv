@@ -155,6 +155,7 @@ agent	GET /api/v2/asks/{id}	thread.claimant
 agent	GET /api/v2/asks/{id}	thread.edits[].edited_by.id
 agent	GET /api/v2/asks/{id}	thread.followers[].session_id
 agent	GET /api/v2/asks/{id}	thread.replies[].author.id
+agent	GET /api/v2/asks/{id}/answers	items[].actor.act.session
 agent	GET /api/v2/block-links	to.changed_by[].id
 agent	GET /api/v2/comments/{id}	author.id
 agent	GET /api/v2/comments/{id}	blocks.item.changed_by[].id
@@ -190,6 +191,7 @@ agent	GET /api/v2/events/pages	pages[].events[].actor.id
 agent	GET /api/v2/issues	items[].claim.actor.id
 agent	GET /api/v2/issues/{key}	claim.actor.id
 agent	GET /api/v2/issues/{key}	open_asks[].last_reply.author.id
+agent	GET /api/v2/issues/{key}/answers	items[].actor.act.session
 agent	GET /api/v2/issues/{key}/ask-threads	items[].answer.act.session
 agent	GET /api/v2/issues/{key}/ask-threads	items[].author.id
 agent	GET /api/v2/issues/{key}/ask-threads	items[].last_reply.author.id
@@ -268,6 +270,8 @@ agent	GET /api/v2/issues/{key}/workflow	people.asks[].resolution.actor.id
 agent	GET /api/v2/issues/{key}/workflow	people.status.changed.actor.id
 agent	GET /api/v2/me/answers	items[].answer.act.session
 agent	GET /api/v2/me/answers	items[].through_token.session
+agent	GET /api/v2/me/answers-given	items[].actor.act.session
+agent	GET /api/v2/me/answers-given	items[].through_token.session
 agent	GET /api/v2/me/inbox	items[].thread.reply.author.act.session
 agent	GET /api/v2/me/inbox	items[].thread.reply.author.id
 agent	GET /api/v2/me/threads	items[].reply.author.act.session

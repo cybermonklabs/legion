@@ -366,6 +366,7 @@ var sightKinds = map[string]string{
 	"GET /api/v1/me/answers":                "answer",
 	"GET /api/v2/me/answers":                "answer",
 	"GET /api/v2/me/inbox":                  "ask question thread",
+	"GET /api/v2/me/answers-given":          "parent_owner person",
 	"GET /api/v2/nodes":                     "comment constraint lens lens_block risk",
 	"GET /api/v1/people/{login}/nodes":      "comment constraint lens lens_block risk",
 	"GET /api/v1/reference-reads":           "doc file",

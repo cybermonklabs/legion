@@ -14,6 +14,10 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v1/me/asks/by-session":    {Target: "/api/v1/me/asks/by-session", Statement: apitest.InboxCountsStatement},
 	"GET /api/v1/projects/{key}/asks/waiting-count": {Target: "/api/v1/projects/$project/asks/waiting-count",
 		Statement: apitest.InboxCountsStatement},
+	"GET /api/v2/me/answers-given": {Target: "/api/v2/me/answers-given", Statement: apitest.StatementOf(`\bfrom\s+(?:asks|artifact_reviews)\b`)},
+	"GET /api/v2/asks/{id}/answers": {Target: "/api/v2/asks/$ask/answers", Statement: apitest.StatementOf(`\bfrom\s+asks\b`)},
+	"GET /api/v2/artifacts/{id}/answers": {Target: "/api/v2/artifacts/$notes/answers", Statement: apitest.StatementOf(`\bfrom\s+artifact_reviews\s+where\b`)},
+	"GET /api/v2/issues/{key}/answers": {Target: "/api/v2/issues/$issue/answers", Statement: apitest.StatementOf(`\bfrom\s+artifact_reviews\s+where\b`)},
 	"GET /api/v2/asks/{id}/rewrite":         {Target: "/api/v2/asks/$ask/rewrite", Statement: apitest.StatementOf(`\bjoin\s+ask_rewrites\b`)},
 	"GET /api/v2/asks/{id}/rewrites/stream": {Target: "/api/v2/asks/$ask/rewrites/stream", Statement: apitest.AskRewriteDraftRead},
 	"GET /api/v2/asks": {
