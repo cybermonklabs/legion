@@ -266,6 +266,7 @@ function raceViews(mounted: string[], drawn: string[] = [], cleaned: string[] = 
     );
   }
   return {
+    artifacts: Destination,
     conversation: Destination,
     dashboard: Destination,
     decisions: Destination,

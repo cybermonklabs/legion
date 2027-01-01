@@ -1,10 +1,15 @@
 import { heldBy, isCheck, isStatement, nodeWords, parentLineOf, type TreeNode } from "./issue-tree";
 import type { FILTER_SIGNAL_WORDS, NodeType, Preset } from "./page-words";
 
-export type Filter = Exclude<Preset, "conversation" | "dashboard" | "threads">;
+export type Filter = Exclude<Preset, "artifacts" | "conversation" | "dashboard" | "threads">;
 
 export function isFilter(preset: Preset): preset is Filter {
-  return preset !== "conversation" && preset !== "dashboard" && preset !== "threads";
+  return (
+    preset !== "artifacts" &&
+    preset !== "conversation" &&
+    preset !== "dashboard" &&
+    preset !== "threads"
+  );
 }
 
 const ROW_KINDS: Readonly<Record<Filter, readonly NodeType[]>> = {

@@ -113,6 +113,12 @@ export const CHORDS: readonly {
     tab: "decisions",
   },
   {
+    keys: "t a",
+    label: `Turn ${PRESET_NAMES.artifacts} on or off`,
+    path: (key, active) => toggled(key, "artifacts", active),
+    tab: "artifacts",
+  },
+  {
     keys: "t c",
     label: `${PRESET_NAMES.conversation}: turn every filter off`,
     part: "tree",

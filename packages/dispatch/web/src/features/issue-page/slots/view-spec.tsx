@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import type { Artifact } from "../../../api/types";
 import { dangerText } from "../../../theme/shell-classes";
@@ -9,11 +9,13 @@ import { SpecToolbar } from "../../issue/SpecToolbar";
 import { useRouteDocument } from "../../issue-documents/route-document";
 import { SpecDocument } from "../../issue-documents/SpecDocument";
 import { buildReferencePath, documentRoute } from "../../refs/routes";
+import { issueAddress } from "../issue-address";
 import type { ViewSlotProps } from "./stage";
 import { TreeViewPart, useIssueConversationPage } from "./tree-view";
 
 export function ViewSpecSlot({ issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
   const navigate = useNavigate();
+  const { hash, search } = useLocation();
   const page = useIssueConversationPage(issue);
   const { artifactRoute, askId, commentId, drawn, highlightTerm, isPrimaryArtifactRoute } =
     useRouteDocument(route, issue);
@@ -35,8 +37,9 @@ export function ViewSpecSlot({ issue, onAddressDrawn, route }: ViewSlotProps): R
     setShowDiff(false);
     navigate(buildReferencePath(documentRoute(artifact, next ?? undefined)));
   };
+  const named = issueAddress(route, search, hash, spec.slug).document === spec.slug;
   const documentShown =
-    (views === "today" || (besideTree && holdsSpecDocument(spec))) &&
+    (views === "today" || (besideTree && holdsSpecDocument(spec)) || named) &&
     !(artifactRoute !== undefined && !isPrimaryArtifactRoute);
   return (
     <div className="space-y-6" data-view-spec="">
