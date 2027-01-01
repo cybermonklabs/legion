@@ -278,7 +278,7 @@ func TestTheSessionFunctionsAnswerForTheViewerOfTheTransaction(t *testing.T) {
 		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true},
 			[]string{"carols", "open"}, []string{"carols", "open"}, []string{"carols", "open"}},
 		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, []string{"open"}, []string{"open"}, []string{}},
-		{"a limited member with a session of her own", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"carols", "open"}, []string{"open"}, []string{}},
+		{"a limited member with a session of her own", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"carols", "open"}, []string{"carols", "open"}, []string{"carols"}},
 		{"a session of no project", Viewer{Session: "carols"}, []string{}, []string{"carols"}, []string{}},
 		{"no viewer", Viewer{}, []string{}, []string{}, []string{}},
 	} {
