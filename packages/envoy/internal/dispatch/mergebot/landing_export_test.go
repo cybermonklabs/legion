@@ -8,6 +8,10 @@ import (
 
 func RestartForTest(b *Bot) { b.swept, b.sweep = nil, nil }
 
+// GroupConversionsForTest is each chain, bottom first at its heads, that Build names for the bot
+// to make a GitHub stack of before any group holds its upper layers (convertChains).
+func GroupConversionsForTest(g Group) [][]Member { return g.conversions }
+
 // Drain is the mode of a drain whose id is id.
 func Drain(id string) string { return ModeDrain + ":" + id }
 
