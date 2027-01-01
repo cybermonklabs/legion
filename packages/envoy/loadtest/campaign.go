@@ -139,6 +139,9 @@ type campaignConfig struct {
 	M1Life              campaignDuration  `json:"m1_life,omitempty"`
 	AfterMultiply       campaignDuration  `json:"after_multiply,omitempty"`
 	IndexAllowance      campaignDuration  `json:"index_allowance,omitempty"`
+	PrepareStopFirst    float64           `json:"prepare_stop_first_usd,omitempty"`
+	PrepareHours        string            `json:"prepare_hours,omitempty"`
+	FirstRunsBy         string            `json:"first_runs_by,omitempty"`
 	RunLife             campaignDuration  `json:"run_life,omitempty"`
 	UpArgs              []string          `json:"up_args"`
 	ReplayArgs          []string          `json:"replay_args"`
@@ -217,6 +220,7 @@ type campaignState struct {
 	Config          campaignConfig           `json:"config"`
 	Checks          *campaignChecks          `json:"checks"`
 	Estimate        *campaignEstimate        `json:"estimate"`
+	CopyHourUSD     map[string]float64       `json:"copy_hour_usd,omitempty"`
 	Catalog         *campaignCatalog         `json:"catalog"`
 	NeighbourSchema string                   `json:"neighbour_schema,omitempty"`
 	InstancesAfter  string                   `json:"instances_after,omitempty"`
@@ -1175,6 +1179,7 @@ type campaignCluster interface {
 	Status(ctx context.Context, name string) (campaignJobStatus, error)
 	Fetch(ctx context.Context, name string, from, to time.Time, dir string) error
 	FetchLog(ctx context.Context, name, dir string) error
+	Log(ctx context.Context, name string) (string, error)
 	Yield(ctx context.Context, name string) (string, error)
 	FixRoom(ctx context.Context, name string) (string, error)
 	Paused(ctx context.Context, name string) (bool, error)
@@ -1657,13 +1662,18 @@ func (c *campaign) estimate(ctx context.Context) error {
 		USD        float64 `json:"usd"`
 	}
 	var copies []copyCost
+	c.st.CopyHourUSD = map[string]float64{}
 	for i, cp := range c.copiesOf(nil) {
 		usd, err := c.priceSetting(ctx, "estimate-copy-"+cp.Key, cp.Tier, tableEditionEnterprise, cp.DiskType, cfg.CopyStorageGB, c.copyIOPS(cp), c.copyThroughput(cp), false)
 		if err != nil {
 			return err
 		}
+		c.st.CopyHourUSD[cp.Key] = usd / campaignMonthHours
 		cost := copyCost{Copy: cp.Key, Tier: cp.Tier, Hours: cfg.deriveLife().Hours()}
 		if cp.Role == campaignRolePrepare {
+			if err := checkPrepareLimits(cfg, usd/campaignMonthHours); err != nil {
+				return err
+			}
 			stands := campaignCopyStands
 			if c.st.KeepCopy == fmt.Sprintf("d1-c%d", i+1) {
 				stands = cfg.copyLife()
@@ -2142,7 +2152,7 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 		if cp.Role == campaignRoleDerive {
 			return c.copyDied(d, cp, fmt.Sprintf("its move (Job %s) failed: %s", j.Name, cmp.Or(j.Failure, "no reason given")))
 		}
-		why := fmt.Sprintf("dump %d's copy %s (Job %s) failed: %s", d.Index, cp.Key, j.Name, cmp.Or(j.Failure, "no reason given"))
+		why := fmt.Sprintf("dump %d's copy %s (Job %s) failed: %s", d.Index, cp.Key, j.Name, c.prepareFailure(ctx, j))
 		if carried := c.carrierFailure(d, j); d.SeedManifest != "" && carried != "" {
 			why += "; its seed carrier failed: " + carried
 		}
@@ -2886,7 +2896,7 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--neighbour-profile", "--drop-neighbours", "--wave", "--run-kind", "--base-build", "--dispatch-image", "--dispatch-commit",
 	"--headroom", "--headroom-duration", "--connection-memory-split", "--prewarm", "--prewarm-past-search-limit", "--prewarm-duration", "--prewarm-at", "--prewarm-past-60", "--prewarm-past-60-size",
 	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-claim", "--dump-prefix", "--accept-dump", "--accept-dump-reason", "--public-projects", "--title-check-accept", "--seed-manifest", "--seed-issue",
-	"--before-multiply-sql", "--multiply-end-by", "--index-allowance", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
+	"--before-multiply-sql", "--multiply-end-by", "--index-allowance", "--money-stop", "--money-rate", "--money-hours", "--first-runs-by", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
 	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute", "--prepare-record", "--search-index-fix", "--swap-index", "--swap-index-bytes",
 	"--production-env", "--graph-kinds", "--production-flags", "--production-flags-no-record",
 	"--sql-proxy-image", "--sql-proxy-service-account", "--sql-proxy-admin-address", "--driver-sql-proxy-cpu", "--driver-sql-proxy-memory"}
@@ -2944,6 +2954,108 @@ func (c *campaign) multiplyEndArgs() []string {
 	return []string{"--multiply-end-by", c.deleteAfter(left), "--index-allowance", strconv.FormatInt(int64(allowance/time.Minute), 10) + "m"}
 }
 
+var campaignMoneyStop = regexp.MustCompile(`STOPS FOR MONEY .*`)
+
+// prepareFailure is why a preparation failed. Its Job's condition says the same for a fault and for a stop by money, which
+// its log alone tells apart.
+func (c *campaign) prepareFailure(ctx context.Context, j *campaignJob) string {
+	reason := cmp.Or(j.Failure, "no reason given")
+	log, err := c.kube.Log(ctx, j.Name)
+	if err != nil {
+		return fmt.Sprintf("%s; why stands in the log of the Job %s, which could not be read: %v", reason, j.Name, err)
+	}
+	return cmp.Or(campaignMoneyStop.FindString(log), reason)
+}
+
+// prepareMoneyArgs gives a preparation the bound of its cost and what its forecasts need. The price is the copy's list
+// price, as in the campaign's estimate.
+func (c *campaign) prepareMoneyArgs(cp *campaignCopy) []string {
+	cfg := c.st.Config
+	if cfg.PrepareHours == "" {
+		return nil
+	}
+	return []string{"--money-stop", strconv.FormatFloat(cfg.PrepareStopFirst, 'f', -1, 64), "--money-rate", fmt.Sprintf("%.4f", c.st.CopyHourUSD[cp.Key]),
+		"--money-hours", cfg.PrepareHours, "--first-runs-by", cfg.FirstRunsBy}
+}
+
+// campaignPrepareParts are the parts of -prepare-hours, in the order and form of cluster.sh prepare's --money-hours. At its
+// limit a part goes on, and prepare's log says so.
+const campaignPrepareParts = "before-sets=EXPECTED/SLOW,sets=EXPECTED/SLOW/LIMIT,after-sets=EXPECTED/SLOW/LIMIT,fill=EXPECTED/SLOW/LIMIT,indexes=EXPECTED/SLOW/LIMIT,after-indexes=EXPECTED/SLOW/LIMIT,clone=EXPECTED/SLOW,runs=EXPECTED/SLOW"
+
+var campaignPrepareHours = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?(/[0-9]+(\.[0-9]+)?)+$`)
+
+// prepareLimitHours is how long a preparation takes whose parts each end at their limit: the slow hours before its multiply,
+// which have none, and the five limits.
+func prepareLimitHours(given string) (float64, error) {
+	refused := fmt.Errorf("-prepare-hours %q is not %s, each in hours above 0 and none after a / fewer than those before it", given, campaignPrepareParts)
+	parts, forms := strings.Split(given, ","), strings.Split(campaignPrepareParts, ",")
+	if len(parts) != len(forms) {
+		return 0, refused
+	}
+	sum := 0.0
+	for i, form := range forms {
+		name, hours, _ := strings.Cut(parts[i], "=")
+		wantName, wantHours, _ := strings.Cut(form, "=")
+		if name != wantName || !campaignPrepareHours.MatchString(hours) || strings.Count(hours, "/") != strings.Count(wantHours, "/") {
+			return 0, refused
+		}
+		last := 0.0
+		for _, text := range strings.Split(hours, "/") {
+			h, err := strconv.ParseFloat(text, 64)
+			if err != nil || !(h > 0) || h < last {
+				return 0, refused
+			}
+			last = h
+		}
+		if name != "clone" && name != "runs" {
+			sum += last
+		}
+	}
+	return sum, nil
+}
+
+// checkPrepareMoney refuses a counted campaign without the bound of a preparation's cost, or whose limits leave a copy no
+// time to end before its preparation does. One that checks recall alone has no estimate and so no price to bound.
+func checkPrepareMoney(cfg campaignConfig) error {
+	given := cfg.PrepareStopFirst != 0 || cfg.PrepareHours != "" || cfg.FirstRunsBy != ""
+	switch {
+	case given && cfg.RecallOnly:
+		return errors.New("-prepare-stop-first, -prepare-hours and -first-runs-by are refused with -recall-only, which prices no copy")
+	case !given && cfg.DryRun:
+		return nil
+	case !(cfg.PrepareStopFirst > 0) || math.IsInf(cfg.PrepareStopFirst, 0):
+		return errors.New("-prepare-stop-first is required, above 0: the dollars that the whole preparation of a copy may cost by its forecast after the first replica")
+	}
+	hours, err := prepareLimitHours(cfg.PrepareHours)
+	if err != nil {
+		return err
+	}
+	if most := min(cfg.copyLife(), campaignPrepareMax); hours > most.Hours() {
+		return fmt.Errorf("-prepare-hours: a preparation whose parts each end at their limit takes %.1f hours, and it ends after %s: the limits must be lower", hours, most)
+	}
+	if at, err := time.Parse(time.RFC3339, cfg.FirstRunsBy); err != nil || stampUTC(at) != cfg.FirstRunsBy {
+		return fmt.Errorf("-first-runs-by %q is not a UTC time YYYY-MM-DDTHH:MM:SSZ", cfg.FirstRunsBy)
+	}
+	return nil
+}
+
+// checkPrepareLimits refuses limits under which a copy with its 1x clone can cost more than -prepare-stop-first, as both
+// stand until the limits run out.
+func checkPrepareLimits(cfg campaignConfig, hourUSD float64) error {
+	if cfg.PrepareHours == "" {
+		return nil
+	}
+	hours, err := prepareLimitHours(cfg.PrepareHours)
+	if err != nil {
+		return err
+	}
+	if usd := (hours + cfg.m1Life().Hours()) * hourUSD; usd > cfg.PrepareStopFirst {
+		return fmt.Errorf("-prepare-stop-first %.2f: a copy whose parts each end at their limit costs $%.2f, for its %.1f hours and its 1x clone's -m1-life of %s at $%.2f an hour each: lower the limits of -prepare-hours or raise the bound",
+			cfg.PrepareStopFirst, usd, hours, cfg.m1Life(), hourUSD)
+	}
+	return nil
+}
+
 func (c *campaign) deleteAfter(life time.Duration) string {
 	return stampUTC(c.now().Add(life).Truncate(time.Second))
 }
@@ -2991,6 +3103,7 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 		"--storage-gb", strconv.FormatInt(cfg.CopyStorageGB, 10)}
 	args = append(args, diskArgs(cp.DiskType, c.copyIOPS(cp), c.copyThroughput(cp))...)
 	args = append(args, c.multiplyEndArgs()...)
+	args = append(args, c.prepareMoneyArgs(cp)...)
 	args = append(args, c.toolArgs()...)
 	if d.SeedManifest != "" {
 		args = append(args, "--seed-manifest", d.SeedManifest, "--seed-issue", d.SeedIssue)
@@ -5128,7 +5241,7 @@ func (c *campaign) instancesLeft(names []string) []campaignLeft {
 		case j.Role == campaignRoleShape:
 			why = fmt.Sprintf("the run %s kept it for a fix of its copy's recall check", j.Name)
 		case j.State == jobFailed:
-			why = fmt.Sprintf("it is dump %d's copy %s, whose Job failed, left for a person to read", j.Dump, j.Copy)
+			why = fmt.Sprintf("it is dump %d's copy %s, whose Job failed and deletes it where it still can", j.Dump, j.Copy)
 		case j.Name == c.st.ID+"-"+c.st.KeepCopy:
 			why = fmt.Sprintf("it is dump %d's copy %s, which -keep-copy names for another issue's clones", j.Dump, j.Copy)
 		case j.Role == campaignRolePrepare:
@@ -8585,6 +8698,9 @@ A common defect stays held until -first-passed.`)
 	m1Life := fs.Duration("m1-life", campaignCloneLife, "the preparation's 1x clone's life, in whole minutes or hours from 30m, capped at the copy's delete time; a graph build still running five minutes before that time stops preparation")
 	afterMultiply := fs.Duration("after-multiply", campaignAfterMultiply, "the time that prepare's own steps after the multiply may take, in whole minutes or hours: the multiply stops after a replica whose forecast leaves less than this and the 26 hours of the copy's runs before its delete time, or before its 84th hour where it lives longer (prepare's --multiply-end-by)")
 	indexAllowance := fs.Duration("index-allowance", campaignIndexAllowance, "the time that the multiply's own steps after its last replica may take, in whole minutes or hours, which that forecast adds")
+	prepareStopFirst := fs.Float64("prepare-stop-first", 0, "the dollars that a copy's whole preparation, its 1x clone with it, may cost: prepare stops after the multiply's first replica where its forecast passes them (required but for a dry run)")
+	prepareHours := fs.String("prepare-hours", "", "the hours of a preparation's parts for its forecasts: "+campaignPrepareParts+", the last from the ready copy to the end of the first runs; a part goes on at its limit and the log says so, and limits that cost more than -prepare-stop-first are refused (required but for a dry run)")
+	firstRunsBy := fs.String("first-runs-by", "", "the UTC time by which the first runs should have ended; prepare's log says beside each forecast of the money how far they are from it, and nothing stops for it (required but for a dry run)")
 	runLife := fs.Duration("run-life", campaignDeleteAfter, "how long after its create a run's instance is deleted, and 20 minutes later whatever is left of the run: what a run costs at most is this time at its price; a life too short for a shape's planned steps is refused")
 	upArgsFile := fs.String("up-args", "", "a JSON array of up's flags every Job takes, such as --listener-image; none the campaign sets (required)")
 	replayArgsFile := fs.String("replay-args", "", "a JSON array of replay-mix's flags every shape Job takes, such as --mix and --rate-multiple; none the campaign sets (required). "+
@@ -9176,7 +9292,7 @@ A common defect stays held until -first-passed.`)
 				RoomReserve: roomReserve, HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, OneRecallCheck: *oneRecallCheck, RecallHost: *recallHost, NoControls: *noControls, FirstAlone: *firstAlone, LeaveInstance: *leaveInstance, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
 				FirstAuto: *firstAuto, FirstCutoff: firstCutoffAt,
 				Schedule: *schedule, ScheduleFullCount: *scheduleFullCount, Rehearsal: *rehearsal,
-				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline), CopyLife: campaignDuration(*copyLife), M1Life: campaignDuration(*m1Life), AfterMultiply: campaignDuration(*afterMultiply), IndexAllowance: campaignDuration(*indexAllowance), RunLife: campaignDuration(*runLife),
+				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline), CopyLife: campaignDuration(*copyLife), M1Life: campaignDuration(*m1Life), AfterMultiply: campaignDuration(*afterMultiply), IndexAllowance: campaignDuration(*indexAllowance), PrepareStopFirst: *prepareStopFirst, PrepareHours: *prepareHours, FirstRunsBy: *firstRunsBy, RunLife: campaignDuration(*runLife),
 				NeighbourTier: *neighbourTier, NeighbourTierRuling: *neighbourTierRuling, NeighbourReleases: *neighbourReleases, FirstWaveWaits: *firstWaveWaits, CopyTier: *copyTier, HyperdiskTier: *hyperdiskTier, CopyStorageGB: *copyStorageGB,
 				CopyTime: campaignDuration(*copyTime), Clone: campaignDuration(*clone), Warmup: campaignDuration(*warmup), Window: campaignDuration(*window),
 				HeadroomDuration: campaignDuration(*headroomDuration), MemorySplit: *memorySplit, PrewarmDuration: campaignDuration(*prewarmDuration),
@@ -9397,6 +9513,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		if d.v <= 0 || d.v%campaignDuration(time.Minute) != 0 {
 			return fmt.Errorf("-%s %s must be whole minutes or hours above 0", d.flag, time.Duration(d.v))
 		}
+	}
+	if err := checkPrepareMoney(cfg); err != nil {
+		return err
 	}
 	if life := cfg.copyLife(); life <= campaignLifeMargin || life > campaignCopyLifeMax {
 		return fmt.Errorf("-copy-life %s is not over %s, which the campaign leaves free at an instance's end, and at most %s, the longest life of a prepared copy", life, campaignLifeMargin, campaignCopyLifeMax)

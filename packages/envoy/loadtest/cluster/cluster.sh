@@ -1045,6 +1045,7 @@
 #                  [--neighbour-profile FILE --neighbour-schema FILE]
 #                  (--production-flags FILE [--flag-differs NAME=REASON]... | --production-flags-no-record WHY)
 #                  [--multiply-end-by TIME] [--index-allowance D] [--index-builds N]
+#                  [--money-stop USD --money-rate USD --money-hours PART=EXPECTED/SLOW[/LIMIT],... --first-runs-by TIME]
 #                  [--m1-life D] [--ready-tier TIER] [--copy-check-sql FILE --copy-check-sha256 SHA256
 #                  --copy-check-percent N] [--graph-reads FILE --graph-reads-sha256 SHA256] [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
 #       The prepared copy at ten times on a new scratch instance, as one Job (run-job), each step
@@ -1225,8 +1226,9 @@
 #       and down, which keeps the instance
 #       until --delete-after, when the sweeper deletes it: shape and derive clone it before then, and
 #       every shape run starts within 24 hours of the copy's ready time, which the judge holds it to
-#       (run.ready_to_start_hours). Any failure after the create runs down and leaves the instance for a
-#       person to read, naming it and its delete command. prepare refuses a --flag of
+#       (run.ready_to_start_hours). Any failure after the create and before the records are in the log runs
+#       down, writes the steps that ended to the log and deletes the instance and its 1x clone, and so does a stop of
+#       its Job. prepare refuses a --flag of
 #       shared_buffers or effective_cache_size: every shape keeps Cloud SQL's default of each. Each
 #       --dispatch-env and --production-env NAME=VALUE is up's (above): set on every Dispatch
 #       Deployment the run starts, dispatch-rank among them, before it serves. derive takes none: it starts no Dispatch. The
@@ -1245,6 +1247,14 @@
 #       it is read back at 1 s before anything else runs there.
 #       --multiply-end-by and --index-allowance are the instance's multiply's -end-by and -index-allowance:
 #       after each replica it posts when it will end, and stops where that is later. Without them it only posts.
+#       --money-stop USD bounds what the copy and its 1x clone cost at --money-rate an hour each: after the first
+#       replica prepare stops if the forecast of the whole preparation passes it, and a stop deletes copy and clone.
+#       Before the fill of search_items it says the forecast again and stops nothing. Each time it also says when the
+#       first runs end against --first-runs-by, for which it never stops. --money-hours gives each part's hours in this
+#       order: before-sets, sets, after-sets, fill, indexes, after-indexes, clone and runs, the last from the ready copy
+#       to the end of the first runs. The five from sets to after-indexes have a LIMIT as well. A part that is over it
+#       goes on, and the log says STEP AT ITS LIMIT with what its step waits for, how far it is and whether the
+#       database works, again half an hour later and then after each further half of the limit.
 #       --index-builds (default 1) is its -index-builds, how many indexes it builds at once. The instance has
 #       max_worker_processes 32 from its multiply, set and read back with deadlock_timeout, until its freeze has
 #       ended, so for each index build; prepare then takes the flag back and reads 8 before it marks the copy
@@ -2595,7 +2605,7 @@ PREPARE_GRAPH_BUILD_TIMEOUT_DEFAULT=20h PREPARE_GRAPH_BUILD_MARGIN_SECONDS=1800 
 SEED_FINISH_TIMEOUT=15m SEED_FINISH_JOB_SECONDS=2400
 GRAPH_WALKS_SECONDS=3600 GRAPH_DEPTH_SECONDS=21600
 PREPARE_M1="" PREPARE_M1_ADDRESS="" PREPARE_M1_SECRET="" PREPARE_M1_PID="" PREPARE_M1_DELETE_AFTER=""
-PREPARE_SCRUBBED_ORDER=""
+PREPARE_SCRUBBED_ORDER="" PREPARE_SHIPPED="" PREPARE_MONEY_HOURS="" PREPARE_LIMITS_PID=""
 RENDER_WITHOUT_GITHUB_FAKE=""
 SCRATCH_SQL_IMAGE_DEFAULT=gcr.io/google.com/cloudsdktool/google-cloud-cli@sha256:98c1ee595323614b2047419ac313080c65c033d166eca1f8d642ea6925d47a25
 SCRATCH_SQL_VERBS=" create clone set restart failover stop start delete "
@@ -6011,6 +6021,8 @@ copy_sets_say() {
       late+="${late:+; }${line%%;*}" left=${line#*; }
     fi
     ((i < COPY_SETS_SAID)) || note "copy: $line"
+    [[ $line != 'replica 1 took '* ]] || ((i < COPY_SETS_SAID)) || prepare_money_sets "$line"
+    [[ $line != *'; 0 replicas left'* ]] || ((i < COPY_SETS_SAID)) || prepare_part after-sets
   done
   COPY_SETS_SAID=${#lines[@]}
   if [ -n "$forecast" ]; then
@@ -6216,6 +6228,7 @@ copy_run() {
     COPY_SETS_BEGAN=$(state .restore.build_started_at)
     COPY_SETS_DUE=$(($(date -u -d "$COPY_SETS_BEGAN" +%s) + COPY_SETS_LATE_HOURS * 3600))
   fi
+  prepare_part sets
   RUNNER_POLL=copy_sets_say copy_detached copy-multiply "$bound" "the multiply (loadgen copy$COPY_MULTIPLY_FLAGS)" \
     "$(copy_multiply_script copy-multiply "$(copy_multiple_flags)" "$private" "$COPY_DIR" "$source_flags$write_targets$COPY_MULTIPLY_FLAGS")" "$delete_words"
   sets=$(sed -n "$COPY_SETS_SED" "$RUN_DIR/logs/copy-multiply.log" | awk '
@@ -6229,6 +6242,8 @@ copy_run() {
     started=$(utc_ms)
     bound=$(copy_step_bound) || exit 1
     bound=$(($(now) + bound))
+    prepare_money after-sets
+    prepare_part fill
     repair_wait "$bound" "rows updated in place, on the large copy" copy_fills copy-fills "the explicit search_items copy fill (loadgen copy-fills)"
     copy_fill_counts_check
     if [ -n "$COPY_DEFER_READY" ]; then
@@ -6237,6 +6252,7 @@ copy_run() {
     fi
     copy_step search-items-rebuild "$started"
   fi
+  prepare_part after-indexes
   [ -z "$COPY_SCOPE_QUESTIONS_SQL" ] || prepare_scope_fill "$COPY_SCOPE_QUESTIONS_SQL"
 
   copy_file_search_set
@@ -11651,6 +11667,40 @@ main() {
   esac
 }
 
+# prepare_stoppable ARGS...: prepare in a session of its own, whose processes all get the stop that Kubernetes sends to the
+# Job's first process alone. Bash runs a trap only once the command that it waits for has ended, and prepare waits for hours in
+# one, so that signal alone would end in the pod's kill, with the copy and its clone still there. The run's daemons have
+# sessions of their own.
+prepare_stoppable() {
+  local session rc=0
+  LOADTEST_PREPARE_STOPPABLE=$(mktemp "${TMPDIR:-/tmp}/prepare-stoppable.XXXXXX") || die "prepare: making the file that says whether a stop is still handed on failed"
+  export LOADTEST_PREPARE_STOPPABLE
+  trap prepare_stop HUP INT TERM
+  setsid bash "$SELF" "$@" &
+  session=$!
+  while kill -0 "$session" 2>/dev/null; do wait "$session" || true; done
+  wait "$session" || rc=$?
+  rm -f -- "$LOADTEST_PREPARE_STOPPABLE"
+  exit "$rc"
+}
+
+# prepare_stop: once, and not where prepare has begun to end already: a second signal would reach the processes that delete.
+prepare_stop() {
+  local session=${!:-} stat fields pids
+  trap '' HUP INT TERM
+  [ -n "$session" ] || exit 143
+  [ -e "$LOADTEST_PREPARE_STOPPABLE" ] || return 0
+  pids=("$session")
+  for stat in /proc/[0-9]*/stat; do
+    { read -r stat <"$stat"; } 2>/dev/null || continue
+    read -ra fields <<<"${stat##*) }"
+    [ "${fields[3]}" != "$session" ] || pids+=("${stat%% *}")
+  done
+  note "prepare: this Job is stopped; its ${#pids[@]} processes get the signal, and prepare then deletes the copy and its clone"
+  kill -TERM -- "${pids[@]}" 2>/dev/null || true
+}
+
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  if [ "${1:-}" = prepare ] && [ -z "${LOADTEST_PREPARE_STOPPABLE:-}" ]; then prepare_stoppable "$@"; fi
   main "$@"
 fi
