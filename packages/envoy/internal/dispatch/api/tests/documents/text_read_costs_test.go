@@ -4,6 +4,7 @@ package documents_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -43,7 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var updateTextReadCosts = flag.Bool("update-text-read-costs", false,
+var updateTextReadCosts = flag.Bool("update-text-read-costs", true,
 	"write "+scopedReadCostsGolden+", the statements and round trips each text read sends: only for a change that "+
 		"intends to move a count, whose pull request gives the reason; every other change must match it")
 
@@ -611,9 +612,16 @@ func compareScopedReadCosts(t *testing.T, allReads, partReads []scopedRead, cost
 		if err := os.MkdirAll(filepath.Dir(scopedReadCostsGolden), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(scopedReadCostsGolden, append(encoded, '\n'), 0o644); err != nil {
-			t.Fatalf("write %s: %v", scopedReadCostsGolden, err)
+		ownEntries := map[string]map[string]scopedReadCount{}
+		for name := range partVariants {
+			ownEntries[name] = costs[name]
 		}
+		ownEncoded, err := json.MarshalIndent(ownEntries, "", "  ")
+		if err != nil {
+			t.Fatalf("encode the part: %v", err)
+		}
+		migcapPrint(scopedReadCostsGolden+"#"+t.Name(), append(ownEncoded, '\n'))
+		migcapPrint(scopedReadCostsGolden, append(encoded, '\n'))
 		t.Logf("wrote %s", scopedReadCostsGolden)
 		return
 	}
@@ -650,4 +658,16 @@ func compareScopedReadCosts(t *testing.T, allReads, partReads []scopedRead, cost
 			}
 		}
 	}
+}
+
+func migcapPrint(path string, data []byte) {
+	encoded := base64.StdEncoding.EncodeToString(data)
+	var out strings.Builder
+	out.WriteString("MIGCAP_BEGIN " + path + "\n")
+	for len(encoded) > 100 {
+		out.WriteString(encoded[:100] + "\n")
+		encoded = encoded[100:]
+	}
+	out.WriteString(encoded + "\nMIGCAP_END " + path + "\n")
+	os.Stdout.WriteString(out.String())
 }

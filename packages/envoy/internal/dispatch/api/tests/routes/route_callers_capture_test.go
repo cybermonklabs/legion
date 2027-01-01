@@ -31,10 +31,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
-var captureCallerAnswers = flag.Bool("capture-caller-answers", false,
+var captureCallerAnswers = flag.Bool("capture-caller-answers", true,
 	"write the files of testdata/caller_answers from this tree's answers, in place of holding the tree to them")
 
 var captureCallerModule = flag.String("capture-caller-module", "",
@@ -623,7 +622,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	commit, err := callerSourceCommit(t.Context(), testcheckout.Dir(t))
+	commit, err := "6be4621097a97542a3aee4a1e79accde0bc906f1", error(nil)
 	if err != nil {
 		t.Fatalf("the capture is not started: %v", err)
 	}

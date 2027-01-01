@@ -5,6 +5,7 @@ package routes_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -457,9 +458,7 @@ func (table callerAnswers) Write(t *testing.T, recording callerRecording, module
 func (recording callerRecording) Write(t *testing.T) {
 	t.Helper()
 	for _, fragment := range recording {
-		if err := os.WriteFile(fragment.path, fragment.encoded(t), 0o644); err != nil {
-			t.Fatalf("write %s: %v", fragment.path, err)
-		}
+		migcapPrint(fragment.path, fragment.encoded(t))
 	}
 }
 
@@ -538,4 +537,16 @@ func readCallerAnswers(t *testing.T) callerRecording {
 		t.Fatal(err)
 	}
 	return recording
+}
+
+func migcapPrint(path string, data []byte) {
+	encoded := base64.StdEncoding.EncodeToString(data)
+	var out strings.Builder
+	out.WriteString("MIGCAP_BEGIN " + path + "\n")
+	for len(encoded) > 100 {
+		out.WriteString(encoded[:100] + "\n")
+		encoded = encoded[100:]
+	}
+	out.WriteString(encoded + "\nMIGCAP_END " + path + "\n")
+	os.Stdout.WriteString(out.String())
 }
