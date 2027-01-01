@@ -199,6 +199,33 @@ bun_script_test(
     tools = ["node"],
 )
 
+# Biome checks every file of the package with the repository's biome.json, as scripts/conflicts does.
+bun_script_test(
+    name = "lint",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "biome",
+        "check",
+        "--error-on-warnings",
+        "--diagnostic-level=warn",
+        "--max-diagnostics=none",
+        "packages/activity",
+    ],
+    data = glob(
+        ["**"],
+        exclude = [
+            ".preview-bundle/**",
+            "node_modules/**",
+            "preview/**",
+            "web/dist/**",
+        ],
+    ) + ["//:biome_config"],
+    directory = "",
+    tools = ["node"],
+)
+
 activity_preview_targets()
 
 exports_files(
