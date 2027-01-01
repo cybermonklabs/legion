@@ -19,7 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const (
@@ -41,10 +43,16 @@ func newInclusionCloseRig(t *testing.T) *inclusionCloseRig {
 
 func newInclusionCloseRigWithCompare(t *testing.T, compare func(base, head string) (int, string), routes ...apitest.GitHubRoute) *inclusionCloseRig {
 	t.Helper()
+	rig, _ := newCountedInclusionCloseRig(t, nil, compare, routes...)
+	return rig
+}
+
+func newCountedInclusionCloseRig(t *testing.T, worker *conflicts.Client, compare func(base, head string) (int, string), routes ...apitest.GitHubRoute) (*inclusionCloseRig, *githubtest.Counter) {
+	t.Helper()
 	rig := &inclusionCloseRig{}
 	rig.answer.Store("behind")
 	broker := ciphertokentest.NewStubBroker(t)
-	options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true, apitest.InclusionRepo: true}, nil, "main", func(base, head string) (int, string) {
+	options, counter := testserver.ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseRepo: true, apitest.InclusionRepo: true}, nil, "main", func(base, head string) (int, string) {
 		rig.compares.Add(1)
 		if compare != nil {
 			return compare(base, head)
@@ -60,6 +68,7 @@ func newInclusionCloseRigWithCompare(t *testing.T, compare func(base, head strin
 		}
 		return http.StatusServiceUnavailable, ""
 	}, routes...)
+	options.ConflictWorker = worker
 	options.BrokerTokens = apitest.StubBrokerTokens(t, broker)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	project := "VCINC"
@@ -71,7 +80,7 @@ func newInclusionCloseRigWithCompare(t *testing.T, compare func(base, head strin
 	token := "a-close-daemon-token-" + project
 	tour.BrokerSays(token, testserver.LiveDaemonTokenOf(caller.Jkt, project))
 	rig.CloseRig = testserver.CloseRig{RouteTour: tour, Project: project, Daemon: testserver.TourCaller{Token: token, Broker: caller}}
-	return rig
+	return rig, counter
 }
 
 func (rig *inclusionCloseRig) Setup(t *testing.T, repo, head, merge string, number int) string {
@@ -97,8 +106,6 @@ func (rig *inclusionCloseRig) setupReport(t *testing.T, repo, reported, head, me
 			`update workflow_run_reports set commit_id = $2 where id = $1`, receipt, reported)
 	}
 	apitest.WriteKnownMergeOnBase(t, rig.Database, repo, number, head, rig.Issue, "main", merge)
-	// A protected merge delivers only from a head proven to be in the repository
-	// (workflowstore.taskPullRepositoryProof), as closeRig.protectedMerge records.
 	apitest.VerifyFixturePullRepository(t, rig.Database, repo, number)
 	rig.finalizedHead.Store(head)
 	rig.setRepositoryID(t, repo, map[string]int64{apitest.CloseRepo: apitest.InclusionRepoID, apitest.InclusionRepo: apitest.InclusionRepoID + 1}[repo])
@@ -287,6 +294,29 @@ func TestAVerifiedCloseUsesFinalPullHeadInclusionAndTheExactSquashForProduction(
 	testserver.WantCloseRefused(t, rig.requestClose(t), apicode.CloseCheckPending, check)
 	testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", squash)
 	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
+}
+
+// TestAVerifiedCloseJudgesALaterBuildAtTheMergeItLearns closes in one request: that request itself learns that the
+// merge includes the reported commit. The only pass is of a build after that merge, and after a newer merge of no task.
+func TestAVerifiedCloseJudgesALaterBuildAtTheMergeItLearns(t *testing.T) {
+	t.Parallel()
+	const check, newer = "c-later", inclusionPull + 1
+	later, newest := strings.Repeat("e2", 20), strings.Repeat("e3", 20)
+	rig := newInclusionCloseRigWithCompare(t, func(base, head string) (int, string) {
+		if base == "main" || base == apitest.NearHeadCommit && head == apitest.HeadCommit || base == later {
+			return http.StatusOK, "behind"
+		}
+		return http.StatusOK, "diverged"
+	})
+	attempt := rig.Setup(t, apitest.CloseRepo, apitest.NearHeadCommit, apitest.MergeCommit, inclusionPull)
+	rig.ProtectedMergeAt(t, newer, apitest.IntegrationCommit, newest)
+	apitest.SeedExec(t, rig.Database, "a pull request of no task merged last", `update pull_request_heads set merged_at = merged_at + interval '1 hour'
+		where repo = $1 and number = $2`, apitest.CloseRepo, newer)
+	rig.ApproveVerification(t, apitest.CiCheckBlock(check, `when="after_merge"`))
+	testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", later)
+	rig.requireDelivered(t, attempt, false)
+	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
+	rig.requireDelivered(t, attempt, true)
 }
 
 func TestAVerifiedCloseDoesNotReuseAnotherPullRequestsInclusion(t *testing.T) {

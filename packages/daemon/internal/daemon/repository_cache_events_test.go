@@ -2,9 +2,12 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -573,5 +577,98 @@ func TestOutsideTaskLaunchKeepsItsBranchWhenARepositoryEventOverlapsARateLimit(t
 				t.Errorf("GitHub received %d requests, want the initial read and the refusal only", got)
 			}
 		})
+	}
+}
+
+type noticedChanges struct {
+	mu   sync.Mutex
+	seen []string
+}
+
+func (n *noticedChanges) NoteRepositoryChange(repo ghrepo.Repository, branch string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.seen = append(n.seen, repo.String()+" "+branch)
+}
+
+func (n *noticedChanges) all() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return slices.Clone(n.seen)
+}
+
+func TestARepositoryCacheNoticeReachesTheRepositoryCacheWithNoGitHubRead(t *testing.T) {
+	t.Parallel()
+	github := newRepositoryGitHub(t, "main")
+	roles := newRoleFileGitHub(t, nil)
+	w := &workflowRuntime{
+		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now),
+		roleFiles:       newTestRoleFiles(roles, nil, &bytes.Buffer{}),
+	}
+	caches := &noticedChanges{}
+	w.noteRepositoryCaches(caches)
+	publish := publishRepositoryCacheEvents(t, w)
+
+	publish(repositoryCacheMessage(t, `{"repository":"acme/widgets","branch":"main"}`))
+	publish(repositoryCacheMessage(t, `{"repository":"Acme/Widgets","repository_id":"541"}`))
+	publish(repositoryCacheMessage(t, `{"repository":"not a repository","branch":"main"}`))
+	publish(repositoryCacheMessage(t, `{"repository":"acme/widgets"}`))
+
+	if got, want := caches.all(), []string{"acme/widgets main", "Acme/Widgets "}; !slices.Equal(got, want) {
+		t.Errorf("the repository caches were told %q, want %q: a push names its branch, a repository event none", got, want)
+	}
+	if heads, contents, metadata := len(roles.branchReads()), len(roles.contentsReads()), github.reads.Load(); heads+contents+int(metadata) != 0 {
+		t.Errorf("the notices made %d head, %d contents and %d metadata reads of GitHub, want none", heads, contents, metadata)
+	}
+}
+
+// noticedRuntime is the fake runtime with repository caches: it records each push notice
+// the daemon passes on.
+type noticedRuntime struct {
+	*fake.Runtime
+	*noticedChanges
+}
+
+func TestTheBootedDaemonPassesRepositoryCacheNoticesToItsRuntime(t *testing.T) {
+	t.Parallel()
+	natsURL := workflowNATS(t)
+	cfg := workflowConfig(t, natsURL)
+	caches := &noticedChanges{}
+	rt := noticedRuntime{Runtime: fake.NewRuntime(), noticedChanges: caches}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, overrides{
+			listen:  heldListen,
+			runtime: fakeRuntime(rt, &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
+			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,
+		}))
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("run: %v", err)
+			}
+		case <-time.After(15 * time.Second):
+			t.Error("daemon did not stop")
+		}
+	})
+	awaitHealthz(t, cfg, done)
+	conn := testnats.Connect(t, natsURL)
+	push := repositoryCacheMessage(t, `{"repository":"acme/widgets","branch":"main"}`)
+
+	testwait.WithinPolling(t, 30*time.Second, 200*time.Millisecond, "the runtime's repository caches to be told of a push published to the booted daemon", func() bool {
+		if err := conn.PublishMsg(push); err != nil {
+			t.Fatal(err)
+		}
+		return len(caches.all()) > 0
+	})
+	for _, got := range caches.all() {
+		if got != "acme/widgets main" {
+			t.Errorf("the booted daemon told its repository caches %q, want only %q", caches.all(), "acme/widgets main")
+			break
+		}
 	}
 }

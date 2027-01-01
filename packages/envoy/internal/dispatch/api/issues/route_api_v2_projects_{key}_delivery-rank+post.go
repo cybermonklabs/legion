@@ -19,29 +19,29 @@ import (
 	"context"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"slices"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight:    core.SightPathForAPI,
-		Resource: "delivery-rank", Kind: core.KindComputationForAPI, DelegationRead: true,
+		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight:    routing.SightPath,
+		Resource: "delivery-rank", Kind: routing.KindComputation, DelegationRead: true,
 		NoRequestKey: true,
 		Description:  fmt.Sprintf("Read the delivery rank of up to %d entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. rank_order is always board_rank_alone, and a line that holds a key is one band, all: its returned keys in their request order, then its starting keys in rank order. "+DeliveryRankRule+" first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. The read takes inputs only from projects that the caller may see, by Dispatch's project access rule. An issue of any other project lends no rank and is absent from read_set. hidden_inputs is always false. An unreadable project answers as a project that does not exist does. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.", deliveryrank.MaxCandidates),
 		Handler:      (&Server{Server: s}).postDeliveryRank,
 		GoingExempt:  GoingWriteReadAsPost,
-		Body:         core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: issues.DeliveryRankRequest{}},
+		Body:         routing.RequestBody{Kind: routing.BodyJSON, Type: issues.DeliveryRankRequest{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: issues.DeliveryRankDecision{},
-			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: issues.DeliveryRankUnread{}}}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI, OwnProjectOnly: true,
+			Also: []routing.StatusBody{{Status: http.StatusOK, Body: issues.DeliveryRankUnread{}}}},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, OwnProjectOnly: true,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ValuePastBoundRefusal,
 			{Condition: apicode.DeliveryRankBodyInvalid, Code: apicode.InvalidBody},
 			{Condition: apicode.DeliveryRankOfAnotherProject, Code: apicode.ProjectScope},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })
 
@@ -51,11 +51,6 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	caller, err := s.CallerProject(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	request := core.V2Body[issues.DeliveryRankRequest](r)
 	for _, optional := range []struct {
 		name string
@@ -83,17 +78,13 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	var named []string
-	if caller.Tied() && access.WritesByItsListAlone(actor.Credential) && access.CredentialCovers(core.ListedCredential(ctx, caller), key, true) {
-		named = []string{key}
-	}
 	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	readable, err := DeliveryRankReadable(ctx, tx, actor, named...)
+	readable, err := DeliveryRankReadable(ctx, tx, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -118,7 +109,7 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := deliveryrank.BuildAnswer(key, request.Returned, request.Starting, request.Holding, request.Waiting, loaded)
 	if answer.Unread != nil {
-		core.WriteJSON(w, http.StatusOK, issues.DeliveryRankUnread{Project: answer.Project, Unread: *answer.Unread, ReadAt: readAt.UTC()})
+		routing.WriteJSON(w, http.StatusOK, issues.DeliveryRankUnread{Project: answer.Project, Unread: *answer.Unread, ReadAt: readAt.UTC()})
 		return
 	}
 	decision := issues.DeliveryRankDecision{
@@ -128,7 +119,7 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	if answer.First != "" {
 		decision.First = &answer.First
 	}
-	core.WriteJSON(w, http.StatusOK, decision)
+	routing.WriteJSON(w, http.StatusOK, decision)
 }
 
 func validateDeliveryRankRequest(request issues.DeliveryRankRequest) error {
@@ -171,10 +162,10 @@ func validateDeliveryRankRequest(request issues.DeliveryRankRequest) error {
 
 const DeliveryRankRule = "An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks."
 
-func DeliveryRankReadable(ctx context.Context, tx pgx.Tx, actor model.Actor, named ...string) (deliveryrank.Readable, error) {
+func DeliveryRankReadable(ctx context.Context, tx pgx.Tx, actor model.Actor) (deliveryrank.Readable, error) {
 	viewer, err := access.Resolve(ctx, tx, actor)
 	if err != nil {
 		return deliveryrank.Readable{}, err
 	}
-	return deliveryrank.ReadableBy(append(slices.Clone(viewer.Sees), named...)), nil
+	return deliveryrank.ReadableBy(viewer.Sees), nil
 }

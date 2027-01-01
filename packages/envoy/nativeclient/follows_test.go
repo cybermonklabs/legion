@@ -406,6 +406,7 @@ func (w *followWorld) notes(r native.SessionListRequest) {
 	if r.Base != nil {
 		add(true, "on %s:%d", r.Base.LogID, r.Base.ListSeq)
 	}
+	add(len(r.Replaces) > 0, "replaces %s", strings.Join(shortSessions(r.Replaces...), " "))
 	w.calls = append(w.calls, strings.Join(words, ", "))
 }
 

@@ -71,6 +71,18 @@ func openReader(t testing.TB, rig liveRig, from uint64, opts ...Option) *Reader 
 	return r
 }
 
+// requireConsumerGone asks again each second, because no server answers a question that comes after the
+// consumer's leader has deleted it and before the cluster's leader has.
+func requireConsumerGone(t *testing.T, js jetstream.JetStream, name string) {
+	t.Helper()
+	testwait.Eventually(t, "the answer that the consumer "+name+" is gone", func() bool {
+		ctx, cancel := context.WithTimeout(testwait.Context(t), time.Second)
+		defer cancel()
+		_, err := js.Consumer(ctx, "LOG", name)
+		return errors.Is(err, jetstream.ErrConsumerNotFound)
+	})
+}
+
 func TestLiveReaderStartsAtNumberAndUsesStoredTime(t *testing.T) {
 	rig := newLiveRig(t)
 	rig.publish(t, 5)
@@ -103,9 +115,7 @@ func TestLiveReaderStartsAtNumberAndUsesStoredTime(t *testing.T) {
 	if err := r.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.js.Consumer(testwait.Context(t), "LOG", r.consumer); !errors.Is(err, jetstream.ErrConsumerNotFound) {
-		t.Fatalf("closed consumer remains: %v", err)
-	}
+	requireConsumerGone(t, rig.js, r.consumer)
 	if _, err := r.Next(testwait.Context(t)); !errors.Is(err, ErrClosed) {
 		t.Fatalf("Next after Close: %v", err)
 	}

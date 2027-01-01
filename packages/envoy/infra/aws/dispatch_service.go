@@ -292,6 +292,9 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			environment(core.EnvNATSURLs, strings.ReplaceAll(str("natsUrl"), ",", "%2C")),
 			environment("ENVOY_URL", str("envoyUrl")),
 			environment("ENVOY_ALLOW_REMOTE_NATS", "1"))
+		if s.nativeNATSURLs != "" {
+			env = append(env, environment(core.EnvDispatchNativeNATSURLs, s.nativeNATSURLs))
+		}
 		if args.OwnReplyInbox {
 			env = append(env, environment("ENVOY_MACHINE_ID", s.name))
 		}

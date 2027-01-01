@@ -1,5 +1,5 @@
 import { actorActText } from "@legion/contracts/actor-label";
-import { firstGrapheme } from "@legion/contracts/text-cut";
+import { PersonAvatar, type PersonAvatarProps } from "@legion/design/forms";
 import { Fragment, type ReactNode, useMemo } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
@@ -18,6 +18,7 @@ import {
   type RegistryTitles,
   resolveAgent,
   SessionAgentName,
+  sessionTitle,
 } from "./SessionName";
 
 const NO_TITLES: RegistryTitles = { title: () => undefined, titles: new Map() };
@@ -112,26 +113,6 @@ export function AgentName(props: AgentNameProps): ReactNode {
   );
 }
 
-const GRAPHEMES = new Intl.Segmenter();
-const ICON = /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u;
-const LETTER = /^[\p{L}\p{N}]/u;
-
-function letterOf(word: string): string[] {
-  for (const { segment } of GRAPHEMES.segment(word)) {
-    if (ICON.test(segment) || !LETTER.test(segment)) continue;
-    const upper = segment.toUpperCase();
-    return [firstGrapheme(upper) === upper ? upper : segment];
-  }
-  return [];
-}
-
-function agentInitials(name: string): string {
-  const lead = firstGrapheme(name.trimStart());
-  if (ICON.test(lead)) return lead;
-  const initials = name.split(/\s+/).flatMap(letterOf).slice(0, 2);
-  return initials.length === 0 ? lead : initials.join("");
-}
-
 export interface AgentText {
   readonly cached: Pick<AgentText, "author" | "label" | "sessionShown" | "sessionText">;
   readonly generation: unknown;
@@ -140,7 +121,7 @@ export interface AgentText {
   part(part: AgentPart): string;
   sessionText(sessionId: string, storedTitle: string | undefined): string;
   sessionShown(sessionId: string, storedTitle: string | undefined): string;
-  initials(actor: Actor): string;
+  name(actor: Actor): string | undefined;
 }
 
 export function actorLabelText(actor: Actor): string {
@@ -209,11 +190,11 @@ export function useAgentText(...sources: readonly [unknown, ...unknown[]]): Agen
         if (actor !== undefined) nameRef({ actor });
         return cached.author(actor);
       },
-      initials: (actor: Actor) => {
-        nameRef({ actor });
-        return agentInitials(resolveAgent({ actor }, registry).name);
-      },
       label: (actor: Actor) => label({ actor }),
+      name: (actor: Actor) => {
+        nameRef({ actor });
+        return isSessionActor(actor) ? sessionTitle({ actor }, registry) : actor.id;
+      },
       part: (part: AgentPart) => (typeof part === "string" ? part : label(part)),
       sessionShown: (sessionId: string, storedTitle: string | undefined) => {
         name(sessionId);
@@ -225,6 +206,27 @@ export function useAgentText(...sources: readonly [unknown, ...unknown[]]): Agen
       },
     };
   }, [cached, name, registry]);
+}
+
+export function Avatar({
+  actor,
+  size = "medium",
+}: {
+  actor: Actor;
+  size?: PersonAvatarProps["size"];
+}): ReactNode {
+  const tooltips = useTooltips();
+  const name = useAgentText(actor).name(actor);
+  return (
+    <PersonAvatar
+      size={size}
+      solid={!tooltips}
+      value={{
+        kind: actor.kind === "session" ? "agent" : "person",
+        ...(name === undefined ? {} : { name }),
+      }}
+    />
+  );
 }
 
 export function useCachedAgentText(): AgentText["cached"] {

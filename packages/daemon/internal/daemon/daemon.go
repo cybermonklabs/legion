@@ -333,6 +333,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		defer cancelAfterMint()
 		workflow.controllerFirstWake, workflow.idleTick = o.controllerFirstWake, o.idleTick
 		workflow.outboxSweep, workflow.owedRest = o.outboxSweep, o.owedRest
+		if o.retainedRelistAfter > 0 && workflow.retainedRelist != nil {
+			workflow.retainedRelist.after = o.retainedRelistAfter
+		}
+		if o.readRetry != nil {
+			reads := workflow.reads()
+			reads.retry = *o.readRetry
+			workflow.readBounds = &reads
+		}
 		if workflow.rateEvents != nil {
 			workflow.rateEvents.firstTick = o.rateEventsFirstTick
 		}
@@ -496,6 +504,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.taskIssues.beforeSnapshot = o.beforeTaskSnapshot
 		workflow.logCapabilities = func() { s.reportCapabilities() }
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
+		workflow.noteRepositoryCachesOf(s.runtime)
 		plan.nats.log(log, cfg.ScopedNATSIntake)
 		probing := pg.Track(ctx, pg.ClassBoot)
 		err := bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,

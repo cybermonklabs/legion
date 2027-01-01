@@ -93,7 +93,7 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 		t.Helper()
 		testwait.Until(t, what, func() (bool, bool) {
 			var seen int
-			if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where project_key = 'CORE'
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from event_delivery where project_key = 'CORE'
 				and type = 'project.updated' and jsonb_typeof(payload->'rank_order') = 'object' and published_at is not null`).Scan(&seen); err != nil {
 				t.Fatal(err)
 			}
@@ -206,7 +206,7 @@ func TestTaskMutationWakesDependentIssues(t *testing.T) {
 		t.Helper()
 		testwait.Until(t, fmt.Sprintf("publication of Dispatch event %d", id), func() (bool, bool) {
 			var published bool
-			if err := tour.Database.Pool.QueryRow(t.Context(), "select published_at is not null from events where id = $1", id).Scan(&published); err != nil {
+			if err := tour.Database.Pool.QueryRow(t.Context(), "select published_at is not null from event_delivery where id = $1", id).Scan(&published); err != nil {
 				t.Fatalf("read publication of event %d: %v", id, err)
 			}
 			return published, published
@@ -377,12 +377,10 @@ func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 
 	apitest.WantStatus(t, "select a qualified whole-issue need", tour.Serve(qualified.Selection(t, uuid.NewString(), 3,
 		apitest.GraphTask("wait", "dispatch://"+source.Issue.Key))), http.StatusOK)
-	if err := pgx.BeginFunc(t.Context(), tour.Database.Pool, func(tx pgx.Tx) error {
+	apitest.AccessWrite(t, tour.Database, "make the source's project private after the selection", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(t.Context(), tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 		return err
-	}); err != nil {
-		t.Fatalf("make the source project private after selection: %v", err)
-	}
+	})
 	finalization := finalizeTaskDependencySource(t, tour, source.Issue.Key)
 	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), finalization.ID, recipients)
 }

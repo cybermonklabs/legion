@@ -33,12 +33,15 @@ type Reader struct {
 
 func (r Reader) seesUnplaced() bool { return r.SeesUnplaced != nil && r.SeesUnplaced() }
 
-func (r Reader) is(id string) bool { return id == r.Session || slices.Contains(r.Replaced, id) }
+// Is reports whether what names session names r.
+func (r Reader) Is(session string) bool {
+	return session == r.Session || slices.Contains(r.Replaced, session)
+}
 
-func (r Reader) seesSession(id string) bool { return r.is(id) || r.seesUnplaced() }
+func (r Reader) seesSession(id string) bool { return r.Is(id) || r.seesUnplaced() }
 
 func (r Reader) knowsSession(id string) bool {
-	return r.is(id) || r.seesListed != nil && r.seesListed(id)
+	return r.Is(id) || r.seesListed != nil && r.seesListed(id)
 }
 
 // HideSessions takes out of the payload of an event what it says of a session that seesSession refuses, for a reader of Dispatch's
@@ -211,7 +214,7 @@ func (r Reader) keepOwnMentionKey(data []byte) (kept map[string]string, hidden b
 		err = json.Unmarshal(raw, &keys)
 	}
 	kept = maps.Clone(keys)
-	maps.DeleteFunc(kept, func(id, _ string) bool { return !r.is(id) })
+	maps.DeleteFunc(kept, func(id, _ string) bool { return !r.Is(id) })
 	if err == nil && len(kept) == len(keys) || r.seesUnplaced() {
 		return nil, false, nil
 	}
@@ -221,14 +224,16 @@ func (r Reader) keepOwnMentionKey(data []byte) (kept map[string]string, hidden b
 	return kept, true, nil
 }
 
-// WithoutListenerFields returns a message without what its Dispatch event holds for the servers alone
-// (contracts.WithoutReferenceProjects), and the message itself where there is none of it.
+// WithoutListenerFields returns a message without what its Dispatch event holds for the servers alone,
+// and the message itself where there is none of it: the list of protecting projects beside the payload
+// (contracts.ProtectedProjectsField), and what contracts.WithoutReferenceProjects takes out of the payload.
 //
-// On an error the message is not to be shown: it can hold what no session may read.
+// On an error the message is not to be shown: it can hold what no session may read, or its list of
+// protecting projects cannot be read (ErrProtectedProjectsUnread).
 func WithoutListenerFields(data []byte) (shown []byte, err error) {
 	var event map[string]json.RawMessage
 	defer recoverCut(&event, &err)
-	if !contracts.MayHoldReferenceProjects(data) {
+	if !contracts.MayHoldReferenceProjects(data) && !bytes.Contains(data, []byte(contracts.ProtectedProjectsField)) {
 		return data, nil
 	}
 	if source, _, sourceErr := roleframe.Field(data, "source"); sourceErr == nil && source != "dispatch" {
@@ -241,6 +246,9 @@ func WithoutListenerFields(data []byte) (shown []byte, err error) {
 	if event == nil {
 		return data, nil
 	}
+	if _, err = protectedProjects(event); err != nil {
+		return nil, err
+	}
 	if _, err = roleframe.JSONObject(event["payload"]); err != nil {
 		return nil, err
 	}
@@ -248,9 +256,10 @@ func WithoutListenerFields(data []byte) (shown []byte, err error) {
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
-	if bytes.Equal(payload, event["payload"]) {
+	if _, listed := event[contracts.ProtectedProjectsField]; !listed && bytes.Equal(payload, event["payload"]) {
 		return data, nil
 	}
+	delete(event, contracts.ProtectedProjectsField)
 	event["payload"] = payload
 	return Text{Data: data, Delivery: delivery}.encode(event, func(map[string]json.RawMessage) {})
 }
@@ -316,6 +325,8 @@ func (r Reader) hideActor(event map[string]json.RawMessage, source string) (bool
 const approvalFollowers = "approval_followers"
 
 var sessionMembers = map[string][]string{
+	"check_in.changed":           {"session_id", "previous_session_id"},
+	"check_in.reminded":          {"session_id"},
 	"issue.role_failed":          {"session"},
 	"project.controller_changed": {"session", "previous_session"},
 	stepRecorded:                 {"session"},
@@ -524,7 +535,7 @@ func (r Reader) readsDelivery(target, session string) bool {
 		return r.readsDeliveryOf(target, session)
 	}
 	role, routed := strings.CutPrefix(target, "role:")
-	return !routed || r.SeesResult == nil || session != "" && r.is(session) ||
+	return !routed || r.SeesResult == nil || session != "" && r.Is(session) ||
 		!slices.ContainsFunc(legionclaim.RoleProjects(role), func(project string) bool { return !r.SeesResult(project) })
 }
 

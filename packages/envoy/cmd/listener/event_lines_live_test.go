@@ -365,9 +365,7 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 		}
 	})
 
-	t.Run("queries", func(t *testing.T) {
-		r.queries(t, output, lines, windowEnd)
-	})
+	r.queries(t, output, lines, windowEnd)
 }
 
 func reasonKey(line map[string]any) []string {

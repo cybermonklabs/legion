@@ -1,9 +1,8 @@
 import { isOriginSubject, JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { encodeRecord, RecordReader } from "./envoy-native-record-reader";
+import { word } from "./envoy-native-session-call";
 import {
-  AGENT_INPUT_REFUSAL_CASES,
   AGENT_INPUT_REFUSED,
-  type AgentInputRefusalCase,
   deadLetterSubject,
   ENVOY_ROLE_MAILBOX_PREFIX,
   isContextId,
@@ -16,8 +15,9 @@ export const DEAD_LETTER_FORMS = ["session", "role", "inherited"] as const;
 interface DeadLetterFields {
   identity: { context?: string; mailbox_subject: string; mailbox_seq: number };
   mailbox_stream_id: string;
-  reason: { kind: string; case?: AgentInputRefusalCase };
-  sender_routing: { session_id: string; subject: string };
+  reason: { kind: string; case?: string };
+  /** Absent where no session has sent the message. */
+  sender_routing?: { session_id: string; subject: string };
 }
 
 interface DeadLetterHolder {
@@ -34,26 +34,23 @@ export type DeadLetter =
       DeadLetterHolder & { form: "role"; recipient: { project: string; role: string } });
 
 const DEAD_LETTER = "dead letter";
-const DEAD_LETTER_KEYS = [
-  "form",
-  "identity",
-  "recipient",
-  "mailbox_stream_id",
-  "reason",
-  "sender_routing",
-] as const;
+const DEAD_LETTER_KEYS = ["form", "identity", "recipient", "mailbox_stream_id", "reason"] as const;
 const HOLDER_KEYS = ["holder", "holder_epoch"] as const;
+const SENDER_KEYS = ["sender_routing"] as const;
 
 function isNonEmpty(value: string): boolean {
   return value !== "";
 }
 
-/** Reads the reason for which a recipient refuses a message for good. */
+/**
+ * Reads the reason for which a recipient refuses a message for good. `kind`, and `case` beside
+ * `AGENT_INPUT_REFUSED`, can each be a word of a later release.
+ */
 export function readDeadLetterReason(reader: RecordReader): DeadLetterFields["reason"] {
   reader.keys(["kind"], ["case"]);
   const reason = {
-    kind: reader.matching("kind", isNonEmpty, "a refusal reason"),
-    ...(reader.has("case") ? { case: reader.oneOf("case", AGENT_INPUT_REFUSAL_CASES) } : {}),
+    kind: word(reader, "kind"),
+    ...(reader.has("case") ? { case: word(reader, "case") } : {}),
   };
   if ((reason.kind === AGENT_INPUT_REFUSED) !== (reason.case !== undefined)) {
     reader.fail("agent_input_refused requires its case, and other reasons carry none");
@@ -62,9 +59,15 @@ export function readDeadLetterReason(reader: RecordReader): DeadLetterFields["re
 }
 
 export function decodeDeadLetter(body: string | Uint8Array): DeadLetter {
-  const reader = RecordReader.parse(DEAD_LETTER, body).keys(DEAD_LETTER_KEYS, HOLDER_KEYS);
+  const reader = RecordReader.parse(DEAD_LETTER, body).keys(DEAD_LETTER_KEYS, [
+    ...HOLDER_KEYS,
+    ...SENDER_KEYS,
+  ]);
   const form = reader.oneOf("form", DEAD_LETTER_FORMS);
-  reader.keys(form === "role" ? [...DEAD_LETTER_KEYS, ...HOLDER_KEYS] : DEAD_LETTER_KEYS);
+  reader.keys(
+    form === "role" ? [...DEAD_LETTER_KEYS, ...HOLDER_KEYS] : DEAD_LETTER_KEYS,
+    SENDER_KEYS
+  );
   const identityReader = reader.object("identity");
   if (form === "role") identityReader.keys(["mailbox_subject", "mailbox_seq"]);
   else identityReader.keys(["context", "mailbox_subject", "mailbox_seq"]);
@@ -81,15 +84,13 @@ export function decodeDeadLetter(body: string | Uint8Array): DeadLetter {
   };
   const recipientReader = reader.object("recipient");
   const reason = readDeadLetterReason(reader.object("reason"));
-  const routingReader = reader.object("sender_routing").keys(["session_id", "subject"]);
   const fields = {
     identity,
     mailbox_stream_id: reader.streamIdentity("mailbox_stream_id"),
     reason,
-    sender_routing: {
-      session_id: routingReader.matching("session_id", isNonEmpty, "a sender session id"),
-      subject: routingReader.matching("subject", isOriginSubject, "a sender routing subject"),
-    },
+    ...(reader.has("sender_routing")
+      ? { sender_routing: readSenderRouting(reader.object("sender_routing")) }
+      : {}),
   };
   if (form === "role") {
     recipientReader.keys(["project", "role"]);
@@ -141,6 +142,14 @@ export function decodeDeadLetter(body: string | Uint8Array): DeadLetter {
   return { form, ...fields, recipient };
 }
 
+function readSenderRouting(reader: RecordReader): NonNullable<DeadLetterFields["sender_routing"]> {
+  reader.keys(["session_id", "subject"]);
+  return {
+    session_id: reader.matching("session_id", isNonEmpty, "a sender session id"),
+    subject: reader.matching("subject", isOriginSubject, "a sender routing subject"),
+  };
+}
+
 export function encodeDeadLetter(value: DeadLetter): string {
   const text = encodeRecord({
     form: value.form,
@@ -164,10 +173,14 @@ export function encodeDeadLetter(value: DeadLetter): string {
       kind: value.reason.kind,
       ...(value.reason.case === undefined ? {} : { case: value.reason.case }),
     },
-    sender_routing: {
-      session_id: value.sender_routing.session_id,
-      subject: value.sender_routing.subject,
-    },
+    ...(value.sender_routing === undefined
+      ? {}
+      : {
+          sender_routing: {
+            session_id: value.sender_routing.session_id,
+            subject: value.sender_routing.subject,
+          },
+        }),
   });
   decodeDeadLetter(text);
   return text;

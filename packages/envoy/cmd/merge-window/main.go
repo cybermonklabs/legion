@@ -29,13 +29,13 @@ func main() {
 }
 
 func run() error {
-	parallel := 0
-	if value := os.Getenv("MERGE_WINDOW_PARALLEL"); value != "" {
-		var err error
-		parallel, err = strconv.Atoi(value)
-		if err != nil || parallel <= 0 {
-			return errors.New("MERGE_WINDOW_PARALLEL must be a positive integer, got " + strconv.Quote(value))
-		}
+	parallel, err := positiveEnv("MERGE_WINDOW_PARALLEL")
+	if err != nil {
+		return err
+	}
+	subBatches, err := positiveEnv("MERGE_WINDOW_SUB_BATCHES")
+	if err != nil {
+		return err
 	}
 	addr := cmp.Or(os.Getenv("MERGE_WINDOW_LISTEN"), ":8780")
 	gitDir, err := filepath.Abs(cmp.Or(os.Getenv("MERGE_WINDOW_GIT_DIR"), "/var/lib/merge-window"))
@@ -51,7 +51,7 @@ func run() error {
 			return errors.New("MERGE_WINDOW_ORIGIN may use plain http only on a loopback host, got " + strconv.Quote(origin))
 		}
 	}
-	handler := conflicts.NewDiskGuardedHandler(gitDir, origin, parallel)
+	handler := conflicts.NewDiskGuardedHandler(gitDir, origin, parallel, conflicts.SubBatches(subBatches))
 	stopRelay, relayStopped, err := conflicts.ReachOriginThroughRelay(handler)
 	if err != nil {
 		return err
@@ -65,7 +65,7 @@ func run() error {
 	defer listener.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	slog.Info("merge window: the worker serves", "address", listener.Addr().String(), "git_dir", gitDir, "origin", origin, "parallel", parallel)
+	slog.Info("merge window: the worker serves", "address", listener.Addr().String(), "git_dir", gitDir, "origin", origin, "parallel", parallel, "sub_batches", subBatches)
 	return serve(ctx, server, listener, relayStopped)
 }
 
@@ -107,4 +107,16 @@ func endMaintenance(handler http.Handler) {
 	case <-time.After(5 * time.Second):
 		slog.Warn("merge window: a maintenance pass had not ended 5 seconds after the worker ended it")
 	}
+}
+
+func positiveEnv(name string) (int, error) {
+	value := os.Getenv(name)
+	if value == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n <= 0 {
+		return 0, errors.New(name + " must be a positive integer, got " + strconv.Quote(value))
+	}
+	return n, nil
 }

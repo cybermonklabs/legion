@@ -29,6 +29,183 @@ type AfterMergeGitHub struct {
 	PullReads         map[int]int
 	commitPulls       map[string][]map[string]any
 	BeforeExactBranch func()
+	replaced          map[string]afterMergeReplacement
+	renamed           map[string]afterMergeRename
+	asks              map[string]int
+}
+
+// afterMergeRename is the repository GitHub answers for under a name after a rename
+// (AfterMergeGitHub.Rename): its full name now, and its id.
+type afterMergeRename struct {
+	fullName string
+	id       int64
+}
+
+// Rename makes GitHub answer as it does after it renamed the repository old to now: the repository
+// read under either name answers with now as the full name and old's id (TestRepositoryIDOf), and
+// every other read under either name answers for that repository. A repository that later takes old
+// is a Replace of old, which GitHub then answers for instead.
+func (g *AfterMergeGitHub) Rename(old, now string) {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	if g.renamed == nil {
+		g.renamed = map[string]afterMergeRename{}
+	}
+	rename := afterMergeRename{fullName: now, id: TestRepositoryIDOf(old)}
+	g.renamed[strings.ToLower(old)], g.renamed[strings.ToLower(now)] = rename, rename
+}
+
+// AsksUnder is how many compare, branch ref and pull request reads GitHub answered under repo. The
+// repository read is not counted.
+func (g *AfterMergeGitHub) AsksUnder(repo string) int {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	return g.asks[strings.ToLower(repo)]
+}
+
+// asked counts a read under the repository of r's path; it is called with the fixture lock held.
+func (g *AfterMergeGitHub) asked(r *http.Request) {
+	if g.asks == nil {
+		g.asks = map[string]int{}
+	}
+	g.asks[strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo"))]++
+}
+
+// afterMergeReplacement is a repository that took a name after GitHub renamed the repository the
+// fixture's pull requests are in (AfterMergeGitHub.Replace).
+type afterMergeReplacement struct {
+	defaultBranch string
+	id            int64
+	// own is whether the repository answers from a history of its own (ReplaceWithHistory), which
+	// ReplacementCarry and ReplacementHold give it; a replacement without one (Replace) answers every
+	// compare diverged and every commit read as held.
+	own     bool
+	carries map[string][]string
+	holds   map[string][]string
+}
+
+// Replace makes repo the name of a repository that took it after GitHub renamed the one the
+// fixture's pull requests are in: GitHub answers for repo with id and defaultBranch, and no
+// compare there finds a commit that holds another.
+func (g *AfterMergeGitHub) Replace(repo, defaultBranch string, id int64) {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	if g.replaced == nil {
+		g.replaced = map[string]afterMergeReplacement{}
+	}
+	g.replaced[strings.ToLower(repo)] = afterMergeReplacement{defaultBranch: defaultBranch, id: id}
+}
+
+// ReplaceWithHistory is Replace for a repository with a history of its own, as GitHub answers for
+// it: a commit read there finds only a commit that history holds (ReplacementCarry,
+// ReplacementHold), a compare of a commit it does not hold answers 404 Not Found, and any other
+// compare answers from that history alone, not from the renamed repository's (Carry, Hold). It holds
+// nothing until ReplacementCarry or ReplacementHold give it commits, such as the renamed repository's
+// history that it imported.
+func (g *AfterMergeGitHub) ReplaceWithHistory(repo, defaultBranch string, id int64) {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	if g.replaced == nil {
+		g.replaced = map[string]afterMergeReplacement{}
+	}
+	g.replaced[strings.ToLower(repo)] = afterMergeReplacement{
+		defaultBranch: defaultBranch, id: id, own: true, carries: map[string][]string{}, holds: map[string][]string{},
+	}
+}
+
+// ReplacementCarry is Carry in the history of the repository that took repo (ReplaceWithHistory).
+func (g *AfterMergeGitHub) ReplacementCarry(repo, branch string, commits ...string) {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	replacement := g.replaced[strings.ToLower(repo)]
+	replacement.carries[branch] = append(replacement.carries[branch], commits...)
+}
+
+// ReplacementHold is Hold in the history of the repository that took repo (ReplaceWithHistory).
+func (g *AfterMergeGitHub) ReplacementHold(repo, merge string, commits ...string) {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	replacement := g.replaced[strings.ToLower(repo)]
+	for _, commit := range commits {
+		replacement.holds[commit] = append(replacement.holds[commit], merge)
+	}
+}
+
+// holdsCommit is whether a replacement with a history of its own holds commit.
+func (r afterMergeReplacement) holdsCommit(commit string) bool {
+	for _, commits := range r.carries {
+		if slices.Contains(commits, commit) {
+			return true
+		}
+	}
+	for held, merges := range r.holds {
+		if held == commit || slices.Contains(merges, commit) {
+			return true
+		}
+	}
+	return false
+}
+
+// head is the last commit a replacement's history carries on branch, "" where it carries none.
+func (r afterMergeReplacement) head(branch string) string {
+	if commits := r.carries[branch]; len(commits) > 0 {
+		return commits[len(commits)-1]
+	}
+	return ""
+}
+
+// compare is the compare of base with head in a replacement's own history: found is false where the
+// history holds no branch base and no commit base or head, and behind is whether base holds head.
+func (r afterMergeReplacement) compare(base, head string) (found, behind bool) {
+	if !r.holdsCommit(head) {
+		return false, false
+	}
+	if carried, branch := r.carries[base]; branch {
+		return true, slices.Contains(carried, head)
+	}
+	if !r.holdsCommit(base) {
+		return false, false
+	}
+	behind = slices.Contains(r.holds[base], head)
+	for branch, commits := range r.carries {
+		if base == r.head(branch) {
+			behind = behind || slices.Contains(commits, head)
+		}
+	}
+	return true, behind
+}
+
+// Commit answers GET /repos/{owner}/{repo}/commits/{sha}: the commit, except under the name of a
+// repository with a history of its own that does not hold it (ReplaceWithHistory), where GitHub
+// answers 422 No commit found.
+func (g *AfterMergeGitHub) Commit(w http.ResponseWriter, r *http.Request) {
+	sha := r.PathValue("sha")
+	g.Mu.Lock()
+	replacement, replaced := g.replaced[strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo"))]
+	missing := replaced && replacement.own && !replacement.holdsCommit(sha)
+	g.Mu.Unlock()
+	if missing {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		fmt.Fprintf(w, `{"message":"No commit found for SHA: %s"}`, sha)
+		return
+	}
+	fmt.Fprintf(w, `{"sha":%q}`, sha)
+}
+
+// Repository answers GET /repos/{owner}/{repo}: the repository's id (TestRepositoryIDOf), the asked
+// name as its full name and the default branch main; a replacement's own id and branch (Replace); or,
+// under a name of a renamed repository, its name now and its id (Rename).
+func (g *AfterMergeGitHub) Repository(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("owner") + "/" + r.PathValue("repo")
+	id, fullName, branch := TestRepositoryIDOf(name), name, "main"
+	g.Mu.Lock()
+	if replacement, replaced := g.replaced[strings.ToLower(name)]; replaced {
+		id, branch = replacement.id, replacement.defaultBranch
+	} else if rename, renamed := g.renamed[strings.ToLower(name)]; renamed {
+		id, fullName = rename.id, rename.fullName
+	}
+	g.Mu.Unlock()
+	fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, id, fullName, branch)
 }
 
 func (g *AfterMergeGitHub) Carry(branch string, commits ...string) {
@@ -46,7 +223,11 @@ func (g *AfterMergeGitHub) ShadowBranchWithTag(name, branchHead, tagHead string)
 func (g *AfterMergeGitHub) ExactBranch(w http.ResponseWriter, r *http.Request) {
 	branch := r.PathValue("branch")
 	g.Mu.Lock()
+	g.asked(r)
 	head := g.branchHead(branch)
+	if replacement, replaced := g.replaced[strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo"))]; replaced && replacement.own {
+		head = replacement.head(branch)
+	}
 	before := g.BeforeExactBranch
 	g.Mu.Unlock()
 	if before != nil {
@@ -126,6 +307,7 @@ func (g *AfterMergeGitHub) PullReadsOf(number int) int {
 func (g *AfterMergeGitHub) Compare(w http.ResponseWriter, r *http.Request) {
 	base, head, _ := strings.Cut(r.PathValue("basehead"), "...")
 	g.Mu.Lock()
+	g.asked(r)
 	g.Compares[base+"..."+head]++
 	if tag := g.Tags[base]; tag != "" {
 		base = tag
@@ -141,11 +323,21 @@ func (g *AfterMergeGitHub) Compare(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	found := true
+	if replacement, replaced := g.replaced[strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo"))]; replaced {
+		behind = false
+		if replacement.own {
+			found, behind = replacement.compare(base, head)
+		}
+	}
 	g.Mu.Unlock()
 	switch {
 	case failing:
 		w.WriteHeader(http.StatusBadGateway)
 		fmt.Fprint(w, `{"message":"Bad Gateway"}`)
+	case !found:
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
 	case behind:
 		fmt.Fprint(w, `{"status":"behind"}`)
 	default:
@@ -160,9 +352,11 @@ func (g *AfterMergeGitHub) Pull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.Mu.Lock()
+	g.asked(r)
 	g.PullReads[number]++
 	pull, held := g.Pulls[number]
 	status := g.PullStatus[number]
+	rename, renamed := g.renamed[strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo"))]
 	g.Mu.Unlock()
 	switch {
 	case status != 0:
@@ -177,6 +371,22 @@ func (g *AfterMergeGitHub) Pull(w http.ResponseWriter, r *http.Request) {
 	answer := map[string]any{"updated_at": time.Now().UTC().Format(time.RFC3339Nano)}
 	for name, value := range pull {
 		answer[name] = value
+	}
+	if renamed {
+		// GitHub names a renamed repository's pull request's sides by the repository's name now.
+		for _, side := range []string{"head", "base"} {
+			sideOf, _ := answer[side].(map[string]any)
+			repository, _ := sideOf["repo"].(map[string]any)
+			if repository == nil || repository["id"] != rename.id {
+				continue
+			}
+			named := map[string]any{}
+			for name, value := range sideOf {
+				named[name] = value
+			}
+			named["repo"] = map[string]any{"id": rename.id, "full_name": rename.fullName}
+			answer[side] = named
+		}
 	}
 	body, err := json.Marshal(answer)
 	if err != nil {

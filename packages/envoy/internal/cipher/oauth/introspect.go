@@ -232,11 +232,12 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account, lega
 		answer.Act = claims.Act
 	}
 	answer.Session, answer.Person, answer.Service, answer.Machine = claims.Session, claims.Person, claims.Service, claims.Machine
-	answer.ActorUID, answer.Owner, answer.BindingGeneration = claims.ActorUID, claims.Owner, claims.BindingGeneration
+	answer.Owner, answer.BindingGeneration = claims.Owner, claims.BindingGeneration
 	answer.PersonPod = claims.PersonPod
 	if claims.PersonPod {
 		answer.SandboxUID = claims.SandboxUID
 	}
+	answer.Instance = claims.Instance
 	answer.ProjectScope, answer.CI, answer.AsOf = claims.ProjectScope, claims.CI, claims.AsOf
 	if prior := claims.PriorRegistration; prior != nil && legacyAccount != "" &&
 		answer.ClientID == oauthwire.ExchangeClientID && answer.ProjectScope == oauthwire.ProjectScopePerson &&
@@ -256,7 +257,7 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account, lega
 	answer.Path = oauthwire.SessionPath{Path: claims.Path, Problem: claims.PathProblem, Programs: claims.Programs}
 	answer.Records = oauthwire.TokenRecords{
 		Request: request.GetID(), Credential: claims.CredentialID, SignIn: claims.PersonSignInID,
-		Registration: claims.Registration, Binding: claims.BindingID,
+		Registration: claims.Registration,
 	}
 	if authority, err := oauthwire.Authority(claims, request.GetGrantedScopes()); err == nil {
 		answer.Authority = authority

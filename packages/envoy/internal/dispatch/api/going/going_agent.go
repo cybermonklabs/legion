@@ -460,7 +460,11 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 			return agentwire.StepAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallStep, req.Run, err)
 		}
 		step.PrepareFrames = func(ctx context.Context, tx pgx.Tx, frames []goingrun.Frame) error {
-			return goingKeepLinkWords(ctx, tx, req.Run, caller.Actor, viewer, frames)
+			linked, err := goingKeepLinkWords(ctx, tx, req.Run, caller.Actor, viewer, frames)
+			if err != nil {
+				return err
+			}
+			return goingrun.NoteSources(ctx, tx, req.Run, req.LeaseToken, caller.Actor, viewer, linked)
 		}
 	}
 	seq, err := goingrun.Step(ctx, a.S.Deps.Store.Pool, req.Run, req.LeaseToken, step)

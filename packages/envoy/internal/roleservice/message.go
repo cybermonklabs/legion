@@ -50,10 +50,9 @@ func newMessage(by rolelease.Caller, role rolelease.Role, public rolelease.Publi
 		}
 		lane = daemonNotices + project + "." + role.Key()
 	}
-	projects, placed := projectsOf(ask.Origin, body)
 	m.record, err = rolelease.NewCopy(rolelease.Message{
 		To: role, Public: public, From: from,
-		ID: ask.ID, Origin: ask.Origin, Mentions: rolelease.Mentions{Projects: projects, Placed: placed},
+		ID: ask.ID, Origin: ask.Origin, Mentions: mentionsOf(ask.Origin, body),
 		NoticeID: id.New(), NoticeEventID: id.New(), DaemonLane: lane,
 	})
 	if err != nil {
@@ -103,7 +102,8 @@ func deliveryOf(payload string) rolelease.Delivery {
 	return rolelease.Delivery{Asked: mode != "" || err != nil, Mode: mode}
 }
 
-func projectsOf(origin string, text []byte) (projects []string, placed bool) {
-	named, err := frameprojects.Read(text).Projects()
-	return append(named, contracts.SubjectProjects(origin)...), err == nil
+func mentionsOf(origin string, text []byte) rolelease.Mentions {
+	read := frameprojects.Read(text)
+	named, err := read.Projects()
+	return rolelease.Mentions{Projects: append(named, contracts.SubjectProjects(origin)...), Placed: err == nil, Login: read.Login}
 }

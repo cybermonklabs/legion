@@ -237,7 +237,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		const bound = time.Millisecond
 		testserver.EndSearchStatementsAt(t, rig.served, bound)
 		answer := rig.requireOwnBound(t, lock, http.MethodGet, path, search, http.StatusServiceUnavailable)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != "SEARCH_TIMEOUT" {
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != apicode.SearchTimeout.V1Name() {
 			t.Errorf("a live search past its statement's bound answered %s, want SEARCH_TIMEOUT", answer.Body.String())
 		}
 		apitest.RequireSearchTimedOut(t, answer, bound, issue.Key)
@@ -698,7 +698,7 @@ func TestASocketsEndKeepsTheConnectionOfItsWaitingRead(t *testing.T) {
 func backendsOf(t *testing.T, database *store.Store, where string, arg any) []int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select pid::bigint from pg_stat_activity
-		where datname = current_database() and pid <> pg_backend_pid() and `+where, arg)
+		where datname = current_database() and `+where, arg)
 	if err != nil {
 		t.Fatalf("read the server's sessions: %v", err)
 	}

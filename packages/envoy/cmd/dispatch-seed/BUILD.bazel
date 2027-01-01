@@ -30,6 +30,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/answerswindow",
         "//packages/envoy/internal/dispatch/api/search",
         "//packages/envoy/internal/dispatch/api/usecases",
@@ -41,7 +42,6 @@ go_library(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/legionseed",
-        "//packages/envoy/internal/dispatch/legion/metrics",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/prioritystore",
@@ -136,7 +136,6 @@ go_test(
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/legionseed",
-        "//packages/envoy/internal/dispatch/legion/metrics",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",

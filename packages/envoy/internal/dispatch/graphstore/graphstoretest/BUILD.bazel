@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "current.go",
         "graphstoretest.go",
-        "sites.go",
         "visibility.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest",

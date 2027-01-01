@@ -126,10 +126,9 @@ var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 // and graph_tuples_as_of_in alone, and so is the walk of the nodes beneath one node, every step of
 // it a read into a node it reached (storeReads says why).
 //
-// It also prints the bytes a row the store costs at this test's own size (reportBytesARow), a
-// figure the sizing's growth projection does not read.
+// It also prints the bytes a row the store costs at this test's own size (reportBytesARow).
 //
-// The seed's floor (planSeedFloor) is proven only for the 8 plans this test reads, the 4 reads
+// The seed's floor (planSeedFloor) is proven only for the 12 plans this test reads, the 6 reads
 // of storeReads under both modes, each compared with its plan on the reference seed of 1,050,322
 // tuples. A read added to this test must have its plans compared with its plans on that
 // seed in the same way. Copy this file, multiply each seed count of the copy by 100
@@ -255,12 +254,13 @@ type storeRead struct {
 }
 
 // storeReads runs each read under test, checks its answer against the reference walk and returns
-// the statement each one sent. The four reads are the current reads out of and into one node, the
-// history of one of its relations, and the walk of the nodes beneath the subtree's root.
+// the statement each one sent. The six reads are the current reads out of and into one node, the
+// same two without the writers, the history of one of its relations, and the walk of the nodes
+// beneath the subtree's root.
 func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference logReference) []storeRead {
 	t.Helper()
 	recorder := &recordedQueryer{Queryer: pool}
-	reads := make([]storeRead, 0, 4)
+	reads := make([]storeRead, 0, 6)
 	record := func(name string) {
 		t.Helper()
 		reads = append(reads, storeRead{name: name, statement: recorder.last(t)})
@@ -276,6 +276,14 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 	// is handed, cannot prove that kind absent: it takes the index that keys every kind out of a node.
 	reads[len(reads)-1].wantOnlyIndex = "graph_tuples_as_of_out"
 
+	linksOut, err := LinksOut(ctx, recorder, probeKind, probeID, nil)
+	if err != nil {
+		t.Fatalf("LinksOut: %v", err)
+	}
+	requireLinksOf(t, "LinksOut", linksOut, out)
+	record("LinksOut")
+	reads[len(reads)-1].wantOnlyIndex = "graph_tuples_as_of_out"
+
 	in, err := CurrentIn(ctx, recorder, probeKind, probeID, nil)
 	if err != nil {
 		t.Fatalf("CurrentIn: %v", err)
@@ -287,6 +295,14 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 	// at and graph_edges' own tests of kinds as literals, and this read binds the node's kind and
 	// names no kind of tuple or from_kind, so the planner cannot prove it. The read into a node walks
 	// this one.
+	reads[len(reads)-1].wantOnlyIndex = "graph_tuples_as_of_in"
+
+	linksIn, err := LinksIn(ctx, recorder, probeKind, probeID, nil)
+	if err != nil {
+		t.Fatalf("LinksIn: %v", err)
+	}
+	requireLinksOf(t, "LinksIn", linksIn, in)
+	record("LinksIn")
 	reads[len(reads)-1].wantOnlyIndex = "graph_tuples_as_of_in"
 
 	// History answers in log order, so its answer is held to the walk's row for row.
@@ -547,9 +563,8 @@ func requirePlanSeedSize(t *testing.T, ctx context.Context, pool *store.Pool) in
 
 // reportBytesARow prints what one tuple costs the database at this test's own size: the row
 // count, the table with its indexes and TOAST (pg_total_relation_size), and the quotient. The
-// sizing's growth projection does not read this figure: it reads measuredBytesARow
-// (graphcensus/sizing.go), measured on a store of 1,050,010 tuples. The test prints all three
-// numbers rather than the quotient alone, so the size the figure is taken at is on the record.
+// test prints all three numbers rather than the quotient alone, so the size the figure is taken
+// at is on the record.
 func reportBytesARow(t *testing.T, ctx context.Context, pool *store.Pool, rows int64) {
 	t.Helper()
 	var total int64
@@ -1039,6 +1054,17 @@ func requireSameTuples(t *testing.T, name string, answered []Tuple, want []int64
 	}
 }
 
+func requireLinksOf(t *testing.T, name string, answered []Link, tuples []Tuple) {
+	t.Helper()
+	want := make([]Link, len(tuples))
+	for index, tuple := range tuples {
+		want[index] = Link{FromKind: tuple.FromKind, FromID: tuple.FromID, Kind: tuple.Kind, ToKind: tuple.ToKind, ToID: tuple.ToID}
+	}
+	if !slices.Equal(answered, want) {
+		t.Errorf("%s answers %v, and the read with the writers answers the links %v", name, answered, want)
+	}
+}
+
 // nodesBeneathInTheLog is nodesBeneath's answer for the subtree's root as a walk in Go computes
 // it: the current part_of relations, each the newest part_of tuple of its relation where that one
 // asserts, walked breadth first from the root to every node they reach, each once, a node reached
@@ -1190,9 +1216,9 @@ var requiredGraphIndexes = []requiredGraphIndex{
 // that runs outside the runner's transaction (`-- pgmigrate:non-transactional`,
 // pgmigrate/nontransactional.go). graph_nodes_project is the read of one project's nodes by kind
 // (20261116015042 gave graph_nodes its project_key), graph_nodes_proposed the read of the
-// nodes at proposed under one issue (api/node_state.go, issueProposedQuery), which holds the few
+// nodes at proposed under one issue (api/issues/node_state.go, issueProposedQuery), which holds the few
 // rows at that state alone, graph_nodes_interaction_live the sweep's reads of the overdue runs and
-// of the runs past the hour (api/going.go, goingOverdueRuns and goingRunsPastTheHour), which holds
+// of the runs past the hour (api/going/going.go, goingOverdueRuns and goingRunsPastTheHour), which holds
 // the interaction nodes of the source going_requests not gone, about an hour of runs, graph_nodes_hidden the read of
 // the nodes of a kind that refs.VisibleKind can refuse, which each set of hidden nodes of a search
 // at a past time reads (20261207023303, api's searchAsOfHiddenNode), and graph_nodes_unlike_absent
@@ -1241,15 +1267,18 @@ type laterGraphTuplesIndex struct {
 // graph_edges read the tuples into one node through, as an in-direction edge read sends it
 // (dispatch://INFRA-7284, api's
 // TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex). Its predicate is
-// the list of the kinds of node the graph resolves and those arms' own tests of kinds, word for
-// word, which the edge read's own text proves and a read that names none of those tests or binds
-// the node's kind cannot, so it is no read index of this package: CurrentIn reads every
+// the list of the kinds of node the graph resolves and tests of kinds that each tuple those arms
+// read passes, which the edge read's own text proves and a read that names none of those tests or
+// binds the node's kind cannot, so it is no read index of this package: CurrentIn reads every
 // kind into a node and keeps graph_tuples_as_of_in (storeReads). Its key list is written as
 // indexesOf reads it: the scan cuts a key list at the bracket before `where`, so the columns the
 // index includes are read with the keys they follow. graph_tuples_block_owner_key is the index
 // that a document, a comment, a question or a message finds the tuples at its blocks through: a
 // block's address starts with its owner's, and no other index keys that part of it. No read of this
 // package compares that part, and the predicate's test of it for null keeps them off the index.
+// graph_tuples_placed_in is the index through which the read of what ends inside an issue finds its
+// risks, lenses and constraints (refs.EdgesWithin). It orders addresses by their bytes, so the
+// blocks of a document are one range of it.
 var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 	{
 		requiredGraphIndex: requiredGraphIndex{
@@ -1300,6 +1329,14 @@ var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 			predicate: "(to_kind = 'session' and kind = 'delivered_to') or (to_kind = 'person' and kind in ('alias_of', 'authored_by'))",
 		},
 		migration: "20261231110458_graph_tuples_person_nodes_in.up.sql",
+	},
+	{
+		requiredGraphIndex: requiredGraphIndex{
+			name: "graph_tuples_placed_in", table: "graph_tuples",
+			keys:      `to_kind, to_id collate "c", kind, from_kind, from_id, seq desc`,
+			predicate: "to_kind <> 'value' and (kind = 'prevented_by' or kind = 'part_of' and from_kind in ('lens', 'constraint'))",
+		},
+		migration: "20270101071500_graph_tuples_placed_in.up.sql",
 	},
 }
 

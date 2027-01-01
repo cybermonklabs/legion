@@ -48,7 +48,7 @@ type Version struct {
 func (answer Answer) Named(origins text.Origins) threads.Parties {
 	var named threads.Parties
 	if answer.Text != nil && !answer.ApproveOnly {
-		threads.ReadParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*answer.Text, origins))
+		threads.ReadParties(&named, map[string]struct{}{}, pmdoc.ReadBodyPartyReferences(*answer.Text, origins))
 	}
 	return named
 }

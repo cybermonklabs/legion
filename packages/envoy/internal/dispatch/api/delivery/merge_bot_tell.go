@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -24,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type MergeBotTeller struct{ s *apiMoveCore.Server }
+type MergeBotTeller struct{ s *core.Server }
 
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
@@ -135,7 +134,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftUnknown:
 		reason = "this unit failed when tested alone on main. The cause is unknown"
 	case mergebot.LeftStalled:
-		reason = "this staging did not finish within its time limit"
+		reason = "this staging ended without a result that lets it merge"
 	case mergebot.LeftStaleStack:
 		reason = "this stacked pull request does not include its current lower layer"
 	case mergebot.LeftNotReady:
@@ -167,13 +166,19 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftCancelledThrice:
 		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left) + "Cancelled work:\n"
 	case mergebot.LeftNotReady:
-		body += mergeBotTellRunLine(left) + "Not ready:\n"
+		if left.Run > 0 || left.BuildPush > 0 {
+			body += mergeBotTellRunLine(left)
+		}
+		body += "Not ready:\n"
 	case mergebot.LeftFailedAlone:
 		body += mergeBotTellRunLine(left) + "The merge bot holds these heads until a head of this unit changes.\nFailed tests:\n"
 	case mergebot.LeftLayerBelow:
 		body += mergeBotTellRunLine(left) + "Layer below:\n"
-	default:
-		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\nFailed test:\n", left.Repo, left.Run)
+	case mergebot.LeftOwnFailure:
+		if left.Run > 0 || left.BuildPush > 0 {
+			body += mergeBotTellRunLine(left)
+		}
+		body += "Failed test:\n"
 	}
 	suffix := ""
 	if mode == mergebot.ModeStage {
@@ -195,6 +200,10 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 }
 
 func mergeBotTellRunLine(left mergebot.StagingLeft) string {
+	if left.BuildPush > 0 {
+		run := mergebot.BuildTargetRun(mergebot.Staging{ID: left.Staging}, left.BuildPush)
+		return "Run: build:" + run + "\n"
+	}
 	if left.Run > 0 {
 		return fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\n", left.Repo, left.Run)
 	}
@@ -205,7 +214,7 @@ func mergeBotTellRetryLine(left mergebot.StagingLeft) string {
 	if left.RetryAfter.IsZero() {
 		return ""
 	}
-	return fmt.Sprintf("The merge bot may test these exact heads again at %s.\n", left.RetryAfter.UTC().Format(time.RFC3339))
+	return fmt.Sprintf("The merge bot may test this pull request at this head again at %s.\n", left.RetryAfter.UTC().Format(time.RFC3339))
 }
 
 func mergeBotTellEvidence(items []string, limit int) string {

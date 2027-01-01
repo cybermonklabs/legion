@@ -52,8 +52,6 @@ const MeaningVectorIndexBuildDeferredLineForTest = meaningVectorIndexBuildDeferr
 
 const MeaningVectorIndexBuildHeldLineForTest = meaningVectorIndexBuildHeldLine
 
-var FillPacingPauseForTest = FillPacing.Pause
-
 var ParseSearchKindsForTest = parseSearchKinds
 
 const RelatedExcludeLimitForTest = relatedExcludeLimit

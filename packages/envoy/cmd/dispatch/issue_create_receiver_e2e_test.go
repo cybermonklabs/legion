@@ -152,7 +152,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		"DISPATCH_AGENT_SECRETS_URL": brokerURL, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": apiFile,
 		"DISPATCH_SERVER_URL": proxy.URL,
 	}
-	without := append(hookSettingNames(), "DISPATCH_TEST_HOOKS", "DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED")
+	without := append(hookSettingNames(), "DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED")
 	config := receiverClientConfig{
 		Script: script, CLI: cli, Private: private, Broker: brokerURL, Person: cookiePerson,
 		APIToken: apiToken, RegistrarToken: registrarToken, PodEnrollment: podEnrollment,
@@ -610,6 +610,7 @@ func (f *receiverFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Header = r.Header.Clone()
+	req.Header.Del("Accept-Encoding")
 	response, err := receiverProxyClient.Do(req)
 	if err != nil {
 		http.Error(w, "proxy upstream failed", 502)

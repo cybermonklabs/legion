@@ -51,7 +51,9 @@ func byAgent(op model.EditOp) tornWrite {
 
 func tearWords() tornWrite { return onPage(splitBlock(1, " sky"), writeParagraph(2, "Between.")) }
 
-func deleteBlockAt(at int) tornWrite { return onPage(cutBlock(at, new(*pmdoc.Node))) }
+func deleteBlockAt(at int) tornWrite {
+	return func(t *testing.T, d *onePlaceDocument) { d.peerEdits(t, cutBlock(at, new(*pmdoc.Node))) }
+}
 
 func joinHalves(_ *testing.T, tree *pmdoc.Node) {
 	tree.Children[1].Children = append(copyOfNode(tree.Children[1]).Children, tree.Children[2].Children...)
@@ -65,6 +67,16 @@ func moveBackIntoTheList(_ *testing.T, tree *pmdoc.Node) {
 	freshBlockID(item)
 	list.Children = append(list.Children, item)
 	tree.Children = append(copyOfNode(tree).Children[:1], append([]*pmdoc.Node{list}, tree.Children[4:]...)...)
+}
+
+func requireTornAccept(t *testing.T, d *onePlaceDocument, want string) {
+	t.Helper()
+	if err := d.accept(tornBob); err != nil {
+		t.Fatalf("accept the suggestion: %v", err)
+	}
+	if left := drawPlaces(liveTree(t, d.service, d.artifactID), "", ""); left != want {
+		t.Errorf("the accept leaves\n\t%s\nwant\n\t%s", left, want)
+	}
 }
 
 func runTornRows(t *testing.T, rows []tornRow) {
@@ -95,12 +107,7 @@ func runTornRows(t *testing.T, rows []tornRow) {
 				d.requireRefusedAccept(t, tornBob)
 				return
 			}
-			if err := d.accept(tornBob); err != nil {
-				t.Fatalf("accept the suggestion: %v", err)
-			}
-			if left := drawPlaces(liveTree(t, d.service, d.artifactID), "", ""); left != row.accepted {
-				t.Errorf("the accept leaves\n\t%s\nwant\n\t%s", left, row.accepted)
-			}
+			requireTornAccept(t, d, row.accepted)
 		})
 	}
 }
@@ -406,10 +413,8 @@ func TestASettlementEndsWhereAMarkOfTornWordsStandsOnFrontMatter(t *testing.T) {
 	if after := latestVersionNumber(t, d.service, d.artifactID); after <= before {
 		t.Errorf("the settlement of the deleted paragraph left the document at version %d, want one after %d", after, before)
 	}
-	d.require(t, onePlaceWant{drawn: tornWhole.drawn, quote: "blue", names: "block 1"})
-	d.peerEdits(t, changeWords(4, "Tail.", "End."), func(_ *testing.T, tree *pmdoc.Node) { tree.Children[0].Children[0].Marks = nil })
-	d.settle(t)
-	d.require(t, onePlaceWant{drawn: "Intro. | A [blue] | [ sky]. | Other. | End.", quote: "blue sky", names: "block 1"})
+	d.require(t, tornWhole)
+	requireTornAccept(t, d, tornAccepted)
 }
 
 func TestAChangeOfTheRecordAloneIsToldInNoEvent(t *testing.T) {

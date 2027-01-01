@@ -65,6 +65,44 @@ func TestQuoteAnchorWritesServerMark(t *testing.T) {
 	}
 }
 
+func TestBlockRangeAnchorChecksTheIntendedBlockAndOffsets(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Block range", "A ledger moves.\n\n📒 ledger stays.")
+	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	if len(blocks) != 2 || blocks[1].ID == "" {
+		t.Fatalf("expected two named blocks, got %+v", blocks)
+	}
+	second := blocks[1].ID
+	path := "/api/v1/issues/" + issue.Key + "/comments"
+	post := func(id string, from, to int) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]any{
+			"body": "Why this ledger?",
+			"anchor": map[string]any{
+				"artifact":    "spec",
+				"block_range": map[string]any{"block_id": id, "from": from, "to": to, "quote": "ledger"},
+			},
+		}, "alice")
+	}
+	for _, refusal := range []*httptest.ResponseRecorder{post(second, 2, 8), post("removed-block", 3, 9)} {
+		if code, _ := testserver.RefusalOf(t, refusal); refusal.Code != http.StatusConflict || code != "ANCHOR_ORPHANED" {
+			t.Errorf("stale block range: status=%d body=%s", refusal.Code, refusal.Body.String())
+		}
+	}
+	created := post(second, 3, 9)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("exact block range: status=%d body=%s", created.Code, created.Body.String())
+	}
+	comment := apitest.DecodeBody[model.Comment](t, created)
+	if comment.Anchor == nil || comment.Anchor.BlockID == nil || *comment.Anchor.BlockID != second || comment.Anchor.Quote != "ledger" {
+		t.Fatalf("anchor %+v did not name the second block's ledger", comment.Anchor)
+	}
+	comments := apitest.DecodeBody[[]model.Comment](t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
+	if len(comments) != 1 || comments[0].ID != comment.ID {
+		t.Fatalf("saved comments = %+v, want only the identified quote", comments)
+	}
+}
+
 func TestMarkAnchorVerifiesBrowserMark(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -552,6 +590,9 @@ func TestSuggestionAcceptRefusals(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST"+string(rune('A'+index)), "A refused accept", test.spec)
 			if test.browser != "" {
 				apitest.WriteBrowserDocument(t, documentService, issue.PrimaryArtifactID, test.browser)
+				if err := documentService.SettleDocument(context.Background(), issue.PrimaryArtifactID); err != nil {
+					t.Fatalf("settle what the browser wrote: %v", err)
+				}
 			}
 			before, err := documentService.Text(context.Background(), issue.PrimaryArtifactID)
 			if err != nil {
@@ -612,10 +653,13 @@ func TestMarkAnchorMissingAfterWaitIs409(t *testing.T) {
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Missing browser mark", "The quick brown fox")
 
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
-		"body":   "why",
-		"anchor": map[string]any{"artifact": "spec", "mark_id": "ghost"},
-	}, "alice")
+	send := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+			"body":   "why",
+			"anchor": map[string]any{"artifact": "spec", "mark_id": "late"},
+		}, "alice", "a-mark-not-saved-yet")
+	}
+	created := send()
 	if created.Code != http.StatusConflict || !strings.Contains(created.Body.String(), `"code":"ANCHOR_MISSING"`) {
 		t.Fatalf("record missing browser mark: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -625,6 +669,16 @@ func TestMarkAnchorMissingAfterWaitIs409(t *testing.T) {
 	}
 	if comments != 0 {
 		t.Fatalf("missing browser mark recorded %d comments", comments)
+	}
+
+	apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
+		Kind: docs.MarkComment,
+		ID:   "late",
+		By:   model.Actor{Kind: "user", ID: "alice"},
+	}, "quick")
+	repeated := send()
+	if repeated.Code != http.StatusCreated || apitest.Replayed(repeated) {
+		t.Fatalf("the same request under the same key once the mark is saved: status=%d replayed=%v body=%s", repeated.Code, apitest.Replayed(repeated), repeated.Body.String())
 	}
 }
 

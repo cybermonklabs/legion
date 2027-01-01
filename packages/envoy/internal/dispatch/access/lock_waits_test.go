@@ -67,6 +67,7 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 func TestAChangeOfKindNeverWritesARowItDidNotLock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	storetest.TurnRowSecurityOn(t, database)
 	const member = "first-sign-in@example.test"
 	err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		_, err := SetMemberKind(t.Context(), &signInBeforeTheRead{Tx: tx, signIn: func() {

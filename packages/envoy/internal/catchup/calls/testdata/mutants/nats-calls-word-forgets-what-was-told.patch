@@ -1,0 +1,16 @@
+# nats-calls-word-forgets-what-was-told: a page tells the session that woke nothing of the copies that its reader was told are missing.
+# package: ./internal/catchup/calls/
+# must fail: TestHandledElsewhereOfEachCopy/it_woke_and_another_one_was_told_that_it_is_missing
+--- a/packages/envoy/internal/catchup/calls/page.go
++++ b/packages/envoy/internal/catchup/calls/page.go
+@@ -232,7 +232,9 @@
+ }
+ 
+ func (b *mailbox) handledElsewhere(entry copies.Entry) string {
+-	return cmp.Or(mailrules.HandledElsewhere(b.numbers, entry.Seq, b.own, entry.IsInput()), native.SessionHandledElsewhereNo)
++	numbers := b.numbers
++	numbers.NotedLost = nil
++	return cmp.Or(mailrules.HandledElsewhere(numbers, entry.Seq, b.own, entry.IsInput()), native.SessionHandledElsewhereNo)
+ }
+ 
+ func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.MailboxNumbers, changed, full bool) {

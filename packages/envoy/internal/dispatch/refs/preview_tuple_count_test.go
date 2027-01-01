@@ -18,7 +18,7 @@ const previewTupleCount = "testdata/preview-tuple-count.sql"
 // :'key', answers the number of tuples graph_edges' tuple arm sorts for an issue: on an issue that
 // tuples of the arm's kinds point at - block links, one of them asserted and then retracted, a
 // lens's and a run's part_of - beside tuples of kinds the arm's filter leaves out - a block's
-// part_of, a comment's mention, a session's part_of - and tuples into another issue, it answers
+// part_of and in_document, a comment's mention, a session's part_of - and tuples into another issue, it answers
 // the number of tuples the test wrote of the arm's kinds into the issue, and the number of rows
 // the scan of graph_tuples under the arm's sort reads in the plan of the view's read of the issue,
 // run.
@@ -53,6 +53,7 @@ func TestThePreviewTupleCountIsTheTuplesTheEdgeReadSorts(t *testing.T) {
 	write(graphstore.KindLens, "11111111-1111-4111-8111-111111111111", graphstore.TuplePartOf, "CORE-1", true, true)
 	write(graphstore.KindInteraction, "22222222-2222-4222-8222-222222222222", graphstore.TuplePartOf, "CORE-1", true, true)
 	write(BlockNodeKind, "CORE/notes#b3", graphstore.TuplePartOf, "CORE-1", true, false)
+	write(BlockNodeKind, "CORE/notes#b3", TupleInDocument, "CORE-1", true, false)
 	write(graphstore.KindComment, "33333333-3333-4333-8333-333333333333", "mentions", "CORE-1", true, false)
 	write(graphstore.KindSession, "session-1", graphstore.TuplePartOf, "CORE-1", true, false)
 	write(BlockNodeKind, "CORE/notes#b1", "mentions", "CORE-2", true, true)

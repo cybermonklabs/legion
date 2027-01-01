@@ -160,9 +160,12 @@ func (f *contentWriteFixture) routes() []contentWriteRoute {
 	insert := func(words string) map[string]any {
 		return map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": words + "."}}}
 	}
-	upload := func(name, prefix string) func(string) map[string]any {
+	upload := func(document model.Artifact, prefix string) func(string) map[string]any {
 		return func(words string) map[string]any {
-			return map[string]any{"name": name, "content": prefix + " " + words + ".\n"}
+			return map[string]any{
+				"name": document.Name, "content": prefix + " " + words + ".\n",
+				"precondition": apitest.UploadBase(f.t, f.handler, document.ID),
+			}
 		}
 	}
 	rebuild := func(words string) map[string]any { return map[string]any{"markdown": "Notes. " + words + ".\n"} }
@@ -178,13 +181,13 @@ func (f *contentWriteFixture) routes() []contentWriteRoute {
 		{name: "an edit batch by a project document's slug", method: http.MethodPost, document: project.ID, stored: http.StatusOK,
 			path: "/api/v1/projects/TEST/artifacts/" + project.Slug + "/edits", body: insert},
 		{name: "an upload over an issue document at /api/v1", method: http.MethodPost, document: notes.ID, stored: http.StatusCreated,
-			path: "/api/v1/issues/" + f.issue + "/artifacts", body: upload("notes.md", "Notes.")},
+			path: "/api/v1/issues/" + f.issue + "/artifacts", body: upload(notes, "Notes.")},
 		{name: "an upload over an issue document at /api/v2", method: http.MethodPost, document: notes.ID, stored: http.StatusCreated,
-			operation: "/api/v2/issues/{key}/artifacts", path: "/api/v2/issues/" + f.issue + "/artifacts", body: upload("notes.md", "Notes.")},
+			operation: "/api/v2/issues/{key}/artifacts", path: "/api/v2/issues/" + f.issue + "/artifacts", body: upload(notes, "Notes.")},
 		{name: "an upload over a project document at /api/v1", method: http.MethodPost, document: project.ID, stored: http.StatusCreated,
-			path: "/api/v1/projects/TEST/artifacts", body: upload("project-notes.md", "Project notes.")},
+			path: "/api/v1/projects/TEST/artifacts", body: upload(project, "Project notes.")},
 		{name: "an upload over a project document at /api/v2", method: http.MethodPost, document: project.ID, stored: http.StatusCreated,
-			operation: "/api/v2/projects/{key}/artifacts", path: "/api/v2/projects/TEST/artifacts", body: upload("project-notes.md", "Project notes.")},
+			operation: "/api/v2/projects/{key}/artifacts", path: "/api/v2/projects/TEST/artifacts", body: upload(project, "Project notes.")},
 		{name: "a rebuild from markdown at /api/v1", method: http.MethodPost, document: notes.ID, stored: http.StatusOK, rebuild: true,
 			path: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: rebuild},
 		{name: "a rebuild from markdown at /api/v2", method: http.MethodPost, document: notes.ID, stored: http.StatusOK, rebuild: true,
@@ -549,7 +552,7 @@ func TestARewriteOfARestoredDocumentsAskStores(t *testing.T) {
 	id := rig.UploadBlock(apitest.RewriteDocument("Wait."))
 	document, _ := rig.BlockDocument(id)
 	markDeletedAndRestored(t, rig.Handler, rig.Database, document, 1)
-	const route = "POST /api/v2/asks/{id}/rewrites"
+	const route = "PUT /api/v2/asks/{id}/rewrite"
 	before := contentWritesUnder(route, document)
 	rig.Rewrite(id)
 	if reason := rig.WaitRewrite(id, model.RewriteRewritten); reason != "" {

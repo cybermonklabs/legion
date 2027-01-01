@@ -208,7 +208,7 @@ func (basis protectedTestEvidence) checkRepository() string {
 }
 
 func (w *TaskWorkflow) protectedTestChecksStand(basis protectedTestEvidence, pull *TaskPull, set *TaskCheckSet) bool {
-	if set == nil || set.Serial != basis.Serial {
+	if set == nil || set.Serial < basis.Serial {
 		return false
 	}
 	facts := w.checkFacts(set)
@@ -216,11 +216,12 @@ func (w *TaskWorkflow) protectedTestChecksStand(basis protectedTestEvidence, pul
 		(facts.checkArtifact != w.verificationArtifact || scope.VerificationVersion != w.verificationVersion) {
 		return false
 	}
-	// The pruning wake does not replace the verdicts. The publication stamp,
-	// current Verification version and exact pull scope must still match.
-	pruning := facts
-	pruning.scopePending = false
-	ids, known := w.taskPullChecks(set, pruning, pull, basis.Delivery.Number)
+	// The pruning wake does not replace the verdicts, and a settle that stopped can
+	// have taken the set's stamp. The current Verification version and exact pull
+	// scope must still match.
+	pruning, stored := facts, *set
+	pruning.scopePending, stored.Current = false, !facts.basisOwed
+	ids, known := w.taskPullChecks(&stored, pruning, pull, basis.Delivery.Number)
 	if !known {
 		return false
 	}
@@ -706,6 +707,11 @@ func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, eviden
 	return changed, nil
 }
 
+// SettleProducerCI starts the one fix of source's work for each required check that failed at the
+// head of its reported open pull request (R7a), unless a merger, checker or retrospective holds that
+// work. A released task keeps a pass as its result, and its team holds no attempt
+// (OpenTask): a check that failed at that result's head still starts the fix, and the release then
+// leaves the fix to the next take, as the open of a task whose team held the fix does.
 func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *TaskAttempt) error {
 	if !PlanTask(source.Definition).ProducesWork() || source.Report == nil || source.Decision != report.TaskPass || !w.Open || source.Delivered ||
 		w.mergerHolds(source) {
@@ -716,8 +722,15 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
 		return nil
 	}
 	pull := w.ReportedPull(source)
-	if pull == nil || pull.State != "open" || source.Report.Commit != pull.Head {
+	if pull == nil || pull.State != "open" || source.Report.Commit != pull.Head || w.retroHolds(source, pull) {
 		return nil
+	}
+	kept := w.keptResult(slot, source)
+	if !source.Current && !kept {
+		original := w.DeliveryPull(source)
+		if original == nil || original.RepositoryID != pull.RepositoryID || original.PullID != pull.PullID {
+			return nil
+		}
 	}
 	set, ids, known := w.producerCIChecks(pull)
 	if !known {
@@ -735,7 +748,36 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
 			return err
 		}
 	}
+	if kept && slot.Attempt != "" {
+		return w.releaseSlot(ctx, tx, slot, "")
+	}
 	return nil
+}
+
+// retroHolds keeps a CI failure from opening a fix while a retrospective runs on the same work and pull.
+func (w *TaskWorkflow) retroHolds(source *TaskAttempt, pull *TaskPull) bool {
+	for i := range w.Attempts {
+		retro := &w.Attempts[i]
+		if !w.HeldRetro(retro) || retro.Report != nil {
+			continue
+		}
+		duty, _ := generatedTaskOf(retro.TaskKey)
+		launch := retro.LatestLaunch()
+		if duty.serves != source.TaskKey || launch == nil || launch.Retired || launch.Session == "" || launch.Placement == nil {
+			continue
+		}
+		place := launch.Placement
+		if place.PullRequest == pull.Number && strings.EqualFold(place.Repository, pull.Repository) &&
+			place.Revision == pull.Head && slices.Contains(retro.Inputs, AttemptInput{Attempt: source.ID}) {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *TaskWorkflow) keptResult(slot *TaskSlot, source *TaskAttempt) bool {
+	result := w.TaskResultAttempt(slot)
+	return slot.Attempt == "" && result != nil && result.ID == source.ID
 }
 
 func (w *TaskWorkflow) producerCIChecks(pull *TaskPull) (*TaskCheckSet, []string, bool) {
@@ -749,6 +791,22 @@ func failedTaskCI(check TaskCheck) bool {
 		check.Reason == model.PassSubjectReasonFail && cicase.Ended(check.CI)
 }
 
+func (w *TaskWorkflow) ciRepairRound(slot *TaskSlot, source *TaskAttempt) (fix, round string) {
+	for _, active := range w.FailureRounds {
+		if !slices.Contains(active.Failed, source.ID) && !slices.ContainsFunc(w.CIFailures, func(previous TaskCIFailure) bool {
+			return previous.Round == active.ID && (previous.Source == source.ID || previous.Fix == source.ID)
+		}) {
+			continue
+		}
+		if pending := w.Attempt(slot.Attempt); pending != nil && pending.Report == nil && pending.FixCheck != "" &&
+			slices.Contains(active.Members, pending.ID) && !slices.Contains(active.Released, pending.ID) {
+			fix = pending.ID
+		}
+		return fix, active.ID
+	}
+	return "", ""
+}
+
 func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *TaskSlot, source *TaskAttempt, pull *TaskPull, check TaskCheck, ci taskCIObservation, serial int64) error {
 	for _, failure := range w.CIFailures {
 		if failure.Head == pull.Head && strings.EqualFold(failure.Repository, pull.Repository) && failure.Check == check.ID &&
@@ -756,22 +814,9 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 			return nil
 		}
 	}
-	var fix, round string
-	for _, active := range w.FailureRounds {
-		if !slices.Contains(active.Failed, source.ID) && !slices.ContainsFunc(w.CIFailures, func(previous TaskCIFailure) bool {
-			return previous.Round == active.ID && (previous.Source == source.ID || previous.Fix == source.ID)
-		}) {
-			continue
-		}
-		round = active.ID
-		if pending := w.Attempt(slot.Attempt); pending != nil && pending.Report == nil && pending.FixCheck != "" &&
-			slices.Contains(active.Members, pending.ID) && !slices.Contains(active.Released, pending.ID) {
-			fix = pending.ID
-		}
-		break
-	}
+	fix, round := w.ciRepairRound(slot, source)
 	if fix == "" {
-		if !source.Current {
+		if !source.Current && !w.keptResult(slot, source) {
 			return nil
 		}
 		task := w.PlanTask(slot.ID)

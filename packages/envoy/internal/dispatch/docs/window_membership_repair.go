@@ -99,7 +99,7 @@ func (s *Service) ReconcileWindowMembership(ctx context.Context, state *WindowMe
 			case err != nil:
 				s.log().Warn("dispatch: window membership repair left an owner owed", "kind", kind, "id", id, "error", LoggedError(err))
 			case !settled:
-				s.log().Info("dispatch: window membership repair waits for an owner's index or settlement", "kind", kind, "id", id)
+				s.log().Info("dispatch: window membership repair waits for an owner's index, settlement or open room", "kind", kind, "id", id)
 			}
 			progress = progress || settled
 			state.after[at] = id
@@ -145,16 +145,15 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 	if err != nil {
 		return false, err
 	}
-	tx := source.tx
-	defer tx.Rollback(ctx)
+	defer func() { _ = source.tx.Rollback(ctx) }()
 	settle := func() (bool, error) {
-		if err := refs.SettleWindowMembership(ctx, tx, "document", id); err != nil {
+		if err := refs.SettleWindowMembership(ctx, source.tx, "document", id); err != nil {
 			return false, err
 		}
 		if s.overtaken(id, source.schema) {
 			return false, nil
 		}
-		return true, tx.Commit(ctx)
+		return true, source.tx.Commit(ctx)
 	}
 	if source.windowless {
 		return settle()
@@ -165,13 +164,13 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 	refuse := func(cause error) (bool, error) {
 		var reason lastingRefusal
 		errors.As(cause, &reason)
-		if err := refs.RefuseWindowMembership(ctx, tx, "document", id, reason.Error()); err != nil {
+		if err := refs.RefuseWindowMembership(ctx, source.tx, "document", id, reason.Error()); err != nil {
 			return false, err
 		}
 		if s.overtaken(id, source.schema) {
 			return false, nil
 		}
-		if err := tx.Commit(ctx); err != nil {
+		if err := source.tx.Commit(ctx); err != nil {
 			return false, err
 		}
 		return false, cause
@@ -185,13 +184,13 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		if !source.readable {
 			return refuse(errors.Join(refusedLoad, source.readErr))
 		}
-		if err := oweDocumentIndex(ctx, tx, id, s.markingRule); err != nil {
+		if err := oweDocumentIndex(ctx, source.tx, id, s.markingRule); err != nil {
 			return false, err
 		}
 		if stray {
 			return refuse(refusedLiveText)
 		}
-		return false, tx.Commit(ctx)
+		return false, source.tx.Commit(ctx)
 	}
 	switch {
 	case !source.known && len(source.rows) == 0:
@@ -203,7 +202,7 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 	case cause != nil:
 		return refuse(cause)
 	}
-	if err := refs.WriteDocumentWindows(ctx, tx, id, source.text.markdown, source.text.blocks); err != nil {
+	if stands, err := s.writeSourceWindows(ctx, &source, id, refs.WindowMembershipSettings); err != nil || !stands {
 		return false, err
 	}
 	return settle()

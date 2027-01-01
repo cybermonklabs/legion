@@ -1,6 +1,7 @@
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { notifyManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
+import { inboxKey } from "../../api/queries";
 import {
   type RetryableMutation,
   type SubmitGuard,
@@ -80,6 +81,7 @@ interface Presses {
   fading?: boolean;
   held?: HeldPress | undefined;
   readonly heard: Set<() => void>;
+  readonly refused: Map<string, { readonly version: string | null }>;
   run?: Run | undefined;
   sent?:
     | {
@@ -124,7 +126,7 @@ function isSameAct(first: Act, second: Act): boolean {
 function pressesIn(queryClient: QueryClient): Presses {
   const known = pressesOf.get(queryClient);
   if (known !== undefined) return known;
-  const presses: Presses = { heard: new Set() };
+  const presses: Presses = { heard: new Set(), refused: new Map() };
   pressesOf.set(queryClient, presses);
   const note = (act: Act): void => {
     const { run } = presses;
@@ -205,17 +207,46 @@ export function useNotedPresses(): void {
   }, [queryClient]);
 }
 
-export function useHeldPress(item: string): HeldPress | undefined {
-  const presses = pressesIn(useQueryClient());
-  const listen = useMemo(
+function useHeard(presses: Presses): (heard: () => void) => () => void {
+  return useMemo(
     () => (heard: () => void) => {
       presses.heard.add(heard);
       return () => presses.heard.delete(heard);
     },
     [presses]
   );
-  const held = useSyncExternalStore(listen, () => presses.held);
+}
+
+export function useHeldPress(item: string): HeldPress | undefined {
+  const presses = pressesIn(useQueryClient());
+  const held = useSyncExternalStore(useHeard(presses), () => presses.held);
   return held?.item === item ? held : undefined;
+}
+
+export function useRefusedVersion(item: string): string | null | undefined {
+  const presses = pressesIn(useQueryClient());
+  return useSyncExternalStore(useHeard(presses), () => presses.refused.get(item)?.version);
+}
+
+export function readAfterRefusal(
+  queryClient: QueryClient,
+  item: string,
+  version: string | null
+): void {
+  const presses = pressesIn(queryClient);
+  const refusal = { version };
+  presses.refused.set(item, refusal);
+  for (const heard of presses.heard) heard();
+  void Promise.allSettled([
+    queryClient.invalidateQueries({ queryKey: ["ask-thread", item] }),
+    queryClient.invalidateQueries({ queryKey: inboxKey }),
+  ]).then(() =>
+    notifyManager.schedule(() => {
+      if (presses.refused.get(item) !== refusal) return;
+      presses.refused.delete(item);
+      for (const heard of presses.heard) heard();
+    })
+  );
 }
 
 function useItemPresses(item: string, held = false, version?: string | null, documents?: string) {

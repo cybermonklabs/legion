@@ -22,7 +22,7 @@ func (s *Server) ReadEventNames(ctx context.Context, viewer model.Viewer, events
 			cuts = append(cuts, cut)
 		}
 	}
-	sessions, unnamed := core.SessionsBesideAuthors(cuts)
+	sessions, unnamed := core.SessionsNamedIn(cuts)
 	names, unread := s.ReadablePosts(ctx, viewer, cuts)
 	return sessions, names, errors.Join(append(failures, unnamed, unread)...)
 }

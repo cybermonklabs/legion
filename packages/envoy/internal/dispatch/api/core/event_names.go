@@ -78,7 +78,7 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 	if err != nil {
 		return err
 	}
-	named, err := SessionsBesideAuthors(cuts)
+	named, err := SessionsNamedIn(cuts)
 	if err != nil {
 		return err
 	}
@@ -86,7 +86,10 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 	if err != nil {
 		return err
 	}
-	names.SeesSession = func(session string) bool { return sessions[session] }
+	hides := AgentsHiddenFrom(viewer, sessions)
+	names.SeesSession = func(session string) bool {
+		return !hides(contracts.DispatchWorkflowActor{Kind: "session", ID: session})
+	}
 	seesEveryProject := s.EventSeesUnknownReplySource(ctx, viewer)
 	for _, cut := range cuts {
 		if err := cut.apply(viewer, seesEveryProject, names); err != nil {
@@ -96,7 +99,8 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 	return nil
 }
 
-func SessionsBesideAuthors(cuts []EventCut) ([]string, error) {
+// SessionsNamedIn lists the agents that the events of cuts name beside their authors, and those that gave the reason of a failure.
+func SessionsNamedIn(cuts []EventCut) ([]string, error) {
 	named := map[string]bool{}
 	for _, cut := range cuts {
 		if _, err := frameprojects.HideSessions(cut.event.Type, maps.Clone(cut.payload), func(string) bool { return true }, func(session string) bool {
@@ -104,6 +108,9 @@ func SessionsBesideAuthors(cuts []EventCut) ([]string, error) {
 			return true
 		}, func(string, string) bool { return true }); err != nil {
 			return nil, fmt.Errorf("read the agents that event %d names: %w", cut.event.ID, err)
+		}
+		if session := cut.gaveReason(); session != "" {
+			named[session] = true
 		}
 	}
 	return slices.Collect(maps.Keys(named)), nil
@@ -130,8 +137,9 @@ func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, nam
 	if err != nil {
 		return err
 	}
-	answeredHidden, recounted := cut.hideAnswered(names.Answered), cut.recountAttempt(names.Attempts, seesEveryProject)
-	if answeredHidden || recounted || resultsHidden || sessionsHidden {
+	answeredHidden, reasonHidden := cut.hideAnswered(names.Answered), cut.hideReason(names.seesSession)
+	recounted := cut.recountAttempt(names.Attempts, seesEveryProject)
+	if answeredHidden || reasonHidden || recounted || resultsHidden || sessionsHidden {
 		if shown, err = contracts.EncodeInStoredOrder(cut.stored, cut.payload); err != nil {
 			return err
 		}
@@ -146,6 +154,30 @@ func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, nam
 	}
 	cut.event.Payload = json.RawMessage(shown)
 	return nil
+}
+
+// gaveReason is the session that said in the event of a direct message why its delivery failed. It need not be the one that the
+// delivery names: another agent that took its place reports for it. The event of an attempt that a retry replaced names the one that
+// tried again, but its reason is Dispatch's own.
+func (cut EventCut) gaveReason() (session string) {
+	if cut.event.Type != model.MessageDeliveryEvent.Type() || cut.event.IssueKey != nil || cut.event.Actor.Kind != "session" {
+		return ""
+	}
+	switch cut.text("error") {
+	case "", UntriedReplacedText, PossiblySentReplacedText:
+		return ""
+	}
+	return cut.event.Actor.ID
+}
+
+func (cut EventCut) hideReason(seesSession func(string) bool) bool {
+	session := cut.gaveReason()
+	if session == "" || seesSession(session) {
+		return false
+	}
+	reason, _ := json.Marshal(contracts.HiddenDeliveryCause)
+	cut.payload["error"] = reason
+	return true
 }
 
 func (cut EventCut) hideResults(sees func(project string) bool, results map[string]string) (bool, error) {

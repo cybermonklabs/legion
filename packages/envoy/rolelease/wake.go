@@ -49,7 +49,7 @@ const roleWakePrefix = "legion.wake.role."
 func NudgeFor(f Facts, mail []Unread, public Public, key []byte) *Nudge {
 	held := f.Held()
 	i := slices.IndexFunc(mail, func(u Unread) bool {
-		return u.Placed && (held.Holder == nil || holderSees(u.Mentions, *held.Holder, public) != No)
+		return u.Placed && u.Login.Fulfillable() && (held.Holder == nil || holderSees(u.Mentions, *held.Holder, public) != No)
 	})
 	if i < 0 {
 		return nil

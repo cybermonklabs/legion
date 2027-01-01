@@ -92,7 +92,7 @@ func BeginImport(ctx context.Context, pool *store.Pool, wait time.Duration, snap
 }
 
 // BeginImportAtOnce is BeginImport with no settings, on a connection of pool that is free at once
-// (store.Pool.ImportSnapshotAtOnce).
+// (store.Pool.ImportSnapshotAtOnce), for the second connection of a search by meaning.
 func BeginImportAtOnce(ctx, acquireCtx context.Context, pool *store.Pool, snapshot string) (pgx.Tx, error) {
 	cut, atCut := CutFrom(ctx)
 	if !atCut {

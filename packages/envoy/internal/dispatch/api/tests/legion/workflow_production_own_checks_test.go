@@ -4,6 +4,8 @@ package legion_test
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -122,6 +125,164 @@ func TestVerifiedTaskCloseRequiresTheArchitectsPassOnABuildContainingTheMerge(t 
 				t.Fatalf("the result on the build containing the merge lacks the architect's evidence: %+v", result)
 			}
 			requireVerifiedCloseOnce(t, close)
+		})
+	}
+}
+
+func TestFixedExperimentGroupsCloseAfterTheArchitectChecksTheDelivery(t *testing.T) {
+	t.Parallel()
+	for _, group := range []string{"default", "owner-alone"} {
+		t.Run(group, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewTaskSettlementFixture(t)
+			work := nextChangeWork{head: apitest.TaskWorkflowHead, merge: apitest.MergeCommit, pull: apitest.SettlementPull}
+			openNextChangePulls(t, f, work)
+			closing := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+			apitest.PublishGatedSteps(t, f.Handler, closing.Project, []string{model.GatedStepCriteria})
+			const verification = ":::check{#k1 when=\"after_merge\"}\nThe deployed build answers GET /healthz with HTTP 200.\n:::\n"
+			closing.ApproveVerification(t, verification)
+			architect := f.Worker(t, "session-architect")
+			apitest.WantStatus(t, "register the issue architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+				map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+			implement := map[string]any{"id": "implementer", "role": "implementer", "type": "implementation"}
+			tasks := []map[string]any{implement}
+			accepts := "implementer"
+			implementer := architect
+			if group == "default" {
+				implementer = f.Worker(t, "session-implementer")
+				tasks = append(tasks, map[string]any{"id": "reviewer", "role": "reviewer", "type": "review", "needs": []string{"implementer"}, "attests": []string{"implementer"}})
+				accepts = "reviewer"
+			} else {
+				implement["agent"] = "owner"
+			}
+			tasks = append(tasks, map[string]any{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{accepts}})
+			planPath := "/plans/" + uuid.NewString()
+			put := func(definitions []map[string]any) *httptest.ResponseRecorder {
+				t.Helper()
+				return f.Call(t, http.MethodPut, planPath, f.Daemon, map[string]any{
+					"source": "default", "generation": 1, "plan_group": group, "tasks": definitions,
+				})
+			}
+			selected := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select the fixed experiment plan", put(tasks), http.StatusOK))
+			if selected.PlanGroup != group || len(selected.Tasks) != len(tasks) {
+				t.Fatalf("Dispatch selected the wrong fixed plan: %+v", selected)
+			}
+			finish := func(task string, worker testserver.TourCaller, facts report.Facts) string {
+				t.Helper()
+				attempt := f.Take(t, task, f.Team)
+				f.ReportFor(t, attempt, work.confirm(t, f, attempt, worker, work.head), worker, facts)
+				return attempt
+			}
+			implemented := finish("implementer", implementer, work.published("The change is ready"))
+			if group == "default" {
+				finish("reviewer", f.Worker(t, "session-reviewer"), report.Facts{Summary: "Independent review", Verdict: "pass", Commit: work.head, Body: "{}"})
+			}
+			finish("acceptance", architect, report.Facts{Summary: "Accepted the change", Verdict: "pass", Commit: work.head})
+			settleRounds(t, f.Settler, f.Issue.Key)
+			merger := nextChangeMergerOf(t, f.Workflow(t), "implementer")
+			mergeAttempt := testserver.TakeGeneratedRolesTask(t, f, merger)
+			mergeWorker := f.Worker(t, "session-merger")
+			mergeBinding := work.confirm(t, f, mergeAttempt, mergeWorker, work.head)
+			work.merged(t, f)
+			f.ReportFor(t, mergeAttempt, mergeBinding, mergeWorker, report.Facts{Summary: "Merged the accepted change", Commit: work.head,
+				PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: work.pull, MergeCommit: work.merge}})
+			merged := f.Workflow(t)
+			if attempt := apitest.TaskAttemptIn(t, merged, implemented); !attempt.Delivered {
+				t.Fatalf("the fixed plan did not deliver its accepted work: %+v", attempt)
+			}
+			for _, slot := range merged.Tasks {
+				if slot.Serves != nil && slot.Ready && slot.Role != "merger" {
+					attempt := testserver.TakeGeneratedRolesTask(t, f, slot)
+					worker := f.Worker(t, "session-after-merge-"+slot.Role)
+					binding := work.confirm(t, f, attempt, worker, work.head)
+					if slot.Role == "retro" {
+						f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Reviewed how the plan ran"})
+					}
+				}
+			}
+			read := func() string {
+				t.Helper()
+				now := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the fixed plan and launches",
+					f.Call(t, http.MethodGet, "/workflow", closing.Daemon, nil), http.StatusOK))
+				if now.TaskWorkflow == nil || !reflect.DeepEqual(now.Plan, &selected) {
+					t.Fatalf("the selected fixed plan changed: got %+v, want %+v", now.Plan, selected)
+				}
+				for _, attempt := range now.Attempts {
+					for _, launch := range attempt.Launches {
+						if attempt.Definition.Role == "tester" || strings.HasPrefix(attempt.TaskKey, "generated/production/") {
+							t.Fatalf("the fixed plan launched a tester after merge: task %s, attempt %s, launch %d", attempt.TaskKey, attempt.ID, launch.Number)
+						}
+					}
+				}
+				var count int
+				var launches string
+				if err := f.Database.Pool.QueryRow(t.Context(), `select count(*),
+					coalesce(jsonb_agg(to_jsonb(l) order by l.run_id, l.launch), '[]')::text
+					from workflow_run_launches l where l.issue_key = $1`, f.Issue.Key).Scan(&count, &launches); err != nil {
+					t.Fatal(err)
+				}
+				if count != len(tasks)+2 {
+					t.Fatalf("want the fixed plan's %d launches and its merger and retro, got %d", len(tasks), count)
+				}
+				for _, slot := range now.Tasks {
+					if slot.Role == "tester" || strings.HasPrefix(slot.Key, "generated/production/") {
+						t.Fatalf("the fixed plan exposed a tester after merge: %+v", slot)
+					}
+				}
+				return launches
+			}
+			before := read()
+			requireSameLaunches := func(stage string) {
+				t.Helper()
+				if after := read(); before != after {
+					t.Fatalf("%s changed launches from %v to %v", stage, before, after)
+				}
+			}
+			added := append(slices.Clone(tasks), map[string]any{"id": "check-delivery", "role": "tester", "needs": []string{"acceptance"},
+				"text": "Run the deployed health check."})
+			apitest.ExpectRefusal(t, "add a task for the deployed check", put(added), http.StatusBadRequest, apicode.PlanInput.Name(), "allows only the default work task's text to change")
+			requireSameLaunches("refusing the check task")
+			testserver.WantCloseRefused(t, closing.Close(t, closing.Daemon, uuid.NewString(), closing.Revision(t)), apicode.CloseCheckPending, "k1")
+
+			deployed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/healthz" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("X-Build-Revision", apitest.IntegrationCommit)
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(deployed.Close)
+			health, err := deployed.Client().Get(deployed.URL + "/healthz")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := health.Body.Close(); err != nil {
+				t.Fatal(err)
+			}
+			revision := health.Header.Get("X-Build-Revision")
+			if health.StatusCode != http.StatusOK || revision == "" {
+				t.Fatalf("the deployed health check did not pass at a known revision: status %s, revision %q", health.Status, revision)
+			}
+			apitest.SeedExec(t, f.Database, "the deployed build contains the protected merge", `insert into commit_holds
+				(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`,
+				apitest.SettlementRepo, apitest.IntegrationCommit, work.merge)
+			serveVerificationCommit(f, revision, func(w http.ResponseWriter, _ *http.Request) {
+				core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
+			})
+			result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the architect's direct pass",
+				f.Call(t, http.MethodPost, "/results", architect, apitest.ResultBody("k1", "pass", revision,
+					map[string]any{"role": "", "run": "GET /healthz", "observed": health.Status})), http.StatusCreated)).Result
+			if result.ID == "" || result.Role != "architect" || result.Session != architect.Token || result.Verdict != "pass" ||
+				result.CheckBlockID != "k1" || result.CheckVersion != 1 || result.CommitSHA != apitest.IntegrationCommit {
+				t.Fatalf("Dispatch lost the architect's direct result on the deployed build: %+v", result)
+			}
+			requireSameLaunches("recording the direct pass")
+			requireVerifiedCloseOnce(t, closing)
+			if mark := closing.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
+				t.Fatalf("Dispatch did not persist a verified close: %+v", mark)
+			}
+			requireSameLaunches("verified close")
 		})
 	}
 }

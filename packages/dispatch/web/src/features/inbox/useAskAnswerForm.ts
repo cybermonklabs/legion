@@ -2,7 +2,6 @@ import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-q
 import {
   type Dispatch,
   type FormEvent,
-  type ReactNode,
   type RefObject,
   type SetStateAction,
   useCallback,
@@ -15,7 +14,7 @@ import {
 } from "react";
 
 import { ApiError, answerAskRequest, api, isSpecFormRefusal } from "../../api/client";
-import { inboxKey, inboxThreadsKey, whoAmIQuery } from "../../api/queries";
+import { inboxThreadsKey, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { holdReadThrough, readWithinBound } from "../../api/read-bound";
 import type {
@@ -29,10 +28,17 @@ import type {
 } from "../../api/types";
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
+import {
+  askSendReadKey,
+  useInboxAskForm,
+  useInboxSendHold,
+} from "../../components/list-pane/own-send-landing";
 import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
+import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
-import { compareTimestamps } from "../../lib/timestamps";
+import { ownWords } from "../../lib/own-words";
+import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { type DraftUpload, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { mayChangeAnswer } from "../ask-body/answer-change";
@@ -43,8 +49,6 @@ import {
   type SharedDraft,
   sharedDraftKey,
 } from "../conversation/MentionField";
-import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
-import { resetTextareaHistory } from "../conversation/textarea-history";
 import {
   type FormRefusalPress,
   keptOfVersions,
@@ -63,8 +67,9 @@ import {
   useFormRefusalFocusOwed,
   useRefusalSurface,
 } from "../doc/form-refusals";
+import type { PlainHeadlineReads } from "../refs/plain-text";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
-import { ownWords } from "../threads/quote-reply";
+import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "../writes/draft-store";
 import type { WriteFailure } from "../writes/keyed-write";
 import { takeAwayRefused } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
@@ -75,6 +80,7 @@ import {
   keptAnswerPick,
   keptAnswerText,
   standsAsSent,
+  versionItNamed,
 } from "./answer-ask";
 import { markAnswerChange, recordChangeEnd } from "./answer-changes";
 import {
@@ -102,7 +108,6 @@ import { formPlaceAtPress } from "./answer-form-press";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { clarificationSubject, keptClarificationText } from "./clarification-write";
-import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "./draft-store";
 import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
 import { drawnVersions } from "./held-press-words";
 import { readInboxAfterSend } from "./inbox-read-back";
@@ -112,18 +117,21 @@ import {
   type OutstandingAnswerWrite,
   useOutstandingAnswerWrite,
 } from "./outstanding-answers";
-import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-landing";
 import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { clearReplyDraft, useReplyDraftSelected } from "./reply-drafts";
-import { type AskSubmitGuard, useAskSubmitGuard } from "./second-press";
+import {
+  type AskSubmitGuard,
+  readAfterRefusal,
+  useAskSubmitGuard,
+  useRefusedVersion,
+} from "./second-press";
 import { useAskThreadRead } from "./useAskThreadRead";
-import { heldForVersion, type VersionsRead } from "./version-hold";
+import { editedAfter, heldForVersion, type VersionsRead } from "./version-hold";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
-  drawsRequest?: boolean;
   findingsSend?: string;
   getAskThread: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
@@ -209,7 +217,7 @@ export interface AskAnswerForm {
   readonly approveRefusal: string | null;
   readonly questionBackOut: boolean;
   readonly questionLabel: () => string;
-  readonly questionReads: ReactNode;
+  readonly questionReads: PlainHeadlineReads;
   readonly reasonFieldShownBefore: { current: boolean };
   readonly reasonRequired: boolean;
   readonly requiresReason: (label: string) => boolean;
@@ -278,7 +286,6 @@ function changeAnswerWords(): AnswerWords {
 
 export function useAskAnswerForm({
   ask,
-  drawsRequest = false,
   findingsSend,
   getAskThread,
   initialThread,
@@ -310,7 +317,6 @@ export function useAskAnswerForm({
   const justAnsweredByReader = useRef(false);
 
   const [askChanged, setAskChanged] = useState(false);
-  const [movedRead, setMovedRead] = useState<"reading" | "read" | "missed">("read");
   const [changing, setChanging] = useState(false);
   const [cancelled, setCancelled] = useState(false);
   const [backLanded, setBackLanded] = useState(false);
@@ -367,24 +373,16 @@ export function useAskAnswerForm({
     initialThreadUpdatedAt,
   });
   const threadAsk = threadQuery.data?.ask;
-  const readsThread = askChanged && !drawsRequest;
-  const threadBehind =
-    threadAsk !== undefined &&
-    ask.edited_at !== null &&
-    (threadAsk.edited_at === null || compareTimestamps(ask.edited_at, threadAsk.edited_at) > 0);
   const displayedAsk =
-    threadAsk !== undefined && ((readsThread && !threadBehind) || threadAsk.state !== "open")
+    threadAsk !== undefined &&
+    (threadAsk.state !== "open" || editedAfter(threadAsk.edited_at, ask.edited_at))
       ? threadAsk
       : ask;
-  const askedNow =
-    askChanged && movedRead !== "missed" && !threadBehind
-      ? (threadAsk ?? displayedAsk)
-      : displayedAsk;
+  const refusedVersion = useRefusedVersion(ask.id);
   const versionHold =
-    movedRead === "reading"
+    refusedVersion !== undefined && refusedVersion === displayedAsk.edited_at
       ? QUESTION_CHANGED
-      : (heldForVersion(askedNow.approval, versionsRead) ??
-        heldForVersion(ask.approval, versionsRead));
+      : heldForVersion(displayedAsk.approval, versionsRead);
   const versions = formRefusalVersionsOf(displayedAsk);
   const submitGuard = useAskSubmitGuard(
     ask.id,
@@ -419,32 +417,14 @@ export function useAskAnswerForm({
     recordChangeEnd(ask.id, press);
     markAnswerChange(ask.id, mark, false);
   };
-  const readAgain = (askId: string, { code }: ApiError, holdsAnswer: boolean) => {
-    const asked = Date.now();
-    const threadKey = ["ask-thread", askId];
-    const threadRead = queryClient
-      .invalidateQueries({ queryKey: threadKey })
-      .then(() => (queryClient.getQueryState(threadKey)?.dataUpdatedAt ?? 0) >= asked);
-    if (code !== "ASK_EDITED") return;
-    const listRead = queryClient.invalidateQueries({ queryKey: inboxKey }).then(() => {
-      const lists = queryClient.getQueryCache().findAll({ queryKey: inboxKey });
-      if (lists.some(({ state }) => state.errorUpdatedAt >= asked)) return "missed";
-      return lists.some(({ state }) => state.dataUpdatedAt >= asked) ? "read" : "none";
-    });
-    if (!holdsAnswer) return;
-    setMovedRead("reading");
-    const readAfter = (next: "read" | "missed") =>
-      setMovedRead((now) => (now === "reading" || next === "missed" ? next : now));
-    void threadRead.then((landed) => landed && readAfter("read"));
-    void listRead.then((list) => list !== "none" && readAfter(list));
-    void Promise.all([threadRead, listRead]).then(
-      ([landed, list]) => !landed && list === "none" && readAfter("missed")
-    );
+  const readAgain = (askId: string, { code }: ApiError, sent: string | null) => {
+    if (code === "ASK_EDITED") readAfterRefusal(queryClient, askId, sent);
+    else void queryClient.invalidateQueries({ queryKey: ["ask-thread", askId] });
   };
   const readAgainAfter = (error: Error, press: AnswerPress, focus: WritePress): void => {
     if (!asksToReadAgain(error)) return;
     settlePress(press.at);
-    readAgain(press.ask.id, error, press.ask.id === ask.id);
+    readAgain(press.ask.id, error, press.input.expected_edited_at ?? null);
     if (press.ask.id !== ask.id) return;
     if (error.code === "ASK_EDITED") {
       setAskChanged(true);
@@ -475,9 +455,12 @@ export function useAskAnswerForm({
         versions,
       });
       if (!asksToReadAgain(error)) return;
-      const answersThis = answersThisQuestion(writes.requestOf(row)?.body, displayedAsk);
-      if (error.code === "ASK_EDITED" && answersThis) setAskChanged(true);
-      if (writes.once(row, "for its refusal")) readAgain(ask.id, error, answersThis);
+      const body = writes.requestOf(row)?.body;
+      if (error.code === "ASK_EDITED" && answersThisQuestion(body, displayedAsk))
+        setAskChanged(true);
+      if (writes.once(row, "for its refusal")) {
+        readAgain(ask.id, error, versionItNamed(body, displayedAsk));
+      }
     },
     onKeptSuccess: (updatedAsk, write, { body }) => {
       const at = pressOfKeptRetry(queryClient, write.id, refusalSurface, write.about);

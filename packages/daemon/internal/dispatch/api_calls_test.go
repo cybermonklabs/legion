@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -149,9 +150,10 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"UploadArtifact": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return errorOf(c.UploadArtifact(ctx, callIssue, "notes.md", "# Notes"))
+			return errorOf(c.UploadArtifact(ctx, callIssue, "notes.md", "# Notes", "key"))
 		},
-		routes: []string{"POST /api/v2/issues/{key}/artifacts"},
+		refusals: keyedRefusals,
+		routes:   []string{"POST /api/v2/issues/{key}/artifacts"},
 	},
 	"Approval": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -510,8 +512,9 @@ var documentedCalls = map[string]documentedCall{
 			}
 			return errorOf(c.SubmitRunReportBody(ctx, callIssue, callUUID, "key", body))
 		},
-		refusals: slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound, dispatch.IdempotencyAnswerNotKept}),
-		routes:   []string{"PUT /api/v2/issues/{key}/runs/{run}/reports"},
+		dropsAnswer: true,
+		refusals:    slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound, dispatch.IdempotencyAnswerNotKept}),
+		routes:      []string{"PUT /api/v2/issues/{key}/runs/{run}/reports"},
 	},
 	"ApplyRunReport": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -542,9 +545,20 @@ var documentedCalls = map[string]documentedCall{
 		answer: map[string]any{"task_wait.id": "wait"},
 		routes: []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}"},
 	},
+	"DeclareTaskWaitBody": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			body, err := json.Marshal(map[string]any{"task_wait": sampled[report.TaskWaitDeclaration](d, "TaskWaitDeclaration")})
+			if err != nil {
+				return err
+			}
+			return errorOf(c.DeclareTaskWaitBody(ctx, callIssue, "wait", body))
+		},
+		dropsAnswer: true,
+		routes:      []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}"},
+	},
 	"EndTaskWait": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
-			return errorOf(c.EndTaskWait(ctx, callIssue, "wait", sampled[report.TaskWaitProof](d, "TaskWaitProof")))
+			return errorOf(c.EndTaskWait(ctx, callIssue, "wait", sampled[report.TaskWaitEnd](d, "TaskWaitEnd")))
 		},
 		answer: map[string]any{"task_wait.id": "wait"},
 		routes: []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement"},
@@ -756,7 +770,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"AskV2 resolution",
 			"AskAnswerWithTrees id",
 			"AttemptLaunch agent_key binding_id placement report_write_route result role_type scope_ended_at session",
-			"AttemptPlanTask agent attests block_id child_issue dependency_inputs fixes_defect merges model needs pull_request qualified_needs repository role text type workspace",
+			"AttemptPlanTaskWithTrees agent attests block_id child_issue dependency_inputs fixes_defect merges model needs pull_request qualified_needs repository role text type workspace",
 			"ExternalLink kind",
 			"IssueCloseState close_sequence",
 			"IssueListItemV2 cancelled_close_seq rank_revision",
@@ -766,7 +780,9 @@ var fieldExceptions = map[exception]map[string][]string{
 			"LaunchEnd binding_id",
 			"OpeningGitHubReference kind",
 			"PlanRecord attempts plan_group text_edit_base_version",
+			"PlanRecordWithTrees attempts plan_group text_edit_base_version",
 			"PlanTask agent attests block_id child_issue dependency_inputs fixes_defect merges model pull_request qualified_needs repository role text type workspace",
+			"PlanTaskWithTrees agent attests block_id child_issue dependency_inputs fixes_defect merges model pull_request qualified_needs repository role text type workspace",
 			"PreparedPullCheckResult prepared_placement_supported pull",
 			"ProjectV2 default_repository",
 			"TaskCheck ci_case",
@@ -1085,10 +1101,6 @@ func TestEachCallMatchesDispatchsDocument(t *testing.T) {
 	named.check(t)
 }
 
-type roundTripper func(*http.Request) *http.Response
-
-func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }
-
 type documentedServer struct {
 	t        *testing.T
 	document *apiDocument
@@ -1121,7 +1133,7 @@ func (s *documentedServer) settle() {
 
 func (s *documentedServer) send(served, refused int) (requests int, err error) {
 	s.filled = false
-	client := dispatch.New("http://dispatch", 1, roundTripper(func(r *http.Request) *http.Response {
+	client := dispatch.New("http://dispatch", 1, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		requests++
 		s.settle()
 		w := httptest.NewRecorder()
@@ -1131,7 +1143,7 @@ func (s *documentedServer) send(served, refused int) (requests int, err error) {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.WriteString(`{"code": "NO_ROUTE", "error": "no route for ` + r.Method + " " + r.URL.Path + `"}`)
 		}
-		return w.Result()
+		return w.Result(), nil
 	}))
 	dispatch.ObserveWire(client, func(sent any) ([]byte, error) {
 		s.body = reflect.TypeOf(sent)

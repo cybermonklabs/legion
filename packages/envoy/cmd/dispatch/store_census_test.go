@@ -75,7 +75,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	sessions := readSessionInventory(t, ctx, databaseURL)
 	before.Cmd.Process.Signal(os.Interrupt)
 	testwait.Receive(t, "the older build to exit after SIGINT", before.Exited)
-	requireTheSizingBeforeTheMigration(t, databaseURL)
+	requireTheOlderBuildsRoleNodes(t, ctx, censusConnect(t, ctx, databaseURL))
 
 	now := startDispatchProcessWith(t, databaseURL, dispatchOptions{
 		NATSURL: natsURL, SkipProvision: true, SigningKey: censusSigningKey,
@@ -1033,53 +1033,6 @@ func requireTheOlderAndThisBuildsRoles(t *testing.T, report []kindCensus) {
 		if rows != 2 || nodes != 2 {
 			t.Errorf("the final census compared %d %s row(s) and %d node(s), want 2 of each: %s from the older build and %s from this build",
 				rows, want.kind, nodes, want.older, want.current)
-		}
-	}
-}
-
-func requireTheSizingBeforeTheMigration(t *testing.T, databaseURL string) {
-	t.Helper()
-	ctx := context.Background()
-	var history bool
-	conn := censusConnect(t, ctx, databaseURL)
-	if err := conn.QueryRow(ctx, `select to_regclass('document_block_history') is not null`).Scan(&history); err != nil {
-		t.Fatalf("read whether the older build holds document_block_history: %v", err)
-	}
-	storePresent := false
-	if history {
-		requireTheOlderBuildsRoleNodes(t, ctx, conn)
-		versions, err := store.CheckVersions(ctx, databaseURL)
-		if err != nil {
-			t.Fatalf("read the older build's applied migrations: %v", err)
-		}
-		storePresent = len(versions.Pending) == 0
-	}
-	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), databaseURL, "census", "--store", "--sizing")
-	t.Logf("census --store --sizing before the handoff (document_block_history held=%t, every migration of this build applied before the census=%t):\n%s", history, storePresent, out)
-	if !history {
-		if want := "census: the database holds no view document_block_history"; code != 2 || !strings.HasPrefix(out, want) {
-			t.Fatalf("census --store --sizing exited %d over a database with no document_block_history and printed %q, want 2 and %q", code, out, want)
-		}
-		return
-	}
-	if code != 0 {
-		t.Fatalf("census --store --sizing exited %d over an older build's database that holds document_block_history, want 0", code)
-	}
-	lines := []string{
-		"census: sizing tuples-a-write kind=block_parent_moved ",
-		"census: sizing table name=graph_nodes altered=",
-	}
-	printed := out + "\n"
-	if storePresent {
-		lines = append(lines, "census: sizing ok\ncensus: store ok\n")
-		requireCensusLine(t, printed, "role", true)
-		requireCensusLine(t, printed, "page", true)
-	} else {
-		lines = append(lines, "census: store absent (", "census: store absent, sizing ok\n")
-	}
-	for _, line := range lines {
-		if !strings.Contains(printed, line) {
-			t.Errorf("census --store --sizing before the handoff printed no line %q", line)
 		}
 	}
 }

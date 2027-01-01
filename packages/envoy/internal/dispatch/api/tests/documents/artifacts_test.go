@@ -920,11 +920,25 @@ func TestConcurrentUploadsUnderOneNameAndItsSlugLeaveNoReferenceNamingTwo(t *tes
 				}()
 			}
 			close(start)
+			stored := 0
 			for range uploads {
 				response := apitest.AwaitResponse(t, responses)
-				if response.Code != http.StatusCreated {
-					t.Fatalf("concurrent upload: status=%d body=%s, want 201", response.Code, response.Body.String())
+				if response.Code == http.StatusCreated {
+					stored++
+					continue
 				}
+				if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "PRECONDITION_REQUIRED" {
+					t.Fatalf("concurrent upload: status=%d body=%s, want 201 or the 400 PRECONDITION_REQUIRED of one that names no version", response.Code, response.Body.String())
+				}
+			}
+			var created int
+			if err := database.Pool.QueryRow(context.Background(), `
+				select count(*) from artifacts where coalesce(issue_key, project_key) = $1 and slug like 'plan-md%'
+			`, ownerKey).Scan(&created); err != nil {
+				t.Fatalf("count the artifacts the uploads created: %v", err)
+			}
+			if stored == 0 || stored != created {
+				t.Fatalf("%d of the %d uploads were stored and created %d artifacts, want at least one stored, and each to create its own", stored, uploads, created)
 			}
 
 			rows, err := database.Pool.Query(context.Background(), `

@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
@@ -124,7 +124,6 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 		EnvoyURL:              DriveListener(t, "["+strings.Join(sessions, ",")+"]", interests),
 		MergeWindowRepos:      windowRepos,
 		MergeWindowQueueCaps:  windowCaps,
-		DashboardAssets:       HoldingSourceMap(apitest.DriveSourceMap),
 		CiStamps:              StampedCIStamps{},
 	})
 	world.Rows = GetRowsOf(ServedRoutes(world.Rig.Served))
@@ -405,7 +404,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 		map[string]any{"body": `{"plan":"handed on"}`}, http.StatusCreated)
 	w.Values["handoff"] = IdOf(t, "handoff", handoff)
 	if published := apitest.PutRoleHoldersAs(t, w.Rig.Handler, issue.Key, map[string]any{
-		"holders": []apiMoveIssues.IssueRoleHolderForTest{{Role: "implementer", Session: session}}, "actor": daemonActor,
+		"holders": []apiissues.IssueRoleHolderForTest{{Role: "implementer", Session: session}}, "actor": daemonActor,
 	}); published.Code != http.StatusOK {
 		t.Fatalf("publish the drive issue's role holders: status=%d body=%s", published.Code, published.Body.String())
 	}
@@ -603,6 +602,17 @@ func (w *DriveWorld) SeedWrites(t *testing.T) {
 		returning id::text
 	`, author)
 	w.Values["going"] = going
+	w.SeedAgentTask(t, apitest.DriveSession)
+	w.Values["taskSession"] = apitest.DriveSession
+}
+
+// SeedAgentTask gives a session a launch of a new issue's task, whose text it has not read.
+func (w *DriveWorld) SeedAgentTask(t *testing.T, session string) {
+	t.Helper()
+	issue := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v2/issues", map[string]any{
+		"project": apitest.DriveProject, "title": "A worker's task for " + session, "force": true,
+	}, http.StatusCreated))
+	SeedAgentTask(t, taskReportReadRig(t, w.Rig, issue.Key).RouteTour, issue, session)
 }
 
 func (w *DriveWorld) staleRoster(t *testing.T) {

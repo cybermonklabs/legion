@@ -22,10 +22,12 @@ import (
 // server is.
 type Hub struct{ Namespace, StatefulSet, Service string }
 
+var errOtherServers = errors.New("declares other servers than when the comparison began. Run it again")
+
 func (h Hub) servers(ctx context.Context, client kubernetes.Interface) (names []string, gap string, err error) {
-	held, err := client.AppsV1().StatefulSets(h.Namespace).Get(ctx, h.StatefulSet, metav1.GetOptions{})
+	held, err := kubeclient.StatefulSet(ctx, client, h.Namespace, h.StatefulSet)
 	if err != nil {
-		return nil, "", fmt.Errorf("the StatefulSet %s/%s: %w", h.Namespace, h.StatefulSet, kubeclient.WithoutAddress(err))
+		return nil, "", err
 	}
 	first, count := kubeclient.DeclaredRange(held)
 	return kubeclient.DeclaredServers(h.StatefulSet, first, count), statusGap(held), nil
@@ -67,31 +69,44 @@ func (h Hub) monitored(ctx context.Context, client kubernetes.Interface, names [
 	return servers, nil
 }
 
-func (h Hub) compare(ctx context.Context, client kubernetes.Interface, port int) (digest string, err error) {
+func (h Hub) compare(ctx context.Context, client kubernetes.Interface, port int, stores []natscensus.Store) (digest string, err error) {
 	names, _, err := h.servers(ctx, client)
 	if err != nil {
 		return "", err
 	}
-	return natsproof.Compare(ctx, natsproof.Hub{
+	reads, end := context.WithCancel(ctx)
+	defer end()
+	var declared []natscensus.MonitoredServer
+	return natsproof.Compare(reads, natsproof.Hub{
 		Servers: names,
-		File: func(ctx context.Context) ([]byte, error) {
+		File: func(context.Context) ([]byte, error) {
 			file, err := hubfile.Now(ctx, client, h.Namespace, h.StatefulSet)
 			return []byte(file.AuthConf), err
 		},
 		Read: func(ctx context.Context) ([]natscensus.ServerAccounts, error) {
-			_, gap, err := h.servers(ctx, client)
+			now, gap, err := h.servers(ctx, client)
 			if err != nil {
 				return nil, err
+			}
+			if !slices.Equal(now, names) {
+				end()
+				return nil, fmt.Errorf("the StatefulSet %s/%s %w", h.Namespace, h.StatefulSet, errOtherServers)
 			}
 			servers, err := h.monitored(ctx, client, names, port)
 			if err != nil {
 				return nil, err
 			}
+			declared = servers[:len(names)]
 			read, err := natscensus.ReadMonitoredAccounts(ctx, servers, 0)
 			if gap != "" {
 				err = errors.Join(err, fmt.Errorf("%w: the StatefulSet %s/%s: %s", natscensus.ErrPartial, h.Namespace, h.StatefulSet, gap))
 			}
 			return read, err
+		},
+	}, natsproof.Look{
+		Stores: stores,
+		Read: func(ctx context.Context) ([]natscensus.JSZ, error) {
+			return natscensus.ReadMonitoredStores(ctx, declared, 0)
 		},
 	})
 }

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/verify"
-	"github.com/sjawhar/envoy/topology"
 )
 
 var layoutSteps = []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment}
@@ -189,30 +188,17 @@ func compareSnapshotStack(index int, stack snapshotStack) (refusals, reports []s
 	return refusals, reports
 }
 
-const stepEdgeMachine = "example-edge"
-
-var (
-	contextInfoRow = natslayout.ContextService{
-		Subject:  "$JS.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1",
-		Local:    "$JS.envoyctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1",
-		Response: natslayout.Response{Type: topology.ResponseSingleton},
-	}
-	contextResetRow = natslayout.ContextService{
-		Subject:  "$JS.API.CONSUMER.RESET.KV_envoy_context_records.ctx-epoch-1",
-		Local:    "$JS.envoyctx.API.CONSUMER.RESET.KV_envoy_context_records.ctx-epoch-1",
-		Response: natslayout.Response{Type: topology.ResponseSingleton},
-	}
-	contextFlowFirstRow  = natslayout.ContextService{Subject: "$JS.FC.KV_envoy_context_records.>", Local: "$JS.FC.KV_envoy_context_records.>", Response: natslayout.Response{Type: topology.ResponseSingleton}}
-	contextFlowSecondRow = natslayout.ContextService{Subject: "$JS.FC.*.*.KV_envoy_context_records.>", Local: "$JS.FC.*.*.KV_envoy_context_records.>", Response: natslayout.Response{Type: topology.ResponseSingleton}}
-	contextStreamRow     = natslayout.ContextStream{Subject: "envoyctx.deliver.>"}
+const (
+	stepEdgeMachine    = "example-edge"
+	outcomesStream     = "KV_envoy_role_outcomes"
+	outcomesInfo       = "$JS.API.CONSUMER.INFO.KV_envoy_role_outcomes.outcomes-1"
+	outcomesReset      = "$JS.API.CONSUMER.RESET.KV_envoy_role_outcomes.outcomes-1"
+	outcomesFlowFirst  = "$JS.FC.KV_envoy_role_outcomes.>"
+	outcomesFlowSecond = "$JS.FC.*.*.KV_envoy_role_outcomes.>"
 )
 
-func contextInputs() natslayout.Inputs {
-	return natslayout.Inputs{
-		EdgeMachines:          []string{stepEdgeMachine},
-		ContextSourceServices: []natslayout.ContextService{contextInfoRow, contextResetRow, contextFlowFirstRow, contextFlowSecondRow},
-		ContextSourceStreams:  []natslayout.ContextStream{contextStreamRow},
-	}
+func edgeInputs() natslayout.Inputs {
+	return natslayout.Inputs{EdgeMachines: []string{stepEdgeMachine}}
 }
 
 func catchupInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
@@ -220,7 +206,7 @@ func catchupInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
 	in := productionInputs(t, edgeMachines)
 	for _, family := range []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness"} {
 		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{
-			Call: family, Target: bus.Stream, Response: topology.ResponseSingleton,
+			Call: family, Target: bus.Stream, Response: natslayout.ResponseSingleton,
 		})
 		in.CatchupStreamSubjects[bus.Stream] = append(in.CatchupStreamSubjects[bus.Stream], family)
 	}
@@ -251,7 +237,7 @@ func layoutStreamImport(t *testing.T, l *natslayout.Layout, to, from, subject st
 	importer.StreamImports = append(importer.StreamImports, natslayout.StreamImport{Subject: subject, From: from, Local: local})
 }
 
-func layoutServiceImport(t *testing.T, l *natslayout.Layout, to, from, subject, alias string) {
+func layoutServiceImport(t *testing.T, l *natslayout.Layout, to, from, subject string) {
 	t.Helper()
 	exporter := layoutAccount(t, l, from)
 	if i := slices.IndexFunc(exporter.ServiceExports, func(e natslayout.ServiceExport) bool { return e.Subject == subject }); i >= 0 {
@@ -260,7 +246,7 @@ func layoutServiceImport(t *testing.T, l *natslayout.Layout, to, from, subject, 
 		exporter.ServiceExports = append(exporter.ServiceExports, natslayout.ServiceExport{Subject: subject, To: []string{to}})
 	}
 	importer := layoutAccount(t, l, to)
-	importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: subject, From: from, Alias: alias})
+	importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: subject, From: from})
 }
 
 func deliveryInputsOf(l natslayout.Layout) core.DeliveryInputs {

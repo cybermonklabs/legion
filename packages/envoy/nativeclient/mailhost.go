@@ -159,7 +159,7 @@ func once[T any](m *ownMail, take func(T)) func(T) {
 func (m *ownMail) newsOf(n *mailSave) SessionNews {
 	news := SessionNews{
 		FollowsGone: n.gone, ListWasAsked: n.listWasAsked, ListAskIsOver: n.listAskIsOver, ProjectRecord: n.projectRecord,
-		TakenOff: noticesOf(n.takenOff), TakenOn: noticesOf(n.takenOn),
+		TakenOff: noticesOf(n.takenOff), TakenOn: noticesOf(n.takenOn), Replaced: slices.Clone(n.replaced), LeftOut: n.leavesOut,
 	}
 	newest := newestAnswers(n.answered)
 	for _, a := range n.answered {

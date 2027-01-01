@@ -121,8 +121,6 @@ func sweepDPoPProofs(ctx context.Context, pool *store.Pool) error {
 }
 
 func deleteUnlistedRecipients(ctx context.Context, pool *store.Pool) {
-	// A write's recipients answer reads the mark and the rows only when an Idempotency-Key replays
-	// it, and a key answers for IdempotencyKeyTTL from its row, which is made before its write.
 	var deleted int64
 	if err := core.RunSweep(ctx, "unlisted recipients", func() (err error) {
 		cut := false

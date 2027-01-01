@@ -76,7 +76,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 				t.Errorf("the answers read of %s lists %+v (%v), want none: the copy under %s is %s's", joined, others, err, form, session)
 			}
 
-			rows, err := f.database.Pool.Query(t.Context(), answerswindow.SessionsQuery, f.now.Add(-answerswindow.Length))
+			rows, err := f.database.Pool.Query(t.Context(), answerswindow.SessionsQuery("event_delivery"), f.now.Add(-answerswindow.Length))
 			if err != nil {
 				t.Fatalf("read the answers window's sessions: %v", err)
 			}

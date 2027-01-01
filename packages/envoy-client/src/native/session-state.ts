@@ -17,8 +17,11 @@ import type {
 } from "@legion/contracts/envoy-native";
 import type { CallBound } from "./call-bound";
 import type { Follows, ListCall, ListMoment } from "./follows";
+import type { GivenAgain } from "./given-again";
 import type { HostWord, SessionNotice } from "./host";
-import { type Mailbox, type ReadCall, type ReadReason, type ReceiptCall, TRY_MS } from "./mailbox";
+import type { ListRow } from "./list-row";
+import { type ReadCall, type ReadReason, TRY_MS } from "./mailbox";
+import { type Mailboxes, type ReceiptOfAll, storeOf } from "./other-mailboxes";
 import type { Row } from "./row";
 import { type Elsewheres, elsewhereUntil, type Naming } from "./session-elsewhere";
 import type { SessionNews, TopicChange } from "./session-news";
@@ -28,7 +31,19 @@ import { type Pace, sent } from "./session-waits";
 import type { SessionWatch, WatchNotice } from "./session-watch";
 
 export type SessionItem =
-  | { readonly kind: "message"; readonly mail: SessionMailCopy; readonly envelope: Envelope }
+  | {
+      readonly kind: "message";
+      readonly mail: SessionMailCopy;
+      readonly envelope: Envelope;
+      /** The replaced session in whose mailbox the message lay. */
+      readonly from?: string;
+      /** Another session has handled the message, or may have. */
+      readonly handledElsewhere?: "yes" | "maybe";
+      /** An operator gives the message again, or a server brought it late, and when, in milliseconds since 1970. Both stand
+       * together. The host shows it once for each pair of `message_id` and `givenAt`, although it can know the id. */
+      readonly givenAgain?: true;
+      readonly givenAt?: number;
+    }
   | {
       readonly kind: "unreadable";
       readonly messageId: string;
@@ -38,13 +53,22 @@ export type SessionItem =
     }
   | { readonly kind: "gap"; readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
+interface SignInRefused {
+  readonly kind: "sign-in-refused";
+  readonly differs?: "projects" | "access" | "identity";
+}
+
 export type SessionMailNotice =
   | SessionNotice
   | WatchNotice
   | { readonly kind: "last-handled"; readonly messageId: string }
   | { readonly kind: "call-unfit"; readonly call: "list" | "mail" | "receipt" | "refuse" }
-  | { readonly kind: "sign-in-refused"; readonly differs?: "projects" | "access" | "identity" }
-  | { readonly kind: "project-gone"; readonly project: string };
+  | SignInRefused
+  | { readonly kind: "project-gone"; readonly project: string }
+  /** No connection opens while the sign-in gives this reason for naming no path. It is asked again. */
+  | { readonly kind: "path-unknown"; readonly reason: string }
+  /** The session's mail is on the old path, and this object opens no connection any more. None of the changes had an answer here. */
+  | { readonly kind: "old-path"; readonly changes: readonly TopicChange[] };
 
 export type SessionRequest =
   | {
@@ -54,7 +78,7 @@ export type SessionRequest =
         | Omit<SessionListEnd, "request_id">;
     }
   | { readonly verb: "mail"; readonly request: Omit<SessionMailRequest, "request_id"> }
-  | { readonly verb: "receipt"; readonly request: Omit<SessionReceiptRequest, "request_id"> }
+  | { readonly verb: "receipt"; readonly request: ReceiptRequest }
   | { readonly verb: "refuse"; readonly request: Omit<SessionRefuseRequest, "request_id"> };
 
 export type SessionAnswer = SessionCallAnswer<
@@ -66,6 +90,7 @@ export interface HeartbeatFence {
   readonly list: ListMoment;
   readonly receipts: number;
   readonly pages: number;
+  readonly words: number;
   readonly sentAt: number;
 }
 
@@ -77,11 +102,13 @@ export type SessionEvent =
         | "down"
         | "rights-ended"
         | "no-rights"
+        | "old-path"
         | "beat"
         | "presence-ended"
         | "roles-ended"
         | "signed-in-again";
     }
+  | SignInRefused
   | {
       readonly kind: "live";
       readonly own: boolean;
@@ -100,6 +127,7 @@ export type SessionEvent =
   | { readonly kind: "capabilities"; readonly capabilities: readonly string[] }
   | { readonly kind: "word"; readonly call: number; readonly word: HostWord }
   | { readonly kind: "failure"; readonly call: number; readonly error: unknown }
+  | { readonly kind: "path-unknown"; readonly reason: string }
   | { readonly kind: "changes"; readonly changes: readonly TopicChange[] }
   | { readonly kind: "whole"; readonly words: readonly TopicChange[] | "not-known" }
   | { readonly kind: "whole-failed" }
@@ -107,13 +135,10 @@ export type SessionEvent =
   | {
       readonly kind: "heartbeat";
       readonly fence: HeartbeatFence;
-      readonly mail?: HeartbeatMail;
+      readonly mail?: HeartbeatMail | undefined;
     }
-  | {
-      readonly kind: "close" | "end";
-      readonly withinMs: number;
-      readonly awaitsRoles?: true;
-    };
+  | { readonly kind: "close"; readonly withinMs: number }
+  | { readonly kind: "end"; readonly withinMs: number; readonly isReplaced?: boolean };
 
 export type SessionAct =
   | { readonly kind: "call"; readonly call: number; readonly request: SessionRequest }
@@ -134,26 +159,47 @@ export type SessionAct =
 
 export type Queued =
   | {
+      /** @internal The name of the mailbox in which the copy lies (`boxOfCopy`). */
       readonly store: string;
       readonly mail: SessionMailCopy;
       readonly item: Exclude<SessionItem, { kind: "gap" }>;
+      readonly isOnlyLive?: true;
     }
   | { readonly gap: SessionMailPageGap; readonly followsSlept?: true };
+
+export type ReceiptRequest = Omit<SessionReceiptRequest, "request_id">;
 
 export type Attempt = {
   readonly call: number;
   readonly pages: number;
+  readonly words: number;
   readonly isRepeated?: true;
 } & (
   | { readonly kind: "list"; readonly list: ListCall }
   | { readonly kind: "mail"; readonly read: ReadCall }
   | {
       readonly kind: "receipt";
-      readonly request: Omit<SessionReceiptRequest, "request_id"> & ReceiptCall;
+      readonly request: ReceiptRequest & ReceiptOfAll;
     }
   | { readonly kind: "refuse"; readonly messageId: string; readonly store: string }
   | { readonly kind: "end"; readonly listId: string }
 );
+
+/** @internal What this connection knows of a record that has no room for a further gap. */
+export interface FullRecord {
+  /** @internal The newest call when a refusal said so. One read goes for the gaps after it. */
+  readonly readAfter?: number;
+  /** @internal The gaps that flagged pages have brought, with the mailbox and the log of the newest. */
+  readonly page?: {
+    readonly mailbox_id: string;
+    readonly log_id: string;
+    readonly gaps: ReadonlySet<string>;
+  };
+}
+
+/** @internal The gaps of a flagged page go alone until an ordinary page comes, or another mailbox than that of the page is `present`. */
+export const withoutFullPage = ({ page, ...full }: FullRecord, present?: string): FullRecord =>
+  page !== undefined && page.mailbox_id === present ? { ...full, page } : full;
 
 export type Lane = "list" | "mail" | "receipt" | "end";
 
@@ -162,7 +208,7 @@ interface PastTry {
   readonly until: number;
 }
 
-export interface Session {
+export interface Session extends Mailboxes {
   readonly name: string;
   readonly capabilities: readonly string[];
   readonly limits: { readonly hostCalls: number };
@@ -170,9 +216,9 @@ export interface Session {
   readonly barred: boolean;
   readonly version: number;
   readonly follows: Follows;
-  readonly mailbox: Mailbox;
-  readonly awaitsHandled?: true;
+  readonly awaitsHandled?: true | undefined;
   readonly row: Row<Queued>;
+  readonly again: GivenAgain;
   readonly refusals: Refusals;
   readonly calls: number;
   readonly bound: CallBound;
@@ -185,24 +231,32 @@ export interface Session {
   readonly nothingMissingAt: ReadonlyMap<string, number>;
   readonly receipts: number;
   readonly lastHandledTold: boolean;
-  readonly atHost: bigint;
+  /** @internal For each session whose mailbox is read, the highest number there of a message that the host has had. */
+  readonly atHost: ReadonlyMap<string, bigint>;
   readonly counters: {
     readonly live: number;
     readonly page: number;
     readonly dropped: number;
     readonly reads: Readonly<Partial<Record<ReadReason, number>>>;
   };
-  readonly movedAt?: number;
-  readonly hostPause?: number;
+  readonly movedAt?: number | undefined;
+  readonly hostPause?: number | undefined;
   /** @internal When the host last put off each message. One whose five seconds are over leaves with the next put-off. */
   readonly putAside: ReadonlyMap<string, number>;
-  readonly gapDemand?: number;
-  readonly unknownSince?: number;
-  readonly offSince?: number;
-  readonly whole?: { readonly until?: number };
-  readonly saving?: { readonly id: number; readonly until?: number };
-  readonly changeSince: ReadonlyMap<string, number>;
-  readonly mailHeldSince?: number;
+  /** @internal The furthest place of each session that the pages of a mailbox have reached in this program, the mailbox with the newest page
+   * last. */
+  readonly furthest: ReadonlyMap<string, ReadonlyMap<string, bigint>>;
+  readonly gapDemand?: number | undefined;
+  readonly full: FullRecord;
+  /** @internal A sign-in of this connection is stored. */
+  readonly hasSignedIn?: true | undefined;
+  readonly unknownSince?: number | undefined;
+  readonly offSince?: number | undefined;
+  readonly whole?: { readonly until?: number } | undefined;
+  readonly saving?: { readonly id: number; readonly until?: number } | undefined;
+  /** @internal A change that the session starts with gets its time with the first event. */
+  readonly changeSince: ReadonlyMap<string, number | undefined>;
+  readonly mailHeldSince?: number | undefined;
   readonly watched: SessionWatch;
   readonly quietBeats: number;
   readonly unfit: ReadonlySet<SessionRequest["verb"]>;
@@ -215,16 +269,7 @@ export interface Session {
    * once the recovery is stored, and holds back every list but one that the mail waits for.
    */
   readonly lost: { readonly tries: number; readonly pace?: Pace };
-  /**
-   * @internal The answered lists in a row that named removals in `saved`, the newest notice of them, and the topics whose
-   * removal a `stored` has left standing. Their pause holds back a list that goes for newer notices or for such a topic alone.
-   */
-  readonly confirming: {
-    readonly tries: number;
-    readonly newest: number;
-    readonly again?: ReadonlySet<string>;
-    readonly pace?: Pace;
-  };
+  readonly listRow: ListRow;
   readonly end?: {
     readonly forever: boolean;
     readonly last: number;
@@ -232,8 +277,11 @@ export interface Session {
     readonly sent: boolean;
     readonly answered: boolean;
     readonly presence: boolean;
-    readonly awaitsRoles?: boolean;
-    readonly listId?: string;
+    /** @internal Every end waits first for the event `roles-ended`. */
+    readonly awaitsRoles: boolean;
+    /** @internal The end of a replaced session waits for no open call: what the host has not handled goes to the next one. */
+    readonly awaitsHost: boolean;
+    readonly listId?: string | undefined;
   };
   readonly ready: boolean;
 }
@@ -258,18 +306,20 @@ export function later(turn: Turn, at: number | undefined): void {
   if (at !== undefined && at > turn.now) turn.due.push(at);
 }
 
+type SentWith = "call" | "pages" | "words";
+
 export function send(
   turn: Turn,
   request: SessionRequest,
   attempt:
-    | Omit<Extract<Attempt, { kind: "list" }>, "call" | "pages">
-    | Omit<Extract<Attempt, { kind: "mail" }>, "call" | "pages">
-    | Omit<Extract<Attempt, { kind: "receipt" }>, "call" | "pages">
-    | Omit<Extract<Attempt, { kind: "refuse" }>, "call" | "pages">
-    | Omit<Extract<Attempt, { kind: "end" }>, "call" | "pages">
+    | Omit<Extract<Attempt, { kind: "list" }>, SentWith>
+    | Omit<Extract<Attempt, { kind: "mail" }>, SentWith>
+    | Omit<Extract<Attempt, { kind: "receipt" }>, SentWith>
+    | Omit<Extract<Attempt, { kind: "refuse" }>, SentWith>
+    | Omit<Extract<Attempt, { kind: "end" }>, SentWith>
 ): number {
   const call = turn.state.calls + 1;
-  const { mailbox } = turn.state;
+  const { mailbox, others } = turn.state;
   const attempts = turn.state.attempts.map((open) =>
     open.kind === attempt.kind &&
     (attempt.kind !== "refuse" || (open.kind === "refuse" && open.messageId === attempt.messageId))
@@ -278,7 +328,7 @@ export function send(
   );
   update(turn, {
     calls: call,
-    attempts: [...attempts, { ...attempt, call, pages: mailbox.pages }],
+    attempts: [...attempts, { ...attempt, call, pages: mailbox.pages, words: others.words }],
   });
   turn.acts.push({ kind: "call", call, request });
   return call;
@@ -308,7 +358,7 @@ export function drop(turn: Turn, call: number): void {
 
 export function namingOf(attempt: Attempt): Naming | undefined {
   const { kind } = attempt;
-  if (kind === "refuse") return { kind, store: attempt.store };
+  if (kind === "refuse") return { kind, store: storeOf(attempt.store) };
   const { mailbox_id: store = undefined } =
     kind === "receipt" ? attempt.request : kind === "mail" ? attempt.read : {};
   return store === undefined || kind === "list" || kind === "end" ? undefined : { kind, store };

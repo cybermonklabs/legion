@@ -205,7 +205,7 @@ export function KeptDraftOffers({
         <DraftOffer
           body={offered.draft.body}
           drop={{ label: "Discard my draft", press: onDropOffered }}
-          lead={`You wrote this draft${offered.kind === undefined || offered.kind === kind ? "" : ` as ${KIND_WORDS[offered.kind]},`} for other words: “${offered.anchor.quote}”. It is kept here:`}
+          lead={`You wrote this draft${offered.kind === undefined || offered.kind === kind ? "" : ` as ${KIND_WORDS[offered.kind]},`} ${offered.anchor === undefined ? "on a saved version" : `for other words: “${offered.anchor.quote}”`}. It is kept here:`}
           left={left}
           note={offered.note}
           replacement={offered.draft.replacement}

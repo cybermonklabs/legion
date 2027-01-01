@@ -256,7 +256,7 @@ func (r *workerAloneRig) seedOutbox() {
 }
 
 func (r *workerAloneRig) checkOutbox() {
-	r.waitSQL(`select count(*) = $2 from events where id = any($1::bigint[]) and published_at is not null`, r.outboxIDs, len(r.outboxIDs))
+	r.waitSQL(`select count(*) = $2 from event_delivery where id = any($1::bigint[]) and published_at is not null`, r.outboxIDs, len(r.outboxIDs))
 	r.waitSQL(`select exists (select from outbox_role_undelivered_notes n join messages m on m.id = n.message_id
 		where n.event_id = $1 and n.role = 'reviewer' and n.posted_at is not null and m.issue_key = 'ACME-1'
 		and m.body like '%reviewer%' and m.body like '%issue.created%')`, r.outboxIDs[0])

@@ -3,41 +3,39 @@ package embedqueue
 import (
 	"context"
 	"iter"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type queueItem struct{ kind, id string }
-
 type unrecordedFailure struct {
-	hash         string
 	attempts     int
 	pendingSince time.Time
 	permanent    bool
 }
 
 func (f unrecordedFailure) isOf(row pendingRow) bool {
-	return f.hash == row.contentHash && f.attempts == row.attempts && f.pendingSince.Equal(row.pendingSince)
+	return f.attempts == row.attempts && f.pendingSince.Equal(row.pendingSince)
 }
 
 type unrecordedFailures struct {
 	mu   sync.Mutex
-	kept map[queueItem]unrecordedFailure
+	kept map[pendingKey]unrecordedFailure
 }
 
 func newUnrecordedFailures() *unrecordedFailures {
-	return &unrecordedFailures{kept: map[queueItem]unrecordedFailure{}}
+	return &unrecordedFailures{kept: map[pendingKey]unrecordedFailure{}}
 }
 
 func (u *unrecordedFailures) keep(rows []pendingRow, permanent bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for _, row := range rows {
-		item := queueItem{row.kind, row.id}
-		if u.kept[item].pendingSince.After(row.pendingSince) {
-			continue
-		}
-		u.kept[item] = unrecordedFailure{row.contentHash, row.attempts, row.pendingSince, permanent}
+		u.kept[row.key()] = unrecordedFailure{row.attempts, row.pendingSince, permanent}
 	}
 }
 
@@ -45,20 +43,47 @@ func (u *unrecordedFailures) forget(written iter.Seq[pendingKey]) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for key := range written {
-		if item := (queueItem{key.kind, key.id}); u.kept[item].hash == key.hash {
-			delete(u.kept, item)
-		}
+		delete(u.kept, key)
 	}
+}
+
+const goneFailures = `select v.kind, v.id, v.content_hash
+	from unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash)
+	where not exists (select from embedding_queue q
+		where (q.kind, q.id, q.content_hash) = (v.kind, v.id, v.content_hash))`
+
+func (u *unrecordedFailures) forgetGone(ctx context.Context, db store.Queryer) error {
+	u.mu.Lock()
+	rows := make([]pendingRow, 0, len(u.kept))
+	for key := range u.kept {
+		rows = append(rows, pendingRow{kind: key.kind, id: key.id, contentHash: key.hash})
+	}
+	u.mu.Unlock()
+	if len(rows) == 0 {
+		return nil
+	}
+	kinds, ids, hashes := itemKeys(rows)
+	answer, err := db.Query(ctx, goneFailures, kinds, ids, hashes)
+	if err != nil {
+		return err
+	}
+	gone, err := pgx.CollectRows(answer, func(row pgx.CollectableRow) (key pendingKey, err error) {
+		err = row.Scan(&key.kind, &key.id, &key.hash)
+		return key, err
+	})
+	if err == nil {
+		u.forget(slices.Values(gone))
+	}
+	return err
 }
 
 func (u *unrecordedFailures) split(rows []pendingRow) (permanent, transient, rest []pendingRow) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for _, row := range rows {
-		item := queueItem{row.kind, row.id}
-		switch failure, kept := u.kept[item]; {
+		switch failure, kept := u.kept[row.key()]; {
 		case !kept || !failure.isOf(row):
-			delete(u.kept, item)
+			delete(u.kept, row.key())
 			rest = append(rest, row)
 		case failure.permanent:
 			permanent = append(permanent, row)

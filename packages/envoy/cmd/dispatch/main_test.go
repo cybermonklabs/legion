@@ -44,7 +44,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -663,7 +662,7 @@ func TestRedeliverWebhooksRefusesACredentialInTheGitHubAPIBase(t *testing.T) {
 			code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
 				"DATABASE_URL":             "postgres://dispatch@127.0.0.1:1/nonexistent",
 				"DISPATCH_GITHUB_API_BASE": base,
-			}), &out)
+			}), &out, nil)
 			if code != 2 || !strings.HasPrefix(out.String(), "redeliver-webhooks: DISPATCH_GITHUB_API_BASE cannot be read: ") {
 				t.Fatalf("redeliverWebhooks = %d, %q; want 2 and the refusal by DISPATCH_GITHUB_API_BASE", code, out.String())
 			}
@@ -1852,29 +1851,6 @@ func dispatchCopyRefusal() error {
 	return nil
 }
 
-func TestWriteBlockIDBackfillReportKeepsDocumentStatus(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		label, detail string
-		report        docs.BlockIDBackfill
-		success       bool
-	}{
-		{"skipped", "service stopping", docs.BlockIDBackfill{ArtifactID: "artifact-1", Skipped: "service stopping"}, true},
-		{"error", "persist update", docs.BlockIDBackfill{ArtifactID: "artifact-2", Err: errors.New("persist update")}, false},
-	} {
-		t.Run(row.label, func(t *testing.T) {
-			var out bytes.Buffer
-			if got := writeBlockIDBackfillReport(&out, row.report); got != row.success {
-				t.Errorf("report success = %t, want %t", got, row.success)
-			}
-			fields := strings.Fields(out.String())
-			if len(fields) < 3 || fields[0] != row.report.ArtifactID || fields[1] != row.label || !strings.Contains(out.String(), row.detail) {
-				t.Errorf("report = %q, want %s marked %s with reason %q", out.String(), row.report.ArtifactID, row.label, row.detail)
-			}
-		})
-	}
-}
-
 func requireReportCounts(t *testing.T, output string, want map[string]int) {
 	t.Helper()
 	got := map[string]int{}
@@ -1895,13 +1871,6 @@ func requireReportCounts(t *testing.T, output string, want map[string]int) {
 	if !maps.Equal(got, want) {
 		t.Errorf("report counts = %v, want %v", got, want)
 	}
-}
-
-func TestWriteAnchorBlockBackfillReport(t *testing.T) {
-	t.Parallel()
-	var output bytes.Buffer
-	writeAnchorBlockBackfillReport(&output, docs.AnchorBlockBackfill{Comments: 3, Skipped: 1})
-	requireReportCounts(t, output.String(), map[string]int{"comments": 3, "skipped": 1})
 }
 
 func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {
@@ -2510,7 +2479,7 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAReadRolePermissionDeni
 	if !errors.Is(explained, original) {
 		t.Fatalf("explainMigrateError does not wrap the original error (errors.Is fails)")
 	}
-	for _, want := range []string{"dispatch_reader", "dispatch_app", "dispatch_row_limited", "deployment's bootstrap"} {
+	for _, want := range []string{"dispatch_reader", "dispatch_app", "dispatch_open", "dispatch_row_limited", "deployment's bootstrap"} {
 		if !strings.Contains(explained.Error(), want) {
 			t.Errorf("explainMigrateError(%v) = %v, want it to name %s", original, explained, want)
 		}

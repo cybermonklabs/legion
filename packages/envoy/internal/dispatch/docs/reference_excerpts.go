@@ -582,7 +582,11 @@ func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases 
 			if !marked {
 				marked = s.markStaleExcerpts(ctx)
 			}
-			return s.reconcileExcerptPass(ctx, schedule)
+			next := s.reconcileExcerptPass(ctx, schedule)
+			if retry := s.clock.Now().Add(schedule.retryBase); !marked && (next.IsZero() || retry.Before(next)) {
+				return retry
+			}
+			return next
 		},
 	})
 }
@@ -796,7 +800,7 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	if owner.Retired {
 		return excerptSkipped, nil
 	}
-	latest, err := savedVersionNumber(ctx, tx, document.FromID)
+	latest, err := versions.NewestNumber(ctx, tx, document.FromID)
 	if err != nil {
 		return excerptRecorded, err
 	}

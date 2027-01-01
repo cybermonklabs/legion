@@ -2427,13 +2427,13 @@ func TestInbox_TheSearchWasWrittenForEachFieldOfTheLibrary(t *testing.T) {
 		of     any
 		fields string
 	}{
-		{inbox{}, "mailbox ending limits slept answerGaps online reads listDue sign signRead first items run handing handingIn given restUntil pauses gapHeard saved knownGaps refusals sentAway calls read readAfter readStore readReach readWanted readForOther receipt placeFell sent toldHandled receipts beatAt enteredAt enteredWith pagedAt pagedWith nothingMissing came readsGone oldsPutOff settled finished sentFinished"},
+		{inbox{}, "mailbox others unpaged words isReplaced ending limits slept answerGaps waitsUntil online reads listDue sign signRead first items run handing handingIn given restUntil pauses gapHeard saved knownGaps refusals sentAway calls read readAfter othersAfter readWords receiptWords readStore readReach readWanted readForOther receipt placeFell sent toldHandled receipts beatAt enteredAt enteredWith pagedAt pagedWith readsGone oldsPutOff settled finished sentFinished"},
 		{boxItem{}, "key copy gap fault state old given page slept recordOnly store"},
 		{boxCall{}, "number tries at beat until stale"},
-		{boxRefusal{}, "boxCall store left leftAs seq went reason"},
-		{mailbox{}, "messages session otherStore reading number shown stands reach more isBelow until pastGaps sentMost"},
+		{boxRefusal{}, "boxCall store session left leftAs seq went reason"},
+		{mailbox{}, "messages session otherStore reading number shown stands reach more isBelow until pastGaps sentMost came nothingMissing"},
 		{messages{}, "store log known places began handled hostHad"},
-		{message{}, "end isHad copies"},
+		{message{}, "end isHad isHandedOver copies"},
 		{messageCopy{}, "spot store heardWith isPassed isShown isDoubted isOthers"},
 	} {
 		var has []string
@@ -2459,6 +2459,14 @@ func (w *mailWorld) clone() *mailWorld {
 		k := *old
 		k.copies = slices.Clone(k.copies)
 		r.known[id] = &k
+	}
+	b.others, b.othersAfter = make(map[string]*mailbox, len(w.box.others)), maps.Clone(b.othersAfter)
+	b.unpaged = maps.Clone(b.unpaged)
+	for session, old := range w.box.others {
+		box, copied := *old, *old.messages
+		copied.places, copied.known = slices.Clone(copied.places), r.known
+		box.messages = &copied
+		b.others[session] = &box
 	}
 	b.items = make([]*boxItem, len(w.box.items))
 	for at, old := range w.box.items {
@@ -3018,9 +3026,9 @@ func TestInbox_GP_AGapThatIsWithTheHostIsNotReadAgain(t *testing.T) {
 
 func boxState(b *inbox) string {
 	var s strings.Builder
-	fmt.Fprint(&s, b.online, b.reads, b.listDue, b.sign, b.signRead, b.first, b.pastGaps, b.readStore, b.run, b.handingIn, b.restUntil, b.pauses, b.gapHeard,
+	fmt.Fprint(&s, b.online, b.reads, b.listDue, b.sign, b.signRead, b.first, b.pastGaps, b.readStore, b.run, b.handingIn, b.restUntil, b.waitsUntil, b.pauses, b.gapHeard,
 		b.saved, b.calls, b.read, b.readReach, b.readWanted, b.readForOther, b.receipt, b.sent, b.toldHandled,
-		b.receipts, b.hostHad, b.beatAt, b.nothingMissing, b.sentAway, b.enteredWith, b.pagedWith)
+		b.receipts, b.hostHad, b.beatAt, b.nothingMissing, b.sentAway, b.enteredWith, b.pagedWith, b.words, b.readWords, b.receiptWords, len(b.others), len(b.othersAfter), b.unpaged)
 	if b.readAfter != nil {
 		fmt.Fprint(&s, *b.readAfter)
 	}

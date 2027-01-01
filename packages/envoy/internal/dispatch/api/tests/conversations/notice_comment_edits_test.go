@@ -69,7 +69,7 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 		apitest.SeedExec(t, rig.Database, "give the fixture person read access", `insert into project_access (project_key,principal_kind,principal,added_by)
 		values ('TEST','person',$1,'{"kind":"user","id":"alice"}')`, apitest.MentionBob)
 		delivering := rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/comments", map[string]any{"body": mentions})
-		requireNoticeAnswer(t, delivering, http.StatusCreated, "")
+		apitest.WantStatus(t, "answer", delivering, http.StatusCreated)
 		deliveringID := apitest.DecodeBody[model.Comment](t, delivering).ID
 		for _, query := range []string{
 			`select count(*) from comment_mentions where comment_id=$1`,
@@ -114,7 +114,7 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 				input["artifact_refusal"] = kind.refusal
 			}
 			created := rig.Send(daemon, "", input)
-			requireNoticeAnswer(t, created, http.StatusCreated, "")
+			apitest.WantStatus(t, "answer", created, http.StatusCreated)
 			comment := apitest.DecodeBody[model.Comment](t, created)
 			if comment.Body != kind.stored {
 				t.Fatalf("the notice is stored with %d bytes, want the %d expected ones", len(comment.Body), len(kind.stored))
@@ -134,7 +134,7 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 				tag := ""
 				if route.method == http.MethodPut {
 					read := rig.Serve(rig.caller.Presenting(t, http.MethodGet, path, daemon, nil))
-					requireNoticeAnswer(t, read, http.StatusOK, "")
+					apitest.WantStatus(t, "answer", read, http.StatusOK)
 					tag = read.Header().Get("ETag")
 				}
 				edit := func(request *http.Request) *httptest.ResponseRecorder {
@@ -170,7 +170,7 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 						t.Fatalf("%s: the refused edit changed the comment, its blocks, its history, an event or an audience", refused.name)
 					}
 				}
-				requireNoticeAnswer(t, edit(rig.caller.Presenting(t, route.method, path, daemon, rig.input(shortened))), http.StatusOK, "")
+				apitest.WantStatus(t, "answer", edit(rig.caller.Presenting(t, route.method, path, daemon, rig.input(shortened))), http.StatusOK)
 				requireNoticeEditSource(t, rig, id, shortened)
 			})
 		}
@@ -178,9 +178,9 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 			t.Parallel()
 			rig := newRig(t)
 			path := "/api/v2/comments/" + post(t, rig)
-			requireNoticeAnswer(t, rig.Serve(rig.caller.Presenting(t, http.MethodDelete, path, daemon, nil)), http.StatusOK, "")
+			apitest.WantStatus(t, "answer", rig.Serve(rig.caller.Presenting(t, http.MethodDelete, path, daemon, nil)), http.StatusOK)
 			read := rig.Serve(rig.caller.Presenting(t, http.MethodGet, path, daemon, nil))
-			requireNoticeAnswer(t, read, http.StatusOK, "")
+			apitest.WantStatus(t, "answer", read, http.StatusOK)
 			if stored := apitest.DecodeBody[model.Comment](t, read); stored.DeletedAt == nil || stored.Body != "" {
 				t.Fatalf("the deleted notice reads back with %d bytes, deleted at %v", len(stored.Body), stored.DeletedAt)
 			}

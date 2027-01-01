@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -555,12 +556,12 @@ func (rig *needsRig) holds(when, query string, want int) {
 	}
 }
 
-func (rig *needsRig) quietRunGivenUp(n int) {
+func (rig *needsRig) quietRunGivenUp(n int, at time.Time) {
 	rig.t.Helper()
 	sha := headSHA(n)
 	rig.openHead(testRepo, n, sha)
-	rig.openRun(int64(n), int64(n), sha, otherApp, mins(0))
-	rig.readRun(int64(n), mins(1430), 200)
+	rig.openRun(int64(n), int64(n), sha, otherApp, at.Add(-24*time.Hour))
+	rig.readRun(int64(n), at.Add(-10*time.Minute), 200)
 }
 
 func (rig *needsRig) wantGaveUp(when string, objects, lines int) {
@@ -574,49 +575,49 @@ func (rig *needsRig) wantGaveUp(when string, objects, lines int) {
 	}
 }
 
-// Each of the three reads of ci_repair_needs hangs in turn on a lock that no other part of the pass
-// needs: the view's own for the list of what is due and for the objects that gave up, and one that
-// refuses writes to the gaps for the note of a gap's reads. The same pass publishes the stored answer
-// and reads the lost object. PostgreSQL has ended the read while the lock still stands, and the pool
-// closed no connection for it. One WARN and the counter name the read. In the last row both reads of
-// the view run out in one pass, as they do in every pass over a large enough record. The gauge of the
-// objects that gave up keeps its value, no object is reported twice, and no gap is marked. A gap whose
-// mark is missing has none of its statuses read, or their 24 hours would count from the gap. The next
-// pass does what was left. The pass is shorter than the time after which PostgreSQL ends the idle
-// holder of the lock. Controls: one of the reads has no limit; the context's end stands in for the
-// statement's limit; the gauge falls to 0, or the seen objects are forgotten, after a read that ran out
-// of time; the statuses of an unmarked gap are read.
+// Each read of a pass that has a limit hangs in turn on a lock: the view's own, for the read of all commits and
+// for the rules, or for one group of commits alone; the looks', for the comparison; and one that refuses writes
+// to the gaps, for their end and for the note of a gap's reads. The same pass publishes the stored answer and
+// reads the lost object. PostgreSQL has ended the read while the lock still stands, and the pool closed no
+// connection for it. One WARN and the counter name the read. The gauge of the objects that gave up keeps its
+// value, no object is reported twice, and a gap is marked only where the pass read the statuses it holds. A gap
+// whose mark is missing has none of its statuses read, or their 24 hours would count from the gap. The next pass
+// does what was left. The pass is shorter than the time after which PostgreSQL ends the idle holder of the lock.
+// Controls: one of the reads has no limit; the context's end stands in for the statement's limit; the gauge falls
+// to 0, or the seen objects are forgotten, after a read that ran out of time; the statuses of an unmarked gap are
+// read.
 func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 	t.Parallel()
 	const (
-		viewLock = `alter view ci_repair_needs set (security_invoker = on)`
-		gapsLock = `lock table ci_event_gaps in share mode`
-		marked   = `select count(*) from ci_event_gaps where reads_started_at is not null`
-		limit    = 300 * time.Millisecond
-		pass     = 10 * time.Second
+		viewLock  = `alter view ci_repair_needs set (security_invoker = on)`
+		gapsLock  = `lock table ci_event_gaps in share mode`
+		looksLock = `lock table ci_repair_looks in access exclusive mode`
+		marked    = `select count(*) from ci_event_gaps where reads_started_at is not null`
+		limit     = 300 * time.Millisecond
+		pass      = 10 * time.Second
 	)
 	lost, unsettled, held := runRead(2), runRead(1001), statusRead(headSHA(761), "ci/old")
 	for _, row := range []struct {
-		name, lock             string
-		slow                   []string
-		fromPublish, toPublish bool
-		reads, left            []string
-		gaveUp, gaveUpLog      int
-		marked                 int
+		name, lock        string
+		during            string
+		slow              []string
+		reads, left       []string
+		gaveUp, gaveUpLog int
+		marked            int
 	}{
-		{name: "the list of what is due", slow: []string{readOfDue}, lock: viewLock, toPublish: true,
-			reads: []string{lost}, left: []string{unsettled, held}, gaveUp: 2, gaveUpLog: 1},
-		{name: "the end of a gap and the note of its reads", slow: []string{readOfGapEnds, readOfGapReads}, lock: gapsLock, toPublish: true,
-			reads: []string{lost, unsettled}, left: []string{held}, gaveUp: 2, gaveUpLog: 1},
-		{name: "the objects that gave up", slow: []string{readOfGaveUp}, lock: viewLock, fromPublish: true,
-			reads: []string{lost, unsettled, held}, gaveUp: 1, marked: 1},
-		{name: "both reads of the view", slow: []string{readOfDue, readOfGaveUp}, lock: viewLock,
+		{name: "the read for all commits and the rules", slow: []string{readOfAllCommits, readOfComparison}, lock: viewLock,
 			reads: []string{lost}, left: []string{unsettled, held}, gaveUp: 1},
+		{name: "the comparison of the commits with the looks", slow: []string{readOfComparison}, lock: looksLock,
+			reads: []string{lost, held}, left: []string{unsettled}, gaveUp: 1, marked: 1},
+		{name: "the read of a group of commits", slow: []string{readOfGroup}, lock: viewLock, during: `ci_window_evidence_stamp(a.repo, a.head_sha) stamp`,
+			reads: []string{lost, held}, left: []string{unsettled}, gaveUp: 1, marked: 1},
+		{name: "the end of a gap and the note of its reads", slow: []string{readOfGapEnds, readOfGapReads}, lock: gapsLock,
+			reads: []string{lost, unsettled}, left: []string{held}, gaveUp: 2, gaveUpLog: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newStreamRig(t, 0, 0)
-			rig.quietRunGivenUp(3001)
+			rig.quietRunGivenUp(3001, mins(1440))
 			rig.loseCopies(2)
 			rig.receipt(1, headSHA(7600), contracts.GithubCheckRun, 1, "", 0)
 			rig.set(runRead(1), rig.answer(1, headSHA(7600)))
@@ -634,7 +635,8 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 			rig.deliver(rig.openedHead, "ci/old", testStart, rig.at(-120))
 			rig.gap(rig.epoch, rig.at(-30), true)
 			rig.set(held, githubFailure("ci/old"))
-			rig.quietRunGivenUp(3002)
+			rig.quietRunGivenUp(3002, rig.at(-10))
+			rig.exec(`insert into ci_head_evidence (repo, head_sha, generation) values ($1, $2, 1)`, testRepo, rig.openedHead)
 
 			failures, closed := rig.logs.Lines(`"level":"ERROR"`), rig.closedConnections()
 			rig.step.needsReads.limits = map[string]time.Duration{}
@@ -642,26 +644,20 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 				rig.step.needsReads.limits[read] = limit
 			}
 			var release func()
-			if !row.fromPublish {
-				release = rig.hold(row.lock)
-			}
 			unlock := sync.OnceFunc(func() {
 				rig.holds("while the lock stands", waitsForALock, 0)
 				release()
 			})
-			atPublish := func() {}
-			if row.fromPublish {
-				atPublish = sync.OnceFunc(func() { release = rig.hold(row.lock) })
-			} else if row.toPublish {
-				atPublish = unlock
+			pool := rig.step.Pool
+			if row.during == "" {
+				release = rig.hold(row.lock)
+			} else {
+				rig.step.Pool = storetest.Traced(t, rig.pool, &aroundStatement{text: row.during, before: func() { release = rig.hold(row.lock) }, after: unlock}, nil)
 			}
-			rig.step.publishRefused = func() error { atPublish(); return nil }
+			rig.step.publishRefused = func() error { unlock(); return nil }
 			got := rig.passAt(rig.at(5), pass)
-			if release == nil {
-				t.Fatalf("the pass published no stored answer\n%s", rig.logs)
-			}
 			unlock()
-			rig.step.publishRefused = nil
+			rig.step.Pool, rig.step.publishRefused = pool, nil
 
 			slices.Sort(got)
 			if want := slices.Sorted(slices.Values(row.reads)); !slices.Equal(got, want) || rig.stored() != 0 {
@@ -693,7 +689,7 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 			}
 			rig.wantGaveUp("after the next pass", 2, 1)
 			rig.holds("after the next pass", marked, 1)
-			for _, read := range []string{readOfGapEnds, readOfDue, readOfGapReads, readOfGaveUp} {
+			for _, read := range []string{readOfGapEnds, readOfAllCommits, readOfComparison, readOfGroup, readOfGapReads} {
 				rig.wantTimeouts(read, slices.Contains(row.slow, read))
 			}
 		})
@@ -720,11 +716,28 @@ func TestAPassThatEndsInAReadOfTheNeedsCountsNoLimit(t *testing.T) {
 	release := rig.hold(`alter view ci_repair_needs set (security_invoker = on)`)
 	rig.passAt(time.Now(), time.Second)
 	release()
-	if lines := rig.logs.Lines("dispatch ci repair: list the owed objects"); !strings.Contains(lines, "read the needs") {
-		t.Errorf("the pass did not end in the list of what is due:\n%s", rig.logs)
+	if lines := rig.logs.Lines("dispatch ci repair: read the needs that no commit's change shows"); lines == "" {
+		t.Errorf("the pass did not end in a read of the view:\n%s", rig.logs)
 	}
 	if lines := rig.logs.Lines("ran out of time"); lines != "" {
 		t.Errorf("the pass logged a limit: %s", lines)
 	}
-	rig.wantTimeouts(readOfDue, false)
+	rig.wantTimeouts(readOfAllCommits, false)
+}
+
+func TestAReadOfTheNeedsThatFailsCountsNoLimit(t *testing.T) {
+	t.Parallel()
+	rig := newNeedsRig(t)
+	rig.exec(`alter view ci_repair_needs rename to ci_repair_needs_away`)
+	rig.passAt(time.Now(), time.Minute)
+	for _, failure := range []string{"read the needs that no commit's change shows", "compare the commits with the looks at them"} {
+		if lines := rig.logs.Lines("dispatch ci repair: " + failure); lines == "" {
+			t.Errorf("the pass logged no failure to %s:\n%s", failure, rig.logs)
+		}
+	}
+	if lines := rig.logs.Lines("ran out of time"); lines != "" {
+		t.Errorf("the pass logged a limit: %s", lines)
+	}
+	rig.wantTimeouts(readOfAllCommits, false)
+	rig.wantTimeouts(readOfComparison, false)
 }

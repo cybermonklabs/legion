@@ -433,34 +433,33 @@ func (w *TaskWorkflow) NeedsIndependentPass(task PlanTask) bool {
 // merges separately. It returns nil when no attempt binds the pull request or when more than one does.
 func (w *TaskWorkflow) MergeProducer(repo string, number int) *TaskAttempt {
 	var producer *TaskAttempt
-	var separatelyMerges bool
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
-		slot := w.Slot(a.TaskKey)
-		if slot == nil || slot.Serves != nil || w.TaskResultAttempt(slot) != a {
-			continue
-		}
-		pull := ResultPullRequest(a)
-		if pull == nil || pull.Number != number || !strings.EqualFold(pull.Repository, repo) {
-			continue
-		}
-		selected := w.Plan.TaskByKey(a.TaskKey)
-		if selected == nil || !PlanTask(a.Definition).ProducesWork() && (selected.Merges == nil || !*selected.Merges) {
-			continue
-		}
-		merges := w.SeparatelyMerges(*selected)
-		if !merges && a.Report.PullRequest == nil {
+		if w.TaskResultAttempt(w.Slot(a.TaskKey)) != a || !w.resultBindsPull(a, repo, number) {
 			continue
 		}
 		if producer != nil {
 			return nil
 		}
-		producer, separatelyMerges = a, merges
+		producer = a
 	}
-	if !separatelyMerges {
+	if producer == nil || !w.SeparatelyMerges(*w.Plan.TaskByKey(producer.TaskKey)) {
 		return nil
 	}
 	return producer
+}
+
+func (w *TaskWorkflow) resultBindsPull(a *TaskAttempt, repo string, number int) bool {
+	pull := ResultPullRequest(a)
+	if pull == nil || pull.Number != number || !strings.EqualFold(pull.Repository, repo) {
+		return false
+	}
+	slot, selected := w.Slot(a.TaskKey), w.Plan.TaskByKey(a.TaskKey)
+	if slot == nil || slot.Serves != nil || selected == nil ||
+		!PlanTask(a.Definition).ProducesWork() && (selected.Merges == nil || !*selected.Merges) {
+		return false
+	}
+	return w.SeparatelyMerges(*selected) || a.Report.PullRequest != nil
 }
 
 // MergeEvidence decides whether the task evidence lets the pull request merge at head (R24). It

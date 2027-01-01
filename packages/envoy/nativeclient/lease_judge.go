@@ -113,6 +113,9 @@ func (l *lease) judges(t *leaseTry, isLast bool, now time.Time) {
 		l.waitsLonger(now)
 	}
 	switch {
+	case !a.isDefinite():
+		l.findsEpoch(t, now)
+		return
 	case a.isBarred():
 		if !l.isBarred() {
 			l.barred = leaseBarred{moment: l.now(now), rights: l.changes}
@@ -191,6 +194,7 @@ func (l *lease) judgesRefusal(t *leaseTry, isLast bool, now time.Time) {
 	if l.isWishOpen() && (t.answer.handedBack || who == leaseTwin) {
 		l.word.returned = l.now(now)
 	}
+	l.word.foundNoOne = l.word.foundNoOne && !(isWish && who != leaseNobody)
 	switch {
 	case who == leaseNobody:
 		who = leaseHidden
@@ -216,6 +220,8 @@ func (l *lease) judgesRefusal(t *leaseTry, isLast bool, now time.Time) {
 	isKept := !who.isPending() && !l.mayWinFrom(t.answer) && (isSoft || who != leaseHidden)
 	switch {
 	case !isLast:
+	case isWish && isSoft && l.word.foundNoOne && t.knew == l.known.epoch && l.known.who == leaseHidden:
+		l.word.kind, l.word.served, l.word.found = leaseForces, moment{}, leaseFound{moment: l.now(now), link: l.links}
 	case isWish && t.knew < l.known.epoch && (l.epoch() != 0 || l.known.who == leaseUnknown || l.isKept() && !isKept):
 		l.word.kind, l.word.served = leaseClaims, moment{}
 		l.follows(now)
@@ -304,7 +310,9 @@ func (l *lease) judgesLook(t *leaseTry, isLast bool, now time.Time) {
 	if isAdopted {
 		l.adopted = l.now(now)
 	}
-	switch isAfter := t.order > l.word.order && l.isWishOpen(); {
+	isAfter := t.order > l.word.order && l.isWishOpen()
+	l.word.foundNoOne = l.word.foundNoOne && !(isAfter && a.epoch != 0)
+	switch {
 	case isAfter && who == leaseOurs && !l.isRefused():
 		l.word.held = l.word.held || l.holds()
 	case isAfter && l.word.kind == leaseForces:
@@ -322,9 +330,19 @@ func (l *lease) answersForce(t *leaseTry, isLast bool, now time.Time) {
 	switch isBlind := last != nil && last.isBlind(); {
 	case isBlind && t.order > last.order && !l.isUnsettled(last, t.moment):
 		l.word.served = l.now(now)
-	case isBlind, !l.isForcing(), t.answer.epoch == 0 && !isLast:
-	case f.order == 0 || f.epoch == 0 && !l.known.who.isTaken():
+	case isBlind, !l.isForcing(), t.answer.epoch == 0 && !isLast, f.epoch != 0, f.order != 0 && l.known.who.isTaken():
+	case t.answer.epoch == 0:
+		l.word.kind, l.word.foundNoOne = leaseClaims, true
+	default:
 		l.word.found = leaseFound{moment: l.now(now), link: l.links, epoch: t.answer.epoch}
+	}
+}
+
+func (l *lease) findsEpoch(t *leaseTry, now time.Time) {
+	f, epoch := l.found(), t.answer.epoch
+	isNew := t.order > max(l.word.order, f.order) && (epoch >= l.known.epoch || t.knew == l.known.epoch)
+	if epoch != 0 && isNew && f.epoch == 0 && l.isForcing() {
+		l.word.found, l.word.foundNoOne = leaseFound{moment: l.now(now), link: l.links, epoch: epoch}, false
 	}
 }
 

@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { refusesWith, requestErrors, routeOf } from "../../test/route-answers";
+import { descriptionOf, refusesWith, requestErrors, routeOf } from "../../test/route-answers";
 import { shellWords } from "../../test/shell-words";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
 import { commandsHelp, parseCommand } from "../dispatch-command";
@@ -95,6 +95,12 @@ function callIn(output: string): {
   };
 }
 
+const KINDS = /\b(?:lens|finding|risk|constraint)\b/g;
+
+function beforeCall(output: string): string {
+  return output.slice(0, output.indexOf("With your own values"));
+}
+
 describe("a command that went", () => {
   test.each(names)("%s is refused with exit 2 and one line, before any request", async (name) => {
     const { output: bare } = await dispatch([name], AGENT);
@@ -122,12 +128,21 @@ describe("a command that went", () => {
     "%s says who may make its call exactly where the server refuses others",
     async (name) => {
       const { output } = await dispatch([name], AGENT);
-      const before = output.slice(0, output.indexOf("With your own values"));
-      const ruled = refusesWith(REMOVED[name] as string, [
-        "STATE_NOT_PERMITTED",
-        "SETTLE_NOT_PERMITTED",
-      ]);
-      expect({ name, ruled: /\bperson\b.*\bauthor\b/.test(before) }).toEqual({ name, ruled });
+      const route = REMOVED[name] as string;
+      const ruled = refusesWith(route, ["STATE_NOT_PERMITTED", "SETTLE_NOT_PERMITTED"]);
+      const [goneAlone = ""] =
+        /gone goes only on .*?, is a person's alone/.exec(descriptionOf(route)) ?? [];
+      const [goneRule = ""] =
+        /Only a person can move [^.]* to gone\b/.exec(beforeCall(output)) ?? [];
+      expect({
+        name,
+        ruled: /\bperson or the node's author\b/.test(beforeCall(output)),
+        gone: goneRule.match(KINDS) ?? [],
+      }).toEqual({
+        name,
+        ruled,
+        gone: name === "state" ? (goneAlone.match(KINDS) ?? ["a kind that the route names"]) : [],
+      });
     }
   );
 
@@ -155,6 +170,94 @@ describe("a command that went", () => {
       }
     }
   });
+
+  const TOKEN =
+    /with a token .* first set (\w+) to the id of your session and run `dispatch (\S+)` again/;
+  const REFUSED_TOO =
+    /`dispatch api` is refused here too: (.+) Set that right first, and run `dispatch (\S+)` again/;
+
+  test.each(names)(
+    "%s with no host and no session tells a token's write to name one, and its command then does",
+    async (name) => {
+      const named = (await dispatch([name], { DISPATCH_SESSION_ID: SESSION })).output;
+      const isWrite = callIn(named).body !== undefined;
+      const unnamed: Record<string, string>[] = [{}, { DISPATCH_SESSION_ID: "  " }];
+      for (const env of unnamed) {
+        const before = beforeCall((await dispatch([name], env)).output);
+        const [, variable, command] = TOKEN.exec(before) ?? [];
+        expect(before).not.toMatch(REFUSED_TOO);
+        expect<string | undefined>(command, before).toBe(isWrite ? name : undefined);
+        if (variable === undefined) continue;
+        expect((await dispatch([name], { ...env, [variable]: SESSION })).output).toBe(named);
+      }
+      expect(beforeCall(named)).not.toMatch(TOKEN);
+      expect(beforeCall(named)).not.toMatch(REFUSED_TOO);
+    }
+  );
+
+  test.each(names)(
+    "%s in a host that names no session says why its call is refused there too",
+    async (name) => {
+      const named = (await dispatch([name], AGENT)).output;
+      const hosts: {
+        env: Record<string, string>;
+        wrong: string;
+        repair: Record<string, string>;
+      }[] = [
+        {
+          env: { DISPATCH_HOST: "omp" },
+          wrong: "DISPATCH_SESSION_ID",
+          repair: { DISPATCH_SESSION_ID: SESSION },
+        },
+        {
+          env: { DISPATCH_HOST: "omp", DISPATCH_SESSION_ID: "  " },
+          wrong: '"  "',
+          repair: { DISPATCH_SESSION_ID: SESSION },
+        },
+        {
+          env: { DISPATCH_HOST: "omp", DISPATCH_SESSION_ID: "bad/id" },
+          wrong: '"bad/id"',
+          repair: { DISPATCH_SESSION_ID: SESSION },
+        },
+        {
+          env: { DISPATCH_HOST: "claude" },
+          wrong: "CLAUDE_CODE_SESSION_ID",
+          repair: { CLAUDE_CODE_SESSION_ID: SESSION },
+        },
+        {
+          env: { DISPATCH_HOST: "claude" },
+          wrong: "ENVOY_SESSION_ID",
+          repair: { ENVOY_SESSION_ID: SESSION },
+        },
+        {
+          env: { DISPATCH_HOST: "codex" },
+          wrong: "CODEX_THREAD_ID",
+          repair: { CODEX_THREAD_ID: SESSION },
+        },
+        { env: { DISPATCH_HOST: "emacs" }, wrong: '"emacs"', repair: AGENT },
+      ];
+      for (const { env, wrong, repair } of hosts) {
+        const { output } = await dispatch([name], env);
+        const before = beforeCall(output);
+        const [, problem, command] = REFUSED_TOO.exec(before) ?? [];
+        const call = await dispatch(
+          shellWords(output.slice(output.indexOf("dispatch api --"))).slice(1),
+          env
+        );
+        expect({ env, command, code: call.code, sent: call.sent }).toEqual({
+          env,
+          command: name,
+          code: 2,
+          sent: [],
+        });
+        expect(problem).toContain(wrong);
+        expect(problem).toMatch(/^(?!dispatch: ).*[^.]\.$/);
+        expect(call.output).toContain(problem?.replace(/\.$/, "") ?? "no problem");
+        expect(before).not.toMatch(TOKEN);
+        expect((await dispatch([name], { ...env, ...repair })).output).toBe(named);
+      }
+    }
+  );
 
   test("no list of commands offers one, and no write route names one", async () => {
     const help = commandsHelp(hostlessTools);

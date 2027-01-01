@@ -118,8 +118,9 @@ var (
 	// AdmissionCheckUnfenced is an issue patch that sends check_admission without expected_sequence.
 	AdmissionCheckUnfenced = Condition{"issue admission check without an expected sequence"}
 	// WriteIDCarried is a marked status write whose write_id an event already carries, on that
-	// issue or another: the unique key of event_write_ids, which the write's own transaction meets,
-	// refuses it, so the transaction writes no event.
+	// issue or another: the unique key of event_write_ids, or the unique index events_write_id where
+	// the database has it, which the write's own transaction meets, refuses it, so the transaction
+	// writes no event.
 	WriteIDCarried = Condition{"marked status write whose uuid an event already carries"}
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.

@@ -47,7 +47,7 @@ export const ENDING_CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        "  return { ...state, ...endReads(state), isReadOwed: true };\n",
+        "  return { ...state, ...endReads(state), doubted: new Set(), isReadOwed: true };\n",
         "  return { ...state, ...endReads(state) };\n",
       ],
     ],

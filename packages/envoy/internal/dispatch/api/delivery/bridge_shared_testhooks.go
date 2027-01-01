@@ -154,3 +154,10 @@ const CiReconcileLeaseForTest = CiReconcileLease
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+type ForwardMergesResponseForTest = forwardMergesResponse
+
+type MergeBotJournalEntryV2ForTest = mergeBotJournalEntryV2
+
+type MergeBotShadowDifferenceV2ForTest = mergeBotShadowDifferenceV2
+
+type MergeBotStagingV2ForTest = mergeBotStagingV2

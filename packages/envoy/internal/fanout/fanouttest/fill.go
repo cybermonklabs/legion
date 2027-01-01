@@ -222,7 +222,7 @@ func (f *Filling) rows(stores fillStores, sentAt []int64) []native.FanoutRow {
 		row.MailboxID, row.MessageID, row.LogSeq, row.Change = stores.mailboxID, filledMessageID, 1, 1
 		row.Steps = numbers[i][:older]
 		slices.Reverse(row.Steps)
-		if older < stepsMax {
+		if older < native.FanoutStepsMax {
 			row.Steps = append(row.Steps, 0)
 		}
 	}

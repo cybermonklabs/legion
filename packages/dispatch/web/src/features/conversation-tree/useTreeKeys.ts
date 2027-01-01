@@ -4,7 +4,7 @@ import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
 import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
 import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
-import { ANSWERING } from "./TreeAnswer";
+import { IN_ANSWER } from "./TreeAnswer";
 import { zoomAbove } from "./tree-zoom";
 import type { NodeActs } from "./useNodeActs";
 
@@ -48,7 +48,7 @@ function onOwnControl(): boolean {
 }
 
 function inAnswer(): boolean {
-  return document.activeElement?.closest(`[${ANSWERING}]`) != null;
+  return document.activeElement?.closest(IN_ANSWER) != null;
 }
 
 export function treeBindings(keys: () => TreeKeys): KeyBinding[] {

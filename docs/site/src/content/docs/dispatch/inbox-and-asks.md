@@ -743,13 +743,13 @@ updates as sessions follow and leave.
 ## Opening the Inbox as a drawer
 
 You don't have to leave a page to answer an ask. The `i` key opens the Inbox as a drawer over
-whatever page you're on, and so does a header button, which differs by screen width:
+whatever page you're on, and so does a **Peek** button, whose place differs by screen width:
 
-- **On a phone or a narrow window**, the sidebar collapses into a top header whose **Inbox**
-  badge (or **Inbox N**, once something is waiting) opens the drawer instead of navigating.
-- **On a wide screen**, the sidebar's **Inbox** link still navigates to the Inbox page and keeps
-  its own count; a separate **Peek** button beside it, with no count of its own, opens the drawer
-  instead.
+- **On a phone or a narrow window**, the sidebar collapses into a top header. **Peek** stands there
+  beside the **Inbox** badge (or **Inbox N**, once something is waiting), which opens the Inbox page.
+- **On a wide screen**, the sidebar's **Inbox** link still navigates to the Inbox page and shows
+  its own count. Point at it or focus it, and a **Peek** button takes the count's place; it opens
+  the drawer instead. On a touch screen **Peek** always shows beside the count.
 
 The drawer holds no second column at any width: every row is a card. The actions are the same:
 answer, ask back, snooze, read a thread or open a row

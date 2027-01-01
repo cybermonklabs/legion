@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.AcceptForbidden}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI, SendsOnLaterPost: true,
+		Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.AcceptForbidden}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath, SendsOnLaterPost: true,
 		Description: "The attempt's session records that it took the message as its user's own turn, " +
 			"under a bearer credential, the session naming itself in actor: a cookie caller and another " +
 			"session's attempt are 403 ACCEPT_FORBIDDEN. One compare-and-set: only a direct message to " +
@@ -39,12 +40,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and so for one that is not a whole number from 1 to 2147483647 (the largest attempt the store holds). " +
 			laterPostDescription,
 		Handler:  (&Server{Server: s}).putDeliveryStateV2,
-		Resource: "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
+		Resource: "state", Kind: routing.KindState,
+		Body: routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{
 			"accepted": reflect.TypeFor[AcceptDeliveryStateInput](),
 		}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: AcceptedMessageDeliveryV2{}},
-		Scope: core.ScopeSessionForAPI,
+		Scope: routing.ScopeSession,
 		IDs:   v2MessageIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, conversationkit.MessageMissingRefusal, laterPostRefusal, deliveryMissingRefusal,

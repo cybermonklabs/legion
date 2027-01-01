@@ -159,7 +159,7 @@ const searchItemsBatchEndedLine = "dispatch: a search items worker batch ran int
 // rows behind (SearchItemsBatch's More), and answers how many rows it took in all. Its batches are
 // sized as the worker's are, and share their sizes and turns (TryDrainSearchItemsQueue). It waits for
 // the search items lock whoever holds it, and tries for no lease, as its caller must: a search where
-// no worker runs drains the queue before it reads (api's drainSearchItemsBeforeSearch), and has to
+// no worker runs drains the queue before it reads (api's DrainSearchItemsBeforeSearch), and has to
 // see the queue empty whoever else drains it.
 func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (int, error) {
 	drained := 0
@@ -187,7 +187,7 @@ const SearchItemsWorkerIdleTimeout = 30 * time.Second
 
 const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_session_timeout', $1, true)`
 
-// TryDrainSearchItemsQueue runs one batch of the search items worker (api.RunSearchItemsWorker) in a
+// TryDrainSearchItemsQueue runs one batch of the search items worker (search.RunSearchItemsWorker) in a
 // transaction of its own. It answers how many queue rows it took, whether the worker goes on at once
 // with another batch (more), and whether it held the worker's lease, search-items-worker
 // (duty.TryTransactionLease). Where another process's worker batch holds that lease it answers held

@@ -26,5 +26,23 @@ func issueRowSecurityMetadata(classes RowSecurityList) (RowSecurityMetadata, err
 		Complete:     complete,
 		ExpectedKeys: expected,
 		Placement:    classes.placementOfRow("issues"),
-	}, nil
+		Policies: []RowSecurityPolicy{
+			{
+				Name:       "issue_viewer",
+				Command:    "ALL",
+				Permissive: true,
+				Roles:      []string{RequestRole},
+				Using:      requestRowViewer.AllPublic + " or project_key in (select unnest(" + requestRowViewer.Projects + "))",
+				WithCheck:  requestRowViewer.AllPublic + " or project_key in (select unnest(" + requestRowViewer.Projects + "))",
+			},
+			{
+				Name:       "issue_other_logins",
+				Command:    "ALL",
+				Permissive: true,
+				Roles:      []string{"public"},
+				Using:      notARequest,
+				WithCheck:  notARequest,
+			},
+			openRolePolicy,
+		}}, nil
 }

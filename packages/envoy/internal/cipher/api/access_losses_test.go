@@ -119,6 +119,14 @@ func newLoss(person, project string) wire.AccessLoss {
 	return wire.AccessLoss{ID: uuid.NewString(), Person: person, Project: project, RecordedAt: time.Now()}
 }
 
+// loses stores loss as the copy of the broker does that Dispatch tells of it.
+func (ts *testServer) loses(t *testing.T, loss wire.AccessLoss) {
+	t.Helper()
+	if err := oauthstore.New(ts.Store.Pool).EndLost(context.WithoutCancel(t.Context()), []wire.AccessLoss{loss}); err != nil {
+		t.Errorf("EndLost at the other copy: %v", err)
+	}
+}
+
 func without(names []string, gone ...string) []string {
 	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return slices.Contains(gone, name) })
 }

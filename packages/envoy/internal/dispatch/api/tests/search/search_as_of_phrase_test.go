@@ -135,7 +135,7 @@ func TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord(t *te
 const (
 	phraseBoundChaff         = 20
 	phraseBoundNeedles       = 1
-	phraseBoundChars         = 10000
+	phraseBoundChars         = 30000
 	phraseBoundReplacedEvery = 4
 	phraseBoundEditsAfter    = 2
 	phraseBoundFiller        = 100

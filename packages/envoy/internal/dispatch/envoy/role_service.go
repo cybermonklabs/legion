@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -25,6 +26,11 @@ const (
 	roleSendPlaceWait = 2 * time.Second
 	roleSendWait      = native.RolePassWait + time.Second
 )
+
+// The limit is asked before a send's wait for its place. The role service can take the request as late as the end
+// of this client's wait, and then hands it to the listener, whose waits up to the stream's store fit in
+// native.RolePassWait. A post through the listener's own routes takes CallWindow and those same waits, which is less.
+const _ = uint64(model.RoleSendMargin - roleSendPlaceWait - max(roleSendWait, CallWindow) - native.RolePassWait)
 
 // RoleCaller is Dispatch as a caller of the role service: the subject that it asks on, the prefix that
 // each answer comes under, and the authority that it states with each send.
@@ -94,7 +100,7 @@ func (s *RoleSender) Send(ctx context.Context, request rolesend.Request) rolesen
 		return s.unanswered(ctx, message, err, rolesend.Answer{Outcome: rolesend.Unavailable})
 	}
 	defer func() { <-s.places }()
-	limitPassed := func() bool { return request.Deadline != nil && !s.clock.Now().Before(request.Deadline()) }
+	limitPassed := func() bool { return request.Deadline != nil && !time.Now().Before(request.Deadline()) }
 	if limitPassed() {
 		return rolesend.Answer{Outcome: rolesend.NotSent}
 	}

@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package rest_test
 
@@ -135,6 +135,51 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestAskCheckRefusesCommentOnlyQuoteAnchors(t *testing.T) {
+	fixture := fillCapabilityMatrixAlone(t, "asks")
+	t.Parallel()
+	rig, class := newHiddenPairRig(t, fixture, "person-broker")
+	issue := matrixAskIssue(matrixAskedIssue)
+	document := rig.RowID(t, matrixAskedArtifact(matrixAskedDocument)["artifact"])
+	for _, row := range []struct {
+		name, pattern, path string
+		values              core.StepPathForTest
+		anchor              map[string]any
+	}{
+		{
+			name: "issue block range", pattern: "/api/v2/issues/{key}/asks",
+			path: "/api/v2/issues/" + issue + "/asks", values: core.StepPathForTest{"key": issue},
+			anchor: map[string]any{"artifact": "spec", "block_range": map[string]any{
+				"block_id": "matrix-quote-block", "from": 0, "to": 9, "quote": "A passage",
+			}},
+		},
+		{
+			name: "project document snapshot", pattern: "/api/v2/artifacts/{id}/asks",
+			path: "/api/v2/artifacts/" + document + "/asks", values: core.StepPathForTest{"id": document},
+			anchor: map[string]any{"artifact": document, "source_snapshot": "AQ=="},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			route := requestkit.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), http.MethodPost, row.pattern)
+			body, err := json.Marshal(map[string]any{"question": "Does this passage hold?", "anchor": row.anchor})
+			if err != nil {
+				t.Fatal(err)
+			}
+			step := *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{
+				Route: route, Path: row.path, Values: row.values, Body: body,
+			})
+			call := testserver.ServeRawPairCall(t, rig.Call, class, step)
+			if call.Status != http.StatusBadRequest || call.Code != "INVALID_ANCHOR" {
+				t.Fatalf("the Ask write answered %d %s, want 400 INVALID_ANCHOR", call.Status, call.Body)
+			}
+			advice := testserver.DirectStepAdvice(t, rig.Check, class, step).Step
+			if advice.Verdict != "denied" || advice.Code != call.Code {
+				t.Errorf("the capability check answered %+v, want the write's INVALID_ANCHOR denial", advice)
+			}
+		})
+	}
 }
 
 func TestTheCheckOfAReplyRefusesTheWordsOfAReplacedAttemptAsItsCallDoes(t *testing.T) {

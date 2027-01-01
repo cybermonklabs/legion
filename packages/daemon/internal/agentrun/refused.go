@@ -15,8 +15,8 @@ func refusalMessage(key string) string { return "saved-report-refused/" + key }
 func counted(requests []savedRequest) map[string]bool {
 	counts := map[string]bool{}
 	for _, request := range requests {
-		if report, is := request.request.(launcherwire.SavedReport); is && request.receipt != "" && request.receipt != lateReceipt {
-			counts[report.Attempt] = true
+		if request.report() && request.receipt != "" && request.receipt != lateReceipt {
+			counts[request.attempt] = true
 		}
 	}
 	return counts
@@ -26,8 +26,7 @@ func (r *runner) refusals() []savedRequest {
 	requests, _ := r.savedRequests()
 	counts := counted(requests)
 	return slices.DeleteFunc(requests, func(request savedRequest) bool {
-		report, _ := request.request.(launcherwire.SavedReport)
-		return !request.refused || counts[report.Attempt]
+		return !request.refused || request.over != "" || counts[request.attempt]
 	})
 }
 

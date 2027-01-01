@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -83,6 +84,38 @@ func TestAgentsCarryTheListenersMachineLabelWhereItNamesOne(t *testing.T) {
 	}
 	if label, named := rows[1]["machine_label"]; named {
 		t.Fatalf("unlabelled row carries machine_label %v, want the key left out", label)
+	}
+}
+
+// Each agents list says which sessions the listener knows by their records alone, both the list whose
+// read fetched the listener's answer and a later one that reads the stored copy of it.
+func TestAgentsSayWhichSessionsTheListenerKnowsByTheirRecordsAlone(t *testing.T) {
+	t.Parallel()
+	listenerURL, calls := apitest.SessionsListener(t, `[
+		{"session_id":"recorded","title":"planner","machine_id":"box-a","state":"unresponsive","capabilities":[],"from_record":true,"last_seen":200},
+		{"session_id":"registered","title":"reviewer","machine_id":"box-b","state":"unresponsive","capabilities":[],"last_seen":100}
+	]`)
+	var database *store.Store
+	for _, reader := range []string{"the server that fetched the list", "a server that reads the stored list"} {
+		handler, opened, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+			Store: database, EnvoyURL: listenerURL, Clock: clocktest.Held(),
+		})
+		database = opened
+		(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", reader, response.Code, response.Body.String())
+		}
+		rows := apitest.DecodeBody[[]map[string]any](t, response)
+		if len(rows) != 2 || rows[0]["session_id"] != "recorded" || rows[0]["from_record"] != true {
+			t.Fatalf("%s: rows = %v, want the recorded session first with from_record true", reader, rows)
+		}
+		if told, named := rows[1]["from_record"]; named {
+			t.Fatalf("%s: the registered row carries from_record %v, want the key left out", reader, told)
+		}
+	}
+	if asked := calls.Load(); asked != 1 {
+		t.Fatalf("the two servers asked the listener %d times, want 1", asked)
 	}
 }
 

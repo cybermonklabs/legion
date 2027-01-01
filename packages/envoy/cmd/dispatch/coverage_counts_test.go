@@ -622,7 +622,19 @@ func upkeepSQLBool(t *testing.T, db *store.Store, sql string, args ...any) bool 
 
 func upkeepWaitFor(t *testing.T, db *store.Store, what, sql string, args ...any) {
 	t.Helper()
-	testwait.Eventually(t, what, func() bool { return upkeepSQLBool(t, db, sql, args...) })
+	upkeepWaitNudging(t, db, what, func(context.Context) error { return nil }, sql, args...)
+}
+
+func upkeepWaitNudging(t *testing.T, db *store.Store, what string, nudge func(context.Context) error, sql string, args ...any) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, what, func() (error, bool) {
+		var yes bool
+		if err := db.Pool.QueryRow(reading, sql, args...).Scan(&yes); err != nil || yes {
+			return err, yes
+		}
+		return nudge(reading), false
+	})
 }
 
 func readUpkeepCoverage(t *testing.T, p *dispatchProcess, path string) model.SearchCoverage {
@@ -667,11 +679,8 @@ func assertUpkeepRoutes(t *testing.T, db *store.Store, source string, ps ...*dis
 
 func waitForBlockIndex(t *testing.T, db *store.Store, what, sql string, args ...any) {
 	t.Helper()
-	testwait.Eventually(t, what, func() bool {
-		if upkeepSQLBool(t, db, sql, args...) {
-			return true
-		}
-		upkeepExec(t, db, `select pg_notify('dispatch_test_block_index', '')`)
-		return false
-	})
+	upkeepWaitNudging(t, db, what, func(ctx context.Context) error {
+		_, err := db.Pool.Exec(ctx, `select pg_notify('dispatch_test_block_index', '')`)
+		return err
+	}, sql, args...)
 }

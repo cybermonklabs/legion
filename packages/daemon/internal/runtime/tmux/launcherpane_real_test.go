@@ -58,10 +58,6 @@ func (p *paneRuns) TurnEnded(context.Context, claim.Token, string, shimwire.Laun
 	return nil
 }
 
-func (p *paneRuns) SendReport(context.Context, claim.Token, json.RawMessage) (int, string, error) {
-	return 0, "", errors.New("no report in this test")
-}
-
 func (p *paneRuns) ReportsLate(claim.Token, []shimwire.LauncherLateReport) {}
 
 func (p *paneRuns) AgentStateTold(token claim.Token, _ string, _ uint64, child shimwire.LauncherChild) {

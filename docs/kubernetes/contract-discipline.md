@@ -257,5 +257,5 @@ The release whose listener names a Legion daemon outbox message by its key and a
 - **The daemon before the listener costs nothing.**
   The new daemon sends an outbox row's same bytes at every attempt (`outbox.first_publish`), and the listener of the release before names them by the key, as it named the earlier daemon's retries.
 
-Before a listener pin moves to that listener, generate the project manifest described in the [daemon release gate instructions](../../packages/envoy/scripts/README.md#daemon-release-gatesh) from the selected deployment.
+Before a listener pin moves to that listener, generate the project manifest that the [daemon release gate](../../packages/envoy/scripts/daemon-release-gate.sh) needs from the selected deployment.
 Run the daemon release gate with the commit that carries the new daemon, and move the pin only when it prints `GATE OPEN`.

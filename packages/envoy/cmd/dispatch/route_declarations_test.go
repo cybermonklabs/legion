@@ -14,6 +14,7 @@ type printedDeclaration struct {
 	NoRequestKey        *bool  `json:"no_request_key"`
 	CallerIntrospection *bool  `json:"caller_introspection"`
 	AnswersAsOf         *bool  `json:"answers_as_of"`
+	ReleasesRefusals    *bool  `json:"releases_refusals"`
 }
 
 func routeDeclarations(t *testing.T) []printedDeclaration {
@@ -29,8 +30,8 @@ func routeDeclarations(t *testing.T) []printedDeclaration {
 		t.Fatalf("read route declarations: %v", err)
 	}
 	for _, row := range printed.Routes {
-		if row.NoRequestKey == nil || row.CallerIntrospection == nil || row.AnswersAsOf == nil {
-			t.Fatalf("%s %s is printed without no_request_key, caller_introspection or answers_as_of", row.Method, row.Path)
+		if row.NoRequestKey == nil || row.CallerIntrospection == nil || row.AnswersAsOf == nil || row.ReleasesRefusals == nil {
+			t.Fatalf("%s %s is printed without no_request_key, caller_introspection, answers_as_of or releases_refusals", row.Method, row.Path)
 		}
 	}
 	return printed.Routes

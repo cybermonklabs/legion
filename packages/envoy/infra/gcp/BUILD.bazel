@@ -22,9 +22,11 @@ _PROGRAMS_ENV = {"ENVOY_TEST_BINARIES": json.encode([
 # gazelle:build_tags gcpautomation
 # gazelle:build_tags hubkind
 # gazelle:build_tags natslive
+# gazelle:exclude accountgate_automation_test.go
 # gazelle:exclude clusteredhub_config_automation_test.go
 # gazelle:exclude clusteredhub_file_automation_test.go
 # gazelle:exclude clusteredhub_file_kind_test.go
+# gazelle:exclude clusteredhub_first_deploy_automation_test.go
 # gazelle:exclude dispatch_migrate_job_automation_test.go
 
 go_library(
@@ -206,6 +208,7 @@ go_test(
         "dispatch_merge_window_ci_gate_test.go",
         "dispatch_merge_window_test.go",
         "dispatch_migrate_step_test.go",
+        "dispatch_native_nats_test.go",
         "dispatch_network_test.go",
         "dispatch_own_reply_inbox_test.go",
         "dispatch_parent_status_rule_test.go",
@@ -472,8 +475,10 @@ exports_files(
 )
 
 _GCPAUTOMATION_SRCS = [
+    "accountgate_automation_test.go",
     "clusteredhub_config_automation_test.go",
     "clusteredhub_file_automation_test.go",
+    "clusteredhub_first_deploy_automation_test.go",
     "dispatch_migrate_job_automation_test.go",
     "export_test.go",
     "shell_test.go",
@@ -484,13 +489,18 @@ _GCPAUTOMATION_DEPS = [
     "//packages/envoy/infra/accountgate",
     "//packages/envoy/infra/core",
     "//packages/envoy/infra/hubfile",
+    "//packages/envoy/infra/internal/accountgatetest",
+    "//packages/envoy/infra/internal/kubeclient",
     "//packages/envoy/infra/internal/natschart",
     "//packages/envoy/infra/nats",
+    "//packages/envoy/infra/provider",
     "//packages/envoy/internal/testwait",
     "//packages/envoy/natslayout",
     "//packages/envoy/natsproof",
     "//packages/envoy/natsversion",
+    "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
     "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes",
+    "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/batch/v1:batch",
     "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/core/v1:core",
     "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/meta/v1:meta",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto",
@@ -499,17 +509,25 @@ _GCPAUTOMATION_DEPS = [
     "@com_github_pulumi_pulumi_sdk_v3//go/auto/optup",
     "@com_github_pulumi_pulumi_sdk_v3//go/common/apitype",
     "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
+    "@com_github_pulumi_pulumi_sdk_v3//go/common/util/rpcutil",
     "@com_github_pulumi_pulumi_sdk_v3//go/common/workspace",
     "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+    "@com_github_pulumi_pulumi_sdk_v3//proto/go",
     "@com_github_stretchr_testify//require",
     "@in_gopkg_yaml_v3//:yaml_v3",
     "@io_k8s_api//apps/v1:apps",
+    "@io_k8s_api//batch/v1:batch",
+    "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+    "@io_k8s_client_go//kubernetes",
     "@io_k8s_client_go//kubernetes/scheme",
+    "@org_golang_google_grpc//:grpc",
 ]
 
 _GCPAUTOMATION_PARTS = {
+    "gcp_gcpautomation_account_gate_test": "TestAccountGateReadersKeepTheJobThatMakesStoresFromStarting",
     "gcp_gcpautomation_closed_limit_test": "TestFinalHelmConfigMapRefusesUnsafeClosedLimitBeforeAPI",
     "gcp_gcpautomation_cut_off_deploy_test": "TestAccountGateCompareAfterADeployThatWasCutOff",
+    "gcp_gcpautomation_first_deploy_test": "TestAccountGateCompareLetsTheFirstDeployOfANewHubThroughByPulumi",
     "gcp_gcpautomation_migrate_job_test": "TestTheMigrateJobIsReplacedOnAnyChange",
 }
 
@@ -571,10 +589,7 @@ go_tagged_test(
     tag = "hubkind",
     tags = ["manual"],
     deps = _GCPAUTOMATION_DEPS + [
-        "//packages/envoy/infra/internal/kubeclient",
         "@io_k8s_api//core/v1:core",
-        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
-        "@io_k8s_client_go//kubernetes",
     ],
 )
 

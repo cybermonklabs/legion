@@ -17,6 +17,8 @@ func TestAQuestionOutsideAnyProjectPassesItsPersonAtTheSignInAndTheSessionThatAs
 		{"the session that asked", "interaction", bySession, `{"person": "alice@example.com", "session": "ses-asked", "open": true, "sees": ["PUB"], "private": true, "lists": ["PUB"]}`, true},
 		{"the session that asked, whose list names a project that it doesn't see,", "interaction", bySession, `{"person": "alice@example.com", "session": "ses-asked", "open": true, "sees": ["PUB"], "private": true, "lists": ["PRIV", "PUB"]}`, false},
 		{"the session that asked, whose list names a project that nobody made,", "interaction", bySession, `{"person": "alice@example.com", "session": "ses-asked", "open": true, "sees": ["PUB"], "private": true, "lists": ["NOPE", "PUB"]}`, true},
+		{"the session that asked, whose token lost a project that it doesn't see,", "interaction", bySession, `{"person": "alice@example.com", "session": "ses-asked", "open": true, "sees": ["PUB"], "private": true, "lists": ["PUB"], "issued": ["PUB", "PRIV"]}`, false},
+		{"the session that asked, whose token lost no project,", "interaction", bySession, `{"person": "alice@example.com", "session": "ses-asked", "open": true, "sees": ["PUB"], "private": true, "lists": ["PRIV", "PUB"], "issued": null}`, false},
 		{"another session", "interaction", bySession, `{"person": "alice@example.com", "session": "ses-other", "open": true, "sees": ["PUB"], "private": true, "lists": ["PUB"]}`, false},
 		{"a session that is named like the login of the person who asked", "interaction", byPerson, `{"person": "alice@example.com", "session": "alice@example.com", "open": true, "sees": ["PUB"], "private": true, "lists": ["PUB"]}`, false},
 		{"a token that lists nothing", "interaction", bySession, listsNone, false},

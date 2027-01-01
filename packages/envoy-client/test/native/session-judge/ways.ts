@@ -23,7 +23,8 @@ function mayBeLost(
   const asked = open.get(call);
   const isPast = asked !== undefined && (answeredCalls.get(callKey(asked.request)) ?? 0) > call;
   const isElsewhere = "refusal" in answer && answer.refusal.code === "other_mailbox";
-  if (isPast && isElsewhere && now - asked.at >= GIVEN_UP_MS) return true;
+  const isOld = asked !== undefined && now - asked.at >= GIVEN_UP_MS;
+  if (isElsewhere && isOld && (isPast || asked.request.verb === "receipt")) return true;
   if (asked?.target !== undefined && settled.has(asked.target)) return false;
   const verb = asked?.request.verb;
   const isNoList = "refusal" in answer && answer.refusal.code === "no_list";
@@ -32,7 +33,7 @@ function mayBeLost(
 
 /** @internal Five answers can count or not: `bad_request` to a receipt for a mailbox that was left, `no_list` to a read from before a sign-in that is out, since that sign-in serves for it, or
  * another one takes its place, the definite answer to an older try of a refusal, one to a call from before the present mailbox, and
- * `other_mailbox` after two minutes to a try whose call has its answer. */
+ * `other_mailbox` after two minutes to a receipt, or to a try whose call has its answer. */
 export function heardIn(
   facts: Facts,
   call: number,

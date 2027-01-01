@@ -179,7 +179,7 @@ func (tour *RouteTour) StepRoute(t *testing.T, step TourStep) core.ApiRouteForTe
 }
 
 // Toured says that the route tour walks the route: a bound one of version 2, but for the second address
-// of a row, which TestASecondAddressAnswersEachCallerAsThePublicOne holds to the first.
+// of a row, which the walk of tests/routes/second_addresses_test.go holds to the first.
 func Toured(route core.ApiRouteForTest) bool {
 	return core.ApiRouteV2BoundForTest(route) && !route.AtSecondAddress()
 }
@@ -379,7 +379,7 @@ func AwaitRelayAndOutboxIdle(t *testing.T, database *store.Store) {
 		var hold string
 		if err := database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from delivery_intents where state = 'pending'),
-			       (select count(*) from events
+			       (select count(*) from event_delivery
 			        where published_at is null
 			          and (payload ->> 'pending') is distinct from 'true'
 			          and (next_attempt_at is null or next_attempt_at <= now())),

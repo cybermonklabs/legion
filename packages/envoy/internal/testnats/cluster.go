@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,7 +25,10 @@ type Cluster struct {
 	routes         []*relay
 	readySeed      string
 	fileStoreLimit FileStoreLimit
+	name           string
 }
+
+const clusterName = "envoy-test"
 
 func StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
@@ -54,7 +58,7 @@ func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Clust
 // Start on a remaining member joins it through the routes it already has.
 func StartClusterPart(t testing.TB, n, running int) *Cluster {
 	t.Helper()
-	cluster := noFileStoreLimit.startClusterMembers(t, "", n, running, "")
+	cluster := noFileStoreLimit.startClusterMembers(t, "", clusterName, n, running, "")
 	cluster.AwaitReady(t)
 	return cluster
 }
@@ -90,6 +94,17 @@ func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	return cluster
 }
 
+// StartNamedCluster boots a hub whose cluster has a name of the test's own, by which a program tells one
+// set of servers from another.
+func (l FileStoreLimit) StartNamedCluster(t testing.TB, name string, n int, config, seed string) *Cluster {
+	t.Helper()
+	l.require(t)
+	cluster := l.startClusterMembers(t, memoryDirectoryOrDisk(t), name, n, n, config)
+	cluster.readySeed = seed
+	cluster.awaitInitial(t)
+	return cluster
+}
+
 func (l FileStoreLimit) require(t testing.TB) {
 	t.Helper()
 	if l <= 0 {
@@ -99,10 +114,10 @@ func (l FileStoreLimit) require(t testing.TB) {
 
 func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config string) *Cluster {
 	t.Helper()
-	return l.startClusterMembers(t, parent, n, n, config)
+	return l.startClusterMembers(t, parent, clusterName, n, n, config)
 }
 
-func (l FileStoreLimit) startClusterMembers(t testing.TB, parent string, n, running int, config string) *Cluster {
+func (l FileStoreLimit) startClusterMembers(t testing.TB, parent, name string, n, running int, config string) *Cluster {
 	t.Helper()
 	if n < 2 {
 		t.Fatalf("a cluster needs at least 2 servers, not %d", n)
@@ -137,13 +152,13 @@ func (l FileStoreLimit) startClusterMembers(t testing.TB, parent string, n, runn
 		t.Cleanup(func() { routeRelay.Close(t) })
 		relays[i] = routeRelay
 	}
-	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l}
+	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l, name: name}
 	for i := range n {
 		hub := routes
 		if i < running {
 			hub = routes[:running]
 		}
-		server := newServerIn(t, parent, clusterConfig(i, hub, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"})
+		server := newServerIn(t, parent, clusterConfig(name, i, hub, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"})
 		server.name = memberName(i)
 		if i < running {
 			server.launch(t).write(t, server.id)
@@ -164,7 +179,7 @@ func (l FileStoreLimit) startClusterMembers(t testing.TB, parent string, n, runn
 	return cluster
 }
 
-func clusterConfig(i int, routes []string, host string, limit FileStoreLimit) string {
+func clusterConfig(name string, i int, routes []string, host string, limit FileStoreLimit) string {
 	urls := make([]string, len(routes))
 	for j, route := range routes {
 		urls[j] = fmt.Sprintf("%q", "nats-route://"+route)
@@ -172,13 +187,13 @@ func clusterConfig(i int, routes []string, host string, limit FileStoreLimit) st
 	return fmt.Sprintf(`server_name: %q
 %s
 cluster {
-  name: "envoy-test"
+  name: %q
   listen: %q
   advertise: %q
   no_advertise: true
   routes: [ %s ]
 }
-`, memberName(i), limit.jetStreamConfig(), net.JoinHostPort(host, "-1"), routes[i], strings.Join(urls, ", "))
+`, memberName(i), limit.jetStreamConfig(), name, net.JoinHostPort(host, "-1"), routes[i], strings.Join(urls, ", "))
 }
 
 func (l FileStoreLimit) jetStreamConfig() string {
@@ -203,6 +218,40 @@ func (c *Cluster) FreezeRoutes(t testing.TB) func() {
 			thaw()
 		}
 	}
+}
+
+// FreezeRoutesBetween holds what members a and b send each other, and leaves each route to another
+// member as it is, until the function that it returns is called.
+func (c *Cluster) FreezeRoutesBetween(t testing.TB, a, b int) (thaw func()) {
+	t.Helper()
+	var thaws []func()
+	thaw = sync.OnceFunc(func() {
+		for _, thaw := range thaws {
+			thaw()
+		}
+	})
+	t.Cleanup(thaw)
+	held, routes := 0, 0
+	for _, pair := range [][2]int{{a, b}, {b, a}} {
+		open, err := memberRoutes(c.Servers[pair[0]].natsServer())
+		if err != nil {
+			t.Fatalf("read the routes of %s: %v", c.Name(pair[0]), err)
+		}
+		var ports []int
+		for _, route := range open {
+			if route.RemoteName == c.Name(pair[1]) {
+				routes++
+				ports = append(ports, route.Port)
+			}
+		}
+		thawed, frozen := c.routes[pair[0]].freezeLinks(ports)
+		thaws = append(thaws, thawed)
+		held += frozen
+	}
+	if held == 0 || held*2 != routes {
+		t.Fatalf("%d relayed connections stand for the %d ends of the routes between %s and %s, want one for each two", held, routes, c.Name(a), c.Name(b))
+	}
+	return thaw
 }
 
 func (c *Cluster) Member(name string) int {

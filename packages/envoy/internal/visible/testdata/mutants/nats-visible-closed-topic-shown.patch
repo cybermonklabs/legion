@@ -3,12 +3,13 @@
 # must fail: TestJudge/closed-topic
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -162,7 +162,7 @@
- 	if copied.isInputTo(reader.Replaced) {
+@@ -250,9 +250,6 @@
+ 	if copied.isInputTo(reader.Addressed) {
  		return Verdict{Answer: AnotherSession}
  	}
 -	if copied.TopicClosed {
-+	if false {
- 		return Verdict{Answer: Withheld}
- 	}
+-		return Verdict{Answer: Withheld}
+-	}
  	if name == nil {
+ 		text = copied.publicTextFor(reader)
+ 	}

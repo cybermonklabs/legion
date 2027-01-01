@@ -117,11 +117,12 @@ export interface EndTimes {
   readonly askEvery: number;
 }
 
-export function endTimes(now: number, withinMs: number): EndTimes {
+/** @internal A replaced session waits for no open call of the host: what has no answer yet goes to the next session. */
+export function endTimes(now: number, withinMs: number, isReplaced = false): EndTimes {
   const presence = Math.min(600, withinMs * 0.4);
   const receipts = Math.min(400, withinMs * 0.2);
   return {
-    host: now + withinMs - presence - receipts,
+    host: isReplaced ? now : now + withinMs - presence - receipts,
     receipts: now + withinMs - presence,
     last: now + withinMs,
     askEvery: Math.min(ASKS_AGAIN_MS, Math.max(LEAST_WAIT_MS, withinMs / 4)),

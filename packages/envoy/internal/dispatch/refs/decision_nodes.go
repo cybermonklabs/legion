@@ -43,6 +43,8 @@ const (
 
 var typedKinds = []string{graphstore.TupleDecidedBy, TupleFromAsk, TupleShaped}
 
+var typedSupertags = []string{DecisionSupertag, ReadingSupertag}
+
 var decisionValues = [...]string{ValueUncertainty, ValueUncertaintyReason, ValueReplaced}
 
 type TypedFacts struct {
@@ -404,6 +406,7 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index 
 				blocks[id] = row
 			}
 		}
+		d.blocks.numberHeld(blocks)
 	}
 	d.held = BlockIndex{blocks: blocks, respellable: index.respellable, links: held, stand: index.stand, placed: placed, partial: index.partial}
 	return nil
@@ -431,57 +434,31 @@ func (d DecisionIndexing) Queue(batch *store.WriteBatch) error {
 	return nil
 }
 
-// unheldTypedNodes takes the live decisions and readings that the store places in the document from the span of
-// graph_nodes_supertag between the lowest and the highest address that it ever placed there, and asks only of those
-// whether a row or a current part_of still places them. It runs under the owner's lock, where a probe of graph_nodes
-// for each placed address would grow with the document. No bound made of the prefix alone is right in every
-// collation. placed is materialized: else Postgres can answer min and max by a walk of an index of every document.
-// Each link of a block repeats its address, and to compare two addresses costs more than to hash one, so the links are
-// grouped before min and max compare them.
-// Every block shares its node kind, so where no address stands beside it the kind is compared in a form that no index
-// serves: without statistics of a table, Postgres expects as few rows of the kind as of the document, and can pass the
-// rows of every document.
-// The three checks are one union: Postgres can answer an exists over one table by a hash of all its rows of the document.
 func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, document IndexedVersion, versionAt time.Time, version versionNodes, supertags map[string]string) ([]graphstore.Node, error) {
 	refKey := document.RefKey
 	prefix := refKey + "#"
+	typed := store.QuoteLiterals(typedSupertags)
 	rows, err := q.Query(ctx, `
-		with placed as materialized (
-			select d.node_address as id from document_blocks d
-			where d.artifact_id = $1::uuid and (d.node_kind || '') = $3 and d.type = any($4::text[])
-			union all
-			select t.from_id from graph_tuples t
-			where t.to_kind = 'artifact' and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`' and (t.from_kind || '') = $3
-			union all
-			select r.node_address from block_refs r where r.artifact_id = $1::uuid and (r.node_kind || '') = $3 group by r.node_address
-		),
-		span as (
-			select min(p.id) as low, max(p.id) as high from placed p
-		),
-		typed as (
-			select node.id, node.supertag from span
-			cross join unnest($4::text[]) as wanted (supertag)
-			cross join lateral (
-				select g.id, g.supertag from graph_nodes g
-				where g.supertag = wanted.supertag and g.kind = $3 and g.id between span.low and span.high and g.state <> $5
-				offset 0
-			) node
-			where exists (
+		with typed as materialized (
+			select node.id, node.supertag from graph_nodes node
+			where node.kind = '`+BlockNodeKind+`' and node.supertag in (`+typed+`) and node.state <> '`+graphstore.StateGone+`'
+			and node.id ~>=~ ($2::text || '#') and node.id ~<~ ($2::text || '$')
+			and exists (
 				select 1 from document_blocks d
-				where d.node_kind = $3 and d.node_address = node.id and d.artifact_id = $1::uuid and d.type = any($4::text[])
+				where d.node_kind = '`+BlockNodeKind+`' and d.node_address = node.id and d.artifact_id = $1::uuid and d.type in (`+typed+`)
 				union all
 				select 1 from block_refs r
-				where r.node_kind = $3 and r.node_address = node.id and r.artifact_id = $1::uuid
+				where r.node_kind = '`+BlockNodeKind+`' and r.node_address = node.id and r.artifact_id = $1::uuid
 				union all
 				select 1 from (`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.asserted`,
-		`t.from_kind = $3 and t.from_id = node.id and t.to_kind = 'artifact' and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`'`)+`) part
+		`t.from_kind = '`+BlockNodeKind+`' and t.from_id = node.id and t.to_kind = 'artifact' and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`'`)+`) part
 				where part.asserted
 			)
 		),
 		holders as (
-			select $3::text as kind, id from typed where supertag = $6
+			select '`+BlockNodeKind+`' as kind, id from typed where supertag = '`+DecisionSupertag+`'
 			union all
-			select $7::text, q.id::text from asks q where q.block_artifact_id = $1::uuid
+			select '`+graphstore.KindAsk+`', q.id::text from asks q where q.block_artifact_id = $1::uuid
 		)
 		select id, supertag from typed
 		union
@@ -490,12 +467,11 @@ func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, d
 		`t.to_kind = h.kind and t.to_id = h.id and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`) part
 		cross join lateral (
 			select g.id, g.supertag from graph_nodes g
-			where g.kind = $3 and g.id = part.from_id and g.state <> $5 and g.supertag = $8
+			where g.kind = '`+BlockNodeKind+`' and g.id = part.from_id and g.state <> '`+graphstore.StateGone+`' and g.supertag = '`+ReadingSupertag+`'
 			offset 0
 		) node
-		where part.asserted and (part.from_kind || '') = $3
-	`, artifactID, refKey, BlockNodeKind, []string{DecisionSupertag, ReadingSupertag}, graphstore.StateGone,
-		DecisionSupertag, graphstore.KindAsk, ReadingSupertag)
+		where part.asserted and part.from_kind = '`+BlockNodeKind+`'
+	`, artifactID, refKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the decisions and readings the store places in %s: %w", refKey, err)
 	}
@@ -696,6 +672,7 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 	if err != nil {
 		return QuestionCitations{}, err
 	}
+	b.numberHeld(held)
 	links, heldLinks, err := b.planBlockRefs(ctx, q, index, record.Writer)
 	if err != nil {
 		return QuestionCitations{}, fmt.Errorf("plan the links of the blocks of %s citing a question its settlement opened: %w", artifactID, err)

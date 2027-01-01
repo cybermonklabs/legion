@@ -74,7 +74,6 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		"POST /api/v2/issues/{key}/tasks/{task}/release/close",
 		"POST /api/v2/issues/{key}/tasks/{task}/release/open",
 		"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution",
-		apitest.TaskTextReadRow,
 	} {
 		add(name, callerTaskWrite)
 		written[name] = nil
@@ -372,10 +371,6 @@ func callerTaskWrite(_ *testing.T, w *callerWorld, mount callerMount) func(*test
 			binding := rig.Confirm(t, attempt, team, testserver.TourCaller{Token: w.session})
 			send.target += "/runs/" + attempt + "/launches/1/execution"
 			send.body = map[string]any{"team_run": team, "binding_id": binding, "execution_model": "observed-model"}
-		case apitest.TaskTextReadRow:
-			text := testserver.TaskTextRig{TaskWorkflowRig: rig, Attempt: rig.Take(t, task, team), Team: team, Binding: uuid.NewString(), Bound: testserver.TourCaller{Token: w.session}}
-			text.Saved(t, "save the probed task's text", w.session, map[string]any{"text": "Work.", "plan_id": text.PlanID(t)})
-			send.target += "/runs/" + text.Attempt + "/launches/1/task-text"
 		default:
 			t.Fatalf("no task write fixture for %s", mount.Name())
 		}
@@ -572,6 +567,11 @@ func callerGET(drive apitest.RowDrive) callerRequest {
 
 func (w *callerWorld) seedWorkflowReads(t *testing.T) {
 	t.Helper()
+	w.whileDriveProjectIsPublic(t, func() { w.drive.SeedWorkflowReads(t) })
+}
+
+func (w *callerWorld) whileDriveProjectIsPublic(t *testing.T, act func()) {
+	t.Helper()
 	private := slices.Contains(w.strings(t, `select key from projects where visibility = $1`, model.ProjectPrivate), apitest.DriveProject)
 	show := func(visibility string) {
 		apitest.AccessWrite(t, w.database, "make "+apitest.DriveProject+" "+visibility, func(tx pgx.Tx) error {
@@ -582,7 +582,7 @@ func (w *callerWorld) seedWorkflowReads(t *testing.T) {
 	if private {
 		show(model.ProjectPublic)
 	}
-	w.drive.SeedWorkflowReads(t)
+	act()
 	if private {
 		show(model.ProjectPrivate)
 	}
@@ -615,6 +615,11 @@ func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 			returning id::text
 		`, author)
 		return going
+	}
+	if name == "taskSession" {
+		session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+		w.drive.SeedAgentTask(t, session)
+		return session
 	}
 	t.Fatalf("a GET that writes names an unsupported fresh value $%s", name)
 	return ""

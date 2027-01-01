@@ -26,6 +26,7 @@ import { CappedGroup } from "../../components/CappedGroup";
 import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
 import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
 import { armHeldClick } from "../../components/held-press";
+import { useKeptWords } from "../../components/kept-room";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
 import { StatusSelectPill } from "../../components/list/status";
@@ -115,6 +116,8 @@ function issueUpdateLabel(key: string, input: IssueUpdateInput): string {
 
 const SM_VIEWPORT_QUERY = "(min-width: 40rem)";
 const headerGroup = "flex min-w-0 max-w-full flex-wrap items-center gap-2";
+const TURN_PILL =
+  "inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold";
 
 export function IssueHeader({
   documentArtifact,
@@ -273,6 +276,7 @@ export function IssueHeader({
       : waitingForHuman.length > 0
         ? `Waiting on you (${waitingForHuman.length})`
         : `Waiting on agents (${waitingOnAgents})`;
+  const keptTurn = useKeptWords(whoseTurn === null ? {} : { turn: whoseTurn }, issue.key).turn;
   const approvalRequestOpen = openAsks.some((ask) => ask.kind === "approval");
   const entries = gatedStepEntries(issue);
   const stepHoldsPrimaryDocument = entries.some(
@@ -545,13 +549,22 @@ export function IssueHeader({
             onFocus={noteAttentionFocus}
             ref={attention}
           >
-            {whoseTurn === null ? null : (
+            {whoseTurn !== null ? (
               <span
-                className={`inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold ${waitingForHuman.length > 0 ? pageWaitingChip : `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}`}
+                className={`${TURN_PILL} ${waitingForHuman.length > 0 ? pageWaitingChip : `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}`}
                 data-testid="issue-whose-turn"
               >
                 {whoseTurn}
               </span>
+            ) : keptTurn === undefined ? null : (
+              // The pill shown on this visit keeps its room when the last question is answered,
+              // so the header keeps its lines and nothing under it moves. CSS draws its words,
+              // so no one reads them.
+              <span
+                aria-hidden="true"
+                className={`${TURN_PILL} invisible before:content-[attr(data-kept)]`}
+                data-kept={keptTurn}
+              />
             )}
             {!routeSaving && !routeAwaitsRead ? (
               <>

@@ -19,7 +19,6 @@ import { liveSocketFor } from "./api/live-socket";
 import { readContext } from "./api/read-purpose";
 import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
 import { AuthGate } from "./app";
-import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
 import {
   actionWriteBegins,
   endPressOnLeaving,
@@ -28,6 +27,7 @@ import {
   pressWriteOut,
 } from "./components/focus-place";
 import { heldPress } from "./components/held-press";
+import { CREDENTIALS_PATH, INBOX_PATH } from "./lib/app-route-paths";
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
@@ -39,9 +39,9 @@ import { stubReads } from "./features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { buildIssuePath } from "./features/refs/page-routes";
 import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
-import { userPreferenceStorageKey } from "./features/shell/userPreference";
 import { SendStoppedError } from "./features/writes/keyed-write";
 import { plainWrite, writesOf } from "./features/writes/write-store";
+import { userPreferenceStorageKey } from "./hooks/userPreference";
 import * as browserTimings from "./lib/browser-timings";
 import * as rum from "./lib/rum";
 
@@ -239,7 +239,7 @@ test("a sign-in from another tab drops every write of the person before, stops i
     purposes.splice(0);
     act(() => otherTab.postMessage("bob"));
     await screen.findByText(wholeText("Signed in as bob"));
-    expect(purposes[0]).toBe("background");
+    expect(purposes[0]).not.toBe("background");
     await waitFor(() => expect(writesOf(queryClient).rows()).toEqual([]));
     expect(await out).toBeInstanceOf(SendStoppedError);
     expect(keptWrites()).toEqual([]);
@@ -254,7 +254,8 @@ test("a sign-in from another tab drops every write of the person before, stops i
       otherTab.postMessage({ signingOut: "alice", tab: "closing" });
       otherTab.postMessage({ gone: true, tab: "closing" });
     });
-    await waitFor(() => expect(purposes).toEqual(["background", "background"]));
+    await waitFor(() => expect(purposes).toHaveLength(2));
+    expect(purposes).not.toContain("background");
   } finally {
     realClock();
     otherTab.close();
@@ -668,7 +669,7 @@ test("project routes render the project page and a project document route", asyn
     versions: [],
   };
   const documentReads = [
-    spyOn(api, "getArtifact").mockResolvedValue(artifact),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "",
       token: "sha256:design-notes",
@@ -1377,7 +1378,6 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>, path = "
     }),
     spyOn(api, "getCredentialGrants").mockResolvedValue([]),
     spyOn(api, "getSignIns").mockResolvedValue([]),
-    spyOn(api, "getDeliverySettings").mockResolvedValue(null),
     spyOn(api, "getPushPublicKey").mockResolvedValue({ public_key: null }),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getInbox").mockResolvedValue([]),

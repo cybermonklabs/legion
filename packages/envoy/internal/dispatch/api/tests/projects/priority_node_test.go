@@ -98,7 +98,7 @@ func TestPriorityNode(t *testing.T) {
 		t.Fatalf("the moved priority reads its order back as %q, want %q", got.Rank, moved.Rank)
 	}
 
-	deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/cut-the-queue", nil, "bob")
+	deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/priorities/cut-the-queue", nil, "bob")
 	if deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete a priority: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
@@ -188,7 +188,7 @@ func TestPriorityGoneTakesNoWrite(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	ctx := context.Background()
 	apitest.CreateTestPriority(t, handler, map[string]any{"id": "retired-goal", "title": "Retired goal"}, "alice")
-	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/retired-goal", nil, "alice"); deleted.Code != http.StatusNoContent {
+	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/priorities/retired-goal", nil, "alice"); deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete a priority: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 
@@ -204,7 +204,7 @@ func TestPriorityGoneTakesNoWrite(t *testing.T) {
 		t.Fatalf("the deleted priority's title history = %+v, want the one title it was made with", titles)
 	}
 
-	again := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/retired-goal", nil, "alice")
+	again := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/priorities/retired-goal", nil, "alice")
 	states, err := prioritystore.History(ctx, database.Pool, prioritystore.KindPriority, "retired-goal", prioritystore.AttributeState)
 	if err != nil {
 		t.Fatalf("read the deleted priority's state history: %v", err)
@@ -286,7 +286,7 @@ func TestPriorityWriteAppendsOneQuietOwnerlessEvent(t *testing.T) {
 		t.Fatalf("the move left the order %v, want fix-the-rail then ship-the-daemon", ids)
 	}
 
-	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/fix-the-rail", nil, "alice"); deleted.Code != http.StatusNoContent {
+	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/priorities/fix-the-rail", nil, "alice"); deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete a priority: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 	once("a delete", model.PriorityEventPayload{ID: "fix-the-rail", Change: model.PriorityDeleted})
@@ -301,7 +301,7 @@ func TestPriorityWriteAppendsOneQuietOwnerlessEvent(t *testing.T) {
 		map[string]any{"rank": map[string]any{"before": "ship-the-daemon"}}, "alice"))
 	none("a rank move beside a gone priority", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/ship-the-daemon",
 		map[string]any{"rank": map[string]any{"after": "fix-the-rail"}}, "alice"))
-	none("a second delete", apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/fix-the-rail", nil, "alice"))
+	none("a second delete", apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/priorities/fix-the-rail", nil, "alice"))
 }
 
 func TestPriorityIDRefusesTheNoneKeyword(t *testing.T) {

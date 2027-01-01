@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 func routedEnvelope(send *chainSend) contracts.Envelope {
@@ -20,6 +21,9 @@ func routedEnvelope(send *chainSend) contracts.Envelope {
 	}
 	if send.dest.followsThread {
 		routed.Payload = followerFrame(routed.Payload)
+	}
+	if _, toSession := subjectnames.AgentSession(send.dest.subject); toSession || send.dest.role != "" {
+		routed.Payload = send.event.protected.AddTo(routed.Payload)
 	}
 	return routed
 }

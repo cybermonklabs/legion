@@ -102,29 +102,32 @@ func requireMovedDefaults(t *testing.T, service *Service, id, kind, stored strin
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAVersionThatAnInstallMovesADefaultOfReadsItsDocumentAgain(t *testing.T) {
-	named := func(ctx context.Context, service *Service, id string) error {
+	named := func(ctx context.Context, service *Service, id string, _ *model.EditPrecondition) error {
 		_, err := service.NamedVersion(ctx, id, "Named across an install", reuseAgent)
+		return err
+	}
+	upload := func(ctx context.Context, service *Service, id string, base *model.EditPrecondition) error {
+		stored, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, base)
+		if err != nil {
+			return err
+		}
+		ledger := ledgerFrom(ctx)
+		_, err = ledger.QueueVersion(ctx, id, stored, []model.Actor{reuseAgent}, nil)
 		return err
 	}
 	install := func() { installCalloutDefaults(t, "warning", "Draft") }
 	for _, test := range []struct {
-		name  string
-		check int32
-		kind  string
-		write func(ctx context.Context, service *Service, id string) error
+		name   string
+		before string
+		check  int32
+		kind   string
+		write  func(ctx context.Context, service *Service, id string, base *model.EditPrecondition) error
 	}{
-		{"a named version, before its first read", 0, "warning", named},
-		{"a named version, after its first read", 1, "warning", named},
-		{"the version of an upload beside a comment", 1, "warning", func(ctx context.Context, service *Service, id string) error {
-			stored, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, nil)
-			if err != nil {
-				return err
-			}
-			ledger := ledgerFrom(ctx)
-			_, err = ledger.QueueVersion(ctx, id, stored, []model.Actor{reuseAgent}, nil)
-			return err
-		}},
-		{"an edit's version, whose edit wrote the first schema's kind", 2, "note", func(ctx context.Context, service *Service, id string) error {
+		{"a named version, before its first read", calloutsDocument, 0, "warning", named},
+		{"a named version, after its first read", calloutsDocument, 1, "warning", named},
+		{"the version of an upload beside a comment", "Outside paragraph.\n\nLast paragraph.\n", 1, "warning", upload},
+		{"the version of an upload over callouts that the install moves", calloutsDocument, 1, "warning", upload},
+		{"an edit's version, whose edit wrote the first schema's kind", calloutsDocument, 2, "note", func(ctx context.Context, service *Service, id string, _ *model.EditPrecondition) error {
 			if _, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "insert", After: "end", Markdown: "The agent's line."}}, reuseAgent, nil); err != nil {
 				return err
 			}
@@ -134,10 +137,12 @@ func TestAVersionThatAnInstallMovesADefaultOfReadsItsDocumentAgain(t *testing.T)
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			pmdoctest.UseBlockSchema(t, calloutDefaults(t, nil, nil))
-			service, id := newResidentReadService(t, calloutsDocument)
+			service, id := newResidentReadService(t, test.before)
 			placeUploadAnchors(t, service, id, []uploadAnchor{{MarkComment, "Outside paragraph."}})
 			editAsBrowserPeer(t, service, id, 1, reuseBob, appendBlocks(t, "Bob's line.\n"))
 			waitForLandedAppends(t, service, id)
+			install()
+			base := liveDocumentToken(t, service, id)
 			installCalloutDefaults(t, "note", nil)
 			versions, _ := documentRowCounts(t, service, id)
 			if test.check > 0 {
@@ -148,7 +153,7 @@ func TestAVersionThatAnInstallMovesADefaultOfReadsItsDocumentAgain(t *testing.T)
 				if test.check == 0 {
 					install()
 				}
-				return test.write(ctx, service, id)
+				return test.write(ctx, service, id, base)
 			}); err != nil {
 				t.Fatalf("the version across the install answered %v, want it stored", err)
 			}

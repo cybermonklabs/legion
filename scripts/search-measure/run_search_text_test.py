@@ -12,15 +12,14 @@ import sys
 
 sys.dont_write_bytecode = True
 
-import os  # noqa: E402
 import pathlib  # noqa: E402
 import unittest  # noqa: E402
-import uuid  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import load_fixture  # noqa: E402
 import run_search  # noqa: E402
 from case_text import digest  # noqa: E402
+from stream_test import scratch_database  # noqa: E402
 
 MIGRATIONS = pathlib.Path(__file__).resolve().parents[2] / "packages/envoy/internal/dispatch/store/migrations"
 ACCESSOR = ("20261222010748_artifact_versions_text_form.up.sql",
@@ -49,16 +48,7 @@ CASES = [case("older", 1, OLDER), case("newest", 2, NEWEST)]
 
 class FixtureVersionTextTest(unittest.TestCase):
     def setUp(self):
-        server = os.environ.get("SEARCH_MEASURE_TEST_PG_DSN") or os.environ.get("LEGION_TEST_PG_DSN")
-        if not server:
-            missing = "no Postgres server: set SEARCH_MEASURE_TEST_PG_DSN or LEGION_TEST_PG_DSN"
-            if os.environ.get("GITHUB_ACTIONS") == "true":
-                self.fail(missing + "; under GITHUB_ACTIONS a test this run cannot serve fails, never skips")
-            self.skipTest(missing)
-        database = f"search_measure_text_{uuid.uuid4().hex}"
-        load_fixture.psql(server, f'create database "{database}"')
-        self.addCleanup(load_fixture.psql, server, f'drop database if exists "{database}"')
-        self.dsn = load_fixture.replace_database(server, database)
+        _, self.dsn = scratch_database(self, "search_measure_text")
         load_fixture.psql(self.dsn, VERSIONS)
 
     def store_older_as_delta(self, base, whole):

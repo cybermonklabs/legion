@@ -56,13 +56,15 @@ func PersonPrincipal(email string) (string, error) {
 	return login, nil
 }
 
+const memberKindQuery = `select member_kind from people where email = $1`
+
 // MemberKind is the member kind of the person login names, MemberNone when no people row holds
 // them. Its error names the read that failed and never the login: every caller knows whom it
 // asked, and a caller that logs the error would otherwise write a person's email
 // (TestNoAccessErrorNamesAPerson).
 func MemberKind(ctx context.Context, q store.Queryer, login string) (model.MemberKind, error) {
 	var kind string
-	err := q.QueryRow(ctx, `select member_kind from people where email = $1`, model.CanonicalLogin(login)).Scan(&kind)
+	err := q.QueryRow(ctx, memberKindQuery, model.CanonicalLogin(login)).Scan(&kind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.MemberNone, nil
 	}
@@ -225,13 +227,13 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 // the owner, hold what they read to it too: a stored owner who is not a full member does not act as
 // one (api's project_access.go).
 func OwnerAllowed(ctx context.Context, q store.Queryer, owner string) (string, error) {
-	return ownerAllowed(ctx, q, owner, `select member_kind from people where email = $1 for share`)
+	return ownerAllowed(ctx, q, owner, memberKindQuery+` for share`)
 }
 
 // OwnerAllowedRead answers what OwnerAllowed answers, reading the person's row without the lock, so a
 // capability check can ask it on its read-only transaction.
 func OwnerAllowedRead(ctx context.Context, q store.Queryer, owner string) (string, error) {
-	return ownerAllowed(ctx, q, owner, `select member_kind from people where email = $1`)
+	return ownerAllowed(ctx, q, owner, memberKindQuery)
 }
 
 func ownerAllowed(ctx context.Context, q store.Queryer, owner, statement string) (string, error) {
@@ -411,7 +413,7 @@ func SharedSlackChannel(ctx context.Context, q store.Queryer, key string, channe
 func Restricts(ctx context.Context, q store.Queryer) (bool, error) {
 	var restricts bool
 	if err := q.QueryRow(ctx, `
-		select exists (select 1 from projects where visibility = 'private')
+		select exists (select 1 from projects where visibility is distinct from 'public')
 			or exists (select 1 from people where member_kind = 'restricted')
 	`).Scan(&restricts); err != nil {
 		return false, fmt.Errorf("read whether any project or person is restricted: %w", err)
@@ -567,8 +569,9 @@ func admittedGroupMembersSQL(nameExpr string) string {
 }
 
 // SessionProof is what the broker says of a session's name beside a token that names the session
-// and a person. A token keeps the person of the moment it was made and lives on after the broker
-// gives the name to another person, so the token alone does not say whose session it is now.
+// and a person. A token keeps the person that it, or the grant it was made from, was given, also
+// after the broker gives the name to another person, so the token alone does not say whose session
+// it is now.
 type SessionProof int
 
 const (

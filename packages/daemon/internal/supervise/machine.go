@@ -2921,8 +2921,17 @@ func (m *Machine) failLaunch(ctx context.Context, err error, detail string) erro
 	return errors.Join(err, m.fail(ctx, m.launchFailureCause(err), detail))
 }
 
+// ErrLaunchesRanOut marks the error of a start whose failure spent the claim's last launch.
+var ErrLaunchesRanOut = errors.New("launch failures ran out")
+
+type launchesRanOut struct{ error }
+
+func (e launchesRanOut) Unwrap() error { return e.error }
+
+func (launchesRanOut) Is(target error) bool { return target == ErrLaunchesRanOut }
+
 func (m *Machine) exhaustLaunch(ctx context.Context, err error, detail string) error {
-	return errors.Join(err, m.exhaust(ctx, m.launchFailureCause(err), detail))
+	return launchesRanOut{errors.Join(err, m.exhaust(ctx, m.launchFailureCause(err), detail))}
 }
 
 func (m *Machine) launchFailureCause(err error) FailureCause {
@@ -3625,8 +3634,13 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 	if !m.claim.DeathCharged {
 		m.claim.DeathCharged = true
 		o := m.endOutcome(runtime.OutcomeProcessDied, "died")
+		if Charges(o) && slices.Contains(unready, m.claim.State) {
+			// Its start failed, so it counts, and the next one waits, as after each other failed start.
+			m.claim.PendingCause = ""
+			return m.finishTaskLaunchFailure(ctx, o)
+		}
 		spent := m.chargeDeath(o)
-		m.taskProcessEnded(o)
+		m.processLost(o)
 		if spent {
 			return m.persistEndedClaim(ctx, StateExhausted, CauseDied, "deaths with work outstanding ran out")
 		}

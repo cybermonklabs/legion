@@ -648,7 +648,7 @@ func TestSearchFiltersNarrowEachLegRatherThanThePage(t *testing.T) {
 // depth of the one list of DISPATCH_SEARCH_KEYWORD_LIST=one.
 func TestSearchFiltersNarrowEachLegRatherThanThePageOnTheOneKeywordList(t *testing.T) {
 	t.Parallel()
-	searchFiltersNarrowEachLegRatherThanThePage(t, oneList, core.SearchKeywordListRows)
+	searchFiltersNarrowEachLegRatherThanThePage(t, oneList, searchkit.SearchKeywordListRows)
 }
 
 func searchFiltersNarrowEachLegRatherThanThePage(t *testing.T, lists searchkit.SearchKeywordListsForTest, depth int) {

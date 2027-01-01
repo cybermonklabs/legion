@@ -187,7 +187,7 @@ func TestWebhookListenerSharesHandledIDsAcrossHubLayouts(t *testing.T) {
 func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	t.Parallel()
 	writer := &rigStatic{name: "fixture-clients-writer", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}}}
-	buckets := []string{topology.PresenceBucket, bus.PrivateProjectsBucket, topology.PrivacyAnswerBucket}
+	buckets := []string{topology.PresenceBucket, bus.PrivateProjectsBucket}
 	streams := []string{bus.Stream}
 	for _, bucket := range buckets {
 		streams = append(streams, "KV_"+bucket)
@@ -1290,7 +1290,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 			for _, a := range l.Accounts {
 				var subjects []string
 				for _, i := range a.ServiceImports {
-					subjects = append(subjects, i.LocalSubject())
+					subjects = append(subjects, i.Subject)
 				}
 				for _, i := range a.StreamImports {
 					subjects = append(subjects, i.LocalSubject())
@@ -1727,12 +1727,11 @@ func operatorUserIn(t *testing.T, url, account string) (*rigClient, error) {
 }
 
 // nats-server fills in a placeholder that a name holds, so each layout here carries catch-up's
-// session subjects while no name in it is one: a request on a renamed import whose subject holds $1
-// is served as ses_a's, and a message published on an ordinary subject arrives on ses_a's through a
-// prefix that holds $1 and through a mapping that holds $01. The verifier refuses each layout, and
-// the render's check each text; UnverifiedRender asks neither. The receiver of the streams
-// subscribes above the import: nats-server v2.15.4 stops with a nil pointer on a subscription that
-// meets such an import without covering it.
+// session subjects while no name in it is one: a message published on an ordinary subject arrives
+// on ses_a's through a prefix that holds $1 and through a mapping that holds $01. The verifier
+// refuses each layout, and the render's check each text; UnverifiedRender asks neither. The
+// receiver subscribes above the import: nats-server v2.15.4 stops with a nil pointer on a
+// subscription that meets such an import without covering it.
 func TestAPlaceholderInANameCarriesACatchupSession(t *testing.T) {
 	t.Parallel()
 	const all, own = "envoy.catchup.v1.>", "envoy.catchup.v1.ses_a.session."
@@ -1749,11 +1748,6 @@ func TestAPlaceholderInANameCarriesACatchupSession(t *testing.T) {
 		account, subject   string
 		published, arrives string
 	}{
-		{name: "imported-subject", change: func(t *testing.T, l *natslayout.Layout) {
-			layoutServiceImport(t, l, fanout, serving, "envoy.catchup.v1.*.$1.>", "")
-			importer := layoutAccount(t, l, fanout)
-			importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: "envoy.catchup.v1.*.$1.>", From: serving, Alias: "ordinary.*.*.>"})
-		}, rule: verify.RuleNamePlaceholder, account: fanout, subject: "envoy.catchup.v1.*.$1.>", published: "ordinary.ses_a.session.read", arrives: own + "read"},
 		{name: "prefix", change: stream(natslayout.WithPrefix("envoy.catchup.v1.ses_a.$1")),
 			rule: verify.RuleNamePlaceholder, account: serving, subject: "envoy.catchup.v1.ses_a.$1", published: "ordinary.session", arrives: own + "ordinary.session"},
 		{name: "mapping", change: stream(natslayout.MapTo("envoy.catchup.v1.ses_a.$01.read")),

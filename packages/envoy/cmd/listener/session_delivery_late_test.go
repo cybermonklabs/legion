@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,8 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestARegistrationAdoptingALateCreatedConsumerReportsTheFailedCreateAndDeliversAtTheAnsweredStart(t *testing.T) {
@@ -107,8 +112,14 @@ func TestARegistrationAdoptingALateCreatedConsumerReportsTheFailedCreateAndDeliv
 		t.Fatal("the failed detached create is still in flight after its landing returned")
 	}
 	cause := context.DeadlineExceeded.Error()
-	if kept := delivery.keptStart(sessionID); kept.start != fixed || kept.cause != cause {
-		t.Fatalf("failed create kept %+v, want answered start %d and cause %q", kept, fixed, cause)
+	delivery.createsMu.Lock()
+	failure := delivery.createFailures[sessionID]
+	delivery.createsMu.Unlock()
+	if failure.start != fixed || failure.cause != cause {
+		t.Fatalf("failed create kept %+v, want answered start %d and cause %q", failure, fixed, cause)
+	}
+	if promised := rig.entry(t, sessionID).PromisedStart(); promised != fixed {
+		t.Fatalf("the session's record promises the start %d after the failed create, want the answered start %d", promised, fixed)
 	}
 	if original.Sent() != 1 || retries.Sent() != 1 {
 		t.Fatalf("after the failed landing, retained creates=%d submitted creates=%d; want 1, 1", original.Sent(), retries.Sent())
@@ -170,6 +181,9 @@ func TestARegistrationAdoptingALateCreatedConsumerReportsTheFailedCreateAndDeliv
 	requireUnchanged()
 }
 
+// longestEndReread is the longest pause between two reads of the stream's end (internal/bus).
+const longestEndReread = 200 * time.Millisecond
+
 type unansweredCreateRig struct {
 	*relayRig
 	fake, grant   *clocktest.Fake
@@ -182,9 +196,29 @@ type unansweredCreateRig struct {
 	began, unsent time.Time
 	reads         int
 	let           func()
+	release       chan struct{}
+	landed        chan string
+	clientGone    bool
 }
 
-func startUnansweredCreate(t *testing.T, sessionID string) *unansweredCreateRig {
+type goneClient struct{ *httptest.ResponseRecorder }
+
+func (goneClient) Write([]byte) (int, error) {
+	return 0, errors.New("the client closed its connection")
+}
+
+func startUnansweredCreate(t *testing.T, sessionID string, prepares ...func(*sessionConsumerRig)) *unansweredCreateRig {
+	t.Helper()
+	r := newUnansweredCreateRig(t, sessionID)
+	for _, prepare := range prepares {
+		prepare(r.sessionConsumerRig)
+	}
+	r.relays.setOwned(endlessTerm())
+	r.answer = decodeSubscribed(t, "the registration whose create is slow", r.registerUnanswered(testwait.Context(t), t, consumerRegistration(sessionID, "epoch-1")))
+	return r
+}
+
+func newUnansweredCreateRig(t *testing.T, sessionID string) *unansweredCreateRig {
 	t.Helper()
 	name, url := fixedConsumerName(t, sessionID), testnats.URL(t)
 	create := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+name)
@@ -197,30 +231,64 @@ func startUnansweredCreate(t *testing.T, sessionID string) *unansweredCreateRig 
 	delivery.consumerCounts, delivery.now = newSessionConsumerCounts(met), grant.Now
 	landed := make(chan string, 1)
 	delivery.afterLand = func(id string) { landed <- id }
-	rig.relays.setOwned(endlessTerm())
 	release := make(chan struct{})
-	r := &unansweredCreateRig{relayRig: rig, fake: fake, grant: grant, met: met, create: create, looks: looks, sessionID: sessionID, began: fake.Now(),
-		let: sync.OnceFunc(func() { close(release) })}
+	r := &unansweredCreateRig{relayRig: rig, fake: fake, grant: grant, met: met, create: create, looks: looks, sessionID: sessionID,
+		let: sync.OnceFunc(func() { close(release) }), release: release, landed: landed}
 	t.Cleanup(r.let)
-	r.unsent = r.began.Add(delivery.createBound() - consumerCreateInfoShare)
 	r.standIn = startSessionStandIn(t, url, sessionID, answerDone)
 	r.item, _ = storeAs(t, rig, sessionID, "slow-create-")
+	return r
+}
 
-	create.HoldNext(release)
+func (r *unansweredCreateRig) registerUnanswered(ctx context.Context, t *testing.T, registration string) *httptest.ResponseRecorder {
+	t.Helper()
+	r.create.HoldNext(r.release)
 	answers := make(chan *httptest.ResponseRecorder, 1)
-	registerInBackground(rig.sessionConsumerRig, sessionID, answers)
-	testwait.Until(t, "the create of "+sessionID+" to be sent", func() (int, bool) {
-		sent := create.Sent()
+	go func() {
+		recorder := httptest.NewRecorder()
+		var client http.ResponseWriter = recorder
+		if r.clientGone {
+			client = goneClient{recorder}
+		}
+		r.mux.ServeHTTP(client, postJSON("/v1/interests/subscribe", registration).WithContext(ctx))
+		answers <- recorder
+	}()
+	testwait.Until(t, "the create of "+r.sessionID+" to be sent", func() (int, bool) {
+		sent := r.create.Sent()
+		if sent == 0 {
+			r.fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+				if len(armed) == 0 || armed[0].Sub(now) > longestEndReread {
+					return now, false
+				}
+				return armed[0], true
+			})
+		}
 		return sent, sent == 1
 	})
-	fake.AwaitArmedAt(t, "the registration's grace for its create", r.began.Add(consumerCreateGrace))
-	fake.Set(r.began.Add(consumerCreateGrace))
-	r.answer = decodeSubscribed(t, "the registration whose create is slow", testwait.Receive(t, "the registration's answer", answers))
-	fake.AwaitArmedAt(t, "the end of the create's send", r.unsent)
-	fake.Set(r.unsent)
-	testwait.Receive(t, "the landing of the create that brought no answer", landed)
-	r.reads = looks.Sent()
-	return r
+	r.began = r.fake.Now()
+	r.unsent = r.began.Add(r.deps.consumers.createBound() - consumerCreateInfoShare)
+	r.fake.AwaitArmedAt(t, "the registration's grace for its create", r.began.Add(consumerCreateGrace))
+	r.fake.Set(r.began.Add(consumerCreateGrace))
+	answer := testwait.Receive(t, "the registration's answer", answers)
+	r.fake.AwaitArmedAt(t, "the end of the create's send", r.unsent)
+	r.fake.Set(r.unsent)
+	testwait.Receive(t, "the landing of the create that brought no answer", r.landed)
+	r.reads = r.looks.Sent()
+	return answer
+}
+
+func (r *unansweredCreateRig) lookUntilLost(t *testing.T) time.Time {
+	t.Helper()
+	lost, wait := r.began.Add(time.Minute), firstCreateLook(r.sessionID)
+	at := r.unsent.Add(wait)
+	for ; at.Before(lost); at = at.Add(wait) {
+		r.fake.AwaitArmedAt(t, "a look while the server can still make the consumer", at)
+		r.fake.Set(at)
+		wait = nextConsumerLook(wait)
+	}
+	r.fake.AwaitArmedAt(t, "the first look that can find the create lost", at)
+	r.requireOneCreate(t)
+	return at
 }
 
 func (r *unansweredCreateRig) awaitMade(t *testing.T) {
@@ -307,15 +375,7 @@ func TestARegistrationWhileTheServerStillMakesTheConsumerSendsNoSecondCreate(t *
 func TestARelaySendsALostCreateAgainAtTheStartThatTheSessionWasTold(t *testing.T) {
 	t.Parallel()
 	r := startUnansweredCreate(t, "ses_create_lost")
-	lost, wait := r.began.Add(time.Minute), firstCreateLook(r.sessionID)
-	at := r.unsent.Add(wait)
-	for ; at.Before(lost); at = at.Add(wait) {
-		r.fake.AwaitArmedAt(t, "a look while the server can still make the consumer", at)
-		r.fake.Set(at)
-		wait = nextConsumerLook(wait)
-	}
-	r.fake.AwaitArmedAt(t, "the first look that can find the create lost", at)
-	r.requireOneCreate(t)
+	at := r.lookUntilLost(t)
 	r.fake.Set(at)
 	testwait.Until(t, "the relay to send the lost create again", func() (int, bool) {
 		sent := r.create.Sent()
@@ -338,6 +398,634 @@ func TestARelaySendsALostCreateAgainAtTheStartThatTheSessionWasTold(t *testing.T
 	}
 }
 
+func TestALostCreateAfterALossTellsTheSessionOfTheGapOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID                         string
+		confirms, confirmed, refuse, clientGone bool
+		answerTells, frameTells                 bool
+	}{
+		{name: "the session's record tells a client that confirms gaps", sessionID: "ses_gap_by_record", confirms: true, frameTells: true},
+		{name: "the answer tells a client that confirmed the same front before", sessionID: "ses_gap_by_answer", confirms: true, confirmed: true, answerTells: true},
+		{name: "the answer tells a client that confirms no gap", sessionID: "ses_gap_unconfirmed", answerTells: true},
+		{name: "the next consumer's start tells a client whose registration was refused", sessionID: "ses_gap_refused", confirms: true, refuse: true, frameTells: true},
+		{name: "the next consumer's start tells a client that confirms no gap and whose answer did not leave", sessionID: "ses_gap_unsent", clientGone: true, frameTells: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newUnansweredCreateRig(t, row.sessionID)
+			r.serve(openKnownSessionsOn(t, r.harness.client.Conn, time.Now))
+			r.subscribe(t, gapRegistration(t, r.sessionID, "epoch-1", row.confirms, nil))
+			if err := r.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, r.sessionID)); err != nil {
+				t.Fatalf("delete the consumer of %s: %v", r.sessionID, err)
+			}
+			streamID := r.streamID(t)
+			first, last := r.streamSeqs(t)
+			front, past := session.ExpiryKey{StreamID: session.FrontKeyStream(streamID), Sequence: max(first, 2) - 1}, last+2
+			if row.confirmed {
+				confirmBefore(t, r.relayRig, r.sessionID, front)
+			}
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			if row.refuse {
+				r.deps.consumers.beforeAnswer = cancel
+			}
+			r.clientGone = row.clientGone
+
+			answered := r.registerUnanswered(ctx, t, gapRegistration(t, r.sessionID, "epoch-2", row.confirms, &listenerwire.SubscribeResume{StreamID: streamID, Seq: &past}))
+			switch {
+			case row.refuse:
+				if answered.Code == http.StatusOK {
+					t.Fatalf("control: the registration whose record could not be written answered 200 %s, want a refusal", answered.Body)
+				}
+			case row.clientGone:
+				if answered.Code != http.StatusOK || answered.Body.Len() > 0 {
+					t.Fatalf("control: the registration whose client has gone answered %d %s, want an accepted one that sent nothing", answered.Code, answered.Body)
+				}
+			default:
+				requireAnswerGap(t, decodeSubscribed(t, "the registration past the stream's end", answered), row.answerTells)
+			}
+			if start, underWay := r.deps.consumers.consumers.StartUnderWay(r.sessionID); !underWay || !start.Clamped {
+				t.Fatalf("control: the create under way is %+v, %t; want one that starts after a loss", start, underWay)
+			}
+			for range 3 {
+				r.store(t, contracts.LegacyAgentSubject(r.sessionID+"_bystander"))
+			}
+			r.relays.setOwned(endlessTerm())
+			r.fake.Set(r.lookUntilLost(t))
+
+			frames := r.standIn.receive(t, 1)
+			requireFrames(t, frames, r.item)
+			next := func() {
+				item, _ := r.storeEvent(t, contracts.LegacyAgentSubject(r.sessionID))
+				came := r.standIn.receive(t, 1)
+				requireFrames(t, came, item)
+				frames = append(frames, came...)
+			}
+			for row.frameTells && len(frames) < 100 && len(gapKeys(t, frames)) == 0 {
+				next()
+			}
+			next()
+			var want []session.ExpiryKey
+			switch {
+			case row.frameTells && row.confirms:
+				want = []session.ExpiryKey{front}
+			case row.frameTells:
+				want = []session.ExpiryKey{{}}
+			}
+			if told := gapKeys(t, frames); !slices.Equal(told, want) {
+				t.Fatalf("%d frames tell %s of the gaps %v, want %v", len(frames), r.sessionID, told, want)
+			}
+		})
+	}
+}
+
+func gapRegistration(t *testing.T, sessionID, epoch string, confirms bool, resume *listenerwire.SubscribeResume) string {
+	t.Helper()
+	registration, err := json.Marshal(listenerwire.SubscribeRequest{SessionID: sessionID, SelfSubscribed: true, Topics: []string{},
+		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: epoch, ConfirmsGap: confirms, Resume: resume}})
+	if err != nil {
+		t.Fatalf("encode the registration of %s: %v", sessionID, err)
+	}
+	return string(registration)
+}
+
+func gapKeys(t *testing.T, frames []relayedFrame) (keys []session.ExpiryKey) {
+	t.Helper()
+	for _, frame := range frames {
+		header := frame.msg.Header
+		if header.Get(bus.RelayHeaderGap) != "true" {
+			continue
+		}
+		key := session.ExpiryKey{StreamID: header.Get(bus.RelayHeaderGapStreamID)}
+		if seq := header.Get(bus.RelayHeaderGapStreamSeq); seq != "" {
+			var err error
+			if key.Sequence, err = strconv.ParseUint(seq, 10, 64); err != nil {
+				t.Fatalf("the gap of stream sequence %d names the sequence %q: %v", frame.seq, seq, err)
+			}
+		}
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+func TestARelayMakesALaterConsumerOfAnotherCallAgainAtTheStartThatTheSessionWasTold(t *testing.T) {
+	t.Parallel()
+	r := startUnansweredCreate(t, "ses_create_lost_beside_another")
+	told, ctx := r.answer.Delivery.ConsumerStart, testwait.Context(t)
+	afterIt, later := storeAs(t, r.relayRig, r.sessionID, "another-create-")
+	standing, err := r.consumers.Ensure(ctx, r.sessionID, []string{contracts.LegacyAgentSubject(r.sessionID)}, later)
+	if err != nil || standing.StartSeq != later {
+		t.Fatalf("make the consumer of %s at %d as another call: %+v, %v", r.sessionID, later, standing, err)
+	}
+	awaitSessionConsumerStored(t, r.harness.client.Conn, r.sessionID)
+	at := r.lookUntilLost(t)
+	if info, err := r.consumers.Info(ctx, r.sessionID); err != nil || !info.Created.Equal(standing.CreatedAt) {
+		t.Fatalf("the other call's consumer of %s reads %+v, %v while the create can still be made, want it untouched", r.sessionID, info, err)
+	}
+	r.fake.Set(at)
+	testwait.Until(t, "the relay to make the consumer again", func() (int, bool) {
+		sent := r.create.Sent()
+		return sent, sent > 1
+	})
+	requireFrames(t, r.standIn.receive(t, 2), r.item, afterIt)
+	if start := r.startSeq(t, r.sessionID); start != told {
+		t.Errorf("the consumer of %s starts at %d, want %d, the start that the session was told", r.sessionID, start, told)
+	}
+}
+
+func TestASessionThatAsksForAnEarlierStartWhileItsCreateIsUnderWayGetsIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID string
+		relayed         bool
+	}{
+		{name: "its relay finds the consumer", sessionID: "ses_earlier_relayed", relayed: true},
+		{name: "its next registration finds the consumer", sessionID: "ses_earlier_registered"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			sessionID, url := row.sessionID, testnats.URL(t)
+			create := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+fixedConsumerName(t, sessionID))
+			rig := startUnownedRelayRig(t, newSessionConsumerRigWithConnectionsAt(t, relayRigClient(t, url), url, create.URL(), nil, nil, time.Now), url, nil)
+			fake := clocktest.New(time.Now())
+			rig.deps.clock, rig.deps.consumers.clock = fake, fake
+			rig.relays.clock = clocktest.WithNow(clocktest.New(time.Unix(0, 0)), time.Now)
+			subject, streamID, ctx := contracts.LegacyAgentSubject(sessionID), rig.streamID(t), testwait.Context(t)
+			rig.store(t, contracts.LegacyAgentSubject(sessionID+"_bystander"))
+			asked, later := rig.store(t, subject), rig.store(t, subject)
+			create.Arm(1)
+			answers := make(chan *httptest.ResponseRecorder, 1)
+			subscribeInBackground(rig.sessionConsumerRig, consumerResumeRegistration(sessionID, "epoch-1", streamID, asked), answers)
+			testwait.Until(t, "the registration's create to be sent", func() (int, bool) {
+				sent := create.Sent()
+				return sent, sent == 1
+			})
+			create.Drop()
+			first := decodeSubscribed(t, "the registration whose create was cut off", testwait.Receive(t, "the registration's answer", answers))
+			requireLateCreateAnswer(t, first, sessionID, streamID, later)
+
+			again := rig.subscribe(t, consumerResumeRegistration(sessionID, "epoch-2", streamID, asked-1))
+			requireLateCreateAnswer(t, again, sessionID, streamID, asked)
+			if !rig.deps.consumers.consumers.CreateUnderWay(sessionID) {
+				t.Fatalf("control: the create of %s is no longer under way", sessionID)
+			}
+			if floor, starting := rig.relays.expiryStartFloor(sessionID, streamID); !starting || floor != asked-1 {
+				t.Errorf("the walk takes floor %d for %s, starting: %t; want %d, the sequence before the start that the session was told", floor, sessionID, starting, asked-1)
+			}
+			if _, err := rig.consumers.Ensure(ctx, sessionID, []string{subject}, later); err != nil {
+				t.Fatalf("make the consumer of %s, as the server does late: %v", sessionID, err)
+			}
+			awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+
+			if row.relayed {
+				run := &relayRun{sessionID: sessionID, resume: make(chan uint64, 1)}
+				if _, pull, outcome := rig.relays.restart(ctx, run); pull != nil || outcome != relayMissing {
+					t.Fatalf("control: the relay's first look = %v, pulling: %t; want it to look again", outcome, pull != nil)
+				}
+				_, pull, outcome := rig.relays.restart(ctx, run)
+				if pull == nil {
+					t.Fatalf("the relay's restart that finds the consumer of %s ended %v with no pull", sessionID, outcome)
+				}
+				pull.Stop()
+			} else {
+				rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+			}
+			if start := rig.startSeq(t, sessionID); start != asked {
+				t.Fatalf("the consumer of %s starts at %d, want %d, the start that the session asked for when it returned", sessionID, start, asked)
+			}
+			rig.awaitHeld(t, sessionID, 2)
+		})
+	}
+}
+
+type cutOffCreate struct {
+	*relayRig
+	sessionID, streamID string
+	asked, later        uint64
+	answer              subscribeAnswer
+	met                 *metrics.Registry
+}
+
+func startCutOffCreate(t *testing.T, sessionID string, asksLater bool, whileSent func(c *cutOffCreate)) *cutOffCreate {
+	t.Helper()
+	url, subject := testnats.URL(t), contracts.LegacyAgentSubject(sessionID)
+	create := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+fixedConsumerName(t, sessionID))
+	consumers, met := newSessionConsumerRigWithConnectionsAt(t, relayRigClient(t, url), url, create.URL(), nil, nil, time.Now), metrics.New()
+	consumers.deps.consumers.consumerCounts = newSessionConsumerCounts(met)
+	rig := startUnownedRelayRig(t, consumers, url, nil)
+	rig.relays.looksAsHolder()
+	fake := clocktest.New(time.Now())
+	rig.deps.clock, rig.deps.consumers.clock = fake, fake
+	rig.relays.clock = clocktest.WithNow(clocktest.New(time.Unix(0, 0)), time.Now)
+	c := &cutOffCreate{relayRig: rig, sessionID: sessionID, streamID: rig.streamID(t), met: met}
+	rig.store(t, contracts.LegacyAgentSubject(sessionID+"_bystander"))
+	c.asked, c.later = rig.store(t, subject), rig.store(t, subject)
+	resume := c.asked - 1
+	if asksLater {
+		resume = c.asked
+	}
+	create.Arm(1)
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	subscribeInBackground(rig.sessionConsumerRig, consumerResumeRegistration(sessionID, "epoch-1", c.streamID, resume), answers)
+	testwait.Until(t, "the registration's create to be sent", func() (int, bool) {
+		sent := create.Sent()
+		return sent, sent == 1
+	})
+	if whileSent != nil {
+		whileSent(c)
+	}
+	create.Drop()
+	c.answer = decodeSubscribed(t, "the registration whose create was cut off", testwait.Receive(t, "the registration's answer", answers))
+	requireLateCreateAnswer(t, c.answer, sessionID, c.streamID, resume+1)
+	return c
+}
+
+func (c *cutOffCreate) makeAt(t *testing.T, start uint64) {
+	t.Helper()
+	made, err := c.consumers.Ensure(testwait.Context(t), c.sessionID, []string{contracts.LegacyAgentSubject(c.sessionID)}, start)
+	if err != nil || !made.Created || made.StartSeq != start {
+		t.Fatalf("make the consumer of %s at %d: %+v, %v", c.sessionID, start, made, err)
+	}
+	awaitSessionConsumerStored(t, c.harness.client.Conn, c.sessionID)
+}
+
+func TestASessionThatAsksForAnEarlierStartOnceItsLateConsumerStandsGetsIt(t *testing.T) {
+	t.Parallel()
+	c := startCutOffCreate(t, "ses_earlier_once_made", true, nil)
+	c.makeAt(t, c.later)
+
+	again := c.subscribe(t, consumerResumeRegistration(c.sessionID, "epoch-2", c.streamID, c.asked-1))
+	requireLateCreateAnswer(t, again, c.sessionID, c.streamID, c.asked)
+	if start := c.startSeq(t, c.sessionID); start != c.asked {
+		t.Errorf("the consumer of %s starts at %d, want %d, the start that the session asked for", c.sessionID, start, c.asked)
+	}
+	requireCounts(t, c.met, outcomeCounts{consumerRestartsMetric + `{reason="repair"}`: 1, consumerRestartsMetric + `{reason="lost"}`: 0})
+}
+
+func TestASessionUsesAnEarlierConsumerOfAnotherCallWhileItsOwnCreateIsUnderWay(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID string
+		relayed         bool
+	}{
+		{name: "its relay finds the consumer", sessionID: "ses_other_call_relayed", relayed: true},
+		{name: "its next registration finds the consumer", sessionID: "ses_other_call_registered"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := startCutOffCreate(t, row.sessionID, true, nil)
+			c.makeAt(t, c.asked)
+			if row.relayed {
+				run, ctx := &relayRun{sessionID: c.sessionID, resume: make(chan uint64, 1)}, testwait.Context(t)
+				if _, pull, outcome := c.relays.restart(ctx, run); pull != nil || outcome != relayMissing {
+					t.Fatalf("control: the relay's first look = %v, pulling: %t; want it to look again", outcome, pull != nil)
+				}
+				_, pull, outcome := c.relays.restart(ctx, run)
+				if pull == nil {
+					t.Fatalf("the relay's restart that finds the consumer of %s ended %v with no pull", c.sessionID, outcome)
+				}
+				pull.Stop()
+			} else {
+				next := c.subscribe(t, consumerRegistration(c.sessionID, "epoch-1"))
+				requireLateCreateAnswer(t, next, c.sessionID, c.streamID, c.asked)
+				if slices.ContainsFunc(next.Warnings, warnsStarting) {
+					t.Errorf("the registration that found the consumer of %s warned %q", c.sessionID, next.Warnings)
+				}
+			}
+			if !c.deps.consumers.consumers.CreateUnderWay(c.sessionID) {
+				t.Errorf("the other call's consumer settled the create of %s, which the server can still make", c.sessionID)
+			}
+		})
+	}
+}
+
+func TestAReturnUsesTheConsumerThatStandsBesideACreateWhoseStartItsMoveTook(t *testing.T) {
+	t.Parallel()
+	c := startCutOffCreate(t, "ses_back_beside_its_create", true, nil)
+	c.makeAt(t, c.asked)
+	consumers := c.deps.consumers.consumers
+	if noted, err := consumers.NoteStart(testwait.Context(t), c.sessionID, c.later); !noted || err != nil {
+		t.Fatalf("the note of the create's start = %t, %v", noted, err)
+	}
+	if start, underWay := consumers.StartUnderWay(c.sessionID); !underWay || start.StartSeq != 0 {
+		t.Fatalf("control: the create of %s starts at %d, under way: %t; want it under way with no start", c.sessionID, start.StartSeq, underWay)
+	}
+	registered := c.entry(t, c.sessionID)
+	registered.ConsumerStart, registered.ConsumerCreatedAt, registered.ConsumerUnconfirmed = c.asked, c.created(t, c.sessionID), ""
+	if err := c.harness.sessions.Put(c.sessionID, registered); err != nil {
+		t.Fatal(err)
+	}
+
+	again := c.subscribe(t, consumerRegistration(c.sessionID, "epoch-2"))
+	requireLateCreateAnswer(t, again, c.sessionID, c.streamID, c.asked)
+	if slices.ContainsFunc(again.Warnings, warnsStarting) {
+		t.Errorf("the return that found the consumer of %s warned %q", c.sessionID, again.Warnings)
+	}
+}
+
+func TestARegistrationWhoseConsumerIsReplacedBetweenItsPassesKeepsItsPlace(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID string
+		asks            bool
+	}{
+		{name: "the start that it asks for", sessionID: "ses_replaced_between_passes_asks", asks: true},
+		{name: "the place of the consumer that its first pass found", sessionID: "ses_replaced_between_passes"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSessionConsumerRig(t)
+			const followed = "notifications.dispatch.issue.PASSES-1.>"
+			agent, name := contracts.LegacyAgentSubject(row.sessionID), fixedConsumerName(t, row.sessionID)
+			rig.store(t, contracts.LegacyAgentSubject(row.sessionID+"_bystander"))
+			first, asked, later := rig.store(t, agent), rig.store(t, agent), rig.store(t, agent)
+			if _, err := rig.consumers.Ensure(testwait.Context(t), row.sessionID, []string{agent}, first); err != nil {
+				t.Fatalf("make the consumer that the first pass finds: %v", err)
+			}
+			awaitSessionConsumerStored(t, rig.harness.client.Conn, row.sessionID)
+			makeLater := rig.anotherConsumerAt(t, row.sessionID, later)
+			registration, want := consumerRegistration(row.sessionID, "epoch-1", followed), first
+			if row.asks {
+				registration, want = consumerResumeRegistration(row.sessionID, "epoch-1", rig.streamID(t), asked-1, followed), asked
+			}
+
+			freezeRegistrationBudgets(rig.deps)
+			passes := 0
+			rig.deps.consumers.beforeRegister = func() {
+				if passes++; passes != 2 {
+					return
+				}
+				if recorded := rig.entry(t, row.sessionID).ConsumerStart; recorded != first {
+					t.Errorf("control: the first pass recorded the start %d, want %d", recorded, first)
+				}
+				if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, name); err != nil {
+					t.Fatalf("delete the consumer that the first pass found: %v", err)
+				}
+				makeLater()
+			}
+			rig.deps.consumers.beforeRepairPlan = sync.OnceFunc(func() {
+				if _, err := rig.harness.registry.Remove(testwait.Context(t), row.sessionID, []string{followed}, store.RoleReleaseAuthority{}, nil); err != nil {
+					t.Errorf("take %s out of the row that the first pass stored: %v", followed, err)
+				}
+			})
+			answer := rig.subscribe(t, registration)
+			rig.deps.consumers.beforeRegister, rig.deps.consumers.beforeRepairPlan = nil, nil
+			if passes != 2 {
+				t.Fatalf("control: the registration made %d passes, want 2", passes)
+			}
+			requireLateCreateAnswer(t, answer, row.sessionID, rig.streamID(t), want)
+			if start, recorded := rig.startSeq(t, row.sessionID), rig.entry(t, row.sessionID).ConsumerStart; start != want || recorded != want {
+				t.Errorf("the consumer of %s starts at %d and its record names %d, want %d", row.sessionID, start, recorded, want)
+			}
+		})
+	}
+}
+
+func TestARegistrationWhoseCreateMeetsALaterConsumerIsToldThatItsOwnIsStarting(t *testing.T) {
+	t.Parallel()
+	c := startCutOffCreate(t, "ses_cut_off_beside_a_later_one", false, func(c *cutOffCreate) { c.makeAt(t, c.later) })
+	if !c.deps.consumers.consumers.CreateUnderWay(c.sessionID) {
+		t.Fatalf("control: the create of %s is not under way", c.sessionID)
+	}
+	if !slices.ContainsFunc(c.answer.Warnings, warnsStarting) {
+		t.Errorf("the registration of %s whose create is under way beside a later consumer warned %q, want that the consumer is still starting", c.sessionID, c.answer.Warnings)
+	}
+}
+
+type returningSession struct {
+	here                 *relayRig
+	there                *sessionConsumerRig
+	create               *testnats.UnansweredRelay
+	sessionID, streamID  string
+	first, second, third uint64
+}
+
+func startCreateBesideAnotherListener(t *testing.T, sessionID string, inFlight bool) *returningSession {
+	t.Helper()
+	url, subject := testnats.URL(t), contracts.LegacyAgentSubject(sessionID)
+	client := relayRigClient(t, url)
+	r := &returningSession{sessionID: sessionID}
+	r.create = testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+fixedConsumerName(t, sessionID))
+	r.here = startUnownedRelayRig(t, newSessionConsumerRigWithConnectionsAt(t, client, url, r.create.URL(), nil, nil, time.Now), url, nil)
+	r.there = newSessionConsumerRigWithConnectionsAt(t, client, url, url, nil, nil, time.Now)
+	fake := clocktest.New(time.Now())
+	r.here.deps.clock, r.here.deps.consumers.clock = fake, fake
+	r.streamID = r.here.streamID(t)
+	r.here.store(t, contracts.LegacyAgentSubject(sessionID+"_bystander"))
+	r.first, r.second, r.third = r.here.store(t, subject), r.here.store(t, subject), r.here.store(t, subject)
+
+	r.create.Arm(1)
+	t.Cleanup(r.create.Drop)
+	grace, answers := fake.Now().Add(consumerCreateGrace), make(chan *httptest.ResponseRecorder, 1)
+	subscribeInBackground(r.here.sessionConsumerRig, consumerResumeRegistration(sessionID, "epoch-1", r.streamID, r.second), answers)
+	testwait.Until(t, "the registration's create to be sent", func() (int, bool) {
+		sent := r.create.Sent()
+		return sent, sent == 1
+	})
+	if inFlight {
+		fake.AwaitArmedAt(t, "the registration's grace for its create", grace)
+		fake.Set(grace)
+	} else {
+		r.create.Drop()
+	}
+	told := decodeSubscribed(t, "the registration whose create no server answers", testwait.Receive(t, "the registration's answer", answers))
+	requireLateCreateAnswer(t, told, sessionID, r.streamID, r.third)
+
+	r.there.subscribe(t, consumerResumeRegistration(sessionID, "epoch-2", r.streamID, r.first-1))
+	awaitSessionConsumerStored(t, r.there.harness.client.Conn, sessionID)
+	if start := r.there.startSeq(t, sessionID); start != r.first {
+		t.Fatalf("control: the other listener's consumer of %s starts at %d, want %d", sessionID, start, r.first)
+	}
+	return r
+}
+
+func (r *returningSession) confirmFirst(t *testing.T) {
+	t.Helper()
+	r.there.settle(t, r.sessionID, 1)
+	awaitAckState(t, r.there.consumers, r.sessionID, 0, r.first)
+	awaitSessionConsumerStored(t, r.there.harness.client.Conn, r.sessionID)
+}
+
+func (rig *sessionConsumerRig) anotherConsumerAt(t *testing.T, sessionID string, start uint64) (makeIt func()) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	standing, err := rig.consumers.Info(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", sessionID, err)
+	}
+	js, err := jetstream.New(rig.harness.client.Conn, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := standing.Config
+	config.OptStartSeq = start
+	return func() {
+		t.Helper()
+		if _, err := js.CreateConsumer(ctx, bus.Stream, config); err != nil {
+			t.Fatalf("make the consumer of %s at %d with no word to a listener: %v", sessionID, start, err)
+		}
+		awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	}
+}
+
+func TestASessionThatReturnsWithNoStartDuringACreateIsOwedWhatItDidNotConfirm(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID        string
+		foundHere, stoppedHere bool
+	}{
+		{name: "found here and stopped here", sessionID: "ses_return_here_here", foundHere: true, stoppedHere: true},
+		{name: "found here and stopped at another listener", sessionID: "ses_return_here_there", foundHere: true},
+		{name: "served and stopped at another listener", sessionID: "ses_return_there_there"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := startCreateBesideAnotherListener(t, row.sessionID, false)
+			if row.foundHere {
+				if found := r.here.subscribe(t, consumerRegistration(r.sessionID, "epoch-3")); found.Delivery.ConsumerStart != r.first {
+					t.Fatalf("control: the registration that found the other listener's consumer was told the start %d, want %d", found.Delivery.ConsumerStart, r.first)
+				}
+			}
+			r.confirmFirst(t)
+			if row.stoppedHere {
+				r.here.deregister(t, r.sessionID, "")
+			} else {
+				r.there.deregister(t, r.sessionID, "")
+			}
+			if start, underWay := r.here.deps.consumers.consumers.StartUnderWay(r.sessionID); !underWay || start.StartSeq != r.third {
+				t.Fatalf("control: the create at %d is under way: %t, from %d", r.third, underWay, start.StartSeq)
+			}
+
+			back := r.here.subscribe(t, consumerRegistration(r.sessionID, "epoch-4"))
+			if start := back.Delivery.ConsumerStart; start != r.second {
+				t.Errorf("the session that confirmed %d and returned with no start was told the start %d, want %d", r.first, start, r.second)
+			}
+			if promised := r.here.entry(t, r.sessionID).PromisedStart(); promised != r.second {
+				t.Errorf("the session's record promises the start %d, want %d, the first message that the session did not confirm", promised, r.second)
+			}
+		})
+	}
+}
+
+func TestAConsumerMadeAfterTheSessionsStopSkipsNothingThatTheSessionDidNotConfirm(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID string
+		here            bool
+	}{
+		{name: "the session returns to the listener that sent the create", sessionID: "ses_late_after_stop_here", here: true},
+		{name: "the session returns to a listener that knows of no create", sessionID: "ses_late_after_stop_there"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := startCreateBesideAnotherListener(t, row.sessionID, false)
+			r.confirmFirst(t)
+			makeLate := r.there.anotherConsumerAt(t, r.sessionID, r.third)
+			r.there.deregister(t, r.sessionID, "")
+			makeLate()
+
+			returns := r.there
+			if row.here {
+				returns = r.here.sessionConsumerRig
+			}
+			back := returns.subscribe(t, consumerRegistration(r.sessionID, "epoch-3"))
+			if start := back.Delivery.ConsumerStart; start != r.second {
+				t.Errorf("the session that confirmed %d and returned with no start was told the start %d, want %d", r.first, start, r.second)
+			}
+			if start := r.there.startSeq(t, r.sessionID); start != r.second {
+				t.Errorf("the consumer of %s starts at %d, want %d, the first message that the session did not confirm", r.sessionID, start, r.second)
+			}
+		})
+	}
+}
+
+func TestARegisteredSessionKeepsTheConsumerThatARestartMadeAfterWhatItConfirmed(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_restarted_while_registered"
+	rig, subject := newSessionConsumerRig(t), contracts.LegacyAgentSubject(sessionID)
+	first, second, third := rig.store(t, subject), rig.store(t, subject), rig.store(t, subject)
+	confirm := func(seq uint64) {
+		t.Helper()
+		if start := rig.startSeq(t, sessionID); start != seq {
+			t.Fatalf("control: the consumer of %s starts at %d, want %d", sessionID, start, seq)
+		}
+		awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+		rig.settle(t, sessionID, 1)
+		awaitAckState(t, rig.consumers, sessionID, 0, seq)
+	}
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	confirm(first)
+	rig.deregister(t, sessionID, "")
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	confirm(second)
+	makeAgain := rig.anotherConsumerAt(t, sessionID, third)
+	if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, sessionID)); err != nil {
+		t.Fatalf("delete the consumer of %s, as a restart does: %v", sessionID, err)
+	}
+	makeAgain()
+
+	next := rig.subscribe(t, consumerRegistration(sessionID, "epoch-3"))
+	if told, start := next.Delivery.ConsumerStart, rig.startSeq(t, sessionID); told != third || start != third {
+		t.Errorf("the session that confirmed %d was told the start %d and its consumer starts at %d, want %d for both, where the restart made it", second, told, start, third)
+	}
+}
+
+func TestTheWalkAsksForThePlaceOfASessionThatAnotherListenersConsumerServes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID string
+		inFlight        bool
+	}{
+		{name: "beside a create that brought no answer", sessionID: "ses_walk_beside_unanswered"},
+		{name: "beside a create in flight", sessionID: "ses_walk_beside_in_flight", inFlight: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := startCreateBesideAnotherListener(t, row.sessionID, row.inFlight)
+			testwait.Until(t, "this listener to have the other one's registration", func() (time.Time, bool) {
+				cached, _, _ := r.here.deps.sessions.CachedWithRevision(r.sessionID)
+				return cached.ConsumerCreatedAt, !cached.ConsumerCreatedAt.IsZero()
+			})
+			if start, creating := r.here.deps.consumers.consumerCreating(r.sessionID); !creating || start.StartSeq != r.third {
+				t.Fatalf("control: a create of %s is under way: %t, from %d; want the one from %d", r.sessionID, creating, start.StartSeq, r.third)
+			}
+			if floor, starting := r.here.relays.expiryStartFloor(r.sessionID, r.streamID); starting {
+				t.Errorf("the walk takes %s to have read each message through %d, though its consumer starts at %d and it confirmed none; want the server asked", r.sessionID, floor, r.first)
+			}
+		})
+	}
+}
+
+func TestTheWalkWaitsForTheConsumerThatReplacesTheOneOfTheRecord(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_walk_replaced"
+	url, subject := testnats.URL(t), contracts.LegacyAgentSubject(sessionID)
+	create := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+fixedConsumerName(t, sessionID))
+	rig := startUnownedRelayRig(t, newSessionConsumerRigWithConnectionsAt(t, relayRigClient(t, url), url, create.URL(), nil, nil, time.Now), url, nil)
+	fake := clocktest.New(time.Now())
+	rig.deps.clock, rig.deps.consumers.clock = fake, fake
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	read := rig.store(t, subject)
+	if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, sessionID)); err != nil {
+		t.Fatalf("remove the consumer of %s with no word to the listener: %v", sessionID, err)
+	}
+
+	create.Arm(1)
+	t.Cleanup(create.Drop)
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	subscribeInBackground(rig.sessionConsumerRig, consumerResumeRegistration(sessionID, "epoch-2", rig.streamID(t), read), answers)
+	testwait.Until(t, "the registration's create to be sent", func() (int, bool) {
+		sent := create.Sent()
+		return sent, sent == 1
+	})
+	if floor, starting := rig.relays.expiryStartFloor(sessionID, rig.streamID(t)); !starting || floor != read {
+		t.Errorf("while the server makes the consumer of %s again the walk takes the floor %d, starting: %t; want %d, the sequence before the create's start", sessionID, floor, starting, read)
+	}
+	create.Drop()
+	testwait.Receive(t, "the registration's answer", answers)
+}
 func TestARegistrationIsToldTheStartOfTheCreateThatAnotherCallSent(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_create_of_another_call"
@@ -405,8 +1093,8 @@ func TestARegistrationWhoseCreateWasCutOffIsToldThatItsConsumerIsStarting(t *tes
 	}) {
 		t.Errorf("the registration's look holds the steps %+v, want its create, which can still make the consumer", look.steps)
 	}
-	if kept := delivery.keptStart(sessionID).start; kept != start.StartSeq {
-		t.Errorf("the listener keeps start %d for the next registration, want the told start %d", kept, start.StartSeq)
+	if promised := rig.entry(t, sessionID).PromisedStart(); promised != start.StartSeq {
+		t.Errorf("the session's record promises the start %d to the next registration, want the told start %d", promised, start.StartSeq)
 	}
 	if sent := create.Sent(); sent != 1 {
 		t.Errorf("%d creates of the consumer were sent, want one", sent)

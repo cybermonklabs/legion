@@ -20,7 +20,7 @@
       "const": 3500
     },
     "DaemonTimeoutMs": {
-      "description": "How long the launcher waits for the daemon, before it answers start-task with wait, and declare-wait with saved. The dispatch command waits a little longer than this.",
+      "description": "How long the launcher waits for the daemon, before it answers start-task with wait. The dispatch command waits a little longer than this.",
       "const": 30000
     },
     "Request": {
@@ -364,22 +364,10 @@
     "DeclareWaitAnswer": {
       "description": "An answer to declare-wait.",
       "oneOf": [
-        { "$ref": "#/$defs/WaitAnswered" },
         { "$ref": "#/$defs/WaitSaved" },
         { "$ref": "#/$defs/WaitRefused" },
         { "$ref": "#/$defs/VersionRefused" }
       ]
-    },
-    "WaitAnswered": {
-      "description": "Dispatch's final answer to the wait, from a launcher that still passes the wait on itself before it answers. It goes away when the launcher answers saved at once. No command may rely on it.",
-      "type": "object",
-      "required": ["id", "state", "status", "body"],
-      "properties": {
-        "id": { "description": "The request that this answers.", "type": "string" },
-        "state": { "const": "answered" },
-        "status": { "description": "The HTTP status of the answer.", "type": "integer" },
-        "body": { "description": "The exact text of the answer.", "type": "string" }
-      }
     },
     "WaitSaved": {
       "description": "The launcher has read the file. It says so at once, because it asks nobody. That does not mean that the wait holds: only Dispatch's answer to the command, or later to the launcher, says so.",
@@ -459,14 +447,19 @@
         "binding_id": { "description": "The binding of that launch.", "type": "string" },
         "session": { "description": "The session of that launch.", "type": "string" },
         "saved_at": {
-          "description": "The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. The launcher sends the requests of one launch in the order of this time.",
+          "description": "The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. It gives the order only between two files without a number or with the same one.",
           "type": "string",
           "format": "date-time"
+        },
+        "number": {
+          "description": "The place of this request in the order of the saves: one more than the greatest number in the directory at the save, and 1 in an empty one. A later request of a launch ends the waits before it, and the launcher sends requests in this order, which no step of the clock changes. Two commands that save at the same moment can take the same number. A file without one comes before each file that has one.",
+          "type": "integer",
+          "minimum": 1
         }
       }
     },
     "SavedWait": {
-      "description": "A saved wait. The dispatch command sends it to Dispatch once, with the worker's own login, after it saved the file and told the launcher with declare-wait. What has no final answer after that, the launcher sends again to Dispatch, with the same login, the same key and the same bytes. The daemon has no part in it.\n\nOnly a wait of the launch that declared it holds, and no later launch sends it. The launcher does not send a wait when a later wait or report of the same launch is saved, or when its wake_at is over.",
+      "description": "A saved wait. The dispatch command sends it to Dispatch once, with the worker's own login, after it saved the file and told the launcher with declare-wait. What has no final answer after that, the launcher sends again to Dispatch, with the same login, the same key and the same bytes. The daemon has no part in it.\n\nOnly a wait of the launch that declared it holds, and no later launch sends it. The launcher does not send a wait when a later wait or report of the same launch is saved, or when its wake_at is over. It does not send a wait with own_job after the run has ended. The next start of the agent waits for the answer to a report and for none to a wait, so when the launcher itself dies before that answer, a new launch can begin before Dispatch has the wait.",
       "type": "object",
       "required": [
         "v",
@@ -503,7 +496,7 @@
           "type": "string"
         },
         "own_job": {
-          "description": "Whether the agent waits for a job of its own in this pod. The launcher reads it, and Dispatch does not get it. Such a wait keeps the pod awake, holds a planned replacement of the pod back for a limited time, and ends when the pod is replaced.",
+          "description": "Whether the agent waits for a job of its own in this pod. The launcher reads it here and not in the body. Such a wait is over when the program of the agent ends, because the job ends with it.",
           "type": "boolean"
         },
         "issue": {
@@ -522,9 +515,14 @@
           "type": "string"
         },
         "saved_at": {
-          "description": "The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. The launcher sends the requests of one launch in the order of this time.",
+          "description": "The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. It gives the order only between two files without a number or with the same one.",
           "type": "string",
           "format": "date-time"
+        },
+        "number": {
+          "description": "The place of this request in the order of the saves: one more than the greatest number in the directory at the save, and 1 in an empty one. A later request of a launch ends the waits before it, and the launcher sends requests in this order, which no step of the clock changes. Two commands that save at the same moment can take the same number. A file without one comes before each file that has one.",
+          "type": "integer",
+          "minimum": 1
         }
       }
     },

@@ -40,9 +40,15 @@ type SearchIssue struct {
 // keyword hits each hold one of the words, and its meaning hits are held to no word. It is false
 // for every other answer: one whose words no item holds either, and a search at a past time's,
 // which runs no such read.
+//
+// WordsLeftOut is how many of the search's different words its keyword half did not rank by, and is
+// absent where it ranked by all of them: that half ranks by at most searchkit.SearchRankedWordsMax.
+// The keyword matches in the answer's total are then those of the words it used alone. A phrase or a -word still
+// holds whole, and the meaning half reads every word.
 type SearchQueryReading struct {
-	Operators []string `json:"operators"`
-	Broadened bool     `json:"broadened"`
+	Operators    []string `json:"operators"`
+	Broadened    bool     `json:"broadened"`
+	WordsLeftOut int      `json:"words_left_out,omitempty"`
 }
 
 // SearchFilters is what one search narrowed every leg of itself by: the project, the issue

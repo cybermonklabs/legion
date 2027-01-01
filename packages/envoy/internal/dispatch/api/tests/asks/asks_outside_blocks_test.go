@@ -408,10 +408,12 @@ func TestAnAskAnchoredInARetiredDocumentIsRefusedAndMarksNothing(t *testing.T) {
 			{"/issues/" + issue.Key + "/asks", "notes-md"},
 			{"/artifacts/" + design.ID + "/asks", design.Slug},
 		} {
-			requireAgreementRefusal(t, version+" ask anchored in the retired "+row.artifact,
-				apitest.OutsideSession("session-asks-the-retired").Send(t, rig.handler, http.MethodPost, "/api/"+version+row.target, map[string]any{
-					"question": "Why brown?", "anchor": map[string]any{"artifact": row.artifact, "quote": "brown"},
-				}), http.StatusConflict, "DOCUMENT_RETIRED")
+			response := apitest.OutsideSession("session-asks-the-retired").Send(t, rig.handler, http.MethodPost, "/api/"+version+row.target, map[string]any{
+				"question": "Why brown?", "anchor": map[string]any{"artifact": row.artifact, "quote": "brown"},
+			})
+			t.Run(version+" ask anchored in the retired "+row.artifact, func(t *testing.T) {
+				apitest.RequireRefused(t, response, http.StatusConflict, "DOCUMENT_RETIRED")
+			})
 		}
 	}
 

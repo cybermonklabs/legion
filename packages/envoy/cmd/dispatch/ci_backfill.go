@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -27,23 +28,24 @@ func ciBackfillClient(environment func(string) (string, bool)) []bus.ConnectOpti
 }
 
 func ciBackfill(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
-	return runCIBackfill(ctx, args, env, out, errOut, clock.Real(), nil)
+	return runCIBackfill(ctx, args, env, out, errOut, clock.Real(), nil, nil)
 }
 
-func runCIBackfill(ctx context.Context, args []string, env settingValues, out, errOut io.Writer, clk clock.Clock, network http.RoundTripper) int {
+func runCIBackfill(ctx context.Context, args []string, env settingValues, out, errOut io.Writer, clk clock.Clock, network http.RoundTripper, natsLog *slog.Logger) int {
 	flags := flag.NewFlagSet("ci-backfill", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	flags.Usage = func() {
-		fmt.Fprintln(errOut, "usage: envoy-dispatch ci-backfill --steady-hour <owner>=<core_used> [--steady-hour …] [--hours HH-HH] [--statuses-only]")
+		fmt.Fprintln(errOut, "usage: envoy-dispatch ci-backfill [--hours HH-HH] [--statuses-only]")
+		fmt.Fprintln(errOut, "       envoy-dispatch ci-backfill --compare")
 		fmt.Fprintln(errOut, "Reads the CI of each head whose record holds no row or is not whole and publishes it on the CI lane.")
 		fmt.Fprintln(errOut, "Opens DATABASE_URL, NATS as the server does, and signs as the App DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64 name.")
-		fmt.Fprintln(errOut, "Run one backfill at a time, and start none within 60 minutes of the previous run's last call.")
+		fmt.Fprintln(errOut, "Run one backfill at a time.")
+		fmt.Fprintln(errOut, "With --compare it writes nothing, and names each place where the record of an open pull request's head differs from GitHub.")
 		flags.PrintDefaults()
 	}
-	readings := steadyHours{}
-	flags.Var(readings, "steady-hour", "an installation's busiest steady hour, <owner>=<core_used> (docs/site/src/content/docs/dispatch/server/ci-backfill.md); one for each installation whose heads the run reads")
 	hours := flags.String("hours", "", "send only in these UTC hours of each day, HH-HH; every hour where it is not given")
 	statusesOnly := flags.Bool("statuses-only", false, "read only the status lists of the open pull requests' current heads whose record holds a row and is not whole, after a recorded lane gap")
+	compare := flags.Bool("compare", false, "write nothing, compare the record of every open pull request's head with GitHub, and exit 1 where they differ; takes no other flag")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -52,8 +54,12 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintf(errOut, "ci-backfill: %v\n", err)
 		return 2
 	}
-	if flags.NArg() != 0 || len(readings) == 0 {
-		fmt.Fprintln(errOut, "ci-backfill: give --steady-hour <owner>=<core_used> for each installation, and no other argument")
+	if flags.NArg() != 0 {
+		fmt.Fprintf(errOut, "ci-backfill: unexpected argument %q\n", flags.Arg(0))
+		return 2
+	}
+	if *compare && flags.NFlag() > 1 {
+		fmt.Fprintln(errOut, "ci-backfill: --compare takes no other flag")
 		return 2
 	}
 	databaseURL := strings.TrimSpace(env.get("DATABASE_URL"))
@@ -78,6 +84,9 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintf(errOut, "ci-backfill: load app credentials: %v\n", err)
 		return 1
 	}
+	if *compare {
+		return runCICompare(ctx, databaseURL, app, gitHubAPIBase, out, errOut, clk, network)
+	}
 	envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: load NATS configuration: %v\n", err)
@@ -94,7 +103,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintf(errOut, "ci-backfill: %v\n", err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, append(ciBackfillClient(env.lookup), credential)...)
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, append(ciBackfillClient(env.lookup), credential, bus.WithLogger(natsLog))...)
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: connect NATS: %v\n", err)
 		return 1
@@ -121,7 +130,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	publisher := &lanerepair.Publisher{Bus: natsClient}
 	run := &ciBackfillRun{
 		pool: database.Pool, github: github, wire: wire, pace: &backfillPace{clock: clk, window: window},
-		readings: readings, statusesOnly: *statusesOnly, calls: calls.Load, out: out, err: errOut,
+		statusesOnly: *statusesOnly, calls: calls.Load, out: out, err: errOut,
 		lane: backfillLane{
 			durable: lanerepair.AnswersDurable,
 			fill:    publisher.AnswersFill,

@@ -1833,7 +1833,7 @@ describe("architecture source listing and config writes", () => {
     ]);
     const sent = JSON.parse(requests[0]?.body ?? "") as Record<string, unknown>;
     expect(Object.keys(sent)).toEqual(["actor"]);
-    expect(sent.actor).toMatchObject({ kind: "session", id: "session-1" });
+    expect(sent["actor"]).toMatchObject({ kind: "session", id: "session-1" });
     expect(JSON.parse(answered.text)).toBeNull();
     expect(answered.details).toEqual({ setting: "architecture-sources/acme/infra", value: null });
   });

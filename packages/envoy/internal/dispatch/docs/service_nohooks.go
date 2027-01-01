@@ -77,8 +77,6 @@ func (*serviceSeams) runBeforeObserveUpdate(string) {}
 
 func (*serviceSeams) runBeforeFlushMeasure(string) {}
 
-func (*serviceSeams) runAfterBackfillRead(string) {}
-
 func (*serviceSeams) runAfterPublishRefused(string) {}
 
 func (*serviceSeams) runAfterStateLookup(string) {}
@@ -124,6 +122,8 @@ func (*serviceSeams) runRetireEntered(string) {}
 func (*serviceSeams) runAfterRetireLeft(string) {}
 
 func (*serviceSeams) runAwaitingRetirement(string) {}
+
+func (*serviceSeams) runAwaitingLoads(string) {}
 
 func (*serviceSeams) runInServiceTransaction(*crdt.Transaction) {}
 

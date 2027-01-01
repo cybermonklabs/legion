@@ -193,6 +193,29 @@ type Querier interface {
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 }
 
+// findByKeys goes out in one batch with a read that finds its rows by their keys, and ends with their transaction.
+// Without it, a plan that was kept while the table was small reads the whole table for each key once it is full.
+const findByKeys = `select set_config('enable_seqscan', 'off', true)`
+
+// ReadByKey reads the row that sql finds by key, and its error wraps pgx.ErrNoRows where there is none.
+func ReadByKey(ctx context.Context, db Querier, sql, key string, into ...any) error {
+	var both pgx.Batch
+	var missing error
+	both.Queue(findByKeys)
+	both.Queue(sql, key).QueryRow(func(row pgx.Row) error {
+		err := row.Scan(into...)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// pgx drops the prepared statements of a batch that fails.
+			missing, err = err, nil
+		}
+		return err
+	})
+	if err := db.SendBatch(ctx, &both).Close(); err != nil {
+		return err
+	}
+	return missing
+}
+
 type txKey struct{}
 
 type txState struct {
@@ -739,27 +762,27 @@ func (s *Store) GetAccessTokenSessions(ctx context.Context, signatures []string,
 	if len(signatures) == 0 {
 		return read, nil
 	}
-	rows, err := s.db(ctx).Query(ctx, `select t.position, state.request, state.active
+	var both pgx.Batch
+	both.Queue(findByKeys)
+	both.Queue(`select t.position, state.request, state.active
 		from unnest($1::text[]) with ordinality as t(signature, position)
-		cross join lateral (`+accessTokenRow("t.signature")+` limit 1) state`, signatures)
-	if err != nil {
+		cross join lateral (`+accessTokenRow("t.signature")+` limit 1) state`, signatures).Query(func(rows pgx.Rows) error {
+		decoders := min(runtime.GOMAXPROCS(0), maxTokenDecoders, len(signatures))
+		undecoded := make(chan tokenRow, decoders)
+		var decoding sync.WaitGroup
+		for range decoders {
+			decoding.Go(func() {
+				for row := range undecoded {
+					s.decodeTokenRow(ctx, row)
+				}
+			})
+		}
+		err := readTokenRows(rows, read, newSession, undecoded)
+		decoding.Wait()
+		return err
+	})
+	if err := s.db(ctx).SendBatch(ctx, &both).Close(); err != nil {
 		return nil, fmt.Errorf("read token sessions: %w", err)
-	}
-	defer rows.Close()
-	decoders := min(runtime.GOMAXPROCS(0), maxTokenDecoders, len(signatures))
-	undecoded := make(chan tokenRow, decoders)
-	var decoding sync.WaitGroup
-	for range decoders {
-		decoding.Go(func() {
-			for row := range undecoded {
-				s.decodeTokenRow(ctx, row)
-			}
-		})
-	}
-	err = readTokenRows(rows, read, newSession, undecoded)
-	decoding.Wait()
-	if err != nil {
-		return nil, err
 	}
 	return read, nil
 }
@@ -803,21 +826,18 @@ func readTokenRows(rows pgx.Rows, read []TokenSession, newSession func() oauth2.
 			active   bool
 		)
 		if err := rows.Scan(&position, &raw, &active); err != nil {
-			return fmt.Errorf("read token sessions: %w", err)
+			return err
 		}
 		if position < 1 || position > int64(len(read)) {
-			return fmt.Errorf("read token sessions: the statement answered position %d of %d signatures", position, len(read))
+			return fmt.Errorf("the statement answered position %d of %d signatures", position, len(read))
 		}
 		if given[position-1] {
-			return fmt.Errorf("read token sessions: the statement answered position %d twice", position)
+			return fmt.Errorf("the statement answered position %d twice", position)
 		}
 		given[position-1] = true
 		undecoded <- tokenRow{at: &read[position-1], raw: raw, active: active, session: newSession()}
 	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read token sessions: %w", err)
-	}
-	return nil
+	return rows.Err()
 }
 
 func (s *Store) DeleteAccessTokenSession(ctx context.Context, signature string) error {
@@ -883,7 +903,7 @@ func (s *Store) getToken(ctx context.Context, query, signature string, session o
 		raw    []byte
 		active bool
 	)
-	err := s.db(ctx).QueryRow(ctx, query, signature).Scan(&raw, &active)
+	err := ReadByKey(ctx, s.db(ctx), query, signature, &raw, &active)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, oauth2.ErrNotFound
 	}

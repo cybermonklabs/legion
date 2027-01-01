@@ -23,6 +23,12 @@ type maybeUpTo struct {
 	Seq       uint64 `json:"seq"`
 }
 
+type unseenCopy struct {
+	Seq  uint64 `json:"seq"`
+	By   string `json:"by,omitempty"`
+	Told bool   `json:"told,omitempty"`
+}
+
 // Numbers is what record says of the mailbox of session. Each position names its log, also where the stored one leaves
 // it to the record.
 func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, error) {
@@ -37,13 +43,10 @@ func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, e
 	if others != nil {
 		numbers.OthersPlace = *others
 	}
-	if numbers.WithheldNewest, err = positionIn(record.WithheldNewest, record.LogID); err != nil {
-		return fail("withheld_newest", err)
-	}
-	if numbers.PassedUnseen, err = positionIn(record.PassedUnseen, record.LogID); err != nil {
+	if numbers.PassedUnseen, err = unseenIn(record.PassedUnseen); err != nil {
 		return fail("passed_unseen", err)
 	}
-	if numbers.OthersPassedUnseen, err = positionIn(record.OthersPassedUnseen, record.LogID); err != nil {
+	if numbers.OthersPassedUnseen, err = unseenIn(record.OthersPassedUnseen); err != nil {
 		return fail("others_passed_unseen", err)
 	}
 	if record.MaybeUpTo != nil {
@@ -72,7 +75,7 @@ func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, e
 		return fail("refused", err)
 	}
 	for _, refusal := range refused {
-		numbers.Refused = append(numbers.Refused, mailrules.RefusalReservation{Seq: refusal.Seq, Notice: refusal.Notice})
+		numbers.Refused = append(numbers.Refused, mailrules.RefusalReservation{Seq: refusal.Seq, Notice: refusal.Notice, Told: refusal.Told})
 	}
 	asked, err := stores.DecodeNumbered(record.MustAsk)
 	if err != nil {
@@ -89,14 +92,12 @@ func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, e
 		at := position(stores.CopyPosition{Seq: given.Seq, LogSeq: given.LogSeq, LogID: given.LogID}, record.LogID)
 		numbers.Late = append(numbers.Late, mailrules.LateCopy{Position: at, GivenAt: given.GivenAt})
 	}
-	for _, lost := range record.NotedLost {
-		numbers.NotedLost = append(numbers.NotedLost, mailrules.NumberRange{From: lost[0], To: lost[1]})
-	}
+	numbers.NotedLost, numbers.Withheld = rangesIn(record.NotedLost), rangesIn(record.Withheld)
 	return numbers, nil
 }
 
 // PutNumbers writes numbers into record, and leaves record as it was on an error. A gap that stays, by its id, keeps
-// its noted and its unknown fields, and so does a copy that stays, by its number.
+// its noted and its unknown fields, and so does a copy that stays, by its number, and an unseen copy.
 //
 // A number of the log that does not count under record.LogID gets a log_id of its own. So a new LogID goes into record
 // first, or the older numbers would count under it.
@@ -112,13 +113,10 @@ func PutNumbers(record *stores.Session, numbers mailrules.MailboxNumbers) error 
 	if out.OthersPlace, err = putPosition(record.OthersPlace, others, record.LogID); err != nil {
 		return unwritten("others_place", err)
 	}
-	if out.WithheldNewest, err = putPosition(record.WithheldNewest, numbers.WithheldNewest, record.LogID); err != nil {
-		return unwritten("withheld_newest", err)
-	}
-	if out.PassedUnseen, err = putPosition(record.PassedUnseen, numbers.PassedUnseen, record.LogID); err != nil {
+	if out.PassedUnseen, err = putUnseen(record.PassedUnseen, numbers.PassedUnseen); err != nil {
 		return unwritten("passed_unseen", err)
 	}
-	if out.OthersPassedUnseen, err = putPosition(record.OthersPassedUnseen, numbers.OthersPassedUnseen, record.LogID); err != nil {
+	if out.OthersPassedUnseen, err = putUnseen(record.OthersPassedUnseen, numbers.OthersPassedUnseen); err != nil {
 		return unwritten("others_passed_unseen", err)
 	}
 	out.MaybeUpTo = nil
@@ -137,7 +135,7 @@ func PutNumbers(record *stores.Session, numbers mailrules.MailboxNumbers) error 
 		return unwritten("gaps", err)
 	}
 	if out.Refused, err = putNumbered(record.Refused, numbers.Refused, func(stored *stores.Numbered, refusal mailrules.RefusalReservation) {
-		stored.Seq, stored.Notice = refusal.Seq, refusal.Notice
+		stored.Seq, stored.Notice, stored.Told = refusal.Seq, refusal.Notice, refusal.Told
 	}); err != nil {
 		return unwritten("refused", err)
 	}
@@ -152,12 +150,56 @@ func PutNumbers(record *stores.Session, numbers mailrules.MailboxNumbers) error 
 	}); err != nil {
 		return unwritten("late", err)
 	}
-	out.NotedLost = nil
-	for _, lost := range numbers.NotedLost {
-		out.NotedLost = append(out.NotedLost, [2]uint64{lost.From, lost.To})
-	}
+	out.NotedLost, out.Withheld = putRanges(numbers.NotedLost), putRanges(numbers.Withheld)
 	*record = out
 	return nil
+}
+
+// PutUnfinished puts names into record.Unfinished by mailrules.PutUnfinished. Its caller writes the record also where
+// that changes nothing.
+func PutUnfinished(record *stores.Session, names []string) {
+	unfinished, group := mailrules.PutUnfinished(record.Unfinished, leaving(record), names)
+	putLeaving(record, unfinished, group)
+}
+
+// DropUnfinished takes names that their session no longer names out of record.Unfinished. The group of a first look goes
+// too, since its places shift.
+func DropUnfinished(record *stores.Session, names []string) {
+	left := slices.DeleteFunc(slices.Clone(record.Unfinished), func(name string) bool { return slices.Contains(names, name) })
+	if len(left) != len(record.Unfinished) {
+		putLeaving(record, left, nil)
+	}
+}
+
+// LeaveUnfinished takes names out of record.Unfinished by mailrules.LeaveUnfinished, and says whether it has changed
+// record.
+func LeaveUnfinished(record *stores.Session, look map[string]bool, now int64) bool {
+	next := mailrules.LeaveUnfinished(record.Unfinished, leaving(record), look, now)
+	if next.Write {
+		putLeaving(record, next.Names, next.Leaving)
+	}
+	return next.Write
+}
+
+func leaving(record *stores.Session) *mailrules.Leaving {
+	if record.Leaving == nil {
+		return nil
+	}
+	return &mailrules.Leaving{Since: record.Leaving.Since, At: record.Leaving.At}
+}
+
+func putLeaving(record *stores.Session, unfinished []string, group *mailrules.Leaving) {
+	before := record.Leaving
+	record.Unfinished, record.Leaving = unfinished, nil
+	if group == nil {
+		return
+	}
+	var next stores.Leaving
+	if before != nil && before.Since == group.Since {
+		next = *before
+	}
+	next.Since, next.At = group.Since, group.At
+	record.Leaving = &next
 }
 
 func unread(name string, err error) error {
@@ -206,6 +248,43 @@ func putPosition(raw json.RawMessage, at *mailrules.Position, logID string) (jso
 		}
 	}
 	return placed(stored, *at, logID).MarshalJSON()
+}
+
+func unseenIn(raw json.RawMessage) (*mailrules.UnseenCopy, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	var stored unseenCopy
+	if _, err := jsonobject.DecodeInto(raw, &stored); err != nil {
+		return nil, err
+	}
+	at := mailrules.UnseenCopy(stored)
+	return &at, nil
+}
+
+func putUnseen(raw json.RawMessage, at *mailrules.UnseenCopy) (json.RawMessage, error) {
+	stored, err := unseenIn(raw)
+	if err != nil || at == nil {
+		return nil, err
+	}
+	if stored != nil && stored.Seq != at.Seq {
+		raw = nil
+	}
+	return putObject(raw, unseenCopy(*at))
+}
+
+func rangesIn(stored [][2]uint64) (ranges []mailrules.NumberRange) {
+	for _, each := range stored {
+		ranges = append(ranges, mailrules.NumberRange{From: each[0], To: each[1]})
+	}
+	return ranges
+}
+
+func putRanges(ranges []mailrules.NumberRange) (stored [][2]uint64) {
+	for _, each := range ranges {
+		stored = append(stored, [2]uint64{each.From, each.To})
+	}
+	return stored
 }
 
 func putObject(raw json.RawMessage, value any) (json.RawMessage, error) {

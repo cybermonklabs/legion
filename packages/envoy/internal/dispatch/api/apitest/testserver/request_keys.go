@@ -99,10 +99,7 @@ func AnswerRun(run int32, w http.ResponseWriter, _ *http.Request) {
 
 func RefusalOf(t *testing.T, response *httptest.ResponseRecorder) (code, text string) {
 	t.Helper()
-	refusal := apitest.DecodeBody[struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
-	}](t, response)
+	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	return refusal.Code, refusal.Error
 }
 

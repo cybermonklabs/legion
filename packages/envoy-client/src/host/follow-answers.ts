@@ -20,6 +20,8 @@ export interface UnsubscribeAnswer {
   readonly registration_error?: string;
 }
 
+export const NO_LONGER_LISTED = "Envoy's list of this session no longer holds it";
+
 export type FollowTool = "envoy_subscribe" | "envoy_unsubscribe";
 
 const STOPPING: ReadonlyMap<string, string> = new Map<FollowTool, string>([

@@ -128,7 +128,7 @@ func TestTheObjectBackfillWritesNoNodeForARowRemovedWhileItRead(t *testing.T) {
 		t.Fatalf("seed a document with no node: %v", err)
 	}
 	kind := objectKindOf(t, graphstore.KindArtifact)
-	nodes, err := readObjectNodes(ctx, database, kind.kind, kind.read, kind.start, backfillBatch)
+	nodes, err := readObjectNodes(ctx, database, kind, kind.start, backfillBatch)
 	if err != nil || len(nodes) != 1 {
 		t.Fatalf("read the document naming no node: %d node(s), %v; want 1", len(nodes), err)
 	}
@@ -179,7 +179,7 @@ func TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead(t *testing.T) {
 	}
 	insertDocument("bob", first)
 	kind := objectKindOf(t, graphstore.KindArtifact)
-	nodes, err := readObjectNodes(ctx, database, kind.kind, kind.read, kind.start, backfillBatch)
+	nodes, err := readObjectNodes(ctx, database, kind, kind.start, backfillBatch)
 	if err != nil || len(nodes) != 1 {
 		t.Fatalf("read the document naming no node: %d node(s), %v; want 1", len(nodes), err)
 	}

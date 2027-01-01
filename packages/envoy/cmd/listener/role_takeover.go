@@ -900,12 +900,12 @@ func lateMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 }
 
 func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (marked, reaches bool, err error) {
-	stored, err := cfg.client.StoredMessageAt(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, role), bus.KeptFilter(), seq)
+	kept, err := cfg.client.KeptCopyAt(ctx, role, seq)
 	if err != nil {
-		return false, false, fmt.Errorf("read role %s's kept copy at %d: %w", role, seq, err)
+		return false, false, err
 	}
-	item, reaches := readKeptCopy(cfg, stored, role)
-	return reaches && isWithdrawnFrame(item, stored, role), reaches, nil
+	reaches = keptCopyReaches(cfg, kept)
+	return reaches && isWithdrawnFrame(kept.Item, kept.Stored, role), reaches, nil
 }
 
 type roleFrameResult struct {

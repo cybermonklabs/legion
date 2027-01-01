@@ -113,6 +113,21 @@ describe("live_copies", () => {
       expect(mail.encodeSessionLiveCopy(decoded.mailbox_id, sent)).toEqual(vector.written as never);
     });
   }
+  test("the headers for fan-out and the read service are passed over", () => {
+    const read = liveCopies.filter((vector) => !vector.refused);
+    expect(read.length).toBeGreaterThan(0);
+    for (const { name, session = "", headers = [], body } of read) {
+      const more: typeof headers = [
+        ...headers,
+        ["Envoy-Log-Time", "1"],
+        ["Envoy-Change", "2"],
+        ["Envoy-First-Subject", "notifications.agent.ses_b"],
+      ];
+      expect(mail.decodeSessionLiveCopy(session, more, body), name).toEqual(
+        mail.decodeSessionLiveCopy(session, headers, body)
+      );
+    }
+  });
 });
 
 const request_id = "0123456789abcdef0123456789abcdef";

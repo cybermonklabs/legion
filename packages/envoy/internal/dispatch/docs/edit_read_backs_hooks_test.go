@@ -198,25 +198,35 @@ func TestAnEditOfAnOpenDocumentReadsBackTheBlocksItChanges(t *testing.T) {
 	var read []int
 	testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { read = append(read, bytes) }))
 	for _, step := range []struct {
-		name    string
-		browser bool
-		op      model.EditOp
-		whole   bool
+		name  string
+		write func(t *testing.T)
+		op    model.EditOp
+		whole bool
 	}{
 		{name: "the first edit reads the whole document", op: model.EditOp{Op: "replace", Find: "Middle.", With: "Middle, changed."}, whole: true},
 		{name: "the next one reads its own blocks", op: model.EditOp{Op: "replace", Find: "Middle, changed.", With: "Middle, changed again."}},
 		{name: "so does one of the first block", op: model.EditOp{Op: "replace", Find: "First.", With: "First, changed."}},
 		{name: "one that adds a block reads the whole document in the check of its operation", op: model.EditOp{Op: "insert", After: "Last.", Markdown: "Added."}, whole: true},
 		{name: "and the next one its own blocks", op: model.EditOp{Op: "replace", Find: "Added.", With: "Added, changed."}},
-		{name: "one after a browser's edit reads the whole document", browser: true, op: model.EditOp{Op: "replace", Find: "Middle, changed again.", With: "Middle."}, whole: true},
-		{name: "and the next one its own blocks again", op: model.EditOp{Op: "replace", Find: "Middle.", With: "The end."}},
-	} {
-		if step.browser {
+		{name: "one after a browser's edit reads the whole document", write: func(t *testing.T) {
 			peer.sync()
 			peer.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
 				tree.Children[3].Children[0].Text = "A browser wrote this."
 				return tree
 			})
+		}, op: model.EditOp{Op: "replace", Find: "Middle, changed again.", With: "Middle."}, whole: true},
+		{name: "and the next one its own blocks again", op: model.EditOp{Op: "replace", Find: "Middle.", With: "The end."}},
+		{name: "one after a comment's mark its own blocks", write: func(t *testing.T) {
+			insertAnchoredCommentWithID(t, service, artifactID, uploadCommentID(0), "The end.")
+		}, op: model.EditOp{Op: "replace", Find: "First, changed.", With: "First."}},
+		{name: "and one after an upload its own blocks", write: func(t *testing.T) {
+			if _, err := joinedReplaceText(service, artifactID, roomMarkdown(t, service, artifactID)+"\nUploaded.\n", editingSession); err != nil {
+				t.Fatal(err)
+			}
+		}, op: model.EditOp{Op: "replace", Find: "Uploaded.", With: "Uploaded, changed."}},
+	} {
+		if step.write != nil {
+			step.write(t)
 		}
 		read = nil
 		if outcome, err := joinedApplyOps(service, artifactID, []model.EditOp{step.op}, editingSession, nil); err != nil || !outcome.Changed {
@@ -236,6 +246,117 @@ func TestAnEditOfAnOpenDocumentReadsBackTheBlocksItChanges(t *testing.T) {
 		if stored := documentText(t, service, artifactID); stored != text {
 			t.Errorf("%s: the document's text is %q, want the whole render %q", step.name, stored, text)
 		}
+	}
+}
+
+//nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest).
+func TestAnEditExcusesNoHeadingForAnIDThatAPageSet(t *testing.T) {
+	logs, logger := testLogger(slog.LevelWarn)
+	service, artifactID := newTestServiceTo(t, logger)
+	service.settle = time.Hour
+	holdRoomsResident(t, service)
+	seedServiceText(t, service, artifactID, "## Plan\n\n"+numberedLines(10)+"Middle.\n\n## End\n\n"+numberedLines(10))
+	peer := newRoomPeer(t, service, artifactID, 7, model.Actor{Kind: "user", ID: "bob"}, nil)
+	peer.editTree(setHeadingID("a-heading"))
+	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Middle.", With: "Middle, changed."}}, editingSession, nil); err != nil {
+		t.Fatal(err)
+	}
+	requireHeadingID := func() {
+		t.Helper()
+		tree := liveTree(t, service, artifactID)
+		if core, _ := tree.Children[0].Attrs.Core.(pmdoc.HeadingAttrs); core.ID != pmdoc.Some("a-heading") {
+			t.Fatalf("the first heading holds %+v, want the id that the page set", core)
+		}
+	}
+	requireHeadingID()
+	var read []int
+	testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { read = append(read, bytes) }))
+
+	outcome, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Middle, changed.", With: "The middle."}}, editingSession, nil)
+
+	if err != nil || !outcome.Changed || len(read) != 0 {
+		t.Errorf("the second edit answered %+v, %v and read whole texts of %v bytes back, want none", outcome, err, read)
+	}
+	if got := logs.Lines(excusedBlockMessage); got != "" {
+		t.Errorf("the edits logged blocks that read back otherwise:\n%s", got)
+	}
+	requireHeadingID()
+	if _, err := namedVersion(t, service, artifactID, "The plan", editingSession); err != nil {
+		t.Fatal(err)
+	}
+	want := "## Plan\n\n" + numberedLines(10) + "The middle.\n\n## End\n\n" + strings.TrimSuffix(numberedLines(10), "\n")
+	if stored := latestVersionMarkdown(t, service, artifactID); stored != want {
+		t.Errorf("the version after the edits holds\n%s\nwant\n%s", stored, want)
+	}
+}
+
+func TestAnEditBesideAQuoteThatAPersonEmptiedIsStored(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, headingID string }{
+		{name: "no page gave a heading its id"},
+		{name: "a page gave the heading its id", headingID: "a-heading"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			holdRoomsResident(t, service)
+			seedServiceText(t, service, artifactID, "## Plan\n\n> One.\n>\n> Two.\n\nText.\n")
+			peer := newRoomPeer(t, service, artifactID, 7, model.Actor{Kind: "user", ID: "bob"}, nil)
+			peer.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+				for _, paragraph := range tree.Children[1].Children {
+					paragraph.Children = nil
+				}
+				return tree
+			})
+			if test.headingID != "" {
+				peer.editTree(setHeadingID(test.headingID))
+			}
+			before := roomMarkdown(t, service, artifactID)
+
+			outcome, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Text.", With: "Text, changed."}}, editingSession, nil)
+
+			if err != nil || !outcome.Changed {
+				t.Fatalf("the edit answered %+v, %v, want it stored", outcome, err)
+			}
+			if got, want := roomMarkdown(t, service, artifactID), strings.Replace(before, "Text.", "Text, changed.", 1); got != want {
+				t.Errorf("the document reads\n%q\nwant\n%q", got, want)
+			}
+		})
+	}
+}
+
+func TestAReplacementThatLeavesNothingButEmptyParagraphsIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, markdown, first, last string }{
+		{"a quote", "> One.\n>\n> Two.\n\nText.\n", "One.", "Two."},
+		{"a ticked item", "- [x] Done.\n\n  Details.\n\nText.\n", "Details.", "Done."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			holdRoomsResident(t, service)
+			seedServiceText(t, service, artifactID, test.markdown)
+			empty := func(text string) error {
+				_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: text, With: ""}}, editingSession, nil)
+				return err
+			}
+			if err := empty(test.first); err != nil {
+				t.Fatalf("empty the paragraph %q: %v", test.first, err)
+			}
+			before := roomMarkdown(t, service, artifactID)
+
+			err := empty(test.last)
+
+			var refused *ErrInvalidOp
+			if !errors.As(err, &refused) || refused.Field != "with" {
+				t.Errorf("the replacement of %q answered %v, want its new text refused", test.last, err)
+			}
+			if after := roomMarkdown(t, service, artifactID); after != before {
+				t.Errorf("the refused replacement left\n%q\nin place of\n%q", after, before)
+			}
+		})
 	}
 }
 

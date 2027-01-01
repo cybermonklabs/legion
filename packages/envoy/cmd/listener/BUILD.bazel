@@ -28,7 +28,8 @@ _NATSLIVE_PROJECT_LOSS = ["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]
 _CLIENT_CLAIMS = ["TestTheClientRepeatsAClaimThatTheServiceLeftOpenWithAConditionAndTakesTheRoleFromNobody"]
 
 # keep
-_DISPATCH_STORE = [
+_DISPATCH_CONTRACT = [
+    "TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole",
     "TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey",
     "TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey",
     "TestAParentSubscriptionRespectsTheChildsProject",
@@ -49,9 +50,7 @@ _DISPATCH_STORE = [
 ]
 
 # keep
-_DISPATCH_ROLE_ROUTE = [
-    "TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole",
-]
+_PUBLISH_ORDER_DELIVERY_MODEL = ["TestPublishOrderDeliveryModelReplaysRealListenerKeptDrain"]
 
 # keep
 _FANOUT_SIZE = [
@@ -316,6 +315,7 @@ go_library(
         "session_copy.go",
         "session_delivery.go",
         "session_filter_fence.go",
+        "session_move.go",
         "session_presence.go",
         "session_reading.go",
         "session_relay.go",
@@ -373,6 +373,7 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redirects",
         "//packages/envoy/internal/refusal",
         "//packages/envoy/internal/roleframe",
         "//packages/envoy/internal/rolenotice",
@@ -383,6 +384,7 @@ go_library(
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/session",
+        "//packages/envoy/internal/sessionpath",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/visible",
@@ -462,8 +464,10 @@ go_binary(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
+        "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/cmd/envoy-probe:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/sessionmove/live:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -679,6 +683,7 @@ listener_variant(
 listener_variant(
     name = "listener_test_store_wait",
     program = ":listener_test_plain",
+    visibility = ["//packages/envoy/infra/core:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"]},
 )
 
@@ -715,10 +720,10 @@ listener_variant(
     name = "listener_test_paced_relay",
     program = ":listener_test_plain",
     visibility = ["//packages/envoy/infra/core:__pkg__"],
-    x_defs = {
-        "main.relayPauseFirstBuild": "250ms",
-        "main.relayReceiptWaitBuild": "500ms",
-    },
+    x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"] + [
+        ("main.relayPauseFirstBuild", "250ms"),
+        ("main.relayReceiptWaitBuild", "500ms"),
+    ]},
 )
 
 go_binary(
@@ -1308,6 +1313,7 @@ go_test(
         "marker_gate_test.go",
         "membership_held_test.go",
         "merge_state_move_test.go",
+        "merge_state_pushes_test.go",
         "merge_state_readiness_review_test.go",
         "merge_state_rename_test.go",
         "merge_state_start_test.go",
@@ -1408,6 +1414,7 @@ go_test(
         "publish_in_process_reconnect_test.go",
         "publish_in_process_test.go",
         "publish_lanes_test.go",
+        "publish_order_delivery_model_test.go",
         "publish_payload_after_budget_test.go",
         "publish_refusal_answers_test.go",
         "publish_refusal_exception_test.go",
@@ -1740,6 +1747,7 @@ go_test(
         "session_consumer_private_row_test.go",
         "session_consumer_reap_test.go",
         "session_consumer_reap_wiring_test.go",
+        "session_consumer_restore_hooks_test.go",
         "session_consumer_restore_test.go",
         "session_consumer_sweep_hooks_test.go",
         "session_consumer_sweep_test.go",
@@ -1764,6 +1772,9 @@ go_test(
         "session_fresh_paths_test.go",
         "session_ids_query_test.go",
         "session_members_test.go",
+        "session_move_hooks_test.go",
+        "session_move_live_test.go",
+        "session_move_test.go",
         "session_old_end_test.go",
         "session_pages_test.go",
         "session_presence_rig_test.go",
@@ -1882,7 +1893,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_CONTRACT + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + _PUBLISH_ORDER_DELIVERY_MODEL),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1972,6 +1983,7 @@ go_test(
         "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/session",
+        "//packages/envoy/internal/sessionpath",
         "//packages/envoy/internal/shapetest",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
@@ -1994,6 +2006,7 @@ go_test(
         "//packages/envoy/presence",
         "//packages/envoy/roleholder",
         "//packages/envoy/rolelease",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
@@ -2585,24 +2598,15 @@ go_tagged_inner(
 
 # keep
 go_test_part(
-    name = "listener_dispatch_store_test",
+    name = "listener_dispatch_contract_test",
+    size = "small",
+    timeout = "short",
     of = "listener_test",
     args = [
         "-test.run",
-        anchored(_DISPATCH_STORE),
+        anchored(_DISPATCH_CONTRACT),
     ],
-    services = [],
-    shared = True,
-)
-
-# keep
-go_test_part(
-    name = "listener_dispatch_role_route_test",
-    of = "listener_test",
-    args = [
-        "-test.run",
-        anchored(_DISPATCH_ROLE_ROUTE),
-    ],
+    deadline = 60,
     services = [],
     shared = True,
 )
@@ -2658,6 +2662,28 @@ test_suite(
 )
 
 # keep
+go_test_part(
+    name = "listener_publish_order_delivery_model_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_PUBLISH_ORDER_DELIVERY_MODEL),
+        "-test.v",
+    ],
+    data = [
+        "//:bazel_pins",
+        "//packages/envoy/internal/dispatch/outbox:publish_order_model",
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+    tools = ["quint"],
+    visibility = ["//tests/models:__pkg__"],
+)
+
+# keep
 exports_files(
     ["testdata/served-series.txt"],
     visibility = ["//packages/envoy/alerts:__pkg__"],
@@ -2693,8 +2719,17 @@ exports_files(
 
 # keep
 exports_files(
+    ["testdata/dispatch-frames.json"],
+    visibility = [
+        "//packages/envoy/internal/beside:__pkg__",
+        "//packages/envoy/internal/dispatch/api/tests/access:__pkg__",
+        "//packages/envoy/internal/dispatch/envoy:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
     [
-        "testdata/dispatch-frames.json",
         "testdata/dispatch-role-sends.json",
         "testdata/send-maybe-stored-answers.json",
     ],
@@ -2706,10 +2741,14 @@ exports_files(
 
 # keep
 exports_files(
-    [
-        "testdata/dispatch-kept-copies.json",
-        "testdata/dispatch-outbox-frames.json",
-    ],
+    ["testdata/dispatch-outbox-frames.json"],
+    visibility = ["//packages/envoy/internal/dispatch/outbox:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "dispatch_kept_copies",
+    srcs = glob(["testdata/dispatch-kept-copies/*.json"]),
     visibility = ["//packages/envoy/internal/dispatch/outbox:__pkg__"],
 )
 

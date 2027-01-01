@@ -1,6 +1,8 @@
 package access
 
 import (
+	"strings"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -16,24 +18,29 @@ func IssueProjectClause(keyExpr, viewerParam string) string {
 func IssueKeyHiddenClause(keyExpr, viewerParam string) string {
 	return clause("IssueKeyHiddenClause", `(case when exists (select 1 from issues held_issue where held_issue.key = `+keyExpr+`)
 		then not `+IssueProjectClause(keyExpr, viewerParam)+`
-		else exists (select 1 from projects named
-			where named.key = substring(`+keyExpr+` from '^(.*)-[^-]*$') and not `+ProjectClause("named.key", viewerParam)+`) end)`)
+		else `+unseenProjectSQL(`array[substring(`+keyExpr+` from '^(.*)-[^-]*$')]`, viewerParam)+` end)`)
 }
 
 // ProjectKeyHiddenClause is true of a key that names a project which the viewer may not read. A key that no project
 // holds, or null, hides nothing.
 func ProjectKeyHiddenClause(keyExpr, viewerParam string) string {
-	return clause("ProjectKeyHiddenClause", `exists (select 1 from projects named
-		where named.key = `+keyExpr+` and not `+ProjectClause("named.key", viewerParam)+`)`)
+	return clause("ProjectKeyHiddenClause", unseenProjectSQL(`array[`+keyExpr+`]`, viewerParam))
 }
 
 // MissesListedProjectClause is true of a viewer whose credential lists a project that the viewer doesn't see, such as one
-// that the person of the credential has left. The list alone can't tell that from one they never were in. What such a
-// credential wrote outside any project can hold that project's words. It names public.projects, so a statement bound at a
-// cut judges the list by the projects of the present.
+// that the person of the credential has left. The list alone can't tell that from one they never were in. The list of a
+// token that lost a project no longer names it, so the projects that such a token was issued for count. What such a
+// credential wrote outside any project can hold that project's words.
 func MissesListedProjectClause(viewerParam string) string {
-	return clause("MissesListedProjectClause", `exists (select 1 from public.projects listed
-		where (`+viewerParam+`::jsonb->'lists') ? listed.key and not `+ProjectClause("listed.key", viewerParam)+`)`)
+	return clause("MissesListedProjectClause", unseenProjectSQL(`array(select jsonb_array_elements_text(
+		coalesce(nullif(`+viewerParam+`::jsonb->'issued', 'null'), nullif(`+viewerParam+`::jsonb->'lists', 'null'))))`, viewerParam))
+}
+
+// unseenProjectSQL asks the tables' owner, since a request under the row policies can't tell a hidden project from a key that
+// no project holds. A statement bound at a cut judges by the projects of the present.
+func unseenProjectSQL(keys, viewerParam string) string {
+	return `(not ` + ViewerFlag(viewerParam, "all") + ` and public.dispatch_projects_unseen(` + keys + `,
+		array(select jsonb_array_elements_text(` + viewerParam + `::jsonb->'sees'))))`
 }
 
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
@@ -68,14 +75,7 @@ func ItemClause(alias, viewerParam string) string {
 			and `+DocumentClause("owner_document", viewerParam)+` offset 0) end)`)
 }
 
-// MessagePartiesSQL names those whom a reader of the direct message idExpr has to be allowed to see: the parties of its
-// conversation and, while a project is private, the session that wrote it and the one that wrote the conversation's first
-// message. The stored parties name the author and the target of the first message, and an agent that works for a person writes
-// as that person, so they do not name its session.
-//
-// Two sessions need not see the others then, and stand there as "reader:session:<id>" too: the one that the conversation is
-// addressed to, which goes on working with what it was sent, and the one that wrote the message. An agent that began a
-// conversation with a hidden one is neither for its answers, and does not read them.
+// MessagePartiesSQL is the parties by which DirectMessageClause passes the direct message idExpr.
 func MessagePartiesSQL(idExpr string) string {
 	return postPartiesSQL("message", "messages", "in_reply_to", `case when post.target like 'session:_%' then substr(post.target, 9) end`, idExpr)
 }
@@ -83,7 +83,7 @@ func MessagePartiesSQL(idExpr string) string {
 func postPartiesSQL(kind, table, answers, addressed, idExpr string) string {
 	post := `post.` + answers + ` as answers, post.author, ` + addressed + ` as addressed`
 	return `(select case when coalesce(cardinality(post_node.parties), 0) = 0
-				or not (select exists (select 1 from public.projects where visibility = 'private'))
+				or not (select public.dispatch_privacy_active())
 			then post_node.parties
 			else post_node.parties || array(
 				with recursive above as (
@@ -107,11 +107,11 @@ func postPartiesSQL(kind, table, answers, addressed, idExpr string) string {
 }
 
 // ConversationPartiesSQL names those whom a reader of an answer in a direct conversation has to be allowed to see, where the agent
-// that the conversation is addressed to wrote the answer: the parties that MessagePartiesSQL names for that answer. rootIDExpr is
+// that the conversation is addressed to wrote the answer: the parties by which DirectMessageClause passes that answer. rootIDExpr is
 // the id of the conversation's first message. The agent that wrote it reads that message, and stands here without the exemption.
 func ConversationPartiesSQL(rootIDExpr string) string {
 	return `(select case when coalesce(cardinality(root_node.parties), 0) = 0
-				or not (select exists (select 1 from public.projects where visibility = 'private'))
+				or not (select public.dispatch_privacy_active())
 			then root_node.parties
 			else root_node.parties || array(
 				select distinct stands.party from messages began
@@ -128,7 +128,14 @@ func writingSession(actor string) string {
 	return `coalesce(nullif(` + actor + `->'act'->>'session', ''), case when ` + actor + `->>'kind' = 'session' then nullif(` + actor + `->>'id', '') end)`
 }
 
-// DirectMessageClause passes the direct message idExpr by its parties (MessagePartiesSQL).
+// DirectMessageClause passes the direct message idExpr by those whom its reader has to be allowed to see: the parties of its
+// conversation and, while a project is private, the session that wrote it and the one that wrote the conversation's first
+// message. The stored parties name the author and the target of the first message, and an agent that works for a person writes
+// as that person, so they do not name its session.
+//
+// Two sessions need not see the others then, and stand there as "reader:session:<id>" too: the one that the conversation is
+// addressed to, which goes on working with what it was sent, and the one that wrote the message. An agent that began a
+// conversation with a hidden one is neither for its answers, and does not read them.
 func DirectMessageClause(idExpr, viewerParam string) string {
 	return partiesClause(MessagePartiesSQL(idExpr), viewerParam)
 }
@@ -155,17 +162,22 @@ func AttemptPartiesSQL(idExpr string) string {
 		) select earlier_post.id::text from earlier_post where earlier_post.in_reply_to is null), ` + idExpr + `)`)
 }
 
-// DirectEventClause passes an event of a direct conversation as the post that it is of (DirectPostPartiesSQL). One that says what
-// became of a message has to pass by AttemptPartiesSQL too: an agent may read what it wrote to an agent that it may not see, and a
-// post by an agent that the viewer may not see can stand in a conversation of agents that they may. typeExpr is the event's type
-// and postExpr the id of its post.
+// DirectEventClause passes an event of a direct conversation as the post that it is of, which is kept as a message or as a comment.
+// Four events of a message say what the message is. Every other one says what became of it, and has to pass as AttemptClause passes
+// that too: an agent may read what it wrote to an agent that it may not see, and a post by an agent that the viewer may not see can
+// stand in a conversation of agents that they may. So an event that is new here is kept back until this names it. typeExpr is the
+// event's type and postExpr the id of its post.
 func DirectEventClause(typeExpr, postExpr, viewerParam string) string {
-	return `(` + partiesClause(DirectPostPartiesSQL(postExpr), viewerParam) + `
-		and case when ` + typeExpr + ` in ('` + model.MessageDeliveryEvent.Type() + `', '` + model.MessageAccepted.Type() + `', '` + model.MessageWithdrawn.Type() + `')
-			then ` + partiesClause(AttemptPartiesSQL(postExpr), viewerParam) + ` else true end)`
+	return clause("DirectEventClause", `(`+partiesClause(DirectPostPartiesSQL(postExpr), viewerParam)+`
+		and case when `+typeExpr+` like 'message.%' and `+typeExpr+` not in ('`+strings.Join([]string{
+		model.MessageCreated.Type(), model.MessageAnswered.Type(), model.MessageEdited.Type(), model.MessageDeleted.Type(),
+	}, `', '`)+`')
+			then `+partiesClause(AttemptPartiesSQL(postExpr), viewerParam)+` else true end)`)
 }
 
-// AttemptClause passes what became of the attempts to deliver the message at alias (AttemptPartiesSQL). For the message of an issue
+// AttemptClause passes what became of the attempts to deliver the message at alias. That belongs to the agent that the conversation
+// is addressed to, as its answer does, so it has the parties of the conversation (ConversationPartiesSQL), also for an agent that
+// wrote the message and reads it. A message of which only the node is stored is its own conversation. For the message of an issue
 // it is MessageClause.
 func AttemptClause(alias, viewerParam string) string {
 	return clause("AttemptClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`

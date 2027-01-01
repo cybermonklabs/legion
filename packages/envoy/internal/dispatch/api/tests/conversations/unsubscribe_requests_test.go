@@ -223,7 +223,7 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 	var rawPayload []byte
 	var publishedAt *time.Time
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select payload, published_at from events
+		select payload, published_at from event_delivery
 		where issue_key = $1
 		  and type = 'subscription.removed'
 		  and payload -> 'reported' = 'true'::jsonb

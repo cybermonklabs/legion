@@ -14,7 +14,7 @@ import (
 
 var movedStores = []string{
 	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_ROLE_MAILBOXES", "ENVOY_HOLD_BARRIER", "KV_envoy_interests",
-	"KV_envoy_role_leases", "KV_envoy_role_outcomes", "KV_envoy_context_records", "ENVOY_CI_EVENTS",
+	"KV_envoy_role_leases", "KV_envoy_role_outcomes", "ENVOY_CI_EVENTS",
 }
 
 func moveSourceRows(store string) []string {

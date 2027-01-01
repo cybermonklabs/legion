@@ -284,7 +284,7 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			answered := row.write(t, issue, odd)
 
 			if row.code != "" {
-				requireAgreementRefusal(t, row.name, answered, row.status, row.code)
+				apitest.RequireRefused(t, answered, row.status, row.code)
 			} else if answered != nil && answered.Code != row.status {
 				t.Fatalf("status=%d body=%s, want %d", answered.Code, answered.Body.String(), row.status)
 			}

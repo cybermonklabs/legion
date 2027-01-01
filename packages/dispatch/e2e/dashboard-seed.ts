@@ -435,10 +435,8 @@ export async function awaitDashboardCheckEvents(page: Page, key: string): Promis
     .poll(
       async () => {
         const latest = await sql(`select max(id)::text from events where issue_key = ${issue}
-          and exists (select 1 from check_state_sets where issue_key = ${issue} and event_seq > 0)
-          and not exists (select 1 from check_states_owed where issue_key = ${issue})
-          and not exists (select 1 from check_states where issue_key = ${issue} and event_seq = 0)
-          and not exists (select 1 from check_state_sets where issue_key = ${issue} and event_seq = 0)`);
+          and exists (select 1 from check_state_sets where issue_key = ${issue})
+          and not exists (select 1 from check_states_owed where issue_key = ${issue})`);
         if (latest === "") return "check states are still settling";
         const response = await page.context().request.get("/auth/whoami");
         if (!response.ok()) return `sign-in answered HTTP ${response.status()}`;

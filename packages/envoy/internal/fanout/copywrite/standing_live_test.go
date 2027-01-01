@@ -95,29 +95,29 @@ func TestEachProjectsRemovalWordOfOneEntryStandsOnce(t *testing.T) {
 		former []owed
 		known  int
 		want   int
-		again  int
 	}{
-		{"nothing stands", nil, 0, 2, 0},
-		{"the first stands, nothing known", []owed{first}, 0, 2, 0},
-		{"both stand, nothing known", []owed{first, second}, 0, 2, 0},
-		{"the first stands and is known", []owed{first}, 1, 2, 0},
-		{"both stand, the first is known", []owed{first, second}, 1, 2, 0},
-		{"both stand and are known", []owed{first, second}, 2, 2, 0},
-		{"a gap stands above both", []owed{first, second, gap(0)}, 3, 3, 0},
-		{"a gap with the entry's own number stands above the first", []owed{first, gap(10)}, 2, 3, 0},
-		{"a later message stands above both", []owed{first, second, message(11, 1)}, 3, 3, 0},
-		{"two later messages stand above both", []owed{first, second, message(11, 1), message(12, 1)}, 4, 4, 1},
-		{"a later message and a later stay stand above both", []owed{first, second, message(11, 1), message(20, 4)}, 3, 4, 0},
-		{"a later stay stands above both", []owed{first, second, message(20, 2)}, 3, 3, 0},
-		{"an earlier message stands", []owed{message(9, 1)}, 1, 3, 0},
-		{"both stand under the log before", []owed{inOldLog(first), inOldLog(second)}, 2, 2, 0},
+		{"nothing stands", nil, 0, 2},
+		{"the first stands, nothing known", []owed{first}, 0, 2},
+		{"both stand, nothing known", []owed{first, second}, 0, 2},
+		{"the first stands and is known", []owed{first}, 1, 2},
+		{"both stand, the first is known", []owed{first, second}, 1, 2},
+		{"both stand and are known", []owed{first, second}, 2, 2},
+		{"a gap stands above both", []owed{first, second, gap(0)}, 3, 3},
+		{"a gap with the entry's own number stands above the first", []owed{first, gap(10)}, 2, 3},
+		{"a later message stands above both", []owed{first, second, message(11, 1)}, 3, 3},
+		{"two later messages stand above both", []owed{first, second, message(11, 1), message(12, 1)}, 4, 4},
+		{"a later message and a later stay stand above both", []owed{first, second, message(11, 1), message(20, 4)}, 3, 4},
+		{"a later stay stands above both", []owed{first, second, message(20, 2)}, 3, 3},
+		{"an earlier message stands", []owed{message(9, 1)}, 1, 3},
+		{"both stand under the log before", []owed{inOldLog(first), inOldLog(second)}, 2, 2},
+		{"later copies of the log before stand above both", []owed{inOldLog(first), inOldLog(second), messageUnder("old-log", 710, 4)}, 3, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			session := fmt.Sprintf("session-%d", i)
 			w := New(js, Config{MailboxID: "mailbox"})
 			defer closeWriter(t, w)
 			w.Known(session, store(t, js, session, tc.former...)[tc.known], 0)
-			for i, change := range []uint64{1, 3} {
+			for _, change := range []uint64{1, 3} {
 				for _, word := range []owed{first, second} {
 					c, m := word()
 					c.Session, c.Change = session, change
@@ -125,7 +125,7 @@ func TestEachProjectsRemovalWordOfOneEntryStandsOnce(t *testing.T) {
 						t.Errorf("the word %s of stay %d: %+v", c.Body, c.Change, got)
 					}
 				}
-				standing, again := held(t, reads, session), i*tc.again
+				standing := held(t, reads, session)
 				words := map[string]int{}
 				for _, h := range standing {
 					if h.Kind == native.SessionMailCopyKindProjectRemoved {
@@ -134,8 +134,8 @@ func TestEachProjectsRemovalWordOfOneEntryStandsOnce(t *testing.T) {
 				}
 				a, _ := first()
 				b, _ := second()
-				if len(standing) != tc.want+2*again || words[a.MessageID] != 1+again || words[b.MessageID] != 1+again {
-					t.Errorf("after stay %d the mailbox holds %q, want %d entries with each project's word once, and %d times more for the later stay", change, kinds(standing), tc.want+2*again, again)
+				if len(standing) != tc.want || words[a.MessageID] != 1 || words[b.MessageID] != 1 {
+					t.Errorf("after stay %d the mailbox holds %q, want %d entries with each project's word once", change, kinds(standing), tc.want)
 				}
 			}
 		})
@@ -152,13 +152,19 @@ func TestAWordIsNotWrittenBehindWhatAnotherOwnerWroteAfterIt(t *testing.T) {
 			return c, m
 		}
 	}
-	message := func() (route.Copy, route.Message) { return copyFor("session", strings.Repeat("a", 64), 9) }
+	message := ownMessage(9)
 	for name, next := range map[string]owed{
-		"gap":  func() (route.Copy, route.Message) { return gapFor(t, 10, 0, 3) },
-		"word": func() (route.Copy, route.Message) { return removalWord(t, "BETA", 2) },
+		"gap":     inStay3(func() (route.Copy, route.Message) { return gapFor(t, 10, 0, 3) }),
+		"word":    inStay3(func() (route.Copy, route.Message) { return removalWord(t, "BETA", 2) }),
+		"message": inStay3(ownMessage(12)),
+		"later-stay": func() (route.Copy, route.Message) {
+			c, m := ownMessage(20)()
+			c.Change = 4
+			return c, m
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			stood := store(t, js, name, word, inStay3(message), inStay3(next))
+			stood := store(t, js, name, word, inStay3(message), next)
 			w := New(js, Config{MailboxID: "mailbox"})
 			defer closeWriter(t, w)
 			w.Known(name, stood[2], 0)
@@ -169,6 +175,159 @@ func TestAWordIsNotWrittenBehindWhatAnotherOwnerWroteAfterIt(t *testing.T) {
 				t.Fatalf("the word is answered with %+v and %v, and the mailbox holds %q; want entry %d, where it stood", got.Answer, got.Err, kinds(standing), stood[1])
 			}
 		})
+	}
+}
+
+func ownMessage(seq uint64) owed {
+	return func() (route.Copy, route.Message) { return copyFor("session", strings.Repeat("a", 64), seq) }
+}
+
+func messageUnder(logID string, seq, change uint64) owed {
+	return func() (route.Copy, route.Message) {
+		c, m := copyFor("session", strings.Repeat("a", 64), seq)
+		c.Change, m.LogID = change, logID
+		return c, m
+	}
+}
+
+func TestAMessagesOwnCopyProvesItUnderAnyLog(t *testing.T) {
+	js, reads := clusterWriter(t)
+	own := messageUnder("log-before", 15, 1)
+	another := func() (route.Copy, route.Message) {
+		c, m := own()
+		c.MessageID = strings.Repeat("e", 64)
+		return c, m
+	}
+	above := messageUnder("log", 17, 1)
+	for i, tc := range []struct {
+		name  string
+		stand []owed
+		want  Outcome
+		at    int
+	}{
+		{"its own copy alone", []owed{own}, Stored, 2},
+		{"its own copy below 17", []owed{own, above}, Stored, 2},
+		{"another message's copy below 17", []owed{another, above}, HeldBack, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := fmt.Sprintf("session-%d", i)
+			stood := store(t, js, session, append([]owed{messageUnder("log-before", 9, 1)}, tc.stand...)...)
+			w := New(js, Config{MailboxID: "mailbox"})
+			defer closeWriter(t, w)
+			w.Known(session, stood[1], 1)
+			c, m := messageUnder("log", 15, 1)()
+			c.Session = session
+			got := send(t, w, c, m)
+			if standing := held(t, reads, session); got.Answer != (Answer{Outcome: tc.want, Seq: stood[tc.at]}) || got.Err != nil || len(standing) != len(stood)-1 {
+				t.Errorf("message 15 where the log before left %s: %+v; the mailbox holds %q, want outcome %d with entry %d", tc.name, got, kinds(standing), tc.want, stood[tc.at])
+			}
+		})
+	}
+}
+
+func TestALaterStaysCopyUnderAnotherLogIsKept(t *testing.T) {
+	js, reads := clusterWriter(t)
+	stood := store(t, js, "session", messageUnder("log-before", 10, 1), messageUnder("log-before", 30, 2))
+	w := New(js, Config{MailboxID: "mailbox"})
+	defer closeWriter(t, w)
+	w.Known("session", stood[1], 1)
+	for _, earlier := range []owed{messageUnder("log", 20, 1), messageUnder("log", 21, 1)} {
+		c, m := earlier()
+		if got := send(t, w, c, m); got.Answer.Outcome != Stored {
+			t.Fatalf("message %d of the earlier stay: %+v", m.Seq, got)
+		}
+	}
+	c, m := messageUnder("log", 30, 2)()
+	got := send(t, w, c, m)
+	if standing := held(t, reads, "session"); got.Answer != (Answer{Outcome: Stored, Seq: stood[2]}) || len(standing) != 4 {
+		t.Fatalf("message 30 of the later stay: %+v; the mailbox holds %q, want its copy under the log before and no second one", got, kinds(standing))
+	}
+}
+
+func TestAMissingMessageBelowALaterNumberIsHeldBack(t *testing.T) {
+	js, reads := clusterWriter(t)
+	for name, missing := range map[string]owed{
+		"below it": ownMessage(15),
+		"at it": func() (route.Copy, route.Message) {
+			c, m := copyFor("session", strings.Repeat("a", 64), 20)
+			c.MessageID = strings.Repeat("e", 64)
+			return c, m
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			session := strings.ReplaceAll(name, " ", "-")
+			stood := store(t, js, session, ownMessage(10), ownMessage(20))
+			w := New(js, Config{MailboxID: "mailbox"})
+			defer closeWriter(t, w)
+			w.Known(session, stood[1], 0)
+			c, m := missing()
+			c.Session = session
+			waiting := make(chan Result, 1)
+			next, nextMessage := copyFor(session, strings.Repeat("a", 64), 30)
+			got := make(chan Result, 1)
+			w.Send(c, m, func(r Result) { got <- r })
+			w.Send(next, nextMessage, func(r Result) { waiting <- r })
+			if r := result(t, got); r.Answer != (Answer{Outcome: HeldBack, Seq: stood[2]}) || r.Err != nil || r.Header.LogSeq != 20 || r.Header.MessageID == c.MessageID || r.Copy.MessageID != c.MessageID {
+				t.Errorf("a message that stands nowhere: %+v, want it held back with the entry of message 20", r)
+			}
+			other, otherMessage := copyFor(session+"-other", strings.Repeat("a", 64), 1)
+			if r := send(t, w, other, otherMessage); r.Answer.Outcome != Stored {
+				t.Errorf("another session's copy: %+v", r)
+			}
+			if r := result(t, waiting); r.Answer.Outcome != Unknown || r.Cause != SessionHeld {
+				t.Errorf("the next copy went on before Known: %+v", r)
+			}
+			if standing := held(t, reads, session); len(standing) != 2 {
+				t.Fatalf("the mailbox holds %q, want nothing behind messages 10 and 20", kinds(standing))
+			}
+			w.Known(session, stood[1], 0)
+			for _, seq := range []uint64{20, 30} {
+				c, m := copyFor(session, strings.Repeat("a", 64), seq)
+				if r := send(t, w, c, m); r.Answer.Outcome != Stored || r.Header.LogSeq != seq {
+					t.Errorf("message %d after Known: %+v", seq, r)
+				}
+			}
+			if standing := held(t, reads, session); len(standing) != 3 {
+				t.Fatalf("the mailbox holds %q, want each of 10, 20 and 30 once", kinds(standing))
+			}
+		})
+	}
+}
+
+func TestAMissingWordBelowALaterNumberIsWritten(t *testing.T) {
+	js, reads := clusterWriter(t)
+	stood := store(t, js, "session", ownMessage(9), ownMessage(12))
+	w := New(js, Config{MailboxID: "mailbox"})
+	defer closeWriter(t, w)
+	w.Known("session", stood[1], 0)
+	for _, next := range []struct {
+		word owed
+		seq  uint64
+	}{{func() (route.Copy, route.Message) { return removalWord(t, "ACME", 1) }, 3}, {ownMessage(12), 2}, {func() (route.Copy, route.Message) { return removalWord(t, "ACME", 1) }, 3}} {
+		c, m := next.word()
+		if got := send(t, w, c, m); got.Answer != (Answer{Outcome: Stored, Seq: next.seq}) || got.Header.MessageID != c.MessageID {
+			t.Errorf("the %s at %d: %+v, want its own entry %d", c.Kind, m.Seq, got, next.seq)
+		}
+	}
+	if standing := held(t, reads, "session"); len(standing) != 3 {
+		t.Fatalf("the mailbox holds %q, want the missing word once behind message 12", kinds(standing))
+	}
+}
+
+func TestAWordThatStandsBelowALaterNumberIsNotWrittenAgain(t *testing.T) {
+	js, reads := clusterWriter(t)
+	for known := range 4 {
+		session := fmt.Sprintf("known-%d", known)
+		stood := store(t, js, session, ownMessage(9), func() (route.Copy, route.Message) { return removalWord(t, "ACME", 1) }, ownMessage(12))
+		w := New(js, Config{MailboxID: "mailbox"})
+		w.Known(session, stood[known], 0)
+		c, m := removalWord(t, "ACME", 1)
+		c.Session = session
+		got := send(t, w, c, m)
+		if standing := held(t, reads, session); got.Answer != (Answer{Outcome: Stored, Seq: stood[2]}) || len(standing) != 3 {
+			t.Errorf("a word that stands, with %d entries known: %+v, and the mailbox holds %q; want entry %d and nothing new", known, got, kinds(standing), stood[2])
+		}
+		closeWriter(t, w)
 	}
 }
 
@@ -288,6 +447,13 @@ func TestWhatEntriesOweStandsOnceForTheNextOwner(t *testing.T) {
 	message := func(seq uint64) owed {
 		return func() (route.Copy, route.Message) { return copyFor("session", strings.Repeat("a", 64), seq) }
 	}
+	inLaterStay := func(next owed) owed {
+		return func() (route.Copy, route.Message) {
+			c, m := next()
+			c.Change++
+			return c, m
+		}
+	}
 	js, reads := clusterWriter(t)
 	for i, tc := range []struct {
 		name          string
@@ -302,6 +468,9 @@ func TestWhatEntriesOweStandsOnceForTheNextOwner(t *testing.T) {
 		{"a word, then a gap and a word of the next entry, all known", []owed{first, at(11, gap), at(11, second)}, []owed{first, at(11, gap), at(11, second)}, 3},
 		{"a gap below an earlier entry's word that was written once more", []owed{at(12, gap), at(11, first), message(12)}, []owed{at(12, gap)}, 3},
 		{"a word below an earlier entry's word that was written once more", []owed{at(12, second), at(11, first)}, []owed{at(12, second)}, 2},
+		{"an earlier entry's word above a gap, both owed again", []owed{at(12, gap), at(11, first)}, []owed{at(11, first), at(12, gap)}, 2},
+		{"a gap below a message that was written late, and a later stay above both", []owed{at(12, gap), message(11), inLaterStay(message(12))}, []owed{at(12, gap)}, 2},
+		{"a gap in front of two messages that waited for its entry", []owed{at(90, gap), message(40), message(50)}, []owed{at(90, gap), message(40), message(50)}, 0},
 		{"only an earlier message", []owed{message(9)}, []owed{gap, first, second}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -368,8 +537,8 @@ func TestAnOwnersOwnWordStartsNoReadToTheEnd(t *testing.T) {
 				return ack, err
 			}}, Config{MailboxID: "mailbox"})
 			defer closeWriter(t, w)
-			reads := &countedReads{JetStreamContext: w.reads}
-			w.reads = reads
+			reads := &countedReads{JetStreamContext: w.mail.reads}
+			w.mail.reads = reads
 			w.Known(session, stood[len(mail)], 0)
 			for id, project := range []string{"ACME", "BETA", "CARGO"} {
 				c, m := removalWord(t, project, uint64(id+1))
@@ -387,24 +556,17 @@ func TestAnOwnersOwnWordStartsNoReadToTheEnd(t *testing.T) {
 
 func TestOnlyTheSessionsProcessWritesBehindAnotherLog(t *testing.T) {
 	lost := errors.New("another process has the session")
-	of := func(logID string, seq uint64) owed {
-		return func() (route.Copy, route.Message) {
-			c, m := copyFor("session", strings.Repeat("a", 64), seq)
-			m.LogID = logID
-			return c, m
-		}
-	}
 	for _, stands := range []struct {
 		name  string
 		other []owed
 	}{
-		{"the copy does not stand", []owed{of("new-log", 11), of("new-log", 12)}},
-		{"the copy stands below them", []owed{of("log", 11), of("new-log", 12)}},
+		{"the copy does not stand", []owed{messageUnder("new-log", 21, 1), messageUnder("new-log", 22, 1)}},
+		{"the copy stands below them", []owed{messageUnder("log", 11, 1), messageUnder("new-log", 22, 1)}},
 	} {
 		for name, owned := range map[string]error{"the session is still this process's": nil, "another process has the session": lost} {
 			t.Run(stands.name+", "+name, func(t *testing.T) {
 				js, reads := clusterWriter(t)
-				store(t, js, "session", of("log", 10))
+				store(t, js, "session", messageUnder("log", 10, 1))
 				var asked atomic.Int32
 				w := New(js, Config{MailboxID: "mailbox", Owned: func(string) error { asked.Add(1); return owned }})
 				defer closeWriter(t, w)
@@ -417,7 +579,7 @@ func TestOnlyTheSessionsProcessWritesBehindAnotherLog(t *testing.T) {
 					send(t, other, c, m)
 				}
 				before := len(held(t, reads, "session"))
-				c, m := of("log", 11)()
+				c, m := messageUnder("log", 11, 1)()
 				got := send(t, w, c, m)
 				if asked.Load() != 1 {
 					t.Errorf("asked %d times whose the session is, want once", asked.Load())
@@ -428,7 +590,7 @@ func TestOnlyTheSessionsProcessWritesBehindAnotherLog(t *testing.T) {
 					}
 					return
 				}
-				c, m = of("log", 12)()
+				c, m = messageUnder("log", 12, 1)()
 				if next := send(t, w, c, m); got.Answer.Outcome != Stored || next.Answer.Outcome != Stored || next.Header.LogSeq != 12 || asked.Load() != 1 {
 					t.Fatalf("the session's own process: %+v, then %+v after %d questions, want both stored after one", got, next, asked.Load())
 				}
@@ -449,11 +611,7 @@ func TestAnotherLogsEntryIsAskedAboutUntilTheSessionIsKnownAnew(t *testing.T) {
 			t.Errorf("another process's %s: %+v", c.Kind, got)
 		}
 	}
-	stand(1, func() (route.Copy, route.Message) {
-		c, m := copyFor("session", strings.Repeat("a", 64), 11)
-		m.LogID = "log-before"
-		return c, m
-	})
+	stand(1, messageUnder("log-before", 21, 1))
 	var lost atomic.Bool
 	var writes atomic.Int32
 	w := New(intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
