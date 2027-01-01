@@ -12,19 +12,7 @@ const pending: Side = { data: undefined, replaced: false };
 
 const failed: Side = { data: undefined, replaced: true };
 
-function text(markdown: string, replaced = false): Side {
-  return {
-    data: {
-      authors: [],
-      created_at: "2026-09-09T00:00:00Z",
-      markdown,
-      named: false,
-      number: 1,
-      summary: null,
-    },
-    replaced,
-  };
-}
+const text = (markdown: string, replaced = false): Side => ({ data: { markdown }, replaced });
 
 test("a side whose error takes its place fails the compare, on either side", () => {
   for (const gone of [failed, text("Before\n", true)]) {
@@ -55,10 +43,7 @@ test.each([
   ["words that are no text", { markdown: null, number: 2 }],
   ["the text of another version", { markdown: "Before\n", number: 1 }],
 ])("a version answered with %s is a failed read", async (_what, answered) => {
-  const read = spyOn(api, "getArtifactVersion").mockResolvedValue({
-    ...text("").data,
-    ...answered,
-  } as never);
+  const read = spyOn(api, "getArtifactVersion").mockResolvedValue(answered as never);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client }, children);
