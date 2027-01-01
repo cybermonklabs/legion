@@ -1901,7 +1901,7 @@ files and configuration that its servers will use:
    It waits for every prerequisite before it builds the application.
    To check the database prerequisites without starting a server, run
    `envoy-dispatch migrate wait` with the same image and configuration. It reads the
-   prerequisites every two seconds without running them, exits 0 once they are complete, and
+   prerequisites without running them, waits two seconds after each read, exits 0 once they are complete, and
    exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
    to change it). It does not wait for server registration.
    When `ENVOY_MESSAGE_ID_KEY_FILE` is configured, mount that file for `migrate wait` too: its configuration check refuses an unreadable or malformed key even with NATS disabled.
