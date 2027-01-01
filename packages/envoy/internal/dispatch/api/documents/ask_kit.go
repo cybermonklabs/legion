@@ -82,18 +82,11 @@ func (s *Server) planAskPictures(ctx context.Context, q core.Queryer, owner core
 // plannedVersionNumber is the number of the version that the upload to destination stores: one past
 // the newest version of its artifact. A planned artifact holds the one version its planned upload
 // stores; the newest version of a stored artifact is read, as the upload reads it.
-func plannedVersionNumber(ctx context.Context, q core.Queryer, destination documentkit.UploadDestination, kind string) (int, error) {
+func plannedVersionNumber(_ context.Context, _ core.Queryer, destination documentkit.UploadDestination, _ string) (int, error) {
 	if count := len(destination.Artifact.Versions); count > 0 {
 		return destination.Artifact.Versions[count-1].Number + 1, nil
 	}
-	if destination.Created {
-		return 1, nil
-	}
-	standing, err := newestFileVersion(ctx, q, kind, destination.Artifact.ID)
-	if err != nil {
-		return 0, err
-	}
-	return standing.Number + 1, nil
+	return 1, nil
 }
 
 func (s *Server) listDocumentAsks(w http.ResponseWriter, r *http.Request) {
