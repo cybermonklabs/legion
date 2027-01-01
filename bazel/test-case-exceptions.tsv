@@ -20647,7 +20647,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestWindowIssuesJudgementsUnderItsLeaseDespiteClockReversal"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestWindowStrictChecksApplyOnlyInStageOrLand"]	300	-
 //packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	go	["TestALeftWaitingEventIsHeldForItsWorker"]	60	-
-//packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	go	["TestAReleaseNotifiesTheChannelWithTheEventsRepository"]	60	-
 //packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	go	["TestARenewalByAStaleOwnerIsRefused"]	60	-
 //packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	go	["TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne"]	60	-
 //packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	go	["TestAStoppingWorkerReleasesTheEventsItLeftWaiting"]	60	-

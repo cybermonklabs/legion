@@ -1380,6 +1380,13 @@ The four share one module, which pins their dependency versions, and one image; 
   Neither waits for the delivery change log's lock, which a write holds until it commits: they only try it, and one mover for each process (`delivery.ChangeMover`) waits at the lock, on a connection of the shared pool that it holds meanwhile.
   The facts worker keeps those ids when another process moves the stored position, since what it wrote for them stands: otherwise two processes that take turns would each read every event above the horizon again on each wake while an open write holds it.
 
+- A PostgreSQL notification says that something changed, and not whose it is, because every login that can connect to the database can `LISTEN` on every channel and no right forbids it.
+  So its message is empty, a fixed word, or the number or random id of a row, and the server that hears it reads the row.
+  A number names nothing to a login that read the table before, because one counter for all projects gives it and each write makes a new row.
+  `TestEachChannelCarriesOnlyWhatItsEntryAllows` (`internal/dispatch/pgchannels`) holds an entry for each channel, with the reason for each message that says more.
+  `dispatch_doc_awareness` is the exception: while a server has lost NATS, and for about 25 seconds after, its message names a document and who has it open.
+  A server also takes the message that the build before sends, which can hold a key.
+
 - A process's live event readers and relay share one safe horizon and one set of observation marks, so they can reuse proof that earlier event writers have ended.
   The API supplies that shared state to the relay in `internal/dispatch/events`.
   A separate horizon or set of marks would repeat observations and break that reuse.
