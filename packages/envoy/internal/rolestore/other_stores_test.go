@@ -137,7 +137,6 @@ func TestTheEndOfTheTimeIsSilenceAtEveryMoment(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, url := testnats.StartConfig(t, "", nil, true)
-			// testnats.Connect would wait for the JetStream that this server does not have.
 			connect := func() *nats.Conn {
 				t.Helper()
 				conn, err := nats.Connect(url)
@@ -159,7 +158,6 @@ func TestTheEndOfTheTimeIsSilenceAtEveryMoment(t *testing.T) {
 				t.Fatal(err)
 			}
 			reader := rolestore.NewGroupReader(func() *nats.Conn { return conn })
-			// No store is ever there, so a read that the end of the time meets is still opening its two stores.
 			parts := []struct {
 				name string
 				ask  func(ctx context.Context) []error
