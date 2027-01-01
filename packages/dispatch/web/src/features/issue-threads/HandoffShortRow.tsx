@@ -1,7 +1,6 @@
+import type { HandoffSummary } from "@legion/contracts";
 import { KindGlyph } from "@legion/design/ui";
 import type { MouseEvent, ReactNode } from "react";
-
-import type { HandoffSummary } from "../../api/types";
 import { ShortRowFrame } from "../../components/list/InboxRowFrame";
 import { badgeMed, textMutedOnCanvas } from "../../theme/classes";
 import { issuePriority } from "../issue/issue-priority";
