@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -103,7 +104,7 @@ func memberOfAnotherKind(t *testing.T, f *testserver.SightFixture) {
 
 func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 	t.Parallel()
-	const bindings, series, replay = "the bindings", "the series", "the replay"
+	const list, bindings, series, replay = "the list of sessions", "the bindings", "the series", "the replay"
 	const otherKind, otherProject, twoProjects = "the kind", "the project", "two projects"
 	const session, conversation, workedIn, madeRun = "the session", "the project of a conversation", "a project that the session worked in", "the project that made a run"
 	each, comma := "id="+strings.Join([]string{againLeaves, againStays, againTwice, againUnplaced}, "&id="), strings.Join([]string{againLeaves, againStays, againTwice, againUnplaced}, ",")
@@ -114,11 +115,15 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 		{"/api/v1/issues/{key}/steps", otherKind, bindings}, {"/api/v1/issues/{key}/steps", otherKind, replay},
 		{"/api/v1/issues/{key}/steps", otherProject, bindings}, {"/api/v1/issues/{key}/steps", otherProject, replay},
 		{"/api/v1/issues/{key}/steps", session, replay}, {"/api/v1/issues/{key}/steps", conversation, replay}, {"/api/v1/issues/{key}/steps", workedIn, replay},
+		{"/api/v1/issues/{key}/steps", otherKind, list}, {"/api/v1/issues/{key}/steps", otherProject, list},
 		{"/api/v1/issues/{key}/steps", madeRun, bindings}, {"/api/v1/issues/{key}/steps", madeRun, replay},
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		reads = append(reads, read{version + "/agents", otherKind, bindings}, read{version + "/agents/states?" + each, otherKind, bindings},
 			read{version + "/agents/pods?" + each, otherKind, bindings}, read{version + "/agents/pods?" + each, otherKind, series},
+			read{version + "/agents", otherKind, list}, read{version + "/agents", otherProject, list},
+			read{version + "/agents/states?" + each, otherKind, list}, read{version + "/agents/states?" + each, otherProject, list},
+			read{version + "/agents/pods?" + each, otherKind, list}, read{version + "/agents/pods?" + each, otherProject, list},
 			read{version + "/issues/{key}/subscribers", otherKind, bindings}, read{version + "/issues/{key}/subscribers", twoProjects, bindings},
 			read{version + "/artifacts/{id}/subscribers", otherProject, bindings})
 	}
@@ -127,14 +132,20 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 			t.Parallel()
 			reader := &eventfulPodReader{}
 			f, _, turn := newAgainRig(t, reader, nil)
-			source := recordAgainRuns(t, f)
-			change := turn
+			source, listener := recordAgainRuns(t, f), listenTo(f)
+			if asked.during == list {
+				*core.RosterCacheTtlForTest(api.ServerRostersForTest(f.Rig.Served)) = 0
+				reader.BindingsInMemory, reader.SeriesInMemory = true, true
+			}
+			change, ofSteps := turn, strings.HasSuffix(asked.target, "/steps")
+			if ofSteps && (asked.during == list || asked.change == otherKind && asked.during == bindings) {
+				recordFirstMessage(t, f, f.Seen.Issue, againStays)
+			}
 			switch asked.change {
 			case otherKind:
 				testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "full", apitest.SightSeen)
 				change = func() { memberOfAnotherKind(t, f) }
-				if asked.during == bindings && strings.HasSuffix(asked.target, "/steps") {
-					recordFirstMessage(t, f, f.Seen.Issue, againStays)
+				if ofSteps && asked.during != replay {
 					makeTheMembersOwn(t, f)
 				}
 			case session:
@@ -176,6 +187,8 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 				happened = true
 			}
 			switch asked.during {
+			case list:
+				listener.atList = event
 			case bindings:
 				reader.atBindings = event
 			case series:
@@ -187,7 +200,7 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 			if !happened {
 				t.Fatalf("UNKNOWN: GET %s did not make the wait that the change happens in", target)
 			}
-			asksFirst := asked.change == otherKind || asked.change == otherProject && strings.HasSuffix(asked.target, "/steps")
+			asksFirst := asked.change == otherKind || asked.change == otherProject && ofSteps
 			if asksFirst && asked.during == bindings && (len(reader.Asked) > seriesBefore || source.asked.Load() > replaysBefore) {
 				t.Errorf("GET %s goes on to ask for the series or for a replay, want it to ask first what it asked before the wait", target)
 			}
@@ -229,6 +242,7 @@ func TestAReadAsksForItsIssueOrDocumentOnceMoreOnlyAfterAWait(t *testing.T) {
 			f, get, _ := newAgainRig(t, reader, apitest.TracePublicSocketStore(t, storetest.Open(t), reads))
 			source := recordAgainRuns(t, f)
 			deps := api.ServerDepsForTest(f.Rig.Served)
+			get("/api/v2/agents")
 			var once int32
 			for _, from := range []struct{ bindingsInMemory, replays bool }{{true, false}, {false, false}, {true, true}, {false, true}} {
 				reader.BindingsInMemory, deps.AgentStream = from.bindingsInMemory, nil
@@ -275,5 +289,44 @@ func TestASessionWhoseFirstMessageArrivesDuringTheReadOfTheStepsIsNamedOnce(t *t
 	}
 	if after := named(); !happened || !slices.Equal(after, []string{againStays}) {
 		t.Errorf("the steps name %v (the message arrived during the read: %t), want %s once", after, happened, againStays)
+	}
+}
+
+// requestReads counts the statements of requests, and those of them that the requests' access timers hold.
+type requestReads struct{ all, timed atomic.Int32 }
+
+func (reads *requestReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	timer := core.AuthTimeOfForTest(ctx)
+	if timer == nil {
+		return ctx
+	}
+	reads.all.Add(1)
+	lock := core.AuthTimeMuForTest(timer)
+	lock.Lock()
+	defer lock.Unlock()
+	if core.AuthTimeOpenForTest(timer) > 0 {
+		reads.timed.Add(1)
+	}
+	return ctx
+}
+
+func (*requestReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestTheWaitForTheListCostsOneReadAndNoWaitCostsNone(t *testing.T) {
+	t.Parallel()
+	reader, reads := &eventfulPodReader{}, &requestReads{}
+	reader.BindingsInMemory = true
+	_, get, _ := newAgainRig(t, reader, apitest.TracePublicSocketStore(t, storetest.Open(t), reads))
+	sends := func() (all, timed int32) {
+		t.Helper()
+		allBefore, timedBefore := reads.all.Load(), reads.timed.Load()
+		get("/api/v2/agents/states?id=" + againStays)
+		return reads.all.Load() - allBefore, reads.timed.Load() - timedBefore
+	}
+	waitedAll, waitedTimed := sends()
+	all, timed := sends()
+	if timed == 0 || waitedAll != all+1 || waitedTimed != timed+1 {
+		t.Errorf("the states send %d statements with the wait, %d of them on the access timer, and %d without it, %d on the timer: want one more of each with it",
+			waitedAll, waitedTimed, all, timed)
 	}
 }

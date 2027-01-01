@@ -376,7 +376,12 @@ func (s *Server) nameConversationSessions(w http.ResponseWriter, r *http.Request
 		return nil
 	}
 
-	roster := s.RouteRosterOrUnknown(ctx)
+	after, roster := ctx, s.RouteRosterOrUnknown(ctx)
+	if roster.Waited {
+		if after, err = s.CallerAfterWait(ctx); err != nil {
+			return err
+		}
+	}
 	var listed []string
 	if roster.Answered {
 		for _, session := range roster.Sessions {
@@ -385,7 +390,7 @@ func (s *Server) nameConversationSessions(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}
-	after, visible, err := s.AgentRosterVisibility(ctx, w, listed, nil)
+	after, visible, err := s.AgentRosterVisibility(after, w, listed, nil)
 	if err != nil {
 		return err
 	}
