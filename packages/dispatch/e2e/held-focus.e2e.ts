@@ -64,6 +64,7 @@ import { openIssueDetails } from "./issue-details";
 import { nodeRow } from "./issue-page-g";
 import { openPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
+import { threadPane, threadReplyBox } from "./issue-threads-pages";
 import {
   keptAges,
   keptWrites,
@@ -751,16 +752,16 @@ for (const [label, field] of [
     );
     await withIssuePage(page.context(), "alice");
     await page.goto(`/issues/${issue.key}/threads/${root.id}`);
-    const foot = page.locator('[data-thread-box="foot"]');
-    const box = foot.getByRole("textbox");
+    const pane = threadPane(page);
+    const box = threadReplyBox(page);
     await box.fill("The replay is complete.");
     await checkPress(
-      field ? box : button(foot, "Send"),
+      field ? box : button(pane, "Send"),
       label,
       /Sending/,
       "POST",
       issueURL(issue.key, "/messages"),
-      field ? { busyIn: button(foot, "Sending…"), key: modEnter } : {}
+      field ? { busyIn: button(pane, "Sending…"), key: modEnter } : {}
     );
   });
 }

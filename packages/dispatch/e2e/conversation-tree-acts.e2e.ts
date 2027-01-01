@@ -19,6 +19,7 @@ import {
   userHeaders,
 } from "./api";
 import { withIssuePage } from "./issue-page-option";
+import { openedThread, threadPane, threadsAt } from "./issue-threads-pages";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { FIELD_STATES, topOf, wordsPlace, writeUntilTwoLines } from "./tree-words-place";
@@ -1271,18 +1272,20 @@ test("threads-failed-mention: a reply in an open thread says that its mention fa
   await withIssuePage(outline, "alice");
   const newPage = await outline.newPage();
   for (const shown of [page, newPage]) await shown.setViewportSize({ height: 900, width: 800 });
-  for (const [shown, thread, parent, turn] of [
-    [page, root, { reply_to: root }, "[data-inbox-thread-turn]"],
-    [page, question, { ask_id: question }, "[data-reply]"],
-    [newPage, root, { reply_to: root }, "[data-thread-entry]"],
-    [newPage, question, { ask_id: question }, "[data-thread-entry]"],
+  for (const [shown, thread, parent] of [
+    [page, root, { reply_to: root }],
+    [page, question, { ask_id: question }],
+    [newPage, root, { reply_to: root }],
+    [newPage, question, { ask_id: question }],
   ] as const) {
     await setSessionSendStatus(marlin.session_id, 404);
     const reply = await createComment(key, { body, ...parent });
-    await shown.goto(`/issues/${key}/threads/${thread}?threads=1`);
-    const line = shown
-      .locator(turn, { hasText: "Can you look?" })
-      .getByRole("list", { name: "Mention deliveries" });
+    await shown.goto(threadsAt(key, thread));
+    const turn =
+      thread === root
+        ? openedThread(shown, reply.id)
+        : threadPane(shown).locator("[data-reply]", { hasText: "Can you look?" });
+    const line = turn.getByRole("list", { name: "Mention deliveries" });
     await expect(line, `the reply in the thread of ${thread}`).toContainText(
       `${marlin.title} · failed · `
     );

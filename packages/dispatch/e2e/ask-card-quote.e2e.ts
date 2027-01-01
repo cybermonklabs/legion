@@ -49,6 +49,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
+import { openedThread, threadReplyBox } from "./issue-threads-pages";
 import { watchLiveSockets } from "./live-socket-watch";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
@@ -1387,28 +1388,16 @@ test("on the new issue page's opened thread record a comment and a message quote
   await page.setViewportSize(WIDE);
   await withIssuePage(page.context(), "alice");
   const seeded = await seedIssuePageThreads();
-  const record = (id: string) => page.locator(`[data-thread-record="${id}"]`);
 
   await page.goto(`/issues/${seeded.issueKey}/threads/${seeded.comment.id}`);
-  await quoteComment(
-    page,
-    record(seeded.comment.id).locator(`[data-thread-entry="${seeded.commentReply.id}"]`),
-    record(seeded.comment.id).locator('[data-thread-box="foot"] textarea')
-  );
+  await quoteComment(page, openedThread(page, seeded.commentReply.id), threadReplyBox(page));
 
   page.on("dialog", (dialog) => void dialog.accept());
   await page.goto(`/issues/${seeded.issueKey}/threads/${seeded.message.id}`);
-  await quoteMessage(
-    page,
-    record(seeded.message.id).locator(`[data-thread-entry="${seeded.messageReply.id}"]`),
-    record(seeded.message.id).locator('[data-thread-box="foot"] textarea')
-  );
+  await quoteMessage(page, openedThread(page, seeded.messageReply.id), threadReplyBox(page));
 
   await page.goto(`/issues/${seeded.issueKey}/threads/${seeded.ask}`);
-  await quoteQuestion(
-    page,
-    record(seeded.ask).locator(`[data-thread-entry="${seeded.ask}"] [data-ask-body]`)
-  );
+  await quoteQuestion(page, openedThread(page, seeded.ask).locator("[data-ask-body]"));
 });
 
 // SLOW(>=2s): three surfaces read, each with a fixed wait past the bar's own.

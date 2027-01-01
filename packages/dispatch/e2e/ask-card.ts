@@ -17,6 +17,7 @@ import { modelRequests } from "./fake-model-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
+import { openedThread } from "./issue-threads-pages";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 
 export const REWRITE_DEFINE_MODEL = "stand-in-rewrite-define";
@@ -254,9 +255,7 @@ export async function openSurface(
     case "thread record": {
       await withIssuePage(page.context(), "alice");
       await page.goto(`/issues/${issueKey}/threads/${askId}`);
-      const card = page.locator(
-        `[data-thread-record="${askId}"] [data-thread-entry="${askId}"] [data-ask-body]`
-      );
+      const card = openedThread(page, askId);
       await drawn(card);
       return ownHand(card);
     }

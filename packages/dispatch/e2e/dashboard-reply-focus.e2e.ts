@@ -26,6 +26,7 @@ import {
 import { gotoIssue } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { headerLabels, issueHeader, priorityTrigger } from "./issue-page-p";
+import { threadReplyBox, threadsAt } from "./issue-threads-pages";
 import { connect, isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
 import { type APIResponse, expect, type Request, test } from "./test";
@@ -118,9 +119,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
       const dashboard = await alice.newPage();
       const dashboardPath = `/issues/${issue.key}/dashboard`;
       const threadPath = buildIssuePath({ key: issue.key, kind: "threads", record: thread });
-      const threadEditor = dashboard
-        .locator(`[data-thread-record="${thread}"]`)
-        .getByRole("textbox", { exact: true, name: "Reply" });
+      const threadEditor = threadReplyBox(dashboard);
       const reconnect = Promise.withResolvers<void>();
       const reconnectPaused = Promise.withResolvers<void>();
       let pauseReconnect = false;
@@ -349,7 +348,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
         await header.getByRole("button", { exact: true, name: "Edit title" }).focus();
         await expect(row).toHaveCount(0);
         expect((await getComment(thread)).replies?.map((reply) => reply.body)).toEqual([answer]);
-        await dashboard.goto(`${threadPath}?threads=1`);
+        await dashboard.goto(threadsAt(issue.key, thread));
         await expect(threadEditor).toHaveValue("");
         await threadEditor.fill("Draft for Threads");
         await gotoIssue(dashboard, dashboardPath);
@@ -361,7 +360,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
       );
       await expect(editor).toHaveValue(outcome === "send" ? "" : before + after);
       if (outcome === "leave") {
-        await dashboard.goto(`${threadPath}?threads=1`);
+        await dashboard.goto(threadsAt(issue.key, thread));
         await expect(threadEditor).toHaveValue("Draft for Threads");
       }
     } finally {
