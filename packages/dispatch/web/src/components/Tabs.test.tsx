@@ -106,6 +106,57 @@ test("a counted tab shows the count as a pill and is named `<label> <count>`", (
   }
 });
 
+function CountedTabs({ count, subject }: { count?: number; subject: string }) {
+  return (
+    <Tabs
+      activeTab="issues"
+      ariaLabel="Project"
+      idPrefix="project"
+      onSelect={() => {}}
+      subject={subject}
+      tabs={[
+        { id: "issues", label: "Issues" },
+        count === undefined
+          ? { id: "documents", label: "Documents" }
+          : { count, id: "documents", label: "Documents" },
+      ]}
+    />
+  );
+}
+
+test("a count that goes keeps its room as an invisible pill that is not read, pressed or focused; a count never shown, or shown for another subject, keeps none", async () => {
+  const user = userEvent.setup();
+  const view = render(<CountedTabs count={12} subject="CORE-1" />);
+
+  try {
+    const shown = screen.getByRole("tab", { name: "Documents 12" }).querySelector("span");
+    view.rerender(<CountedTabs subject="CORE-1" />);
+    const documents = screen.getByRole("tab", { name: "Documents" });
+    expect(documents).not.toHaveAttribute("aria-label");
+    expect(documents.textContent).toBe("Documents");
+    const kept = documents.querySelector("span");
+    expect(kept).toHaveAttribute("aria-hidden", "true");
+    expect([...(kept?.classList ?? [])]).toEqual(
+      expect.arrayContaining([...(shown?.classList ?? ["a pill"]), "invisible"])
+    );
+    expect(kept).toHaveAttribute("data-kept", "12");
+    expect(kept?.querySelectorAll("*")).toHaveLength(0);
+    await user.click(kept ?? documents);
+    expect(documents).toHaveFocus();
+
+    view.rerender(<CountedTabs subject="CORE-2" />);
+    expect(screen.getByRole("tab", { name: "Documents" }).querySelector("span")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+  const fresh = render(<CountedTabs subject="CORE-1" />);
+  try {
+    expect(screen.getByRole("tab", { name: "Documents" }).querySelector("span")).toBeNull();
+  } finally {
+    fresh.unmount();
+  }
+});
+
 test("each tab keeps the id and the aria-controls that tie it to a panel drawn outside the tab list", () => {
   const view = render(
     <>
@@ -136,7 +187,7 @@ test("each tab keeps the id and the aria-controls that tie it to a panel drawn o
   }
 });
 
-test("a press on another tab tells onBeforeTabChange the tab it leaves once, before onSelect; a press on the selected tab, by pointer, Enter, Space held down or a script's click, tells neither", async () => {
+test("a press on another tab tells onBeforeTabChange the tab it leaves once, before onSelect; a press on the selected tab, by pointer, Enter, Space held down or a script's click, tells onOpenTabPress alone, once each", async () => {
   const user = userEvent.setup();
   const calls: string[] = [];
   function Pressed() {
@@ -147,6 +198,7 @@ test("a press on another tab tells onBeforeTabChange the tab it leaves once, bef
         ariaLabel="Project"
         idPrefix="project"
         onBeforeTabChange={(current) => calls.push(`leave ${current}`)}
+        onOpenTabPress={(tab) => calls.push(`open ${tab}`)}
         onSelect={(tab) => {
           calls.push(`select ${tab}`);
           setActiveTab(tab);
@@ -166,7 +218,8 @@ test("a press on another tab tells onBeforeTabChange the tab it leaves once, bef
     await user.keyboard("{Enter}");
     await user.keyboard("[Space>5/]");
     act(() => documents.click());
-    expect(calls).toEqual([]);
+    expect(calls).toEqual(Array(4).fill("open documents"));
+    calls.length = 0;
     await user.keyboard("{ArrowLeft}");
     expect(calls).toEqual([]);
     await user.keyboard("{Enter}");

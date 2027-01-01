@@ -433,9 +433,9 @@ _MERGE_BOT_SMALL_RUNTIME = _MERGE_BOT_RUNTIME | dict(
 
 # keep
 _BOOT_READS_TESTS = {
-    "boot_reads_approval_check_test": "TestTheServerAtBootWithTheApprovalCheckReadsNoCIOfTwoHeadsNoEventReached",
+    "boot_reads_approval_check_test": "TestTheServerAtBootWithTheApprovalCheckRepairsOnlyWhatItsRecordProvesMissing",
     "boot_reads_backfill_test": "TestTheServersLoopsReadNoCIBesideTheBackfill",
-    "boot_reads_production_test": "TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached",
+    "boot_reads_production_test": "TestTheServerAtBootRepairsOnlyWhatItsRecordProvesMissing",
 }
 
 # keep
@@ -525,6 +525,18 @@ _LIVE_BINARIES = [_PLAIN_BINARY] + [
 
 # keep
 _DISPATCH_TEST_PARTS = [
+    dict(
+        cases = ["TestAFixedAnswerCarriesEachHeaderOfAnOrdinaryRefusal"],
+        rule = dict(
+            name = "dispatch_fixed_answer_headers_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
     dict(
         cases = ["TestDispatchBootsWhileItsEventStoreRefuses"],
         rule = dict(
@@ -1788,23 +1800,21 @@ _BASEBUILD_GOTAGS = [
     "basebuild",
 ]
 
-_TWOBUILD_DATA = [
-    "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
-    "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
-    "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
-    "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
-    "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
-    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
-    "//packages/envoy/internal/dispatch/store:files_migrations_any",
-    "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
-    "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
-]
-
 # keep
 dispatch_build_inner(
     name = "dispatch_twobuild_inner",
     of = "dispatch_test",
-    data = _TWOBUILD_DATA,
+    data = [
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+    ],
     gotags = _TWOBUILD_GOTAGS,
     local_test_tags = [
         "twobuild",

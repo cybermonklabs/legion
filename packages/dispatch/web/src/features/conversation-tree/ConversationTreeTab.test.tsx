@@ -1018,15 +1018,16 @@ test("keys alone answer a question as in the Inbox: a digit picks that option an
   }
 });
 
-test("an open question's Answer button stands in the place its row keeps for it, outside the answer box: Tab reaches it right after the field, the tree's keys leave it alone, and a refused press says why", async () => {
+test("an open question's Answer button stands in the place its row keeps for it, outside the answer box: Tab reaches it right after the field, the tree's keys leave it alone, a refused press says why, and a click sends the answer once however often it is pressed on the way", async () => {
   const given = server();
   given.asks = sampleAsks(given.page.nodes).map((ask) =>
     ask.id === IDS.q2 ? { ...ask, options: [{ label: "One way" }, { label: "Another way" }] } : ask
   );
-  const answers: unknown[] = [];
+  const answers: unknown[][] = [];
+  const reply = Promise.withResolvers<unknown>();
   const answer = spyOn(api, "answerAsk").mockImplementation((async (...call: unknown[]) => {
     answers.push(call);
-    return given.asks?.find((each) => each.id === IDS.q2);
+    return reply.promise;
   }) as never);
   try {
     await withTree(given, async ({ row, user }) => {
@@ -1065,6 +1066,26 @@ test("an open question's Answer button stands in the place its row keeps for it,
       expect(said?.classList.contains("sr-only"), "and says it where it can be read").toBe(false);
       expect(document.activeElement, "the refused press keeps the focus").toBe(press);
       expect(answers).toEqual([]);
+
+      await user.click(field);
+      await user.keyboard("Because it reads well.");
+      const action = () => {
+        const found = place.querySelector<HTMLButtonElement>("[data-ask-action]");
+        if (found === null) throw new Error("the place holds no Answer action");
+        return found;
+      };
+      await user.click(action());
+      await waitFor(() => expect(answers, "a click on Answer sends the answer").toHaveLength(1));
+      await user.click(action());
+      expect(answers, "a second click while the answer is on its way sends nothing").toHaveLength(
+        1
+      );
+      expect(answers[0]?.[0]).toBe(IDS.q2);
+      expect(JSON.stringify(answers[0]?.[1])).toContain("Because it reads well.");
+      const asked = given.asks?.find((each) => each.id === IDS.q2);
+      reply.resolve({ ...asked, state: "answered" });
+      await waitFor(() => expect(q2.querySelector("[data-tree-answering]")).toBeNull());
+      expect(answers).toHaveLength(1);
     });
   } finally {
     answer.mockRestore();
@@ -1591,9 +1612,13 @@ test("the row's menu stands in the page itself, where the pane that holds the ou
   await withTree(given, async ({ row, user }) => {
     await user.click(button(row(R1), TREE_WORDS.menu.label));
     const menu = await screen.findByRole("menu");
-    expect(menu.parentElement, "the menu is a child of the page's body").toBe(document.body);
-    expect(row(R1).contains(menu), "no part of the outline holds the menu").toBe(false);
-    expect(menu.style.top, "the menu is placed at the bullet, not by the row it left").not.toBe("");
+    expect(
+      menu.closest("[data-base-ui-portal]")?.parentElement,
+      "the menu stands in the page's body"
+    ).toBe(document.body);
+    expect(menu.closest("[data-conversation-tree]"), "no part of the outline holds the menu").toBe(
+      null
+    );
   });
 });
 

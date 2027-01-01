@@ -730,6 +730,71 @@ test.each([
   }
 });
 
+const askOfYou: NonNullable<IssueDetails["open_asks"]>[number] = {
+  anchor: null,
+  answer: null,
+  artifact_id: null,
+  asked_of: null,
+  asked_of_at: null,
+  asked_of_by: null,
+  author: { id: "session-1", kind: "session" },
+  block_id: null,
+  created_at: "2026-09-10T00:00:00Z",
+  edited_at: null,
+  id: "ask-open",
+  issue_key: issue.key,
+  kind: "question",
+  last_reply: null,
+  multiple: false,
+  opened_event_id: 1,
+  options: [],
+  question: "Should this ship?",
+  state: "open",
+  urgency: "med",
+  waiting_on: "human",
+};
+
+test("the whose-turn pill that goes keeps its room as an invisible pill that is not read, until another issue is drawn; an issue drawn without it keeps none", async () => {
+  const asked = { ...issue, open_asks: [askOfYou] };
+  const view = renderHeldPatch(asked);
+  const kept = () => view.q.getByTestId("issue-attention").querySelector("[data-kept]");
+  try {
+    const shown = view.q.getByTestId("issue-whose-turn");
+    const shape = [
+      "inline-flex",
+      "rounded-full",
+      "border",
+      "px-3",
+      "py-1",
+      "text-xs",
+      "font-semibold",
+    ];
+    expect(shown.textContent).toBe("Waiting on you (1)");
+    expect([...shown.classList]).toEqual(expect.arrayContaining(shape));
+    expect(kept()).toBeNull();
+    view.rerender(<Header shown={{ ...asked, open_asks: [] }} state={unpinnedState} />);
+    expect(view.q.queryByTestId("issue-whose-turn")).toBeNull();
+    expect(view.q.getByTestId("issue-header").textContent).not.toContain("Waiting on");
+    expect(kept()).toHaveAttribute("aria-hidden", "true");
+    expect(kept()).toHaveAttribute("data-kept", "Waiting on you (1)");
+    expect([...(kept()?.classList ?? [])]).toEqual(expect.arrayContaining([...shape, "invisible"]));
+    expect(kept()?.querySelectorAll("*")).toHaveLength(0);
+
+    view.rerender(
+      <Header shown={{ ...asked, key: "CORE-2", open_asks: [] }} state={unpinnedState} />
+    );
+    expect(kept()).toBeNull();
+  } finally {
+    await view.finish();
+  }
+  const fresh = renderHeldPatch(issue);
+  try {
+    expect(fresh.q.getByTestId("issue-attention").querySelector("[data-kept]")).toBeNull();
+  } finally {
+    await fresh.finish();
+  }
+});
+
 test.each([
   ["Close issue", issue, { closed_at: issue.updated_at, status: "done" }],
   [

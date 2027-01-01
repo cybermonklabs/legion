@@ -3,8 +3,11 @@
  *  tab keeps its address, Back returns to the tab before, and a written document stays readable
  *  beside the requirements of the tree. The bare address of an issue with nothing written opens
  *  the whole conversation. Back from another page returns to the line that was read. The row
- *  scrolls on one line at a phone's width and wraps with every tab in sight at a wide one. */
+ *  scrolls on one line at a phone's width and wraps with every tab in sight at a wide one. The
+ *  first line of each document tab stands 8 px below the row, and when an answer takes the Threads
+ *  count and the header's "Waiting on you" away, their room stays and nothing below moves. */
 
+import { setLiveSessions } from "./agents";
 import {
   baseUrl,
   createAsk,
@@ -13,20 +16,24 @@ import {
   createIssueArtifact,
   createProject,
   e2eAgentToken,
+  getArtifactText,
   patchIssue,
   userHeaders,
 } from "./api";
-import { whileStagedElementsAreCreated } from "./block-schema";
+import { documentEditor, paste, placeCaretAtEnd, selectEditorQuote } from "./editor";
 import {
   expectView,
   type IssueView,
   issueTabList,
   openView,
+  planRows,
   viewPanel,
   viewTab,
+  writtenPlanStep,
 } from "./issue-views";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
+import { stillFaults, takeFrames, watchRow } from "./tree-still";
 
 const PROJECT = "VIEW";
 const SPEC = "The log keeps each write in the place it was written.";
@@ -72,14 +79,21 @@ async function requirementIn(key: string, text: string): Promise<string> {
   return node.address;
 }
 
-async function planOfOneStep(key: string, words: string, serves: readonly string[]): Promise<void> {
+async function writtenPlan(key: string, tail: string): Promise<string> {
   const lines = Array.from({ length: 60 }, (_, at) => `Line ${at + 1} of the written plan.`);
-  await whileStagedElementsAreCreated(() =>
-    createIssueArtifact(key, {
-      content: `${lines.join("\n\n")}\n\n:::plan_task{#t0 serves="${serves.join(" ")}"}\n${words}\n:::\n`,
-      name: "plan.md",
-    })
-  );
+  const { artifact } = await createIssueArtifact(key, {
+    content: `${lines.join("\n\n")}\n${tail}`,
+    name: "plan.md",
+  });
+  return artifact.id;
+}
+
+function planStep(id: string, words: string, serves: readonly string[]): string {
+  return `\n:::plan_task{#${id} serves="${serves.join(" ")}"}\n${words}\n:::\n`;
+}
+
+async function planOfOneStep(key: string, words: string, serves: readonly string[]): Promise<void> {
+  await writtenPlan(key, planStep("t0", words, serves));
 }
 
 async function expectOneRow(page: Page): Promise<void> {
@@ -331,6 +345,65 @@ async function longPlan(key: string): Promise<void> {
     name: "plan.md",
   });
 }
+
+/** How far the first line of a tab's panel, its first text or control, stands below the tab row. */
+function roomBelowTheRow(page: Page, view: IssueView): Promise<number> {
+  return viewPanel(page, view).evaluate((panel) => {
+    const row = document.querySelector('[data-testid="issue-tabs"]')?.getBoundingClientRect();
+    const walker = document.createTreeWalker(panel, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      let box: DOMRect | undefined;
+      if (node instanceof Text && node.data.trim() !== "") {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        box = range.getBoundingClientRect();
+      } else if (node instanceof HTMLElement && node.matches("button, input, textarea")) {
+        box = node.getBoundingClientRect();
+      }
+      if (box !== undefined && box.height > 0) return box.top - (row?.bottom ?? Number.NaN);
+    }
+    return Number.NaN;
+  });
+}
+
+// SLOW(>=2s): one issue with a written spec, verification and plan; four tabs in two views at two
+// widths.
+test("views-room-below: at 390 and 1280 px the first line of Spec, Verification, Plan and Decisions stands at least 8 px below the tab row, in today's view and in the tree", async ({
+  page,
+}) => {
+  const { key } = await createIssue({
+    project: PROJECT,
+    spec: longText("spec"),
+    title: "Keep the log",
+  });
+  await createIssueArtifact(key, { content: longText("checks"), name: "verification.md" });
+  await longPlan(key);
+  const firstWords = {
+    Decisions: "This issue has no decisions yet.",
+    Plan: "Line 1 of the plan.",
+    Spec: "Line 1 of the spec.",
+    Verification: "Line 1 of the checks.",
+  } as const;
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ height: 800, width });
+    for (const conversation of ["today", "tree"]) {
+      for (const [view, tab] of VIEWS) {
+        await page.goto(`/issues/${key}/${tab}?conversation=${conversation}`);
+        await expectView(page, view);
+        const panel = viewPanel(page, view);
+        await expect(panel.getByText(firstWords[view], { exact: true }).first()).toBeVisible();
+        if (view === "Spec")
+          await expect(panel.locator("[data-spec-toolbar] button").first()).toBeVisible();
+        await expect
+          .poll(
+            () => roomBelowTheRow(page, view),
+            `the first line of ${view} at ${width} px in the ${conversation} view`
+          )
+          .toBeGreaterThanOrEqual(8);
+      }
+    }
+  }
+});
 
 async function longConversation(key: string): Promise<string> {
   const first = await postIn(key, "The log loses photos.");
@@ -591,6 +664,71 @@ for (const { hasTouch, width } of [
   });
 }
 
+async function questionUnder(key: string, post: string, question: string): Promise<string> {
+  const asked = await fetch(new URL(`/api/v2/issues/${key}/asks`, baseUrl), {
+    body: JSON.stringify({
+      actor: { id: sessionIds.planner, kind: "session" },
+      options: [{ label: "The first way" }, { label: "The second way" }],
+      question,
+      under: `dispatch://${key}/comment/${post}`,
+    }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(asked.ok, `a question in ${key}: ${await asked.clone().text()}`).toBe(true);
+  const { id }: { readonly id: string } = await asked.json();
+  return id;
+}
+
+for (const width of [390, 1024]) {
+  test.describe(`${width} px by touch`, () => {
+    test.use({ hasTouch: true, viewport: { height: 1300, width } });
+
+    // SLOW(>=2s): one issue with one open question, two page loads and one answer sent by touch
+    // while every frame is read.
+    test(`views-room-stays: at ${width} px by touch, the answer to the last open question takes "Waiting on you" from the header and the count from Threads, their room stays, and the row below the question stands still in every frame; the next load keeps no room`, async ({
+      page,
+    }) => {
+      await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
+      const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
+      const post = await postIn(key, "A store whose readers agree.");
+      const id = await questionUnder(key, post, "Which way keeps the order?");
+      const later = await postIn(key, "A post after the question.");
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      const below = `[data-tree-row="comment/${later}"]`;
+      const question = page.locator(`[data-tree-row="ask/${id}"]`);
+      const turn = page.getByTestId("issue-whose-turn");
+      const threads = issueTabList(page).getByRole("tab", { name: /^Threads/u });
+      await expect(page.locator(below)).toBeVisible();
+      await expect(turn).toHaveText("Waiting on you (1)");
+      await expect(threads).toHaveAccessibleName("Threads 1");
+      await question
+        .locator("label:has(> [data-ask-option])")
+        .filter({ hasText: "The second way" })
+        .tap();
+      await expect(question.getByRole("radio", { name: "The second way" })).toBeChecked();
+      const before = await page.locator(below).evaluate((row) => row.getBoundingClientRect().top);
+      await watchRow(page, below);
+      await question.locator("[data-ask-action]").tap();
+      await expect(page.locator(`[data-tree-row="ask/${id}/answer"]`)).toBeVisible();
+      await expect(turn).toHaveCount(0);
+      await expect(threads).toHaveAccessibleName("Threads");
+      await page.waitForTimeout(700);
+      expect(
+        stillFaults(await takeFrames(page), before),
+        "the row below stood still in every frame from the press until 700 ms after the answer, the header and the tab row changed"
+      ).toEqual([]);
+      await expect(threads).toHaveText("Threads");
+
+      await page.reload();
+      await expect(page.locator(below)).toBeVisible();
+      await expect(threads).toHaveAccessibleName("Threads");
+      await expect(page.getByTestId("issue-attention").locator("[data-kept]")).toHaveCount(0);
+      await expect(threads.locator("[data-kept]")).toHaveCount(0);
+    });
+  });
+}
+
 // SLOW(>=2s): one issue with two requirements and a plan, a page load and two presses.
 test("views-plan-query: the Plan tab shows each requirement of the tree with the plan step that serves it above the written plan, and each press on the step opens it there", async ({
   page,
@@ -605,7 +743,7 @@ test("views-plan-query: the Plan tab shows each requirement of the tree with the
   await page.goto(`/issues/${key}/plan`);
   await expectView(page, "Plan");
   const tree = page.locator('[data-tree-view="plan"]');
-  const rows = tree.locator("[data-view-requirement]");
+  const rows = planRows(page);
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(0)).toContainText("The log keeps every photo.");
   await expect(rows.nth(1)).toContainText("The log keeps the order of its writes.");
@@ -619,7 +757,7 @@ test("views-plan-query: the Plan tab shows each requirement of the tree with the
   if (above === null || below === null) throw new Error("the view draws no box");
   expect(above.y + above.height).toBeLessThanOrEqual(below.y);
 
-  const step = written.getByRole("textbox", { name: "Document editor" }).getByText(words);
+  const step = writtenPlanStep(page, words);
   await expect(step).not.toBeInViewport();
   const link = rows.nth(1).locator("[data-view-open-step]");
   await expect(link).toHaveAccessibleName(`Open in the plan: ${words}`);
@@ -642,8 +780,8 @@ test("views-plan-late: while the tree or the view's code is read the loaded plan
   await planOfOneStep(key, words, [photos]);
   await page.setViewportSize({ height: 800, width: 1280 });
   const written = page.getByTestId("plan-tab");
-  const rows = page.locator('[data-tree-view="plan"] [data-view-requirement]');
-  const step = written.getByRole("textbox", { name: "Document editor" }).getByText(words);
+  const rows = planRows(page);
+  const step = writtenPlanStep(page, words);
 
   const treeRead = "**/api/v2/issues/*/tree**";
   const viewCode = "**/assets/TreeViewTab-*.js";
@@ -709,3 +847,74 @@ test("views-plan-late: while the tree or the view's code is read the loaded plan
   await expect(step).toBeInViewport();
   await expect.poll(placeOf).toBe(read);
 });
+
+const STEP_WORDS = [
+  "Write each photo to the log at its place.",
+  "Write each photo to the log in the order it came.",
+  "Write each photo and the time it came to the log.",
+] as const;
+
+function literally(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+for (const width of [1280, 390]) {
+  // SLOW(>=2s): a step pasted into a written plan and two edits of it, each read after its save, after Back and after a reload.
+  test(`views-plan-edit: at ${width} px a step a person pastes into the written plan to serve two requirements is stored and stands under both; opened through each requirement in turn and changed in the written plan, it stands with its new words under both, also after Back and a reload`, async ({
+    page,
+  }) => {
+    const { key } = await createIssue({ project: PROJECT, title: "Keep the log" });
+    const photos = await requirementIn(key, "The log keeps every photo.");
+    const order = await requirementIn(key, "The log keeps the order of its writes.");
+    const plan = await writtenPlan(key, "");
+    const storedPlan = async () => (await getArtifactText(plan)).markdown;
+    const [pasted, ...changes] = STEP_WORDS;
+    await page.setViewportSize({ height: 800, width });
+    await page.goto(`/issues/${key}/plan`);
+    await expectView(page, "Plan");
+    const editor = documentEditor(page);
+    await expect(editor).toBeEditable();
+    await expect(editor.getByText("Line 60 of the written plan.", { exact: true })).toBeVisible();
+    await placeCaretAtEnd(editor);
+    await paste(page, { html: "", text: planStep("t0", pasted, [photos, order]) });
+    const stored = new RegExp(
+      `:::plan_task\\{#([^ }]+)[^}]*serves="${literally(`${photos} ${order}`)}"[^}]*\\}\\n${literally(pasted)}\\n:::`
+    );
+    await expect.poll(storedPlan, { timeout: 15_000 }).toMatch(stored);
+    const step = stored.exec(await storedPlan())?.[1];
+    if (step === undefined) throw new Error("the stored plan holds no step");
+
+    const rows = planRows(page);
+    let words: string = pasted;
+    const expectUnderBoth = async (moment: string) => {
+      await expectView(page, "Plan");
+      await expect(rows).toHaveCount(2);
+      for (const row of [0, 1]) {
+        await expect(
+          rows.nth(row).locator("[data-view-step]"),
+          `at ${width} px after ${moment}, the step under requirement ${row + 1}`
+        ).toHaveText(words);
+      }
+    };
+    await expectUnderBoth("the paste");
+    await page.reload();
+    await expect(writtenPlanStep(page, words)).toHaveCount(1);
+    await expectUnderBoth("a reload");
+
+    for (const [through, next] of changes.entries()) {
+      await rows.nth(through).locator("[data-view-open-step]").click();
+      await expect(page).toHaveURL(new RegExp(`/issues/${key}/plan#b-${literally(step)}$`));
+      await expect(writtenPlanStep(page, words)).toBeInViewport();
+      await selectEditorQuote(page, words);
+      await page.keyboard.type(next);
+      await expect.poll(storedPlan, { timeout: 15_000 }).toContain(`\n${next}\n:::`);
+      words = next;
+      await expectUnderBoth(`the save through requirement ${through + 1}`);
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`/issues/${key}/plan$`));
+      await expectUnderBoth(`Back through requirement ${through + 1}`);
+      await page.reload();
+      await expectUnderBoth(`a reload through requirement ${through + 1}`);
+    }
+  });
+}

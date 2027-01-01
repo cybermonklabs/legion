@@ -726,10 +726,11 @@ func TestACarriedCallEndsWhenTheBrokerNoLongerReleasesItsSlot(t *testing.T) {
 // TestACarriedCallOfAStoredValueEndsOnceItsGrantIsRefusedTenMinutesOn: a call that streams reads
 // no request again, so its watcher holds it to its grant, and a stored value the call carries is
 // held to the same ten minutes a new call's is: once the release checks refuse the grant, the
-// watcher's first read ten minutes after the read that took the value reads the grant again and
-// ends the call at both ends, in the words a new call of the grant is refused with. The row moves
-// the clock by a literal ten minutes. The named revert: proxy-stored-value-held-past-ten-minutes,
-// which leaves the call streaming with the value until the row's wait gives up.
+// watcher's first read ten minutes after the read that took the value checks the grant again with
+// no value read (AirlockCheck) and ends the call at both ends, in the words a new call of the grant
+// is refused with. The row moves the clock by a literal ten minutes. The named revert:
+// proxy-stored-value-held-past-ten-minutes, which leaves the call streaming with the value until
+// the row's wait gives up.
 func TestACarriedCallOfAStoredValueEndsOnceItsGrantIsRefusedTenMinutesOn(t *testing.T) {
 	// Put the first watch exactly at the refresh boundary so it cannot run before the clock
 	// reaches ten minutes. The shared-watch test separately checks the production interval.
@@ -758,12 +759,12 @@ func TestACarriedCallOfAStoredValueEndsOnceItsGrantIsRefusedTenMinutesOn(t *test
 	r.grants.refuseValues(requests.ErrGrantNotLive)
 	fake.AwaitArmedAt(t, "the watch of the carried call", read.Add(tenMinutes))
 	fake.Set(read.Add(tenMinutes))
-	testwait.Until(t, "the boundary read to refresh values or the watch to finish its check", func() (int, bool) {
-		reads := r.grants.valueReads(testGrantID)
-		return reads, reads >= 2 || armedAt(fake, read.Add(2*tenMinutes)) > 0
+	testwait.Until(t, "the watch's check or values read at ten minutes, or its next arm", func() (int, bool) {
+		checks := r.grants.checkReads(testGrantID)
+		return checks, checks >= 1 || r.grants.valueReads(testGrantID) >= 2 || armedAt(fake, read.Add(2*tenMinutes)) > 0
 	})
-	if reads := r.grants.valueReads(testGrantID); reads != 2 {
-		t.Fatalf("AirlockValues ran %d times at ten minutes; want the initial read and one refresh", reads)
+	if checks, reads := r.grants.checkReads(testGrantID), r.grants.valueReads(testGrantID); checks != 1 || reads != 1 {
+		t.Fatalf("at ten minutes the watch checked the grant %d times and AirlockValues ran %d times; want one check and the initial read alone", checks, reads)
 	}
 	if err := streamEnd(t, "the stream to end once the watcher read its grant ten minutes after the read", reader); err == nil {
 		t.Fatalf("the stream ended with %v; want it cut by the proxy once the release checks refused its grant", err)
