@@ -1,0 +1,16 @@
+# service-end-cut-leaves-the-connection: the connection of a cut call waits for its command to read the closing message.
+# package: ./internal/cipher/proxy/
+# must fail: TestACommandThatReadsNothingHoldsNoCutConnectionOpen
+# must fail: TestASharedConnectionOutlivesTheGrantItDoesNotBelongTo
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -667,7 +667,5 @@
+ 	w.mu.Lock()
+ 	closing := conn.requests.Load() <= conn.ended && (conn.over || !call.left)
+ 	w.mu.Unlock()
+-	if closing {
+-		_ = conn.Conn.Close()
+-	}
+-}
++	_ = closing
++}
