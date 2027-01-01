@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index fa9cec1e84b..01d81d9b96b 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -2831,7 +2831,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
+ 			// comes, so it warns once for the tree and logs each later try at Debug.
+ 			level := slog.LevelWarn
+ 			if m.leftTreeWaitLogged == m.claim.Tree {
+-				level = slog.LevelDebug
++				level = slog.LevelWarn
+ 			}
+ 			m.leftTreeWaitLogged = m.claim.Tree
+ 			m.logFarSideError(ctx, level, "supervise: launch waits: its issue left the tree the launch names", err,

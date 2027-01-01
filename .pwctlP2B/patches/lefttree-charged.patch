@@ -1,0 +1,24 @@
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index fa9cec1e84b..97e60f3c881 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -2826,19 +2826,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
+ 			m.relaunchAtProbe(l)
+ 			return m.persist(starting)
+ 		}
+-		if errors.Is(err, runtime.ErrLaunchOfLeftTree) {
+-			// The wait tries again at each probe interval, without end if the issue's start in its new tree never
+-			// comes, so it warns once for the tree and logs each later try at Debug.
+-			level := slog.LevelWarn
+-			if m.leftTreeWaitLogged == m.claim.Tree {
+-				level = slog.LevelDebug
+-			}
+-			m.leftTreeWaitLogged = m.claim.Tree
+-			m.logFarSideError(ctx, level, "supervise: launch waits: its issue left the tree the launch names", err,
+-				"generation", m.claim.Generation, "tree", m.claim.Tree, "retryAfter", m.deps.Timeouts.Probe)
+-			m.relaunchAtProbe(l)
+-			return m.persist(starting)
+-		}
+ 		if errors.Is(err, ErrLaunchWaits) {
+ 			err = errors.Join(err, m.stopPrevious(starting))
+ 			delay := m.deps.Timeouts.Probe

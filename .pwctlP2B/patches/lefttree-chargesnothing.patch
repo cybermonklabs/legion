@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index fa9cec1e84b..370a6d821b1 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -2826,7 +2826,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
+ 			m.relaunchAtProbe(l)
+ 			return m.persist(starting)
+ 		}
+-		if errors.Is(err, runtime.ErrLaunchOfLeftTree) {
++		if err != nil {
+ 			// The wait tries again at each probe interval, without end if the issue's start in its new tree never
+ 			// comes, so it warns once for the tree and logs each later try at Debug.
+ 			level := slog.LevelWarn

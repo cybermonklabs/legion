@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/supervise/sessionrun.go b/packages/daemon/internal/supervise/sessionrun.go
+--- a/packages/daemon/internal/supervise/sessionrun.go
++++ b/packages/daemon/internal/supervise/sessionrun.go
+@@ -131,9 +131,6 @@ func (m *Machine) sessionLeft() {
+ 	if task := leaving.task; task != nil {
+ 		m.claim.Role, m.claim.AnsweredModel = task.role, ""
+ 		m.lostCause = SessionLossTaskModelChanged
+-		if m.deps.SessionLost != nil {
+-			m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: m.lostCause, detail: task.detail}})
+-		}
+ 		return
+ 	}
+ 	m.log.Warn(leaving.line, leaving.attrs...)

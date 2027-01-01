@@ -1,0 +1,20 @@
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index bd1e93dadfc..820103cca2a 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -148,7 +148,6 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
+ 	case walkOwnsSplitPods:
+ 		s.log.Info("supervise: the claims of this issue run in two pods; their update round waits for the replacement in flight",
+ 			"issue", issue)
+-		s.endWaitsOnLeftPod(issue, group)
+ 		return nil
+ 	case walkOwnsPodlessRound:
+ 		return s.podlessRound(ctx, issue, group, openPodRound(group), waiting, clock)
+@@ -1682,7 +1681,6 @@ func (s *supervision) endRoundOverAGonePod(ctx context.Context, issue string, gr
+ 	if round == "" {
+ 		s.log.Info("supervise: the pod this issue's claims record is not there, and no update round is open over it; nothing is decided of this issue",
+ 			"issue", issue, "pod", pod)
+-		s.endWaitsOnLeftPod(issue, group)
+ 		return
+ 	}
+ 	s.endRoundWhosePodWent(ctx, issue, s.noticeGroup(group), round, pod, podNotThereOverLine, podDeparture{})

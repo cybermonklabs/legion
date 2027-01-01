@@ -1,0 +1,22 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index fc1660f1763e..2221e225f752 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -1017,7 +1017,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 		// The issue's pod refused this start for want of its slot, and only the pod's update round replaces
+ 		// that pod, so a start now meets the same refusal. The round's end asks for this task again; a
+ 		// production start keeps its bounded reoffer too.
+-		if productionInPod && !outsideTask && w.taskIssues != nil {
++		if w.taskIssues != nil {
+ 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+ 		}
+ 		return nil
+@@ -1437,7 +1437,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 		// A start that waits for its pod's update round is read again when that round ends (supervise
+ 		// endPodUpdate), not at each paced read. A production start keeps its bounded reoffer too, and so does a
+ 		// wait the claim does not record, which no round's end would reach.
+-		if (productionInPod && !outsideTask || errors.Is(err, runtime.ErrAwaitingPodRound) && m.View().Claim.AwaitsPod == nil) && w.taskIssues != nil {
++		if (productionInPod && !outsideTask || errors.Is(err, runtime.ErrAwaitingPodRound)) && w.taskIssues != nil {
+ 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+ 		}
+ 		return nil

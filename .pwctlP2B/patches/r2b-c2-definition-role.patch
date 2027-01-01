@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index af148d89023..6345fb8c83d 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -1735,7 +1735,7 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
+ 	// A session runs as the role its claim had when it started, with that role's prompt and GitHub app. role is the
+ 	// role runSelectedTask resolved for the task: a joiner runs as an implementer, and the architect's owner task as
+ 	// the architect.
+-	if ran := cmp.Or(worker.SessionRun.Role, worker.Role); ran != "" && ran != role {
++	if ran := cmp.Or(worker.SessionRun.Role, worker.Role); ran != "" && ran != claim.Role(launch.Definition.Role) {
+ 		return fmt.Sprintf("the task runs as role %s and the previous session ran as %s", role, ran), "", nil
+ 	}
+ 	requestedModel := launch.Definition.Model
