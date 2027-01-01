@@ -6,7 +6,7 @@ import {
 } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
-import { api, isReadRefusal } from "../../api/client";
+import { api, canReadAgain, isReadRefusal } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import type { UserState } from "../../api/types";
 import { focusableIn } from "../../components/focus-place";
@@ -190,7 +190,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         label="Issue activity"
         onPagePress={onPagePress}
         pageControlRef={pageControlRef}
-        pageError={log.error}
+        pageRefused={!canReadAgain(log.error)}
         rowKey={(item) => item.id}
         rows={items}
         words={OLDER_ACTIVITY}
