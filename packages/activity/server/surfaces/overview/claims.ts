@@ -174,6 +174,8 @@ const calendarDay = new Intl.DateTimeFormat("en-GB", {
 });
 const time = (at: number) =>
   `${calendarDay.format(at)} ${new Date(at).toISOString().slice(11, 16)} UTC`;
+/** Made once: a new Intl.NumberFormat took a fifth of the time of each claimsFor call. */
+const count = new Intl.NumberFormat("en-GB").format;
 
 /**
  * The gap of `data`, a source in the words of the block that reads it, for a figure whose records
@@ -254,7 +256,6 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const noIssues = context.experiments ? "Experiments have no issue records." : null;
   const missing = (source: SourceState, words: string | null) =>
     source.state === "missing" ? words : null;
-  const count = new Intl.NumberFormat("en-GB").format;
   const failed = refreshError
     ? "The latest data refresh failed, so changes after that time are not shown."
     : null;
