@@ -118,11 +118,13 @@ function dispatch(
       }
     }
     switch (request) {
-      case "GET /api/v1/issues/DSP-42":
+      case "GET /api/v2/issues/DSP-42":
         return json({
           key: "DSP-42",
           primary_artifact_id: "doc-spec",
-          artifacts: [{ id: "doc-spec", slug: "spec", name: "spec.md", primary: true }],
+          artifacts: [
+            { id: "doc-spec", slug: "spec", name: "spec.md", kind: "doc", primary: true },
+          ],
         });
       case "GET /api/v1/issues/DSP-42/comments":
       case "GET /api/v1/issues/DSP-42/asks":
@@ -241,7 +243,7 @@ const WRITES: ContentWrite[] = [
       artifact: "spec",
       ops: [{ op: "replace", find: "Spec", with: "The spec" }],
     },
-    before: ["GET /api/v1/issues/DSP-42"],
+    before: ["GET /api/v2/issues/DSP-42"],
     read: "GET /api/v1/artifacts/doc-spec/text",
     write: "POST /api/v1/artifacts/doc-spec/edits",
   },
