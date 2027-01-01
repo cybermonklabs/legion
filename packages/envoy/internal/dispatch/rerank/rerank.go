@@ -6,7 +6,7 @@ import (
 )
 
 type Input struct {
-	Kind, OwnerKey, OwnerTitle, DocumentName, Text string
+	Kind, OwnerKey, OwnerTitle, DocumentName, Text, Passage string
 }
 
 type Reranker interface {
@@ -14,8 +14,8 @@ type Reranker interface {
 	Identity() string
 }
 
-func document(in Input) string {
-	return documentHead(in) + "\n" + in.Text
+func document(in Input, text string) string {
+	return documentHead(in) + "\n" + text
 }
 
 func documentHead(in Input) string {

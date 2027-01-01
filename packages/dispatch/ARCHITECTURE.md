@@ -31,7 +31,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Requests: `api/client.ts`, which holds deadlines, idempotency keys, headers and the refusal body.
 
-- Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for a priority's issues, the priorities and a project's documents.
+- Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for a priority's issues, a document's issue query, the priorities and a project's documents.
   A concurrent change can shift offset pages, so neighbouring pages overlap by one row.
   The reader accepts a walk only if that row is the same on both pages and if every page's total is the number of rows it holds.
   After a full last page it reads one page more, because a route can count its rows in another statement than the one that lists them.
@@ -45,12 +45,13 @@ Each concern goes through one module (paths under `web/src/`):
   After three walks that deletions disturbed, the read of the documents gives its last walk instead of failing, since the read that the last deletion's event brings corrects the page.
   A person can move a priority, and its route has no other order to ask for, so a walk of the priorities that took more than one page counts only when the next walk gives the same rows in the same order.
   When only that second reading is missing after three walks, a fourth walk gives it, so one change alone never makes the read fail.
-  All paged reads of a priority's issues in a tab share four page slots, which bounds what one tab asks of the server.
+  All paged reads of a priority's issues and of the documents' issue queries in a tab share four page slots, which bounds what one tab asks of the server.
   Each read of another list has four of its own, so that reads which get no answer hold up no later one.
 
 - Priority issue lists: `api/issue-pages.ts` reads the list of one named priority in pages, for the query cache and table actions, because one request for the whole list takes longer as the priority grows and a page does not.
   It also compares the status and the rank of the row that two pages share, so that a shared row that moved down cannot hide a row that did not change.
   An issue that itself moves or joins while another leaves, within one walk, can still be missing from that walk, and the one that left can still be in it.
+  A document's issue query (`api/issue-query.ts`) reads pages through the same reader, from the issue collection that filters rows by the reader's access.
   An issue that does not change is never lost, and the read that the change's event brings corrects the table; Finish of an interrupted table action has no such read.
   Every other issue list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's.
   Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
@@ -224,6 +225,10 @@ Each concern goes through one module (paths under `web/src/`):
   From then on the page counts as drawn for that load, whatever it reads later, so a press anywhere ends the hold, as the line says.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
+
+- The address of a file that a stored text holds: `fileAtVersion` in `features/refs/file-address.ts`, so a picture or a link at an old file route is drawn by the address that the page itself uses for a file.
+  The stored text keeps its address: a drawn link carries it in `data-dispatch-href`, which a quote, a copy and a click read.
+  A handler that follows links in place leaves each link for which `downloadsFile` is true to `LinkClickHost` (`features/refs/link-open.ts`), which reads the file's id and downloads the file.
 
 - The control that reads a list's next page: when the last page takes it away with the focus on it, the focus goes to the first row of that page, else to the row before it, else to the list's section (`features/activity/ActivityTab.tsx`).
 

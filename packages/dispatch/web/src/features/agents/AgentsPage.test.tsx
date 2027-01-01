@@ -2029,7 +2029,7 @@ for (const [name, session, read, headline, retries] of [
       }),
       replies: [],
     },
-    `Failed: ${RECEIPT_TIMEOUT_CAUSE}`,
+    `Accepted as a turn of the live conversation. The attempt failed: ${RECEIPT_TIMEOUT_CAUSE}`,
     0,
   ],
   [
@@ -2047,7 +2047,7 @@ for (const [name, session, read, headline, retries] of [
       }),
       replies: [],
     },
-    "Failed: The session refused the turn",
+    "The session answered: The session refused the turn",
     0,
   ],
   [

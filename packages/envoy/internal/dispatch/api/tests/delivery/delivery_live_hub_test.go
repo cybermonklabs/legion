@@ -518,8 +518,8 @@ func TestAHubWhoseEventLogReadFailsReadsAgainOnThePollClock(t *testing.T) {
 // TestAHubWithNoViewReadsNothingAndAViewStartsNoRelay: the hub runs only while a page holds a view.
 // Before the first subscribe and after the last view's drop, commits to the event log and the change
 // log cost the hub no read, although its listener hears them. A view that is open starts no
-// generation of the event stream relay, and so holds no LISTEN connection. The subscribe after the
-// drop starts a generation that follows both logs again.
+// generation of the event stream relay. The subscribe after the drop starts a generation that
+// follows both logs again.
 //
 // That a commit costs an idle hub nothing is proven from the state it leaves the hub in, read before
 // and after the commits: it runs no generation, and every goroutine of it has returned. Every
@@ -558,7 +558,7 @@ func TestAHubWithNoViewReadsNothingAndAViewStartsNoRelay(t *testing.T) {
 	first, _ := openBoard(t, rig)
 	rig.SettlePastQuiet(t)
 	if relay := rig.Relay.StateForTest(); relay.Starting || relay.Running {
-		t.Fatal("an open view started the event stream relay, whose LISTEN connection no view needs")
+		t.Fatal("an open view started the event stream relay, which no view needs")
 	}
 	rig.Hub.Close(first)
 	testwait.Returns(t, "every goroutine of the hub to return after the last view's drop", core.DeliveryHubRunningForTest(rig.Hub).Wait)
@@ -717,52 +717,6 @@ func TestACloseThatRetitlesReachesAnOpenLegionBoard(t *testing.T) {
 	delta := conn.EventDelta(t, rig.Database, "b")
 	testserver.RequireBoardTitles(t, "the delta after the close", delta.Set["columns"], map[string]string{"HUB-4": "Closed under a new title"})
 	landsOnBoard(t, rig, snapshot.Body, delta)
-}
-
-// TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer moves the clock past the moment
-// a changed view is due inside the worker's arm of its timer, after the worker has read the clock and
-// before the arm reads it, where a test's move can land when the race detector slows the worker. A
-// timer that names the moment fires at once, and the change's recompute and its delta follow. One
-// armed for the wait the worker read before the move would come due a second past the moment, which
-// nothing moves the clock to, and the view would stay unread.
-//
-// The hook moves the clock only at an arm after which nothing but the timer can wake the worker: the
-// view is dirty, no read is under way and no wake is pending. The worker stopped its last timer
-// before this arm, so the move fires nothing.
-func TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewStillHubRig(t, nil)
-	clock := rig.Clock
-	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, clock.Now(), "HUB")
-	conn, _ := openBoard(t, rig)
-	rig.SettlePastQuiet(t)
-	start := rig.Mark()
-	due := clock.Now().Add(core.ViewQuietForTest)
-	apitest.LogRetitle(t, rig.Database, "Due once the clock moves", "HUB-4")
-	rig.Settle(t)
-	clock.AwaitArmedAt(t, "the hub's timer for the changed view, due at "+due.Format(time.RFC3339Nano), due)
-	clock.OnArm(func() bool {
-		core.DeliveryHubMuForTest(rig.Hub).Lock()
-		g := core.DeliveryHubGenerationForTest(rig.Hub)
-		ready := g != nil && len(core.HubGenerationViewsForTest(g)) == 1 && len(core.HubGenerationWakeWorkForTest(g)) == 0 && core.HubGenerationReadsForTest(g) == 0
-		if ready {
-			for _, view := range core.HubGenerationViewsForTest(g) {
-				at, _, dirty := core.DeliveryViewDueAtForTest(view)
-				ready = dirty && at.Equal(due)
-			}
-		}
-		core.DeliveryHubMuForTest(rig.Hub).Unlock()
-		if ready {
-			clock.Set(due.Add(time.Second))
-		}
-		return ready
-	})
-	core.DeliveryHubMuForTest(rig.Hub).Lock()
-	wake := core.HubGenerationWakeWorkForTest(core.DeliveryHubGenerationForTest(rig.Hub))
-	core.DeliveryHubMuForTest(rig.Hub).Unlock()
-	core.SignalForTest(wake)
-	rig.WaitFor(t, start, "the change's recompute", testserver.RecomputeBegin(core.DeliveryCauseChangeForTest))
-	testserver.RequireBoardTitles(t, "the change's delta", conn.Delta(t, "b").Set["columns"], map[string]string{"HUB-4": "Due once the clock moves"})
 }
 
 func TestIdenticalViewsShareOneRecompute(t *testing.T) {

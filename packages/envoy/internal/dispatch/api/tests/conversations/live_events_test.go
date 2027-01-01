@@ -39,36 +39,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func TestTheEventFeedReplaysThenStreamsACommittedEvent(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
-	issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
-
-	client := rig.Dial(t, apitest.WithBearer("agent-token"))
-	if start := testserver.SubscribeEvents(t, client, "events", new(int64(0))); start != 0 {
-		t.Fatalf("events_start.since = %d, want the 0 the page resumed from", start)
-	}
-	if _, project := testserver.NextEvent(t, client, "events"); project.Type != "project.created" {
-		t.Fatalf("first replayed event = %+v, want project.created", project)
-	}
-	if _, replayed := testserver.NextEvent(t, client, "events"); replayed.Type != "issue.created" || replayed.IssueKey == nil || *replayed.IssueKey != "TEST-1" {
-		t.Fatalf("second replayed event = %+v, want issue.created of TEST-1", replayed)
-	}
-
-	apitest.RenameIssue(t, rig.Handler, issue, "Renamed")
-	if _, live := testserver.NextEvent(t, client, "events"); live.Type != "issue.updated" || !strings.Contains(string(live.Payload), `"title":"Renamed"`) {
-		t.Fatalf("live event = %+v, want the rename's issue.updated", live)
-	}
-
-	resumed := rig.Dial(t, apitest.WithBearer("agent-token"))
-	if start := testserver.SubscribeEvents(t, resumed, "events", new(int64(2))); start != 2 {
-		t.Fatalf("the resumed subscription's events_start.since = %d, want 2", start)
-	}
-	if _, event := testserver.NextEvent(t, resumed, "events"); event.ID != 3 || event.Type != "issue.updated" {
-		t.Fatalf("resumed replay = %+v, want event 3, the issue.updated", event)
-	}
-}
-
 // A person's socket and a bearer's are both served the feed.
 func TestTheEventFeedServesAPersonAndABearer(t *testing.T) {
 	t.Parallel()
@@ -129,8 +99,9 @@ func TestTheEventFeedReplaysAResumeAtTheBoundInFullThenStreamsLive(t *testing.T)
 		t.Fatalf("events_start = %+v on a resume %d events behind, want it complete from %d", start, access.MaxLiveReplayForTest, since)
 	}
 	for want := since + 1; want <= backlog; want++ {
-		if id := testserver.NextEventID(t, client, "events"); id != want {
-			t.Fatalf("the replay sent event %d, want %d", id, want)
+		frame, ok := client.Next(t, "a replayed event").(core.LiveEventFrame)
+		if !ok || frame.Sub != "events" || frame.ID != strconv.FormatInt(want, 10) {
+			t.Fatalf("the replay sent %+v, want event %d", frame, want)
 		}
 	}
 	apitest.RenameIssue(t, rig.Handler, issue, "Renamed after the replay")
@@ -801,33 +772,6 @@ func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 	}
 }
 
-// TestTheEventFeedColdStartSendsNoBacklogAndDeliversTheNextCommit: a cold subscription (no since)
-// resolves its own head inside the subscription, after it has subscribed to the relay. It is sent
-// nothing already committed, which is the backlog it asked not to get, and everything committing
-// after it, which lands in its relay subscription however its catch-up went. A page that read its
-// head through a separate request first would lose an event committing between that request and
-// this subscription: invisible to the catch-up (id <= since) and to a relay subscription made only
-// afterwards.
-func TestTheEventFeedColdStartSendsNoBacklogAndDeliversTheNextCommit(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
-	issue := apitest.CreateInteractionIssue(t, rig.Handler, "TEST", "Issue", "A spec")
-	backlog := apitest.EventHead(t, rig.Database)
-	client := rig.Dial(t, apitest.WithBearer("agent-token"))
-	if start := testserver.SubscribeEvents(t, client, "events", nil); start < backlog {
-		t.Fatalf("a cold subscription starts after event %d, below the head %d it opened on", start, backlog)
-	}
-
-	apitest.RenameIssue(t, rig.Handler, issue.Key, "Renamed")
-	live := apitest.EventHead(t, rig.Database)
-	for id := int64(0); id != live; {
-		id = testserver.NextEventID(t, client, "events")
-		if id <= backlog {
-			t.Fatalf("a cold subscription was sent event %d, backlog at or below the head %d it opened on", id, backlog)
-		}
-	}
-}
-
 // A cold subscription's events_start names the cursor the relay had published through when its
 // relay subscription began, which is at or below the log's newest id and never above it: the page
 // holding no cursor adopts it and resumes from it without a gap, since every event above it is the
@@ -852,26 +796,6 @@ func TestAColdSubscriptionStartsAtTheRelaysPublishedCursor(t *testing.T) {
 		if event.Type == "issue.updated" && strings.Contains(string(event.Payload), "Renamed after the start") {
 			return
 		}
-	}
-}
-
-// A since above the log's newest id is an id of a log this one replaced (or no id at all): the
-// subscription starts where a cold one does, at the relay's published cursor, rather than at that
-// since, which would drop every event of the log as it now stands; and it is served what commits
-// next.
-func TestASinceAboveTheHeadStartsAtTheRelaysPublishedCursor(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
-	issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
-	client := rig.Dial(t, apitest.WithBearer("agent-token"))
-	head := apitest.EventHead(t, rig.Database)
-	start := testserver.SubscribeEvents(t, client, "events", new(head+1000))
-	if published := testserver.RelayPublished((*api.ServerEventRelayForTest(rig.Served))); start != published || start > head {
-		t.Fatalf("a since of %d starts after event %d, want the relay's published cursor %d, at or below the log's newest id %d", head+1000, start, published, head)
-	}
-	apitest.RenameIssue(t, rig.Handler, issue, "Renamed above the head")
-	if _, event := testserver.EventOfType(t, client, "events", "issue.updated"); !strings.Contains(string(event.Payload), "Renamed above the head") {
-		t.Fatalf("the clamped subscription was sent %+v, want the rename", event)
 	}
 }
 

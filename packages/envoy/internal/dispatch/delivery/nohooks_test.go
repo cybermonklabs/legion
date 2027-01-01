@@ -33,6 +33,11 @@ func setFetched(t testing.TB, _ *ciIntakeTuning, _ *func(int)) {
 	t.Fatal(needsHooks)
 }
 
+func setAfterFetch(t testing.TB, _ *ciIntakeTuning, _ *func(context.Context, int, error)) {
+	t.Helper()
+	t.Fatal(needsHooks)
+}
+
 func setWatched(t testing.TB, _ *ciIntakeTuning, _ *func()) {
 	t.Helper()
 	t.Fatal(needsHooks)

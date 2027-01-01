@@ -57,8 +57,6 @@ func HubEventLogTakenForTest(v *hubEventLog) *events.Taken { return &v.taken }
 
 func HubGenerationEpochForTest(v *hubGeneration) int64 { return v.epoch }
 
-func HubGenerationReadsForTest(v *hubGeneration) int { return v.reads }
-
 func HubGenerationReadyForTest(v *hubGeneration) chan struct{} { return v.ready }
 
 func HubGenerationWakeWorkForTest(v *hubGeneration) chan struct{} { return v.wakeWork }
