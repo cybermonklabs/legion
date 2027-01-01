@@ -1,4 +1,4 @@
-//go:build versionmeasure
+//go:build versionmeasure && testhooks
 
 package main
 
