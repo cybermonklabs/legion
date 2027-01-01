@@ -187,11 +187,13 @@ async function startSession(
   await prepare?.({ home, workspace });
 
   const turns: Turn[] = [];
+  const clients: AbortSignal[] = [];
   const stored = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
-  const { requests, base } = serveStandin(teardown, async (url, body) => {
+  const { requests, base } = serveStandin(teardown, async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const index = turns.length;
       const answer = Promise.withResolvers<string>();
+      clients.push(request.signal);
       turns.push({
         request: { path: url.pathname, body },
         index,
@@ -337,7 +339,14 @@ async function startSession(
     frames,
     requests,
     async nextTurn(what) {
-      const turn = await until(what, () => turns[taken], closed);
+      const turn = await until(
+        what,
+        () => {
+          while (clients[taken]?.aborted) taken += 1;
+          return turns[taken];
+        },
+        closed
+      );
       taken += 1;
       return turn;
     },
