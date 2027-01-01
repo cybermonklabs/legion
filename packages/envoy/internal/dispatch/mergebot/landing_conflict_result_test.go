@@ -352,6 +352,38 @@ func TestALandingWaitsForTheGitWorkerBeforeAMerge(t *testing.T) {
 	w.requireMerges(t, "after the answer", "merge #1 head-1", "merge #2 head-2")
 }
 
+type landingWorkerHook struct {
+	mergebot.StagingBuilder
+	answer func(context.Context, conflicts.StageRequest) (conflicts.StageAnswer, error)
+}
+
+func (w landingWorkerHook) Stage(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
+	if !req.Push {
+		return w.answer(ctx, req)
+	}
+	return w.StagingBuilder.Stage(ctx, req)
+}
+
+func TestALandingIgnoresConflictOnAStaleBase(t *testing.T) {
+	w := newWaitingLanding(t, 1)
+	builder := w.b.Builder
+	w.b.Builder = landingWorkerHook{builder, func(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
+		if req.Base == "base" {
+			w.g.pushMain()
+			return conflicts.StageAnswer{Conflict: &conflicts.StageConflict{Number: 1, Files: []string{"old-conflict"}}}, nil
+		}
+		return builder.Stage(ctx, req)
+	}}
+	w.step(t)
+	w.requireOpen(t, "after git found a conflict on the previous main")
+	w.requireMerges(t, "before the window judges the new main")
+	w.landSteps(t, w.g, 1)
+	w.requireMerges(t, "after git checked the new main", "merge #1 head-1")
+	if !landed(t, w.stagingRig) || len(w.all(t)) != 1 {
+		t.Fatal("the original staging did not finish")
+	}
+}
+
 // The journal holds the refusals with their times, so a bot that restarts after one calls again a
 // minute after that refusal, and counts the call as the second.
 func TestALandingCountsARefusalAcrossARestart(t *testing.T) {
