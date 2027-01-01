@@ -34,6 +34,7 @@ import {
   type TreeRow as Row,
   type RowKind,
 } from "./assemble";
+import { ChosenLabels } from "./ChosenLabels";
 import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace, NodeResolution } from "./conversation-wire";
 import { ROW_ATTRIBUTE } from "./row-name";
@@ -946,7 +947,7 @@ function TreeRowView({
           <div className="flow-root min-w-0" data-tree-answer-line="">
             {row.chosen.length > 0 ? (
               <span className="float-left mr-2 max-w-full font-semibold text-page-decision">
-                {row.chosen.join(", ")}
+                {isNear ? <ChosenLabels row={row} /> : row.chosen.join(", ")}
               </span>
             ) : null}
             <Words
@@ -1030,7 +1031,11 @@ function TreeRowView({
               data-tree-reason=""
             >
               {isNear ? (
-                <MarkdownBody markdown={closed.reason} taskComments={WHOLE_TEXT} />
+                <MarkdownBody
+                  markdown={closed.reason}
+                  taskComments={WHOLE_TEXT}
+                  tree={closed.reason_tree}
+                />
               ) : (
                 <span className="whitespace-pre-wrap">{closed.reason}</span>
               )}

@@ -13,13 +13,16 @@ import {
   type ModCallArguments,
   type ModContentBlock,
   type ModEvent,
-  type ModRowAttribution,
   type ModRowAttributionAnswer,
   type ModUnreadMessage,
   modVersionAtLeast,
   personRow,
 } from "../hooks/mod-protocol"
-import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
+import {
+  createMessageWriter,
+  type MessageWriterOptions,
+  type WriterHost,
+} from "../hooks/mod-writer"
 
 const DROPPED = "the prompt was removed from the queue before it ran"
 const LAST_BEFORE_TURN_PROMPTS = "2.1.332"
@@ -34,9 +37,9 @@ interface Submitted {
   readonly fail: (error: Error) => void
 }
 
-type Attribute = (row: ModRowAttribution) => Promise<ModRowAttributionAnswer>
+const RECORDED: MessageWriterOptions["attribute"] = async () => ({ saved: true })
 
-function rig(claudeVersion: string, attribute?: Attribute) {
+function rig(claudeVersion: string, attribute?: MessageWriterOptions["attribute"]) {
   const appends: string[] = []
   const submits: Submitted[] = []
   const events: ModEvent[] = []
@@ -155,6 +158,33 @@ function rig(claudeVersion: string, attribute?: Attribute) {
         eventId,
         ...(attribute === undefined ? {} : { attributionToken: token }),
         message: { kind: "person", messageId, text },
+      }),
+    recordedCard: (eventId: string, text: string, sessionId?: string) =>
+      writer.writeOnce(engine, eventId, {
+        content: [{ type: "text", text }],
+        eventId,
+        message: { kind: "card", text },
+        recordName: `mark-of-${eventId}`,
+        ...(sessionId === undefined ? {} : { sessionId }),
+      }),
+    recordedLine: (mark: string, text: string) =>
+      writer.writeOnce(engine, mark, {
+        content: [{ type: "text", text }],
+        message: { kind: "status", text },
+        recordName: mark,
+      }),
+    recordedPerson: (eventId: string, messageId: string, text: string) =>
+      writer.writeOnce(engine, eventId, {
+        attributionToken: `token-of-${eventId}`,
+        content: [{ type: "text", text }],
+        eventId,
+        message: { kind: "person", messageId, text },
+      }),
+    takeBackCard: (eventId: string, sessionId?: string) =>
+      writer.takeBack({
+        eventId,
+        recordName: `mark-of-${eventId}`,
+        ...(sessionId === undefined ? {} : { sessionId }),
       }),
     older: (on: boolean) => {
       isOlder = on
@@ -2208,3 +2238,281 @@ test.each([LAST_BEFORE_TURN_PROMPTS, MOD_TURN_PROMPT_CLAUDE_VERSION])(
     expect(events.filter(({ kind }) => kind === "rows-read")).toEqual([])
   },
 )
+
+test("a held card that is taken back never reaches a request, and its next copy is written", async () => {
+  const { appends, recordedCard, stop, takeBackCard, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  stop()
+  await recordedCard("evt-1", "taken back")
+  await recordedCard("evt-2", "kept")
+
+  expect(takeBackCard("evt-1")).toBe("withdrawn")
+  await writer.promptEnters()
+  expect(appends).toEqual(["kept"])
+  await recordedCard("evt-1", "its next copy")
+  writer.turnStarted("next")
+  writer.stepRequested()
+  await settled()
+  expect(appends).toEqual(["kept", "its next copy"])
+})
+
+test("a held card for an earlier session is taken back by that session's name, and by no other", async () => {
+  const { appends, recordedCard, stop, takeBackCard, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  stop()
+  await recordedCard("evt-1", "for the earlier session", "earlier")
+
+  expect(takeBackCard("evt-1")).toBe("not-known")
+  expect(takeBackCard("evt-1", "earlier")).toBe("withdrawn")
+  await writer.promptEnters()
+  expect(appends).toEqual([])
+})
+
+test("a card that is taken back in the poll that brought it is not written", async () => {
+  const { appends, recordedCard, takeBackCard, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  writer.turnStarted("turn")
+  const write = recordedCard("evt-1", "taken back")
+
+  expect(takeBackCard("evt-1")).toBe("withdrawn")
+  expect(await write).toMatchObject({ withdrawn: true })
+  await settled()
+  expect(appends).toEqual([])
+})
+
+test("a held card that Claude Code is being given is not known to be taken back, and is written once", async () => {
+  const { appends, holdAppends, recordedCard, stop, takeBackCard, writer } = rig(
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+  )
+  stop()
+  await recordedCard("evt-1", "on its way")
+  await recordedCard("evt-2", "behind it")
+  const release = holdAppends()
+  const entering = writer.promptEnters()
+  await settled()
+
+  expect(takeBackCard("evt-1")).toBe("not-known")
+  expect(takeBackCard("evt-2")).toBe("withdrawn")
+  release()
+  await entering
+  await writer.promptEnters()
+  expect(appends).toEqual(["on its way"])
+})
+
+test("a held card that Claude Code refused can still be taken back", async () => {
+  const { appends, recordedCard, refuseAppends, stop, takeBackCard, writer } = rig(
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+  )
+  stop()
+  await recordedCard("evt-1", "refused")
+  refuseAppends(1)
+  await writer.promptEnters()
+
+  expect(takeBackCard("evt-1")).toBe("withdrawn")
+  await writer.promptEnters()
+  expect(appends).toEqual([])
+})
+
+test("a card behind another card's append is taken back before Claude Code has it, and the card in the append is not", async () => {
+  const { appends, holdAppends, recordedCard, takeBackCard, writer } = rig(
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+  )
+  writer.turnStarted("turn")
+  const release = holdAppends()
+  const first = recordedCard("evt-1", "in the append")
+  const second = recordedCard("evt-2", "behind it")
+  await settled()
+
+  expect(takeBackCard("evt-1")).toBe("not-known")
+  expect(takeBackCard("evt-2")).toBe("withdrawn")
+  release()
+  expect(await first).toMatchObject({ as: "row", uuid: "row-1" })
+  expect(await second).toMatchObject({ withdrawn: true })
+  expect(appends).toEqual(["in the append"])
+})
+
+test("a card whose row stands was seen, before a request reads it and after", async () => {
+  const { recordedCard, takeBackCard, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  writer.turnStarted("turn")
+  await recordedCard("evt-1", "in the conversation")
+  expect(takeBackCard("evt-1")).toBe("seen")
+  writer.stepRequested()
+  writer.stepRequested()
+  await settled()
+  expect(takeBackCard("evt-1")).toBe("seen")
+})
+
+test.each([
+  ["names", "withdrawn", MOD_TURN_PROMPT_CLAUDE_VERSION],
+  ["cannot say", "not-known", MOD_MIN_CLAUDE_VERSION],
+] as const)(
+  "where Claude Code %s which rows stand after an Escape, the take-back of a card that it left out is %p",
+  async (says, end, version) => {
+    const { keepRows, recordedCard, takeBackCard, writer } = rig(version)
+    writer.turnStarted("turn")
+    await recordedCard("evt-1", "left out")
+    if (says === "names") keepRows()
+    await writer.turnEnded("turn", "aborted")
+    await settled()
+    expect(takeBackCard("evt-1")).toBe(end)
+  },
+)
+
+test.each([
+  ["waits", "not-known"],
+  ["has entered", "not-known"],
+  ["was dropped", "withdrawn"],
+] as const)(
+  "where the row of a card is gone and the prompt that quotes it %s, the take-back of the card is %p",
+  async (prompt, end) => {
+    const { recordedCard, submits, takeBackCard, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    writer.turnStarted("failed")
+    await recordedCard("evt-1", LEFT)
+    await writer.turnEnded("failed", "error")
+    writer.pointAtTurnEnd("failed")
+    await settled()
+    expect(submits.map(({ args }) => args.text)).toEqual([expect.stringContaining(LEFT)])
+
+    if (prompt === "has entered") submits[0]?.answer({ text: "" })
+    if (prompt === "was dropped") submits[0]?.answer({ drop: DROPPED })
+    await settled()
+    writer.turnStarted("stopped")
+    await writer.turnEnded("stopped", "aborted")
+    expect(takeBackCard("evt-1")).toBe(end)
+  },
+)
+
+test("a person's prompt is taken back once Claude Code has dropped it, and never while it may still run", async () => {
+  const { appends, pass, recordedPerson, submits, writer } = rig(
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+    RECORDED,
+  )
+  const takeBack = () => writer.takeBack({ eventId: "evt-1", messageId: "m1" })
+  writer.turnStarted("turn")
+  await recordedPerson("evt-1", "m1", "Not that file.")
+  expect(takeBack()).toBe("not-known")
+
+  submits[0]?.answer({ drop: DROPPED })
+  await settled()
+  expect(takeBack()).toBe("withdrawn")
+  await pass()
+  await writer.promptEnters()
+  expect(appends).toEqual([])
+  expect(writer.unread()).toEqual([])
+})
+
+test("a person's row that a Stop let go is not known to be seen, and its repeat is not written", async () => {
+  const { appends, arm, events, recordedPerson, writer } = rig(LAST_BEFORE_TURN_PROMPTS, RECORDED)
+  const give = () => recordedPerson("evt-1", "m1", "Not that file.")
+  writer.turnStarted("turn")
+  expect(await give()).toEqual({ as: "row", uuid: "row-1", waits: true })
+  writer.stepBegins()
+  expect(arm("turn")).toBe(true)
+  expect(await writer.turnEnded("turn", "aborted")).toEqual({ token: "turn", withdrawn: [] })
+  expect(events).toContainEqual({ kind: "rows-let-go", uuids: ["row-1"] })
+
+  expect(writer.takeBack({ eventId: "evt-1", messageId: "m1" })).toBe("not-known")
+  expect(await give()).toEqual({ as: "row", uuid: "row-1" })
+  expect(appends).toHaveLength(1)
+})
+
+test("a message that the mod was never given is not known", () => {
+  const { takeBackCard } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  expect(takeBackCard("evt-1")).toBe("not-known")
+})
+
+test("a recorded line starts no turn: it ends where it stands in an idle session, and a request reads it in a turn", async () => {
+  const { appends, events, recordedLine, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const ends = () => events.flatMap((event) => (event.kind === "rows-read" ? event.uuids : []))
+  expect(await recordedLine("mark-1", "while idle")).toMatchObject({ uuid: "row-1" })
+  expect(ends()).toEqual(["row-1"])
+
+  writer.turnStarted("turn")
+  writer.stepRequested()
+  await recordedLine("mark-2", "during the turn")
+  expect(ends()).toEqual(["row-1"])
+  writer.stepRequested()
+  expect(ends()).toEqual(["row-1", "row-2"])
+
+  await recordedLine("mark-3", "behind the last request")
+  await writer.turnEnded("turn", "answer")
+  writer.pointAtTurnEnd("turn")
+  await settled()
+  expect(ends()).toEqual(["row-1", "row-2", "row-3"])
+  expect(submits).toEqual([])
+  expect(appends).toHaveLength(3)
+})
+
+test("a recorded line whose lookup after an Escape failed is not ended by a refused prompt, and is written again where it is gone", async () => {
+  const { appends, card, events, keepRows, loseLookups, recordedLine, submits, writer } = rig(
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+  )
+  writer.turnStarted("turn")
+  await recordedLine("mark-1", "left out")
+  loseLookups()
+  await writer.turnEnded("turn", "aborted")
+  void card("The build is green.")
+  await settled()
+  submits[0]?.answer({ drop: "another plugin refused it" })
+  await settled()
+  expect(readRows(events)).toEqual([])
+
+  keepRows()
+  await writer.promptEnters()
+  expect(appends).toEqual(["left out", "left out"])
+})
+
+test("a recorded line that a second Escape takes out is written again, and ends as it stands at the next turn's end", async () => {
+  const { appends, events, keepRows, recordedLine, submits, writer } = rig(
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+  )
+  writer.turnStarted("first")
+  await recordedLine("mark-1", "left out")
+  keepRows("row-1")
+  await writer.turnEnded("first", "aborted")
+  writer.turnStarted("second")
+  keepRows()
+  await writer.turnEnded("second", "aborted")
+  await writer.promptEnters()
+  expect(appends).toEqual(["left out", "left out"])
+
+  writer.turnStarted("third")
+  await writer.turnEnded("third", "error")
+  writer.pointAtTurnEnd("third")
+  await settled()
+  expect(readRows(events)).toEqual(["row-1"])
+  expect(submits).toEqual([])
+})
+
+test("a held line whose row Claude Code refuses until a turn ends goes back, and its next copy is written", async () => {
+  const { appends, events, recordedLine, refuseAppends, writer } = rig(
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+  )
+  writer.turnStarted("stopped")
+  await recordedLine("mark-1", "left out")
+  await writer.turnEnded("stopped", "aborted")
+  refuseAppends(1)
+  writer.turnStarted("turn")
+  writer.stepBegins()
+  await writer.turnEnded("turn", "answer")
+  expect(givenBack(events)).toEqual([{ uuids: ["row-1"], messageIds: [] }])
+
+  expect(await recordedLine("mark-1", "left out")).toMatchObject({ uuid: "row-2" })
+  expect(appends).toEqual(["left out", "left out"])
+})
+
+test("a recorded line that an Escape left out is written again for the next request, and its repeat is not", async () => {
+  const { appends, events, keepRows, recordedLine, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  writer.turnStarted("turn")
+  await recordedLine("mark-1", "left out")
+  keepRows()
+  await writer.turnEnded("turn", "aborted")
+  await settled()
+  expect(await recordedLine("mark-1", "left out")).toMatchObject({ waits: true })
+  expect(appends).toEqual(["left out"])
+
+  await writer.promptEnters()
+  expect(appends).toEqual(["left out", "left out"])
+  writer.turnStarted("next")
+  writer.stepRequested()
+  expect(events.filter(({ kind }) => kind === "rows-read")).toEqual([
+    { kind: "rows-read", uuids: ["row-1"] },
+  ])
+})

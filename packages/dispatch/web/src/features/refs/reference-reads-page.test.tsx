@@ -31,6 +31,7 @@ import {
 import { anchoredAsk, comment } from "../margin/margin-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { useReferenceQuery } from "./reference-queries";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
   IndependentReadTogether,
@@ -41,7 +42,7 @@ import {
   usePageReadsPending,
   useReadsTogether,
 } from "./reference-reads-together";
-import { askQuery, commentQuery, useReferenceQuery } from "./reference-target";
+import { askQuery, commentQuery } from "./reference-target";
 import { WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
 
