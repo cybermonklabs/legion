@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -16,20 +17,22 @@ import (
 	"github.com/sjawhar/envoy/internal/sessionmove"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const lateRefusalToken = "the-token-of-the-late-refusal-test"
 
-// lateRefusalHub is a hub whose connection has an earlier request's refusal of subject that the hub
-// has not handled yet: the server refused the hub's request to subject, the request's caller stopped
-// waiting, and the rig holds the report of the refusal back from the hub until deliver. The server
-// then grants subject on the same connection.
+// lateRefusalHub is a hub, through a reply hold, whose connection's error reports the rig holds back
+// from the hub's own handler until release. newLateRefusalHub gives it an earlier request's refusal of
+// subject that the hub has not handled yet.
 type lateRefusalHub struct {
 	hub     *Hub
+	server  *testnats.Granted
 	hold    *testnats.ReplyHold
 	admin   *nats.Conn
+	js      nats.JetStreamContext
 	subject string
 	release func()
 	handled <-chan error
@@ -42,7 +45,9 @@ func lateRefusalGrant(publish ...string) testnats.GrantedUser {
 	}}
 }
 
-func newLateRefusalHub(t *testing.T, subject string) *lateRefusalHub {
+// openLateHub opens a hub at a server whose grant is lateRefusalGrant(), through a reply hold, and holds
+// back every report of an error on the hub's connection from the hub's own handler until release.
+func openLateHub(t *testing.T) *lateRefusalHub {
 	t.Helper()
 	server := testnats.StartGranted(t, lateRefusalGrant())
 	admin, err := nats.Connect(server.AdminURL)
@@ -68,15 +73,25 @@ func newLateRefusalHub(t *testing.T, subject string) *lateRefusalHub {
 	}
 	t.Cleanup(hub.Close)
 	release, handled := holdHubErrors(t, hub.conn)
+	return &lateRefusalHub{hub: hub, server: server, hold: hold, admin: admin, js: js, release: release, handled: handled}
+}
 
+// newLateRefusalHub is a hub whose connection has an earlier request's refusal of subject that the hub
+// has not handled yet: the server refused a request to subject on the hub's connection, the request's
+// caller stopped waiting, and the rig holds the report of the refusal back from the hub until deliver.
+// The server then grants subject on the same connection.
+func newLateRefusalHub(t *testing.T, subject string) *lateRefusalHub {
+	t.Helper()
+	r := openLateHub(t)
+	r.subject = subject
 	asked, stop := context.WithCancel(testwait.Context(t))
 	earlier := make(chan error, 1)
 	go func() {
-		_, err := hub.RequestWithContext(asked, subject, nil)
+		_, err := r.hub.conn.RequestWithContext(asked, subject, nil)
 		earlier <- err
 	}()
 	testwait.Until(t, "the connection to read the server's refusal of the earlier request to "+subject, func() (error, bool) {
-		last := hub.conn.LastError()
+		last := r.hub.conn.LastError()
 		if last == nil {
 			return nil, false
 		}
@@ -86,12 +101,12 @@ func newLateRefusalHub(t *testing.T, subject string) *lateRefusalHub {
 	stop()
 	testwait.Receive(t, "the earlier request to end with its caller", earlier)
 
-	conn := hub.conn
-	server.Regrant(t, lateRefusalGrant(subject))
-	if hub.conn != conn || conn.Stats().Reconnects != 0 {
+	conn := r.hub.conn
+	r.server.Regrant(t, lateRefusalGrant(subject))
+	if r.hub.conn != conn || conn.Stats().Reconnects != 0 {
 		t.Fatal("the grant came with a new connection, so the earlier refusal is not on the connection of the later request and the test proves nothing")
 	}
-	return &lateRefusalHub{hub: hub, hold: hold, admin: admin, subject: subject, release: release, handled: handled}
+	return r
 }
 
 // holdHubErrors holds back every report of an error on conn from the hub's own handler until release.
@@ -125,15 +140,30 @@ type lateHubAnswer struct {
 	err   error
 }
 
-func (r *lateRefusalHub) request(t *testing.T) <-chan lateHubAnswer {
+func (r *lateRefusalHub) send(t *testing.T, msg *nats.Msg) <-chan lateHubAnswer {
 	t.Helper()
 	answered := make(chan lateHubAnswer, 1)
 	ctx := testwait.Context(t)
 	go func() {
-		reply, err := r.hub.RequestWithContext(ctx, r.subject, nil)
+		reply, err := r.hub.Request(ctx, msg)
 		answered <- lateHubAnswer{reply: reply, err: err}
 	}()
 	return answered
+}
+
+func (r *lateRefusalHub) request(t *testing.T) <-chan lateHubAnswer {
+	t.Helper()
+	return r.send(t, &nats.Msg{Subject: r.subject})
+}
+
+func (r *lateRefusalHub) answerWith(t *testing.T, respond func(msg *nats.Msg)) {
+	t.Helper()
+	if _, err := r.admin.Subscribe(r.subject, respond); err != nil {
+		t.Fatalf("answer %s: %v", r.subject, err)
+	}
+	if err := r.admin.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestAnEarlierRequestsRefusalDoesNotDenyALaterRequest gives the hub the report of an earlier request's
@@ -166,16 +196,11 @@ func TestAnEarlierRequestsRefusalDoesNotDenyALaterRequest(t *testing.T) {
 		r := newLateRefusalHub(t, "late.refusal.asked")
 		reached, respond := make(chan struct{}), make(chan struct{})
 		reach := sync.OnceFunc(func() { close(reached) })
-		if _, err := r.admin.Subscribe(r.subject, func(msg *nats.Msg) {
+		r.answerWith(t, func(msg *nats.Msg) {
 			reach()
 			<-respond
 			_ = msg.Respond([]byte("answered"))
-		}); err != nil {
-			t.Fatalf("answer %s: %v", r.subject, err)
-		}
-		if err := r.admin.FlushWithContext(testwait.Context(t)); err != nil {
-			t.Fatal(err)
-		}
+		})
 		answered := r.request(t)
 		testwait.Receive(t, "the later request to reach its responder", reached)
 		r.deliver(t)
@@ -194,4 +219,175 @@ func TestAnEarlierRequestsRefusalDoesNotDenyALaterRequest(t *testing.T) {
 			t.Fatalf("the permitted request answered %v, want the responder's reply or an outcome that may have been taken", got.err)
 		}
 	})
+}
+
+// TestARefusalHandledBeforeTheSendStopsNoRequest gives the hub the report of an earlier request's
+// refusal of a subject after a later request to the subject began and before the hub sent it. The
+// grant permits the later request, so it must go out: a read that is safe to send twice gets the
+// server's answer, and any other request gets its responder's reply. It catches a hub whose refusal
+// watch ends a request that it has not sent yet, so that a request that no refusal of its own met
+// fails unsent.
+func TestARefusalHandledBeforeTheSendStopsNoRequest(t *testing.T) {
+	t.Parallel()
+	beforeTheSend := func(t *testing.T, r *lateRefusalHub) <-chan lateHubAnswer {
+		t.Helper()
+		sending, sent := make(chan struct{}), make(chan struct{})
+		t.Cleanup(sync.OnceFunc(func() { close(sent) }))
+		var once sync.Once
+		r.hub.sending = func(ctx context.Context) {
+			once.Do(func() {
+				close(sending)
+				<-sent
+				select {
+				case <-ctx.Done():
+				case <-time.After(100 * time.Millisecond):
+				}
+			})
+		}
+		answered := r.request(t)
+		testwait.Receive(t, "the later request to begin its send", sending)
+		r.deliver(t)
+		close(sent)
+		return answered
+	}
+	t.Run("a read that is safe to send twice", func(t *testing.T) {
+		t.Parallel()
+		r := newLateRefusalHub(t, "$JS.API.STREAM.INFO.LATE")
+		got := testwait.Receive(t, "the later read's answer", beforeTheSend(t, r))
+		if got.err != nil || got.reply == nil || !strings.Contains(string(got.reply.Data), "stream_info_response") {
+			t.Fatalf("the permitted read answered %v, %v, want the server's answer", got.reply, got.err)
+		}
+	})
+	t.Run("a request with no message id", func(t *testing.T) {
+		t.Parallel()
+		r := newLateRefusalHub(t, "late.refusal.asked")
+		r.answerWith(t, func(msg *nats.Msg) { _ = msg.Respond([]byte("answered")) })
+		got := testwait.Receive(t, "the later request's answer", beforeTheSend(t, r))
+		if got.err != nil || got.reply == nil || string(got.reply.Data) != "answered" {
+			t.Fatalf("the permitted request answered %v, %v, want the responder's reply: the earlier request's refusal stopped it before it went out", got.reply, got.err)
+		}
+	})
+}
+
+// TestARefusalStillQueuedDeniesARead holds every error report of the hub's connection from the hub for
+// as long as a read that the grant refuses is open: nats.go has read the server's refusal, and its
+// report waits behind another. The read is safe to send twice, so the hub sends it again on a
+// connection of its own once it goes unanswered, and the refusal there is the read's own:
+// sessionmove.ErrDenied. It catches a hub that learns of a refusal only from its connection's reports,
+// which ends such a read unanswered.
+func TestARefusalStillQueuedDeniesARead(t *testing.T) {
+	t.Parallel()
+	r := openLateHub(t)
+	r.subject = "$JS.API.STREAM.INFO.LATE"
+	got := testwait.Receive(t, "the refused read's outcome", r.request(t))
+	if !errors.Is(got.err, sessionmove.ErrDenied) {
+		t.Fatalf("the read that the grant refuses answered %v, %v, want sessionmove.ErrDenied", got.reply, got.err)
+	}
+	if refused, ok := bus.RefusedPublishSubject(r.hub.conn.LastError()); !ok || refused != r.subject {
+		t.Fatalf("the hub's connection read no refusal of %s (its last error is %v), so the test proves nothing", r.subject, r.hub.conn.LastError())
+	}
+}
+
+// TestAChunkedReadSendsEachRequestAgainAlone reads two keys from a bucket's leader in one read of the
+// hub's, as a record in chunks is read, while an earlier request's refusal of the reads' subject comes
+// in during the first request. Only that request is uncertain, so only it goes out again on a
+// connection of its own, as the one publish there. It catches a hub that sends the whole read again on
+// one connection, where a refusal of the second request would be taken as the first one's.
+func TestAChunkedReadSendsEachRequestAgainAlone(t *testing.T) {
+	t.Parallel()
+	const bucket = "LATEROWS"
+	r := newLateRefusalHub(t, "$JS.API.STREAM.MSG.GET.KV_"+bucket)
+	kv, err := r.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("make the bucket %s: %v", bucket, err)
+	}
+	for key, value := range map[string]string{"head": "one", "chunk": "two"} {
+		if _, err := kv.PutString(key, value); err != nil {
+			t.Fatalf("store %s: %v", key, err)
+		}
+	}
+	var mu sync.Mutex
+	var repeats []*nats.Conn
+	dial := r.hub.dial
+	r.hub.dial = func(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
+		nc, err := dial(ctx, settings)
+		if nc != nil {
+			mu.Lock()
+			repeats = append(repeats, nc)
+			mu.Unlock()
+		}
+		return nc, err
+	}
+	type rows struct {
+		values []string
+		err    error
+	}
+	held := r.hold.Hold(r.subject)
+	read := make(chan rows, 1)
+	go func() {
+		values, err := readRow(testwait.Context(t), r.hub, bucket, func(ctx context.Context, kv bus.KeyValue) ([]string, error) {
+			var values []string
+			for _, key := range []string{"head", "chunk"} {
+				entry, err := kv.ReadFromLeader(ctx, key)
+				if err != nil {
+					return nil, err
+				}
+				values = append(values, string(entry.Value))
+			}
+			return values, nil
+		})
+		read <- rows{values: values, err: err}
+	}()
+	testwait.Receive(t, "the hold to drop the server's answer to the first request", held.Withheld())
+	r.hold.Release()
+	r.deliver(t)
+	got := testwait.Receive(t, "the read's answer", read)
+	if got.err != nil || strings.Join(got.values, ",") != "one,two" {
+		t.Fatalf("the read answered %q, %v, want one,two", got.values, got.err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(repeats) == 0 {
+		t.Fatal("no request went out again on a connection of its own, so the test proves nothing")
+	}
+	for n, nc := range repeats {
+		if sent := nc.Stats().OutMsgs; sent != 1 {
+			t.Errorf("connection %d of its own carried %d publishes, want 1: the hub sent more than one request again on it", n+1, sent)
+		}
+	}
+}
+
+// TestAStoredRecordWriteWhoseAnswerIsLostIsNoDenial writes a move's record while the reply hold drops
+// the stream's acknowledgement, so the stream stores the write and the hub hears nothing. The grant
+// then refuses the record's subject, and the hub hears an earlier request's refusal of it. The write
+// is stored, so its outcome must not be sessionmove.ErrDenied, which makes a move say that it wrote
+// nothing. It catches a hub that takes the earlier refusal as the write's, or that sends the write
+// again and takes the new grant's refusal of the second copy as the outcome of the first.
+func TestAStoredRecordWriteWhoseAnswerIsLostIsNoDenial(t *testing.T) {
+	t.Parallel()
+	r := newLateRefusalHub(t, recordSubject+"late")
+	if _, err := r.js.AddStream(&nats.StreamConfig{Name: recordStream, Subjects: []string{recordSubject + ">"}, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatalf("make the stream %s: %v", recordStream, err)
+	}
+	held := r.hold.Hold(r.subject)
+	write := &nats.Msg{Subject: r.subject, Data: []byte("the record"), Header: nats.Header{}}
+	write.Header.Set(nats.ExpectedLastSubjSeqHdr, "0")
+	answered := r.send(t, write)
+	testwait.Receive(t, "the hold to drop the stream's acknowledgement of the write", held.Withheld())
+	stored := testwait.Until(t, "the stream to store the write", func() (*nats.RawStreamMsg, bool) {
+		msg, err := r.js.GetLastMsg(recordStream, r.subject)
+		return msg, err == nil
+	})
+	r.server.Regrant(t, lateRefusalGrant())
+	r.deliver(t)
+	got := testwait.Receive(t, "the write's outcome", answered)
+	if errors.Is(got.err, sessionmove.ErrDenied) {
+		t.Fatalf("the write that the stream stored as message %d answered %v", stored.Sequence, got.err)
+	}
+	if got.err == nil {
+		t.Fatalf("the write answered %v with no error, though the hold dropped its acknowledgement, so the test proves nothing", got.reply)
+	}
+	if _, err := r.js.GetMsg(recordStream, stored.Sequence+1); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("the stream holds a message after the write's (%v): the write went out twice", err)
+	}
 }

@@ -36,7 +36,7 @@ type Hub struct {
 	clock   clock.Clock
 	stop    func()
 	dial    bus.DefiniteDial
-	sending func()
+	sending func(ctx context.Context)
 }
 
 // Open logs in at servers with the token that reader gives, and logs in again before the hub ends
@@ -86,7 +86,7 @@ func (h *Hub) asked(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 	defer cancel()
 	send := func(ctx context.Context) (*nats.Msg, error) {
 		if h.sending != nil {
-			h.sending()
+			h.sending(ctx)
 		}
 		return h.conn.RequestMsgWithContext(ctx, msg)
 	}

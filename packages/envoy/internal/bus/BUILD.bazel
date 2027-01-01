@@ -485,6 +485,7 @@ go_test(
         "sever_lock_test.go",
         "sever_reset_test.go",
         "sever_test.go",
+        "shared_conn_refusals_test.go",
         "size_check_lock_test.go",
         "slow_hub_test.go",
         "socks5_dialer_test.go",
