@@ -374,7 +374,7 @@ func TestAClaudeCodeResumeByIDAloneFindsTheTranscriptOfItsWorkspace(t *testing.T
 		t.Parallel()
 		f := claudeHomed(t)
 		spec, transcript := claudeByID(t, f)
-		writeSession(t, transcript, time.Now())
+		writeTranscript(t, transcript, claudeMessage, time.Now())
 		if _, err := f.Resume(ctx, nil, spec); err != nil {
 			t.Fatalf("Resume of Claude Code session %s by its id, with its transcript at %s = %v", resumeSessionID, transcript, err)
 		}
@@ -399,7 +399,7 @@ func TestAClaudeCodeResumeByIDAloneFindsTheTranscriptOfItsWorkspace(t *testing.T
 		t.Parallel()
 		f := claudeHomed(t)
 		spec, transcript := claudeByID(t, f)
-		writeSession(t, transcript, time.Now())
+		writeTranscript(t, transcript, claudeMessage, time.Now())
 		unreadable(t, filepath.Dir(transcript))
 		_, err := f.Resume(ctx, nil, spec)
 		if err == nil || errors.Is(err, runtime.ErrSessionFileMissing) {
@@ -407,6 +407,44 @@ func TestAClaudeCodeResumeByIDAloneFindsTheTranscriptOfItsWorkspace(t *testing.T
 		}
 		if opened(f.argvs) {
 			t.Error("a resume whose folder cannot be read opened a pane")
+		}
+	})
+	for name, lines := range map[string]string{
+		"an empty transcript":                    "",
+		"a transcript without a message":         `{"type":"queue-operation","operation":"enqueue"}` + "\n",
+		"a transcript that ends in its one line": claudeMessage[:30],
+	} {
+		for form, recorded := range map[string]bool{"by its id": false, "by its recorded file": true} {
+			t.Run(name+", "+form, func(t *testing.T) {
+				t.Parallel()
+				f := claudeHomed(t)
+				spec, transcript := claudeByID(t, f)
+				writeTranscript(t, transcript, lines, time.Now())
+				if recorded {
+					spec.ResumeSession, spec.ResumeSessionFile, spec.ResumeSessionID = "", transcript, resumeSessionID
+				}
+				_, err := f.Resume(ctx, nil, spec)
+				if !errors.Is(err, runtime.ErrSessionFileMissing) || !strings.Contains(err.Error(), transcript) {
+					t.Errorf("Resume of Claude Code session %s with %s = %v, want runtime.ErrSessionFileMissing naming %s", resumeSessionID, name, err, transcript)
+				}
+				if opened(f.argvs) {
+					t.Error("a resume of a transcript that Claude Code does not resume opened a pane")
+				}
+			})
+		}
+	}
+	t.Run("a transcript that cannot be read", func(t *testing.T) {
+		t.Parallel()
+		f := claudeHomed(t)
+		spec, transcript := claudeByID(t, f)
+		writeTranscript(t, transcript, claudeMessage, time.Now())
+		unreadable(t, transcript)
+		_, err := f.Resume(ctx, nil, spec)
+		if err == nil || errors.Is(err, runtime.ErrSessionFileMissing) {
+			t.Errorf("Resume of Claude Code session %s whose transcript cannot be read = %v, want an error that is not runtime.ErrSessionFileMissing", resumeSessionID, err)
+		}
+		if opened(f.argvs) {
+			t.Error("a resume whose transcript cannot be read opened a pane")
 		}
 	})
 }

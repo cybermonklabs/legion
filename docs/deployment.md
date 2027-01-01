@@ -1128,6 +1128,7 @@ With `pane_user`, run these commands as that user.
 A role that you put into `acp_roles` goes on in its conversation, and so does a role that you take out again, in tmux and in a pod.
 A Claude Code role that goes back to the old way resumes its conversation from the transcript that the launcher's run left in the role's Claude Code directory, in the folder of its workspace.
 It starts a new conversation, and the daemon reports once that the old one is lost, only when neither the disk nor the session database holds that transcript.
+In tmux, a transcript without a message counts as missing, because Claude Code ends when it is told to resume one.
 When the session database or a folder cannot be read, the daemon keeps the conversation and tries the start again.
 
 ## The full run of `main`

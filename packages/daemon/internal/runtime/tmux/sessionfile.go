@@ -174,6 +174,13 @@ func searchedIn(searched []paneuser.SearchedDir) string {
 	return paneuser.CutText(claim.NamedDirs(named))
 }
 
+func norIn(searched []paneuser.SearchedDir) string {
+	if len(searched) == 0 {
+		return ""
+	}
+	return ", and no other folder " + searchedIn(searched) + " holds that session"
+}
+
 type resumeDirs struct {
 	searched []paneuser.SearchedDir
 	pane     string
@@ -239,7 +246,8 @@ func (r *Runtime) resumeByRecordedFile(ctx context.Context, spec runtime.SpawnSp
 		r.log.Info("tmux runtime: resuming a recorded "+harness+" session", append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("session", found)...)...)
 		return found, nil
 	}
-	if r.pane == nil {
+	claude := backend == runtime.BackendClaude
+	if r.pane == nil && !claude {
 		if _, err := os.Stat(recorded); err == nil {
 			return resumed(recorded)
 		}
@@ -258,14 +266,17 @@ func (r *Runtime) resumeByRecordedFile(ctx context.Context, spec runtime.SpawnSp
 			return resumed(carried)
 		}
 	}
-	found, searched, skipped, err := r.searchForSession(ctx, paneuser.FindSessionRequest{Recorded: recorded, Dirs: dirs.searched, DirsOnly: older})
+	found, searched, skipped, err := r.searchForSession(ctx, paneuser.FindSessionRequest{Recorded: recorded, Dirs: dirs.searched, DirsOnly: older, WithMessage: claude})
 	r.warnSkipped(spec, skipped)
 	switch {
 	case err != nil:
 		return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	case found == "":
-		return "", fmt.Errorf("resume %s: %w: no %s session at %s, and no other folder %s holds that session",
-			spec.Claim, runtime.ErrSessionFileMissing, harness, recorded, searchedIn(searched))
+		what := harness + " session"
+		if claude {
+			what += " with a message"
+		}
+		return "", fmt.Errorf("resume %s: %w: no %s at %s%s", spec.Claim, runtime.ErrSessionFileMissing, what, recorded, norIn(searched))
 	case found != recorded && !r.warnOlder(spec, dirs, found):
 		r.log.Warn("tmux runtime: the recorded session is in another folder; resuming it there",
 			append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("recorded", recorded, "session", found)...)...)
@@ -305,7 +316,7 @@ func (r *Runtime) resumeByID(ctx context.Context, spec runtime.SpawnSpec, dirs r
 func (r *Runtime) resumeClaudeByID(ctx context.Context, spec runtime.SpawnSpec, dirs resumeDirs, workDir string) (string, error) {
 	id := spec.ResumeSession
 	fixed := claudelaunch.TranscriptPath(ClaudeConfigDir(r.stateDir, spec.Claim), claudelaunch.Resolved(workDir), id)
-	found, searched, skipped, err := r.searchForSession(ctx, paneuser.FindSessionRequest{Recorded: fixed, Dirs: dirs.searched})
+	found, searched, skipped, err := r.searchForSession(ctx, paneuser.FindSessionRequest{Recorded: fixed, Dirs: dirs.searched, WithMessage: true})
 	r.warnSkipped(spec, skipped)
 	switch {
 	case err != nil:
@@ -314,8 +325,7 @@ func (r *Runtime) resumeClaudeByID(ctx context.Context, spec runtime.SpawnSpec, 
 		return "", fmt.Errorf("resume %s: no Claude Code session %s at %s, and the search %s could not read %d of its entries, so it cannot tell that the session is gone",
 			spec.Claim, id, fixed, searchedIn(searched), len(skipped))
 	case found == "":
-		return "", fmt.Errorf("resume %s: %w: no Claude Code session %s at %s, and no other folder %s holds it",
-			spec.Claim, runtime.ErrSessionFileMissing, id, fixed, searchedIn(searched))
+		return "", fmt.Errorf("resume %s: %w: no Claude Code session %s with a message at %s%s", spec.Claim, runtime.ErrSessionFileMissing, id, fixed, norIn(searched))
 	}
 	r.log.Info("tmux runtime: resuming a Claude Code session the claim recorded no file of, from its transcript",
 		append([]any{"claim", spec.Claim, "backend", runtime.BackendClaude}, paneuser.CutAttrs("session", id, "sessionFile", found)...)...)
@@ -341,10 +351,19 @@ func (r *Runtime) warnOlder(spec runtime.SpawnSpec, dirs resumeDirs, found strin
 
 func findSession(wanted paneuser.FindSessionRequest) (found string, searched []paneuser.SearchedDir, skipped []string, err error) {
 	if wanted.Recorded != "" {
-		return sessionFileOf(wanted.Recorded, wanted.DirsOnly, wanted.Dirs)
+		found, searched, skipped, err = sessionFileOf(wanted.Recorded, wanted.DirsOnly, wanted.Dirs)
+	} else {
+		found, skipped, err = sessionFileByID(wanted.Dirs, wanted.ID)
+		searched = wanted.Dirs
 	}
-	found, skipped, err = sessionFileByID(wanted.Dirs, wanted.ID)
-	return found, wanted.Dirs, skipped, err
+	if err != nil || found == "" || !wanted.WithMessage {
+		return found, searched, skipped, err
+	}
+	holds, err := claudelaunch.HoldsMessage(found)
+	if err != nil || !holds {
+		return "", searched, skipped, err
+	}
+	return found, searched, skipped, nil
 }
 
 func FindSession(wanted paneuser.FindSessionRequest) paneuser.FindSessionAnswer {

@@ -2,6 +2,7 @@ package claudelaunch
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -206,5 +207,32 @@ func TestResolvedFollowsTheLinksOfADirectoryItCanRead(t *testing.T) {
 		if got := Resolved(tc.directory); got != tc.want {
 			t.Errorf("%s: Resolved(%s) = %q, want %q", tc.name, tc.directory, got, tc.want)
 		}
+	}
+}
+
+func TestATranscriptHoldsAConversationOnceItHasAMessage(t *testing.T) {
+	t.Parallel()
+	const queued, user, assistant = `{"type":"queue-operation","operation":"enqueue"}`, `{"type":"user","message":{"role":"user"}}`, `{"type":"assistant","message":{"role":"assistant"}}`
+	for name, tc := range map[string]struct {
+		lines string
+		want  bool
+	}{
+		"no line":                           {"", false},
+		"no message":                        {queued + "\n", false},
+		"a message cut off":                 {queued + "\n" + user[:20], false},
+		"a message of the user":             {queued + "\n" + user + "\n", true},
+		"a message with no end of its line": {user, true},
+		"a message of Claude after a line that is no JSON": {"x\n" + assistant + "\n", true},
+	} {
+		path := filepath.Join(t.TempDir(), "transcript.jsonl")
+		if err := os.WriteFile(path, []byte(tc.lines), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := HoldsMessage(path); err != nil || got != tc.want {
+			t.Errorf("%s: HoldsMessage = %t, %v; want %t", name, got, err, tc.want)
+		}
+	}
+	if _, err := HoldsMessage(filepath.Join(t.TempDir(), "missing.jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("HoldsMessage of a file that is not there = %v, want os.ErrNotExist", err)
 	}
 }

@@ -1,6 +1,7 @@
 package claudelaunch
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -437,6 +438,32 @@ var projectName = regexp.MustCompile("[^a-zA-Z0-9]")
 // must be the directory with its symbolic links resolved, as Claude Code sees its working directory.
 func TranscriptPath(configDir, directory, session string) string {
 	return filepath.Join(configDir, "projects", projectName.ReplaceAllString(directory, "-"), session+".jsonl")
+}
+
+// HoldsMessage is whether the transcript at path has a message of the user or of Claude. Claude Code
+// finds no conversation in a transcript without one, and ends instead of resuming it.
+func HoldsMessage(path string) (bool, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = file.Close() }()
+	lines := bufio.NewReader(file)
+	for {
+		line, err := lines.ReadBytes('\n')
+		var entry struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(line, &entry) == nil && (entry.Type == "user" || entry.Type == "assistant") {
+			return true, nil
+		}
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("read the transcript %s: %w", path, err)
+		}
+	}
 }
 
 // Resolved is directory with its symbolic links resolved, or directory itself when they cannot be.
