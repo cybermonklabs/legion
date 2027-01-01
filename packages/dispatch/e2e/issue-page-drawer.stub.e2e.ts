@@ -594,6 +594,8 @@ drawerTest(`${ROWS.escape} at 390 px @phone @phone-only`, async ({ page, scene }
 const REVIEW_BUTTONS =
   '#issue-property-group-review [data-testid="issue-review"] button:not([data-approval-artifact])';
 
+const REVIEW_HEADING = "#issue-property-group-review h2";
+
 const REVIEW_PARTS = {
   approve: { css: REVIEW_BUTTONS, words: "^Approve" },
   body: '[data-testid="issue-column"]',
@@ -668,7 +670,7 @@ drawerTest(`${ROWS.moves} at 1440 and 1024 px`, async ({ page, scene }) => {
     const release = await holdReads(page, scene.issue);
     if (load === "a load") await page.goto(`/issues/${scene.issue}`);
     else await page.reload();
-    await expect(page.locator(REVIEW_PARTS.chip)).toBeVisible();
+    await expect(page.locator(REVIEW_HEADING)).toBeVisible();
     await page.waitForTimeout(1_500);
     release();
     await expectStill(page, watched, `at 1440 px on ${load}`, [

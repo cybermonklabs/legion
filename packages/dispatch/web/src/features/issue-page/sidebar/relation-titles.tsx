@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { referenceTargetsQuery } from "../../../api/queries";
 import { EVENT_FRESH } from "../../../api/query-client";
@@ -57,14 +57,21 @@ export function relationKeys(issue: IssueDetails): readonly string[] {
   ];
 }
 
+export const RELATION_TITLES_WAIT_MS = 3_000;
+
 export function useRelationTitlesSettled(issue: IssueDetails, reading: boolean): boolean {
   const references = [...new Set(relationKeys(issue))].map((key) =>
     buildDispatchReference({ key, kind: "issue" })
   );
   const titles = useQuery({ ...referenceTargetsQuery(references), enabled: false });
   const [settledFor, setSettledFor] = useState<string | null>(null);
-  const settled =
-    reading && (references.length === 0 || titles.data !== undefined || titles.isError);
-  if (settled && settledFor !== issue.key) setSettledFor(issue.key);
-  return !reading || settled || settledFor === issue.key;
+  const waiting = reading && references.length > 0 && settledFor !== issue.key;
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setTimeout(() => setSettledFor(issue.key), RELATION_TITLES_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [issue.key, waiting]);
+  const ended = titles.data !== undefined || titles.isError || titles.fetchStatus === "paused";
+  if (waiting && ended) setSettledFor(issue.key);
+  return !waiting || ended;
 }

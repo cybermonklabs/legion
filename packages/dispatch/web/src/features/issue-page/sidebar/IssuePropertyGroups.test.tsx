@@ -12,7 +12,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { displayTree } from "../../../__tests__/display-trees";
-import { realClock } from "../../../__tests__/fake-clock";
+import { realClock, tick } from "../../../__tests__/fake-clock";
 import { nextFrame } from "../../../__tests__/frames";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
@@ -113,6 +113,7 @@ import { IssueWritesProvider, useIssueHeaderWrites } from "../useIssueHeaderWrit
 import { appClient, focusPastStaleness, restoreWindowFocus } from "../window-focus-fixture";
 import { IssuePropertyGroups } from "./IssuePropertyGroups";
 import { PROPERTY_GROUPS } from "./property-folds";
+import { RELATION_TITLES_WAIT_MS } from "./relation-titles";
 import { PARENT_ERROR_ID } from "./WhereItSitsGroup";
 
 const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
@@ -5458,6 +5459,99 @@ test("a stale approval of the primary document draws Approve of its latest versi
       "a request for the stale approval waiting on the reader took an approval control away"
     ).toEqual(["Approve v3", "Request changes"]);
   } finally {
+    unmount();
+    restore();
+  }
+});
+
+function gatedReview(relations: Pick<IssueDetails, "blocked_by" | "blocks" | "needs" | "parent">) {
+  const approval = {
+    at: "2026-09-10T00:00:00Z",
+    by: { id: "alice", kind: "user" as const },
+    carries_version: null,
+    latest_version: 3,
+    state: "stale",
+    version: 2,
+  };
+  return {
+    ...issue,
+    ...relations,
+    approval_gate: [
+      { approval: null, artifact_id: null, step: "criteria" },
+      { approval, artifact_id: specArtifact.id, step: "spec" },
+    ],
+    artifacts: [{ ...specArtifact, approval }],
+  } satisfies IssueDetails;
+}
+
+test("with no parent, no blocker and no blocked issue, Review draws its approval at once and reads no titles", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue(gatedReview({ blocked_by: [], blocks: [], needs: [], parent: null }));
+  const titles = spyOn(api, "getReferenceTargets").mockImplementation(
+    () => new Promise(() => undefined)
+  );
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+
+  try {
+    const steps = await screen.findByTestId(
+      "issue-details-approval-steps",
+      {},
+      { timeout: RELATION_TITLES_WAIT_MS / 3 }
+    );
+    expect(
+      within(steps).getAllByRole("button", { name: /^(Approve|Request changes)\b/ }).length,
+      "Review draws no Approve or Request changes"
+    ).toBe(2);
+    expect(
+      titles,
+      "Review waited on a read of titles the issue has none of"
+    ).not.toHaveBeenCalled();
+  } finally {
+    titles.mockRestore();
+    unmount();
+    restore();
+  }
+});
+
+test("while the titles of a blocker are out, Review draws its heading and no approval, and a read that hangs keeps Approve away no longer than the short wait", async () => {
+  jest.useFakeTimers();
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue(
+    gatedReview({ blocked_by: ["CORE-3"], blocks: [], needs: ["CORE-3"], parent: null })
+  );
+  const titles = spyOn(api, "getReferenceTargets").mockImplementation(
+    () => new Promise(() => undefined)
+  );
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+
+  try {
+    await tick(500, 50);
+    expect(titles, "Where it sits asked for no titles").toHaveBeenCalled();
+    expect(
+      groupFold("review"),
+      "Review's heading does not stand while the titles are out"
+    ).toBeTruthy();
+    expect(
+      screen.queryByTestId("issue-details-approval-steps"),
+      "Review drew its approval before the titles above it landed"
+    ).toBeNull();
+
+    await tick(RELATION_TITLES_WAIT_MS - 1_000, 50);
+    expect(
+      screen.queryByTestId("issue-details-approval-steps"),
+      "Review drew its approval before the short wait ended"
+    ).toBeNull();
+
+    await tick(1_000, 50);
+    expect(
+      within(screen.getByTestId("issue-details-approval-steps")).getAllByRole("button", {
+        name: /^(Approve|Request changes)\b/,
+      }).length,
+      "a title read that hangs kept Approve and Request changes away past the short wait"
+    ).toBe(2);
+  } finally {
+    realClock();
+    titles.mockRestore();
     unmount();
     restore();
   }
