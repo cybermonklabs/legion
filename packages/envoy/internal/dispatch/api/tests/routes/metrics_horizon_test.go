@@ -10,13 +10,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func awaitHorizonTick(t *testing.T, horizonClock *clocktest.Fake, start, at time.Time) {
 	t.Helper()
 	horizonClock.Set(at)
-	next := start.Add((at.Sub(start)/api.HorizonObserveEveryForTest + 1) * api.HorizonObserveEveryForTest)
+	next := start.Add((at.Sub(start)/platform.HorizonObserveEveryForTest + 1) * platform.HorizonObserveEveryForTest)
 	horizonClock.AwaitArmedAt(t, "the horizon's next observation, armed once the one before "+at.Format(time.TimeOnly)+" returned", next)
 }
 
@@ -35,13 +36,13 @@ func TestHorizonLagRisesWhileAnOlderWriterHoldsAndClears(t *testing.T) {
 	api.ServerBackgroundForTest(served).StartHorizonObserver()
 	lag := func() int64 {
 		t.Helper()
-		read, ok := gaugeOf(t, registry, api.HorizonLagSecondsForTest, "")
+		read, ok := gaugeOf(t, registry, platform.HorizonLagSecondsForTest, "")
 		if !ok {
-			t.Fatalf("the scrape holds no %s sample", api.HorizonLagSecondsForTest)
+			t.Fatalf("the scrape holds no %s sample", platform.HorizonLagSecondsForTest)
 		}
 		return read
 	}
-	horizonClock.AwaitArmedAt(t, "the horizon's first observation", start.Add(api.HorizonObserveEveryForTest))
+	horizonClock.AwaitArmedAt(t, "the horizon's first observation", start.Add(platform.HorizonObserveEveryForTest))
 	issue := testserver.CreatePlainIssue(t, handler, "TEST")
 	if read := lag(); read != 0 {
 		t.Fatalf("before any observation the lag reads %d, want 0", read)
@@ -49,7 +50,7 @@ func TestHorizonLagRisesWhileAnOlderWriterHoldsAndClears(t *testing.T) {
 
 	_, release := apitest.HoldEventInsert(t, database)
 	apitest.RenameIssue(t, handler, issue, "Renamed while an older event insert is open")
-	held := start.Add(api.HorizonObserveEveryForTest)
+	held := start.Add(platform.HorizonObserveEveryForTest)
 	awaitHorizonTick(t, horizonClock, start, held)
 	awaitHorizonTick(t, horizonClock, start, held.Add(11*time.Second))
 	if read := lag(); read <= 10 {
@@ -57,13 +58,13 @@ func TestHorizonLagRisesWhileAnOlderWriterHoldsAndClears(t *testing.T) {
 	}
 
 	release()
-	next := held.Add(11*time.Second + api.HorizonObserveEveryForTest)
+	next := held.Add(11*time.Second + platform.HorizonObserveEveryForTest)
 	awaitHorizonTick(t, horizonClock, start, next)
 	if read := lag(); read != 0 {
 		t.Fatalf("at the first observation after the insert committed the lag reads %d, want 0", read)
 	}
 	for tick := range 2 {
-		awaitHorizonTick(t, horizonClock, start, next.Add(time.Duration(tick+1)*api.HorizonObserveEveryForTest))
+		awaitHorizonTick(t, horizonClock, start, next.Add(time.Duration(tick+1)*platform.HorizonObserveEveryForTest))
 		if read := lag(); read != 0 {
 			t.Fatalf("at idle observation %d the lag reads %d, want 0", tick+1, read)
 		}

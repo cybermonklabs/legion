@@ -175,6 +175,8 @@ func TestTheGeneratedBuildersWriteTheSharedFixturesNames(t *testing.T) {
 		"dispatchDocumentSubject": func(args []string) string { return DispatchDocumentSubject(args[0], args[1], args[2]) },
 		"dispatchProjectSubject":  func(args []string) string { return DispatchProjectSubject(args[0], args[1]) },
 		"roleTopic":               func(args []string) string { return RoleTopic(args[0]) },
+		"keptRoleSubject":         func(args []string) string { return KeptRoleSubject(args[0]) },
+		"githubCIRepairSubject":   func(args []string) string { return GithubCIRepairSubject(args[0], args[1]) },
 		"githubFilter":            func(args []string) string { return GithubFilter(args[0]) },
 		"agentSubject":            func(args []string) string { return AgentSubject(args[0], args[1]) },
 		"legacyAgentSubject":      func(args []string) string { return LegacyAgentSubject(args[0]) },
@@ -442,6 +444,33 @@ func TestRepeatedWrappersReadAsOneAtTheSameCost(t *testing.T) {
 					t.Errorf("%q behind %d times %q takes %v allocations, more than %v", topic, wraps, wrapper, took, allowed)
 				}
 			}
+		}
+	}
+}
+
+func TestVisibilityEventFamilies(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		subject string
+		want    EventFamily
+	}{
+		{"notifications.github.acme.widgets.push", GithubEvents},
+		{"notifications.github._._.merge_state.ses_a.acme.widgets.7", GithubEvents},
+		{"notifications.slack.t1.c1.message", SlackEvents},
+		{"private.PRIV.notifications.slack.t1.c1.message", SlackEvents},
+		{"notifications.slack.", ChannelEvents},
+		{"notifications.team.standup", ChannelEvents},
+		{"notifications.ghostwispr.m1.ready", ChannelEvents},
+		{"notifications.whatsapp.p1.j1.message", OtherEvents},
+		{"notifications.unknown.event", OtherEvents},
+		{"notifications.agent.ses_a", OtherEvents},
+		{"notifications.dispatch.issue.INFRA.INFRA-1.issue.updated", OtherEvents},
+		{"notifications.githubish.acme.widgets", OtherEvents},
+		{"notifications.slackish.t1.c1", OtherEvents},
+		{"", OtherEvents},
+	} {
+		if got := VisibilityEventFamily(row.subject); got != row.want {
+			t.Errorf("subject %q has family %d, want %d", row.subject, got, row.want)
 		}
 	}
 }

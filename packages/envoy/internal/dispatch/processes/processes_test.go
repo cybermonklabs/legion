@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -973,6 +974,13 @@ func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 	setInterval(t, &LiveWindow, 24*time.Hour)
 	setInterval(t, &HeartbeatInterval, 6*time.Hour)
 	database := storetest.Open(t)
+	settings := []string{"K0", "K1"}
+	registrations := make([]*storetest.RunningStatements, len(settings))
+	stores := make([]*store.Store, len(settings))
+	for i := range settings {
+		registrations[i] = registrationStatements()
+		stores[i] = storetest.TracedStore(t, database, registrations[i])
+	}
 	gate, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("open the transaction holding the registry: %v", err)
@@ -984,10 +992,14 @@ func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 
 	fake := newAdmissionClock()
 	pending := make(chan registered, 2)
-	for _, setting := range []string{"K0", "K1"} {
-		startRegister(t, database, fake, "c1", setting, pending)
+	for i, setting := range settings {
+		startRegister(t, stores[i], fake, "c1", setting, pending)
 	}
-	storetest.WaitForLockWaiters(t, gate, 2)
+	for _, registration := range registrations {
+		if _, got, early := storetest.WaitForRunningQueuedBehind(t, gate, registration, pending); early {
+			t.Fatalf("a registration returned (%v) before both queued behind the held registry", got.err)
+		}
+	}
 	if err := gate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the registry: %v", err)
 	}
@@ -1020,6 +1032,13 @@ func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 	if got := liveAt(t, database, heartbeatAt(t, database, admitted.ID)); !slices.Equal(got, []string{admitted.ID}) {
 		t.Errorf("live as of the admitted process's last beat = %v, want the one registration accepted, %s, alone", got, admitted.ID)
 	}
+}
+
+func registrationStatements() *storetest.RunningStatements {
+	return storetest.NewRunningStatementsWhere(func(sql string, args []any) bool {
+		takesRegistryLock := strings.Contains(sql, "pg_advisory_xact_lock") && len(args) == 1 && args[0] == advisorystore.ProcessRegistryKey
+		return takesRegistryLock || strings.Contains(sql, "server_processes")
+	})
 }
 
 // A process killed without deregistering leaves a row that counts as live until LiveWindow after
@@ -1176,7 +1195,7 @@ func underRegistryLock(t *testing.T, database *store.Store, change func(tx pgx.T
 		t.Fatalf("open the transaction holding the registry's lock: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(context.Background(), `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if _, err := tx.Exec(context.Background(), `select pg_advisory_xact_lock($1)`, advisorystore.ProcessRegistryKey); err != nil {
 		t.Fatalf("take the registry's lock: %v", err)
 	}
 	change(tx)
@@ -1185,7 +1204,7 @@ func underRegistryLock(t *testing.T, database *store.Store, change func(tx pgx.T
 	}
 }
 
-// holdsRegistryLock reads whether backend pid holds the registry's lock (registryLock), on
+// holdsRegistryLock reads whether backend pid holds the registry's lock (LockRegistry), on
 // database's own connection, which no link carries. It takes no *testing.T, since it runs on the
 // goroutine of a rollback a storetest.StatementGate holds. A lock on one bigint key shows its high
 // half as classid and its low half as objid, with objsubid 1.
@@ -1196,7 +1215,7 @@ func holdsRegistryLock(database *store.Store, pid uint32) (bool, error) {
 			select from pg_locks
 			 where pid = $1 and locktype = 'advisory' and granted and objsubid = 1
 			   and database = (select oid from pg_database where datname = current_database())
-			   and ((classid::bigint << 32) | objid::bigint) = $2)`, int64(pid), registryLock).Scan(&locked)
+			   and ((classid::bigint << 32) | objid::bigint) = $2)`, int64(pid), advisorystore.ProcessRegistryKey).Scan(&locked)
 	return locked, err
 }
 
@@ -1765,6 +1784,20 @@ func TestNarrowingKeywordVersionsNamesTheLiveProcessesOfThisBuild(t *testing.T) 
 	}
 }
 
+func liveGoingRunShape(ctx context.Context, tx pgx.Tx) (int, error) {
+	if err := LockRegistry(ctx, tx); err != nil {
+		return 0, fmt.Errorf("lock the live run capability: %w", err)
+	}
+	var shape int
+	if err := tx.QueryRow(ctx, `
+		select coalesce(max(going_run_shape), 0) from server_processes
+		where heartbeat_at > clock_timestamp() - make_interval(secs => $1)
+	`, LiveWindow.Seconds()).Scan(&shape); err != nil {
+		return 0, fmt.Errorf("read the live run capability: %w", err)
+	}
+	return shape, nil
+}
+
 func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1776,7 +1809,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
-		got, err := LiveGoingRunShape(ctx, tx)
+		got, err := liveGoingRunShape(ctx, tx)
 		if err != nil || got != want {
 			t.Fatalf("live run shape = %d, %v, want %d", got, err, want)
 		}
@@ -1815,7 +1848,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock($1)`, advisorystore.ProcessRegistryKey); err != nil {
 		t.Fatal(err)
 	}
 	instance := Instance{SigningKeys: keys, GoingRunShape: newer + 1}
@@ -1837,10 +1870,10 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 	}
 	read := make(chan readResult, 1)
 	go func() {
-		got, err := LiveGoingRunShape(ctx, recovery)
+		got, err := liveGoingRunShape(ctx, recovery)
 		read <- readResult{got, err}
 	}()
-	if result, returned := storetest.WaitForQueuedBehind(t, gate, recovery.Conn().PgConn().PID(), read); returned {
+	if result, returned := storetest.WaitForQueuedBehind(t, gate, store.BackendPID(recovery), read); returned {
 		t.Fatalf("capability read returned before registration released the gate: %+v", result)
 	}
 	if err := gate.Commit(ctx); err != nil {
@@ -1884,7 +1917,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = decision.Rollback(context.Background()) })
-	if got, err := LiveGoingRunShape(ctx, decision); err != nil || got != instance.GoingRunShape {
+	if got, err := liveGoingRunShape(ctx, decision); err != nil || got != instance.GoingRunShape {
 		t.Fatalf("shape without the lapsed process = %d, %v", got, err)
 	}
 	held, err := registration.pool.Acquire(ctx)

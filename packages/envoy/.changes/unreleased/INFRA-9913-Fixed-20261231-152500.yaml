@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  With `ENVOY_LISTENER_SOURCE_CHECK` on, a role message now arrives where another program first stored a
+  copy under the id that the listener uses. That holds for a send to a live holder, for a message kept for
+  the next holder, and for its hand-over. The listener stores the message under another id. It goes past a
+  copy with a forged source, with another key, on another subject or with no message in it, past an agent's
+  copy under a key of Dispatch's, and past one with other words under a daemon's outbox key.
+
+  Before, the listener took some of these copies for the message, which then never arrived. Behind the
+  others it answered each try of a send to a live holder with `503`, and Dispatch held back the later events
+  of that issue. A readable copy under the same key still ends a message whose key is a session's own or a
+  daemon notice's.
+time: 2026-12-31T15:25:00Z
+custom:
+  Issue: INFRA-9913

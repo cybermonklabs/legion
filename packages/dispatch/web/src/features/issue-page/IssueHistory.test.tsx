@@ -38,14 +38,17 @@ import {
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { requestsNaming, titleLookupsStarted } from "../../__tests__/requests-naming";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
+import { type EventPages, useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
+import { handoffsQuery } from "../../api/queries";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
-import { refreshQueries } from "../../api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
   Comment,
@@ -505,6 +508,11 @@ test("the line of a mention's delivery links its session only if the delivery fo
 
 const FOLLOWING = "default /issues/CORE-1/messages";
 
+interface DrawnHistory {
+  queryClient: QueryClient;
+  unmount: () => void;
+}
+
 function drawHistory(
   item: string | undefined,
   {
@@ -512,6 +520,7 @@ function drawHistory(
     cached,
     container,
     details,
+    eventFeed = false,
     published,
     visitMark = 99999,
     writer,
@@ -520,14 +529,12 @@ function drawHistory(
     cached?: { key: QueryKey; rows: unknown };
     container?: HTMLElement;
     details?: HeldDetails;
+    eventFeed?: boolean;
     published?: PublishedReferences;
     visitMark?: number;
     writer?: HeldWriter;
   } = {}
-): {
-  queryClient: QueryClient;
-  unmount: () => void;
-} {
+): DrawnHistory {
   const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -565,12 +572,18 @@ function drawHistory(
   const { unmount } = render(
     <MemoryRouter initialEntries={at === undefined ? undefined : [at]}>
       <QueryClientProvider client={queryClient}>
+        {eventFeed ? <HistoryEventFeed /> : null}
         {details === undefined ? written : <ShellDetails held={details}>{written}</ShellDetails>}
       </QueryClientProvider>
     </MemoryRouter>,
     container === undefined ? {} : { container }
   );
   return { queryClient, unmount };
+}
+
+function HistoryEventFeed(): null {
+  useEventFeed();
+  return null;
 }
 
 interface HeldWriter {
@@ -1430,6 +1443,96 @@ test("Show more pressed by keyboard keeps the focus while its page is read, then
   }
 });
 
+test("Show more is held while the page its press asked for is read, then takes a press again", async () => {
+  const firstPage = pageOf(PAGE_SIZE + 1, 600);
+  const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));
+  const older = Promise.withResolvers<DispatchEvent[]>();
+  const { olderReads, restore: restoreReads } = stubHistoryReads(async (_key, options) =>
+    options?.before === undefined ? [...firstPage] : older.promise
+  );
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory(undefined).unmount;
+    const more = await screen.findByRole("button", { name: SHOW_MORE });
+    expect(more.getAttribute("aria-disabled"), "Show more is held with no read out").toBeNull();
+    await userEvent.click(more);
+    await waitFor(() => expect(olderReads()).toBe(1));
+    expect(more.textContent).toBe(ANSWER_LINES.loading_older);
+    expect(more.getAttribute("aria-disabled"), "Show more is not held while its page is read").toBe(
+      "true"
+    );
+
+    await userEvent.click(more);
+    act(() => more.focus());
+    await userEvent.keyboard("{Enter}");
+    expect(olderReads(), "a press on the held Show more sent a second read").toBe(1);
+
+    await act(async () => older.resolve([...secondPage]));
+    await waitFor(() => expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE));
+    expect(more.getAttribute("aria-disabled"), "Show more stayed held once its page landed").toBe(
+      null
+    );
+
+    await userEvent.click(more);
+    await waitFor(() =>
+      expect(drawnEntries(), "Show more took no press once its page had landed").toHaveLength(
+        3 * PAGE_SIZE
+      )
+    );
+  } finally {
+    older.resolve([]);
+    unmount?.();
+    restoreReads();
+  }
+});
+
+test("Show more pressed while the history reads that page for the address's turn draws the entries it held once the page is in", async () => {
+  const firstPage = pageOf(3 * PAGE_SIZE, 600);
+  const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));
+  const older = Promise.withResolvers<DispatchEvent[]>();
+  const oldest = Promise.withResolvers<DispatchEvent[]>();
+  const { olderReads, restore: restoreReads } = stubHistoryReads(
+    async (_key, options) => {
+      if (options?.before === undefined) return [...firstPage];
+      return options.before > 400 ? older.promise : oldest.promise;
+    },
+    { messages: [agentMessage("m-old", 5000)] }
+  );
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory("m-old").unmount;
+    const more = await screen.findByRole("button", { name: SHOW_MORE });
+    await waitFor(() => expect(olderReads()).toBe(1));
+    await userEvent.click(more);
+    expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE);
+    expect(more.textContent, "Show more hides its count before it is pressed").toBe(
+      showMoreName(`${PAGE_SIZE}+`)
+    );
+    expect(more.getAttribute("aria-disabled"), "Show more takes no press").toBeNull();
+
+    await userEvent.click(more);
+    expect(more.textContent).toBe(ANSWER_LINES.loading_older);
+    expect(more.getAttribute("aria-disabled")).toBe("true");
+    expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE);
+
+    await act(async () => older.resolve([...secondPage]));
+    await waitFor(() =>
+      expect(drawnEntries(), "the press drew nothing once the page was in").toHaveLength(
+        3 * PAGE_SIZE
+      )
+    );
+    expect(drawnEntries().at(-1)?.getAttribute("data-event-seq")).toBe("541");
+    expect(more.getAttribute("aria-disabled"), "Show more stayed held").toBeNull();
+  } finally {
+    older.resolve([]);
+    oldest.resolve([]);
+    unmount?.();
+    restoreReads();
+  }
+});
+
 test("Show more whose page lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const firstPage = pageOf(PAGE_SIZE + 1, 600);
   const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));
@@ -1773,7 +1876,8 @@ function installDetailsLayout(
 
 async function drawFortyFiveIn(
   heightOf: (row: Element) => number,
-  scrollTop: number
+  scrollTop: number,
+  heldFromStart = true
 ): Promise<{ box: HTMLElement; more: HTMLElement; restore: () => void }> {
   const { restore: restoreReads } = stubHistoryReads(
     Array.from({ length: 45 }, (_, index) => claimAgo(45 - index, index + 1))
@@ -1781,7 +1885,9 @@ async function drawFortyFiveIn(
   const box = document.body.appendChild(document.createElement("div"));
   box.style.overflowY = "auto";
   const restoreLayout = installDetailsLayout(box, heightOf);
-  const { unmount } = drawHistory(undefined, { container: box });
+  const stage = document.createElement("div");
+  if (heldFromStart) box.append(stage);
+  const { unmount } = drawHistory(undefined, { container: stage });
   const restore = () => {
     unmount();
     restoreLayout();
@@ -1789,7 +1895,8 @@ async function drawFortyFiveIn(
     restoreReads();
   };
   try {
-    const more = await screen.findByRole("button", { name: SHOW_MORE });
+    const more = await within(stage).findByRole("button", { name: SHOW_MORE });
+    if (!heldFromStart) box.append(stage);
     expect(drawnEntries()).toHaveLength(PAGE_SIZE);
     box.scrollTop = scrollTop;
     return { box, more, restore };
@@ -1803,7 +1910,7 @@ const TALL_ENTRY = "event:26";
 
 const TALL_HEIGHT = 560;
 
-async function pressedToFoot(): Promise<{
+async function pressedToFoot(heldFromStart = true): Promise<{
   box: HTMLElement;
   entry: string;
   focused: HTMLElement;
@@ -1820,7 +1927,8 @@ async function pressedToFoot(): Promise<{
   try {
     const drawn = await drawFortyFiveIn(
       (row) => heights.get(row.getAttribute("data-history-entry") ?? "") ?? ROW_HEIGHT,
-      LIST_TOP + (PAGE_SIZE - 1) * ROW_HEIGHT - 40
+      LIST_TOP + (PAGE_SIZE - 1) * ROW_HEIGHT - 40,
+      heldFromStart
     );
     undraw = drawn.restore;
     const { box, more } = drawn;
@@ -1837,7 +1945,7 @@ async function pressedToFoot(): Promise<{
     }
     expect(
       focused.getBoundingClientRect().bottom,
-      "the press did not bring the focused control into Details' view by its foot, so the case proves nothing"
+      "the press did not bring the focused control into Details' view by its foot"
     ).toBe(VIEW_HEIGHT);
     return {
       box,
@@ -1854,6 +1962,16 @@ async function pressedToFoot(): Promise<{
     throw error;
   }
 }
+
+test("a keyboard press of Show more brings the entry it focuses into Details' view when the history was drawn before Details held it", async () => {
+  const { focused, restore } = await pressedToFoot(false);
+
+  try {
+    expect(focused.getBoundingClientRect().bottom).toBe(VIEW_HEIGHT);
+  } finally {
+    restore();
+  }
+});
 
 // If this test fails because it is brittle, delete it.
 test("after a wheel of the reader's over Details, the control a keyboard press of Show more focused grows below the view's foot and Details does not follow it", async () => {
@@ -3169,6 +3287,43 @@ describe("the history is the issue's one timeline", () => {
     }
   });
 
+  test("T1b: a run's agent links to its recorded session as Steps does, and a session named . or .. or one the reader cannot open stays plain text and is never requested", async () => {
+    const { restore: restoreReads } = stubHistoryReads([claim(1)]);
+    stepsRead().mockResolvedValue({
+      ...stepsOf([
+        stepRecord({ id: "recorded", session: "omp:recorded" }),
+        stepRecord({ attempt: 2, id: "dot", session: "." }),
+        stepRecord({ attempt: 3, id: "dots", session: ".." }),
+        stepRecord({ attempt: 4, id: "unavailable", session: "omp:missing" }),
+      ]),
+      conversation_sessions: ["omp:recorded"],
+    });
+    const agent = (id: string) => {
+      const field = runEntry(id).querySelector<HTMLElement>('[data-step-field="agent"] dd');
+      if (field === null) throw new Error(`run ${id} draws no agent`);
+      return field;
+    };
+    const fetches = spyOn(globalThis, "fetch");
+    let unmount: (() => void) | undefined;
+    try {
+      unmount = drawHistory(undefined).unmount;
+      await waitFor(() => expect(drawnRuns()).toHaveLength(4));
+      expect(
+        within(agent("recorded")).getByRole("link", { name: "legion-core-core-1-implementer" })
+      ).toHaveAttribute("href", "/agents/omp%3Arecorded/live");
+      for (const id of ["dot", "dots", "unavailable"]) {
+        expect(within(agent(id)).queryByRole("link"), `the agent of run ${id}`).toBeNull();
+        expect(agent(id).textContent).toBe("legion-core-core-1-implementer");
+      }
+      await titleLookupsStarted();
+      expect(requestsNaming(fetches.mock.calls, "omp:missing")).toEqual([]);
+    } finally {
+      unmount?.();
+      fetches.mockRestore();
+      restoreReads();
+    }
+  });
+
   test("T2: the handoff a run reports is drawn open in its entry", async () => {
     const { restore: restoreReads } = stubHistoryReads([claim(1)]);
     stepsRead().mockResolvedValue(
@@ -3224,19 +3379,28 @@ describe("the history is the issue's one timeline", () => {
     }
   });
 
-  test("T2b: a handoff the daemon wrote for a step names the step's session after the daemon", async () => {
+  test("T2b: a handoff links its recorded session only when the issue's Steps answer allows it, and never requests the other", async () => {
     const { restore: restoreReads } = stubHistoryReads([claim(1)]);
-    stepsRead().mockResolvedValue(stepsOf([]));
+    stepsRead().mockResolvedValue({
+      ...stepsOf([]),
+      conversation_sessions: ["fedcba9876543210"],
+    });
     handoffsRead().mockResolvedValue([
       {
         ...listedHandoff("by-daemon", 60),
         author: { id: "legion-daemon:LEG", kind: "session", proven: true },
         step_session: "fedcba9876543210",
       },
+      {
+        ...listedHandoff("missing-step", 45),
+        author: { id: "legion-daemon:LEG", kind: "session", proven: true },
+        step_session: "omp:missing-handoff",
+      },
       listedHandoff("by-session", 30, 2),
     ]);
     const near = installIntersectionObserver();
     const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue({ bodies: [], left: [] });
+    const fetches = spyOn(globalThis, "fetch");
     let unmount: (() => void) | undefined;
     try {
       unmount = drawHistory(undefined).unmount;
@@ -3249,8 +3413,13 @@ describe("the history is the issue's one timeline", () => {
       );
       expect(step, "the daemon's handoff names no step session").not.toBeNull();
       expect(step?.textContent?.startsWith(`${CONTROL_LABELS.handoff_for_step} `)).toBe(true);
-      expect(step?.querySelector("[data-agent-name]")).not.toBeNull();
+      expect(step?.querySelector("a")).toHaveAttribute("href", "/agents/fedcba9876543210/live");
       expect(daemon?.querySelectorAll("[data-agent-name]")).toHaveLength(2);
+      const missing = document.querySelector('[data-handoff-step-session="omp:missing-handoff"]');
+      expect(missing?.querySelector("a")).toBeNull();
+      expect(missing).toHaveTextContent("omp:missing-handoff");
+      await titleLookupsStarted();
+      expect(requestsNaming(fetches.mock.calls, "omp:missing-handoff")).toEqual([]);
       expect(
         document
           .querySelector('[data-handoff-line="by-session"]')
@@ -3261,8 +3430,137 @@ describe("the history is the issue's one timeline", () => {
       unmount?.();
       near.restore();
       bodies.mockRestore();
+      fetches.mockRestore();
       restoreReads();
     }
+  });
+
+  test("an access revocation removes private handoff identities from open History and its event cache", async () => {
+    await onFakeClock(async () => {
+      setSystemTime(NOON);
+      const project = "PRIV";
+      const step = "omp:private-handoff-step";
+      const author = {
+        id: "private-handoff-author",
+        kind: "session",
+        origin: { session_title: "Private handoff author" },
+        project,
+      } as const;
+      const direct = { ...listedHandoff("direct", 10), author };
+      const daemon = {
+        ...listedHandoff("daemon", 20),
+        author: { id: "legion-daemon:CORE", kind: "session", proven: true } as const,
+      };
+      const recorded: DispatchEvent = {
+        ...claim(2),
+        actor: author,
+        payload: { handoff_id: direct.id, phase: direct.phase, version: direct.version },
+        project: "CORE",
+        type: "handoff.recorded",
+      };
+      const publicEvent = claim(1);
+      const hidden = { id: "dispatch", kind: "system" } as const;
+      const freshHandoffs = Promise.withResolvers<HandoffSummary[]>();
+      const freshEvents = Promise.withResolvers<DispatchEvent[]>();
+      let revoked = false;
+      handoffsRead().mockImplementation(async () =>
+        revoked ? freshHandoffs.promise : [direct, { ...daemon, step_session: step }]
+      );
+      stepsRead().mockImplementation(async () => ({
+        ...stepsOf([]),
+        conversation_sessions: revoked ? [] : [step],
+      }));
+      const { restore: restoreReads } = stubHistoryReads(async (_key, options) => {
+        if (options?.after !== undefined) return [];
+        return revoked ? freshEvents.promise : [recorded, publicEvent];
+      });
+      const sockets = installFakeLiveSockets();
+      const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue({ bodies: [], left: [] });
+      let drawn: DrawnHistory | undefined;
+      try {
+        drawn = drawHistory(undefined, { eventFeed: true });
+        const client = drawn.queryClient;
+        const identities = () => ({
+          authorIsDrawn: screen.queryByText(author.origin.session_title) !== null,
+          stepIsDrawn: document.querySelector(`[data-handoff-step-session="${step}"]`) !== null,
+          authorIsInEventLog:
+            client
+              .getQueryData<EventPages>(HISTORY_LOG)
+              ?.pages.some((page) => page.some((event) => event.actor.id === author.id)) === true,
+          identityIsInHandoffs:
+            client
+              .getQueryData<HandoffSummary[]>(handoffsQuery(KEY).queryKey)
+              ?.some((row) => row.author.id === author.id || row.step_session === step) === true,
+        });
+        await tick(25, 5);
+        expect(identities()).toEqual({
+          authorIsDrawn: true,
+          stepIsDrawn: true,
+          authorIsInEventLog: true,
+          identityIsInHandoffs: true,
+        });
+        expect(document.querySelector(`[data-handoff-step-session="${step}"] a`)).toHaveAttribute(
+          "href",
+          "/agents/omp%3Aprivate-handoff-step/live"
+        );
+
+        const socket = sockets.latest();
+        act(() => socket.open());
+        const { sub } = socket.subscribed("events");
+        const accessChanged: DispatchEvent = {
+          actor: { id: "alice", kind: "user" },
+          created_at: recorded.created_at,
+          id: 3,
+          issue_key: null,
+          notify: false,
+          payload: { change: "person_removed", project, visibility: "private" },
+          project,
+          seq: 0,
+          type: "project.access_changed",
+        };
+        revoked = true;
+        act(() => {
+          socket.receive({ replay_complete: true, since: "2", sub, type: "events_start" });
+          socket.receive({ event: accessChanged, id: "3", sub, type: "event" });
+        });
+        await tick(1);
+        const duringRefresh = identities();
+
+        await tick(MIN_REFETCH_INTERVAL_MS + 200);
+        await act(async () => {
+          freshHandoffs.resolve([{ ...direct, author: hidden }, daemon]);
+          freshEvents.resolve([{ ...recorded, actor: hidden }, publicEvent]);
+        });
+        await tick(1);
+        const concealed = {
+          authorIsDrawn: false,
+          stepIsDrawn: false,
+          authorIsInEventLog: false,
+          identityIsInHandoffs: false,
+        };
+        expect({ duringRefresh, afterRefresh: identities() }).toEqual({
+          duringRefresh: concealed,
+          afterRefresh: concealed,
+        });
+        expect(handoffEntryOf(direct.id)).toHaveTextContent("recorded the implement handoff");
+        expect(handoffEntryOf(daemon.id)).toHaveTextContent("recorded the implement handoff");
+        expect(
+          client
+            .getQueryData<EventPages>(HISTORY_LOG)
+            ?.pages.flat()
+            .map((event) => event.actor.id)
+        ).toEqual(["dispatch", publicEvent.actor.id]);
+      } finally {
+        if (drawn !== undefined) {
+          drawn.unmount();
+          liveSocketFor(drawn.queryClient).close();
+          drawn.queryClient.clear();
+        }
+        sockets.restore();
+        bodies.mockRestore();
+        restoreReads();
+      }
+    });
   });
 
   test("T3: runs that did not read: the failure line with Retry, and every other entry stays", async () => {

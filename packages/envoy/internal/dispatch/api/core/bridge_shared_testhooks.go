@@ -16,6 +16,7 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -39,7 +41,7 @@ const AdviceBoundForTest = adviceBound
 
 const AgentTokenUseForTest = agentTokenUse
 
-const SessionUseBeginForTest = sessionUseBegin
+const SessionUseBeginForTest = "begin isolation level read committed; " + sessionUseSettings
 
 type AmbiguousIDErrorForTest = ambiguousIDError
 
@@ -52,14 +54,11 @@ func ApiRouteColumnsForTest(v *ApiRoute) bool { return v.Columns }
 var ApiRouteDecodedForTest = ApiRoute.Decoded
 
 type ApiRouteFieldsForTest struct {
-	ApproveApprovalAsks bool
-	ApproveStates       []string
-	Delegation          DelegationWriteForAPI
-	Successor           Successor
-	Version             ApiVersion
-	Columns             bool
-	Ref                 RouteRef
-	RouteRow            RouteRow
+	Successor Successor
+	Version   ApiVersion
+	Columns   bool
+	Ref       RouteRef
+	RouteRow  RouteRow
 }
 
 type ApiRouteForTest = ApiRoute
@@ -122,7 +121,11 @@ const AuthServiceTokenForTest = authServiceToken
 
 const AuthSharedTokenForTest = authSharedToken
 
+func AuthTimeCredentialForTest(v *AuthTime) authCredential { return v.credential }
+
 type AuthTimeForTest = AuthTime
+
+type AuthTimeKeyForTest = AuthTimeKey
 
 func AuthTimeMuForTest(v *AuthTime) *sync.Mutex { return &v.mu }
 
@@ -131,6 +134,8 @@ func AuthTimeObservedForTest(v *AuthTime) bool { return v.observed }
 var AuthTimeOfForTest = AuthTimeOf
 
 func AuthTimeOpenForTest(v *AuthTime) int { return v.open }
+
+func AuthTimeSpentForTest(v *AuthTime) time.Duration { return v.spent }
 
 type AuthorityRuleForTest = AuthorityRuleForAPI
 
@@ -182,7 +187,7 @@ func CallerKindFactsRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.
 
 func CallerKindFactsRefusesUnlistedForTest(v *CallerKindFacts) bool { return v.RefusesUnlisted }
 
-type CallerKindForTest = callerKind
+type CallerKindForTest = CallerKind
 
 const CallerFenceRaiserForTest = CallerFenceRaiserForAPI
 
@@ -304,8 +309,6 @@ const CloseOutcomeClosedForTest = closeOutcomeClosed
 
 const CloseOutcomeRefusedForTest = closeOutcomeRefused
 
-var CollectDeclaredMembersForTest = collectDeclaredMembers
-
 type CommentInputForTest = CommentInput
 
 type CommentReadForTest = CommentRead
@@ -384,17 +387,13 @@ func DeliveryFreshnessHeardLastReconcileAtForTest(v *deliveryFreshnessHeard) *ti
 	return v.lastReconcileAt
 }
 
-func DeliveryFreshnessHeardUnfetchableForTest(v *deliveryFreshnessHeard) int { return v.unfetchable }
-
-func DeliveryHubBackoffForTest(v *DeliveryHub) *func(attempt int) time.Duration { return &v.backoff }
+func DeliveryFreshnessHeardUnfetchableForTest(v *deliveryFreshnessHeard) int {
+	return v.unfetchable.count
+}
 
 var DeliveryHubCatchUpNowForTest = (*DeliveryHub).catchUpNow
 
 func DeliveryHubClockForTest(v *DeliveryHub) *HubClock { return &v.Clock }
-
-func DeliveryHubDialForTest(v *DeliveryHub) *func(ctx context.Context) (*pgx.Conn, error) {
-	return &v.Dial
-}
 
 type DeliveryHubForTest = DeliveryHub
 
@@ -412,7 +411,7 @@ func DeliveryHubNoteViewForTest(v *deliveryHubNote) string { return v.view }
 
 func DeliveryHubNoteWhatForTest(v *deliveryHubNote) string { return v.what }
 
-func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.observe }
+func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.hooks.observe }
 
 func DeliveryHubWaitFuncForTest(v *DeliveryHub) func() { return v.Wait }
 
@@ -486,6 +485,8 @@ type DeliveryWriteForTest = DeliveryWrite
 var DepsCiEvidenceForTest = Deps.CiEvidence
 
 var DerefForTest = Deref
+
+var DetachedFromForTest = DetachedFrom
 
 var DocumentOwnerForTest = DocumentOwner
 
@@ -570,17 +571,27 @@ type HeldRequestKeyFieldsForTest struct {
 
 func HubGenerationChangeForTest(v *hubGeneration) *delivery.ChangeCursor { return &v.change }
 
-func HubGenerationConnectedForTest(v *hubGeneration) chan struct{} { return v.connected }
-
 func HubGenerationFreshForTest(v *hubGeneration) deliveryFreshnessHeard { return v.fresh }
+
+func HubGenerationInboxForTest(v *hubGeneration) *hubInbox { return v.inbox }
 
 func HubGenerationP0ForTest(v *hubGeneration) map[string]struct{} { return v.p0 }
 
 func HubGenerationViewsForTest(v *hubGeneration) map[string]*deliveryView { return v.views }
 
-func HubGenerationWakeChangesForTest(v *hubGeneration) chan struct{} { return v.wakeChanges }
+func HubHeardChangesForTest(v *hubHeard) *bool { return &v.changes }
 
-func HubGenerationWakeFreshnessForTest(v *hubGeneration) chan struct{} { return v.wakeFreshness }
+func HubHeardConnectedForTest(v *hubHeard) bool { return v.connected }
+
+func HubHeardErrorFreeRowForTest(v *hubHeard) bool { return v.errorFreeRow != nil }
+
+func HubHeardEventsForTest(v *hubHeard) *bool { return &v.events }
+
+func HubHeardFreshnessRowForTest(v *hubHeard) bool { return v.freshnessRow }
+
+func HubInboxHeardForTest(v *hubInbox) *hubHeard { return &v.heard }
+
+func HubInboxMuForTest(v *hubInbox) *sync.Mutex { return &v.mu }
 
 type HubTimerForTest = HubTimer
 
@@ -757,6 +768,8 @@ const MaxJSONRequestBytesForTest = MaxJSONRequestBytes
 
 const MaxNewArtifactKeyBytesForTest = MaxNewArtifactKeyBytes
 
+const MaxNewArtifactNameBytesForTest = MaxNewArtifactNameBytes
+
 const MeaningEveryProjectForTest = meaningEveryProject
 
 const MeaningOneProjectForTest = meaningOneProject
@@ -778,8 +791,6 @@ type MountFieldsForTest struct {
 	Version ApiVersion
 }
 
-type MyReviewsReadForTest = MyReviewsRead
-
 func NamedTargetDocumentForTest(v *NamedTarget) string { return v.Document }
 
 var NatsExitWaitArmForTest = (*NatsExitWait).Arm
@@ -789,7 +800,7 @@ var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
 
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
-	return &ApiRoute{ApproveApprovalAsks: f.ApproveApprovalAsks, ApproveStates: f.ApproveStates, Delegation: f.Delegation, Successor: f.Successor, Version: f.Version, Columns: f.Columns, Ref: f.Ref, RouteRow: f.RouteRow}
+	return &ApiRoute{Successor: f.Successor, Version: f.Version, Columns: f.Columns, Ref: f.Ref, RouteRow: f.RouteRow}
 }
 
 func NewCheckStateHeadForTest(f CheckStateHeadFieldsForTest) *CheckStateHead {
@@ -899,7 +910,7 @@ func NewRuleStepForTest(f RuleStepFieldsForTest) *RuleStep {
 }
 
 func NewSearchParametersForTest(f SearchParametersFieldsForTest) *SearchParameters {
-	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who}
+	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, lists: f.Lists, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who, wideRows: f.WideRows}
 }
 
 func NewSpecFormDocumentForTest(f SpecFormDocumentFieldsForTest) *specFormDocument {
@@ -948,9 +959,15 @@ const OptionIncludeChildrenForTest = OptionIncludeChildren
 
 const OptionUnlinkChildrenForTest = OptionUnlinkChildren
 
-var OutsideProjectScopeErrorForTest = OutsideProjectScopeError
+func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
+	return OutsideProjectScopeError(TiedTo(covers))
+}
 
-var OwnerEventForTest = Owner.Event
+func OwnerEventForTest(own Owner, eventType string, actor model.Actor, payload any) model.Event {
+	event := own.Event(actor)
+	event.Type, event.Payload = eventType, payload
+	return event
+}
 
 type OwnerForTest = Owner
 
@@ -1058,6 +1075,8 @@ const ProjectPathSessionForTest = ProjectPathSessionForAPI
 const ProjectPrivacyAckPatternForTest = ProjectPrivacyAckPattern
 
 const ProjectPrivacyStatePatternForTest = ProjectPrivacyStatePattern
+
+const PullRequestIssuesSQLForTest = pullRequestIssuesSQL
 
 type QueryerForTest = Queryer
 
@@ -1203,8 +1222,6 @@ func RosterCacheTimeoutForTest(v *RosterCache) *time.Duration { return &v.timeou
 
 func RosterCacheTtlForTest(v *RosterCache) *time.Duration { return &v.Ttl }
 
-var RouteDeclBodyLimitForTest = RouteDecl.BodyLimitForAPI
-
 type RouteDeclForTest = RouteDecl
 
 var RouteNameForTest = RouteName
@@ -1298,11 +1315,7 @@ const SearchBM25IndexForTest = searchBM25Index
 
 var SearchBM25KindIndexForTest = searchBM25KindIndex
 
-var SearchBM25KindNameIndexForTest = searchBM25KindNameIndex
-
 const SearchBM25NameIndexForTest = searchBM25NameIndex
-
-var SearchBM25NamedForTest = searchBM25Named
 
 const SearchBM25NarrowForTest = searchBM25Narrow
 
@@ -1334,6 +1347,8 @@ const SearchFusionKForTest = searchFusionK
 
 var SearchIndexedKindsForTest = SearchIndexedKinds
 
+var SearchKeyFormsForTest = searchKeyForms
+
 var SearchKeywordRankForTest = searchKeywordRank
 
 var SearchKeywordScanForTest = &searchKeywordScan
@@ -1342,7 +1357,11 @@ var SearchKindsCandidateKindsForTest = SearchKinds.candidateKinds
 
 type SearchKindsForTest = SearchKinds
 
-var SearchKindsStatementsForTest = SearchKinds.statements
+func SearchKindsStatementsForTest(kinds SearchKinds) *searchStatements {
+	return kinds.statements(searchKindLists)
+}
+
+var SearchKindsStatementsOfForTest = SearchKinds.statements
 
 const SearchMeaningFloorForTest = searchMeaningFloor
 
@@ -1356,15 +1375,24 @@ const SearchMeaningSeenParamForTest = searchMeaningSeenParam
 
 var SearchParametersBm25CountForTest = SearchParameters.bm25Count
 
-var SearchParametersBm25ReadForTest = SearchParameters.bm25Read
+func SearchParametersBm25ReadForTest(p SearchParameters, path searchBM25Path) (read string, names bool) {
+	parts := searchWordsAlone
+	if p.Engine != nil {
+		parts = p.Engine.parts()
+	}
+	return p.bm25Read(path, parts)
+}
 
 func SearchParametersBuiltinForTest(v *SearchParameters) *bool { return &v.builtin }
 
-var SearchParametersCountScanForTest = SearchParameters.countScan
+func SearchParametersCountScanForTest(parameters SearchParameters) (set, reset []string) {
+	return parameters.countScan("")
+}
 
 type SearchParametersFieldsForTest struct {
 	Author         string
 	KeywordsOnly   bool
+	Lists          searchKeywordLists
 	Kinds          SearchKinds
 	Limit          int
 	MissingIndexes store.SearchIndexSet
@@ -1381,10 +1409,15 @@ type SearchParametersFieldsForTest struct {
 	Until          *time.Time
 	Versions       *store.TextVersions
 	Viewer         model.Viewer
+	WideRows       int
 	Who            model.Actor
 }
 
 type SearchParametersForTest = SearchParameters
+
+func SearchParametersListsForTest(v *SearchParameters) *searchKeywordLists { return &v.lists }
+
+func SearchParametersWideRowsForTest(v *SearchParameters) *int { return &v.wideRows }
 
 func SearchParametersKindsForTest(v *SearchParameters) *SearchKinds { return &v.Kinds }
 
@@ -1441,6 +1474,7 @@ type ServerFieldsForTest struct {
 	DeploysRefusal         string
 	Deps                   Deps
 	Lifetime               context.Context
+	ServerQuestionsState   ServerQuestionsStateFieldsForTest
 	ServerSearchState      ServerSearchStateFieldsForTest
 	Telemetry              *telemetry.Reader
 }
@@ -1493,6 +1527,8 @@ type SpecFormResultFieldsForTest struct {
 }
 
 var SpecFormResultRefusalForTest = specFormResult.refusal
+
+func SpecFormRootsForTest(v *SpecForm) []string { return v.Roots }
 
 var SpecFormSpecFormOfForTest = SpecForm.SpecFormOf
 
@@ -1610,3 +1646,41 @@ type WriteRecipientFieldsForTest = writeRecipientFields
 var ErrSearchOutOfTimeForTest = errSearchOutOfTime
 
 var AdmitCallerForTest = AdmitCaller
+
+// What the tests of several subjects borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var AppendTaskNoticeMessagesForTest = AppendTaskNoticeMessages
+
+type IssueWorkflowSnapshotForTest = IssueWorkflowSnapshot
+
+var LegionRoleTokenOfForTest = LegionRoleTokenOf
+
+type LensKindSourceReadForTest = lensKindSourceRead
+
+func NewSweepCutoffForTest(f SweepCutoffFieldsForTest) *SweepCutoff {
+	return &SweepCutoff{At: f.At, Clock: f.Clock}
+}
+
+func NewTaskNoticeMessageForTest(f TaskNoticeMessageFieldsForTest) *TaskNoticeMessage {
+	return &TaskNoticeMessage{Body: f.Body, Session: f.Session}
+}
+
+const OwnedPodSessionsStatementForTest = ownedPodSessionsStatement
+
+const RequestKeyAgentTokenForTest = requestKeyAgentToken
+
+type SweepCutoffFieldsForTest struct {
+	At    time.Time
+	Clock clock.Clock
+}
+
+type TaskNoticeMessageFieldsForTest struct {
+	Body    string
+	Session string
+}
+
+type TaskNoticeMessageForTest = TaskNoticeMessage
+
+// Ref is the reference of the declaration the route was mounted from.
+func (r Route) Ref() RouteRef { return r.Route.Ref }

@@ -2,7 +2,7 @@ detail-acme-5768.json is Dispatch's answer to the detail read of an issue that l
 requests (GET /api/v1/issues/<KEY>): ACME-5768, whose external_links name
 https://github.com/acme/widgets/pull/5481, in the issue's own repository, and
 https://github.com/acme/deploy/pull/6990, in another.
-TestTheClientReadsTheLinksOfAnIssueFromItsDetail (links_test.go) serves it as the answer to the first read HTTPClient.IssueRow makes, GET /api/v2/issues/<KEY>?exclude=artifacts, which answers the same value for each field the client decodes (testdata/issue-row/README).
+TestTheClientReadsTheLinksOfAnIssueFromItsDetail (links_test.go) serves it as the answer to the read HTTPClient.IssueRow makes, GET /api/v2/issues/<KEY>?exclude=artifacts, which answers the same value for each field the client decodes.
 The daemon's boot reads the links of each running issue through that read (intake.DetailLinks).
 
 It is real: the answer of one GET, read on 2026-11-27 with the deployment's Dispatch token, <KEY> being the issue's key in that deployment:

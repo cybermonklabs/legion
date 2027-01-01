@@ -178,6 +178,29 @@ test("the history leaves out every event of a row the outline draws, and a docum
   expect(kept).toEqual(["issue.closed", "issue.claimed", "issue.updated"]);
 });
 
+test("the history draws no line for a row that stands for an event its reader may not see", () => {
+  seq = 0;
+  const events = [
+    event("issue.claimed", "2026-11-15T09:00:00Z", {}),
+    event("event.withheld", "2026-11-15T09:01:00Z", {}),
+  ];
+  const kept = flat(
+    buildHistory({
+      artifacts: [],
+      asks: [],
+      blocks: new Map(),
+      comments: [],
+      events,
+      ...NO_RUNS_READ,
+      lastReadSeq: 0,
+      messages: [],
+      today: "2026-11-15",
+    })
+  ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));
+
+  expect(kept).toEqual(["issue.claimed"]);
+});
+
 test("the history leaves out a check's state at a head, as it leaves out the check's results", () => {
   seq = 0;
   const events = [

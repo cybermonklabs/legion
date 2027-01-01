@@ -367,7 +367,6 @@
 ["TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline"]	300
 ["TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues"]	300
 ["TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply"]	300
-["TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending"]	300
 ["TestDocumentEditExtendsTableAfterCellAnchor"]	300
 ["TestDocumentEditInsertsParagraphAfterTableContainingCellAnchor"]	300
 ["TestDocumentEditMapsMissingAndAmbiguousTargets"]	300
@@ -570,9 +569,6 @@
 ["TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits"]	300
 ["TestTheMarkingTriggersRunWithAnEmptySearchPath"]	300
 ["TestThePersonChangesTheAnswerTheirAgentMadeAndEveryReaderStillSeesThem"]	300
-["TestTheRelaysFirstStartDoesNotReadTheWholeEventLog"]	300
-["TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBootIsOpen"]	300
-["TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen"]	300
 ["TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn"]	300
 ["TestTheSessionsAnswersListCarriesTheActOfAnAnswerMadeForThePerson"]	300
 ["TestTheStopAnswersOnlyAfterTheWithdrawalCommits"]	300

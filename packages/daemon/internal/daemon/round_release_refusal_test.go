@@ -26,8 +26,8 @@ func TestARoundReplacementRefusedByProjectReleaseForgetsItsRecordAndTellsNoLateR
 		if records := rig.replacementRecords(); records != 0 {
 			t.Fatalf("the store holds %d pod_replacements record(s) after ErrProjectReleased, want none", records)
 		}
-		if notices := rig.notices(); len(notices) != 0 {
-			t.Fatalf("the controller was told %+v of a replacement the project release refused, want no late-round notice", notices)
+		if notices := rig.stallNotices(); len(notices) != 0 {
+			t.Fatalf("the issue's architect was told %+v of a replacement the project release refused, want no late-round notice", notices)
 		}
 		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 			if c := rig.claimOf(role); c.UpdateRound != podUpdateRound {
@@ -52,8 +52,8 @@ func TestARoundReplacementRefusedByProjectReleaseForgetsItsRecordAndTellsNoLateR
 		if records := rig.replacementRecords(); records != 0 {
 			t.Fatalf("the store holds %d pod_replacements record(s) after ErrProjectReleased by issue, want none", records)
 		}
-		if notices := rig.notices(); len(notices) != 0 {
-			t.Fatalf("the controller was told %+v of a by-issue replacement the project release refused, want no late-round notice", notices)
+		if notices := rig.stallNotices(); len(notices) != 0 {
+			t.Fatalf("the issue's architect was told %+v of a by-issue replacement the project release refused, want no late-round notice", notices)
 		}
 		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
 			t.Fatalf("the implementer records round %q after ErrProjectReleased by issue, want the round still open", c.UpdateRound)

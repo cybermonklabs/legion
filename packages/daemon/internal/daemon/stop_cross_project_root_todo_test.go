@@ -125,7 +125,7 @@ func newXPRig(t *testing.T, shape xpShape) *xpRig {
 	w := &workflowRuntime{pool: pool, bootStore: openOutboxStore(t, pool), records: records, admission: admission, engine: engine,
 		handlers: handlers, repositories: repos, defaultBranches: branches, dispatch: board, dispatchProject: "LEGION", projectID: "legion",
 		bootID: "cross-project-root", log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, board, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, board, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func (r *xpRig) read(hint intake.IssueHint) {
 	case <-time.After(time.Minute):
 		r.t.Fatalf("the issue worker did not finish its read of %s within a minute", hint.Issue)
 	}
-	(&gcRig{t: r.t, queue: r.queue}).settle()
+	r.settle()
 }
 
 func (r *xpRig) pass() {

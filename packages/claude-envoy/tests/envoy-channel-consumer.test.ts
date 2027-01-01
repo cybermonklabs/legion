@@ -615,7 +615,8 @@ async function openWaiting(input: {
   const claude = modSession({
     link: {
       connected: () => true,
-      request: async (_, args) => {
+      request: async (_, args, requestOptions) => {
+        requestOptions?.taken?.(0)
         const { message } = args as ModCallArguments["session.message"]
         const uuid = `row-${written.push(args)}`
         if (written.length === 1) await input.firstAnswer
@@ -1454,13 +1455,13 @@ function btwFrame(label: string): { readonly raw: string; readonly id: string } 
   }
 }
 
-test("a late BTW is passed over and answered done, and the frame after it is shown", async (optionsOn) => {
+it("without records, a late BTW is passed over and answered done, and the frame after it is shown", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1486,13 +1487,13 @@ test("a late BTW is passed over and answered done, and the frame after it is sho
   }
 })
 
-test("a BTW the session failed to take is passed over when an ack-floor restart counts it 1 again", async (optionsOn) => {
+it("without records, a BTW the session failed to take is passed over when an ack-floor restart counts it 1 again", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1535,13 +1536,13 @@ test("a BTW the session failed to take is passed over when an ack-floor restart 
   }
 })
 
-test("a passed-over BTW that a later ack-floor restart counts 1 again is not run", async (optionsOn) => {
+it("without records, a passed-over BTW that a later ack-floor restart counts 1 again is not run", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1570,13 +1571,13 @@ test("a passed-over BTW that a later ack-floor restart counts 1 again is not run
   }
 })
 
-test("a BTW passed over as delivered twice is not run when a restart counts it 1", async (optionsOn) => {
+it("without records, a BTW passed over as delivered twice is not run when a restart counts it 1", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
   const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
   const session = await startChannelSession(
-    optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsWithoutRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
       notifier: notifier.notifier,
       client,
@@ -1612,6 +1613,54 @@ test("a BTW passed over as delivered twice is not run when a restart counts it 1
     await session.shutdown()
   }
 })
+
+it.each([
+  ["a late BTW", 2, "taken"],
+  ["a BTW that the session failed to take", 1, "refused"],
+] as const)(
+  "with records, %s shows as one card, also when a restart counts it 1 again",
+  async (_, delivered, first) => {
+    const directory = scratchState()
+    const nats = new FakeNats()
+    const notifier = heldNotifier()
+    const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+    const session = await startChannelSession(
+      optionsWithRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+        connection: nats,
+        notifier: notifier.notifier,
+        client,
+      }),
+    )
+    try {
+      const btw = btwFrame("shown")
+      const storedAt = new Date().toISOString()
+      const frame = { subject: DIRECT, seq: 3, raw: btw.raw, storedAt }
+      nats.emitRelay(SESSION, { ...frame, reply: "_INBOX.btw", delivered })
+      await waitFor(async () => notifier.written.length === 1, "the BTW's card")
+      if (first === "taken") notifier.pending[0]?.resolve()
+      else notifier.pending[0]?.reject(new Error("the session could not take the BTW"))
+      expect(await nats.settled("_INBOX.btw")).toBe(first === "taken" ? "done" : "nak")
+
+      nats.emitRelay(SESSION, { ...frame, reply: "_INBOX.restarted", delivered: 1 })
+      if (first === "refused") {
+        await waitFor(async () => notifier.written.length === 2, "the BTW's card again")
+        notifier.pending[1]?.resolve()
+      }
+      expect(await nats.settled("_INBOX.restarted")).toBe("done")
+      const shown = notifier.written.length
+
+      nats.emitRelay(SESSION, { ...frame, reply: "_INBOX.again", delivered: 1 })
+      const after = peerMessage("after-the-card")
+      nats.emitRelay(SESSION, { subject: DIRECT, seq: 4, raw: after.raw, reply: "_INBOX.after" })
+      await waitFor(async () => notifier.written.length > shown, "the frame after the BTW")
+      expect(notifier.written.slice(shown).map(({ eventId }) => eventId)).toEqual([after.id])
+      expect(await nats.settled("_INBOX.again")).toBe("done")
+    } finally {
+      for (const write of notifier.pending) write.resolve()
+      await session.shutdown()
+    }
+  },
+)
 
 test("holds exactly its relay subject after registration, and no other subscription", async (optionsOn) => {
   const directory = scratchState()
@@ -1754,16 +1803,17 @@ test("a gap the registration reports is told once, through the notice path", asy
   }
 })
 
+const refusal = (reason: string) =>
+  new EnvoyApiError({
+    method: "POST",
+    url: "http://127.0.0.1:4000/v1/interests/subscribe",
+    status: 503,
+    responseBody: JSON.stringify({ error: "refused", reason }),
+  })
+const withhold = (outage: InboundUnavailable) => outage.refused(refusal("repositories_unknown"))
+const refuse = (outage: InboundUnavailable) => outage.refused(refusal("no_grant"))
+
 it("GitHub topics withheld before or after a deeper outage are told as followed again once beside its end, in each such outage, and an outage without them tells only its own end", () => {
-  const refusal = (reason: string) =>
-    new EnvoyApiError({
-      method: "POST",
-      url: "http://127.0.0.1:4000/v1/interests/subscribe",
-      status: 503,
-      responseBody: JSON.stringify({ error: "refused", reason }),
-    })
-  const withhold = (outage: InboundUnavailable) => outage.refused(refusal("repositories_unknown"))
-  const refuse = (outage: InboundUnavailable) => outage.refused(refusal("no_grant"))
   for (const [failures, unavailable, restored] of [
     [
       [withhold, refuse],
@@ -1792,5 +1842,41 @@ it("GitHub topics withheld before or after a deeper outage are told as followed 
     refuse(outage)
     outage.accepted()
     expect(told.splice(0)).toEqual(["refused", "refused ended"])
+
+    for (const failure of failures) failure(outage)
+    expect(told.splice(0)).toEqual([...unavailable])
+    outage.sessionChanged()
+    outage.accepted()
+    expect(told.splice(0)).toEqual([])
+
+    for (const failure of failures) failure(outage)
+    expect(told.splice(0)).toEqual([...unavailable])
+    outage.sessionChanged()
+    refuse(outage)
+    outage.accepted()
+    expect(told.splice(0)).toEqual(["refused", "refused ended"])
   }
+})
+
+it("an outage of the listener has one number, which a deeper refusal and its end keep, and the next outage and the next session have another", () => {
+  let clock = 0
+  const told: string[] = []
+  const outage = inboundUnavailableWithTopics(({ kind }, began) => told.push(`${kind} ${began}`), {
+    now: () => clock,
+    restored: ({ kind }, began) => told.push(`${kind} ${began} ended`),
+  })
+  const steps = [withhold, refuse, () => outage.accepted(), refuse, () => outage.sessionChanged()]
+  for (const step of [...steps, refuse, () => outage.accepted()]) {
+    clock += 1
+    step(outage)
+  }
+  expect(told).toEqual([
+    "github_withheld 1",
+    "refused 1",
+    "refused 1 ended",
+    "github_withheld 1 ended",
+    "refused 4",
+    "refused 6",
+    "refused 6 ended",
+  ])
 })

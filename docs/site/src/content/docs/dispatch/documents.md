@@ -5,11 +5,11 @@ sidebar:
   order: 3
 ---
 
-Every issue has one main document, its **spec**, on the Spec tab. An issue can hold other documents
-too, listed on its Artifacts tab, and a project can hold documents that belong to no single issue,
-on the project's Documents tab. All of them work the same way.
+Every issue has one main document, its **spec**, in the Spec view of its Conversation tab. An issue
+can hold other documents too, listed on its Artifacts tab, and a project can hold documents that
+belong to no single issue, on the project's Documents tab. All of them work the same way.
 
-![An issue's Spec tab, with the document in the middle and comment threads in the margin](/legion/media/dispatch/issue-spec.png)
+![An issue's Spec view, with the document in the middle and comment threads in the margin](/legion/media/dispatch/issue-spec.png)
 
 ## Editing
 
@@ -17,11 +17,15 @@ A document is live: you and everyone else with it open edit the same text at the
 see each other's changes as they happen. There is no save button. Dispatch saves what you type as
 you go.
 
-A dot at the end of the tab row shows the document's connection: connecting, connected, offline,
-or failed. Point at it to read which. A document left open stays connected while nobody types in
-it: the page renews its presence every 15 to 18 seconds and Dispatch answers each renewal (a page
-that can only read gets an empty answer, since it cannot change who is shown present), so neither
-the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
+A dot at the end of the row of view buttons shows the document's connection: connecting,
+connected, offline, or failed. Point at it to read which. A document left open stays connected
+while nobody types in it: the page renews its presence every 15 to 18 seconds and Dispatch answers
+each renewal (a page that can only read gets an empty answer, since it cannot change who is shown
+present), so neither the page nor a proxy in front of Dispatch takes the quiet connection for a
+dead one.
+
+If a document stops taking text while you type, as when its connection closes or Dispatch is updated, the keys you press do nothing, and a line at the cursor says why.
+When the document takes text again, the cursor and the selection are back where they were, unless you have clicked or moved elsewhere; if their place is gone, the line asks you to click into the text.
 
 A list item in a priority description can start with a heading, also a heading that holds a line
 break. When Dispatch saves the description, the heading stays in its item.
@@ -50,7 +54,6 @@ If the item above ends in a sublist of the same kind, `Tab` adds the moved items
 If no item can move, the text, caret and focus stay in place.
 Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
-In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
 
 In the document editor, Redo of a list key restores the caret to where the key left it.
 This applies to `Tab`, `Shift+Tab`, `Enter` in an item, and `Backspace` at its start in bullet, numbered and task lists.
@@ -66,17 +69,22 @@ A standard `- ` marker adds two spaces.
 Tab stops are four columns apart.
 One undo restores the text before one indent or outdent.
 
-To leave a list with the keyboard, press `Control+M`, then immediately `Tab` or `Shift+Tab`.
+In a document that takes text, `Tab` and `Shift+Tab` never leave the text.
+In a table they move to the next or the previous cell.
+Where they can move no item and no cell, nothing changes, and a line names the way out for a few seconds.
+This holds on a document's page, in an issue's Conversation row and in a priority description.
+
+To leave the text with the keyboard, press `Control+M`, then immediately `Tab` or `Shift+Tab`.
 Use the Control key on a Mac too, not Command.
 Another key or leaving the box cancels that exit.
 The keyboard shortcuts list (`?`) names these list keys under **Writing**.
-Outside a list, both keys move focus as before.
+In a document that you can only read, and outside a list in a writing box, `Tab` and `Shift+Tab` move the focus.
 The existing send and close keys do not change.
 
 ## Versions
 
 When the text settles, about two seconds after a change, Dispatch records a new version. The
-controls at the end of the Spec tab row work with them:
+controls at the end of the Spec view's row of view buttons work with them:
 
 - **Version** picks a version to read. An older version is read-only.
 - **Name version** records the current text as a version and asks **What changed?** for a short
@@ -119,12 +127,14 @@ version** for the one you want. Then choose **Upload** under the message, pick t
 
 **With commands,** also for a spec, whose slug is `spec` and whose file name is `spec.md`:
 
-1. List the versions, and save the one you choose:
+1. Find the document's id, list its newest 200 versions, newest first, and save the one you choose:
 
    ```bash
-   dispatch api --path /api/v1/issues/<KEY>/artifacts/<slug> |
-     jq -c '.versions | map([.number, .created_at, .size])'
-   dispatch api --path /api/v1/issues/<KEY>/artifacts/<slug>/versions/<N> |
+   dispatch api --path '/api/v2/issues/<KEY>/artifacts?slug=<slug>' |
+     jq -r '.items[] | select(.slug == "<slug>").id'
+   dispatch api --path '/api/v2/artifacts/<id>/versions?sort=-number&limit=200' |
+     jq -c '.items | map([.number, .created_at, .size])'
+   dispatch api --path /api/v2/artifacts/<id>/versions/<N> |
      jq -rj .markdown > last-good.md
    ```
 
@@ -212,9 +222,14 @@ and that the exact effect shows only against the live document. An entry whose e
 shows that text as **Position unknown**, with **Copy text**. Where the entry's edits fit the
 document and add to it, the entry also offers **Apply to this document**: your browser saves the
 edits again as edits of the document as it is now, and sends them. **Discard** removes
-that entry alone. **Discard** and **Apply to this document** are the only ways an entry goes;
+that entry alone. **Discard** and **Apply to this document** are the only ways a saved entry goes;
 signing in or out removes none. A document whose page you have open shows the same line beside its
 connection.
+
+An entry can hold a copy of the whole document as it was before a rebuild. It says so, and it offers
+no **Apply to this document**, since that would add the old text beside the new: copy only what is
+missing. Where your browser could not save an edit, its entry says that only this tab holds it, and
+closing or reloading the tab loses it.
 
 Edits saved while you were signed in show only to you, also when Dispatch does not let you read
 their document. Edits saved by an older version of Dispatch name no person, so they show to whoever
@@ -262,13 +277,18 @@ under **Closed**.
 A picture you paste or drop into the composer of a comment or a reply shows inline, and any other file is attached.
 A picture that Markdown names on another site does not show, since the browser loads pictures from Dispatch alone: paste or upload it instead.
 A picture inside a link, such as a README badge, keeps its link, also where the picture itself does not show.
-A document stores a new picture without the link around it for now, and keeps the link of each picture that it holds with one.
+But where a change fits into the document only without the links around its pictures, Dispatch stores the change and takes all of those links out.
 
 ### Suggestions
 
 A suggestion shows the text it would remove and the text it would add. A person decides it:
 
 - **Accept suggestion** applies the change to the document.
+  Dispatch refuses it where somebody has written other words between the suggestion's words, where the suggestion's text stands in several places, or where it has no place in the text any more.
+  Reject it then, or make the suggestion again.
+  Dispatch also refuses an accept that would remove a picture, a footnote reference, HTML, a divider or a block without text between the words.
+  If an earlier accept removed one, choose the version from before that accept under **Version**, select what is missing and copy it, then paste it into the current document.
+  If no version holds it, insert it again.
 - **Reject suggestion** closes it and leaves the text as it was.
 
 Anyone can propose a suggestion, with **Suggest** or through an agent's tools. Only a person can
@@ -295,12 +315,12 @@ If a later automatic refinement fails, the first rewrite stays in place.
 To edit an ask block's options, click into its question. The option list appears for that block,
 and folds away again when you click elsewhere.
 
-When a document has open ask blocks, a link under the tab row, such as **2 open decisions**, jumps
+When a document has open ask blocks, a link above its text, such as **2 open decisions**, jumps
 to the next one.
 
 A decision an agent made is a `decision` block in the spec's `## Decisions` part. It asks nothing.
-The issue's Decisions tab lists it for your review
-([Issues and projects](/legion/dispatch/issues-and-projects/#the-tabs)).
+The issue's Decisions view lists it for your review
+([Issues and projects](/legion/dispatch/issues-and-projects/#the-views-of-the-conversation)).
 
 ## Approvals
 
@@ -317,20 +337,28 @@ with the approval state:
 
 Choose the chip to see the review history. Beside it:
 
-- **Approve** approves the latest version. When the approved version is out of date, the button
-  names the latest one, for example **Approve v13**.
-- **Request changes** asks you for a reason, which goes back to the agent.
+- **Approve** names the version your page shows. When the approved version is out of date, the
+  button says which one that is, for example **Approve v13**.
+- **Request changes** names that version too. It asks you for a reason, which goes back to the agent.
 
-The request also reaches your Inbox as an **Approval requested** card. Answering either one is the
+If a new version is saved before Dispatch gets your review, Dispatch records nothing. The page says
+so, and the review stays in **Pending changes** with the reason you wrote, until you review the
+document again beside its title or choose **Discard**. Read the new version, then choose **Approve**
+or **Request changes** again. The same holds for a **Retry** of a review that Dispatch did not
+confirm. When a request covers several documents, this check is for the document whose header you
+used.
+
+On the page of an old version both buttons are unavailable. Open the current version to review it.
+
+The request also reaches your Inbox as an **Approval request** card. Answering either one is the
 same review. When you approved an earlier version of the document, the card puts
 `Approved at version N on <date> by <who>.` under the question, with a **Show diff** control that
 shows what changed between that version and the one you are asked to approve, with every ask
 block left out of both, so you read what changed outside the questions you already answered; the
 agent's summary names it in a sentence.
 
-An approval stands at the version it names. Except for a parent architect's approval, Dispatch
-carries it forward to a later version when that version restores the approved text or when every
-change since that version is one of these:
+An approval stands at the version it names. Dispatch carries it forward to a later version when
+that version restores the approved text or when every change since that version is one of these:
 
 - An answer to an ask block that version holds, or the block's resolve or decline, whoever gave it.
   Such a change writes one version, which changes only the block's `state`, who answered and when,
@@ -341,18 +369,27 @@ change since that version is one of these:
   `## Decisions` part.
 - A check block that gains the mark `subject`, the mark `program`, or both, only where its block at
   that version lacked each mark gained, while keeping every mark that block held.
+- The `run` of a check block that version holds, which says how the check is run, such as the name
+  of the test it runs. Its words, `negative_control`, `when`, `serves`, `surface` and every other
+  attribute stay what was approved, and a check added or removed is no such change.
+- Prose outside the blocks, such as queue instructions, moved to another place with its words
+  unchanged. Prose added, removed or reworded is no such change.
+
+A parent architect's approval carries forward only over the last two: a changed `run` or moved
+prose. Editing only execution instructions needs no new approval.
 
 Dispatch then records an approval in the approver's name at the new version, with a reason that
 begins `Carried forward from the approval of version`. The chip reads `Approved` at that version,
 and the review history shows it carried, so nobody asks anyone to approve again what was only
-decided or marked. An answer carries an approval that already stands; it never approves a document
-nobody approved. After a carry, the approval stands at the version it was carried to, and the next
-version is compared with that one: a check can gain one mark in an edit and the other in a later
-edit, carrying the approval each time.
+decided, marked or moved, or how a check runs. An answer carries an approval that already stands;
+it never approves a document nobody approved. After a carry, the approval stands at the version it
+was carried to, and the next version is compared with that one: a check can gain one mark in an
+edit and the other in a later edit, carrying the approval each time.
 Any other change leaves the document `changed since`, and the next request shows you the diff:
 other text, a mark a block already held changed or removed, a check's words or other attributes
-changed beside its marks, an ask block added or removed, a decided ask block whose question or
-options were changed, or a request for changes newer than the approval.
+changed beside its marks and its `run`, prose added, removed or reworded, an ask block added or
+removed, a decided ask block whose question or options were changed, or a request for changes newer
+than the approval.
 
 When the architect adds an ask block to a document you approved, that version leaves the document
 `changed since`. Your own answer to that block, given in the browser or under a credential with the
@@ -371,7 +408,8 @@ Give the child's issue key and the current version of its spec, its test plan (V
 Use `dispatch parent-approve --help` for the maps that link child requirements and checks to approved parent blocks.
 
 Dispatch records the parent issue, the architect, and the exact approved versions in review
-history. A newer draft does not inherit this approval. The standing approval read excludes
+history. A newer draft does not inherit this approval, except over a changed `run` or moved prose
+(above). The standing approval read excludes
 a review from a former parent.
 Work outside the approved scope, removal of approved work, and weaker checks need a person's approval.
 A person must also approve changes to term definitions in the child's spec or Verification.
@@ -386,8 +424,9 @@ The architect can use `dispatch request-approval` to ask the person to approve t
 ## Block links
 
 Every paragraph, list, and other block in a document has a stable link. Put your cursor in a
-block and choose **Copy link to block** in the Spec tab row. The link ends in `#b-` and the block's
-id. Opening it scrolls to that block and highlights it briefly. Dispatch gives each block its id.
+block and choose **Copy link to block** in the Spec view's row of view buttons. The link ends in
+`#b-` and the block's id. Opening it scrolls to that block and highlights it briefly. Dispatch
+gives each block its id.
 Markdown an agent writes can name one as `{#id}`. Dispatch stores an id of any length, but a block
 whose id is longer than 256 bytes is left out of the links between documents: text that links it
 is no link, and nothing lists what cites it. A block link names its block only while the

@@ -18,21 +18,26 @@ import {
   createIssue,
   createMessage,
   createProject,
+  declineAsk,
   deleteComment,
   getComment,
   getIssueEvents,
   getMyState,
   listMyReplies,
+  patchIssue,
   putIssueState,
   replyToCommentDelivery,
   resolveAsk,
   resolveComment,
 } from "./api";
+import { apiPath } from "./api-path";
+import { expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
 import { threadCard } from "./editor";
 import {
   control,
   controlRow,
   displayChoice,
+  listTrigger,
   openDisplayMenu,
   openFilterPanel,
   rowControls,
@@ -40,6 +45,8 @@ import {
 } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
 import { nextFrames } from "./frames";
+import { untilRoutesSeeRequests } from "./held-press";
+import { firstWordPlace, openCardMore } from "./inbox-pane";
 import {
   asSession,
   OTHER_SESSION,
@@ -47,11 +54,20 @@ import {
   sessionActor,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { expectView } from "./issue-views";
 import { sql } from "./psql";
 import { refPicker } from "./ref-picker";
 import { sqlLiteral } from "./seed";
+import { settledValue } from "./settled";
 import { expect, test } from "./test";
-import { expectNothingLater, expectQueriesSettled, watchLoad } from "./traffic";
+import { touchDrag } from "./touch";
+import {
+  expectLoadSettled,
+  expectNothingLater,
+  expectQueriesSettled,
+  watchLoad,
+  watchTraffic,
+} from "./traffic";
 import { asUser } from "./users";
 
 const ISSUE_TITLE = "Mirror catch-up after a restart";
@@ -231,10 +247,7 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
     await page.setViewportSize({ height: 900, width: 1440 });
 
     await page.goto(buildIssuePath({ key: seeded.key, kind: "conversation" }));
-    await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    );
+    await expectView(page, "All");
     await expect(threadsTab(page)).toHaveCount(0);
     await page.goto(buildIssuePath({ key: seeded.key, kind: "threads" }));
     await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
@@ -267,7 +280,13 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
     await expect(pane(page).getByText(/^Its own clock, one per mirror\./)).toBeVisible();
     await expect(pane(page).getByText("Release bot").first()).toBeVisible();
     await expect(pane(page)).not.toContainText(`on ${seeded.key}`);
-    await expect(pane(page).getByRole("link", { name: "Open page" })).toBeVisible();
+    const more = await openCardMore(pane(page));
+    await expect(
+      more.getByRole("menuitem", { exact: true, name: "Open page" }),
+      "Open page in the thread's More menu"
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(more).toBeHidden();
     await expect(pane(page).getByRole("link", { name: new RegExp(ISSUE_TITLE) })).toHaveCount(0);
     const box = pane(page).getByRole("textbox", { name: "Reply" });
     await box.fill(
@@ -693,8 +712,7 @@ const AFTER_LOAD_MS = 15_000;
 
 const SHELL_POLL = "/api/v1/credential-requests";
 
-// SLOW(>=2s): it seeds 101 threads and an ask, and runs the page's clock until it starts no request,
-// then 15 s more.
+// SLOW(>=2s): it seeds 101 threads and an ask, and runs the page's clock until it starts no request, then 15 s more.
 test("a first load of the Threads tab reads one page of each kind of thread, no older page and no list of every ask, in at most 40 requests and 2 MB of JSON, and starts nothing later", async ({
   browser,
 }, testInfo) => {
@@ -1602,7 +1620,6 @@ test("Shift+S that folds the focused filter chip away moves the focus to +1 more
   }
 });
 
-/** What a reader of a list's bar cannot read: words cut short, and controls that lie over each other. */
 async function barFaults(bar: Locator): Promise<string[]> {
   return bar.evaluate((row) => {
     const nameOf = (each: Element) =>
@@ -1658,6 +1675,47 @@ test("with the sidebar open, +1 more in the Threads tab's bar is whole and clear
       await picture(page, testInfo, `threads-bar-${width}.png`);
       expect.soft(await barFaults(bar), `the bar at ${width} px`).toEqual([]);
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds twenty threads and loads their Threads tab.
+test("by touch, a swipe on the list shuts More with View open in it, gives More the focus, and leaves the list where the swipe took it", async ({
+  browser,
+}) => {
+  const { key } = await seedMirrors(20);
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 844, width: 390 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto(threadsAt(key));
+    await showRows(page, 20);
+    const view = await openDisplayMenu(page);
+    const menu = page.getByRole("menu", { exact: true, name: "More" });
+    await expect(menu).toBeVisible();
+    const scroller = page.locator("[data-issue-threads-scroller]");
+    const scrolled = () => scroller.evaluate((element) => element.scrollTop);
+    expect(await scrolled(), "SETUP: the list starts at its top").toBe(0);
+
+    const [list, more, shown] = await Promise.all([
+      scroller.boundingBox(),
+      menu.boundingBox(),
+      view.boundingBox(),
+    ]);
+    if (list === null || more === null || shown === null) {
+      throw new Error("SETUP: the list or an open menu has no box");
+    }
+    const beside = Math.min(more.x, shown.x);
+    expect(beside - list.x, "SETUP: the list shows beside the open menus").toBeGreaterThan(16);
+    const x = (list.x + beside) / 2;
+    await touchDrag(page, { x, y: 780 }, { x, y: 480 }, 0);
+    await expect(menu).toHaveCount(0);
+    await expect(view).toHaveCount(0);
+    await expect(control(controlRow(page), CONTROL.moreMenu)).toBeFocused();
+    expect(await settledValue("the list's place after the swipe", scrolled)).toBeGreaterThan(0);
   } finally {
     await alice.close();
   }
@@ -1736,6 +1794,33 @@ async function rowKeys(page: Page): Promise<(string | null)[]> {
 
 function openedHandoff(page: Page, id: string): Locator {
   return pane(page).locator(`[data-issue-threads-handoff="${id}"]`);
+}
+
+async function expectHandoffScrolls(page: Page, id: string, where: string): Promise<void> {
+  const size = page.viewportSize();
+  if (size === null) throw new Error("the page has no viewport to shorten");
+  await page.setViewportSize({ ...size, height: 420 });
+  const opened = openedHandoff(page, id);
+  const scroller = pane(page).getByTestId("inbox-pane-scroller");
+  await expect(scroller, `one scroller holds the handoff ${where}`).toHaveCount(1);
+  await expect(scroller.locator(`[data-issue-threads-handoff="${id}"]`)).toHaveCount(1);
+  const strip = page.locator("[data-inbox-reading-bar]");
+  if ((await strip.count()) > 0) {
+    const [bar, heading] = await Promise.all([
+      strip.boundingBox(),
+      opened.getByRole("heading").first().boundingBox(),
+    ]);
+    expect(
+      heading?.y ?? 0,
+      `the handoff's title stands under the strip ${where}`
+    ).toBeGreaterThanOrEqual((bar?.y ?? 0) + (bar?.height ?? 0));
+  }
+  const last = opened.locator("[data-handoff-field]").last();
+  await expect(last, `the last field starts below the fold ${where}`).not.toBeInViewport();
+  await scroller.evaluate((box) => box.scrollTo({ behavior: "instant", top: box.scrollHeight }));
+  await expect(last, `the last field scrolls into view ${where}`).toBeInViewport();
+  await scroller.evaluate((box) => box.scrollTo({ behavior: "instant", top: 0 }));
+  await page.setViewportSize(size);
 }
 
 async function expectRecord(page: Page, key: string, record: string | undefined): Promise<void> {
@@ -1817,6 +1902,7 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
     );
     await picture(page, testInfo, "threads-handoff-1440.png");
     expect((await fit(page)).sideways, "sideways scroll at 1440 px").toBe(false);
+    await expectHandoffScrolls(page, seeded.second, "at 1440 px");
 
     await page.reload();
     await expect(
@@ -1874,10 +1960,13 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
       await expect(
         opened.getByRole("heading", { name: "Implement handoff, version 2" })
       ).toBeVisible();
-      await expect(page.locator("[data-inbox-reading-title]")).toContainText(ISSUE_TITLE);
+      await expect(page.locator("[data-inbox-reading-title] a")).toHaveAccessibleName(
+        `${seeded.key} ${ISSUE_TITLE}`
+      );
       await expectFillsWindow(page, width);
       expect((await fit(page)).sideways, `sideways scroll at ${width} px`).toBe(false);
       await picture(page, testInfo, `threads-handoff-${width}.png`);
+      await expectHandoffScrolls(page, seeded.second, `at ${width} px`);
 
       await page.getByRole("button", { name: "Next item" }).click();
       await expectRecord(page, seeded.key, seeded.agents);
@@ -1897,6 +1986,57 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
         .poll(() => rowKeys(page), `the rows after Back at ${width} px`)
         .toEqual(agentKeys);
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it waits out the retries of a refused read, and the dwell that marks a thread read.
+test("a reply that a thread's failed read leaves out is not marked read, and when a later reply reads the thread again the focus on the Retry goes to the first comment @webkit @firefox", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const root = await createComment(issue.key, { body: "Mirror 1 caught up after the restart." });
+  const reply = (body: string) =>
+    createComment(issue.key, { body, reply_to: root.id }, asSession());
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const marks: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "PUT" && request.url().endsWith(`/me/threads/${root.id}/read`)) {
+        marks.push(request.postDataJSON().read_through);
+      }
+    });
+    await page.goto(threadsAt(issue.key, root.id));
+    const first = pane(page).locator(`[data-inbox-thread-turn="${root.id}"]`);
+    await expect(first).toBeVisible();
+
+    const read = (url: URL) => url.pathname === `/api/v1/comments/${root.id}`;
+    await page.route(read, (route) =>
+      route.fulfill({ json: { error: "unavailable" }, status: 503 })
+    );
+    await untilRoutesSeeRequests(page);
+    await reply("Mirror 2 is still behind.");
+    const retry = pane(page).getByRole("button", {
+      exact: true,
+      name: "Retry loading this thread",
+    });
+    await expect(retry).toHaveText("Retry");
+    await retry.focus();
+    await expect(retry).toBeFocused();
+    await page.waitForTimeout(DWELL_MS * 3);
+    await expect(pane(page).getByText("Mirror 2 is still behind.")).toHaveCount(0);
+    expect(marks, "nobody has seen the reply").toEqual([]);
+
+    await page.unroute(read);
+    const last = await reply("Mirror 2 caught up as well.");
+    await expect(pane(page).getByText("Mirror 2 caught up as well.")).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    await expect(first).toBeFocused();
+    await expect.poll(() => marks).toEqual([last.created_at]);
   } finally {
     await alice.close();
   }
@@ -2103,7 +2243,7 @@ test("a thread the reader took no part in shows the issue's mark, opening it wri
     const writes: string[] = [];
     page.on("request", (request) => {
       const { pathname } = new URL(request.url());
-      if (request.method() !== "GET" && pathname.startsWith("/api/v1/me/")) {
+      if (request.method() !== "GET" && apiPath(pathname)?.startsWith("me/")) {
         writes.push(`${request.method()} ${pathname}`);
       }
     });
@@ -2314,6 +2454,461 @@ test("the open thread's pane resolves and reopens its comment, and New thread in
   }
 });
 
+const ACT_LINE =
+  "[data-inbox-turn-actions], [data-ask-head-controls], [data-issue-threads-handoff]";
+const ACT_PARTS = {
+  button: `:is(${ACT_LINE}) button`,
+  line: "[data-inbox-thread-turn] > p, [data-ask-byline]",
+  words: "[data-inbox-thread-turn] > p + div, [data-ask-question], [data-handoff-field]",
+};
+
+async function expectOnScreenOnce(act: Locator, what: string): Promise<void> {
+  await expect(act, `${what} stands once`).toHaveCount(1);
+  await expect
+    .poll(
+      () =>
+        act.evaluate((button) => {
+          const { bottom, height, left, right, top, width } = button.getBoundingClientRect();
+          const seen = document.elementFromPoint(left + width / 2, top + height / 2);
+          return {
+            covered: seen === null || !button.contains(seen),
+            inside: top >= 0 && left >= 0 && bottom <= innerHeight && right <= innerWidth,
+          };
+        }),
+      `${what} is on the screen, with nothing over it`
+    )
+    .toEqual({ covered: false, inside: true });
+}
+
+async function actsAndWords(
+  page: Page
+): Promise<{ readonly acts: readonly number[]; readonly words: number }> {
+  return pane(page).evaluate((shown, line) => {
+    const acts = [
+      ...shown.querySelectorAll(`:is(${line}) button:not([data-inbox-turn-refusal] *)`),
+    ].map((button) =>
+      Math.round(button.getBoundingClientRect().top + button.getBoundingClientRect().height / 2)
+    );
+    const words = shown.querySelector(
+      "[data-inbox-thread-turn] > p + div, [data-ask-question], [data-handoff-field]"
+    );
+    return {
+      acts: [...new Set(acts)].sort((a, b) => a - b),
+      words: Math.round(words?.getBoundingClientRect().top ?? Number.NaN),
+    };
+  }, ACT_LINE);
+}
+
+// SLOW(>=2s): six items of one issue opened at two widths, each held until a second passes with nothing redrawn.
+test("Pin, Resolve and New thread each stand once on the screen in the Threads tab, on one line that neither the read of the item nor a press of them moves, at 1440 and 390 px, where a question's Pin is in its More menu", async ({
+  browser,
+}, testInfo) => {
+  const seeded = await seedHandoffs();
+  const message = await createMessage(
+    seeded.key,
+    { body: "The ledger copy for the restart test is rebuilt." },
+    asSession()
+  );
+  const ask = await createAsk(
+    seeded.key,
+    {
+      options: Array.from({ length: 8 }, (_, index) => ({
+        description: `The mirror replays window ${index + 1} of the ledger before it answers a read.`,
+        label: `Replay window ${index + 1}`,
+      })),
+      question: "Which window should the mirror replay first after a restart during a write?",
+    },
+    asSession()
+  );
+  const suggested = await createIssue({
+    project: "CORE",
+    spec: "The mirror replays a quick window after each restart.",
+    title: "Replay window",
+  });
+  const suggestion = await createComment(suggested.key, {
+    anchor: { artifact: "spec", quote: "quick" },
+    body: "Suggested replacement.",
+    suggestion: { replace_with: "short" },
+  });
+  const items = [
+    { acts: ["Pin", "Resolve"], key: seeded.key, name: "comment", record: seeded.note },
+    { acts: ["Pin"], key: seeded.key, name: "message", record: message.id },
+    { acts: ["Pin"], key: seeded.key, name: "ask", record: ask.id },
+    { acts: ["Pin"], key: seeded.key, name: "handoff", record: seeded.second },
+    {
+      acts: ["Pin", "Accept suggestion", "Reject suggestion"],
+      key: suggested.key,
+      name: "suggestion",
+      record: suggestion.id,
+    },
+  ];
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await watchParts(page, ACT_PARTS);
+    const panel = page.locator("#issue-threads-panel");
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      for (const item of items) {
+        const at = `${item.name} at ${width} px`;
+        await page.goto(`${threadsAt(item.key, item.record)}&section=all`);
+        const inMenu =
+          item.name === "ask" && (width === 390 || (await tightHead(pane(page), item.record)));
+        const pin = (name: "Pin" | "Unpin") =>
+          pane(page).getByRole(inMenu ? "menuitem" : "button", { exact: true, name });
+        const openMenu = async () => {
+          if (inMenu) await pane(page).locator("[data-ask-more]").click();
+        };
+        await expect(inMenu ? pane(page).locator("[data-ask-more]") : pin("Pin")).toBeVisible();
+        const drawn = await settledParts(page, at);
+        await picture(page, testInfo, `threads-acts-${item.name}-${width}.png`);
+        expectOnePlaceEach(drawn, at);
+        for (const act of inMenu ? [] : item.acts) {
+          await expectOnScreenOnce(
+            panel.getByRole("button", { exact: true, name: act }),
+            `${act} of the ${at}`
+          );
+        }
+        if (inMenu)
+          await expect(panel.getByRole("button", { exact: true, name: "Pin" })).toHaveCount(0);
+        if (width === 1440) {
+          await expectOnScreenOnce(
+            panel.getByRole("button", { exact: true, name: "New thread" }),
+            `New thread beside the ${at}`
+          );
+        }
+        const still = await actsAndWords(page);
+        await openMenu();
+        await expectOnScreenOnce(pin("Pin"), `Pin of the ${at}`);
+        await pin("Pin").click();
+        await expect(pin("Pin")).toBeHidden();
+        expect(await actsAndWords(page), `the ${at}, pinned`).toEqual(still);
+        await openMenu();
+        await expect(pin("Unpin")).toBeVisible();
+        if (item.acts.includes("Resolve")) {
+          await pane(page).getByRole("button", { exact: true, name: "Resolve" }).click();
+          await expect(
+            pane(page).getByRole("button", { exact: true, name: "Reopen" })
+          ).toBeVisible();
+          expect(await actsAndWords(page), `the ${at}, resolved`).toEqual(still);
+          await pane(page).getByRole("button", { exact: true, name: "Reopen" }).click();
+          await expect(
+            pane(page).getByRole("button", { exact: true, name: "Resolve" })
+          ).toBeVisible();
+        }
+        await pin("Unpin").click();
+        await openMenu();
+        await expect(pin("Pin")).toBeVisible();
+      }
+      await page.goto(threadsAt(seeded.key));
+      await expect(list(page)).toBeVisible();
+      await expectOnScreenOnce(
+        panel.getByRole("button", { exact: true, name: "New thread" }),
+        `New thread over the list at ${width} px`
+      );
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+const SNOOZED_QUESTION = "Ship the atomic checkpoint writer today, after the nightly build?";
+
+function snoozeIn(head: Locator): Locator {
+  return head
+    .getByRole("button", { name: /Snooze/ })
+    .or(head.getByRole("combobox", { name: /Snooze/ }))
+    .or(head.locator("[data-head-snooze-room], [data-inbox-snooze]"));
+}
+
+async function threadParts(page: Page): Promise<Record<string, readonly number[]>> {
+  return pane(page).evaluate((shown) => {
+    const head = shown.querySelector("[data-ask-card-head]");
+    const card = head?.closest("article");
+    if (head === null || card === null || card === undefined) {
+      throw new Error("the thread drew no head in a card");
+    }
+    const drawn: Record<string, number[]> = {};
+    const place = (key: string, part: Element) => {
+      const box = part.getBoundingClientRect();
+      let name = key;
+      for (let seen = 2; name in drawn; seen++) name = `${key} ${seen}`;
+      drawn[name] = [box.left, box.top, box.width, box.height].map(
+        (side) => Math.round(side * 10) / 10
+      );
+    };
+    place("the head", head);
+    for (const part of card.querySelectorAll<HTMLElement>(
+      'button, a[href], [role="combobox"], [role="textbox"], textarea, p, [data-card-issue-title], [data-ask-kind-word]'
+    )) {
+      const words = (part.getAttribute("aria-label") ?? part.textContent ?? "").trim();
+      if (
+        part.getClientRects().length === 0 ||
+        /Snooze/.test(words) ||
+        part.closest("[data-head-snooze-room], [data-inbox-snooze]") !== null
+      ) {
+        continue;
+      }
+      place(`${part.tagName.toLowerCase()} ${words.slice(0, 40)}`, part);
+    }
+    return drawn;
+  });
+}
+
+function moved(
+  from: Record<string, readonly number[]>,
+  to: Record<string, readonly number[]>
+): string[] {
+  return Object.keys(from).filter(
+    (part) =>
+      to[part] === undefined ||
+      from[part]?.some((at, side) => Math.abs(at - (to[part]?.[side] ?? at)) > 1)
+  );
+}
+
+// SLOW(>=2s): a suggestion opened in its document at two widths, each with the read of the counts held.
+test("the acts of a suggestion opened in its document in the Threads tab stand still when the counts beside the document's blocks arrive, at 1440 and 390 px", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The mirror replays a quick window after each restart.",
+    title: "Replay window",
+  });
+  const suggestion = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "quick" },
+    body: "Suggested replacement.",
+    suggestion: { replace_with: "short" },
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height, width });
+      const release = Promise.withResolvers<void>();
+      await page.route("**/api/v1/artifacts/*/blocks", async (route) => {
+        await release.promise;
+        await route.continue();
+      });
+      await page.goto(threadsAt(issue.key, suggestion.id));
+      const accept = pane(page).getByRole("button", { exact: true, name: "Accept suggestion" });
+      const count = pane(page).getByRole("button", { name: "1 references on block" });
+      await expect(accept).toBeVisible();
+      await expect(count).toHaveCount(0);
+      const before = await accept.boundingBox();
+      release.resolve();
+      await expect(count).toBeVisible();
+      expect(await accept.boundingBox(), `Accept at ${width} px`).toEqual(before);
+      await page.close();
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): one ask that waits on the reader, its thread opened at two widths, the reader's Inbox read held once and refused once.
+test("an ask's thread in the Threads tab draws no Snooze and keeps no room for it while the reader's Inbox list is unread or its read failed, and the Snooze its read brings moves nothing else in the head or the thread, at 1440 and 390 px", async ({
+  browser,
+}, testInfo) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  await sql(`UPDATE issues SET assignee = 'alice' WHERE key = ${sqlLiteral(issue.key)}`);
+  const ask = await createAsk(issue.key, { question: SNOOZED_QUESTION }, asSession());
+  const alice = await asUser(browser, "alice");
+  try {
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      const drawn: Record<string, Record<string, readonly number[]>> = {};
+      for (const read of ["held", "failed"] as const) {
+        const at = `${width} px, the Inbox read ${read}`;
+        const page = await alice.newPage();
+        try {
+          await page.setViewportSize({ height, width });
+          const list = Promise.withResolvers<void>();
+          const listReads: string[] = [];
+          await page.route(
+            (url) => url.pathname === "/api/v2/me/inbox" && !url.searchParams.has("shape"),
+            async (route) => {
+              listReads.push(route.request().url());
+              if (read === "failed") {
+                await route.fulfill({
+                  json: { code: "OVERLOADED", error: "unavailable" },
+                  status: 503,
+                });
+                return;
+              }
+              await list.promise;
+              await route.fallback();
+            }
+          );
+          const traffic = watchTraffic(page);
+          await page.goto(threadsAt(issue.key, ask.id));
+          const head = pane(page).locator("[data-ask-card-head]");
+          await expect(pane(page).getByText(SNOOZED_QUESTION, { exact: true })).toBeVisible();
+          await expect(head.locator("[data-ask-more]"), `${at}: the head's More`).toBeVisible();
+          if (read === "held") {
+            await expect
+              .poll(() => listReads.length, { message: `${at}: the card's read of the list` })
+              .toBe(1);
+          } else {
+            await expect
+              .poll(() => listReads.length, {
+                message: `${at}: the card's read of the list and its two retries`,
+              })
+              .toBe(3);
+            await expectLoadSettled(traffic);
+          }
+          await expect(snoozeIn(head), `${at}: Snooze or room for it`).toHaveCount(0);
+          drawn[read] = await threadParts(page);
+          await picture(page, testInfo, `threads-snooze-${width}-${read}.png`);
+          if (read === "held") {
+            list.resolve();
+            await expect(
+              listTrigger(head, new RegExp(`^Snooze ${issue.key}\\b`)),
+              `${at}: the Snooze the read brings`
+            ).toBeVisible();
+            await nextFrames(page);
+            drawn.listed = await threadParts(page);
+            await picture(page, testInfo, `threads-snooze-${width}-listed.png`);
+          }
+        } finally {
+          await page.close();
+        }
+      }
+      console.log(`the thread's parts at ${width} px`, JSON.stringify(drawn));
+      const unread = drawn.held ?? {};
+      expect(Object.keys(drawn.failed ?? {}), `${width} px: the parts, unread and failed`).toEqual(
+        Object.keys(unread)
+      );
+      expect(
+        moved(unread, drawn.failed ?? {}),
+        `${width} px: what the unread list draws apart from the failed one: ${JSON.stringify(drawn)}`
+      ).toEqual([]);
+      expect(
+        moved(unread, drawn.listed ?? {}),
+        `${width} px: what moves more than 1 px when Snooze comes: ${JSON.stringify(drawn)}`
+      ).toEqual([]);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): one comment opened at two widths, its Resolve refused twice and then sent again.
+test("a refused Resolve in the Threads tab says why under its line at 1440 and 390 px, moves nothing, leaves Resolve to the press, and goes with a Discard that gives the focus back to Resolve or a Retry that lands", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const reason =
+    "this comment changed while it was open, so the write stands down until the reader reads it again";
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      const comment = await createComment(issue.key, {
+        body: `Mirror ${width} caught up after the restart, and its first checkpoint matched the ledger.`,
+      });
+      const resolve = `**/api/v1/comments/${comment.id}/resolve`;
+      await page.route(resolve, (route) =>
+        route.fulfill({ json: { code: "CONFLICT", error: reason }, status: 409 })
+      );
+      await page.setViewportSize({ height, width });
+      await page.goto(threadsAt(issue.key, comment.id));
+      const press = pane(page).getByRole("button", { exact: true, name: "Resolve" });
+      await expect(press).toBeVisible();
+      const still = await actsAndWords(page);
+      await press.click();
+      const note = pane(page).locator("[data-inbox-turn-refusal]");
+      await expect(note.getByRole("alert")).toHaveText(reason);
+      await picture(page, testInfo, `threads-refused-${width}.png`);
+      expect(await actsAndWords(page), `the refusal moves nothing at ${width} px`).toEqual(still);
+      const [box, card] = await Promise.all([
+        note.boundingBox(),
+        pane(page).locator("article").boundingBox(),
+      ]);
+      if (box === null || card === null) throw new Error("the refusal or its card is not drawn");
+      expect(box.x, `the note starts inside the card at ${width} px`).toBeGreaterThanOrEqual(
+        card.x
+      );
+      expect(box.x + box.width, `the note ends inside the card at ${width} px`).toBeLessThanOrEqual(
+        card.x + card.width
+      );
+      await expectOnScreenOnce(press, `Resolve under its refusal at ${width} px`);
+
+      const discard = note.getByRole("button", { exact: true, name: "Discard" });
+      const retry = note.getByRole("button", { exact: true, name: "Retry resolving the thread" });
+      await press.focus();
+      await page.keyboard.press("Tab");
+      await expect(retry, `Tab from Resolve reaches Retry at ${width} px`).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(discard, `the next Tab reaches Discard at ${width} px`).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(note).toHaveCount(0);
+      await expect(press, `Discard gives the focus back to Resolve at ${width} px`).toBeFocused();
+      await press.click();
+      await expect(note.getByRole("alert")).toHaveText(reason);
+      await page.unroute(resolve);
+      await retry.click();
+      await expect(pane(page).getByRole("button", { exact: true, name: "Reopen" })).toBeVisible();
+      await expect(note).toHaveCount(0);
+      expect((await getComment(comment.id)).comment.resolved).toBe(true);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+test("a refused Resolve's reason of one unbroken word of 120 letters breaks inside the card at 390 px", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const comment = await createComment(issue.key, {
+    body: "Mirror 390 caught up after the restart, and its first checkpoint matched the ledger.",
+  });
+  const reason = Array.from({ length: 120 }, (_, at) => "0123456789abcdef"[at % 16]).join("");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.route(`**/api/v1/comments/${comment.id}/resolve`, (route) =>
+      route.fulfill({ json: { code: "CONFLICT", error: reason }, status: 409 })
+    );
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(threadsAt(issue.key, comment.id));
+    await pane(page).getByRole("button", { exact: true, name: "Resolve" }).click();
+    const words = pane(page).locator("[data-inbox-turn-refusal]").getByRole("alert");
+    await expect(words).toHaveText(reason);
+    const card = await pane(page).locator("article").boundingBox();
+    if (card === null) throw new Error("the card is not drawn");
+    const ends = await words.evaluate((alert) => {
+      const range = document.createRange();
+      range.selectNodeContents(alert);
+      return [...range.getClientRects()].map((rect) => rect.right);
+    });
+    expect(ends.length, "the reason's words are drawn").toBeGreaterThan(0);
+    expect(
+      Math.max(...ends),
+      "no line of the reason ends past the card's right edge"
+    ).toBeLessThanOrEqual(card.x + card.width);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it writes a thread to a live session and replies as the session, at two widths.
 test("New thread names a live session with @, and the session's reply shows in that thread with no reload, at each width", async ({
   browser,
@@ -2410,7 +3005,7 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
     );
     const accept = "**/api/v1/comments/*/accept";
     await page.route(accept, (route) =>
-      route.fulfill({ json: { code: "RUN_REPORT_FORBIDDEN", error: PLAN_REFUSAL }, status: 403 })
+      route.fulfill({ json: { code: "ROLE_HOLDER_FORBIDDEN", error: PLAN_REFUSAL }, status: 403 })
     );
     await page.goto(threadsAt(issue.key, first.id));
     const root = page.locator(`[data-inbox-thread-turn="${first.id}"]`);
@@ -2439,6 +3034,87 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
     await secondRoot.getByRole("button", { name: "Accept suggestion" }).click();
     await expect(secondRoot.getByRole("alert")).toHaveText(LOST_ACCEPT);
     await expect(secondRoot.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+async function tightHead(scope: Locator, askId: string): Promise<boolean> {
+  const card = scope.locator(`article[data-ask-card="${askId}"]`).filter({ visible: true });
+  await expect(card, "the ask's card, drawn once its thread is read").toHaveCount(1);
+  const controls = card
+    .locator("[data-ask-card-head] [data-ask-head-controls]")
+    .filter({ visible: true });
+  await expect(controls, "the ask's head").toHaveCount(1);
+  return controls.evaluate((node) => {
+    let box: Element | null = node;
+    while (box !== null && !getComputedStyle(box).containerName.includes("askhead")) {
+      box = box.parentElement;
+    }
+    if (box === null) throw new Error("the head stands in no askhead container");
+    const style = getComputedStyle(box);
+    const room =
+      box.getBoundingClientRect().width -
+      Number.parseFloat(style.paddingLeft) -
+      Number.parseFloat(style.paddingRight);
+    return room < 37 * 16;
+  });
+}
+
+// SLOW(>=2s): six High asks seeded, one open and one in each settled state, each opened in its issue's Threads tab at 1440 and 390 px.
+test("an ask's head names its urgency only while the ask is open: an answered, declined, retracted, withdrawn or resolved ask's head draws none at 1440 and 390 px, and its card keeps the urgency in its name", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const closing = await createIssue({ project: "CORE", title: "Retire the old ledger" });
+  const ask = (key: string, question: string) =>
+    createAsk(key, { question, urgency: "high" }, asSession());
+  const open = await ask(issue.key, "Ship the atomic checkpoint writer today?");
+  const answered = await ask(issue.key, "Keep the old writer for a week?");
+  await answerAsk(answered.id, { expected_edited_at: null, selected: [], text: "One week." });
+  const declined = await ask(issue.key, "Who signs the release?");
+  await declineAsk(declined.id, { note: "Ask the release owner." });
+  const retracted = await ask(issue.key, "Is the mirror the ledger?");
+  await resolveAsk(retracted.id, { kind: "retracted", reason: "Superseded." }, asSession());
+  const resolved = await ask(issue.key, "Should the catch-up window close?");
+  await resolveAsk(resolved.id, { kind: "resolved", reason: "Decided elsewhere." });
+  const withdrawn = await ask(closing.key, "Replay the old ledger once more?");
+  await patchIssue(closing.key, { status: "done" }, asSession());
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      for (const [state, key, id] of [
+        ["open", issue.key, open.id],
+        ["answered", issue.key, answered.id],
+        ["declined", issue.key, declined.id],
+        ["retracted", issue.key, retracted.id],
+        ["withdrawn", closing.key, withdrawn.id],
+        ["resolved", issue.key, resolved.id],
+      ] as const) {
+        const at = `the ${state} ask at ${width} px`;
+        await page.goto(`${threadsAt(key, id)}&section=all`);
+        const card = pane(page).locator(`article[data-ask-card="${id}"]`).filter({ visible: true });
+        const head = pane(page).locator("[data-ask-card-head]").filter({ visible: true }).first();
+        if (state === "open") {
+          await expect(head.locator("[data-ask-head-urgency]"), `${at}: its urgency`).toHaveText(
+            "High"
+          );
+        } else {
+          await expect(head.locator("[data-ask-state]"), `${at}: its state`).toBeVisible();
+          await expect(head.locator("[data-ask-head-urgency]"), `${at}: no urgency`).toHaveCount(0);
+        }
+        await expect(card.first(), `${at}: the card's name`).toHaveAttribute(
+          "aria-label",
+          "Urgency: High"
+        );
+      }
+    }
   } finally {
     await alice.close();
   }
@@ -2490,18 +3166,27 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
           (response.request().postDataJSON() as { dismissed?: unknown } | null)?.dismissed !==
             undefined
       );
-    const pinIn = async (path: string) => {
+    const pinIn = async (path: string, askId?: string) => {
       await page.goto(path);
       const stored = pinStored();
+      if (askId !== undefined && (await tightHead(pane(page), askId))) {
+        const more = pane(page).locator("[data-ask-more]");
+        await more.click();
+        await pane(page).getByRole("menuitem", { exact: true, name: "Pin" }).click();
+        expect((await stored).ok(), "the page did not store the pin").toBe(true);
+        await more.click();
+        await expect(
+          pane(page).getByRole("menuitem", { exact: true, name: "Unpin" })
+        ).toBeVisible();
+        await page.keyboard.press("Escape");
+        return;
+      }
       await panel.getByRole("button", { exact: true, name: "Pin" }).click();
       expect((await stored).ok(), "the page did not store the pin").toBe(true);
-      await expect(panel.getByRole("button", { exact: true, name: "Unpin" })).toHaveAttribute(
-        "aria-pressed",
-        "true"
-      );
+      await expect(panel.getByRole("button", { exact: true, name: "Unpin" })).toBeVisible();
     };
     await pinIn(threadsAt(seeded.key, seeded.note));
-    await pinIn(threadsAt(seeded.key, ask.id));
+    await pinIn(threadsAt(seeded.key, ask.id), ask.id);
     await pinIn(`${threadsAt(seeded.key, seeded.second)}&section=agents`);
 
     const pinned = async () => {
@@ -2515,7 +3200,7 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
       page
         .locator(`[data-turn="handoff:${seeded.second}"]`)
         .getByRole("button", { exact: true, name: "Unpin" })
-    ).toHaveAttribute("aria-pressed", "true");
+    ).toBeVisible();
     await expect(cards).toHaveCount(2);
     await expect(
       cards.filter({ hasText: "The mirror's clock setting needs a better name." })
@@ -2526,10 +3211,7 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
     const unpinned = pinStored();
     await panel.getByRole("button", { exact: true, name: "Unpin" }).click();
     expect((await unpinned).ok(), "the page did not store the unpin").toBe(true);
-    await expect(panel.getByRole("button", { exact: true, name: "Pin" })).toHaveAttribute(
-      "aria-pressed",
-      "false"
-    );
+    await expect(panel.getByRole("button", { exact: true, name: "Pin" })).toBeVisible();
     cards = await pinned();
     await expect(cards).toHaveCount(1);
     await expect(
@@ -2569,6 +3251,60 @@ test("a reply typed in a thread whose comment is then deleted is kept, says the 
     await expect(pane(page).getByText(kept)).toBeVisible();
     await pane(page).getByRole("button", { name: "Discard my draft" }).click();
     await expect(pane(page).getByText(kept)).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): one thread read four times at two widths, two of the reads refused through the client's own retries.
+test("a thread opened in the Threads tab draws its first line while its read is held, over the error and Retry when it is refused, and in the drawn conversation, at one place", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const line = "Which server should be restarted?";
+  const root = await createComment(issue.key, {
+    body: `${line}\n\n1. The primary, which holds the lease.\n2. The spare.`,
+  });
+  await createComment(issue.key, { body: "Restart the spare.", reply_to: root.id }, asSession());
+  const alice = await asUser(browser, "alice");
+  try {
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      const page = await alice.newPage();
+      let answered = Promise.withResolvers<"refused" | "read">();
+      await page.route(
+        (url) => url.pathname === `/api/v1/comments/${root.id}`,
+        async (route) =>
+          (await answered.promise) === "refused"
+            ? route.fulfill({ json: { code: "OVERLOADED", error: "unavailable" }, status: 503 })
+            : route.fallback()
+      );
+      await page.setViewportSize({ height, width });
+      await page.goto(threadsAt(issue.key, root.id));
+      const shown = pane(page);
+      const heading = shown.getByRole("heading", { level: 2 });
+      await expect(shown.getByRole("status", { name: "Opening the thread" })).toBeVisible();
+      await expect(heading, `${width} px, held`).toHaveText([line]);
+      const held = await firstWordPlace(shown, line);
+
+      answered.resolve("refused");
+      const failure = shown.getByRole("alert").filter({ hasText: "Could not load this thread." });
+      await expect(failure).toBeVisible({ timeout: 30_000 });
+      await expect(heading, `${width} px, refused`).toHaveText([line]);
+      expect(await firstWordPlace(shown, line), `${width} px, refused`).toEqual(held);
+
+      answered = Promise.withResolvers();
+      answered.resolve("read");
+      await failure.getByRole("button", { name: "Retry" }).click();
+      await expect(shown.getByText("Restart the spare.", { exact: true })).toBeVisible();
+      await expect(failure).toHaveCount(0);
+      await expect(heading, `${width} px, drawn`).toHaveText([line]);
+      expect(await firstWordPlace(shown, line), `${width} px, drawn`).toEqual(held);
+      await page.close();
+    }
   } finally {
     await alice.close();
   }

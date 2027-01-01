@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -41,7 +43,7 @@ func newCreatedDocuments(t *testing.T) *createdDocuments {
 	return f
 }
 
-func (f *createdDocuments) create(t *testing.T, issue, slug, markdown string) (model.Artifact, WrittenText) {
+func (f *createdDocuments) create(t *testing.T, issue, slug, markdown string) (model.Artifact, CreatedText) {
 	t.Helper()
 	project := "DOC"
 	row := NewArtifact{Project: &project, RefPrefix: project, Slug: slug, Name: slug + ".md", CreatedBy: model.Actor{Kind: "user", ID: "alice"}}
@@ -49,7 +51,7 @@ func (f *createdDocuments) create(t *testing.T, issue, slug, markdown string) (m
 		row.IssueKey, row.RefPrefix = &issue, issue
 	}
 	var artifact model.Artifact
-	var written WrittenText
+	var written CreatedText
 	if err := joinedWrite(f.service, func(ctx context.Context) error {
 		var err error
 		artifact, written, err = CreateDocument(ctx, f.service, row, markdown)
@@ -109,11 +111,8 @@ func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 
 	plain, plainWritten := f.create(t, "", "plain-md", "# Evals of Documents\n\nOne section for each eval.\n\n"+
 		"## review-latency\n\n:::callout{#method-1}\nCounts the hours to a first review.\n\n- Only merged pull requests.\n:::\n")
-	asking, askingWritten := f.create(t, "", "asking-md", "# Asks\n\n:::ask{#ship urgency=\"med\"}\nShip it?\n:::\n")
+	asking, _ := f.create(t, "", "asking-md", "# Asks\n\n:::ask{#ship urgency=\"med\"}\nShip it?\n:::\n")
 
-	if plainWritten.OwesSettlement {
-		t.Errorf("CreateDocument answered that the plain document owes a settlement")
-	}
 	if f.owed(t, plain.ID) {
 		t.Errorf("the plain document's create left a pending-settlement row")
 	}
@@ -133,9 +132,6 @@ func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 	} else if repairs := pmdoc.BlockIDRepairCount(stored); repairs != 0 || pmdoc.HoldsAskBlock(stored) {
 		t.Errorf("the plain document's stored tree lacks %d block ids or holds an ask block (%t), so a settlement owed it something",
 			repairs, pmdoc.HoldsAskBlock(stored))
-	}
-	if !askingWritten.OwesSettlement {
-		t.Errorf("CreateDocument answered that the document holding an ask block owes no settlement")
 	}
 	if !f.owed(t, asking.ID) {
 		t.Errorf("the create of the document holding an ask block left no pending-settlement row")
@@ -244,15 +240,13 @@ func TestACreatedDocumentOwesTheSettlementOfALaterEditThatNeedsOne(t *testing.T)
 			seed:  "# Checks\n\n" + ciCheckOf("c1", heldCheck),
 			edit: func(t *testing.T, document string) bool {
 				t.Helper()
-				var written WrittenText
 				if err := joinedWrite(service, func(ctx context.Context) error {
-					var err error
-					written, err = WriteDocumentText(ctx, service, document, "# Checks\n\n"+ciCheckOf("c1", ciCheckKept), bob, nil, false, nil)
+					_, err := WriteDocumentText(ctx, service, document, "# Checks\n\n"+ciCheckOf("c1", ciCheckKept), bob, nil, false, nil)
 					return err
 				}); err != nil {
 					t.Fatalf("upload the check carrying ci_check: %v", err)
 				}
-				return written.OwesSettlement
+				return f.owed(t, document)
 			},
 			meanwhile: func(t *testing.T, document string) {
 				t.Helper()
@@ -284,15 +278,15 @@ func TestACreatedDocumentOwesTheSettlementOfALaterEditThatNeedsOne(t *testing.T)
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			document, created := f.create(t, test.issue, test.slug, test.seed)
-			if held := f.record(document.ID); created.OwesSettlement || f.owed(t, document.ID) || held {
-				t.Fatalf("the create left the document owing a settlement (answer %t, row %t, room record %t): this test is for a document that owes none",
-					created.OwesSettlement, f.owed(t, document.ID), held)
+			document, _ := f.create(t, test.issue, test.slug, test.seed)
+			if held := f.record(document.ID); f.owed(t, document.ID) || held {
+				t.Fatalf("the create left the document owing a settlement (row %t, room record %t): this test is for a document that owes none",
+					f.owed(t, document.ID), held)
 			}
 
 			owes := test.edit(t, document.ID)
 			if !owes {
-				t.Errorf("the write answered that the document owes no settlement, so its caller schedules none")
+				t.Errorf("the write left the document owing no settlement, so its caller schedules none")
 			}
 			if !f.owed(t, document.ID) {
 				t.Errorf("the write's commit left no pending-settlement row")
