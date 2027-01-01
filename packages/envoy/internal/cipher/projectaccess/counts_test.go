@@ -100,30 +100,42 @@ func TestALateYesKeepsOnlyThatTheProjectExists(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		later time.Duration
+		first bool
 	}{
-		{"asked after there was no such project", projectaccess.CacheTTL},
-		{"asked at the same moment", 0},
+		{"asked after there was no such project", projectaccess.CacheTTL, false},
+		{"asked at the same moment", 0, false},
+		{"stored before the older no such project", time.Second, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			st := storetest.Open(t)
 			dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
 			r, other := keepingClientOf(dispatch, st), keepingClientOf(dispatch, st)
-			r.readAll(t, map[string][]string{keptBob: {"NEWP"}})
 			r.clock.advance(row.later)
-			dispatch.SetRow("NEWP", projectaccesstest.Row{Visibility: "private", Owner: keptCarol, Listed: []string{keptAda}})
-			dispatch.WhileOnItsWay("NEWP", func() {
-				loses(context.WithoutCancel(t.Context()), t, st, wire.AccessLoss{Person: keptAda, Project: "PRIV"})
-			})
-			if answer, err := r.client.Access(t.Context(), "NEWP", keptAda); err != nil || !answer.Visible {
-				t.Fatalf("Access(NEWP, ada), whose answer the loss overtook, = %+v, %v; want Dispatch's yes", answer, err)
+			yes := func() {
+				ctx := context.WithoutCancel(t.Context())
+				dispatch.SetRow("NEWP", projectaccesstest.Row{Visibility: "private", Owner: keptCarol, Listed: []string{keptAda}})
+				dispatch.WhileOnItsWay("NEWP", func() { loses(ctx, t, st, wire.AccessLoss{Person: keptAda, Project: "PRIV"}) })
+				if answer, err := r.client.Access(ctx, "NEWP", keptAda); err != nil || !answer.Visible {
+					t.Errorf("Access(NEWP, ada), whose answer the loss overtook, = %+v, %v; want Dispatch's yes", answer, err)
+				}
+			}
+			if row.first {
+				dispatch.WhileOnItsWay("NEWP", yes)
+			}
+			if answer, err := other.client.Access(t.Context(), "NEWP", keptBob); !errors.Is(err, projectaccess.ErrProjectNotFound) {
+				t.Fatalf("Access(NEWP, bob), asked before NEWP was made, = %+v, %v; want no such project", answer, err)
+			}
+			if !row.first {
+				yes()
 			}
 			if lines := r.warned("broker: Dispatch's answer of whether a person may see a project could not be kept", keptAda); len(lines) != 0 {
 				t.Errorf("the answer that the loss overtook is logged as a failed write: %v", lines)
 			}
 			dispatch.SetDown(true)
 			r.clock.advance(projectaccess.CacheTTL)
-			for _, person := range []string{keptAda, keptBob} {
+			other.clock.advance(projectaccess.CacheTTL)
+			for _, person := range []string{keptAda, keptBob, ""} {
 				r.hidden(t, "NEWP", person, "while Dispatch is down, after a yes that the loss overtook")
 				other.hidden(t, "NEWP", person, "at another copy, after a yes that the loss overtook")
 			}

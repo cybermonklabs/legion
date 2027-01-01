@@ -23,8 +23,15 @@ const endOlderAnswersSQL = `with older as materialized (select person from proje
 		where project = $1 and person <> '' and asked_at < $2 order by person for update)
 	delete from project_standing kept using older where kept.project = $1 and kept.person = older.person`
 
-const endMissingProjectSQL = `delete from project_standing
-	where person = '' and project = $1 and visibility is null and asked_at <= $2`
+// keepThatItExistsSQL keeps that a project exists, and whether it is public, in the row that also answers a
+// question without a person. A new row shows the project to no such question, since the loss that overtook
+// the yes can be the one that made the project private. An older one goes on showing a public project: a
+// loss of the project would have hidden it by now.
+const keepThatItExistsSQL = `insert into project_standing (person, project, visibility, visible, asked_at) values ('', $1, $2, false, $3)
+	on conflict (person, project) do update set visibility = excluded.visibility,
+		visible = project_standing.visible and excluded.visibility = 'public', asked_at = excluded.asked_at
+	where project_standing.asked_at < excluded.asked_at
+		or (project_standing.visibility is null and project_standing.asked_at = excluded.asked_at)`
 
 // endOldestMissingSQL ends the oldest answers that there is no such project, past the $1 newest. It skips one
 // that is locked, which the next such answer ends: whoever holds it can wait for the rows of the project
@@ -43,8 +50,8 @@ const endOldestMissingSQL = `with beyond as materialized (
 // KeepProjectStanding keeps Dispatch's answer for person and project, which was asked for when their
 // counts were counts. An answer that shows the project, and one that there is none, which hides nothing,
 // it keeps only while they still are those: a loss can have hidden the project since, by a row with an
-// older time. Else it keeps no answer and answers accesscount.ErrMoved. A yes then still ends the kept
-// answer that there is no such project, since no loss takes back that the project exists.
+// older time. Else it answers accesscount.ErrMoved, and keeps of a yes only that the project exists and
+// whether it was public, which no loss takes back.
 func (s *Store) KeepProjectStanding(ctx context.Context, person, project string, standing ProjectStanding, counts accesscount.Counts) error {
 	if standing.Visible {
 		return s.keepShownProject(ctx, person, project, standing, counts)
@@ -88,7 +95,7 @@ func (s *Store) keepShownProject(ctx context.Context, person, project string, st
 			return err
 		}
 		if moved {
-			_, err := tx.Exec(ctx, endMissingProjectSQL, project, standing.AskedAt)
+			_, err := tx.Exec(ctx, keepThatItExistsSQL, project, standing.Visibility, standing.AskedAt)
 			return err
 		}
 		_, err = tx.Exec(ctx, keepProjectStandingSQL, person, project, standing.Visibility, standing.Visible, standing.AskedAt)

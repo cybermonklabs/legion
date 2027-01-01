@@ -19,6 +19,11 @@ body: |-
   `503 temporarily_unavailable` with their machine login, from their pod or with the word `member` too
   when Dispatch answers no kind, or one that this broker does not know. Before, these trades were refused
   `500 server_error`, as if only the operator could help.
+
+  While Dispatch did not answer, the broker could show the secret requests of a project that had turned
+  private to everybody for up to an hour, where it still kept Dispatch's older answer that there is no
+  such project, or that the project is public. A loss of access to the project ends such an answer now,
+  also one that is still on its way.
 time: 2026-12-31T11:00:00Z
 custom:
   Issue: INFRA-9351
