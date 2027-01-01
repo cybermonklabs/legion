@@ -2,6 +2,7 @@ package flags
 
 import (
 	"cmp"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/binary"
 	"errors"
@@ -202,7 +203,7 @@ func namesOf(list *ast.FieldList, want int) ([]string, error) {
 // hears writes the copies of Go's own packages that say what they told and were asked. root is another name for the directory of this Go. The
 // go command takes no copy of a file in the module cache, and a Go that it fetched itself lies there, but it goes by the name alone.
 func hears(out string, b *analysis.Binary) (made map[string]string, root string, err error) {
-	made, root = map[string]string{}, filepath.Join(out, "root")
+	made = map[string]string{}
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return nil, "", err
 	}
@@ -217,8 +218,8 @@ func hears(out string, b *analysis.Binary) (made map[string]string, root string,
 		if !ok {
 			return nil, "", fmt.Errorf("package %s of this Go stands in %s", path, p.Dir)
 		}
-		if path == "runtime" {
-			if err := os.Symlink(real, root); err != nil {
+		if root == "" {
+			if root, err = otherName(real, out); err != nil {
 				return nil, "", err
 			}
 		}
@@ -229,6 +230,26 @@ func hears(out string, b *analysis.Binary) (made map[string]string, root string,
 		maps.Copy(made, one)
 	}
 	return made, root, nil
+}
+
+// otherName makes another name for the directory of this Go. It is the same for all programs of a user, because the compiled packages hold it. The
+// go command does not know that: it keeps one such package for all, so with two names a program would be another file each time that
+// somebody else built one. out is for a user without a directory for such things.
+func otherName(real, out string) (string, error) {
+	name := filepath.Join(out, "root")
+	if cache, err := os.UserCacheDir(); err == nil {
+		name = filepath.Join(cache, "gotests", fmt.Sprintf("go-%.16x", sha256.Sum256([]byte(real))))
+	}
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		return "", err
+	}
+	if err := os.Symlink(real, name); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	if to, err := os.Readlink(name); err != nil || to != real {
+		return "", fmt.Errorf("%s leads to %q, and not to %s: %w", name, to, real, cmp.Or(err, os.ErrExist))
+	}
+	return name, nil
 }
 
 // hearsIn writes the copies of one package's files, which stand in the directory dir, and one more file with this text.

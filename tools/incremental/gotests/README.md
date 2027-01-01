@@ -27,6 +27,7 @@ Then, in the root of your module, as often as you like:
 
 The store holds the results. `gotests` keeps what it knows of your source, and the built programs, in `.incremental/gotests` of the module; `-keep` names another directory.
 Both can be deleted at any time, and then everything runs once more.
+Beside that it makes one link to your Go in `~/.cache/gotests`.
 
 Each line of the output is one process of tests, by its package and its first test, and says whether it was kept and, if it ran, what had changed.
 `gotests -list ./...` prints which tests share a process.

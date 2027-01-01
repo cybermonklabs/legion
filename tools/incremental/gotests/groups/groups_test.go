@@ -362,6 +362,13 @@ func TestCopiesServeUntilTheirSourcesChange(t *testing.T) {
 	if !reflect.DeepEqual(first, again) || !reflect.DeepEqual(tables, same) {
 		t.Errorf("without an edit the copies are others: %v and %v, %v and %v", first, again, tables, same)
 	}
+	// The go command keeps one compiled package of Go's own for all, and it holds the name of the directory.
+	at := out
+	out = t.TempDir()
+	if _, elsewhere := look(); tables.Root == "" || elsewhere.Root != tables.Root {
+		t.Errorf("the programs of one Go know it as %q and %q", tables.Root, elsewhere.Root)
+	}
+	out = at
 	write(t, dir, "low/low.go", strings.Replace(files["low/low.go"], `"as written"`, `"as edited"`, 1))
 	last, _ := look()
 	for name, one := range last {
