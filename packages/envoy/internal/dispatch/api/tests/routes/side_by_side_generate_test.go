@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -629,21 +628,34 @@ func TestTheGeneratorReadsEachRoutesDeclaration(t *testing.T) {
 	}
 }
 
-// Here and in the two tests after it, the recorder sends a route a request of every kind its
+// Here and in the three tests after it, the recorder sends a route a request of every kind its
 // declaration gives, and each gets the answer its kind is for: a repeated key the first answer
 // again, a key with another body a refusal, a key a refused body named the valid request's own
 // answer, a deleted document 410, and a target in another state that a refusal answers that refusal.
 func TestTheRecorderSendsEachKindOfRequestADocumentEditDeclares(t *testing.T) {
 	t.Parallel()
 	const edits = "POST /api/v2/artifacts/{id}/edits"
-	requireRecordedAnswers(t, recordEachKindInTwoWorlds(t, edits), map[string]int{
-		edits + ": " + string(sidebyside.KindKeyRepeated) + ": first":                                             http.StatusOK,
-		edits + ": " + string(sidebyside.KindKeyRepeated) + ": again":                                             http.StatusOK,
-		edits + ": " + string(sidebyside.KindKeyReused) + ": ":                                                    http.StatusUnprocessableEntity,
-		edits + ": " + string(sidebyside.KindUnknownKey) + ": ":                                                   http.StatusBadRequest,
-		edits + ": " + string(sidebyside.KindOptionalKey) + ": session empty":                                     http.StatusOK,
-		edits + ": " + string(sidebyside.KindMissingRecord) + ": {id}":                                            http.StatusNotFound,
-		edits + ": " + string(sidebyside.KindPastLimit) + ": ":                                                    http.StatusRequestEntityTooLarge,
+	world := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	later := sidebyside.DeclaredKinds[slices.Index(sidebyside.DeclaredKinds, sidebyside.KindSort):]
+	requireRecordedAnswers(t, recordKindsExcept(t, world, capturedCallers, append(slices.Clone(later), sidebyside.KindRefusal, sidebyside.KindGuard), edits), map[string]int{
+		edits + ": " + string(sidebyside.KindKeyRepeated) + ": first":         http.StatusOK,
+		edits + ": " + string(sidebyside.KindKeyRepeated) + ": again":         http.StatusOK,
+		edits + ": " + string(sidebyside.KindKeyReused) + ": ":                http.StatusUnprocessableEntity,
+		edits + ": " + string(sidebyside.KindUnknownKey) + ": ":               http.StatusBadRequest,
+		edits + ": " + string(sidebyside.KindOptionalKey) + ": session empty": http.StatusOK,
+		edits + ": " + string(sidebyside.KindMissingRecord) + ": {id}":        http.StatusNotFound,
+		edits + ": " + string(sidebyside.KindPastLimit) + ": ":                http.StatusRequestEntityTooLarge,
+	})
+}
+
+// An edit takes long to prepare, so the kinds after the optional keys are a test of their own, with the
+// valid request as one caller alone.
+func TestTheRecorderSendsTheLaterKindsOfRequestADocumentEditDeclares(t *testing.T) {
+	t.Parallel()
+	const edits = "POST /api/v2/artifacts/{id}/edits"
+	world := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	earlier := sidebyside.DeclaredKinds[:slices.Index(sidebyside.DeclaredKinds, sidebyside.KindSort)]
+	requireRecordedAnswers(t, recordKindsExcept(t, world, []capturedCaller{sideBySideCaller(t, admittedFirst[0])}, append(slices.Clone(earlier), sidebyside.KindCredential), edits), map[string]int{
 		edits + ": " + string(sidebyside.KindTwoRefusals) + ": a refused body with an Idempotency-Key":            http.StatusBadRequest,
 		edits + ": " + string(sidebyside.KindTwoRefusals) + ": the valid body under the key a refused body named": http.StatusOK,
 		edits + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedDocument:                    http.StatusGone,
@@ -739,46 +751,16 @@ func TestTheRecorderSendsEachKindOfRequestAReadDeclares(t *testing.T) {
 
 func recordEachKind(t *testing.T, w *callerWorld, mounts ...string) []sidebyside.Request {
 	t.Helper()
+	return recordKindsExcept(t, w, capturedCallers, nil, mounts...)
+}
+
+// recordKindsExcept sends each route every kind of request but those that it leaves to another test of the route.
+func recordKindsExcept(t *testing.T, w *callerWorld, callers []capturedCaller, leaves []sidebyside.Kind, mounts ...string) []sidebyside.Request {
+	t.Helper()
 	lines, unmade := recordMounts(t, w, mounts, func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
-		rec.generate(t, w, mount, request, rec.Callers(t, w, mount, request, capturedCallers))
+		rec.leaves = leaves
+		rec.generate(t, w, mount, request, rec.Callers(t, w, mount, request, callers))
 	})
-	requireEachKind(t, lines, unmade, mounts)
-	return lines
-}
-
-// recordEachKindInTwoWorlds is recordEachKind for one write that takes long to prepare. Each world sends its
-// own half of the kinds, and the second sends the valid request only as the caller that the generated ones go as.
-func recordEachKindInTwoWorlds(t *testing.T, name string) []sidebyside.Request {
-	t.Helper()
-	variants := sidebyside.DeclaredKinds
-	half := len(variants) / 2
-	parts := []struct {
-		callers []capturedCaller
-		leaves  []sidebyside.Kind
-	}{
-		{capturedCallers, append(slices.Clone(variants[half:]), sidebyside.KindRefusal, sidebyside.KindGuard)},
-		{[]capturedCaller{sideBySideCaller(t, admittedFirst[0])}, append(variants[:half:half], sidebyside.KindCredential)},
-	}
-	lines, unmade := make([][]sidebyside.Request, len(parts)), make([][]sidebyside.UnmadeFor, len(parts))
-	t.Run("in two worlds", func(t *testing.T) {
-		for part, sends := range parts {
-			t.Run(strconv.Itoa(part), func(t *testing.T) {
-				t.Parallel()
-				world := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
-				lines[part], unmade[part] = recordMounts(t, world, []string{name}, func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
-					rec.leaves = sends.leaves
-					rec.generate(t, world, mount, request, rec.Callers(t, world, mount, request, sends.callers))
-				})
-			})
-		}
-	})
-	all := slices.Concat(lines...)
-	requireEachKind(t, all, slices.Concat(unmade...), []string{name})
-	return all
-}
-
-func requireEachKind(t *testing.T, lines []sidebyside.Request, unmade []sidebyside.UnmadeFor, mounts []string) {
-	t.Helper()
 	type sent struct {
 		mount string
 		kind  sidebyside.Kind
@@ -810,11 +792,12 @@ func requireEachKind(t *testing.T, lines []sidebyside.Request, unmade []sidebysi
 	}
 	for _, mount := range mounts {
 		for _, kind := range append(slices.Clone(sidebyside.DeclaredKinds), sidebyside.KindCaller, sidebyside.KindCredential, sidebyside.KindRefusal, sidebyside.KindGuard) {
-			if !kinds[sent{mount, kind}] {
+			if !kinds[sent{mount, kind}] && !slices.Contains(leaves, kind) {
 				t.Errorf("%s: the recorder sent no request of the kind %q and named no reason", mount, kind)
 			}
 		}
 	}
+	return lines
 }
 
 func requireRecordedAnswers(t *testing.T, lines []sidebyside.Request, want map[string]int) {
