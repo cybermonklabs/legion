@@ -22,9 +22,10 @@ func (r *Runtime) podFailed(ctx context.Context, s *sandbox, of claim.Token, wai
 }
 
 // tellFailure says that the daemon counts the failure for the pod. A start or an update that was cut, for
-// example by the stop of the daemon, did not fail.
+// example by the stop of the daemon, did not fail. While the daemon does not see the pods, it cannot say that
+// one failed.
 func (r *Runtime) tellFailure(ctx context.Context, s *sandbox, f runtime.PodFailure, cause error) bool {
-	if errors.Is(cause, context.Canceled) || !r.countsPod(s) {
+	if errors.Is(cause, context.Canceled) || !r.countsPod(s) || r.callersInStep() != nil {
 		return false
 	}
 	ctx, cancel := call(context.WithoutCancel(ctx))

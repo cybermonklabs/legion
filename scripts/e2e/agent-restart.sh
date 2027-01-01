@@ -28,8 +28,9 @@
 #   FAULT read RUN ISSUE        prints what the run needs, with each time in Unix seconds, or null for "never":
 #     {"probe": {"period": SECONDS, "failures": COUNT}, "held": SECONDS for which the fault held,
 #      "restarts": COUNT of the launcher's container, "node": NAME of the old pod's node,
-#      "marked": when Kubernetes marked the launcher's container as not ready, "ended": when the daemon asked for the
-#      end of the old pod, "gone": when the old pod was gone, "started": when the first agent started in a new pod,
+#      "marked": when Kubernetes marked the launcher's container as not ready, "ended": when the daemon ended the
+#      old pod because its launcher did not answer, "gone": when the old pod was gone, "started": when the first agent
+#      started in a new pod,
 #      "why": the daemon's word for the end of the agent, "before" and "after": {"task": ID, "conversation": ID} of the
 #      agent, "wrote": [TEXT...] of each message to it, "architect" and "controller": [TEXT...] of each notice to them}
 #
@@ -108,7 +109,9 @@ frozen_judge='
         (if .started == null then "no agent started in a new pod" else empty end)
       else
         (if .controller | length != 1 then "the controller was told \(.controller | length) times, want once" else empty end),
-        (.node as $node | .controller[0] // empty | if contains($node) | not then "the notice does not name the node \($node)" else empty end)
+        (.node as $node | .controller[0] // empty |
+          (if contains($node) | not then "the notice does not name the node \($node)" else empty end),
+          (if contains("cannot start") | not then "the notice does not say that the pod cannot start" else empty end))
       end
     elif .ended != null or .started != null then "the pod was replaced" else empty end
     end;'
@@ -133,6 +136,7 @@ self_test_frozen() {
     says("31 seconds after the mark"; "paused"; .ended = 1031),
     says("1 seconds before the mark"; "paused"; .ended = 999),
     says("gives up after 1 failures"; "paused"; .probe.failures = 1),
+    says("does not say that the pod cannot start"; "sandbox"; .controller = ["n1"]),
     says("asks every 1 seconds"; "sandbox"; .probe.period = 1),
     says("before the old one was gone"; "paused"; .started = 1039),
     says("before the old one was gone"; "sandbox"; .started = 1060),

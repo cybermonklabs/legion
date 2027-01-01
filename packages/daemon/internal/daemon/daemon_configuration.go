@@ -105,6 +105,7 @@ type overrides struct {
 	beforeStartRecord       func(ctx context.Context, row record.OutboxRow)
 	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
 	beforeProcessStart      func(ctx context.Context, c supervise.Claim)
+	beforeTaskSnapshot      func(context.Context, string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
@@ -117,6 +118,7 @@ type overrides struct {
 	beforeDecision          func(claim.Token, supervise.Event)
 	experimentSource        func(uint64) (uint64, error)
 	totalsRead              func(agents []claim.Token, reads workflow.FactReads)
+	modelTotalsJoined       func(claim.Token)
 	totalsClock             supervise.Clock
 	beforeKeepFinal         func(stream.FinalTotals)
 	finalsWaitBegan         func(agents []claim.Token)

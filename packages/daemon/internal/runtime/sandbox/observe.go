@@ -75,13 +75,12 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	loc := r.locatorFor(token, claim.Role(slot), pod.UID, generation)
 	state, connected := r.launchers.State(token, string(pod.UID))
 	switch {
-	case connected:
-	case endAskedFor(s, loc):
+	case !connected && endAskedFor(s, loc):
 		return runtime.Locator{}, false, nil
 	case r.lost(pod):
 		r.endIf(ctx, r.lost, loc)
 		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s does not answer in pod %s, and the daemon is ending the pod", token, pod.UID)
-	default:
+	case !connected:
 		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s has not reported its process in pod %s", token, pod.UID)
 	}
 	if state.Child != nil && state.Child.Generation == generation || state.LastExit != nil && state.LastExit.Generation == generation {
@@ -136,6 +135,9 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 	}
 	if endsProcess(obs.Kind) {
 		if end, ok := r.endReadingOf(loc.Sandbox.PodUID); ok {
+			if end.words == deletedByAnother && strings.HasSuffix(endedPod(v.sandbox, loc), endedForSilence) {
+				end.reading, end.words = runtime.PodEndOurs, "the daemon ended the pod before its last restart"
+			}
 			if end.reading != "" {
 				obs.EndReading = end.reading
 				obs.Detail += "; " + end.detail()

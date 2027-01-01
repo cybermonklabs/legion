@@ -114,7 +114,7 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 	case count.updates >= limit:
 		notice = fmt.Sprintf("An update of the pod of %s failed %d times in a row, because the old pod does not go.", f.Issue, count.updates)
 	case count.freezes >= limit:
-		notice = fmt.Sprintf("The daemon ended %d pods of %s within a day, because they did not answer. It goes on with the issue in a new pod.", count.freezes, f.Issue)
+		notice = fmt.Sprintf("%d pods of %s stopped answering within a day, and the daemon ends each such pod. It goes on with the issue in a new pod.", count.freezes, f.Issue)
 	default:
 		return nil
 	}

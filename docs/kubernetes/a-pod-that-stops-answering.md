@@ -47,7 +47,7 @@ The daemon counts the failure for the pod, and tells the project's controller af
 
 - Failures in a row: the old pod did not go, no new pod came, the pod ended before its launcher ran, its launcher did not answer in time, or the pod stopped answering before one of its agents finished a turn.
 - Updates in a row whose old pod did not go.
-- Pods of the issue that the daemon ended within a day because they did not answer.
+- Pods of the issue that stopped answering within a day. The daemon ends each such pod.
 
 Each agent of the issue waits for the same pod, so only the failed starts of the agent with the most count.
 A start that waited in a pod and the end of that pod are one failure.
@@ -67,6 +67,9 @@ The architect and each worker then go on with the tasks and conversations that t
 The notice names the issue, the pod with its UID, the node, the number of failures, the last error and, for a stopped issue, the command that lets it go on.
 The daemon keeps the notice until a controller is there.
 It sends no second one for the issue before one of the issue's agents was ready again, except when it stops the issue after a notice of another kind.
+
+A start that fails while the daemon cannot read the pods from Kubernetes does not count for the pod, because the pod can be well.
+It counts for the agent, as before.
 
 A failure of one agent in a pod that runs and answers never counts here.
 The architect hears of that one, as before.

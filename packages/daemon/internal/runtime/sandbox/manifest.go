@@ -112,6 +112,8 @@ var runtimeOwned = func() map[string]bool {
 	owned[workspace.ReviewGitExecEnv] = true
 	owned[workspace.TaskRepositoryVariable] = true
 	owned[workspace.TaskDefaultBranchVariable] = true
+	owned[workspace.TaskWorktreeNameVariable] = true
+	owned[workspace.TaskWorktreeHeadVariable] = true
 	return owned
 }()
 

@@ -3,12 +3,12 @@
 # must fail: TestOnlyTheLossesOutlastTheCallTimeout
 --- a/packages/envoy/internal/dispatch/cipher/client.go
 +++ b/packages/envoy/internal/dispatch/cipher/client.go
-@@ -225,7 +225,7 @@
- 	if err != nil {
+@@ -228,7 +228,7 @@
  		return fmt.Errorf("agent-secrets: encode the losses: %w", err)
  	}
--	patient := &Client{URL: c.URL, Account: c.Account, HTTP: redirects.Refused(&http.Client{Transport: c.HTTP.Transport, Timeout: LossesTimeout})}
-+	patient := &Client{URL: c.URL, Account: c.Account, HTTP: redirects.Refused(&http.Client{Transport: c.HTTP.Transport, Timeout: CallTimeout})}
- 	status, _, err := patient.exchange(ctx, http.MethodPost, "/v1/access-losses", body, false)
+ 	patient := *c.HTTP
+-	patient.Timeout = LossesTimeout
++	patient.Timeout = CallTimeout
+ 	status, _, err := (&Client{URL: c.URL, Account: c.Account, HTTP: &patient}).exchange(ctx, http.MethodPost, "/v1/access-losses", body, false)
  	if err == nil && status != http.StatusNoContent {
  		return &Error{Status: status}

@@ -159,6 +159,34 @@ func TestALookEndsAFrozenPodAndItsAgentDiedAlsoWhileThePodStays(t *testing.T) {
 	}
 }
 
+func TestAPodThatAnEarlierDaemonEndedForItsSilenceIsNoEndFromOutside(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, end string
+		want      runtime.PodEndReading
+	}{
+		{"the daemon ended it for its silence", "the launcher of pod p on node n did not answer" + endedForSilence, runtime.PodEndOurs},
+		{"it ended for another reason before a start replaced it", "Evicted", runtime.PodEndNotOurs},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			labels, name := claimLabels(claim.RoleTester), SandboxName(workerToken)
+			s := sandboxObject(t, name, sandboxUID, modeSuspended, labels)
+			s.SetAnnotations(map[string]string{endedPodAnnotation: recorded, endedPodEndAnnotation: tc.end})
+			pod, deleted := podObject(name, recorded, sandboxUID, labels, runningStatus()), metav1.NewTime(rigNow)
+			pod.DeletionTimestamp = &deleted
+			g := newRig(t, []k8sruntime.Object{s, pod}, withoutController())
+			g.awaitEndReading(recorded)
+
+			obs := g.observed(rolesLocator(workerToken, recorded))
+
+			if obs.Kind != runtime.Gone || obs.EndReading != tc.want || obs.PodEnd != tc.end || obs.Displaced {
+				t.Errorf("a daemon that started while the pod was being deleted observed %+v, want Gone, %s and the end %q", obs, tc.want, tc.end)
+			}
+		})
+	}
+}
+
 func TestAReportThatWaitsKeepsNoFrozenPodAndALostConnectionEndsNone(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(takesReports))
@@ -278,14 +306,15 @@ func TestASearchForAnUnrecordedProcessEndsAFrozenPodAndFindsNoneInIt(t *testing.
 func TestASearchEndsAPodThatNeverAnsweredInTheTimeOfAStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		age        time.Duration
-		otherWorks bool
-		ended      bool
+		name                  string
+		age                   time.Duration
+		otherWorks, connected bool
+		ended                 bool
 	}{
 		{name: "its container is younger", age: frozenTestBoot - time.Second},
 		{name: "its container is as old", age: frozenTestBoot, ended: true},
 		{name: "its container is as old and another agent's launcher is connected", age: frozenTestBoot, otherWorks: true, ended: true},
+		{name: "its container is as old and the launcher of the searched agent is connected", age: frozenTestBoot, connected: true, ended: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -297,7 +326,9 @@ func TestASearchEndsAPodThatNeverAnsweredInTheTimeOfAStart(t *testing.T) {
 			if at := g.spawn(other); at.Sandbox.PodUID != loc.Sandbox.PodUID {
 				t.Fatalf("the two agents are in pods %s and %s, want one pod", at.Sandbox.PodUID, loc.Sandbox.PodUID)
 			}
-			dropLauncher(t, g, spec.Claim)
+			if !tc.connected {
+				dropLauncher(t, g, spec.Claim)
+			}
 			if !tc.otherWorks {
 				dropLauncher(t, g, other.Claim)
 			}
@@ -481,18 +512,20 @@ func TestAPodWhoseLauncherNeverAnswersIsEndedWhenItsStartRunsOut(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name              string
-		answers           bool
+		answers, unseen   bool
 		runsFor           time.Duration
 		ended, podsFailed bool
 	}{
 		{name: "it never answers", runsFor: frozenTestBoot, ended: true, podsFailed: true},
 		{name: "its container is younger than the limit of a start", podsFailed: true},
+		{name: "the daemon no longer reads the pods from Kubernetes", unseen: true},
 		{name: "it answers the probe, and one agent's launcher does not connect", runsFor: frozenTestBoot, answers: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			told := make(chan runtime.PodFailure, 4)
-			g := newRig(t, nil, withMeasuredBootTimeout(frozenTestBoot), withPodFailures(told))
+			pods := &breakablePods{}
+			g := newRig(t, nil, withMeasuredBootTimeout(frozenTestBoot), withPodFailures(told), withBreakablePods(pods))
 			g.autoStart.Store(false)
 			g.suspendDelay.Store(int64(time.Hour))
 			spec := workerSpec(t)
@@ -507,6 +540,10 @@ func TestAPodWhoseLauncherNeverAnswersIsEndedWhenItsStartRunsOut(t *testing.T) {
 					State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: started}}}}
 				p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: started}}
 			})
+			if tc.unseen {
+				g.eventually("the pod store to hold the pod", func() bool { return unanswered(g.r.storedPod(name)) })
+				pods.fail()
+			}
 
 			if err := testwait.Receive(t, "the start", failed); err == nil || errors.Is(err, runtime.ErrPodFailed) != tc.podsFailed {
 				t.Fatalf("the start answered %v, want the failure of the pod: %t", err, tc.podsFailed)

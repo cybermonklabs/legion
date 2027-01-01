@@ -179,8 +179,8 @@ type ActRead func(ctx context.Context, act RecordedAct) (ActState, error)
 var ErrPodGone = errors.New("the pod the locator records is not there")
 
 // PodFailure is one failed start of an issue's pod, one try of an update whose old pod did not go (Update), or
-// one pod that the daemon ended because its launcher did not answer (Frozen). A failure of one agent in a pod
-// that runs is none.
+// one pod whose launcher stopped answering (Frozen), which the daemon then ends. A failure of one agent in a
+// pod that runs is none.
 type PodFailure struct {
 	Issue string
 	// Claim is the agent whose start failed, and empty for a frozen pod and an update.
