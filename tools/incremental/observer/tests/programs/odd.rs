@@ -751,7 +751,8 @@ fn meets(shape: &str, dir: &str, rounds: u64) {
     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_else(|_| "none".to_owned());
     let (came, done, saw) = (AtomicU64::new(0), AtomicU64::new(0), std::cell::RefCell::new(String::new()));
     let held = std::cell::Cell::new(-1);
-    // One of them waits for up to 0.15 ms once both are there.
+    // One of them waits once both are there, for no longer than about what the other one takes. To make a file or a directory takes longest.
+    let most = if matches!(shape, "lists" | "counts") { 1_000_000 } else { 150_000 };
     let meet = |round: u64, is_first: bool| {
         came.fetch_add(1, SeqCst);
         while came.load(SeqCst) < 2 * round + 2 {
@@ -759,7 +760,7 @@ fn meets(shape: &str, dir: &str, rounds: u64) {
         }
         let chance = round.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40;
         if chance % 2 == u64::from(is_first) {
-            let (from, wait) = (std::time::Instant::now(), std::time::Duration::from_nanos(chance % 150_000));
+            let (from, wait) = (std::time::Instant::now(), std::time::Duration::from_nanos(chance % most));
             while from.elapsed() < wait {}
         }
     };
