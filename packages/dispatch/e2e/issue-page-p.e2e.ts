@@ -3382,14 +3382,15 @@ test("Approve by Enter on the header's chip leaves the focus on the approved chi
     await expect(approve).toBeFocused();
     await page.keyboard.press("Enter");
     await expect.poll(() => review.posts(), { message: "Approve by Enter sent no review" }).toBe(1);
+    const approving = header.getByRole("button", { exact: true, name: "Approving…" });
     await expect(
-      approve,
-      "Approve is not aria-disabled while its review is written"
+      approving,
+      "Approve does not say that its review is written, or is not aria-disabled meanwhile"
     ).toHaveAttribute("aria-disabled", "true");
     await framesDrawn(page, 2);
     const written = await focusNow(page);
     await expect(
-      approve,
+      approving,
       `while the review was written the focus was on ${written.what}, not on Approve`
     ).toBeFocused();
 
@@ -3580,11 +3581,12 @@ test("Approve pressed again by Enter before its approval is drawn sends no secon
         message: "the page made no read of the issue after the review landed",
       })
       .toBeGreaterThan(0);
-    await expect(approve, "the header drew the approval while its reads were held").toBeVisible();
+    const approving = header.getByRole("button", { exact: true, name: "Approving…" });
+    await expect(approving, "the header drew the approval while its reads were held").toBeVisible();
     await framesDrawn(page, 2);
     const pressedOn = await focusNow(page);
     await expect(
-      approve,
+      approving,
       `in the gap the focus was on ${pressedOn.what}, not on Approve`
     ).toBeFocused();
     await page.keyboard.press("Enter");

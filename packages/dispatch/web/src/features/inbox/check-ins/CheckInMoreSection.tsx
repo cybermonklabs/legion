@@ -120,6 +120,7 @@ export function CheckInMoreSection({
     | { readonly check_in: CheckInInput | null }
     | undefined;
   const sent = write.isPending ? write.variables?.change : kept?.check_in;
+  const bringsHere = sent?.thread_id === threadId;
   const [pressedOn, setPressedOn] = useState(read);
   const drawn = pending ? (pressedOn ?? read) : read;
   if (drawn === undefined || viewer?.kind !== "user") return null;
@@ -144,7 +145,7 @@ export function CheckInMoreSection({
           onPress={() => press({ change: { thread_id: threadId }, kind: "move" })}
           pending={pending}
         >
-          {pending && sent?.thread_id === threadId ? "Moving it here…" : "Move it here"}
+          {pending && bringsHere ? "Moving it here…" : "Move it here"}
         </MenuRow>
         {failure}
       </MenuGroup>
@@ -160,7 +161,7 @@ export function CheckInMoreSection({
         render={<span />}
       >
         <MenuRow onPress={onChooseAgent} pending={pending}>
-          Get a check-in…
+          {pending && bringsHere ? "Getting a check-in…" : "Get a check-in…"}
         </MenuRow>
       </MenuGroup>
     );

@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
+import { expectWords } from "../../__tests__/held-press";
 import { expectSaidUnderClosedDetails, InDetails, pressDetails } from "../../__tests__/in-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
@@ -343,14 +344,15 @@ test("IssueComponentsLine draws a none attachment's reason from the tree the iss
   }
 });
 
-test("with architecture sources the line offers the picker with every source's components, fetching the tree only once it opens, and PATCHes an explicit set", async () => {
+test("with architecture sources the line offers the picker with every source's components, fetching the tree only once it opens, and PATCHes an explicit set, saying so until the answer", async () => {
   const user = userEvent.setup();
   const view = renderLine(
     { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
     tree
   );
   try {
-    view.patchIssue.mockResolvedValue({} as never);
+    const saved = Promise.withResolvers<never>();
+    view.patchIssue.mockReturnValue(saved.promise);
     const trigger = await view.q.findByRole("button", { name: "Edit components of CORE-7" });
     expect(trigger.textContent).toBe("Set components");
     expect(view.getArchitecture).not.toHaveBeenCalled();
@@ -374,6 +376,11 @@ test("with architecture sources the line offers the picker with every source's c
         components: { ids: ["dispatch-server", "infra-cluster"], mode: "explicit" },
       },
       keyedAttempt
+    );
+    expectWords(trigger, { name: "Saving components of CORE-7", words: "Saving…" });
+    await act(async () => saved.resolve({} as never));
+    await waitFor(() =>
+      expectWords(trigger, { name: "Edit components of CORE-7", words: "Set components" })
     );
   } finally {
     view.unmountAll();

@@ -234,10 +234,14 @@ export function IssueComponentsLine({
           }
           saving={write.pending}
           selected={editsOwnSet(components) ? (components.ids ?? []) : []}
-          triggerAriaLabel={componentsControlName(
-            issue.key,
-            page === null ? null : { components, saving: write.pending, words: page }
-          )}
+          triggerAriaLabel={
+            page === null && write.pending
+              ? `Saving components of ${issue.key}`
+              : componentsControlName(
+                  issue.key,
+                  page === null ? null : { components, saving: write.pending, words: page }
+                )
+          }
         >
           {page === null ? (
             editsOwnSet(components) ? (

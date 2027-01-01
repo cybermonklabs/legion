@@ -538,6 +538,40 @@ test("the outline frame draws no line of whose turn it is: the row's by-line say
   }
 });
 
+test.each([
+  ["the turn is the reader's", { waiting_on_person: "alice" }],
+  ["nobody has the turn", { waiting_on: undefined }],
+] as const)(
+  "a question in the outline frame says that it is being handed on until Dispatch answers, where %s",
+  async (_whose, turn) => {
+    const user = userEvent.setup();
+    const listUsers = spyOn(api, "listUsers").mockResolvedValue([
+      { login: "alice" },
+      { login: "bob" },
+    ]);
+    const handOn = Promise.withResolvers<never>();
+    const handAskTo = answerAskHandOns().mockReturnValue(handOn.promise);
+    const outline = draw(<Body ask={openAsk(turn as Partial<Ask>)} frame="outline" />);
+    const page = within(document.body);
+    try {
+      const body = within(bodyOf(outline.container));
+      await user.click(await body.findByRole("button", { name: "More actions" }));
+      await user.click(await page.findByRole("menuitem", { name: "Hand this question to…" }));
+      await user.click(await page.findByRole("option", { name: "bob" }));
+      await waitFor(() => expect(handAskTo).toHaveBeenCalledTimes(1));
+      expect(body.getByTestId("turn-ask-1").textContent).toBe("Handing on…");
+
+      await act(async () => handOn.reject(new ApiError(403, { error: "not yours" })));
+      expect(await body.findByRole("alert")).toHaveTextContent("not yours");
+      expect(body.queryByTestId("turn-ask-1")).toBe(null);
+    } finally {
+      outline.unmount();
+      handAskTo.mockRestore();
+      listUsers.mockRestore();
+    }
+  }
+);
+
 test("the hand-on list heads its people with Nobody, picked where the ask names nobody and taken by no press", async () => {
   const user = userEvent.setup();
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([

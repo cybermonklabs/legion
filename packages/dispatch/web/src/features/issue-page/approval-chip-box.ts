@@ -5,8 +5,8 @@ const APPROVAL_CHIP = "[data-approval-artifact]";
 export const CHIP_ACTIONS = ":scope > button, :scope > span > button";
 
 export const ACTION_WORDS = {
-  approve: /^Approve( v\d+)?$/,
-  "request-changes": /^Request changes$/,
+  approve: /^(Approve( v\d+)?|Approving…)$/,
+  "request-changes": /^(Request changes|Submitting…)$/,
 } as const;
 
 export function chipBox(
