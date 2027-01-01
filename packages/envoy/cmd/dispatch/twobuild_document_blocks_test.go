@@ -16,8 +16,8 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 	builds := newTwoBuilds(t)
 	execV1(t, builds.database, "pause the key fill before it begins, so that graph-copies may delete", `update key_fill_control set paused = true`)
 	dispatchSlots.reserve(t, 2)
-	previous := builds.startPrevious(t, upkeepBlockIndexWake())
-	current := builds.startCurrent(t, upkeepBlockIndexWake())
+	previous := builds.startPrevious(t, map[string]string{blockIndexWakeSetting: "1"})
+	current := builds.startCurrent(t, map[string]string{blockIndexWakeSetting: "1"})
 	project := uniqueProjectKey(t, "BLK")
 	current.createProject(t, project, "Two builds' document blocks")
 	stated := func(artifact string) (blocks, values int) {
