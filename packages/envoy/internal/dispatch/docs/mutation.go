@@ -1509,7 +1509,7 @@ func (s *Service) renderedRead(ctx context.Context, artifactID string, mode docu
 
 func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string, string, error) {
 	stored, token, err := s.latestText(ctx, artifactID, true)
-	return stored.Text, token, err
+	return stored.Text, token, errors.Join(err, errors.New("planted: TextWithToken refuses its read"))
 }
 
 func (s *Service) TextWithSchemaVersion(ctx context.Context, artifactID string) (versions.Stored, error) {
