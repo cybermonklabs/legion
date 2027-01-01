@@ -122,23 +122,62 @@ func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
 		where repo = $1 and issue_key = $2`, apitest.SettlementRepo, f.Issue.Key, apitest.SettlementPull)
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, sibling)
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+	_, selected := f.WorkflowWithPlan(t)
 	document := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
 		apitest.CheckStatesBlock("original-proof", apitest.CiCheckOrdinary+` branches="original"`, "Exercise the original work.")+"\n"+
 			apitest.CheckStatesBlock("sibling-proof", apitest.CiCheckOrdinary+` branches="sibling"`, "Exercise the sibling work."))
 	work := f.Take(t, "work", f.Team)
 	producer := f.Worker(t, "session-attested-producer")
-	f.ReportFor(t, work, f.ConfirmAt(t, work, producer, apitest.TaskWorkflowHead), producer, report.Facts{
+	built := f.ReportFor(t, work, f.ConfirmAt(t, work, producer, apitest.TaskWorkflowHead), producer, report.Facts{
 		Summary: "Produced the original work", Commit: apitest.TaskWorkflowHead, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull},
 	})
+	view, confirmedPlan := f.WorkflowWithPlan(t)
+	source := apitest.TaskAttemptIn(t, view, work)
+	stored, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pull := stored.DeliveryPull(stored.Attempt(work))
+	if confirmedPlan != selected || !built.ForLaunch(f.Issue.Key, work, 1, producer.Token) ||
+		source.Report == nil || source.Report.ID != built.ID || pull == nil ||
+		pull.Repository != apitest.SettlementRepo || pull.Number != apitest.SettlementPull ||
+		pull.RepositoryID != repositoryID || pull.PullID != pullID || pull.Head != built.Commit {
+		t.Fatalf("the selected producer has no authenticated pull identity: attempt %+v, pull %+v", source, pull)
+	}
 	test := f.Take(t, "test", f.Team)
 	worker := f.Worker(t, "session-revision-only-tester")
-	binding := f.ConfirmRevision(t, test, worker, apitest.TaskWorkflowHead)
+	binding := report.Binding{TeamRun: f.Team, BindingID: uuid.NewString(), Repository: pull.Repository, Revision: built.Commit}
+	path := "/runs/" + test + "/launches/1" + apitest.DurableReportBind
+	confirm := func(stage string) report.Placement {
+		t.Helper()
+		binding.ReadinessRevision = f.LaunchRevision(t, test)
+		answer := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, stage, f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusOK))
+		if p := answer.Placement; p == nil || p.Repository != pull.Repository || p.Revision != built.Commit ||
+			(p.PullRequest != 0 && p.PullRequest != pull.Number) ||
+			(p.RepositoryID != 0 && p.RepositoryID != repositoryID) || (p.PullID != 0 && p.PullID != pullID) {
+			t.Fatalf("%s returned %+v for producer %s on %s#%d at %s with IDs %d/%d",
+				stage, p, built.ID, pull.Repository, pull.Number, built.Commit, repositoryID, pullID)
+		}
+		return *answer.Placement
+	}
+	prepared := confirm("prepare the tester before its session")
+	binding.Session = worker.Token
+	confirmed := confirm("confirm the tester's authenticated session")
 	bound := apitest.TaskAttemptIn(t, f.Workflow(t), test)
-	if launch := bound.LatestLaunch(); launch == nil || launch.Placement == nil ||
-		launch.Placement.PullRequest != 0 || launch.Placement.Revision != apitest.TaskWorkflowHead ||
+	if launch := bound.LatestLaunch(); len(bound.Launches) != 1 || launch == nil || launch.Session != worker.Token ||
+		launch.Placement == nil || *launch.Placement != confirmed || prepared != confirmed ||
 		len(bound.Inputs) != 1 || bound.Inputs[0] != (workflowstore.AttemptInput{Attempt: work, Attests: true}) {
-		t.Fatalf("tester was not bound to the original work by revision and input: %+v", bound)
+		t.Fatalf("tester was not bound to the signed producer %s: preparation %+v, confirmation %+v, attempt %+v", built.ID, prepared, confirmed, bound)
+	}
+	apitest.RequireRefused(t, f.Submit(t, test, binding.BindingID, worker, report.Facts{
+		Summary: "Tested a different revision", Verdict: "pass", Body: "{}", Commit: apitest.LifecycleNextHead,
+	}), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	afterRefusal, planAfterRefusal := f.WorkflowWithPlan(t)
+	unchanged := apitest.TaskAttemptIn(t, afterRefusal, test)
+	if planAfterRefusal != selected || unchanged.Report != nil || !reflect.DeepEqual(unchanged.Launches, bound.Launches) {
+		t.Fatalf("refusing the signed report changed the selected plan or tester launch: %+v", unchanged)
 	}
 
 	publish := func(original, other apidelivery.CheckStateAtForTest, includeOriginal bool) {
@@ -165,7 +204,7 @@ func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
 	other := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "sibling-proof", Version: 1, State: "no", Reason: "fail"})
 	publish(original, other, false)
 	// A tester of a pull's merge names the head it tested, as a launched tester's report does.
-	receipt := f.ReportFor(t, test, binding, worker, report.Facts{Summary: "Reported the bound test", Verdict: "pass", Body: "{}", Commit: apitest.TaskWorkflowHead})
+	receipt := f.ReportFor(t, test, binding.BindingID, worker, report.Facts{Summary: "Reported the bound test", Verdict: "pass", Body: "{}", Commit: built.Commit})
 	f.RequireStoredDecision(t, receipt.ID, "waiting")
 	publish(original, other, true)
 	f.RequireStoredDecision(t, receipt.ID, "waiting")

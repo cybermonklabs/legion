@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const preparedPlacementTask = "d"
@@ -659,6 +660,71 @@ func TestPreparedPlacementAttachesAtCurrentReadiness(t *testing.T) {
 	if err := f.Database.Pool.QueryRow(t.Context(), `select session from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = 1`,
 		issue, f.attempt).Scan(&session); err != nil || session != binding.Session {
 		t.Fatalf("stored session = %q, error %v, want %q", session, err, binding.Session)
+	}
+	f.launchCount(t, 1)
+}
+
+func TestPreparedPlacementKeepsAssignedHeadAndUsesFrozenInputForCheckout(t *testing.T) {
+	f := newPreparedPlacementFixture(t)
+	const checkout = apitest.PreparedFixtureI
+	plan := f.body["plan"].(map[string]any)
+	plan["merge_mode"] = "explicit"
+	tasks := plan["tasks"].([]map[string]any)
+	delete(tasks[0], "merges")
+	delete(tasks[1], "merges")
+	task := tasks[1]
+	task["role"] = "implementer"
+	task["workspace"] = "worktree"
+	source := f.body["attempts"].([]map[string]any)[0]
+	task["dependency_inputs"] = []report.TaskDependencyResult{{
+		Issue: f.Issue.Key, TaskKey: "default/i", Attempt: source["id"].(string), Repository: apitest.PreparedFixtureRepo,
+		Revision: checkout, Evidence: source["report"].(map[string]any)["id"].(string),
+	}}
+	prepared := f.want
+	prepared.Workspace, prepared.PlaceKey = "worktree", f.Issue.Key+"/default/"+preparedPlacementTask
+	prepared.RepositoryID, prepared.PullID = apitest.TestPullIDs(prepared.Repository, prepared.PullRequest)
+	f.ServeTaskPullIdentity(prepared.Repository, prepared.PullRequest)
+	f.queued["prepared_placement"] = prepared
+	f.importWorkflow(t, 1)
+	before := f.savedImport(t)
+	f.launchCount(t, 0)
+	f.observePull(t, prepared.Repository, prepared.Revision, "open", &f.Issue.Key, true)
+	apitest.SeedExec(t, f.Database, "record both identities of the original prepared pull",
+		`update pull_request_heads set pull_repository_id = $3, pull_request_id = $4
+		 where repo = $1 and number = $2`, prepared.Repository, prepared.PullRequest, prepared.RepositoryID, prepared.PullID)
+	stored, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := stored.Attempt(f.attempt)
+	if !stored.LaunchAllowed(a) || !stored.CheckInputRevisionMatches(a, &prepared) {
+		t.Fatalf("imported fixture has no authority to confirm its prepared placement: %+v", a)
+	}
+	binding := f.binding(t)
+	path := "/runs/" + f.attempt + "/launches/1" + apitest.DurableReportBind
+	wrong := binding
+	wrong.Revision = checkout
+	apitest.WantStatus(t, "refuse the checkout revision as the assigned pull head", f.Call(t, http.MethodPut, path, f.Daemon, wrong), http.StatusConflict)
+	f.launchCount(t, 0)
+	want := prepared
+	want.CheckoutRevision = checkout
+	confirm := func(label string) {
+		t.Helper()
+		got := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, label, f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusOK))
+		if got.Placement == nil || *got.Placement != want {
+			t.Fatalf("%s placement = %+v, want exact original pull and separate checkout %+v", label, got.Placement, want)
+		}
+	}
+	confirm("confirm the imported placement before its session starts")
+	binding.Session = f.Worker(t, "session-prepared-checkout").Token
+	binding.ReadinessRevision = f.LaunchRevision(t, f.attempt)
+	confirm("attach a session to the same prepared placement")
+	confirm("replay the same session launch")
+	var storedBinding, storedSession string
+	if err := f.Database.Pool.QueryRow(t.Context(), `select binding_id::text, session from workflow_run_launches
+		where issue_key = $1 and run_id = $2 and launch = 1`, f.Issue.Key, f.attempt).Scan(&storedBinding, &storedSession); err != nil ||
+		storedBinding != binding.BindingID || storedSession != binding.Session || f.savedImport(t) != before {
+		t.Fatalf("attaching and replaying the checkout changed the original proposal or binding: binding %q, session %q (%v)", storedBinding, storedSession, err)
 	}
 	f.launchCount(t, 1)
 }

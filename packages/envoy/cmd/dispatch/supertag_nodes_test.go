@@ -234,6 +234,7 @@ func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	if err := storetest.MigrateThrough(ctx, database, linkedImagesTypeMigration); err != nil {
 		t.Fatalf("apply %d over the release before: %v", linkedImagesTypeMigration, err)
 	}
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 26)
 	raised := before
 	raised.Version = 26
 	if migrated := encodedStoreSchema(t, ctx, pool); migrated != string(mustMarshal(t, raised)) {
@@ -242,7 +243,7 @@ func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply the migrations after %d: %v", linkedImagesTypeMigration, err)
 	}
-	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 26)
+	requireEveryBlockTypeCarriesVersion(t, ctx, pool, pmdoc.BuiltSchemaVersion())
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }
@@ -260,11 +261,12 @@ func TestTheLinkedImagesMigrationsWayBackLeavesTheSchemaTheMigrationsBeforeLeft(
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeLinkedImages, err)
 	}
 	before := encodedStoreSchema(t, ctx, pool)
-	if err := database.Migrate(ctx); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, linkedImagesTypeMigration); err != nil {
 		t.Fatalf("apply %d over the release before: %v", linkedImagesTypeMigration, err)
 	}
-	if migrated := encodedStoreSchema(t, ctx, pool); migrated == before {
-		t.Fatalf("%s.up.sql left the schema the nodes build as it was, so a comparison with its way back cannot fail:\n%s", linkedImagesMigrationFile, migrated)
+	forward := encodedStoreSchema(t, ctx, pool)
+	if forward == before {
+		t.Fatalf("%s.up.sql left the schema the nodes build as it was, so a comparison with its way back cannot fail:\n%s", linkedImagesMigrationFile, forward)
 	}
 	down, err := os.ReadFile(filepath.Join(storeMigrationsDir, "migrations", linkedImagesMigrationFile+".down.sql"))
 	if err != nil {
@@ -281,10 +283,16 @@ func TestTheLinkedImagesMigrationsWayBackLeavesTheSchemaTheMigrationsBeforeLeft(
 	if _, err := pool.Exec(ctx, "delete from schema_migrations where version = $1", linkedImagesTypeMigration); err != nil {
 		t.Fatalf("delete the version row of %s after its down file: %v", linkedImagesMigrationFile, err)
 	}
-	if err := database.Migrate(ctx); err != nil {
+	if err := storetest.MigrateThrough(ctx, database, linkedImagesTypeMigration); err != nil {
 		t.Fatalf("apply %d again after its down file: %v", linkedImagesTypeMigration, err)
 	}
 	requireEveryBlockTypeCarriesVersion(t, ctx, pool, 26)
+	if reapplied := encodedStoreSchema(t, ctx, pool); reapplied != forward {
+		t.Fatalf("the reapplied linked-images migration left the schema\n%s\nwant the first application\n%s", reapplied, forward)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply the migrations after %d: %v", linkedImagesTypeMigration, err)
+	}
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }

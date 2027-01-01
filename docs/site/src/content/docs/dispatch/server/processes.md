@@ -42,6 +42,17 @@ The deployment owner confirms that a compatible process is ready, fences incompa
 Until the deployment records that confirmation, Dispatch refuses a new need into another issue with `400 PLAN_INPUT` and refuses a take of a task that needs another issue with `503 TASK_TAKE_FLEET_BEHIND`.
 After confirmation, the database refuses registration below block schema 25, even after qualified authoring is disabled or all qualified needs are removed.
 
+Named merge tasks have a separate activation.
+The compatible Dispatch binary registers `server_processes.named_merge_reader`, a capability independent of the document schema version.
+As the database owner, verify that a compatible API process serves, then call `begin_named_merge_activation(token)` with a new UUID.
+Continue only if it returns a UUID array, and keep those predecessor registration IDs.
+Once that call commits, the database refuses new incompatible registrations.
+Verify that every incompatible process in the deployment's inventory has stopped serving, including processes whose registrations disappeared before the migration.
+Pass the returned IDs to `finish_named_merge_activation(token, departed)` after verifying those exits.
+Dispatch refuses new explicit plan selections with `400 PLAN_INPUT` until activation.
+Before completion `cancel_named_merge_activation(token)` reopens registration.
+After completion the database permanently refuses incompatible starts, so an image rollback must use a compatible binary.
+
 **A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
 The next `envoy-dispatch migrate` run, step-off start, or step-on start of a process whose roles include `worker` repairs them ([The parent status repair](#parent-status-repair)).
@@ -354,31 +365,25 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   - If the newest block-schema migration is `20261222142100`, its down file and deletion of its `schema_migrations` row run in one transaction to restore schema 21 without deleting nodes or tuples.
     Do not use that procedure after `20261224021908`: its `component` and `conclusion` remain at version 23, which the schema reader takes as the maximum.
 
-  - This build serves manifest version 26 and creates the link around a picture, an image's `link` and `linkTitle`, from that version.
-    `schema_creatable`, the number that a page sends and a server registers, counts every other element that the build creates and leaves these two out (`UNCOUNTED_IMAGE_ATTRIBUTES` in `packages/contracts`), so it is 18.
-    That is an exception for these two, because a page that does not know them drops the link and no text: never add an attribute whose loss costs text.
-    So a page that reads a lower version, such as one of `legion-envoy-v59.3.0`, is judged by the document when it connects: it is read-only where the document holds a linked picture, and it writes in every other.
+  - Block schema 27 creates `merge_of` and the task fields `role`, `agent`, `model`, `attests`, `pull_request` and `workspace`.
+    Send new authored task plans to a daemon that supports these fields and a Dispatch deployment that has completed [named-merge activation](#running-more-than-one-process).
+    The manifest's `since` prevents older builds from issuing writable versions of documents whose contents they cannot keep.
+    Creating `fixes_defect`, issue-tree needs and the change-request fields still requires their own writer rollout.
+
+  - An image's `link` and `linkTitle` are readable and creatable from version 26.
+    `schema_creatable`, the number that a page sends and a server registers, leaves these two attributes out (`UNCOUNTED_IMAGE_ATTRIBUTES` in `packages/contracts`) because a page that drops them keeps the picture and its text.
+    At connection time the server checks the document for linked pictures before admitting a page that cannot keep the link.
     Such a page that has a document open when its first linked picture arrives writes on until it connects again, at the latest at the next roll.
     Until then it takes the link off only where its person changes or moves the picture itself, makes the picture's paragraph a heading, also with the cursor beside the picture, or moves another block across it.
-    A page of a build that reads the link and does not create it writes in every document, but a linked picture that is cut and pasted in it loses the link, until the page is loaded again.
-    After a return to such a build, the open pages of this build go on writing.
-    Do not return to a build that does not read the link, as `legion-envoy-v59.3.0` does not: it stores each picture's text without the link.
-    A later release that creates another element makes every page that does not read that element read-only in every document, as the number does for each element but these two.
-    A write keeps the link of each picture that it brings, but one that fits the size limit of a document only without the links around its pictures drops them all, and the server logs the document and the number of links.
+    A page of a build with read support for the link can lose it when it cuts and pastes a linked picture.
+    Do not return to a build that cannot read the link, such as `legion-envoy-v59.3.0`, because it stores each picture's text without the link.
+    A write that fits the size limit of a document only without the links around its pictures drops them all, and the server logs the document and the number of links.
     A process of 25 stores a linked image's text without the link, and its edits leave both attributes in the live document, so the next process of 26 that reads or writes the document writes the link again.
     Where a process of 25 replaces the whole text, the link is lost.
     A stored version declares the version its text needs, without the image's attributes, so a process of 25 reads it, such as the approved version that it compares an edit with.
 
   - A `plan_task`'s `fixes_defect` names the UUID of a defect report and is readable from version 24.
-    Its `role`, `agent` and `model` are readable from version 25.
-    Each field's `since` prevents an older build from issuing a writable document that would drop the field on an edit.
-    Unless `DISPATCH_CREATE_HELD_PLAN_FIELDS` is on, this build creates none of the four, nor `attests`.
-    So a page of a release that creates one of the five is read-only once no server of that release is left.
-    It writes again once it is loaded again, or once a server of that release runs again.
-    A later release opens the five without the setting, in one change for all processes of the database, once every consuming daemon reads them and every server and every open page reads schema version 25.
-    That change sets their numbers in `blocks.json` to 26 and raises no version, since a version 27 would also create `workspace`, `pull_request`, `component` and each other element staged there.
-    It takes out `DISPATCH_CREATE_HELD_PLAN_FIELDS` with `pmdoc.CreateHeldPlanFields`, their files and their tests, and names the setting in `retiredSettings`, so that `envoy-dispatch config check` still knows it where a deployment sets it.
-    It also takes out what [the plan of an issue](/legion/legion/concepts/#the-plan-of-an-issue) and [a role of its own](/legion/legion/repository-guides/#a-file-that-defines-a-role-of-its-own) say of the held fields.
+    The server's `DISPATCH_CREATE_HELD_PLAN_FIELDS` setting opens creation at the store's schema version.
 
   - Keep an element readable while stored documents may hold it.
     A replacement or rebuild of a document refused as `DOC_NEWER_CONTENT` is refused too, because this build cannot read all of it: serve it with a compatible build.

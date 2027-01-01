@@ -71,6 +71,7 @@ go_test(
         "commit_id_forms_test.go",
         "commits_test.go",
         "dependency_holder_test.go",
+        "explicit_merge_conversion_test.go",
         "joined_delivery_test.go",
         "plans_join_test.go",
         "plans_oracle_test.go",

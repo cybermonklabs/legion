@@ -35,8 +35,19 @@ func secondsInterval(d time.Duration) string {
 }
 
 func RetroWakeHoldsSQL(root, now string) string {
-	return `exists (select 1 from retro_lifecycles rw where rw.tree = ` + root + ` and rw.opened_at is not null
-		and (rw.ended_at is null or rw.ended_at >= ` + now + ` - ` + string(retroWakeInterval) + `))`
+	return `exists (
+		select 1 from (
+			select rw.ended_at from retro_lifecycles rw
+			where rw.tree = ` + root + ` and rw.opened_at is not null
+			union all
+			select l.ended_at from task_agent_launches l
+			join issues closed_issue on closed_issue.key = l.issue
+			where closed_issue.key = ` + root + ` and closed_issue.key = closed_issue.tree
+			  and closed_issue.status = 'done'
+			  and l.retained_at_verified_close = closed_issue.closed_on_checks_at
+		) retro
+		where retro.ended_at is null or retro.ended_at >= ` + now + ` - ` + string(retroWakeInterval) + `
+	)`
 }
 
 type IdleClaim struct {

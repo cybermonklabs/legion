@@ -54,8 +54,9 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	if woke, err := e.sessionWake(ctx, tx, named, fact); err != nil || woke {
 		return intake.Result{}, err
 	}
-	if fact.Kind == intake.ListenerWakeRole {
-		return intake.Result{}, e.retroWake(ctx, tx, named)
+	if fact.Kind == intake.ListenerWakeRole ||
+		fact.Kind == intake.ListenerWakeAgent && named.Session == fact.Session && !named.StopHolds() {
+		return intake.Result{}, e.retroWake(ctx, tx, named, fact)
 	}
 	return intake.Result{}, nil
 }

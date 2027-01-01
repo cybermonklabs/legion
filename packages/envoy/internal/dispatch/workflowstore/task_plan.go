@@ -25,8 +25,8 @@ func IsTaskPlan(tasks []PlanTask) bool {
 	}
 	return slices.ContainsFunc(tasks, func(task PlanTask) bool {
 		return task.Role != "" || task.Type != "" || task.Agent != "" || task.Model != "" ||
-			task.Attests != nil || task.Workspace != nil || task.Merges != nil || task.Repository != "" || task.PullRequest != 0 ||
-			task.ChildIssue != "" || len(task.QualifiedNeeds) != 0
+			task.Attests != nil || task.Workspace != nil || task.Merges != nil || task.MergeOf != "" ||
+			task.Repository != "" || task.PullRequest != 0 || task.ChildIssue != "" || len(task.QualifiedNeeds) != 0
 	})
 }
 
@@ -81,6 +81,23 @@ func (p *Plan) CarryTaskSlotKeys(planID string, source *string, generation *int6
 		if continuesUnmarked && prior.BlockID == "" &&
 			reflect.DeepEqual(taskExecutionDefinition(*prior), taskExecutionDefinition(*task)) {
 			task.SlotKey = prior.TaskKey()
+		}
+	}
+	if p.MergeMode != ExplicitMerges && planID == p.ID && generation != nil && *generation == p.Generation {
+		for i := range tasks {
+			merge := &tasks[i]
+			if merge.MergeOf == "" || merge.SlotKey != "" {
+				continue
+			}
+			for _, sourceTask := range tasks {
+				if sourceTask.ID != merge.MergeOf {
+					continue
+				}
+				if source := p.TaskByKey(sourceTask.TaskKey()); source != nil && p.SeparatelyMerges(*source) {
+					merge.SlotKey = (generatedTask{role: generatedMerger, generation: p.Generation, serves: source.TaskKey()}).key()
+				}
+				break
+			}
 		}
 	}
 }
@@ -139,6 +156,9 @@ func transferExecutionDefinition(task PlanTask, bindings map[string]string) Plan
 	task.ID = ""
 	task.Needs = new(rebind(taskNeeds(task)))
 	task.Attests = rebind(task.Attests)
+	if name := bindings[task.MergeOf]; name != "" {
+		task.MergeOf = name
+	}
 	return task
 }
 
@@ -217,7 +237,7 @@ func taskNeeds(task PlanTask) []string {
 	return *task.Needs
 }
 
-func validateTaskPlan(tasks []PlanTask) error {
+func validatePlanTasks(tasks []PlanTask, mode string) error {
 	byID := make(map[string]PlanTask, len(tasks))
 	keys := make(map[string]bool, len(tasks))
 	pulls := make(map[StepPullRequest]bool)
@@ -248,6 +268,28 @@ func validateTaskPlan(tasks []PlanTask) error {
 		}
 		byID[task.ID], keys[task.TaskKey()] = task, true
 	}
+	merges := make(map[string]string)
+	for _, task := range tasks {
+		if mode == ExplicitMerges && task.Merges != nil {
+			return refusal(ErrPlanInput, "task %s must name delivery with a merge task", task.ID)
+		}
+		if task.MergeOf == "" {
+			if mode == ExplicitMerges && task.Role == generatedMerger {
+				return refusal(ErrPlanInput, "task %s must name the task it merges in merge_of", task.ID)
+			}
+			continue
+		}
+		source := byID[task.MergeOf]
+		if mode != ExplicitMerges || task.Role != generatedMerger || task.ChildIssue != "" ||
+			task.PullRequest != 0 || len(task.Attests) != 0 || source.ChildIssue != "" ||
+			source.ID == "" || source.Role == generatedMerger || source.MergeOf != "" {
+			return refusal(ErrPlanInput, "task %s cannot merge %q: name one local task that does not merge another task", task.ID, task.MergeOf)
+		}
+		if other := merges[task.MergeOf]; other != "" {
+			return refusal(ErrPlanInput, "tasks %s and %s both merge %s", other, task.ID, task.MergeOf)
+		}
+		merges[task.MergeOf] = task.ID
+	}
 	visiting := make(map[string]bool, len(tasks))
 	visited := make(map[string]bool, len(tasks))
 	var visit func(PlanTask) error
@@ -269,6 +311,9 @@ func validateTaskPlan(tasks []PlanTask) error {
 				if (!local && !qualified) || seen[name] {
 					return refusal(ErrPlanInput, "task %s names a missing or duplicate input %q", task.ID, name)
 				}
+				if kind == 1 && other.MergeOf != "" {
+					return refusal(ErrPlanInput, "task %s cannot attest merge task %s", task.ID, other.ID)
+				}
 				seen[name] = true
 				if !local {
 					continue
@@ -287,7 +332,7 @@ func validateTaskPlan(tasks []PlanTask) error {
 			return err
 		}
 	}
-	return validateTaskMergeWaits(tasks, byID)
+	return validateTaskMergeWaits(&Plan{Tasks: tasks, MergeMode: mode}, byID)
 }
 
 // ValidateArchitectPlanAttestations checks new selections made under a held plan attempt.
@@ -302,7 +347,11 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
 	var reasons []string
 	var omitted int
 	for _, task := range selected.Tasks {
-		if task.ChildIssue != "" || !w.NeedsIndependentPass(task) || attested[task.ID] {
+		if task.ChildIssue != "" || !w.NeedsIndependentPass(task) || attested[task.ID] || task.Check != nil {
+			continue
+		}
+		if selected.mergeOf(task) == nil && (task.Merges == nil || !*task.Merges) &&
+			slices.ContainsFunc(task.Attests, func(id string) bool { return id != task.ID }) {
 			continue
 		}
 		if prior != nil {
@@ -410,19 +459,30 @@ type taskWait struct {
 }
 
 func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
-	return !task.Checking() && !task.Joins() && w.SeparatelyMerges(input)
+	if w.Plan.LegacyMergeWaits != nil {
+		return w.Plan.legacyMergeWait(task, w.Issue, input.TaskKey()) != ""
+	}
+	return w.Plan.MergeMode != ExplicitMerges && !task.Checking() && !task.Joins() && w.SeparatelyMerges(input)
 }
 
-func validateTaskMergeWaits(tasks []PlanTask, byID map[string]PlanTask) error {
-	workflow := TaskWorkflow{Plan: &Plan{Tasks: tasks}}
-	graph := make(map[taskWait][]taskWait, len(tasks))
-	for _, task := range tasks {
+func validateTaskMergeWaits(plan *Plan, byID map[string]PlanTask) error {
+	workflow := TaskWorkflow{Plan: plan}
+	graph := make(map[taskWait][]taskWait, len(plan.Tasks))
+	for _, task := range plan.Tasks {
 		ready := taskWait{id: task.ID}
 		for _, id := range taskNeeds(task) {
 			graph[ready] = append(graph[ready], taskWait{id: id, delivered: workflow.needsTaskDelivery(task, byID[id])})
 		}
 		for _, id := range task.Attests {
 			graph[ready] = append(graph[ready], taskWait{id: id})
+		}
+		if task.MergeOf != "" {
+			source := byID[task.MergeOf]
+			graph[ready] = append(graph[ready], taskWait{id: source.ID})
+			_, checks := mergePlanTasks(plan, source)
+			for _, check := range checks {
+				graph[ready] = append(graph[ready], taskWait{id: check.ID})
+			}
 		}
 		if workflow.SeparatelyMerges(task) {
 			delivered := taskWait{id: task.ID, delivered: true}
@@ -461,7 +521,7 @@ func validateTaskMergeWaits(tasks []PlanTask, byID map[string]PlanTask) error {
 		visited[wait] = true
 		return nil
 	}
-	for _, task := range tasks {
+	for _, task := range plan.Tasks {
 		if err := visit(taskWait{id: task.ID}); err != nil {
 			return err
 		}

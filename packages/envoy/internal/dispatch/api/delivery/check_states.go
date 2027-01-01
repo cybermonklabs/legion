@@ -1368,6 +1368,22 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			return settled, fmt.Errorf("stamp %s's legacy check sets: %w", issue, err)
 		}
 	}
+	if taskWorkflow && len(marks) != 0 && beforeTasks.Plan.TaskForm() && beforeTasks.Open {
+		authored, err := checkkit.SettleAuthoredChecks(ctx, tx, beforeTasks, serial+1)
+		if err != nil {
+			return settled, err
+		}
+		if len(authored) != 0 {
+			serial++
+		}
+		for _, task := range authored {
+			wake, err := c.events.Append(ctx, tx, model.WorkflowTaskChanged.New(owner.Event(model.CheckStatesActor), model.CheckStatesActor, report.TaskChanged{Task: task}))
+			if err != nil {
+				return settled, err
+			}
+			part = append(part, wake)
+		}
+	}
 	restamp := stampLegacy || computed.legacySerialMoved || computed.basisOwed != nil || computed.parentBasisOwed != nil
 	if len(part) > 0 || settled.events > 0 || restamp {
 		if _, err := tx.Exec(ctx, `

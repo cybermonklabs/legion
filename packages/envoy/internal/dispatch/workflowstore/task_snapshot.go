@@ -48,6 +48,7 @@ type taskAttemptState struct {
 	pullRequestID    int64
 	identityChecked  bool
 	custodyPrevious  *string
+	mergeSource      string
 	custodyReleased  bool
 	launchBindings   map[int64]string
 	launchRoleTypes  map[int64]string
@@ -161,6 +162,7 @@ type TaskWorkflow struct {
 	openingInIssueRepo    bool
 	closeOpenPulls        []TaskPull
 	dependencies          map[string]resolvedTaskDependencies
+	retainedDependencies  map[string]resolvedTaskDependencies
 	blockedBy             []string
 	verificationArtifact  string
 	verificationVersion   int
@@ -211,6 +213,12 @@ func (w *TaskWorkflow) AttemptDeliveryMerge(attempt *TaskAttempt) string {
 // TaskCloseMerge returns the selected task's delivering merge for verified close.
 // An attributed join uses the terminal issue's finalization as judged by DeliveryReady.
 func (w *TaskWorkflow) TaskCloseMerge(slot *TaskSlot) string {
+	if slot != nil && w.Plan != nil && w.Plan.MergeMode == ExplicitMerges {
+		task := w.Plan.TaskByKey(slot.Key)
+		if task != nil && w.SeparatelyMerges(*task) && (slot.DeliveryReady == nil || !*slot.DeliveryReady) {
+			return ""
+		}
+	}
 	attempt := w.TaskResultAttempt(slot)
 	pull := w.DeliveryPull(attempt)
 	if pull == nil {
@@ -297,10 +305,11 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
 		if w.dependencies == nil {
 			w.dependencies = make(map[string]resolvedTaskDependencies)
 		}
-		w.derive()
+		w.deriveSelectedAttempts()
 		if err := w.readSelectedDeliveryReadiness(ctx, q); err != nil {
 			return nil, err
 		}
+		w.deriveTaskSlots()
 		w.applyNextChangeHold()
 	}
 	if held := w.Attempt(w.PlanCustody.Attempt); held != nil {
@@ -820,7 +829,8 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		}
 		a.Definition, a.Authority, a.TeamIssue = report.AttemptPlanTask(stored.PlanTask), stored.TaskAuthority, stored.TeamIssue
 		w.byAttempt[a.ID] = taskAttemptState{round: round, launchRoleTypes: stored.LaunchRoleTypes,
-			custodyPrevious: stored.CustodyPrevious, custodyReleased: custodyReleased, revokedByFold: stored.RevokedByFold}
+			custodyPrevious: stored.CustodyPrevious, custodyReleased: custodyReleased, revokedByFold: stored.RevokedByFold,
+			mergeSource: stored.MergeSource}
 		w.addAttempt(a)
 		return nil
 	}); err != nil {
@@ -1954,7 +1964,7 @@ func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
 	}
 	task := w.Plan.TaskByKey(a.TaskKey)
 	if task == nil || task.ChildIssue != "" || !reviewsExistingPull(*task) ||
-		task.Merges == nil || !*task.Merges || task.PullRequest <= 0 {
+		!w.SeparatelyMerges(*task) || task.PullRequest <= 0 {
 		return nil
 	}
 	pull := w.ReportedPull(a)
@@ -2022,6 +2032,29 @@ func (w *TaskWorkflow) acceptanceNeedsCheckedTask(task PlanTask, key string) boo
 
 // TaskSourceRepository resolves the repository Dispatch requires for Take and launch.
 func (w *TaskWorkflow) TaskSourceRepository(task PlanTask) string {
+	if task.MergeOf != "" {
+		if w.Plan == nil {
+			return ""
+		}
+		source := w.Plan.taskByID(task.MergeOf)
+		if source == nil {
+			return ""
+		}
+		if attempt := w.TaskResultAttempt(w.Slot(source.TaskKey())); attempt != nil && attempt.Report != nil {
+			if pull := ResultPullRequest(attempt); pull != nil {
+				return pull.Repository
+			}
+			if launch := receiptLaunch(attempt); launch != nil && launch.Placement != nil && launch.Placement.Repository != "" {
+				return launch.Placement.Repository
+			}
+		}
+		task = *source
+	}
+	if task.Check != nil {
+		if delivery := report.CheckDelivery(w.dependencies[task.TaskKey()].inputs); delivery != nil {
+			return delivery.Repository
+		}
+	}
 	if task.Repository != "" {
 		return task.Repository
 	}
@@ -2089,7 +2122,7 @@ func (w *TaskWorkflow) localDeliveryBasisMatches(attempt *TaskAttempt, task Plan
 	return matches(attempt, task)
 }
 
-func (w *TaskWorkflow) derive() {
+func (w *TaskWorkflow) deriveSelectedAttempts() {
 	w.deriveAttempts()
 	if w.dependencies != nil {
 		for i := range w.Attempts {
@@ -2103,6 +2136,9 @@ func (w *TaskWorkflow) derive() {
 			}
 		}
 	}
+}
+
+func (w *TaskWorkflow) deriveTaskSlots() {
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
 		if w.deriveGeneratedTaskSlot(slot) {
@@ -2123,7 +2159,13 @@ func (w *TaskWorkflow) derive() {
 			if task.TaskKey() == slot.Key {
 				slot.Role = task.Role
 			}
+			if duty, merge := w.explicitMergeDuty(*task); merge {
+				slot.Serves, slot.MergeOccurrence = new(duty.serves), new(duty.occurrence(w.Issue))
+			}
 			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && w.ReadyToTake(slot, *task)
+			if task.MergeOf != "" && slot.DeliveryReady != nil && *slot.DeliveryReady {
+				slot.Ready, slot.LaunchReady = false, false
+			}
 		}
 	}
 }
@@ -2185,11 +2227,18 @@ func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
 		if slot.Cancelled || slot.ClosedAt != nil && slot.Attempt == "" || next[slot.Key] {
 			continue
 		}
-		if _, generated := generatedTaskOf(slot.Key); generated {
+		index, selected := w.bySlug[slot.ID]
+		if !selected {
 			continue
 		}
-		task := w.PlanTask(slot.ID)
-		if task == nil || task.TaskKey() != slot.Key || task.Role == "retro" {
+		task := w.Plan.Tasks[index]
+		if task.TaskKey() != slot.Key || task.Role == "retro" {
+			continue
+		}
+		if task.MergeOf != "" {
+			if slot.DeliveryReady == nil || !*slot.DeliveryReady {
+				held = true
+			}
 			continue
 		}
 		if task.ChildIssue != "" {
@@ -2201,8 +2250,8 @@ func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
 		case a != nil && (a.Delivered || slot.DeliveryReady != nil && *slot.DeliveryReady):
 		case a == nil || !a.PassStands:
 			held = true
-		case w.SeparatelyMerges(*task):
-			held, merging = true, append(merging, *task)
+		case w.SeparatelyMerges(task):
+			held, merging = true, append(merging, task)
 		}
 	}
 	if !held {
@@ -2277,11 +2326,11 @@ func canonicalTaskAgent(agent string) string {
 
 func (task PlanTask) Testing() bool {
 	duty, generated := generatedTaskOf(task.TaskKey())
-	return !(generated && duty.role == generatedProduction) && (task.Role == "tester" || task.Type == "testing")
+	return task.Check == nil && !(generated && duty.role == generatedProduction) && (task.Role == "tester" || task.Type == "testing")
 }
 
 func (task PlanTask) Checking() bool {
-	return task.Testing() || task.Role == "reviewer" || task.Role == RoleAcceptance || task.Type == "reviewing" || len(task.Attests) > 0
+	return task.Check != nil || task.Testing() || task.Role == "reviewer" || task.Role == RoleAcceptance || task.Type == "reviewing" || len(task.Attests) > 0
 }
 
 func (task PlanTask) Joins() bool { return task.Role == "joiner" || task.Type == "joining" }
@@ -2300,6 +2349,9 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
 	}
 	inputs := make([]AttemptInput, 0, len(taskNeeds(task))+len(task.Attests))
 	add := func(p *PlanTask, attests bool) bool {
+		if p.MergeOf != "" {
+			return !attests
+		}
 		if p.ChildIssue != "" {
 			return w.dependencies[p.TaskKey()].delegated != nil
 		}
@@ -2344,7 +2396,7 @@ func (w *TaskWorkflow) visitLocalTaskInputs(task PlanTask, visit func(*PlanTask,
 		}
 	}
 	for _, need := range task.QualifiedNeeds {
-		if need.Issue == w.Issue && need.TaskKey != "" && !add(w.Plan.TaskByKey(need.TaskKey), false) {
+		if need.Issue == w.Issue && need.TaskKey != "" && !add(w.Plan.dependencyTaskByKey(need.TaskKey), false) {
 			return false
 		}
 	}
@@ -2357,7 +2409,7 @@ func (w *TaskWorkflow) visitLocalTaskInputs(task PlanTask, visit func(*PlanTask,
 }
 
 func (w *TaskWorkflow) ReadyToTake(slot *TaskSlot, task PlanTask) bool {
-	inputs, ready := w.CurrentInputs(task)
+	inputs, ready := w.taskInputs(task)
 	return ready && w.readyForTaskInputs(slot, inputs)
 }
 

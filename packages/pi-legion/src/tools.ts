@@ -672,6 +672,8 @@ export function createLegionTool(deps: {
         "For an unrecorded child using ordered steps, Dispatch must show `triage`, `backlog`, `icebox` or `todo`.\n" +
         "  - In a task-form plan, give each executable `plan_task` one `role`. Do not give it `steps` or `owner`. " +
         "Use `needs` for task dependencies and `attests` for the inputs a task judges. " +
+        'Define a merge as its own task with `role="merger"` and `merge_of="<local task id>"`. ' +
+        "Depend on the work task to use its reported revision. Depend on the merge task to use its protected delivery or unchanged result. " +
         "Use the plan's document slug in references, such as `dispatch://<KEY>/artifact/plan-md#b-<id>`.\n" +
         "  - Give every unfinished local implementation or joining task another task whose `attests` names it, including work without a separate merge. " +
         "When you hold the plan task, Dispatch refuses a new version if no task checks that work. `register_plan` names the task to fix.\n" +

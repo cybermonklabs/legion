@@ -1080,6 +1080,14 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		(confirmed.Placement.PullRequest <= 0 || confirmed.Placement.Repository == "" || !preparedCommit(confirmed.Placement.Revision)) {
 		return store.ErrTaskCustodyChanged
 	}
+	if attempt.Definition.Check != nil {
+		delivery := report.CheckDelivery(attempt.Definition.DependencyInputs)
+		p := confirmed.Placement
+		if delivery == nil || p.PullRequest != 0 || p.RepositoryID != delivery.RepositoryID ||
+			!strings.EqualFold(p.Repository, delivery.Repository) || p.Revision != delivery.Revision {
+			return store.ErrTaskCustodyChanged
+		}
+	}
 	if binding.PullRequest > 0 && (confirmed.Placement.PullRequest != binding.PullRequest ||
 		!strings.EqualFold(confirmed.Placement.Repository, binding.Repository) || confirmed.Placement.Revision != binding.Revision) {
 		return store.ErrTaskCustodyChanged
@@ -1304,8 +1312,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return nil
 	}
 	var mismatch runtime.MissingCheckout
-	if !errors.As(err, &mismatch) || mismatch.CheckoutMismatchRevision() != confirmed.Placement.Revision ||
-		confirmed.Placement.Revision == "" && (launchSpec.ImportedWorktree == "" || tmuxRuntime == nil && !podWorktrees) {
+	revision := cmp.Or(confirmed.Placement.CheckoutRevision, confirmed.Placement.Revision)
+	if !errors.As(err, &mismatch) || mismatch.CheckoutMismatchRevision() != revision ||
+		revision == "" && (launchSpec.ImportedWorktree == "" || tmuxRuntime == nil && !podWorktrees) {
 		return errors.Join(err, w.custodyRefusals.refused(ctx, worker, launch, err))
 	}
 	if launch.Session != "" {
@@ -1534,7 +1543,11 @@ func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot d
 	}
 	launch.ImportedWorktree = name
 	if launch.Outside && w.defaultBranches != nil {
-		repo, err := outsideTaskRepository(snapshot, attempt.Definition)
+		repository := ""
+		if attempt.Definition.MergeOf != "" {
+			repository = placement.Repository
+		}
+		repo, err := outsideTaskRepository(snapshot, attempt.Definition, repository)
 		if err != nil {
 			return taskLaunchSpec{}, err
 		}
@@ -1694,6 +1707,12 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 
 func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, slot dispatch.WorkflowTaskSlot, saved store.SavedTaskLaunch, agent string) report.Binding {
 	b := report.Binding{TeamRun: saved.TeamRun, BindingID: saved.BindingID, ReadinessRevision: slot.ReadinessRevision, AgentKey: agent}
+	if attempt.Definition.Check != nil {
+		if delivery := report.CheckDelivery(attempt.Definition.DependencyInputs); delivery != nil {
+			b.Repository, b.Revision = delivery.Repository, delivery.Revision
+		}
+		return b
+	}
 	opening := openingPullForDefaultCheck(snapshot, attempt)
 	for _, confirmed := range attempt.Launches {
 		p := confirmed.Placement
@@ -1712,6 +1731,10 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		return b
 	}
 	if legacyProductionTask(slot.Key) {
+		return b
+	}
+	if attempt.Definition.MergeOf != "" {
+		b.Repository = slot.TakeRepository
 		return b
 	}
 	b.Repository, b.PullRequest = attempt.Definition.Repository, attempt.Definition.PullRequest

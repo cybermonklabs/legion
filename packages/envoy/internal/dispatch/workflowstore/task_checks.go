@@ -371,7 +371,7 @@ func (w *TaskWorkflow) testReadsClosedPulls(a *TaskAttempt) bool {
 }
 
 func (task PlanTask) ReviewsWork() bool {
-	return task.Role != "acceptance" && !task.Testing() &&
+	return task.Check == nil && task.Role != "acceptance" && !task.Testing() &&
 		(task.Role == "reviewer" || task.Type == "review" || task.Type == "reviewing")
 }
 

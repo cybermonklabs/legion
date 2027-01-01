@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -199,7 +201,8 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			current.CarryTaskSlotKeys(planID, input.Source, input.Generation, preview)
 			_ = current.TransferTaskSlotKeys(preview, input.Transfers)
 		})
-		graphWrite = len(input.Transfers) != 0 || changesTaskPlanGraph(current, planID, tasks)
+		graphWrite = len(input.Transfers) != 0 || changesTaskPlanGraph(current, planID, tasks) ||
+			current != nil && current.MergeMode != input.MergeMode
 	} else if !textEdit {
 		var ok bool
 		actor, ok = s.RequireActor(w, r, input.Actor)
@@ -222,7 +225,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		if graphWrite {
 			dependencies, err = issuekit.Of(s.Server).LockPlanDependencies(ctx, tx, issuekit.PlanLock{
 				Caller: writer.CallerProject,
-				Plan:   workflowstore.Plan{Issue: key, Project: project, Document: &document, Tasks: tasks},
+				Plan:   workflowstore.Plan{Issue: key, Project: project, Document: &document, Tasks: tasks, MergeMode: input.MergeMode},
 				Carry: func(held *workflowstore.Plan, tasks []workflowstore.PlanTask) {
 					held.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
 					_ = held.TransferTaskSlotKeys(tasks, input.Transfers)
@@ -332,6 +335,10 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			core.WriteJSON(w, http.StatusOK, core.PlanRecord(*previous))
 			return
 		}
+		if previous != nil && previous.MergeMode == workflowstore.ExplicitMerges && input.MergeMode == "" {
+			core.WriteError(w, r, apicode.PlanInput, "a legacy write cannot replace the explicit merge graph")
+			return
+		}
 		previous.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
 		if err := previous.TransferTaskSlotKeys(tasks, input.Transfers); err != nil {
 			core.WriteError(w, r, apicode.PlanInput, err.Error())
@@ -345,7 +352,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if !graphWrite && changesTaskPlanGraph(previous, planID, tasks) {
+		if !graphWrite && (changesTaskPlanGraph(previous, planID, tasks) || previous != nil && previous.MergeMode != input.MergeMode) {
 			s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportConflict, "the plan's dependencies changed while it was being selected"))
 			return
 		}
@@ -353,8 +360,12 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			s.WriteHandlerError(w, r, dependencies.Refusal)
 			return
 		}
-		candidate := &workflowstore.Plan{Issue: key, Project: project, Document: &document, Tasks: tasks}
+		candidate := &workflowstore.Plan{ID: planID, Issue: key, Project: project, Document: &document, Tasks: tasks, MergeMode: input.MergeMode}
 		if err := issuekit.PreparePlanDependencies(ctx, tx, writer.CallerProject, previous, candidate); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if err := s.bindApprovedTaskChecks(ctx, tx, writer.CallerProject, previous, candidate); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -396,6 +407,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
 		ID: planID, Issue: key, Project: &project, Source: input.Source,
 		Generation: input.Generation, Document: document, Tasks: tasks, Group: input.PlanGroup,
+		MergeMode:       input.MergeMode,
 		CancelAll:       len(tasks) == 0 && len(reasons) != 0,
 		PassesOverOwner: passesOver,
 	}, actor, time.Now())
@@ -419,6 +431,9 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		return
 	case errors.Is(err, workflowstore.ErrPlanOtherIssue):
 		core.WriteError(w, r, apicode.PlanOtherIssue, otherIssueText(ctx, err))
+		return
+	case errors.Is(err, workflowstore.ErrTaskStale):
+		s.WriteHandlerError(w, r, core.ErrReportStale)
 		return
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
@@ -614,7 +629,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 			return nil, nil, err
 		}
 	}
-	if changesTaskPlanGraph(write.previous, selected.ID, selected.Tasks) {
+	if changesTaskPlanGraph(write.previous, selected.ID, selected.Tasks) || write.previous != nil && write.previous.MergeMode != selected.MergeMode {
 		if _, err := tx.Exec(ctx, `select check_states_owe($1) where exists (
 			select from workflow_task_attempt_inputs where issue_key = $1 and not attests)`, write.issue); err != nil {
 			return nil, nil, err
@@ -660,7 +675,8 @@ func changesTaskPlanGraph(previous *workflowstore.Plan, planID string, tasks []w
 		prior, found := byID[task.ID]
 		if !found || prior.TaskKey() != task.TaskKey() || prior.ChildIssue != task.ChildIssue ||
 			prior.Checking() != task.Checking() || prior.Joins() != task.Joins() || prior.ProducesWork() != task.ProducesWork() ||
-			!reflect.DeepEqual(prior.Merges, task.Merges) ||
+			prior.MergeOf != task.MergeOf || !reflect.DeepEqual(prior.Merges, task.Merges) ||
+			!reflect.DeepEqual(prior.Check, task.Check) ||
 			!stringSlicePointersEqual(prior.Needs, task.Needs) || !slices.Equal(prior.Attests, task.Attests) {
 			return true
 		}
@@ -725,7 +741,10 @@ func (s *Server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, iss
 		tasks[i].BlockID = block.BlockID
 		tasks[i].Workspace = nil
 		tasks[i].FixesDefect = ""
+		tasks[i].Check = nil
 		var child string
+		var mergeOf string
+		var check, needs, role string
 		for _, attribute := range block.Attributes {
 			switch attribute.Name {
 			case "workspace":
@@ -734,13 +753,131 @@ func (s *Server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, iss
 				tasks[i].FixesDefect = attribute.Value
 			case "issue":
 				child = strings.TrimPrefix(attribute.Value, "dispatch://")
+			case "merge_of":
+				mergeOf = attribute.Value
+			case "needs":
+				needs = attribute.Value
+			case "role":
+				role = attribute.Value
+			case "check":
+				check = attribute.Value
 			}
 		}
 		if child != tasks[i].ChildIssue {
 			return core.Errorf(apicode.PlanInput, "task %s child_issue must match the selected plan document's issue", tasks[i].ID)
 		}
+		if mergeOf != tasks[i].MergeOf {
+			return core.Errorf(apicode.PlanInput, "task %s merge_of must match the selected plan document", tasks[i].ID)
+		}
+		if check != "" {
+			checkRef, ok := text.CanonicalBlockRef(check)
+			if !ok || checkRef.Pin != 0 || checkRef.IssueKey == "" || checkRef.ID != "verification-md" || checkRef.Block == "" {
+				return core.Errorf(apicode.PlanInput, "task %s needs one qualified check reference in Verification", tasks[i].ID)
+			}
+			merger := ""
+			for _, need := range strings.Fields(needs) {
+				slug := strings.TrimPrefix(need, "#b-")
+				if local, ok := text.CanonicalBlockRef(need); ok && local.Pin == 0 && local.IssueKey+"/"+local.ID == ref {
+					slug = local.Block
+				}
+				for _, task := range tasks {
+					if task.ID == slug && task.MergeOf != "" {
+						if merger != "" {
+							return core.Errorf(apicode.PlanInput, "task %s needs exactly one named merger for its check", tasks[i].ID)
+						}
+						merger = task.ID
+					}
+				}
+			}
+			tasks[i].Check = &report.PlanCheck{Reference: check, Issue: checkRef.IssueKey, Block: checkRef.Block, Merger: merger}
+			tasks[i].Role = cmp.Or(tasks[i].Role, role, "reviewer")
+		}
 	}
 	return bindPlanTaskBriefs(markdown, ref, blocks, byID, tasks)
+}
+
+func (s *Server) bindApprovedTaskChecks(ctx context.Context, q core.Queryer, caller core.ProjectTie, previous, plan *workflowstore.Plan) error {
+	for i := range plan.Tasks {
+		task := &plan.Tasks[i]
+		check := task.Check
+		if check == nil {
+			continue
+		}
+		mergerAt := slices.IndexFunc(plan.Tasks, func(candidate workflowstore.PlanTask) bool { return candidate.ID == check.Merger })
+		if plan.MergeMode != workflowstore.ExplicitMerges || mergerAt < 0 {
+			return core.Errorf(apicode.PlanInput, "task %s needs a named merger for its check", task.ID)
+		}
+		merger := plan.Tasks[mergerAt]
+		if task.PullRequest != 0 || task.Repository != "" || task.ChildIssue != "" || task.MergeOf != "" ||
+			task.Merges != nil && *task.Merges {
+			return core.Errorf(apicode.PlanInput, "task %s cannot assign a pull request or deliver work when it names a post-merge check", task.ID)
+		}
+		if slices.Contains(task.Attests, merger.MergeOf) {
+			return core.Errorf(apicode.PlanInput, "task %s checks delivery after %s and cannot attest its implementation input %s", task.ID, merger.ID, merger.MergeOf)
+		}
+		if err := matchAuthoredCheckMerger(ctx, q, plan, task, merger); err != nil {
+			return err
+		}
+		resolved, err := s.ResolveCheckRows(ctx, q, plan.Issue, caller, check.Reference)
+		if err != nil {
+			var refusal *apicode.Refused
+			if errors.As(err, &refusal) && refusal.Code == apicode.UnknownCheck {
+				return core.Errorf(apicode.PlanInput, "task %s names a missing or inaccessible approved Verification check", task.ID)
+			}
+			return err
+		}
+		if previous != nil && previous.ID == plan.ID && previous.Document != nil && *previous.Document == *plan.Document {
+			if prior := previous.TaskByKey(task.TaskKey()); prior != nil && prior.Check != nil &&
+				prior.Check.Artifact == resolved.ArtifactID && prior.Check.Reference == check.Reference && prior.Check.Merger == check.Merger {
+				task.Check = prior.Check
+				continue
+			}
+		}
+		if resolved.ApprovedDocumentVersion == 0 || docs.CarriesCICheck(resolved.Attributes) ||
+			checkkit.ReadsTheLiveDeploy(displaymodel.CheckBlock{Subject: resolved.Attributes.Subject, When: resolved.Attributes.When}) ||
+			resolved.Attributes.When != checkkit.CheckWhenAfterMerge && resolved.Attributes.When != checkkit.CheckWhenDefaultBranch {
+			return core.Errorf(apicode.PlanInput, "task %s needs an approved ordinary post-merge Verification check", task.ID)
+		}
+		check.Artifact = resolved.ArtifactID
+		check.ApprovedVersion = resolved.ApprovedDocumentVersion
+		check.BlockVersion = resolved.Version
+		check.Words = resolved.SHA256
+		check.Repository = resolved.Attributes.CIRepo
+	}
+	return nil
+}
+
+func matchAuthoredCheckMerger(ctx context.Context, q core.Queryer, plan *workflowstore.Plan, task *workflowstore.PlanTask, merger workflowstore.PlanTask) error {
+	found := false
+	for _, candidate := range plan.Tasks {
+		direct := task.Needs != nil && slices.Contains(*task.Needs, candidate.ID) ||
+			slices.ContainsFunc(task.QualifiedNeeds, func(need report.TaskNeed) bool {
+				return need.Issue == plan.Issue && need.TaskKey == candidate.TaskKey()
+			})
+		if !direct || candidate.MergeOf == "" {
+			continue
+		}
+		if candidate.TaskKey() != merger.TaskKey() {
+			return core.Errorf(apicode.PlanInput, "task %s needs exactly one named merger for its check", task.ID)
+		}
+		found = true
+	}
+	for _, need := range task.QualifiedNeeds {
+		if need.Issue == plan.Issue || need.TaskKey == "" {
+			continue
+		}
+		outside, err := workflowstore.NewestPlan(ctx, q, need.Issue)
+		if err != nil {
+			return err
+		}
+		if candidate := outside.TaskByKey(need.TaskKey); candidate != nil && candidate.MergeOf != "" {
+			return core.Errorf(apicode.PlanInput, "task %s needs exactly one named merger for its check", task.ID)
+		}
+	}
+	if !found {
+		return core.Errorf(apicode.PlanInput, "task %s must name %s in needs", task.ID, merger.ID)
+	}
+	return nil
 }
 
 func (s *Server) readPlanTaskBlocks(ctx context.Context, q core.Queryer, issue string, document workflowstore.PlanDocument) (string, string, []model.ArtifactBlock, error) {
@@ -831,6 +968,7 @@ func (s *Server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 	written, set, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
 		ID: held.ID, Issue: issue, Project: &project, Source: &held.Source, Generation: &held.Generation,
 		Document: document, Tasks: tasks, Group: held.Group,
+		MergeMode:           held.MergeMode,
 		TextEditBaseVersion: input.PreviousVersion,
 	}, actor, time.Now())
 	if errors.Is(err, workflowstore.ErrTaskStale) {

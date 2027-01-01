@@ -732,21 +732,33 @@ func taskCloseWorkerClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		}
 		var token claim.Token
 		err := tx.QueryRow(ctx, `
-			select c.token
-			from task_agent_launches l
-			join task_issue_custody team on team.issue = l.issue and team.team_run = l.team_run
-			join issues i on i.key = team.issue
-			join claims c on c.token = l.claim_token and c.issue = i.key
-			left join pending_task_deliveries d on d.claim_token = c.token
-			where l.issue = $1 and c.tree = $8 and c.project = $2
-			  and l.task_key = $3 and l.attempt = $4::uuid and l.launch = $5 and l.team_run = $6::uuid
-			  and l.session = $7 and c.session = l.session and l.session <> '' and l.ended_at is null
-			  and i.stopped_by = '' and not c.over and c.state in ('ready', 'idle', 'working')
-			  and c.generation = l.process_generation and c.process_ended_generation is distinct from c.generation
-			  and c.locator = l.process_locator
-			  and (d.claim_token is null or (d.delivery_id = l.binding_id::text and
-			       d.task_launch @> jsonb_build_object('delivery_id', d.delivery_id, 'issue', l.issue, 'task', l.task_key,
-			           'attempt', l.attempt, 'launch', l.launch, 'team_run', l.team_run, 'binding_id', l.binding_id)))`,
+			with matched as (
+				select c.token, i.closed_on_checks_at
+				from task_agent_launches l
+				join task_issue_custody team on team.issue = l.issue and team.team_run = l.team_run
+				join issues i on i.key = team.issue
+				join claims c on c.token = l.claim_token and c.issue = i.key
+				left join pending_task_deliveries d on d.claim_token = c.token
+				where l.issue = $1 and c.tree = $8 and c.project = $2
+				  and l.task_key = $3 and l.attempt = $4::uuid and l.launch = $5 and l.team_run = $6::uuid
+				  and l.session = $7 and c.session = l.session and l.session <> '' and l.ended_at is null
+				  and i.stopped_by = '' and not c.over and c.state in ('ready', 'idle', 'working')
+				  and c.generation = l.process_generation and c.process_ended_generation is distinct from c.generation
+				  and c.locator = l.process_locator
+				  and (d.claim_token is null or (d.delivery_id = l.binding_id::text and
+				       d.task_launch @> jsonb_build_object('delivery_id', d.delivery_id, 'issue', l.issue, 'task', l.task_key,
+				           'attempt', l.attempt, 'launch', l.launch, 'team_run', l.team_run, 'binding_id', l.binding_id)))
+			), retained_retro as (
+				update task_agent_launches l
+				set retained_at_verified_close = m.closed_on_checks_at
+				from matched m
+				where (l.issue, l.attempt, l.launch) = ($1, $4::uuid, $5)
+				  and starts_with($3, 'generated/retro/') and m.closed_on_checks_at is not null
+				returning m.token
+			)
+			select token from matched where not starts_with($3, 'generated/retro/')
+			union all
+			select token from retained_retro`,
 			issue.Key, project, worker.Task, worker.Attempt, worker.Launch, worker.TeamRun, worker.Session, issue.Tree).Scan(&token)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue

@@ -181,6 +181,9 @@ func (task PlanTask) AppendReferenceIssues(keys []string) []string {
 	for _, input := range task.DependencyInputs {
 		keys = append(keys, input.Issue)
 	}
+	if task.Check != nil {
+		keys = append(keys, task.Check.Issue)
+	}
 	return keys
 }
 
@@ -189,6 +192,10 @@ func (task *PlanTask) FilterReferenceIssues(visible func(string) bool) bool {
 	changed := task.ChildIssue != "" && !visible(task.ChildIssue)
 	if changed {
 		task.ChildIssue = ""
+	}
+	if task.Check != nil && !visible(task.Check.Issue) {
+		task.Check = nil
+		changed = true
 	}
 	inputs := slices.DeleteFunc(slices.Clone(task.DependencyInputs), func(input TaskDependencyResult) bool {
 		return !visible(input.Issue)
@@ -230,6 +237,7 @@ func (w *TaskWorkflow) ResolveDependencies(ctx context.Context, q store.Queryer)
 		return err
 	}
 	w.dependencies = make(map[string]resolvedTaskDependencies)
+	w.retainedDependencies = nil
 	for _, task := range w.Plan.Tasks {
 		inputs, ready, err := r.inputs(ctx, w, task)
 		if err != nil {
@@ -243,6 +251,21 @@ func (w *TaskWorkflow) ResolveDependencies(ctx context.Context, q store.Queryer)
 			}
 		}
 		w.dependencies[task.TaskKey()] = result
+	}
+	for i := range w.Attempts {
+		attempt := &w.Attempts[i]
+		task := w.Plan.TaskByKey(attempt.TaskKey)
+		if task == nil || !w.Plan.retainsLegacyInputs(attempt) {
+			continue
+		}
+		inputs, ready, err := r.attemptInputs(ctx, w, *task, attempt)
+		if err != nil {
+			return err
+		}
+		if w.retainedDependencies == nil {
+			w.retainedDependencies = make(map[string]resolvedTaskDependencies)
+		}
+		w.retainedDependencies[attempt.ID] = resolvedTaskDependencies{inputs: inputs, ready: ready}
 	}
 	return nil
 }
@@ -271,8 +294,61 @@ func (w *TaskWorkflow) DependencyBasisCurrent(attempt *TaskAttempt) bool {
 	if task == nil {
 		return false
 	}
+	if retained, ok := w.retainedDependencies[attempt.ID]; ok {
+		if !retained.ready {
+			return false
+		}
+		return dependencyBasisMatches(w.Plan, *task, attempt, retained.inputs, true, w.dependencies[task.TaskKey()].legacy)
+	}
 	inputs, ready := w.DependencyInputs(*task)
 	return dependencyBasisMatches(w.Plan, *task, attempt, inputs, ready, w.dependencies[task.TaskKey()].legacy)
+}
+
+func (p *Plan) retainsLegacyInputs(attempt *TaskAttempt) bool {
+	return p.MergeMode == ExplicitMerges && p.ID == attempt.PlanID && attempt.PlanVersion < p.explicitMergeVersion
+}
+
+func (r *dependencyResultsReader) attemptInputs(ctx context.Context, workflow *TaskWorkflow, selected PlanTask, attempt *TaskAttempt) ([]TaskDependencyResult, bool, error) {
+	if !workflow.Plan.retainsLegacyInputs(attempt) {
+		return r.inputs(ctx, workflow, selected)
+	}
+	// A retained grant already records its local input attempts. Do not add
+	// named result tuples that the old writer never put in that grant.
+	saved := PlanTask(attempt.Definition)
+	saved.SlotKey = attempt.TaskKey
+	if !workflow.Plan.keepsLegacyNeeds(selected, saved) {
+		return nil, false, nil
+	}
+	return r.inputsForMode(ctx, workflow, saved, false)
+}
+
+func (p *Plan) keepsLegacyNeeds(selected, saved PlanTask) bool {
+	if !slices.Equal(selected.Attests, saved.Attests) || selected.ChildIssue != saved.ChildIssue {
+		return false
+	}
+	waits := p.LegacyMergeWaits[saved.TaskKey()]
+	kept := func(issue, source, next string) bool {
+		return next == source || waits[issue+"/"+source] != "" && next == waits[issue+"/"+source]
+	}
+	if !slices.EqualFunc(saved.QualifiedNeeds, selected.QualifiedNeeds, func(before, after TaskNeed) bool {
+		return before.Issue == after.Issue && kept(before.Issue, before.TaskKey, after.TaskKey)
+	}) {
+		return false
+	}
+	return slices.EqualFunc(taskNeeds(saved), taskNeeds(selected), func(before, after string) bool {
+		if before == after {
+			return true
+		}
+		for _, need := range saved.QualifiedNeeds {
+			if before == need.Reference {
+				return slices.ContainsFunc(selected.QualifiedNeeds, func(next TaskNeed) bool {
+					return after == next.Reference && next.Issue == need.Issue && kept(need.Issue, need.TaskKey, next.TaskKey)
+				})
+			}
+		}
+		source, next := p.taskByID(before), p.taskByID(after)
+		return source != nil && next != nil && kept(p.Issue, source.TaskKey(), next.TaskKey())
+	})
 }
 
 func dependencyBasisMatches(plan *Plan, selected PlanTask, attempt *TaskAttempt,
@@ -399,9 +475,23 @@ func (r *dependencyResultsReader) issueInputs(ctx context.Context, workflow *Tas
 }
 
 func (r *dependencyResultsReader) inputs(ctx context.Context, workflow *TaskWorkflow, task PlanTask) ([]TaskDependencyResult, bool, error) {
+	return r.inputsForMode(ctx, workflow, task, workflow.Plan.MergeMode == ExplicitMerges)
+}
+
+func (r *dependencyResultsReader) inputsForMode(ctx context.Context, workflow *TaskWorkflow, task PlanTask, exactReports bool) ([]TaskDependencyResult, bool, error) {
 	current, ready, err := r.issueInputs(ctx, workflow)
 	if err != nil || !ready {
 		return nil, false, err
+	}
+	readLocal := func(input *PlanTask) (*TaskDependencyResult, error) {
+		if task.Check != nil && task.Check.Merger == input.ID {
+			result, err := r.explicitMergeResultWithIdentity(ctx, workflow, *input, true)
+			if err != nil || result == nil || task.Check.Repository != "" && !strings.EqualFold(task.Check.Repository, result.Repository) {
+				return nil, err
+			}
+			return result, nil
+		}
+		return r.taskResult(ctx, workflow.Issue, input.TaskKey(), exactReports, false)
 	}
 	local := make(map[string]bool)
 	addChild := func(input *PlanTask) (bool, error) {
@@ -416,6 +506,17 @@ func (r *dependencyResultsReader) inputs(ctx context.Context, workflow *TaskWork
 		current = append(current, *result)
 		return true, nil
 	}
+	if exactReports {
+		for _, id := range taskNeeds(task) {
+			if input := workflow.Plan.taskByID(id); input != nil && input.ChildIssue == "" {
+				result, err := readLocal(input)
+				if err != nil || result == nil {
+					return nil, false, err
+				}
+				current = append(current, *result)
+			}
+		}
+	}
 	for _, names := range [][]string{taskNeeds(task), task.Attests} {
 		for _, id := range names {
 			if ready, err := addChild(workflow.Plan.taskByID(id)); err != nil || !ready {
@@ -425,8 +526,21 @@ func (r *dependencyResultsReader) inputs(ctx context.Context, workflow *TaskWork
 	}
 	for _, need := range task.QualifiedNeeds {
 		if need.Issue == workflow.Issue && need.TaskKey != "" {
-			if ready, err := addChild(workflow.Plan.TaskByKey(need.TaskKey)); err != nil || !ready {
+			input := workflow.Plan.dependencyTaskByKey(need.TaskKey)
+			if ready, err := addChild(input); err != nil || !ready {
 				return nil, false, err
+			}
+			if exactReports || input != nil && input.MergeOf != "" {
+				if input == nil {
+					return nil, false, nil
+				}
+				if input.ChildIssue == "" {
+					result, err := readLocal(input)
+					if err != nil || result == nil {
+						return nil, false, err
+					}
+					current = append(current, *result)
+				}
 			}
 			continue
 		}
@@ -438,7 +552,14 @@ func (r *dependencyResultsReader) inputs(ctx context.Context, workflow *TaskWork
 			current = append(current, results...)
 			continue
 		}
-		result, err := r.taskResult(ctx, need.Issue, need.TaskKey, !task.Checking() && !task.Joins())
+		legacyDelivery := !exactReports && workflow.Plan.LegacyMergeWaits == nil && !task.Checking() && !task.Joins()
+		var result *TaskDependencyResult
+		var err error
+		if merge := workflow.Plan.LegacyMergeWaits[task.TaskKey()][need.Issue+"/"+need.TaskKey]; !exactReports && merge != "" {
+			result, err = r.legacyMergeResult(ctx, need, merge)
+		} else {
+			result, err = r.taskResult(ctx, need.Issue, need.TaskKey, exactReports, legacyDelivery)
+		}
 		if err != nil || result == nil {
 			return nil, false, err
 		}
@@ -455,7 +576,17 @@ func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue strin
 	var delivered []TaskDependencyResult
 	if workflow.Plan.TaskForm() {
 		for _, task := range workflow.Plan.Tasks {
-			if !workflow.Plan.SeparatelyMerges(task) {
+			if task.MergeOf != "" {
+				result, err := r.explicitMergeResult(ctx, workflow, task)
+				if err != nil || result == nil {
+					return nil, err
+				}
+				if result.Evidence != "" {
+					delivered = append(delivered, *result)
+				}
+				continue
+			}
+			if workflow.Plan.MergeMode == ExplicitMerges || !workflow.Plan.SeparatelyMerges(task) {
 				continue
 			}
 			attempt := workflow.TaskResultAttempt(workflow.Slot(task.TaskKey()))
@@ -494,10 +625,28 @@ func (w *TaskWorkflow) readSelectedDeliveryReadiness(ctx context.Context, q stor
 	reader.workflows[w.Issue] = w
 	for _, task := range w.Plan.Tasks {
 		slot := w.Slot(task.TaskKey())
-		if slot == nil || slot.Cancelled || !w.Plan.SeparatelyMerges(task) {
+		if slot != nil && !slot.Cancelled && task.MergeOf != "" {
+			result, err := reader.explicitMergeResult(ctx, w, task)
+			if err != nil {
+				return err
+			}
+			slot.DeliveryReady = new(result != nil)
+			if source := w.Plan.taskByID(task.MergeOf); source != nil {
+				if sourceSlot := w.Slot(source.TaskKey()); sourceSlot != nil {
+					sourceSlot.DeliveryReady = new(result != nil && result.Evidence != "")
+				}
+			}
+			continue
+		}
+		if w.Plan.MergeMode == ExplicitMerges || slot == nil || slot.Cancelled || !w.Plan.SeparatelyMerges(task) {
 			continue
 		}
 		slot.DeliveryReady = new(false)
+		if key := w.Plan.LegacyMergeSlots[task.TaskKey()]; key != "" {
+			if merger := w.Slot(key); merger != nil {
+				merger.DeliveryReady = slot.DeliveryReady
+			}
+		}
 		attempt := w.TaskResultAttempt(slot)
 		if attempt == nil || attempt.Report == nil {
 			continue
@@ -523,9 +672,10 @@ func (w *TaskWorkflow) readSelectedDeliveryReadiness(ctx context.Context, q stor
 }
 
 type protectedTaskDelivery struct {
-	result TaskDependencyResult
-	pull   int
-	head   string
+	result               TaskDependencyResult
+	pull                 int
+	head                 string
+	repositoryID, pullID int64
 }
 
 func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context, workflow *TaskWorkflow, attempt *TaskAttempt) (*protectedTaskDelivery, error) {
@@ -544,16 +694,18 @@ func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context,
 func (r *dependencyResultsReader) protectedPullFinalization(ctx context.Context, workflow *TaskWorkflow, pull *TaskPull) (*protectedTaskDelivery, error) {
 	merge := workflow.DeliveryMerge(pull)
 	owner, repository, number, head, base := workflow.Issue, pull.Repository, pull.Number, pull.Head, pull.Base
+	facts := workflow.pullFacts(pull)
+	repositoryID, pullID := facts.repositoryID, facts.pullRequestID
 	if !pull.Protected {
-		facts := workflow.pullFacts(pull)
 		err := r.q.QueryRow(ctx, `
-			select landed.issue_key, landed.repo, landed.number, landed.head_sha, landed.base_ref
+			select landed.issue_key, landed.repo, landed.number, landed.head_sha, landed.base_ref,
+			       coalesce(landed.pull_repository_id, 0), coalesce(landed.pull_request_id, 0)
 			from pull_request_heads h
 			`+store.AttributedPullRequestMergeTargetJoin+`
 			where h.issue_key = $1 and h.repo = $2 and h.number = $3 and h.head_sha = $4
 			  and h.pull_repository_id = $5 and h.pull_request_id = $6 and landed.merge_commit_sha = $7`,
 			owner, repository, number, head, facts.repositoryID, facts.pullRequestID, merge).
-			Scan(&owner, &repository, &number, &head, &base)
+			Scan(&owner, &repository, &number, &head, &base, &repositoryID, &pullID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
@@ -598,8 +750,9 @@ func (r *dependencyResultsReader) protectedPullFinalization(ctx context.Context,
 		result: TaskDependencyResult{
 			Issue: workflow.Issue, Repository: strings.ToLower(repository), Revision: merge, Evidence: evidence,
 		},
-		pull: number,
-		head: head,
+		pull:         number,
+		head:         head,
+		repositoryID: repositoryID, pullID: pullID,
 	}, nil
 }
 
@@ -623,14 +776,33 @@ func (r *dependencyResultsReader) taskDeliveryPull(ctx context.Context, workflow
 	return pull, nil
 }
 
-func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key string, needsDelivery bool) (*TaskDependencyResult, error) {
+func (r *dependencyResultsReader) legacyMergeResult(ctx context.Context, need TaskNeed, mergeKey string) (*TaskDependencyResult, error) {
+	workflow, err := r.workflow(ctx, need.Issue)
+	if err != nil || workflow == nil || !workflow.Plan.TaskForm() {
+		return nil, err
+	}
+	merge := workflow.Plan.dependencyTaskByKey(mergeKey)
+	if merge == nil || merge.MergeOf == "" {
+		return nil, nil
+	}
+	source := workflow.Plan.taskByID(merge.MergeOf)
+	if source == nil || source.TaskKey() != need.TaskKey {
+		return nil, nil
+	}
+	return r.taskResult(ctx, need.Issue, need.TaskKey, false, true)
+}
+
+func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key string, exactReport, needsDelivery bool) (*TaskDependencyResult, error) {
 	workflow, err := r.workflow(ctx, issue)
 	if err != nil || workflow == nil || !workflow.Plan.TaskForm() {
 		return nil, err
 	}
-	task := workflow.Plan.TaskByKey(key)
+	task := workflow.Plan.dependencyTaskByKey(key)
 	if task == nil {
 		return nil, nil
+	}
+	if task.MergeOf != "" {
+		return r.explicitMergeResult(ctx, workflow, *task)
 	}
 	if task.ChildIssue != "" {
 		return r.verifiedClose(ctx, task.ChildIssue)
@@ -658,6 +830,9 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 		result.Repository, result.Revision = strings.ToLower(pull.Repository), workflow.DeliveryMerge(pull)
 		return result, nil
 	}
+	if exactReport && !attempt.PassStands {
+		return nil, nil
+	}
 	if !attempt.PassStands && !attempt.Delivered || !workflow.reviewReadyForSuccessor(attempt) {
 		return nil, nil
 	}
@@ -667,7 +842,98 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 			return nil, err
 		}
 	}
+	if exactReport {
+		result.Evidence = attempt.Report.ID
+		result.Repository = ""
+		if launch := receiptLaunch(attempt); launch != nil && launch.Placement != nil {
+			result.Repository = strings.ToLower(launch.Placement.Repository)
+			if result.Revision == "" {
+				result.Revision = launch.Placement.Revision
+			}
+		}
+	}
 	return result, nil
+}
+
+func receiptLaunch(attempt *TaskAttempt) *AttemptLaunch {
+	for i := range attempt.Launches {
+		if uint64(attempt.Launches[i].Number) == attempt.Report.Launch {
+			return &attempt.Launches[i]
+		}
+	}
+	return nil
+}
+
+func (r *dependencyResultsReader) explicitMergeResult(ctx context.Context, workflow *TaskWorkflow, task PlanTask) (*TaskDependencyResult, error) {
+	return r.explicitMergeResultWithIdentity(ctx, workflow, task, false)
+}
+
+func (r *dependencyResultsReader) explicitMergeResultWithIdentity(ctx context.Context, workflow *TaskWorkflow, task PlanTask, bound bool) (*TaskDependencyResult, error) {
+	duty, merge := workflow.explicitMergeDuty(task)
+	if !merge {
+		return nil, nil
+	}
+	if slot := workflow.Slot(task.TaskKey()); slot == nil || slot.Cancelled {
+		return nil, nil
+	}
+	node := DependencyNode{Issue: workflow.Issue, TaskKey: task.TaskKey(), Milestone: TaskResult}
+	if r.active[node] {
+		return nil, nil
+	}
+	r.active[node] = true
+	defer delete(r.active, node)
+	_, source := workflow.generatedSource(duty)
+	if source == nil || source.Report == nil {
+		return nil, nil
+	}
+	proof, err := r.protectedTaskFinalization(ctx, workflow, source)
+	if err != nil {
+		return nil, err
+	}
+	if proof != nil {
+		proof.result.TaskKey = task.TaskKey()
+		if bound {
+			if proof.repositoryID <= 0 || proof.pullID <= 0 {
+				return nil, nil
+			}
+			proof.result.RepositoryID, proof.result.PullRequest, proof.result.PullID = proof.repositoryID, proof.pull, proof.pullID
+		}
+		return &proof.result, nil
+	}
+	if bound || source.Report.Commit != "" || ResultPullRequest(source) != nil {
+		return nil, nil
+	}
+	prerequisites, ready, err := r.inputs(ctx, workflow, task)
+	if err != nil || !ready {
+		return nil, err
+	}
+	finished := workflow.TaskResultAttempt(workflow.Slot(task.TaskKey()))
+	if finished == nil || !finished.PassStands || workflow.MergerSource(finished) != source ||
+		!dependencyBasisMatches(workflow.Plan, task, finished, prerequisites, true, nil) {
+		return nil, nil
+	}
+	result, err := r.taskResult(ctx, workflow.Issue, duty.serves, true, false)
+	if err != nil || result == nil {
+		return nil, err
+	}
+	result.TaskKey = task.TaskKey()
+	result.Evidence = ""
+	return result, nil
+}
+
+// MergerFinalization returns the current attributed delivery of the attempt's exact source.
+func (w *TaskWorkflow) MergerFinalization(ctx context.Context, q store.Queryer, attempt *TaskAttempt) (string, error) {
+	source := w.MergerSource(attempt)
+	if source == nil {
+		return "", nil
+	}
+	reader := newDependencyResultsReader(q)
+	reader.workflows[w.Issue] = w
+	proof, err := reader.protectedTaskFinalization(ctx, w, source)
+	if err != nil || proof == nil {
+		return "", err
+	}
+	return proof.result.Revision, nil
 }
 
 func (r *dependencyResultsReader) attemptInputsStand(ctx context.Context, workflow *TaskWorkflow, attempt *TaskAttempt) (bool, error) {
@@ -681,9 +947,12 @@ func (r *dependencyResultsReader) attemptInputsStand(ctx context.Context, workfl
 	if selected == nil {
 		return false, nil
 	}
-	inputs, ready, err := r.inputs(ctx, workflow, *selected)
+	inputs, ready, err := r.attemptInputs(ctx, workflow, *selected, attempt)
 	if err != nil {
 		return false, err
+	}
+	if !ready && workflow.Plan.retainsLegacyInputs(attempt) {
+		return false, nil
 	}
 	legacy, err := r.legacyReportBasis(ctx, workflow)
 	if err != nil || !dependencyBasisMatches(workflow.Plan, *selected, attempt, inputs, ready, legacy) {
@@ -738,7 +1007,7 @@ func ChildContainingMerges(ctx context.Context, q store.Queryer, child, reposito
 		if !task.ProducesWork() || source.Plan.SeparatelyMerges(task) || slot == nil || slot.Cancelled {
 			continue
 		}
-		input, err := reader.taskResult(ctx, child, task.TaskKey(), false)
+		input, err := reader.taskResult(ctx, child, task.TaskKey(), false, false)
 		if err != nil || input == nil {
 			return nil, err
 		}

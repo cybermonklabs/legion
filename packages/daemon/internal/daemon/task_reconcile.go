@@ -3918,10 +3918,13 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 		}
 		// Older Dispatch versions omit the selected delivery decision.
 		deliveryReady := task.Merges == nil || !*task.Merges || attempt != nil && attempt.Delivered
-		if slot.DeliveryReady != nil {
+		if slot.DeliveryReady != nil && (snapshot.Plan.MergeMode != dispatch.ExplicitMerges || task.MergeOf != "") {
 			deliveryReady = *slot.DeliveryReady
 		}
 		done := !slot.Ready && !slot.LaunchReady && attempt != nil && deliveryReady
+		if task.MergeOf != "" {
+			done = slot.DeliveryReady != nil && *slot.DeliveryReady
+		}
 		if child := slot.Child; child != nil {
 			done = !child.Open && child.Status == "done"
 		}
@@ -4062,6 +4065,7 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 		})
 	}
 	tasks := make([]dispatch.WorkflowTask, 0, len(graph))
+	var mergeSource, acceptance string
 	for _, task := range graph {
 		definition := dispatch.WorkflowTask{
 			ID: task.ID, Role: task.Role.Name, Type: task.Role.Type, Agent: task.Role.Agent, Model: task.Role.Model,
@@ -4070,9 +4074,22 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 		if task.MergeOpeningPull {
 			definition.Repository = snapshot.OpeningPullRequest.Repository
 			definition.PullRequest = snapshot.OpeningPullRequest.Number
-			definition.Merges = new(true)
+			mergeSource = definition.ID
+		}
+		if snapshot.OpeningPullRequest == nil && (definition.Role == "implementer" || definition.Type == "implementation") {
+			mergeSource = definition.ID
+		}
+		if definition.Role == "acceptance" {
+			acceptance = definition.ID
 		}
 		tasks = append(tasks, definition)
+	}
+	if mergeSource != "" {
+		var needs []string
+		if acceptance != "" && acceptance != mergeSource {
+			needs = []string{acceptance}
+		}
+		tasks = append(tasks, dispatch.WorkflowTask{ID: "merge", Role: "merger", MergeOf: mergeSource, Needs: needs})
 	}
 	var passesOver *int
 	marker := ""
@@ -4091,6 +4108,7 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 	}
 	written, err := plans.PutTaskPlan(ctx, issue, workflow.PlanID(issue, generation), dispatch.TaskPlanWrite{
 		Generation: generation, Source: "default", Group: group, Tasks: tasks,
+		MergeMode:   dispatch.ExplicitMerges,
 		PlanAttempt: attempt, ArchitectSession: selected.architectSession, PassesOverVersion: passesOver,
 	})
 	switch {

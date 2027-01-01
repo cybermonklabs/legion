@@ -69,6 +69,13 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	if p.Revision != "" {
 		fmt.Fprintf(&text, "\n\nUse %s at revision %s.", p.Repository, p.Revision)
 	}
+	if p.CheckoutRevision != "" && p.CheckoutRevision != p.Revision {
+		fmt.Fprintf(&text, "\n\nStart the task workspace at input revision %s.", p.CheckoutRevision)
+	}
+	if check := definition.Check; check != nil {
+		fmt.Fprintf(&text, "\n\nRun the assigned Verification check %s from approved version %d. Record its result at %s.",
+			check.Reference, check.ApprovedVersion, p.Revision)
+	}
 	if reviewBase != "" && taskUsesReviewRange(definition) {
 		fmt.Fprintf(&text, "\n\nUse %s as the base commit for this review.", reviewBase)
 	}
@@ -86,6 +93,14 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 				}
 				fmt.Fprintf(&text, " Check that GitHub's `base.repo.id` is `%d` and pull request `id` is `%d`.", p.RepositoryID, p.PullID)
 				text.WriteString(" Verify the assigned pull request still has that head before posting. If the head or pull request identity changed, tell the architect and wait for the next assignment. Report your verdict to Dispatch through your task's completion route.")
+			}
+		}
+	}
+	if snapshot.Plan != nil && snapshot.Plan.MergeMode == dispatch.ExplicitMerges && p.PullRequest == 0 {
+		for _, task := range snapshot.Plan.Tasks {
+			if task.MergeOf == definition.ID {
+				fmt.Fprintf(&text, "\n\nTask %s delivers your work. If your work changes the repository, prepare or reuse its pull request before reporting.", task.ID)
+				break
 			}
 		}
 	}
@@ -111,6 +126,11 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 					r.HandoffID, r.Session, r.Issue, word, r.HandoffVersion)
 			}
 			text.WriteString(r.Body)
+		}
+	}
+	for _, input := range attempt.Definition.DependencyInputs {
+		if input.Revision != "" {
+			fmt.Fprintf(&text, "\n\nRequired result from %s (%s) at %s.", input.Issue, input.TaskKey, input.Revision)
 		}
 	}
 	writeTaskBriefFindings(&text, snapshot, attempt)
@@ -271,5 +291,5 @@ func taskBriefReportPath(issue, attempt, receipt string) string {
 }
 
 func taskUsesReviewRange(task dispatch.WorkflowTask) bool {
-	return !legacyProductionTask(task.BlockID) && report.IsReviewTaskRole(task.Role, task.Type)
+	return task.Check == nil && !legacyProductionTask(task.BlockID) && report.IsReviewTaskRole(task.Role, task.Type)
 }

@@ -18,20 +18,8 @@ func TestTheTaskWorkspaceIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
 		workspaceTask, strings.ReplaceAll(workspaceTask, "#build", "#review"))
 }
 
-// This build reads a task's workspace, one of issue, worktree and pod with no default, and refuses
-// a write that puts one into a document that holds none: no build may create it before every Legion
-// daemon that reads plans from this Dispatch places a task by it. A test process told to create
-// what the manifest stages (CreateStagedForTest, DISPATCH_TEST_CREATE_STAGED=1) takes that write.
-//
-//nolint:paralleltest // it makes this process create the staged elements for a while.
-func TestThisBuildReadsATasksWorkspaceAndRefusesToCreateIt(t *testing.T) {
-	refusal := `this Dispatch build reads attribute "workspace" of typed block "plan_task" but cannot write it yet`
-	if _, err := ParseForWrite(workspaceTask, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
-		t.Fatalf("this build writing a task whose workspace is \"worktree\" into no document = %v, want ErrSchema saying %q", err, refusal)
-	}
-	if _, err := ParseForWrite(workspaceTask, nil); !strings.Contains(err.Error(), "once Dispatch serves block schema version 27") {
-		t.Errorf("the refusal of a task's workspace = %v, want it to name block schema version 27, the version that creates it", err)
-	}
+func TestThisBuildReadsAndCreatesATasksWorkspace(t *testing.T) {
+	t.Parallel()
 	attribute, declared := embedded.types["plan_task"].Attributes.Lookup("workspace")
 	if !declared || attribute.Kind != BlockAttributeEnum || !slices.Equal(attribute.Choices, []string{"issue", "worktree", "pod"}) || attribute.Default != nil {
 		t.Fatalf("attribute workspace of plan_task = %+v, %t; want an enum of issue, worktree and pod with no default", attribute, declared)
@@ -45,8 +33,8 @@ func TestThisBuildReadsATasksWorkspaceAndRefusesToCreateIt(t *testing.T) {
 		if got := stored.Children[0].Attrs.Block["workspace"]; got != value {
 			t.Errorf("a stored task whose workspace is %q reads %v", value, got)
 		}
-		if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
-			t.Errorf("this build writing a task whose workspace is %q into no document = %v, want ErrSchema saying %q", value, err, refusal)
+		if _, err := ParseForWrite(markdown, nil); err != nil {
+			t.Errorf("create a task with workspace %q: %v", value, err)
 		}
 		if _, err := ParseForWrite(strings.Replace(markdown, "Build the parser.", "Build and test the parser.", 1), stored); err != nil {
 			t.Errorf("this build editing a document whose task's workspace is %q: %v", value, err)
@@ -62,11 +50,4 @@ func TestThisBuildReadsATasksWorkspaceAndRefusesToCreateIt(t *testing.T) {
 	if _, err := Parse(strings.Replace(workspaceTask, `"worktree"`, `"home"`, 1)); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "must be one of issue, worktree, pod") {
 		t.Errorf("reading workspace=\"home\" = %v, want ErrSchema naming the choices issue, worktree and pod", err)
 	}
-
-	restore := CreateStagedForTest()
-	t.Cleanup(restore)
-	if _, err := ParseForWrite(workspaceTask, nil); err != nil {
-		t.Errorf("a test process told to create staged elements writing a task's workspace into no document = %v, want it taken", err)
-	}
-	restore()
 }

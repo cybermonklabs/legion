@@ -1,0 +1,4 @@
+kind: Changed
+body: Dependencies on implementation tasks can start from the reported revision. Dependencies on their named merge tasks wait for protected delivery.
+custom:
+  Issue: INFRA-3570

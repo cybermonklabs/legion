@@ -35,10 +35,13 @@ type TaskPlanClient interface {
 	PutTaskPlan(context.Context, string, string, TaskPlanWrite) (WorkflowPlan, error)
 }
 
+const ExplicitMerges = "explicit"
+
 type TaskPlanWrite struct {
 	Generation        uint64 `json:"generation"`
 	Source            string `json:"source"`
 	Group             string `json:"plan_group,omitempty"`
+	MergeMode         string `json:"merge_mode,omitempty"`
 	PreviousVersion   *int   `json:"previous_version,omitempty"`
 	PassesOverVersion *int   `json:"passes_over_version,omitempty"`
 	PlanAttempt       string `json:"plan_attempt,omitempty"`
@@ -56,6 +59,9 @@ func (c *HTTPClient) PutTaskPlan(ctx context.Context, issue, id string, plan Tas
 		TaskPlanWrite
 		Actor actor `json:"actor"`
 	}{TaskPlanWrite: plan, Actor: c.actor(issue)}, &selected)
+	if err == nil && selected.Source == plan.Source && plan.MergeMode != "" && selected.MergeMode != plan.MergeMode {
+		err = fmt.Errorf("Dispatch did not select the explicit merge graph for %s", issue)
+	}
 	ownerSelected := plan.Source == "default" && selected.Source == "owner" && selected.Generation >= int64(plan.Generation)
 	if err == nil && !ownerSelected && (selected.ID != id || selected.Generation != int64(plan.Generation)) {
 		err = fmt.Errorf("Dispatch returned another task plan for %s", issue)
@@ -144,6 +150,7 @@ type WorkflowPlan struct {
 	Generation          int64                `json:"generation"`
 	Source              string               `json:"source"`
 	Group               string               `json:"plan_group"`
+	MergeMode           string               `json:"merge_mode,omitempty"`
 	ArtifactID          *string              `json:"artifact_id"`
 	Version             *int                 `json:"version"`
 	TextEditBaseVersion *int                 `json:"text_edit_base_version,omitempty"`
@@ -172,6 +179,8 @@ type WorkflowTask struct {
 	Attests          []string                  `json:"attests,omitempty"`
 	Workspace        *string                   `json:"workspace,omitempty"`
 	Merges           *bool                     `json:"merges,omitempty"`
+	MergeOf          string                    `json:"merge_of,omitempty"`
+	Check            *report.PlanCheck         `json:"check,omitempty"`
 	Repository       string                    `json:"repository,omitempty"`
 	PullRequest      int                       `json:"pull_request,omitempty"`
 
@@ -187,14 +196,7 @@ type WorkflowQualifiedNeed struct {
 	TaskKey   string `json:"task_key,omitempty"`
 }
 
-type WorkflowDependencyInput struct {
-	Issue      string `json:"issue"`
-	TaskKey    string `json:"task_key,omitempty"`
-	Attempt    string `json:"attempt,omitempty"`
-	Repository string `json:"repository,omitempty"`
-	Revision   string `json:"revision,omitempty"`
-	Evidence   string `json:"evidence,omitempty"`
-}
+type WorkflowDependencyInput = report.TaskDependencyResult
 
 type WorkflowTaskGuidance struct {
 	Skills string `json:"skills"`

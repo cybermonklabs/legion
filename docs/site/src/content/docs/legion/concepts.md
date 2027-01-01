@@ -213,34 +213,30 @@ The daemon puts the pod instructions first and the common instructions last. For
 the role's own text. For `design` and other custom types, the role's own text follows the pod instructions.
 See [Guides for your repository](/legion/legion/repository-guides/#a-file-that-defines-a-role-of-its-own) for the file format.
 
-`merges="true"` gives a task its own merge. `merges="false"` keeps its output available for another task to deliver.
-Without a mark, a top-level task with changes merges separately when no other producer needs its output.
-An ordinary dependent of a separately merging task waits for its delivery.
-A check or a join can use the reported revision before it merges.
+Give each delivery its own task with `role="merger"` and set `merge_of` to the local ID of the task it delivers.
+A task that lists the work in `needs` uses its reported revision.
+A task that lists the merger in `needs` waits for the protected revision or the merger's recorded unchanged result.
 Use an explicit `joiner` task to combine multiple unmerged inputs and resolve conflicts at their recorded revisions.
 
-By default, this release of Dispatch refuses a write that brings `role`, `agent`, `model`, `fixes_defect` or `attests` into a document that holds none of that field.
-A document that holds one keeps it, and takes it on its other tasks too.
-Where the Dispatch servers of a deployment run with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on`, an agent can write all five through the API.
-Write them only in a project whose Legion daemon is `legion-v41.0.0` or later: an older one passes over them without an error and runs the project's default steps for a task with `role` and no `steps`.
-A later release takes them by default.
-The `workspace` schema names `issue` for the issue's shared copy, `worktree` for a separate working copy and `pod` for a separate pod.
-Leave `workspace` and `pull_request` out of authored plans until the deployment supports writing and using them.
+The document writer accepts `role`, `agent`, `model`, `merge_of`, `workspace` and same-document `attests` from block schema 27.
+Use `workspace="issue"` for the issue's shared copy, `workspace="worktree"` for a separate working copy, or `workspace="pod"` for a separate pod.
+Send plans that use these fields to a Dispatch deployment and daemon that support them.
+The server's `DISPATCH_CREATE_HELD_PLAN_FIELDS` setting also opens `fixes_defect` at the store's schema version.
 
 This example adds JSON output to the `inventory list` command.
 Substitute your issue key for `WIDGETS-42` in the references.
 Publish it to Dispatch as Markdown named `plan.md` and select that version with the `legion` tool's `register_plan`.
 
 ```markdown
-:::plan_task{#a role="implementer" agent="inventory-json" merges="false" size="45"}
+:::plan_task{#a role="implementer" agent="inventory-json" size="45"}
 Add JSON serialization for the inventory collection. Cover empty inventory and an item with a name containing a quote. Report the revision with the serializer and its tests.
 :::
 
-:::plan_task{#b role="implementer" agent="inventory-cli" merges="false" size="35"}
+:::plan_task{#b role="implementer" agent="inventory-cli" size="35"}
 Add `--format json` to `inventory list` and document the flag. Keep the existing table output as the default. Report the revision with the flag and its argument tests.
 :::
 
-:::plan_task{#j role="joiner" agent="inventory-join" needs="dispatch://WIDGETS-42/artifact/plan-md#b-a dispatch://WIDGETS-42/artifact/plan-md#b-b" merges="true" size="20"}
+:::plan_task{#j role="joiner" agent="inventory-join" needs="dispatch://WIDGETS-42/artifact/plan-md#b-a dispatch://WIDGETS-42/artifact/plan-md#b-b" size="20"}
 Combine the reported revisions of A and B. Connect the flag to the serializer, resolve conflicts, and open the pull request from the joined result. Report its exact head.
 :::
 
@@ -251,10 +247,15 @@ At J's exact head, run `inventory list --format json` against empty inventory an
 :::plan_task{#r role="reviewer" needs="dispatch://WIDGETS-42/artifact/plan-md#b-j" attests="dispatch://WIDGETS-42/artifact/plan-md#b-a dispatch://WIDGETS-42/artifact/plan-md#b-b dispatch://WIDGETS-42/artifact/plan-md#b-j" size="25"}
 Review J's assigned pull request at the same head as T. Check the serializer, command behavior, and the integration against the task results. Report which of A, B or J needs repair if you request changes.
 :::
+
+:::plan_task{#m role="merger" merge_of="j" needs="dispatch://WIDGETS-42/artifact/plan-md#b-t dispatch://WIDGETS-42/artifact/plan-md#b-r"}
+Deliver J's checked pull request to the required protected base.
+:::
 ```
 
 A and B can start together. J starts after both report ready work.
-T and R can then check the same joined head before J merges. They have fresh agents because they leave `agent` unset.
+T and R can check the same joined head. They have fresh agents because they leave `agent` unset.
+M delivers J after both checks pass.
 If T fails A, the agents whose checks on the same attempt already started can finish their reports. A returns once with the findings.
 B stays done, and J, T and R use the corrected work when A reports again.
 

@@ -1,0 +1,4 @@
+kind: Changed
+body: The daemon registers named merge tasks from the plan document. Its current plan registration response shows which task each merger delivers.
+custom:
+  Issue: INFRA-3570

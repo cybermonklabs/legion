@@ -264,6 +264,11 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 			continue
 		}
 		slot := workflow.Slot(task.TaskKey())
+		if merge := workflow.Plan.MergeTaskFor(task); merge != nil {
+			if occurrence := workflow.Slot(merge.TaskKey()); occurrence != nil && occurrence.DeliveryReady != nil && *occurrence.DeliveryReady {
+				continue
+			}
+		}
 		attempt := workflow.TaskResultAttempt(slot)
 		if slot != nil && slot.Cancelled || workflow.TaskCloseMerge(slot) != "" {
 			continue

@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -202,8 +201,23 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
 		return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
 	}
-	if facts.Commit != "" && !commitid.Valid(facts.Commit) || task.ProducesWork() && facts.Commit == "" {
+	if !workflow.ValidTaskReportCommit(task, placement, facts) {
 		return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "the task requires an exact commit")
+	}
+	if task.Check != nil {
+		delivery := report.CheckDelivery(a.Definition.DependencyInputs)
+		if delivery == nil || placement.Revision != delivery.Revision || placement.RepositoryID != delivery.RepositoryID ||
+			placement.Repository != delivery.Repository || placement.PullRequest != 0 {
+			return core.TaskDecision{}, core.ErrReportStale
+		}
+		if facts.Commit != delivery.Revision || facts.PullRequest != nil || len(facts.FailedTasks) != 0 {
+			return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "the authored check report must name its protected revision %s without a pull request or failed task", delivery.Revision)
+		}
+		result := core.TaskDecision{Decision: report.TaskWaiting, Tested: workflowstore.TestingResult{Head: delivery.Revision}}
+		if facts.Verdict != "" {
+			result.Notice = core.TesterVerdictNotice
+		}
+		return result, nil
 	}
 	if source, production := workflow.ProductionSource(a); production {
 		if source == nil {

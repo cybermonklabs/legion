@@ -310,6 +310,8 @@ message_blocks owned content
 message_deliveries link content
 message_send_request_keys owned content
 messages link content
+named_merge_activation server repositories
+named_merge_legacy_instances server repositories
 near_copy_checks project content
 new_issue_settings server issues
 outbox_kept_expiry_cursor none content

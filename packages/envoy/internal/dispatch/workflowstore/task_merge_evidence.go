@@ -224,14 +224,15 @@ type DecidingReport struct {
 // granted on (Dependencies), and the issues whose owners a write that depends on the decision
 // locks (Owners, MergeEvidenceOwners).
 type MergeEvidenceBasis struct {
-	Issue        string
-	Revision     int64
-	Plan         *Plan
-	Pull         TaskPull
-	Producer     DecidingReport
-	Reports      []DecidingReport
-	Dependencies []TaskDependencyResult
-	Owners       []string
+	Issue              string
+	Revision           int64
+	Plan               *Plan
+	Pull               TaskPull
+	Producer           DecidingReport
+	Reports            []DecidingReport
+	Dependencies       []TaskDependencyResult
+	MergePrerequisites []TaskDependencyResult
+	Owners             []string
 }
 
 // EvidenceBasis is the basis of a decision on w about the pull request repo#number. Its producer is
@@ -262,6 +263,13 @@ func (w *TaskWorkflow) pullBasis(repo string, number int, producer *TaskAttempt)
 		Producer: decidingReport(producer, false)}
 	if pull := w.Pull(repo, number); pull != nil {
 		basis.Pull = *pull
+	}
+	if producer != nil {
+		if task := w.Plan.TaskByKey(producer.TaskKey); task != nil {
+			if merge := w.Plan.MergeTaskFor(*task); merge != nil {
+				basis.MergePrerequisites, _ = w.DependencyInputs(*merge)
+			}
+		}
 	}
 	return basis
 }
@@ -309,6 +317,9 @@ func (w *TaskWorkflow) MergeEvidenceOwners(basis MergeEvidenceBasis) []string {
 		if issue != "" && !slices.Contains(owners, issue) {
 			owners = append(owners, issue)
 		}
+	}
+	for _, input := range basis.MergePrerequisites {
+		add(input.Issue)
 	}
 	for _, a := range w.decidingAttempts(basis) {
 		for _, input := range a.Definition.DependencyInputs {
@@ -383,6 +394,14 @@ func (w *TaskWorkflow) MergeEvidenceStands(basis MergeEvidenceBasis) bool {
 		if source == nil || source.ID != basis.Producer.Attempt || !source.PassStands {
 			return false
 		}
+		if task := w.Plan.TaskByKey(source.TaskKey); task != nil {
+			if merge := w.Plan.MergeTaskFor(*task); merge != nil {
+				inputs, ready := w.DependencyInputs(*merge)
+				if _, local := w.CurrentInputs(*merge); !local || !ready || !slices.Equal(inputs, basis.MergePrerequisites) {
+					return false
+				}
+			}
+		}
 	}
 	for _, report := range basis.Reports {
 		if !w.holdsReport(report) {
@@ -445,7 +464,8 @@ func (w *TaskWorkflow) MergeProducer(repo string, number int) *TaskAttempt {
 			continue
 		}
 		selected := w.Plan.TaskByKey(a.TaskKey)
-		if selected == nil || !PlanTask(a.Definition).ProducesWork() && (selected.Merges == nil || !*selected.Merges) {
+		if selected == nil || !PlanTask(a.Definition).ProducesWork() &&
+			!(w.SeparatelyMerges(*selected) && (selected.PullRequest > 0 || selected.Merges != nil && *selected.Merges)) {
 			continue
 		}
 		merges := w.SeparatelyMerges(*selected)
@@ -480,6 +500,14 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 		}
 		decided.Missing = []MissingEvidence{NewMissingBinding(task)}
 		return decided, nil
+	}
+	if task := w.Plan.TaskByKey(producer.TaskKey); task != nil {
+		if merge := w.Plan.MergeTaskFor(*task); merge != nil {
+			if _, ready := w.CurrentInputs(*merge); !ready {
+				decided.Missing = []MissingEvidence{NewMissingTaskCheck(merge.TaskKey(), merge.ID, head, "")}
+				return decided, nil
+			}
+		}
 	}
 	contributors := w.MergeContributors(producer)
 	joinedHead := producer.Report.Commit

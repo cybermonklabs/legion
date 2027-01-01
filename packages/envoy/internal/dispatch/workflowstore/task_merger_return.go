@@ -33,6 +33,17 @@ func (w *TaskWorkflow) MergerSource(a *TaskAttempt) *TaskAttempt {
 		return nil
 	}
 	duty, generated := generatedTaskOf(a.TaskKey)
+	if source := w.byAttempt[a.ID].mergeSource; source != "" {
+		duty, generated = generatedTask{role: generatedMerger, serves: source}, true
+		selected := w.Plan.TaskByKey(a.TaskKey)
+		if selected == nil {
+			return nil
+		}
+		current, merge := w.explicitMergeDuty(*selected)
+		if !merge || current.serves != source {
+			return nil
+		}
+	}
 	if !generated || duty.role != generatedMerger {
 		return nil
 	}

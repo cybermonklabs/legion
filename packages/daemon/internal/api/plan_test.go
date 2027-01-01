@@ -158,7 +158,7 @@ func (r *statusRecorder) selectDispatchTaskPlan(issue, id string, write dispatch
 	if err := taskPlanInput(write.Tasks); err != nil {
 		return nil, err
 	}
-	selected := &dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, Tasks: write.Tasks}
+	selected := &dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, MergeMode: write.MergeMode, Tasks: write.Tasks}
 	if document := write.PlanDocument; document != nil {
 		selected.ArtifactID, selected.Version = &document.ArtifactID, &document.Version
 	}
@@ -245,7 +245,7 @@ func (d *taskRegistrationDispatch) PutTaskPlan(_ context.Context, issue, id stri
 	}
 	d.writes++
 	selected := dispatch.WorkflowPlan{
-		ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group,
+		ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, MergeMode: write.MergeMode,
 		ArtifactID: &write.PlanDocument.ArtifactID, Version: &write.PlanDocument.Version, Tasks: write.Tasks,
 	}
 	d.snapshot.Plan = &selected
@@ -553,7 +553,7 @@ func (d *authoredPlanDispatch) selectTaskPlan(issue, id string, write dispatch.T
 func selectedAuthoredPlan(request planSelection) *dispatch.WorkflowPlan {
 	write := request.write
 	return &dispatch.WorkflowPlan{
-		ID: request.id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group,
+		ID: request.id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, MergeMode: write.MergeMode,
 		ArtifactID: &write.PlanDocument.ArtifactID, Version: &write.PlanDocument.Version, Tasks: write.Tasks,
 	}
 }
@@ -834,6 +834,29 @@ func TestRegisterPlanServesTaskRoleAgentAndModelFromTheirContract(t *testing.T) 
 		if err != nil || string(body) != tc.want {
 			t.Errorf("register_plan for contract %d = %s, %v, want %s", tc.contract, body, err, tc.want)
 		}
+	}
+}
+
+func TestRegisterPlanHidesProjectedLegacyMergerFromEarlierContract(t *testing.T) {
+	t.Parallel()
+	const merger = "generated/merger/1/default/work"
+	added := []string{"work", merger}
+	answer := PlanRegisterResponse{Plan: RegisteredPlan{Version: 1, Added: &added, Tasks: []RegisteredTask{
+		{ID: "work", Role: "implementer", Steps: []string{}},
+		{ID: merger, Role: "merger", MergeOf: "work", Steps: []string{}},
+	}}}
+	before := entryNumber(explicitPlanMergesContract) - 1
+	shaped, _ := shapeAnswer(AnswerPlanRegister, answer, before, before)
+	body, err := json.Marshal(shaped)
+	const want = `{"plan":{"version":1,"added":["work"],"tasks":[{"id":"work","role":"implementer","steps":[]}]}}`
+	if err != nil || string(body) != want {
+		t.Fatalf("registration for the earlier contract = %s, %v; want %s", body, err, want)
+	}
+	after := entryNumber(explicitPlanMergesContract)
+	shaped, _ = shapeAnswer(AnswerPlanRegister, answer, after, after)
+	got := shaped.(PlanRegisterResponse).Plan
+	if len(got.Tasks) != 2 || got.Tasks[1].MergeOf != "work" || got.Added == nil || !slices.Equal(*got.Added, added) {
+		t.Fatalf("registration for the new contract lost the projected merger: %+v", got)
 	}
 }
 

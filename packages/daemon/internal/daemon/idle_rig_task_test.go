@@ -54,6 +54,7 @@ type idleRigTaskGiven struct {
 	revision           int64
 	definition         dispatch.WorkflowTask
 	dependencies       []dispatch.WorkflowDependencyInput
+	pull               *dispatch.WorkflowPull
 }
 
 type idleRigTaskTake struct {
@@ -735,6 +736,9 @@ func (w *idleRigTaskWork) foldTasksLocked(key string, snapshot *dispatch.Workflo
 	var folded []string
 	for _, task := range given {
 		slot := w.slots[key+"/"+task.key]
+		if task.pull != nil {
+			snapshot.PullRequests = append(snapshot.PullRequests, *task.pull)
+		}
 		held := dispatch.WorkflowTaskSlot{ID: task.key, Key: task.key, Attempt: task.attempt, ReadinessRevision: task.revision,
 			ReleaseID: slot.releaseID, ClosedAt: slot.closedAt, DependencyInputs: slices.Clone(task.dependencies)}
 		if task.attempt != "" {
@@ -768,31 +772,36 @@ func (w *idleRigTaskWork) foldTasksLocked(key string, snapshot *dispatch.Workflo
 func idleRigTaskPlanID(key string) string { return "idle-rig-plan-" + key }
 
 func (w *idleRigTaskWork) give(ctx context.Context, st *store.Store, issue string, role claim.Role, revision int64) {
+	agent := string(role)
+	if role == claim.RoleArchitect {
+		agent = "owner"
+	}
+	w.giveDefinition(ctx, st, issue, dispatch.WorkflowTask{ID: string(role), Role: string(role), Type: "implementation", Agent: agent}, nil, revision)
+}
+
+func (w *idleRigTaskWork) giveDefinition(ctx context.Context, st *store.Store, issue string, definition dispatch.WorkflowTask, pull *dispatch.WorkflowPull, revision int64) string {
 	t := w.rig.t
 	t.Helper()
 	if revision < 1 {
 		revision = 1
 	}
-	task, attempt := string(role), uuid.NewString()
+	task, attempt := definition.ID, uuid.NewString()
 	take, err := st.ReserveTaskTake(ctx, issue, task, revision)
 	if err != nil {
-		t.Fatalf("take the %s task of %s: %v", role, issue, err)
+		t.Fatalf("take the %s task of %s: %v", task, issue, err)
 	}
 	if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
-		t.Fatalf("record the take of the %s task of %s: %v", role, issue, err)
+		t.Fatalf("record the take of the %s task of %s: %v", task, issue, err)
 	}
 	w.rig.board.keepLogOf(issue)
-	agent := string(role)
-	if role == claim.RoleArchitect {
-		agent = "owner"
-	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.held[issue] = append(w.held[issue], idleRigTaskGiven{key: task, attempt: attempt, team: take.TeamRun, revision: revision,
-		definition: dispatch.WorkflowTask{ID: task, Role: string(role), Type: "implementation", Agent: agent}})
+		definition: definition, pull: pull})
 	w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
 	w.attempts[issue+"/"+attempt] = task
 	w.teams[issue+"/"+attempt] = take.TeamRun
+	return attempt
 }
 
 func (w *idleRigTaskWork) renew(ctx context.Context, st *store.Store, issue string, role claim.Role, text string) string {

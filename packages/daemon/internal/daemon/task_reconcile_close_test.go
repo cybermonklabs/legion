@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -511,6 +512,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 		change    func(*dispatch.WorkflowLaunch, time.Time)
 		role      claim.Role
 		cancelled bool
+		close     string
 		keeps     bool
 	}{
 		{name: "the bound session", keeps: true},
@@ -520,6 +522,8 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 		{name: "an ended launch", change: func(l *dispatch.WorkflowLaunch, now time.Time) { l.EndedAt = &now }},
 		{name: "a replaced launch", change: func(l *dispatch.WorkflowLaunch, _ time.Time) { l.Retired = true }},
 		{name: "an explicitly cancelled retro", cancelled: true},
+		{name: "an ordinary force-close", close: "ordinary"},
+		{name: "a cancelled close", close: "cancelled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -530,7 +534,6 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 			}
 			const revision, eventID = 10, 12
 			const rightHead = "e7a6bac7c4d1c5dda7be69c9117095c5bdb70222"
-			now := time.Now().UTC().Truncate(time.Microsecond)
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			root := record.Issue{Key: issue, Project: project, Tree: issue, Title: "Build",
@@ -603,6 +606,17 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 			if got := retro.Claim(); got.State != supervise.StateWorking || got.Pending == nil || got.Pending.ID != launch.BindingID {
 				t.Fatalf("before close the retro has state %s and delivery %+v, want its bound turn", got.State, got.Pending)
 			}
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			closeMark := map[string]string{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}
+			if tc.close != "" {
+				closeMark["disposition"] = tc.close
+			}
+			switch tc.close {
+			case "ordinary":
+				delete(closeMark, "request_id")
+			case "cancelled":
+				closeMark["reason"] = "The parent cancelled this work."
+			}
 
 			shown := dispatch.WorkflowLaunch{Number: 1, Session: c.Session, Agent: "task-worker"}
 			if tc.change != nil {
@@ -626,7 +640,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 						"actor": map[string]any{"kind": "session", "id": dispatch.DaemonSession(project)},
 						"payload": map[string]any{"key": issue, "status": "done", "title": root.Title, "rank": root.Rank,
 							"labels": []string{"legion"}, "resolved_repo": root.Repo, "closed_at": now,
-							"close": map[string]string{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}}}}))
+							"close": closeMark}}}))
 				default:
 					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL)
 					w.WriteHeader(http.StatusNotFound)
@@ -648,10 +662,41 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 			closed, err := store.ReadOnly(ctx, pool, "the verified close", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 				return records.Issue(ctx, tx, issue)
 			})
-			if err != nil || closed == nil || !closed.VerifiedClosedRoot() || !closed.ClosedOnChecksAt.Equal(now) ||
-				closed.Phase != phase.Done || !closed.Lingers() {
-				t.Fatalf("verified close with an unreported retro left issue %+v, error %v", closed, err)
+			if err != nil || closed == nil || closed.VerifiedClosedRoot() != (tc.close == "") ||
+				tc.close == "" && (!closed.ClosedOnChecksAt.Equal(now) || closed.Phase != phase.Done || !closed.Lingers()) {
+				t.Fatalf("%s close with an unreported retro left issue %+v, error %v", closeMark["disposition"], closed, err)
 			}
+			if tc.name == "another session" {
+				var inferred bool
+				if err := pool.QueryRow(ctx, `select exists (
+					select 1 from task_agent_launches l join issues i on i.key = l.issue
+					where i.key = $1 and i.status = 'done' and i.linger_until is not null
+					  and l.task_key = $2 and l.session = $3 and l.ended_at is null
+					  and l.launch = (select max(other.launch) from task_agent_launches other
+					                  where other.issue = l.issue and other.task_key = l.task_key)
+				)`, issue, task, c.Session).Scan(&inferred); err != nil || !inferred {
+					t.Fatalf("the latest local retro launch should still look live although Dispatch named another session: %t, %v", inferred, err)
+				}
+			}
+			wake := func(at time.Time, want bool) {
+				t.Helper()
+				got, err := store.ReadOnly(ctx, pool, "the retro's architect wake authority", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+					return records.TreeTakesRetroWake(ctx, tx, issue, at)
+				})
+				if err != nil || got != want {
+					t.Fatalf("architect wake authority = %t, %v, want %t", got, err, want)
+				}
+			}
+			wantWake := tc.keeps && role == claim.RoleRetro
+			var retainedAt *time.Time
+			if err := pool.QueryRow(ctx, `select retained_at_verified_close from task_agent_launches where binding_id = $1`,
+				launch.BindingID).Scan(&retainedAt); err != nil {
+				t.Fatal(err)
+			}
+			if (retainedAt != nil) != wantWake || retainedAt != nil && !retainedAt.Equal(now) {
+				t.Fatalf("launch retained as a retro at %v, want verified Close time %s present = %t", retainedAt, now, wantWake)
+			}
+			wake(now, wantWake)
 
 			var suspends int
 			if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'issue_suspend'`, issue).Scan(&suspends); err != nil {
@@ -694,6 +739,12 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 				if held, err := st.TaskProcessHeld(ctx, got); err != nil || !held {
 					t.Fatalf("the original retro launch must still hold its process after verified close: %t, %v", held, err)
 				}
+				ended := now.Add(time.Minute)
+				if _, err := pool.Exec(ctx, "update task_agent_launches set ended_at = $2 where binding_id = $1", launch.BindingID, ended); err != nil {
+					t.Fatal(err)
+				}
+				wake(ended.Add(pods.RetroWakeWindow-time.Second), wantWake)
+				wake(ended.Add(pods.RetroWakeWindow+time.Second), false)
 			} else if got.State != supervise.StateQueued || !got.EndedWork.Turn {
 				t.Fatalf("the stale retro still has its turn after verified close: state %s, ended work %+v", got.State, got.EndedWork)
 			}
