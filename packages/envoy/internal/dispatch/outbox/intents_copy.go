@@ -93,7 +93,7 @@ func decidePostIntentCopy(
 		}
 		if read.ofEvent && !seenOfEvent[read.target] {
 			seenOfEvent[read.target] = true
-			if read.state == model.DeliveryStateFailed && !read.mayHaveArrived {
+			if read.state == model.DeliveryStateFailed && !read.mayHaveArrived && !read.mayStillCome() {
 				settled = settled.orBetter(read.settledFor(sessionID, mentionFailed))
 			}
 		}
@@ -138,9 +138,10 @@ func (a mentionAttempt) heldKey(deps Deps, commentID, sessionID string) string {
 }
 
 // intentAttemptStateSQL is the state a copy decision reads of the comment_deliveries row named d. A
-// pending attempt whose mention a later attempt delivered reads failed. The relay sends it no more,
-// and settles attempt 1 only once its event is published, so a copy of that event would wait for it
-// until its intent's bound. An earlier send of it may have landed, so the copy goes under its key.
+// pending attempt whose mention a later attempt delivered reads failed. The relay sends it no more
+// while that one stands, and settles attempt 1 only once its event is published, so a copy of that
+// event would wait for it until its intent's bound. An earlier send of it may have landed, so the copy
+// goes under its key, unless the attempt is for the role service and can still come (mayStillCome).
 var intentAttemptStateSQL = `case when d.state = 'pending' and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` then 'failed' else d.state end`
 
 // ofEventSQL is whether the attempt whose intent is joined as i (attemptIntentSQL) is of the event
@@ -168,7 +169,7 @@ func readCopyAttempts(
 			select d.target, coalesce(m.delivery, d.delivery), d.delivery, d.attempt, i.dedupe_id, `+intentAttemptStateSQL+`, `+model.MentionSessionSQL("d")+`,
 			       `+model.MentionAbandonedSQL("d")+`, `+ofEventSQL("$3")+`, `+model.MentionAttemptStandsSQL("d")+`,
 			       $4 and d.target like 'role:%' and coalesce(i.last_error = any($5) or i.id = any($6::uuid[]) and i.state = 'pending' and i.first_tried_at is not null and i.last_error is null, false),
-			       i.holder_at_send, i.holder_epoch_at_send, coalesce(i.id::text, '')
+			       i.holder_at_send, i.holder_epoch_at_send, coalesce(i.id::text, ''), $4 and d.state = 'pending'
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 			left join `+attemptIntentSQL+`
@@ -182,7 +183,7 @@ func readCopyAttempts(
 		attempts, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (intentCopyAttempt, error) {
 			var read intentCopyAttempt
 			return read, row.Scan(&read.target, &read.mode, &read.sentAs, &read.attempt, &read.dedupeID, &read.state, &read.sessionID,
-				&read.abandoned, &read.ofEvent, &read.stands, &read.mayHaveArrived, &read.holderAtSend, &read.holderEpochAtSend, &read.intentID)
+				&read.abandoned, &read.ofEvent, &read.stands, &read.mayHaveArrived, &read.holderAtSend, &read.holderEpochAtSend, &read.intentID, &read.owed)
 		})
 		return err
 	})
@@ -216,6 +217,9 @@ type intentCopyAttempt struct {
 	holderAtSend      *string
 	holderEpochAtSend *int64
 	intentID          string
+	// owed is whether the attempt is pending at the role service's way, also where state reads failed since a later
+	// one delivered: where that one ends unread, this one is sent again.
+	owed bool
 	// retryUnderWay is whether the intent pass sends this attempt, a later one than the first, while the copy is
 	// decided. Who gets it is not known yet: its holder may have it, and have given the role up since.
 	retryUnderWay bool
@@ -229,7 +233,7 @@ func (a intentCopyAttempt) kept() bool { return model.DeliveryTaken(a.state) && 
 // is coming for a pending attempt that reads abandoned, unless a later one stands in its place: where that one
 // fails, this one is sent again.
 func (a intentCopyAttempt) mayStillCome() bool {
-	return a.kept() || a.state == model.DeliveryStatePending && !(a.stands && a.abandoned)
+	return a.kept() || (a.owed || a.state == model.DeliveryStatePending) && !(a.stands && a.abandoned)
 }
 
 // mayHaveReached is whether sessionID can have the mention whose answer was lost, by a try before this moment: the
@@ -454,14 +458,14 @@ func decideRoleIntentCopy(
 			}
 		}
 		named := read.sessionID
-		if named == nil && holder != "" && read.target == "role:"+role && read.state == model.DeliveryStateFailed && !read.mayHaveArrived {
+		if named == nil && holder != "" && read.target == "role:"+role && read.state == model.DeliveryStateFailed && !read.mayHaveArrived && !read.mayStillCome() {
 			named = &holder
 		}
 		switch {
 		case named == nil:
 		case taken:
 			choose(*named, read, mentionDelivered)
-		case read.state == model.DeliveryStateFailed && read.ofEvent:
+		case read.state == model.DeliveryStateFailed && read.ofEvent && !read.mayStillCome():
 			choose(*named, read, mentionFailed)
 		}
 	}
