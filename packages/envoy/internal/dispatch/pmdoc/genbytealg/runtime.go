@@ -195,7 +195,7 @@ func runtimeOverlay(root string) (map[string][]byte, error) {
 	ast.Inspect(file, func(n ast.Node) bool {
 		if t, ok := n.(*ast.TypeSpec); ok && t.Name.Name == "g" {
 			st := t.Type.(*ast.StructType)
-			s.change(set, st.Fields.Closing, st.Fields.Closing, "\n\tpmdocCounting bool\n\tpmdocWork [7]uint64\n")
+			s.change(set, st.Fields.Closing, st.Fields.Closing, "\n\tpmdocCounting bool\n\tpmdocWork [7]uint64\n\tpmdocCompareTrace [32]pmdocTraceEntry\n\tpmdocMapTrace [64]pmdocTraceEntry\n")
 			found = true
 		}
 		return !found
@@ -361,6 +361,11 @@ func runtimeOverlay(root string) (map[string][]byte, error) {
 			}
 			if strings.HasPrefix(fn.Name.Name, "runtime_map") {
 				s.change(set, fn.Body.Lbrace+1, fn.Body.Lbrace+1, " pmdocMapWork(1, 0);")
+				if slices.ContainsFunc(file.Imports, func(imp *ast.ImportSpec) bool {
+					return imp.Path.Value == `"internal/runtime/sys"`
+				}) {
+					s.change(set, fn.Body.Lbrace+1, fn.Body.Lbrace+1, " pmdocTraceMap(sys.GetCallerPC());")
+				}
 			}
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				switch n := n.(type) {
@@ -428,6 +433,8 @@ func pmdocMakeBuffer(c int) []byte {
 func pmdocCountedStart() {
 	gp := getg()
 	gp.pmdocWork = [7]uint64{}
+	gp.pmdocCompareTrace = [32]pmdocTraceEntry{}
+	gp.pmdocMapTrace = [64]pmdocTraceEntry{}
 	gp.pmdocCounting = true
 }
 
@@ -438,6 +445,8 @@ func pmdocCountedRead() [7]uint64 { return getg().pmdocWork }
 func pmdocCountedStop() [7]uint64 {
 	gp := getg()
 	gp.pmdocCounting = false
+	pmdocPrintTrace("compare", gp.pmdocCompareTrace[:])
+	pmdocPrintTrace("map", gp.pmdocMapTrace[:])
 	return gp.pmdocWork
 }
 
@@ -539,8 +548,49 @@ func memequal(a, b unsafe.Pointer, size uintptr) bool {
 	}
 	if gp := getg(); gp != nil && gp.pmdocCounting {
 		gp.pmdocWork[2] += uint64(read)
+		pmdocTraceAdd(gp.pmdocCompareTrace[:], sys.GetCallerPC(), uint64(read))
 	}
 	return equal
+}
+
+type pmdocTraceEntry struct {
+	pc uintptr
+	count uint64
+}
+
+//go:nosplit
+func pmdocTraceAdd(entries []pmdocTraceEntry, pc uintptr, n uint64) {
+	for i := range entries[:len(entries)-1] {
+		if entries[i].pc == pc || entries[i].pc == 0 {
+			entries[i].pc = pc
+			entries[i].count += n
+			return
+		}
+	}
+	entries[len(entries)-1].count += n
+}
+
+func pmdocPrintTrace(kind string, entries []pmdocTraceEntry) {
+	for _, entry := range entries {
+		if entry.count == 0 {
+			continue
+		}
+		if entry.pc == 0 {
+			println("pmdoc-map-trace", kind, "overflow", entry.count)
+			continue
+		}
+		f := findfunc(entry.pc - 1)
+		file, line := funcline1(f, entry.pc - 1, false)
+		println("pmdoc-map-trace", kind, funcname(f), file, line, entry.count)
+	}
+}
+
+//go:linkname pmdocTraceMap
+//go:nosplit
+func pmdocTraceMap(pc uintptr) {
+	if gp := getg(); gp != nil && gp.pmdocCounting {
+		pmdocTraceAdd(gp.pmdocMapTrace[:], pc, 1)
+	}
 }
 
 //go:linkname pmdocCountedMapWork
@@ -564,6 +614,9 @@ func pmdocCountedMapCleared(n uintptr) {
 const mapCountedSource = `package maps
 
 import _ "unsafe"
+
+//go:linkname pmdocTraceMap runtime.pmdocTraceMap
+func pmdocTraceMap(pc uintptr)
 
 //go:linkname pmdocMapWork runtime.pmdocCountedMapWork
 func pmdocMapWork(steps, hashed uintptr)

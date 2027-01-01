@@ -315,6 +315,9 @@ func runCountedChild(t *testing.T, binary, what, profile string, env ...string) 
 	var result countedMeasurement
 	found := false
 	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "pmdoc-map-trace ") {
+			t.Logf("%s: %s", what, line)
+		}
 		if encoded, ok := strings.CutPrefix(line, countedMark); ok {
 			if found {
 				return countedMeasurement{}, fmt.Errorf("%s reported two measurements:\n%s", what, out)
