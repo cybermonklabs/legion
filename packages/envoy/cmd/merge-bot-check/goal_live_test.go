@@ -140,10 +140,11 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			path := r.URL.Path
-			if version := r.Header.Get("X-GitHub-Api-Version"); !strings.HasPrefix(path, "/api/v2/") && version != "2022-11-28" {
+			dispatchPath := strings.HasPrefix(path, "/api/v2/") || strings.HasPrefix(path, "/api/internal/")
+			if version := r.Header.Get("X-GitHub-Api-Version"); !dispatchPath && version != "2022-11-28" {
 				t.Errorf("GitHub read %s names API version %q, not 2022-11-28", r.URL, version)
 			}
-			if life := fault.tokenLife; life > 0 && !strings.HasPrefix(path, "/api/v2/") {
+			if life := fault.tokenLife; life > 0 && !dispatchPath {
 				token := r.Header.Get("Authorization")
 				tokenMu.Lock()
 				tokenUses[token]++
@@ -160,7 +161,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 				if !search.serve(w) {
 					return
 				}
-			case !strings.HasPrefix(path, "/api/v2/"):
+			case !dispatchPath:
 				if lowServed.Load() && clk.Now().Before(fault.lowReset) {
 					heldReads.Add(1)
 				}
