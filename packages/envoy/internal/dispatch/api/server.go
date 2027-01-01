@@ -367,9 +367,9 @@ type RouteMux interface {
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
 // websocket. Both run under DecideBrokerToken. The document socket separately restricts the
 // credentials it admits (DocumentSocketHandler). The server also holds the event stream relay,
-// which every events subscription reads and which starts its own listening connection on the
-// first of them, also on lifetime. lifetime is the process's own context, cancelled when the
-// server is shutting down (server.lifetime says what else it ends).
+// which every events subscription reads and which starts on the first of them, also on lifetime.
+// Deps.Notices wakes it. lifetime is the process's own context, cancelled when the server is
+// shutting down (server.lifetime says what else it ends).
 // With Deps.TestHooks on and a Store, the server also holds the test hooks' listening
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
 // Stop and Wait are shutdown's one stop and one join of the work the server counts (Background

@@ -321,7 +321,7 @@ func TestRecordAppliedKeepsTheCopyLanesCoverage(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		if err := RecordApplied(ctx, tx, durable, epoch, seq, long.Add(time.Duration(seq)*time.Second)); err != nil {
+		if err := RecordApplied(ctx, tx, durable, epoch, seq, long.Add(time.Duration(seq)*time.Second), nil, long.Add(time.Duration(seq)*time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(ctx); err != nil {

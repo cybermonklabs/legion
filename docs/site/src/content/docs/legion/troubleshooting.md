@@ -2444,12 +2444,15 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   ([GitHub, NATS and the Secrets Broker](#github-nats-and-the-secrets-broker)), whose entry
   says the limit this deployment runs with and where the daemon prints it. A consumer that
   stops is not a stall: it stops the daemon (`workflow intake stopped: …`).
-- **`unavailable`** names what NATS did not answer in time, or refused, or says that the oldest
-  waiting message is not known; the rest of the state is
+- **`unavailable`** names what NATS did not answer in time, or refused, or says that the number or
+  the oldest of the waiting messages is not known; the rest of the state is
   served all the same. Every consumer is read at the same time, each within two seconds,
   so one consumer's read that does not answer leaves the others' as they are. `read the consumer's
   info: …` leaves `waiting` 0 and `stalled` false, since neither is known: check that the daemon
   reaches NATS and that the consumer exists (`nats consumer info ENVOY_NOTIFICATIONS <name>`).
+  `the number of waiting messages is not known yet: …` leaves `waiting` 0 and `stalled` false too:
+  NATS still counts the messages for that consumer, for example after its leader changed. Read
+  again later.
   `the age of the oldest waiting message is not known: …` is no failure of NATS: `waiting` and
   `stalled` are right, and the daemon is still to receive the oldest of those messages. After a
   restart it ends once JetStream delivers again what the daemon before had put back: within five

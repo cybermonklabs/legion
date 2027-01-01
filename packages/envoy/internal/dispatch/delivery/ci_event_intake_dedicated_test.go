@@ -427,7 +427,7 @@ func TestTheCopyLanesCoverageBeginsAtItsFirstWatchAndAgainOnANewStream(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cievents.RecordApplied(ctx, tx, envoybustest.DispatchCICopiesPosition, 101, 12, now); err != nil {
+	if err := cievents.RecordApplied(ctx, tx, envoybustest.DispatchCICopiesPosition, 101, 12, now, nil, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
