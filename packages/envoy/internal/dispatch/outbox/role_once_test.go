@@ -449,8 +449,6 @@ func (p *oncePrograms) keptAgain(t *testing.T) {
 	}
 }
 
-// The replacement text of a suggestion stands whole in its comment's event, unlike the comment's body, and each
-// & of it takes seven bytes in a message, as < and > do.
 func (p *oncePrograms) tooLarge(t *testing.T) {
 	d := p.openDatabase(t)
 	dispatch := startDispatch(t, d, true)
@@ -477,9 +475,10 @@ func (p *oncePrograms) tooLarge(t *testing.T) {
 	p.logHeld(t, issue.role, session)
 	items := p.shown(t, session)
 	requireShownOnce(t, items, comment)
+	leftOut := `"left_out":"suggestion; read the comment whole with GET /api/v1/comments/` + comment + `"`
 	for _, item := range items {
-		if commentIDIn(t, item) == comment && (!strings.Contains(item.Payload, `"payload_omitted":true`) || strings.Contains(item.Payload, `\u0026\u0026`)) {
-			t.Errorf("the session was shown %.2000s, want the suggestion with its replacement left out", item.Payload)
+		if commentIDIn(t, item) == comment && (!strings.Contains(item.Payload, leftOut) || strings.Contains(item.Payload, `\u0026\u0026`)) {
+			t.Errorf("the session was shown %.2000s, want the suggestion with its replacement left out and %s", item.Payload, leftOut)
 		}
 	}
 }
