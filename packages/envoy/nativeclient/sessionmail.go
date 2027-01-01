@@ -55,6 +55,9 @@ type SessionMailHost interface {
 // stored answer. The host stores the name of a session before it starts the new one, and keeps the newest 1,000. A
 // Config.PreviousSession that is missing here counts as the first of them, without an answer. LeftOut is the newest
 // SessionNews.LeftOut.
+//
+// HandledBefore gives once what Session.HandOver of the session before this one has returned, and is nil where there
+// was none in this program. Its first list waits for that value, or for the channel's close, however long it takes.
 type SessionMail struct {
 	Changes           []TopicChange
 	List              *SavedList
@@ -66,6 +69,7 @@ type SessionMail struct {
 	IsNew             bool
 	Replaced          []ReplacedSession
 	LeftOut           LeftOutSessions
+	HandledBefore     <-chan []string
 }
 
 // TopicChange is one wish of the agent: to follow Topic, or with Ends to follow it no more. The host makes ID and
