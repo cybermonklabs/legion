@@ -192,6 +192,7 @@ export function PanelTrigger({
                   ? "pressed"
                   : "quiet"
           }
+          trailingGlyph={bar.trailing}
         />
       )}
       <PaletteScope name={panelClassName === undefined || tooltips ? null : "page"}>

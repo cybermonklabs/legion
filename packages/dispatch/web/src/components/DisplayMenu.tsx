@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import type { CountSignalLine } from "./CountSignal";
 import { CONTROL, type ControlSize } from "./control-names";
 import type { DisplayChoicesProps } from "./DisplayChoices";
+import type { FieldGroup } from "./field-menu";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 import { usePanelParts } from "./panel-parts-store";
 
@@ -13,11 +14,13 @@ export interface DisplayMenuOption {
 }
 
 export interface DisplayMenuSection {
+  readonly group?: string;
   readonly id: string;
   readonly label?: string;
   readonly onChange: (value: string) => void;
   readonly onChosenPress?: (value: string) => void;
   readonly options: readonly DisplayMenuOption[];
+  readonly short?: string;
   readonly value: string;
 }
 
@@ -26,6 +29,7 @@ export interface DisplayMenuProps {
   readonly children?: ReactNode;
   readonly closeOnChoice?: boolean;
   readonly label: string;
+  readonly layout?: "fields" | "list";
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
   readonly openOnArrow?: boolean;
@@ -34,26 +38,68 @@ export interface DisplayMenuProps {
   readonly triggerClassName?: string;
 }
 
+export function displayFieldGroups({ label, sections }: DisplayMenuProps): FieldGroup[] {
+  const groups: FieldGroup[] = [];
+  for (const section of sections) {
+    const field = {
+      id: section.id,
+      kind: "one",
+      label: section.short ?? section.label ?? label,
+      name: section.label ?? label,
+      onChange: section.onChange,
+      onChosenPress: section.onChosenPress,
+      options: section.options,
+      value: section.value,
+    } as const;
+    const last = groups[groups.length - 1];
+    if (last !== undefined && last.heading === section.group) {
+      groups[groups.length - 1] = { ...last, fields: [...last.fields, field] };
+    } else {
+      groups.push({ fields: [field], heading: section.group, id: section.group ?? section.id });
+    }
+  }
+  return groups;
+}
+
 function LoadedChoices(props: DisplayChoicesProps): ReactNode {
   const parts = usePanelParts();
   return parts === undefined ? null : <parts.DisplayChoices {...props} />;
 }
 
-export function DisplayMenu({
-  appearance,
+export function LoadedFieldMenu({
   children,
-  closeOnChoice = false,
-  label,
-  onOpenChange,
-  open,
-  openOnArrow,
-  sections,
-  size,
-  triggerClassName,
-}: DisplayMenuProps): ReactNode {
+  groups,
+}: {
+  readonly children?: ReactNode;
+  readonly groups: readonly FieldGroup[];
+}): ReactNode {
+  const parts = usePanelParts();
+  return parts === undefined ? null : <parts.FieldMenu groups={groups}>{children}</parts.FieldMenu>;
+}
+
+export function DisplayMenu(props: DisplayMenuProps): ReactNode {
+  const {
+    appearance,
+    children,
+    closeOnChoice = false,
+    label,
+    layout = "list",
+    onOpenChange,
+    open,
+    openOnArrow,
+    sections,
+    size,
+    triggerClassName,
+  } = props;
+  const fields = layout === "fields";
   const face =
     appearance?.kind === "bar"
-      ? { appearance, label }
+      ? {
+          appearance: fields
+            ? { ...appearance, look: { ...appearance.look, trailing: "chevron-down" as const } }
+            : appearance,
+          label,
+        }
       : {
           appearance:
             appearance ??
@@ -64,23 +110,28 @@ export function DisplayMenu({
         };
   return (
     <PanelTrigger
-      align={appearance?.kind === "item" ? "right" : "left"}
+      align={fields || appearance?.kind === "item" ? "right" : "left"}
       {...face}
       control={CONTROL.displayMenu}
-      handOffOnPress={!closeOnChoice}
+      fields={fields}
+      handOffOnPress={!closeOnChoice && !fields}
       onOpenChange={onOpenChange}
       open={open}
-      openOnArrow={openOnArrow}
+      openOnArrow={openOnArrow ?? fields}
       panelLabel={label}
       size={size}
     >
-      {(close) => (
-        <LoadedChoices
-          close={closeOnChoice ? close : undefined}
-          label={label}
-          sections={sections}
-        />
-      )}
+      {(close) =>
+        fields ? (
+          <LoadedFieldMenu groups={displayFieldGroups(props)} />
+        ) : (
+          <LoadedChoices
+            close={closeOnChoice ? close : undefined}
+            label={label}
+            sections={sections}
+          />
+        )
+      }
     </PanelTrigger>
   );
 }

@@ -144,16 +144,18 @@ function SearchMark(): ReactNode {
 
 export function FieldSearch({
   headRef,
+  inline = false,
   input,
 }: {
-  headRef: Ref<HTMLLabelElement>;
+  headRef?: Ref<HTMLLabelElement>;
+  inline?: boolean;
   input: ListboxSearchProps;
 }): ReactNode {
   const tooltips = useTooltips();
   const boxId = useId();
   return (
     <label
-      className={`field-search ${FIELD_NOTE} sticky -top-1 z-(--layer-popup) -mt-1 items-center any-pointer-coarse:pointer-fine:py-2 ${tooltips ? card : ON_PAGE.panel}`}
+      className={`field-search ${FIELD_NOTE} ${inline ? "" : "sticky -top-1 z-(--layer-popup) -mt-1"} items-center any-pointer-coarse:pointer-fine:py-2 ${tooltips ? card : ON_PAGE.panel}`}
       htmlFor={boxId}
       ref={headRef}
     >
@@ -180,23 +182,25 @@ export function FieldClear({
   disabled,
   footRef,
   held,
+  inline = false,
   onClickCapture,
   onPress,
   words,
 }: {
   disabled: boolean;
-  footRef: Ref<HTMLDivElement>;
+  footRef?: Ref<HTMLDivElement>;
   held: boolean;
+  inline?: boolean;
   onClickCapture: ((event: { readonly currentTarget: EventTarget }) => void) | undefined;
   onPress: () => void;
   words: string;
 }): ReactNode {
   const tooltips = useTooltips();
+  const frame = inline
+    ? ""
+    : `sticky -bottom-1 -mb-1 border-t pt-1 pb-1 any-pointer-coarse:pointer-fine:py-2 ${tooltips ? `${borderDefault} ${card}` : ON_PAGE.panel}`;
   return (
-    <div
-      className={`sticky -bottom-1 -mb-1 border-t pt-1 pb-1 any-pointer-coarse:pointer-fine:py-2 ${tooltips ? `${borderDefault} ${card}` : ON_PAGE.panel}`}
-      ref={footRef}
-    >
+    <div className={frame} ref={footRef}>
       <ListboxAction
         className={`${FIELD_CHOICE_SHAPE} ${tooltips ? `${textMutedOnSurfaceMuted} ${surfaceMutedHoverBg}` : ON_PAGE.choice}`}
         disabled={disabled}
