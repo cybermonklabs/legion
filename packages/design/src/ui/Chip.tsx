@@ -15,7 +15,7 @@ import { useTooltipsOn } from "./TooltipsOff";
 
 export type ChipTone = "danger" | "muted" | "neutral";
 export type StatedTone = ChipTone | "refused" | "success" | "waiting";
-type TextTone = StatedTone | "draft" | "status";
+type TextTone = StatedTone | "current" | "draft" | "info" | "status";
 export type ChoiceTone = "danger" | "neutral" | "question";
 
 const RESTING = "border-border bg-surface-hover text-ink-muted-strong";
@@ -50,7 +50,9 @@ const STATED: Readonly<Record<StatedTone, string>> = {
 };
 const TEXT_TONES: Readonly<Record<TextTone, string>> = {
   ...STATED,
+  current: "border-text bg-transparent text-text",
   draft: "border-dashed border-border-strong bg-transparent text-text-muted",
+  info: "border-badge-info-edge bg-badge-info text-badge-info-ink",
   muted: "border-transparent bg-surface-hover text-ink-muted-strong",
   status: "border-transparent bg-surface-hover text-status-pill-ink",
 };
@@ -62,6 +64,8 @@ const WRAPPING = "min-w-0 text-left wrap-anywhere";
 const WRAPPED = `min-h-9 py-1 md:min-h-7 ${WRAPPING}`;
 const IN_LINE = `${BOX} rounded-xl`;
 const WITHOUT_EDGE: ReadonlySet<TextTone> = new Set(["muted", "neutral", "status"]);
+const BOLD: ReadonlySet<TextTone> = new Set(["current", "status"]);
+const IN_A_LINK = "in-[a:hover]:underline";
 const CHOICE_WORDS = "px-3 text-sm";
 const SMALL_ON_PHONE = "px-2 text-xs md:px-3 md:text-sm";
 
@@ -136,6 +140,7 @@ function Words({ label, title, value, wrap }: WordsProps) {
 }
 
 export type ChipTextProps = {
+  readonly linked?: boolean;
   readonly marks?: Readonly<Record<`data-${string}`, string>>;
   readonly title?: string | undefined;
   readonly tone?: TextTone;
@@ -156,6 +161,7 @@ export type ChipTextProps = {
 export function ChipText({
   children,
   label,
+  linked = false,
   marks,
   size = "line",
   tight = false,
@@ -171,12 +177,12 @@ export function ChipText({
     size === "line"
       ? `${IN_LINE} ${edge} ${tight ? "" : "px-2"} ${wrap ? `py-1 ${WRAPPING}` : `min-h-6 ${ONE_LINE}`}`
       : `${SHAPE} px-2 ${wrap ? WRAPPED : `${ONE_LINE} ${CONTROL_FACE}`}`;
-  const weight = tone === "status" ? "font-semibold" : "font-medium";
+  const weight = BOLD.has(tone) ? "font-semibold" : "font-medium";
   return (
     <span
       {...marks}
       {...palette}
-      className={`${face} text-xs ${weight} ${TEXT_TONES[tone]}`}
+      className={`${face} text-xs ${weight} ${TEXT_TONES[tone]} ${linked ? IN_A_LINK : ""}`}
       title={tooltips ? title : undefined}
     >
       {label === undefined ? (

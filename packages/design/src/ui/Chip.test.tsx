@@ -194,3 +194,23 @@ test("a selected chip takes the look of its tone, and one at rest takes none", (
   rerender(<Chip label="Urgent" selected />);
   expect(chip.className).toContain("bg-surface-muted-strong");
 });
+
+test("the step an issue is at is bold in an edge of its own ink, and a link's words are blue and take a line under the pointer", () => {
+  render(
+    <>
+      <ChipText label="Test" tone="current" />
+      <ChipText label="Plan" tone="muted" />
+      <a href="/issues/CORE-1">
+        <ChipText label="CORE-1" linked tone="info" />
+      </a>
+    </>
+  );
+  const look = (words: string) => screen.getByText(words).parentElement?.className.split(" ") ?? [];
+  expect(look("Test")).toEqual(expect.arrayContaining(["border", "border-text", "font-semibold"]));
+  expect(look("Plan")).toContain("font-medium");
+  expect(look("Plan")).not.toContain("border");
+  expect(look("Plan")).not.toContain("in-[a:hover]:underline");
+  expect(look("CORE-1")).toEqual(
+    expect.arrayContaining(["border", "text-badge-info-ink", "in-[a:hover]:underline"])
+  );
+});
