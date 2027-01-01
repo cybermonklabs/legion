@@ -224,7 +224,7 @@ type sideAnswer struct {
 
 func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) <-chan sideAnswer {
 	answers := make(chan sideAnswer, 1)
-	s.Detached.Go(func() {
+	if !s.Detached.Go(func() {
 		switch {
 		case run.waiting != nil:
 			answers <- s.awaitRewriteAnswer(waiting, subject.Writer, *run.waiting)
@@ -233,7 +233,9 @@ func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRew
 		default:
 			answers <- sideAnswer{}
 		}
-	})
+	}) {
+		answers <- sideAnswer{}
+	}
 	return answers
 }
 
@@ -376,12 +378,11 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	}
 	s.Publish(ctx, rewritten.Events...)
 	previous := rewritten.Previous
-	s.StoreDisplayTrees(ctx, rewritten.Ask.ID, texttrees.AskWrittenTexts(
-		texttrees.AskWrittenTexts(nil, rewritten.Ask.Question, rewritten.Ask.Options), previous.Question, previous.Options)...)
-	return askRewriteWrite{
-		at: at, editedAt: *rewritten.Ask.EditedAt,
-		original: model.TextWording{Body: previous.Question, Options: previous.Options, Multiple: previous.Multiple},
-	}, "", nil
+	original := rewritten.Original
+	texts := texttrees.AskWrittenTexts(nil, rewritten.Ask.Question, rewritten.Ask.Options)
+	texts = texttrees.AskWrittenTexts(texts, previous.Question, previous.Options)
+	s.StoreDisplayTrees(ctx, rewritten.Ask.ID, texttrees.AskWrittenTexts(texts, original.Body, original.Options)...)
+	return askRewriteWrite{at: at, editedAt: *rewritten.Ask.EditedAt, original: original}, "", nil
 }
 
 func sameAskWording(ask asks.Ask, read reviewer.Text) bool {
