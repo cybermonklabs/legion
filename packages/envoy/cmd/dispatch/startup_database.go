@@ -159,6 +159,7 @@ func (startup *startupState) openDatabase() {
 			index   int
 			failure string
 		}{
+			{movedPostWritersReleasePass, "dispatch: give comments what the messages that they were made from say about their writers"},
 			{workflowStepOrderReleasePass, "dispatch: fill workflow step order for the runs stored before this release"},
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {

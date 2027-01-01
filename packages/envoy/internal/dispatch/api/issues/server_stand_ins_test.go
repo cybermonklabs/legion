@@ -22,7 +22,7 @@ func TestAServerWithNoHookSetTakesProductionsSteps(t *testing.T) {
 	server := &core.Server{}
 
 	worked := make(chan struct{})
-	server.GoReadWorker(func() { close(worked) })
+	server.GoReadWorker(t.Context(), func() { close(worked) })
 	<-worked
 
 	if !Of(server).prioritySideDrops(t.Context(), []int16{0, 1, 2, 3}, true) {
