@@ -126,6 +126,7 @@ go_test(
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
     embed = [":natsgrant"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/acprelay",
         "//packages/envoy/consumernames",
@@ -236,7 +237,7 @@ go_control_run_test(
     patch = "faults/fanout-answer-store-rights.patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":natsgrant_test",
+    test = ":natsgrant_test_shard_1",
 )
 
 # keep

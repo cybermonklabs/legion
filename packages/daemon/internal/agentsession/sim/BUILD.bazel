@@ -89,6 +89,7 @@ go_test(
     deadline = 59,  # keep
     embed = [":sim"],
     gotags = ["simparts"],  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = [
         "block-network",  # keep
