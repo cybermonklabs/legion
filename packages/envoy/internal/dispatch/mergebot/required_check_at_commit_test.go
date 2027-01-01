@@ -17,7 +17,9 @@ const externalCheck = "external-ci"
 func requireExternalCheck(r *stagingRig, name string, app int64) {
 	s := &r.readiness.Snapshot
 	s.RequiredChecks = append(slices.Clone(s.RequiredChecks), name)
-	s.Rules.CheckApps[name] = []int64{app}
+	if app != 0 {
+		s.Rules.CheckApps[name] = []int64{app}
+	}
 	for i := range s.PullRequests {
 		pr := &s.PullRequests[i]
 		pr.PassedChecks = append(slices.Clone(pr.PassedChecks), name)
@@ -60,4 +62,14 @@ func TestMergeBotARequiredCheckAbsentAtTheStagingCommitIsNoPass(t *testing.T) {
 			t.Fatalf("staging verdict %q, merges %v; want no pass and no merge while %s is absent at the staging commit", s.Verdict, g.merges(), externalCheck)
 		}
 	})
+}
+
+func TestDiagAbsentCheck(t *testing.T) {
+	for _, app := range []int64{99, 0} {
+		r := newStagingRig(t)
+		requireExternalCheck(r, externalCheck, app)
+		g := testThenLand(t, r, 3)
+		s := r.first(t)
+		t.Errorf("app %d: verdict %q pushes %d merges %v landing failure %q; logs: %s", app, s.Verdict, len(s.Pushes), g.merges(), landingFailure(t, r), r.logs.String())
+	}
 }
