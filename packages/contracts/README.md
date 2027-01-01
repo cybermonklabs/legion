@@ -16,7 +16,7 @@ Run each from this directory.
 - `bun run gen:go:envoy-web` writes every output but the daemon-state models, so it needs no Go.
   The Envoy image's web stage runs it, and so does `packages/envoy/scripts/build-dispatch-build.sh` at a commit that has it.
 
-- `bun run gen:api` assembles the three OpenAPI documents and renders `src/dispatch-api.generated.ts`, `src/dispatch-api-v2.generated.ts` and `src/dispatch-api-test-hooks.generated.ts` again;
+- `bun run gen:api` assembles the four OpenAPI documents and renders `src/dispatch-api.generated.ts`, `src/dispatch-api-v2.generated.ts`, `src/dispatch-api-internal.generated.ts` and `src/dispatch-api-test-hooks.generated.ts` again;
   a default developer `bun install` at the repository root runs it through the root `package.json`'s postinstall.
   CI installs pass `--ignore-scripts` and use explicit producers.
 
@@ -67,13 +67,17 @@ Change the source and regenerate; never edit these by hand.
   Neither public document describes a test hook, and both builds render the same public bytes.
   `go run ./cmd/dispatch openapi --check` refuses a changed, missing or extra entry without writing.
 
+- `schemas/dispatch-openapi-internal/` holds the entries of `/api/internal`, the calls that only Dispatch's own programs make.
+  The same commands write and check them.
+  Each operation names in `x-programs` the programs it is for, and the two public documents describe none of them.
+
 - `schemas/dispatch-openapi-test-hooks/` holds the test hooks' entries, each hook at its `/api/v1` and `/api/v2/_test` paths.
   Only `dispatchd-test`, the build with the Go tag `testhooks`, serves and renders them.
-  In `packages/envoy`, `go run -tags testhooks ./cmd/dispatch openapi` updates all three entry trees, and `go run -tags testhooks ./cmd/dispatch openapi --check` compares them with a fresh render.
+  In `packages/envoy`, `go run -tags testhooks ./cmd/dispatch openapi` updates all four entry trees, and `go run -tags testhooks ./cmd/dispatch openapi --check` compares them with a fresh render.
   Resolve a conflict in any entry by running that tagged emitter after the Go sources merge and build, never by hand.
-  CI's `//packages/envoy/cmd/dispatch:openapi_check` checks the two public trees with the untagged binary, and `//packages/envoy/cmd/dispatch:openapi_hooks_check` checks all three with `dispatchd-test`.
+  CI's `//packages/envoy/cmd/dispatch:openapi_check` checks the two public trees and the internal one with the untagged binary, and `//packages/envoy/cmd/dispatch:openapi_hooks_check` checks all four with `dispatchd-test`.
 
-- The default developer root postinstall and `bun run gen:api` assemble the ignored `schemas/dispatch-openapi.json`, `schemas/dispatch-openapi-v2.json` and `schemas/dispatch-openapi-test-hooks.json` from those entries.
+- The default developer root postinstall and `bun run gen:api` assemble the ignored `schemas/dispatch-openapi.json`, `schemas/dispatch-openapi-v2.json`, `schemas/dispatch-openapi-internal.json` and `schemas/dispatch-openapi-test-hooks.json` from those entries.
   The assembled bytes match the Go emitter.
   Bazel's own install (`bazel/bun/repositories.bzl`) skips that postinstall (`--ignore-scripts`)
   on every machine, so `//packages/contracts:api_generated` runs `scripts/gen-api.ts` once, in a
@@ -88,11 +92,11 @@ Change the source and regenerate; never edit these by hand.
   A pattern that names another directory needs that directory in both targets' `data` too.
   Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles/openapifilestest` package.
 
-- `src/dispatch-api.generated.ts`, `src/dispatch-api-v2.generated.ts` and `src/dispatch-api-test-hooks.generated.ts` are rendered from those documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add a route never edit one generated file.
-  The default developer root postinstall renders all three; CI installs skip lifecycle scripts and use explicit producers.
+- `src/dispatch-api.generated.ts`, `src/dispatch-api-v2.generated.ts`, `src/dispatch-api-internal.generated.ts` and `src/dispatch-api-test-hooks.generated.ts` are rendered from those documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add a route never edit one generated file.
+  The default developer root postinstall renders all four; CI installs skip lifecycle scripts and use explicit producers.
   The `typecheck` script of every package that compiles one renders them first, so `bun run typecheck` reads the documents the tree holds.
   A `tsc` run directly, or an editor, reads the last render: run `bun run gen:api` after a pull or a branch switch that changes a document.
-  Only type checks read the modules: `src/dispatch-api.ts`, `src/dispatch-api-v2.ts` and `src/dispatch-api-test-hooks.ts` (`@legion/contracts/dispatch-api-test-hooks`, the end-to-end client's hook types) re-export them with `export type *`, so a type check in a tree where no producer has rendered them fails naming one.
+  Only type checks read the modules: `src/dispatch-api.ts`, `src/dispatch-api-v2.ts`, `src/dispatch-api-internal.ts` (`@legion/contracts/dispatch-api-internal`, the calls of Dispatch's own programs) and `src/dispatch-api-test-hooks.ts` (`@legion/contracts/dispatch-api-test-hooks`, the end-to-end client's hook types) re-export them with `export type *`, so a type check in a tree where no producer has rendered them fails naming one.
 
 - `scripts/adopt-api-layout.sh` removes the generated aggregates and TypeScript modules
   from a merge of main into an older branch, with git or jj.

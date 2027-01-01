@@ -1092,6 +1092,8 @@ func writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	call := req.Method + " " + req.URL.Path
 	code, message, hint := apicode.NotFound, "no route for "+call, "GET /api/v2 lists every route"
 	switch {
+	case underAPI(req, internalRoots):
+		code, hint = apicode.NoRoute, "GET "+api.OpenAPIInternalPath+" describes every call"
 	case form.Names() == apirefusal.V2:
 		code = apicode.NoRoute
 	case underAPIV1(req) && !awaitsAPIV1Route(req):
@@ -1201,7 +1203,10 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 	}
 }
 
-var apiV2Roots = []string{"/api/v2"}
+var (
+	apiV2Roots    = []string{"/api/v2", core.InternalPrefix}
+	internalRoots = []string{core.InternalPrefix}
+)
 
 func routeRefusalForm(req *http.Request) apirefusal.Form {
 	if underAPI(req, apiV2Roots) {

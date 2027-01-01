@@ -565,7 +565,7 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 	writes := 0
 	for _, route := range api.ServerRoutesForTest(served) {
 		name := route.Method + " " + route.Pattern
-		if route.Method == http.MethodGet {
+		if route.Method == http.MethodGet || route.AtSecondAddress() {
 			continue
 		}
 		writes++

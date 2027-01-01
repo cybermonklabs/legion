@@ -945,7 +945,7 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 	}
 
 	table := apptest.ReadOnlyTable()
-	if mounted := len(api.ServerRouteIndexForTest(served)) + len(api.ServerRouteIndexV2ForTest(served)); mounted == 0 || len(table) < mounted {
+	if mounted := api.ServerMountedRoutesForTest(served); mounted == 0 || len(table) < mounted {
 		t.Fatalf("the walk holds %d rows, want every one of the %d the server mounts", len(table), mounted)
 	}
 	reads := 0

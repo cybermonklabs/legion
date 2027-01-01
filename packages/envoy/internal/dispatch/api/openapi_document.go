@@ -16,40 +16,54 @@ import (
 )
 
 type openAPIEmit struct {
+	version int
+	root    string
+	path    string
 	spec    *openapi31.Spec
 	emitter *openAPIEmitter
 }
 
-func openAPIDocuments() (map[core.ApiVersion]openAPIEmit, error) {
-	documents := map[core.ApiVersion]openAPIEmit{}
-	var failures []string
-	for _, version := range []core.ApiVersion{core.ApiV1, core.ApiV2} {
-		emitter, spec, err := openAPIDocument(version)
-		if err != nil {
-			return nil, fmt.Errorf("emit the /api/v%d OpenAPI document: %w", version, err)
-		}
-		for _, failure := range emitter.failures {
-			failures = append(failures, fmt.Sprintf("the /api/v%d document: %s", version, failure))
-		}
-		documents[version] = openAPIEmit{spec: spec, emitter: emitter}
+func openAPIDocuments() ([]openAPIEmit, error) {
+	documents := []openAPIEmit{
+		{version: int(core.ApiV1), root: core.VersionPrefix(core.ApiV1), path: openAPIDocumentPathOf(core.ApiV1)},
+		{version: int(core.ApiV2), root: core.VersionPrefix(core.ApiV2), path: openAPIDocumentPathOf(core.ApiV2)},
+		{root: core.InternalPrefix, path: OpenAPIInternalDocumentPath},
 	}
-	v1, v2 := documents[core.ApiV1].emitter, documents[core.ApiV2].emitter
+	var failures []string
+	for index := range documents {
+		document := &documents[index]
+		var err error
+		if document.version == 0 {
+			document.emitter, document.spec, err = internalOpenAPIDocument(requestkit.ServedInternally(openAPITable()))
+		} else {
+			document.emitter, document.spec, err = openAPIDocument(core.ApiVersion(document.version))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("emit the %s OpenAPI document: %w", document.root, err)
+		}
+		for _, failure := range document.emitter.failures {
+			failures = append(failures, fmt.Sprintf("the %s document: %s", document.root, failure))
+		}
+	}
+	reads := func(holds func(*openAPIEmitter) bool) bool {
+		return slices.ContainsFunc(documents, func(document openAPIEmit) bool { return holds(document.emitter) })
+	}
 	for key := range rawFieldSchemas {
-		if !v1.rawFieldsSeen[key] && !v2.rawFieldsSeen[key] {
+		if !reads(func(e *openAPIEmitter) bool { return e.rawFieldsSeen[key] }) {
 			failures = append(failures, fmt.Sprintf("rawFieldSchemas names %s, which is no field of "+
-				"any type either document describes: drop the row or name the field it meant", key))
+				"any type a document describes: drop the row or name the field it meant", key))
 		}
 	}
 	for goType, name := range schemaNames {
-		if v1.schemaOwners[name] != goType && v2.schemaOwners[name] != goType {
-			failures = append(failures, fmt.Sprintf("schemaNames gives %s the name %s, and neither "+
+		if !reads(func(e *openAPIEmitter) bool { return e.schemaOwners[name] == goType }) {
+			failures = append(failures, fmt.Sprintf("schemaNames gives %s the name %s, and no "+
 				"document declares a schema of that type: drop the row or name the type it meant",
 				GoTypeName(goType), name))
 		}
 	}
 	for goType := range itemUnions {
-		if name := documentSchemaName(goType); v1.schemaOwners[name] != goType && v2.schemaOwners[name] != goType {
-			failures = append(failures, fmt.Sprintf("itemUnions names %s, and neither document declares "+
+		if name := documentSchemaName(goType); !reads(func(e *openAPIEmitter) bool { return e.schemaOwners[name] == goType }) {
+			failures = append(failures, fmt.Sprintf("itemUnions names %s, and no document declares "+
 				"a schema of that type: drop the row or name the type it meant", GoTypeName(goType)))
 		}
 	}
@@ -70,14 +84,50 @@ func openAPIDocument(version core.ApiVersion) (*openAPIEmitter, *openapi31.Spec,
 
 func renderV2OpenAPIDocument(routes []core.ApiRoute, invocationsDeclared bool) ([]byte, error) {
 	emitter, spec, err := openAPIDocumentFor(core.ApiV2, routes)
+	return renderServedOpenAPI(emitter, spec, err, invocationsDeclared)
+}
+
+func renderInternalOpenAPIDocument(routes []core.ApiRoute, invocationsDeclared bool) ([]byte, error) {
+	emitter, spec, err := internalOpenAPIDocument(routes)
+	return renderServedOpenAPI(emitter, spec, err, invocationsDeclared)
+}
+
+func renderServedOpenAPI(emitter *openAPIEmitter, spec *openapi31.Spec, err error, invocationsDeclared bool) ([]byte, error) {
 	if err != nil {
-		return nil, fmt.Errorf("emit the /api/v2 OpenAPI document: %w", err)
+		return nil, err
 	}
 	if len(emitter.failures) > 0 {
-		return nil, fmt.Errorf("emit the /api/v2 OpenAPI document:\n\t%s", joinOpenAPIFailures(emitter.failures))
+		return nil, fmt.Errorf("\n\t%s", joinOpenAPIFailures(emitter.failures))
 	}
 	spec.WithMapOfAnythingItem("x-dispatch-invocations", invocationsDeclared)
-	return encodeOpenAPISpec(core.ApiV2, spec)
+	return encodeOpenAPI(spec)
+}
+
+func internalOpenAPIDocument(routes []core.ApiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
+	var codes []apicode.Code
+	for _, route := range routes {
+		codes = append(codes, operationCodes(mountedPolicy(route), routeFactsOf(route))...)
+	}
+	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, routes, internalOpenAPIInfo(), codes)
+	if err != nil {
+		return nil, nil, err
+	}
+	spec.WithMapOfAnythingItem("x-dispatch-invocations", false)
+	return emitter, spec, nil
+}
+
+func internalOpenAPIInfo() openapi31.Info {
+	info := openapi31.Info{Title: "Dispatch HTTP API: the calls of its own programs"}
+	info.WithVersion("internal")
+	info.WithDescription(
+		"The calls under /api/internal, which only Dispatch's own programs make. They change with these " +
+			"programs, so build no other client on them: the public API is /api/v2. Each operation names the " +
+			"programs that it is for (x-programs). A name gives no right: the operation's x-auth says who may call. " +
+			"Requests, answers, refusals and Idempotency-Key work as at /api/v2. " +
+			"Generated from the rows of Dispatch's route declarations that state an internal address, by " +
+			"`envoy-dispatch openapi`. Edit those, never this document: it is assembled from the entries committed " +
+			"under packages/contracts/schemas, and `envoy-dispatch openapi --check` refuses a tree where the entries are stale.")
+	return info
 }
 
 func openAPIDocumentFor(version core.ApiVersion, routes []core.ApiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
@@ -194,5 +244,7 @@ func emitOpenAPIDocument(
 }
 
 func openAPIRoutes(version core.ApiVersion) []core.ApiRoute {
-	return requestkit.ServedAt(version, (&server{Server: &core.Server{}}).routes())
+	return requestkit.ServedAt(version, openAPITable())
 }
+
+func openAPITable() []core.ApiRoute { return (&server{Server: &core.Server{}}).routes() }

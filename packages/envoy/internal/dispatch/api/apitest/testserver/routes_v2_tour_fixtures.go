@@ -215,22 +215,20 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 }
 
 func tourRouteIndex(served *api.ServerForTest) map[string]core.ApiRouteForTest {
-	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range ServedRoutes(served) {
-		if core.ApiRouteV2BoundForTest(route) {
-			routes[route.Method+" "+route.Pattern] = route
-		}
-	}
-	return routes
+	return v2BoundRoutes(ServedRoutes(served))
 }
 
 func (tour *RouteTour) RequireMounted(t *testing.T, method, pattern string) core.ApiRouteForTest {
 	t.Helper()
-	name := method + " /api/v2" + pattern
+	return tour.requireRoute(t, method+" /api/v2"+pattern)
+}
+
+func (tour *RouteTour) requireRoute(t *testing.T, name string) core.ApiRouteForTest {
+	t.Helper()
 	route, mounted := tour.Routes[name]
 	if !mounted {
-		t.Fatalf("the test calls %s, which is no /api/v2 route the tour walks: a route the server does not mount, "+
-			"a row of the INFRA-979 tree, or a test hook", name)
+		t.Fatalf("the test calls %s, which is no route the tour walks: a route the server does not mount, "+
+			"the second address of a row, a row of the INFRA-979 tree, or a test hook", name)
 	}
 	return route
 }

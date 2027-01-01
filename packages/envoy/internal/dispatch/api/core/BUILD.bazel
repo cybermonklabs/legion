@@ -151,6 +151,7 @@ go_library(
         "history_filters.go",
         "id_prefix.go",
         "inbox_counts.go",
+        "internal_calls.go",
         "invocation_refusals.go",
         "issue_advances.go",
         "issue_answer_replay.go",

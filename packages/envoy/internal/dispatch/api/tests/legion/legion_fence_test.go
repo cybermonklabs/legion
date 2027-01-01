@@ -216,8 +216,12 @@ func (rig *fenceRig) makePrivate(t *testing.T, project string) {
 
 func (rig *fenceRig) raiseRequest(t *testing.T, project, token string, epoch any, key string) *http.Request {
 	t.Helper()
-	request := rig.caller.Presenting(t, http.MethodPut, "/api/v2/projects/"+project+"/legion/fence", token,
-		map[string]any{"epoch": epoch})
+	return rig.raiseAt(t, "/api/v2/projects/"+project+"/legion/fence", token, epoch, key)
+}
+
+func (rig *fenceRig) raiseAt(t *testing.T, path, token string, epoch any, key string) *http.Request {
+	t.Helper()
+	request := rig.caller.Presenting(t, http.MethodPut, path, token, map[string]any{"epoch": epoch})
 	if key != "" {
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}

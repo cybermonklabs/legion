@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-generated=(packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts packages/contracts/src/dispatch-api-test-hooks.generated.ts)
-documents=(packages/contracts/schemas/dispatch-openapi.json packages/contracts/schemas/dispatch-openapi-v2.json packages/contracts/schemas/dispatch-openapi-test-hooks.json)
+generated=(packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts packages/contracts/src/dispatch-api-internal.generated.ts packages/contracts/src/dispatch-api-test-hooks.generated.ts)
+documents=(packages/contracts/schemas/dispatch-openapi.json packages/contracts/schemas/dispatch-openapi-v2.json packages/contracts/schemas/dispatch-openapi-internal.json packages/contracts/schemas/dispatch-openapi-test-hooks.json)
 generated+=("${documents[@]}")
 
 if root=$(jj root 2>/dev/null); then
