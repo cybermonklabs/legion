@@ -682,6 +682,13 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 				t.Error("the statement whose connection is lost answered no error")
 			}
 			requireDropped(t, pool, "requests", droppedConnectionLost)
+			if lost.name == "socket breaks" {
+				cleanup := testwait.Receive(t, "pgx's cancel while closing the broken socket", proxy.Held)
+				if cleanup.PID != backend {
+					t.Fatalf("pgx's cleanup cancel names backend %d, want %d", cleanup.PID, backend)
+				}
+				proxy.Forward(t, cleanup)
+			}
 		})
 	}
 
