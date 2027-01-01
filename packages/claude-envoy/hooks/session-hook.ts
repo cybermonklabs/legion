@@ -388,8 +388,8 @@ async function noNativeAsk(raw: unknown): Promise<void> {
   if (settings?.dispatch.enabled !== true) return
   const instead =
     input.tool_name === "send_message_to_user_async"
-      ? "ask the person with `dispatch ask` instead, and give an update with `dispatch comment`. If Dispatch is off or has no credential, write to the person in your reply."
-      : "ask the person with `dispatch ask` instead. If `dispatch ask` fails because Dispatch is off or has no credential, ask the person in your reply."
+      ? "ask the person with `dispatch ask` instead, and give an update with `dispatch comment`. If that cannot post it, write to the person in your reply."
+      : "ask the person with `dispatch ask` instead. If that cannot post the question, ask the person in your reply."
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
