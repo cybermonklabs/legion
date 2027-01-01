@@ -160,7 +160,7 @@ func TestNativeTaskBriefsAddressTheRightArchitect(t *testing.T) {
 				t.Fatalf("%s with task commands enabled=%t: %v", tc.role, commands, err)
 			}
 			wantProgram := ""
-			if commands && tc.role != claim.RoleRetro {
+			if commands {
 				wantProgram = shimwire.AgentProgramClaudeCode
 			}
 			if spec.AgentProgram != wantProgram {
