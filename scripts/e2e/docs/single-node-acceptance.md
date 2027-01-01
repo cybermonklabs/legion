@@ -94,6 +94,7 @@ Green creates a disposable App key for only scratch Dispatch and passes it throu
   [The tree-stop scenario](#the-tree-stop-scenario) says how the run shows it.
 
 In `two-merges` and the review control, the plan is the issue's document `plan-md`, version 1: in task form for `--expect two-merges`, and in positional form for `--expect refused` and the review control; the deployment's `instructions` tell the architect to register it unchanged.
+The driver starts the positive run's scratch Dispatch with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on` so it can store the plan's `role` and `attests` fields.
 The design gate is off, so `register_gate` opens the issue's work at once.
 The driver fails when the relay has ended before a runner call or ends while the runner waits, with the relay's last line.
 `two-merges` also fails if the architect's claim fails before its plan answer.
