@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -53,7 +54,7 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 		}{
 			{"across", "/delivery-rank", func(blocked string) any { return issues.DeliveryRankOrderRequestForTest{Issues: []string{blocked}} }},
 			{"project", "/projects/" + apitest.BrokerTestProject + "/delivery-rank", func(blocked string) any {
-				return issues.DeliveryRankRequestForTest{Returned: []string{}, Starting: []string{blocked}}
+				return issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{blocked}}
 			}},
 		} {
 			t.Run(version+"/"+route.name, func(t *testing.T) {
@@ -115,7 +116,7 @@ func TestAnAgentsDeliveryRankHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testi
 	rig.Broker.Says(token, answer)
 	send := func() *httptest.ResponseRecorder {
 		return rig.Send(t, token, http.MethodPost, "/api/v2/projects/"+apitest.PrivateTestProject+"/delivery-rank",
-			issues.DeliveryRankRequestForTest{Returned: []string{}, Starting: []string{}})
+			map[string]any{"returned": []string{}, "starting": []string{}})
 	}
 	if before := send(); before.Code != http.StatusOK {
 		t.Fatalf("the rank while the token's person reads %s: %d %s, want 200", apitest.PrivateTestProject, before.Code, before.Body)

@@ -232,11 +232,12 @@ func TestEachV2ReadAtACutAnswersWhatItsV1ReadAnswers(t *testing.T) {
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 
 	reads := v2ReadsAtACut(world.Parent, apitest.AsOfListenerSession)
+	callers, atTheCut := rig.Callers(t), rig.CutCaller(t, cut)
 	for _, read := range reads {
 		t.Run(read.name, func(t *testing.T) {
+			t.Parallel()
 			sent := read.with("as_of=" + url.QueryEscape(cut.String()))
 			held := 0
-			callers := rig.Callers(t)
 			for index, caller := range callers {
 				if index > 0 {
 					sent.pageSizes = nil
@@ -244,14 +245,13 @@ func TestEachV2ReadAtACutAnswersWhatItsV1ReadAnswers(t *testing.T) {
 				held = max(held, len(requireTheSameReadAtACut(t, rig, caller, sent, cut).rows))
 			}
 			read.presentAs = &callers[1]
-			requireTheSameReadAtACut(t, rig, rig.CutCaller(t, cut), read, cut)
+			requireTheSameReadAtACut(t, rig, atTheCut, read, cut)
 			if held < 2 {
 				t.Errorf("GET %s holds %d rows at the cut, want two or more: no page boundary stands inside it", read.v2, held)
 			}
 		})
 	}
 
-	caller := rig.Callers(t)[1]
 	refusals := map[string]string{"NOT_FOUND": "ISSUE_NOT_FOUND"}
 	for _, named := range []struct {
 		name, asOf string
@@ -264,9 +264,10 @@ func TestEachV2ReadAtACutAnswersWhatItsV1ReadAnswers(t *testing.T) {
 		{"an empty time", "", false},
 	} {
 		t.Run(named.name, func(t *testing.T) {
+			t.Parallel()
 			for _, read := range reads {
 				sent := read.with("as_of=" + url.QueryEscape(named.asOf))
-				old, answer := rig.Read(t, caller, sent.v1, false), rig.Read(t, caller, sent.v2, false)
+				old, answer := rig.Read(t, callers[1], sent.v1, false), rig.Read(t, callers[1], sent.v2, false)
 				var was, is apitest.RefusalAnswer
 				_ = json.Unmarshal(old.Body, &was)
 				_ = json.Unmarshal(answer.Body, &is)

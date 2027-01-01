@@ -144,10 +144,13 @@ esac
         self.assertIn("UNKNOWN", result.stderr)
 
     def test_a_missing_refusal_fails_only_on_a_hub_that_still_answers(self):
-        def first(answer):
-            return f'if [ ! -e "$0.first" ]; then touch "$0.first"; {answer}; exit; fi; {self.refusal()}'
+        def first(answer, then=None):
+            return f'if [ ! -e "$0.first" ]; then touch "$0.first"; {answer}; exit; fi; {then or self.refusal()}'
 
         for answer, code, error in (("echo +OK", 1, "no broker permission refusal"),
+                                    (first("exit 1", then="echo +OK"), 1, "no broker permission refusal"),
+                                    (first("echo +OK", then="exit 1"), 1, "no broker permission refusal"),
+                                    ("exit 1", 1, "neither try of Publish to $JS.ACK."), ("exit 124", 1, "neither try of Publish to $JS.ACK."),
                                     (first("echo +OK"), 3, "at the second try alone"), (first("exit 1"), 3, "at the second try alone"),
                                     ('touch "$0.lost"; exit 1', 3, "CONSUMER.INFO")):
             with self.subTest(answer=answer):
@@ -156,6 +159,8 @@ esac
                 result = self.prove(self.daemon(self.inbox))
                 self.assertEqual(result.returncode, code, result.stdout + result.stderr)
                 self.assertIn(error, result.stderr)
+                verdict = {1: "scoped daemon proof failed: ", 3: "UNKNOWN: the scoped daemon proof could not judge the candidate: "}
+                self.assertTrue(result.stderr.startswith(verdict[code]), result.stderr)
 
     def test_the_old_client_control_fails(self):
         result = self.prove(self.daemon("_INBOX.abcdefghijklmnopqrstuv.*"))
