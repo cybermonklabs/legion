@@ -806,6 +806,46 @@ def takes(label=TAKER):
     return f"{label}\t-\t-\tmoved from {SHARDED}\n"
 
 
+NATIVE_REFILL = "//packages/envoy/scripts:e2e_refill_native"
+
+
+def native_rule(label=NATIVE_REFILL, tags=("deadline:3600", "manual")):
+    attrs = [
+        {"name": "args", "type": "STRING_LIST", "stringListValue": [
+            "3600", "$(rootpath //bazel/sh:harness.sh)", "packages/envoy/scripts/e2e-refill.sh",
+            "--binaries", "$(rootpath :e2e_refill_binaries)",
+            "--listener-bin", "$(rootpath //packages/envoy/cmd/listener:listener)",
+            "--original-fixtures", "--scenario", "all",
+        ]},
+        {"name": "data", "type": "LABEL_LIST", "stringListValue": [
+            "//bazel/sh:harness.sh",
+            "//packages/envoy/scripts:e2e-refill.sh",
+            "//packages/envoy/scripts:e2e-refill-live.sh",
+            "//packages/envoy/scripts:lib/listener-rig.sh",
+            "//packages/envoy/scripts:lib/nats-host.sh",
+            "//packages/envoy/scripts:e2e_refill_binaries",
+            "//bazel/tools:nats_server_2_14_10",
+            "//packages/envoy/cmd/listener:listener",
+            "//:bazel_pins",
+        ]},
+        {"name": "flaky", "type": "BOOLEAN", "booleanValue": False},
+        {"name": "local", "type": "BOOLEAN", "booleanValue": False},
+        {"name": "env", "type": "STRING_DICT", "stringDictValue": [
+            {"key": "REFILL_LEGACY_NATS_RUNFILE", "value": "$(rlocationpath //bazel/tools:nats_server_2_14_10)"},
+        ]},
+        {"name": "env_inherit", "type": "STRING_LIST"},
+        {"name": "shard_count", "type": "INTEGER", "intValue": 0},
+        {"name": "size", "type": "STRING", "stringValue": "small"},
+        {"name": "srcs", "type": "LABEL_LIST", "stringListValue": ["//bazel/sh:deadline.sh"]},
+        {"name": "tags", "type": "STRING_LIST", "stringListValue": list(tags)},
+        {"name": "target_compatible_with", "type": "LABEL_LIST", "stringListValue": [
+            "@platforms//cpu:aarch64", "@platforms//os:linux",
+        ]},
+        {"name": "timeout", "type": "STRING", "stringValue": "eternal"},
+    ]
+    return {"type": "RULE", "rule": {"name": label, "ruleClass": "sh_test", "attribute": attrs}}
+
+
 class Files:
     def __init__(self, name, files):
         self.name, self.files = name, files
@@ -826,6 +866,13 @@ class Limits(unittest.TestCase):
         base = Files("base", {**RC, ROWS_FILE: LISTED, **(base_files or {})})
         with contextlib.redirect_stdout(io.StringIO()):
             return slow_tests.check(RuleGraph(head_rules), RuleGraph(base_rules), head, base)
+
+    def test_the_reintroduced_refill_still_has_its_old_budget(self):
+        base = [rule("//pkg:keep_test", "small")]
+        native = json.dumps(native_rule())
+        defaults = {".bazelrc": ""}
+        with mock.patch("bazel_patterns.query_lines", return_value=[native]):
+            self.assertEqual(self.check([*base, native], base, defaults, defaults), [])
 
     def test_a_size_raise_is_refused(self):
         problems = self.check([rule("//pkg:a_test", "medium")], [rule("//pkg:a_test", "small")])
