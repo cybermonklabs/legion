@@ -20,7 +20,7 @@ C and their order beside today's; and for the searches with the most documents t
 each wanted number of documents: alone and five at once, with and without helpers. It prints numbers and ids of searches, no word.
 Exit 1: a form gives other rows or another order than today's. Exit 2: it proves nothing.
 """
-import collections, json, os, random, re, statistics as S, subprocess, sys, threading, time, traceback, urllib.parse as U
+import atexit, collections, json, os, random, re, statistics as S, subprocess, sys, threading, time, traceback, urllib.parse as U
 HERE = os.path.dirname(os.path.abspath(__file__)); opt = dict(a.split('=', 1) for a in sys.argv[3:]); rows = json.load(open(sys.argv[1])); out = open(os.path.join(sys.argv[2], 'near.jsonl'), 'w')
 sys.excepthook = lambda *e: (traceback.print_exception(*e), sys.stdout.flush(), sys.stderr.flush(), os._exit(2))
 def stop(why): print('PROVES NOTHING:', why); sys.exit(2)
@@ -147,6 +147,16 @@ want = [r for r in rows if r.get('as_of') and (r['kinds'] == 'all' or 'document'
 if not want: stop('no recorded search may find documents')
 LISTS = 'lists' not in opt.get('skip', '').split(',')
 made, bad, t0 = [], 0, time.time(); byn = {}
+BEHIND_N = int(opt.get('behind', 0)) if FINAL else 0; BACK = 'update z_places.documents d set words_no = -b.was_no from z_places.behind b where b.artifact_id = d.artifact_id; update z_places.documents d set words_no = b.was_no, words_version = b.was_version from z_places.behind b where b.artifact_id = d.artifact_id; drop table z_places.behind;\nvacuum (analyze) z_places.documents;'
+if FINAL and psql("select to_regclass('z_places.behind') is not null").strip() == 't': psql(BACK); print('the documents that an earlier run left behind are as they were')
+if BEHIND_N:  # these documents' rows belong to an older version here, and hold another document's words: a form that does not ask the version answers otherwise
+    later = "select n.artifact_id from z_places.numbers n join public.document_search x using (artifact_id) where n.present and n.created_at <> x.created_at" if psql("select to_regclass('z_places.numbers') is not null").strip() == 't' else 'select null::uuid'
+    psql(f"""create table z_places.behind as select artifact_id, words_no as was_no, words_version as was_version, coalesce(lead(words_no) over (order by o), first_value(words_no) over (order by o)) as other_no
+  from (select artifact_id, words_no, words_version, md5(artifact_id::text || 'behind') as o from z_places.documents where words_version = number and (artifact_id in ({later}) or artifact_id in (select artifact_id from z_places.documents where words_version = number order by md5(artifact_id::text || 'behind') limit {BEHIND_N}))) x;
+update z_places.documents d set words_no = -b.other_no, words_version = d.number - 1 from z_places.behind b where b.artifact_id = d.artifact_id; update z_places.documents d set words_no = b.other_no from z_places.behind b where b.artifact_id = d.artifact_id;
+vacuum (analyze) z_places.documents;""")
+    atexit.register(lambda: psql(BACK)); print('BEHIND:', psql(f"select count(*), 'documents stand behind: their rows belong to an older version and hold another document''s words. Among them those that the trial of the writes changed in the old form''s tables:', count(*) filter (where artifact_id in ({later})) from z_places.behind").strip().replace('\t', ' '), '| nobody is left out', flush=True)
+CONTROL_Z = collections.Counter()
 def passed(what): print(f'-- {what} {time.time() - t0:.0f} s', flush=True)
 ms = lambda v: 'over the limit' if v is None else f'{v:.0f}'
 if LISTS:
@@ -162,7 +172,8 @@ if LISTS:
     v = sorted(m['mine'] for m in made); b = sorted(m['mine_bytes'] for m in made); at = lambda v, p: v[min(len(v) - 1, int(len(v) * p))]
     print('FOUND DOCUMENTS of the project and the time: middle', at(v, .5), 'p75', at(v, .75), 'p95', at(v, .95), 'most', v[-1], '| MB: middle', round(at(b, .5) / 1e6), 'p75', round(at(b, .75) / 1e6), 'p95', round(at(b, .95) / 1e6), 'most', round(b[-1] / 1e6)); passed('ways')
     for m in made:
-        r = byn[m['n']]; got = {f: psql(BEGIN + prepared(f, r, 'select m.id, m.created_at, m.r').replace(') m;', ') m order by m.r desc, m.created_at desc, m.id;') + f"execute z_d({args(r)[1]});\nrollback;\n", may=True) for f in ''.join(x for x in SHOWN if x != 'B') + ('X' if m['phrase'] and m['one'] else '') + MORE}; got = trimmed(got)
+        r = byn[m['n']]; got = {f: psql(BEGIN + prepared(f, r, 'select m.id, m.created_at, m.r').replace(') m;', ') m order by m.r desc, m.created_at desc, m.id;') + f"execute z_d({args(r)[1]});\nrollback;\n", may=True) for f in ''.join(x for x in SHOWN if x != 'B') + ('X' if m['phrase'] and m['one'] else '') + MORE + ('Z' if BEHIND_N else '')}; got = trimmed(got)
+        if BEHIND_N and got['A']: CONTROL_Z['recorded'] += 1; CONTROL_Z['recorded other'] += got['Z'] != got['A']
         m['rows'] = None if got['A'] is None else got['A'].count('\n'); m['same'] = None if None in (got['A'], got['C']) else got['A'] == got['C']; m['same_once'] = None if None in (got['A'], got.get('O')) else got['A'] == got['O']; m['same_d'] = None if None in (got['A'], got.get('D')) else got['A'] == got['D']; m['same_places'] = {f: None if None in (got['A'], got.get(f)) else got['A'] == got[f] for f in MORE}; m['control'] = got.get('X') and got['X'] != got['A']
         if m['same'] is False: bad += 1; print('DIFFERS FROM TODAY', m['n'], m['rows'], 'rows today,', got['C'].count('\n'), 'with C')
     if any(m['same_once'] is False for m in made): bad += 1; print('O DIFFERS FROM TODAY in', sum(m['same_once'] is False for m in made))
@@ -223,7 +234,8 @@ if PLACES and 'made' not in opt.get('skip', '').split(','):
         for text in dict.fromkeys(texts):
             for project, reader in (('', viewer), (most, viewer), ('', barred)):
                 r = dict(query=text, target='/x?q=x' + ('&project=' + U.quote(project) if project else ''), as_of=last, viewer=reader, T=kind == 'only words left out')
-                got = {f: psql(BEGIN + prepared(f, r, 'select m.id, m.created_at, m.r').replace(') m;', ') m order by m.r desc, m.created_at desc, m.id;') + f'execute z_d({args(r)[1]});\nrollback;\n', may=True) for f in 'A' + MORE + ('' if FINAL else 'Y')}; got = trimmed(got)
+                got = {f: psql(BEGIN + prepared(f, r, 'select m.id, m.created_at, m.r').replace(') m;', ') m order by m.r desc, m.created_at desc, m.id;') + f'execute z_d({args(r)[1]});\nrollback;\n', may=True) for f in 'A' + MORE + ('' if FINAL else 'Y') + ('Z' if BEHIND_N else '')}; got = trimmed(got)
+                if BEHIND_N and got['A']: CONTROL_Z['made'] += 1; CONTROL_Z['made other'] += got['Z'] != got['A']
                 if got['A'] is None: n['left out, over the limit'] += 1; continue
                 n['asked'] += 1; rows_ = got['A'].count('\n'); n['with a row'] += rows_ > 0; n['rows'] += rows_; n['barred'] += reader is barred and rows_ > 0
                 for f in MORE: n[f] += got[f] == got['A']
@@ -231,24 +243,9 @@ if PLACES and 'made' not in opt.get('skip', '').split(','):
         total += n; bad += any(n[f] != n['asked'] for f in MORE)
         print('MADE', kind, '|', n['asked'], '|', n['with a row'], '|', n['rows'], '|', ' '.join(f'{f} {n[f]}' for f in MORE), '|', n['Y'], '| over the limit', n['left out, over the limit'], flush=True)
     print('MADE, all |', total['asked'], '|', total['with a row'], '|', total['rows'], '|', ' '.join(f'{f} {total[f]}' for f in MORE), '|', total['Y'], '| for the barred reader with a row', total['barred']); passed('made searches')
-    if FINAL and opt.get('behind'):  # documents whose rows belong to an older version: their rows here are another document's, so a form that does not ask the version answers otherwise
-        psql(f"""drop table if exists z_places.behind; create table z_places.behind as select artifact_id, words_no as was_no, words_version as was_version, coalesce(lead(words_no) over (order by o), first_value(words_no) over (order by o)) as other_no from (select artifact_id, words_no, words_version, md5(artifact_id::text || 'behind') as o from z_places.documents where words_version = number order by 4 limit {int(opt['behind'])}) x;
-update z_places.documents d set words_no = -b.other_no, words_version = d.number - 1 from z_places.behind b where b.artifact_id = d.artifact_id; update z_places.documents d set words_no = b.other_no from z_places.behind b where b.artifact_id = d.artifact_id; analyze z_places.documents;""")
-        try:
-            n = collections.Counter()
-            for kind, texts in ask.items():
-                for text in list(dict.fromkeys(texts))[:2] if kind != 'only words left out' else []:
-                    for project, reader in (('', viewer), (most, viewer), ('', barred)):
-                        r = dict(query=text, target='/x?q=x' + ('&project=' + U.quote(project) if project else ''), as_of=last, viewer=reader, T=False)
-                        got = {f: psql(BEGIN + prepared(f, r, 'select m.id, m.created_at, m.r').replace(') m;', ') m order by m.r desc, m.created_at desc, m.id;') + f'execute z_d({args(r)[1]});\nrollback;\n', may=True) for f in 'A' + MORE + 'Z'}
-                        if got['A'] is None: n['over'] += 1; continue
-                        n['asked'] += 1; n['with a row'] += got['A'].count('\n') > 0
-                        for f in MORE + 'Z': n[f] += got[f] == got['A']
-            print(f"BEHIND: the rows of {opt['behind']} documents belong to an older version | asked {n['asked']}, with a row {n['with a row']}, over the limit {n['over']} | as today:", ', '.join(f'{f} {n[f]}' for f in MORE), f"| CONTROL, the form that does not ask the version: {n['Z']}", flush=True)
-            bad += any(n[f] != n['asked'] for f in MORE) or not n['asked']
-            if n['Z'] == n['asked']: stop('the control of the documents behind was not seen')
-        finally: psql('update z_places.documents d set words_no = -d.words_no from z_places.behind b where b.artifact_id = d.artifact_id; update z_places.documents d set words_no = b.was_no, words_version = b.was_version from z_places.behind b where b.artifact_id = d.artifact_id; drop table z_places.behind; vacuum (analyze) z_places.documents;')
-        passed('documents behind')
+    if BEHIND_N:
+        print('CONTROL: the form that does not ask the version gives another answer in', CONTROL_Z['recorded other'], 'of', CONTROL_Z['recorded'], 'recorded and', CONTROL_Z['made other'], 'of', CONTROL_Z['made'], 'made searches that find a document')
+        if not CONTROL_Z['recorded other'] + CONTROL_Z['made other']: stop('the control of the documents behind was not seen')
     if not (total['Y'] or FINAL) or not total['barred']: stop('the control was not seen, or no barred reader')
 HELPED = 'set local max_parallel_workers_per_gather = 4;\nset local parallel_setup_cost = 0;\nset local parallel_tuple_cost = 0;\nset local min_parallel_table_scan_size = 0;\nset local min_parallel_index_scan_size = 0;\n'
 def numbers(f, r):

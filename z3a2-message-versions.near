@@ -1,0 +1,2 @@
+file message-versions.sql 9f7dbbf4d8c9cc2519b19f25719294134d073975c8be94b4ee0626431ff012be
+step sql message-versions.sql z_own_copied

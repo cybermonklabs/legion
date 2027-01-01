@@ -44,7 +44,7 @@ def searcher(k):
         sort, n, r = asked[i % 10]; x = timed(LOAD, r); x.pop('plan'); searches.append(dict(x, sort=sort, n=n)); i += 3
 @guard
 def writer(k):  # one call for each version: a connection tells its counts of dead and new rows only between two calls, and autovacuum goes by them
-    p = subprocess.Popen(['psql', DSN, '-XqAt', '-v', 'ON_ERROR_STOP=1'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    p = subprocess.Popen(['psql', dsn, '-XqAt', '-v', 'ON_ERROR_STOP=1'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     try:
         while not ending.is_set(): p.stdin.write(f"call z_places.load('{stamp}', {RATE}, {k});\n"); p.stdin.flush()
         p.stdin.close()
