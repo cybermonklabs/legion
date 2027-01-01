@@ -27,8 +27,8 @@ export interface DispatchToolSpec {
   readonly name: string;
   readonly order: number;
   readonly description: string;
-  readonly nearest?: { readonly name: string; readonly why: string };
-  readonly replaces?: string;
+  readonly nearest?: { readonly name: `dispatch_${string}`; readonly why: string };
+  readonly replaces?: `dispatch_${string}`;
   readonly until?: { readonly ends: string; readonly deletedBy: string };
   readonly arguments: <E extends SchemaNode<E>>(z: SchemaApi<E>) => ToolArgumentsShape;
   readonly validation?: {
