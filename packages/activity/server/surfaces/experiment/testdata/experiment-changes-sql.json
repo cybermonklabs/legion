@@ -1,6 +1,6 @@
 [
   {
-    "fingerprint": "7c79693bec59b263197f43595688b082734c6d88a321c87f9c41ada199432b87",
+    "fingerprint": "546c55f1e2cd299d810a5ea0aa71cd77eb4903a90df11a140a7c8d4e388c02a8",
     "params": [["hosts", "['h1']"], ["observed", "1798373700000"], ["since", "1798372800000"]],
     "ndjson": "{\"host\":\"h1\",\"sessionId\":\"G\",\"days\":[],\"whole\":0}\n{\"host\":\"h1\",\"sessionId\":\"A\",\"days\":[],\"whole\":1}\n{\"host\":\"h1\",\"sessionId\":\"F\",\"days\":[],\"whole\":0}\n{\"host\":\"h1\",\"sessionId\":\"B\",\"days\":[],\"whole\":1}\n"
   }
