@@ -663,6 +663,16 @@ func TestALandingRecoversAStoredSquashReplyWithoutThePullRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(w.g.pulls, 1)
+	w.b.StagingGitHub = changeHook{landingGitHub: w.g, onChanges: func(number int) error {
+		if number != 1 {
+			return nil
+		}
+		rows, err := w.s.Merges(t.Context(), s.Repo, s.ID)
+		if err != nil || len(rows) == 0 || rows[0].ConfirmedAt.IsZero() {
+			t.Errorf("recovery tried to reread changed files before confirming the stored squash: %v, %v", rows, err)
+		}
+		return errors.New("the pull request endpoint is down")
+	}}
 	w.g.pushMain()
 	mergebot.RestartForTest(w.b)
 	w.landSteps(t, w.g, 3)
