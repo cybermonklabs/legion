@@ -184,6 +184,7 @@ go_library(
         "task_form_comments.go",
         "tasks.go",
         "testhooks.go",
+        "text_scan.go",
         "token.go",
         "tree_work_testhooks.go",
         "typed_addresses.go",

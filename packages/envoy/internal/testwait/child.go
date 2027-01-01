@@ -14,7 +14,7 @@ func RunChild(t testing.TB, binary string, guard time.Duration, run string, env 
 	t.Helper()
 	ctx := Context(t)
 	child := exec.CommandContext(ctx, binary, "-test.run="+run, "-test.v", "-test.timeout="+guard.String())
-	child.Env = append(os.Environ(), env...)
+	child.Env = append(append(os.Environ(), "TEST_TOTAL_SHARDS="), env...)
 	child.WaitDelay = childWaitDelay
 	var out, errOut bytes.Buffer
 	child.Stdout, child.Stderr = &out, &errOut
