@@ -4,11 +4,13 @@ import { lazy, type ReactNode, type RefObject, Suspense, useEffect, useRef, useS
 
 import { Link, useNavigate } from "react-router-dom";
 
+import { canReadAgain } from "../../api/client";
 import {
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
   projectsQuery,
 } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
 import { useReadAfterGap } from "../../api/read-after-gap";
 import { armAcceptedPress } from "../../components/focus-place";
 import { useReadPress } from "../../components/held-press";
@@ -146,6 +148,9 @@ function ProjectPageContent({
   });
   const hasSource = (sources.data?.length ?? 0) > 0;
   const sourcesFailed = standsFailed(sources) || sources.isError;
+  const sourcesError =
+    useFailedRead(projectArchitectureSourcesQuery(projectKey ?? "").queryKey)?.error ??
+    sources.error;
   const checkPress = useReadPress(sources.isFetching, () => sources.refetch());
   const params = useAddressParams();
   const view = params.get("view");
@@ -188,6 +193,7 @@ function ProjectPageContent({
   }
   const sourceError = (
     <QueryError
+      error={sourcesError}
       message="Could not load this project's architecture sources."
       onRetry={() => sources.refetch()}
       retrying={sources.isFetching}
@@ -282,9 +288,11 @@ function ProjectPageContent({
               role="alert"
             >
               Could not check for an architecture.
-              <Button onClick={checkPress.onClick} pending={sources.isFetching} variant="link">
-                Retry
-              </Button>
+              {canReadAgain(sourcesError) ? (
+                <Button onClick={checkPress.onClick} pending={sources.isFetching} variant="link">
+                  Retry
+                </Button>
+              ) : null}
             </span>
           ) : (
             <span className={`text-xs ${textMutedOnCanvas}`} role="status">

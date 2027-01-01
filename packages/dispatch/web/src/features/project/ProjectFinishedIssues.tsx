@@ -99,7 +99,9 @@ function FinishedIssueRow({ issue }: { issue: FinishedIssue }): ReactNode {
 }
 
 export interface FinishedIssuePage {
-  failed?: { readonly retry: () => void; readonly retrying: boolean } | undefined;
+  failed?:
+    | { readonly error: unknown; readonly retry: () => void; readonly retrying: boolean }
+    | undefined;
   focus: ReadAgainFocus;
   page: PageOfFinishedIssue | undefined;
   setOffset: (offset: number) => void;
@@ -160,7 +162,11 @@ export function useFinishedIssues(
     opening: !denied && !request.opened && !query.isFetched,
     pages: {
       failed: query.isError
-        ? { retry: () => void query.refetch(), retrying: query.isFetching }
+        ? {
+            error: query.error,
+            retry: () => void query.refetch(),
+            retrying: query.isFetching,
+          }
         : undefined,
       focus,
       page: query.data,
@@ -182,6 +188,7 @@ export function ProjectFinishedIssues({
     return (
       <div {...focus}>
         <QueryError
+          error={failed.error}
           message="Could not load this project's finished issues."
           onRetry={failed.retry}
           retrying={failed.retrying}
