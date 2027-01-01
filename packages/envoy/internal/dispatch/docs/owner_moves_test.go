@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -8,7 +10,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -18,24 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func judged(t *testing.T, versioned *PgVersioned, q store.Queryer, artifactID string) roomowner.Claim {
-	t.Helper()
-	claim, err := versioned.owners.Judge(testwait.Context(t), q, artifactID)
-	if err != nil {
-		t.Fatalf("judge the document's owner: %v", err)
-	}
-	return claim
-}
-
-func takeFromAnyOwner(versioned *PgVersioned) *PgVersioned {
-	versioned.owners = roomowner.New(uuid.NewString(), func(context.Context, string) error { return roombus.ErrOwnerGone })
-	return versioned
-}
-
-func newTakingProcess(database *store.Store) *PgVersioned {
-	return takeFromAnyOwner(NewPgVersioned(database))
-}
 
 func compactAsTheBuildBefore(t *testing.T, database *store.Store, artifactID string) int {
 	t.Helper()
@@ -210,8 +193,9 @@ func TestAFormerOwnersPruneIsRefused(t *testing.T) {
 				return
 			}
 			if !errors.Is(err, roomowner.ErrFenced) {
-				t.Fatalf("the former owner's prune = %v, want %v", err, roomowner.ErrFenced)
+				t.Errorf("the former owner's prune = %v, want %v", err, roomowner.ErrFenced)
 			}
+			move.requireEachEditOnce(t)
 			requireRowsAsStored(t, move.database, move.artifactID, rows)
 			former.beforePruneLock = nil
 			if err := former.PruneAfter(ctx, move.artifactID, target, nil); !errors.Is(err, roomowner.ErrOwnedElsewhere) {
@@ -262,7 +246,7 @@ func TestAFormerOwnersCompactionIsRefused(t *testing.T) {
 				return
 			}
 			if got.err != nil || got.result.outcome != compactDropped {
-				t.Fatalf("the former owner's compaction = (%+v, %v), want it dropped", got.result, got.err)
+				t.Errorf("the former owner's compaction = (%+v, %v), want it dropped", got.result, got.err)
 			}
 			requireRowsAsStored(t, move.database, move.artifactID, rows)
 			if again := compact(); again.err != nil || again.result.outcome != compactElsewhere {

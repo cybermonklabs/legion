@@ -133,7 +133,7 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	pending := supervise.Delivery{ID: "outbox:7", Task: "implement it", Phase: phase.Implementing,
 		Generation: issue.Generation, QueuedAt: time.Now().UTC().Add(-time.Hour)}
 	stored := supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: issue.Generation, ServingGeneration: issue.Generation,
+		Role: claim.RoleImplementer, Generation: issue.Generation, ServingGeneration: issue.Generation,
 		State: supervise.StateIdle, Locator: &locator, Session: "ses-implementer",
 		SessionFile: "/tmp/implementer.jsonl", PluginContract: api.DaemonAPIVersion(), Pending: &pending}
 	waits := issue.Phase == phase.AwaitingChildren

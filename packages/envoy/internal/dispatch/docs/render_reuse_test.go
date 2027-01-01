@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -6,6 +8,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -95,10 +99,10 @@ type renderShadow struct {
 	aligned  int
 	closed   bool
 
-	opCtx              context.Context
-	reads              []shadowRead
-	forkMarkdownChecks int
-	onForkRead         func()
+	opCtx               context.Context
+	reads               []shadowRead
+	forkRenderingChecks int
+	onForkRead          func()
 
 	ops       []shadowOp
 	lastAfter *string
@@ -349,14 +353,14 @@ func (sh *renderShadow) forkRead() {
 	if markdown != nil {
 		read.markdown = *markdown
 	}
-	if write.forkMarkdown != nil {
-		sh.forkMarkdownChecks++
-		if markdown == nil || *write.forkMarkdown != *markdown {
-			sh.failf("forkMarkdown (%d bytes) is not the fork's rendering (%s)", len(*write.forkMarkdown), describeRendering(markdown))
+	if write.forkRendering != nil {
+		sh.forkRenderingChecks++
+		if markdown == nil || write.forkRendering.markdown != *markdown {
+			sh.failf("forkRendering (%d bytes) is not the fork's rendering (%s)", len(write.forkRendering.markdown), describeRendering(markdown))
 		}
 	}
-	if write.tree != nil && (markdown == nil || write.markdown != *markdown) {
-		sh.failf("the write kept a rendering (%d bytes) that is not its fork's (%s)", len(write.markdown), describeRendering(markdown))
+	if write.rendered != nil && (markdown == nil || write.rendered.Markdown != *markdown) {
+		sh.failf("the write kept a rendering (%d bytes) that is not its fork's (%s)", len(write.rendered.Markdown), describeRendering(markdown))
 	}
 	sh.reads = append(sh.reads, read)
 	action := sh.onForkRead
@@ -397,8 +401,10 @@ func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx conte
 	if err != nil {
 		t.Fatalf("render the fork the operation left: %v", err)
 	}
-	if write.tree == nil || write.markdown != *after {
-		t.Errorf("the write's rendering (%d bytes) is not the fork's (%d bytes)", len(write.markdown), len(*after))
+	if !write.renderingStored {
+		t.Error("the operation left the write no rendering")
+	} else if write.rendered.Markdown != *after {
+		t.Errorf("the write's rendering (%d bytes) is not the fork's (%d bytes)", len(write.rendered.Markdown), len(*after))
 	}
 	sh.ops = append(sh.ops, shadowOp{changed: before.err != nil || before.markdown != *after})
 	sh.lastAfter = after
@@ -638,19 +644,6 @@ func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service, stri
 	return service, artifactID, sh
 }
 
-func applyOps(service *Service, artifactID string, actor model.Actor, ops ...model.EditOp) func(ctx context.Context) error {
-	return func(ctx context.Context) error {
-		_, err := service.ApplyOps(ctx, artifactID, ops, actor, nil)
-		return err
-	}
-}
-
-var (
-	reuseAgent = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	reuseAlice = model.Actor{Kind: "user", ID: "alice"}
-	reuseBob   = model.Actor{Kind: "user", ID: "bob"}
-)
-
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseAWarmReplaceRendersOnlyItsResult(t *testing.T) {
 	t.Parallel()
@@ -662,8 +655,8 @@ func TestRenderReuseAWarmReplaceRendersOnlyItsResult(t *testing.T) {
 	if stored := sh.versions(t, write); len(stored) != 1 || !stored[0] {
 		t.Errorf("content_changed = %v, want [true]", stored)
 	}
-	if sh.forkMarkdownChecks != 1 {
-		t.Errorf("%d fork reads took the room's rendering, want 1", sh.forkMarkdownChecks)
+	if sh.forkRenderingChecks != 1 {
+		t.Errorf("%d fork reads took the room's rendering, want 1", sh.forkRenderingChecks)
 	}
 }
 
@@ -1065,9 +1058,9 @@ func TestRenderReuseACommittedWriteKeepsNoRendering(t *testing.T) {
 		applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 24 opens", With: "Paragraph 24 now opens"}),
 		applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 25 opens", With: "Paragraph 25 now opens"}),
 	)
-	if write.fork != nil || write.tree != nil || write.updates != nil || write.renderings != nil || write.forkMarkdown != nil {
-		t.Errorf("the committed write kept fork=%t tree=%t updates=%d renderings=%d forkMarkdown=%t",
-			write.fork != nil, write.tree != nil, len(write.updates), len(write.renderings), write.forkMarkdown != nil)
+	if write.fork != nil || write.rendered != nil || write.updates != nil || write.renderings != nil || write.forkRendering != nil {
+		t.Errorf("the committed write kept fork=%t rendered=%t updates=%d renderings=%d forkRendering=%t",
+			write.fork != nil, write.rendered != nil, len(write.updates), len(write.renderings), write.forkRendering != nil)
 	}
 	sh.check(t)
 	m.expect(t, renderPaths{beforeFromRoom: 1, beforeFromWrite: 1, noteReused: 2})
@@ -1541,4 +1534,137 @@ func loadRoomForCatchUp(t *testing.T, service *Service, artifactID string) *room
 		t.Fatal("the room committed during its load")
 	}
 	return rendering
+}
+
+type otherWrites struct {
+	rng  *rand.Rand
+	next int
+}
+
+func (w *otherWrites) words() string {
+	w.next++
+	return fmt.Sprintf("Words %d of the document.", w.next)
+}
+
+func (w *otherWrites) document() string {
+	return fmt.Sprintf("# Other writes\n\n%s\n\n%s\n\n%s\n\n%s\n\n%s\n\n- %s\n- %s\n\n| Key | Value |\n| --- | --- |\n| one | %s |\n| two | %s |\n\n%s\n\n%s\n",
+		w.words(), w.words(), w.words(), w.words(), w.words(), w.words(), w.words(), w.words(), w.words(), w.words(), w.words())
+}
+
+func (w *otherWrites) replace(tree *pmdoc.Node) model.EditOp {
+	var texts []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "text" && strings.HasPrefix(node.Text, "Words ") {
+			texts = append(texts, node.Text)
+		}
+		return true
+	})
+	return model.EditOp{Op: "replace", Find: texts[w.rng.IntN(len(texts))], With: w.words()}
+}
+
+func (w *otherWrites) edit(tree *pmdoc.Node) []model.EditOp {
+	var paragraphs []string
+	for _, block := range tree.Children {
+		if block.Type == "paragraph" && len(block.Children) == 1 && strings.HasPrefix(block.Children[0].Text, "Words ") {
+			paragraphs = append(paragraphs, block.ID())
+		}
+	}
+	w.rng.Shuffle(len(paragraphs), func(a, b int) { paragraphs[a], paragraphs[b] = paragraphs[b], paragraphs[a] })
+	switch kind := w.rng.IntN(4); {
+	case kind == 0:
+		return []model.EditOp{{Op: "insert", After: "block:" + paragraphs[0], Markdown: w.words()}}
+	case kind == 1 && len(paragraphs) > 4:
+		return []model.EditOp{{Op: "delete", Block: paragraphs[0]}}
+	case kind == 2:
+		return []model.EditOp{{Op: "move", Block: paragraphs[0], After: "block:" + paragraphs[1]}}
+	default:
+		return []model.EditOp{w.replace(tree)}
+	}
+}
+
+func TestAnEditRendersAsTheWholeDocumentAfterOtherWrites(t *testing.T) {
+	t.Parallel()
+	const seed, rounds = 7364, 24
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	others := &otherWrites{rng: rand.New(rand.NewPCG(seed, 0))}
+	seedServiceText(t, service, artifactID, others.document())
+	closeDocumentRoom(t, service, artifactID)
+	spliced, whole := 0, 0
+	for round := range rounds {
+		at := fmt.Sprintf("seed %d, round %d", seed, round)
+		loaded, err := loadEdit(context.Background(), service, artifactID)
+		if err != nil {
+			t.Fatalf("%s: the load before the lock: %v", at, err)
+		}
+		held := loaded.Value(preloadedEditKey{}).(*preloadedEdit).rendered
+		if held == nil {
+			t.Fatalf("%s: the edit rendered nothing before its lock", at)
+		}
+		for range 1 + others.rng.IntN(3) {
+			ops := others.edit(persistedProofTree(t, service.store, artifactID))
+			if _, err := joinedApplyOps(service, artifactID, ops, reuseAgent, nil); err != nil {
+				t.Fatalf("%s: another write %+v: %v", at, ops, err)
+			}
+		}
+		if round%6 == 5 {
+			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
+				{Op: "insert", After: "end", Markdown: fmt.Sprintf("Noted here.[^n%d]", round)},
+				{Op: "insert", After: "end", Markdown: fmt.Sprintf("[^n%d]: Each note has a label of its own.", round)},
+			}, reuseAgent, nil); err != nil {
+				t.Fatalf("%s: a write of a footnote: %v", at, err)
+			}
+		}
+		tree := persistedProofTree(t, service.store, artifactID)
+		if splicedRendering(held, held.RunsTo(tree), tree) != nil {
+			spliced++
+		} else {
+			whole++
+		}
+		forks := 0
+		service.checkRendering = func(point string, write *liveWrite) {
+			if point != "fork" {
+				return
+			}
+			forks++
+			if problem := wholeRenderingProblem(write); problem != "" {
+				t.Errorf("%s: %s", at, problem)
+			}
+		}
+		if err := joinedWriteContext(loaded, service, applyOps(service, artifactID, reuseAgent, others.replace(tree))); err != nil {
+			t.Fatalf("%s: the edit: %v", at, err)
+		}
+		service.checkRendering = nil
+		if forks != 1 {
+			t.Fatalf("%s: the edit read %d forks, want one", at, forks)
+		}
+	}
+	if spliced == 0 || whole == 0 {
+		t.Fatalf("a splice took the other writes of %d rounds and declined those of %d, want some of each", spliced, whole)
+	}
+}
+
+func wholeRenderingProblem(write *liveWrite) string {
+	if write.rendered == nil {
+		return "the edit holds no rendering of the document it took its lock with"
+	}
+	tree, err := treeOfUnshared(write.fork)
+	if err != nil {
+		return fmt.Sprintf("read the edit's document: %v", err)
+	}
+	whole, err := renderedDocumentOf(pmdoc.ServedSchema(), tree)
+	if err != nil {
+		return fmt.Sprintf("render the edit's document: %v", err)
+	}
+	switch {
+	case !write.rendered.Tree.EqualWithBlockIDs(whole.Tree):
+		return "the edit's tree is not its document's"
+	case write.rendered.Markdown != whole.Markdown:
+		return fmt.Sprintf("the edit renders its document as %q, a whole render as %q", write.rendered.Markdown, whole.Markdown)
+	case !reflect.DeepEqual(write.rendered.Offsets, whole.Offsets):
+		return fmt.Sprintf("the edit holds the block offsets %+v, a whole render %+v", write.rendered.Offsets, whole.Offsets)
+	case !reflect.DeepEqual(write.rendered.Layout, whole.Layout):
+		return "the edit's layout is not a whole render's"
+	}
+	return ""
 }

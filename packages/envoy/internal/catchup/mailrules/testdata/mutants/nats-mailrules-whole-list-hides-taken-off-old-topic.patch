@@ -1,0 +1,14 @@
+# nats-mailrules-whole-list-hides-taken-off-old-topic: a whole list drops the reasons of the entry before it, and the answer names a missing topic of the old path nowhere.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALaterWholeListTakesNoOldTopic/reason_not_saved
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -280,7 +280,7 @@
+ 	said := make(map[string]bool)
+ 	if f.Current != nil {
+ 		for _, v := range f.Current.TakenOff {
+-			said[v.Topic] = current != nil || saved[v.Topic]
++			said[v.Topic] = true
+ 		}
+ 	}
+ 	if !f.FirstAfterMove && !nameOldTopics(&out, old, verdictOn, said) {

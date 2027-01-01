@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  type DispatchItem,
   describeDispatchItem,
   dispatchArgument,
   dispatchFacts,
@@ -198,7 +199,7 @@ test("a project document uses its original request from a legacy single-document
       approval: { artifact_id: specId, name: "spec.md", version: 2 },
     },
   };
-  const get = async (path: string, cut?: string) => {
+  const get = async (path: string, cut?: string, documentProject = project) => {
     const url = new URL(path, "http://dispatch.test");
     const documentPath = `/api/v1/artifacts/${specId}`;
     if (url.pathname === `/api/v2/artifacts/${specId}/events`) return eventPage(url, [event]);
@@ -210,21 +211,25 @@ test("a project document uses its original request from a legacy single-document
                 ...event.payload,
                 approval: { ...event.payload.approval, requested_version: 0, documents: null },
               }
-            : ask,
+            : { ...ask, question: "Approve the current queue policy?", edited_at: edited },
       };
     }
     if (path === documentPath)
-      return { id: specId, issue_key: null, project, name: "spec.md", slug: "spec-md" };
+      return {
+        id: specId,
+        issue_key: null,
+        project: documentProject,
+        name: "spec.md",
+        slug: "spec-md",
+      };
     if (path === `${documentPath}/versions/2` && cut === opened)
       return { number: 2, markdown: "The project queue policy." };
     if (path === `${documentPath}/comments` && cut && Date.parse(cut) < Date.parse(opened))
       return [];
     throw new Error(`Unexpected read ${path}`);
   };
-  const work = await describeDispatchItem(
-    `dispatch://${project}/artifact/spec-md/ask/${askId}`,
-    get
-  );
+  const ref = `dispatch://${project}/artifact/spec-md/ask/${askId}`;
+  const work = await describeDispatchItem(ref, get);
   expect(await dispatchFacts(work, "owner", get)).toEqual({
     subject: "Should every document in the approval request be approved? spec.md",
     evidence: [
@@ -232,4 +237,39 @@ test("a project document uses its original request from a legacy single-document
     ],
   });
   expect(await dispatchArgument(work, get)).toBe("Approve spec.md?");
+  await expect(describeDispatchItem(ref, (path, cut) => get(path, cut, "OTHER"))).rejects.toThrow(
+    "Dispatch returned an ask other than the requested item"
+  );
+});
+
+test("the dated approval argument refuses missing or blank wording", async () => {
+  const work: DispatchItem = {
+    id: askId,
+    issue,
+    project,
+    item: `dispatch://${issue}/ask/${askId}`,
+    kind: "approvals",
+    arrived: handedBack,
+    revision: { documents: [{ artifact_id: specId, version: 2 }] },
+    request_seq: 42,
+    documents: [spec],
+  };
+  const get = (datedQuestion: string | undefined) => async (path: string, cut?: string) => {
+    expect(path).toBe(askPath);
+    expect(cut).toBe(handedBack);
+    return {
+      ask: {
+        id: askId,
+        issue_key: issue,
+        created_at: opened,
+        kind: "approval",
+        approval: { documents: [spec] },
+        ...(datedQuestion === undefined ? {} : { question: datedQuestion }),
+      },
+    };
+  };
+  await expect(dispatchArgument(work, get(question))).resolves.toBe(question);
+  for (const missing of [undefined, " \t"]) {
+    await expect(dispatchArgument(work, get(missing))).rejects.toThrow("has no readable wording");
+  }
 });

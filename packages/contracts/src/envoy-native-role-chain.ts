@@ -133,15 +133,15 @@ function checkPage(
 ): void {
   if (request === null) reader.fail("a page answers no request");
   if (continuation !== null && rows.length === 0) reader.fail("a continuation beside no row");
-  const named = new Set<string>();
+  const named = new Set([request.session]);
   rows.forEach((row, i) => {
-    if (i === 0) {
-      if (request.continuation === null && row.successor !== request.session) {
-        reader.fail(`the first row's successor ${row.successor} is not the request's session`);
+    if (!named.has(row.successor)) {
+      if (request.continuation === null) {
+        reader.fail(
+          `row ${i} goes on from ${row.successor}, which neither the request nor an earlier row names`
+        );
       }
       named.add(row.successor);
-    } else if (row.successor !== rows[i - 1]?.predecessor) {
-      reader.fail(`row ${i} does not continue the row before it`);
     }
     if (named.has(row.predecessor)) reader.fail(`row ${i} names ${row.predecessor} again`);
     named.add(row.predecessor);

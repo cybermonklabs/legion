@@ -1,0 +1,14 @@
+# nats-hub-file-dropped-beside-a-leftover-server: the setting counts the declared servers alone, and one beyond them has the new template in place of one of them.
+# package: ./infra/gcp/
+# must fail: TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne/a_server_beyond_the_declared_ones_still_has_a_pod/preview-true
+--- a/packages/envoy/infra/gcp/clusteredhub_file.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file.go
+@@ -176,7 +176,7 @@
+ 
+ func unfinishedRoll(hub *appsv1.StatefulSet) error {
+ 	_, declared := kubeclient.DeclaredRange(hub)
+-	servers := max(declared, int(hub.Status.Replicas))
++	servers := declared
+ 	switch without := servers - int(hub.Status.UpdatedReplicas); {
+ 	case hub.Status.ObservedGeneration != hub.Generation:
+ 		return errors.New("the controller of the StatefulSet has not observed its last change, so nothing says which servers have its pod template")

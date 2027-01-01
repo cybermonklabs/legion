@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/route/body.go
++++ b/packages/envoy/internal/fanout/route/body.go
+@@ -227,7 +227,7 @@
+ 		eventID: item.EventID, topic: item.Topic, source: item.Source, sourceSession: item.SourceSession,
+ 		holderEpoch: item.HolderEpoch, role: item.Role, traceID: item.TraceID,
+ 	}
+-	if !msg.namesAnotherProject() {
++	if true {
+ 		held.summary = item.PayloadSummary
+ 	}
+ 	if _, repo, named := contracts.SubjectProject(msg.Subject); named {

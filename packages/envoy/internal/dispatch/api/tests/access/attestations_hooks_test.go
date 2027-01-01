@@ -24,9 +24,11 @@ func seedHiddenAttestation(t *testing.T, tour *testserver.RouteTour, f *testserv
 	}
 	defer tx.Rollback(ctx)
 	daemon := model.Actor{Kind: "session", ID: core.LegionDaemonSessionPrefixForTest + apitest.SightHidden, Proven: true}
+	readHead := apitest.CiRecordSHA(112)
+	f.Plant(readHead, "the head that an attestation of a hidden issue read", f.Hidden.Issue)
 	if _, err := workflowstore.PutAttestation(ctx, tx, workflowstore.AttestationWrite{
 		Issue: f.Hidden.Issue, Project: apitest.SightHidden, Generation: 1, Task: "a", Attester: "c", Place: 1,
-		Step: uuid.NewString(), Entry: 1, Attempt: 1, SourceHead: apitest.HexOf("a"), ReadHead: apitest.HexOf("c"),
+		Step: uuid.NewString(), Entry: 1, Attempt: 1, SourceHead: apitest.HexOf("a"), ReadHead: readHead,
 		Verdict: workflowstore.VerdictPass,
 	}, daemon, time.Now()); err != nil {
 		t.Fatalf("record an attestation of HIDDEN's issue %s: %v", f.Hidden.Issue, err)

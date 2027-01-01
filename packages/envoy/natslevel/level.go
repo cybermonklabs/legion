@@ -45,6 +45,9 @@ func UserName(level int) string { return userPrefix + strconv.Itoa(level) }
 // Tag is the user tag of a client that a login service signed whose highest level is level.
 func Tag(level int) string { return tagPrefix + strconv.Itoa(level) }
 
+// IsTag reports whether tag is a level tag, whatever it says of the level.
+func IsTag(tag string) bool { return strings.HasPrefix(tag, tagPrefix) }
+
 // ParseTags is the level that a client's tags name, and false unless exactly one of them is a
 // level tag and it holds a level's number.
 func ParseTags(tags []string) (int, bool) {

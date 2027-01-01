@@ -203,6 +203,7 @@ export class RunMemory {
     const listed = Array.isArray(base.artifacts) ? base.artifacts.filter(isJson) : [];
     const children = Array.isArray(base.children) ? base.children : [];
     const openAsks = Array.isArray(base.open_asks) ? base.open_asks : [];
+    const comments = Number(base.comment_count ?? 0) + (state?.comments.length ?? 0);
     return {
       ...base,
       ...state?.patch,
@@ -215,9 +216,7 @@ export class RunMemory {
           .map((ask) => ({ ...ask, last_reply: null })) ?? []),
       ],
       ...(filedChildren.length === 0 ? {} : { progress: progressWith(key, base, filedChildren) }),
-      ...(typeof base.comment_count === "number"
-        ? { comment_count: base.comment_count + (state?.comments.length ?? 0) }
-        : {}),
+      ...(comments === 0 ? {} : { comment_count: comments }),
     };
   }
 

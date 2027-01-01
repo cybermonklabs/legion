@@ -229,7 +229,8 @@ func (s staleTurn) turnEnd() StreamTurnEnd {
 
 // staleClaimInATurn readies a claim registered on the previous plugin contract, starts a turn,
 // and moves the daemon to the current contract with the relaunch held for the turn's end, as a
-// boot of a newer daemon finds a released worker mid-turn.
+// boot of a newer daemon finds a released worker mid-turn. A next task waits behind the turn, so
+// the turn's end owes work the stale process cannot take.
 func staleClaimInATurn(t *testing.T, numbered bool) staleTurn {
 	t.Helper()
 	h := updateHarness(t, podUpdateContract-1)
@@ -246,6 +247,7 @@ func staleClaimInATurn(t *testing.T, numbered bool) staleTurn {
 	if h.m.staleRelaunch == nil {
 		t.Fatal("no relaunch is held for the turn")
 	}
+	h.oweNextTask()
 	before := h.store.load(h.token)
 	if before.State != StateWorking || before.Locator == nil || before.Session == "" || before.PluginContract != podUpdateContract-1 {
 		t.Fatalf("the stored claim before the turn's end = %+v, want a working claim with a process and a session on contract %d", before, podUpdateContract-1)

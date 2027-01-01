@@ -5,8 +5,8 @@ package legion
 // answered fails all the same (ReadReason, ReadRetryAfter, the Err values); the read as it is
 // fetched and judged (wholeRead, fetchWhole); its record and its log line (finishWhole,
 // recordWhole, wholeReadLine); and the read made on a project's runner (Intake.readWhole,
-// Intake.makeRead, Intake.reads) and made for a caller outside the intake (ReadWhole). What a
-// read's record leaves on the cursor is in cursor.go (cursor.afterRead, owedSince).
+// Intake.makeRead, Intake.reads). What a read's record leaves on the cursor is in cursor.go
+// (cursor.afterRead, owedSince).
 
 import (
 	"context"
@@ -231,8 +231,8 @@ func boundTo(urls map[string]string, setting Settings) error {
 
 // tokenNotBound is the failure of a read whose project's token is bound to no URL ("" bound) by
 // DISPATCH_LEGION_STATE_TOKEN_URLS, or to another URL than the setting names. Its text is the read's
-// stored failure, which legion_reads.error keeps and the board serves as read_error to every
-// reader of the board, so it names the project and the setting and no URL, as client.go keeps
+// stored failure, which legion_reads.error keeps and the board serves as read_error to a reader of
+// every project, so it names the project and the setting and no URL, as client.go keeps
 // daemon addresses out of a read's stored failure; the read's log line adds both URLs
 // (wholeReadAttributes). It is ErrUnavailable, and it never names the bearer.
 type tokenNotBound struct {
@@ -273,30 +273,6 @@ func stateToken(dir, project string) (string, error) {
 		return "", fmt.Errorf("%w: %s holds an empty state reader token for %s", ErrUnavailable, StateTokenDirVariable, project)
 	}
 	return token, nil
-}
-
-// ReadWhole is the intake's whole read (Intake.readWhole) of setting's daemon for reason, made once
-// and on Dispatch's wall clock, for a caller that is not on the project's runner. It is the test
-// seam of the read's record: the record's tests outside this package (api/legion_board_test.go,
-// api/legion_issue_capture_test.go) and this package's own tests drive the intake's own read
-// through it, and the intake itself calls readWhole. Its intake is built as NewIntake builds one,
-// with every map, but for the durable and with no directory of read-only bearers (newIntake), so
-// its read presents no bearer: a daemon that has daemon API contract entry 20261130025255 refuses
-// it with 403, which the read records as a failed read. Its record clears every reason the
-// project's cursor owes as it begins, as the record of a read the read rule makes does
-// (owedRead.clears). It answers readWhole's error, or the error of the cursor it could not read
-// (position).
-func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason string) error {
-	in := newIntake(pool, nil, StateReaders{})
-	_, current, _, err := in.position(ctx, setting.Project)
-	if err != nil {
-		return err
-	}
-	owed := readOf(setting, reason)
-	owed.clears = current.readReasons
-	var pending *wholeRead
-	_, err = in.readWhole(ctx, owed, &pending)
-	return err
 }
 
 // readWhole reads the daemon of owed's setting whole and records it (D9's whole read, made for a
@@ -385,7 +361,7 @@ func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRea
 // wholeReadAttributes are the attributes of the whole read line (wholeReadLine) of read, made for
 // owed, which wrote written rows. A read whose bearer is not bound to the URL its setting names
 // (tokenNotBound) also carries both URLs, through redact.URL: the line is the one place they are
-// written, since the read's stored failure, which every reader of the board reads, names none.
+// written, since the read's stored failure, which the board serves, names none.
 func wholeReadAttributes(owed owedRead, read *wholeRead, written int64) []any {
 	attributes := []any{"project", owed.setting.Project, "reason", owed.reason, "reasons", strings.Join(owed.joined, ","),
 		"stateSeq", logValue(read.stateSeq), "stateId", logValue(read.stateID), "stateRun", logValue(read.stateRun),

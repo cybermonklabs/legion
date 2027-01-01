@@ -163,20 +163,20 @@ func serveFailureCommand() cmdtest.Command {
 
 func TestAStopBeforeTheRoutesOpenKeepsItsLinesPastAFullLogQueue(t *testing.T) {
 	t.Parallel()
-	stopLines := []string{
-		`level=INFO msg="dispatch embedqueue: stopped holding the queue"`,
-		`level=INFO msg="dispatch: deregistered this server process"`,
+	stopLines := []lineWant{
+		logLine("dispatch embedqueue: stopped holding the queue").at("INFO"),
+		logLine("dispatch: deregistered this server process").at("INFO"),
 	}
 	for _, row := range []struct {
 		name    string
 		command cmdtest.Command
 		stop    syscall.Signal
 		code    int
-		lines   []string
+		lines   []lineWant
 	}{
 		{
 			name: "SIGTERM", command: cmdtest.Command{Name: "envoy-dispatch", Flags: []string{"-tags", serverTag}}, stop: syscall.SIGTERM,
-			lines: append(slices.Clone(stopLines), `level=INFO msg="dispatch: stopped before opening application routes"`),
+			lines: append(slices.Clone(stopLines), logLine("dispatch: stopped before opening application routes").at("INFO")),
 		},
 		{name: "a Serve failure with no signal", command: serveFailureCommand(), stop: syscall.SIGUSR2, code: 1, lines: stopLines},
 	} {
@@ -227,7 +227,7 @@ func TestAStopBeforeTheRoutesOpenKeepsItsLinesPastAFullLogQueue(t *testing.T) {
 			}
 			output := p.Output.String()
 			for _, line := range row.lines {
-				if !strings.Contains(output, line) {
+				if !line.in(output) {
 					t.Errorf("Dispatch's standard error lacks %s", line)
 				}
 			}

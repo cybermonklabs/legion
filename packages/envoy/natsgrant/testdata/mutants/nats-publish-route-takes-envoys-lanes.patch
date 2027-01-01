@@ -1,0 +1,14 @@
+# nats-publish-route-takes-envoys-lanes: the listener's publish route takes a topic on which only Envoy's own programs write.
+# package: ./cmd/listener/
+# must fail: TestAPublishToALaneTheListenerOwnsIsRefused
+--- a/packages/envoy/cmd/listener/api.go
++++ b/packages/envoy/cmd/listener/api.go
+@@ -1117,7 +1117,7 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
+ 	return true
+ }
+ 
+-var publisherLanes = []string{listenerLanePrefix, bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, native.ProgramTopicPrefix}
++var publisherLanes = []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, native.ProgramTopicPrefix}
+ 
+ func publisherSourceRefusal(source string) string {
+ 	source = strings.TrimSpace(source)

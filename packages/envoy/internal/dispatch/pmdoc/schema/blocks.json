@@ -176,7 +176,7 @@
           "targets": ["plan_task"],
           "scope": "document",
           "since": 20,
-          "creatable_since": 25
+          "creatable_since": 27
         },
         "steps": {
           "kind": "string",
@@ -233,22 +233,22 @@
         "role": {
           "kind": "string",
           "since": 25,
-          "creatable_since": 25
+          "creatable_since": 27
         },
         "agent": {
           "kind": "string",
           "since": 25,
-          "creatable_since": 25
+          "creatable_since": 27
         },
         "model": {
           "kind": "string",
           "since": 25,
-          "creatable_since": 25
+          "creatable_since": 27
         },
         "fixes_defect": {
           "kind": "string",
           "since": 24,
-          "creatable_since": 25
+          "creatable_since": 27
         }
       },
       "since": 3,

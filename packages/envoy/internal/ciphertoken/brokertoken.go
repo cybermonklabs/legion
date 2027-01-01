@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/weborigin"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 var (
@@ -94,28 +95,33 @@ type Caller struct {
 	// answer's validity no later than it, and an answer whose not-held deadline the broker's hold
 	// gate judged passed (oauthwire.NotHeldUntilPassed) holds for no time, which every check
 	// answers ErrStandingLapsed (Exhausted).
-	NotHeldUntil    time.Time
-	ApproveOnly     bool
-	Delegated       bool
-	ActingSession   string
-	DeploysOnly     bool
-	Approve         bool
-	Cut             time.Time
-	LegionStatus    bool
-	IssueCreate     bool
-	StoredPath      string
-	StoredPathPlace *int64
-	PathProblem     string
-	PathInstall     string
-	ListDiffers     string
-	// SessionUse is what the token stores of the use of Session that it was issued for
-	// (Introspection.SessionUse), and the caller's own copy. It says nothing of what the caller may
-	// do: Person and ProjectScope can spell the same facts otherwise. It is nil where the broker sent
-	// none, and where it sent one that is not this token's.
-	SessionUse *oauthwire.SessionUse `json:"-"`
+	NotHeldUntil      time.Time
+	ApproveOnly       bool
+	Delegated         bool
+	PriorRegistration *oauthwire.PriorRegistration
+	ActingSession     string
+	DeploysOnly       bool
+	Approve           bool
+	Cut               time.Time
+	LegionStatus      bool
+	IssueCreate       bool
+	StoredPath        string
+	StoredPathPlace   *int64
+	PathProblem       string
+	PathInstall       string
+	ListDiffers       string
 
 	IssuedProjects    []string
 	ProjectsCheckedAt int64
+
+	// Authority is what the token may do, in the values that its trade answered and that its session states to the
+	// role service. It is nil for a token of a login that no exchange decided, and from a broker that does not say it.
+	Authority *native.TokenAnswer `json:"-"`
+
+	// SessionHeldByAnother is the answer's member of that name. A kept answer can be older than a
+	// handover of the session's name, whichever way the name went, so a holder of this Caller asks
+	// the broker again (RecheckCurrent) before it decides by it.
+	SessionHeldByAnother bool
 }
 
 // Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for
@@ -382,6 +388,7 @@ func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, 
 	if err != nil {
 		return Caller{}, time.Time{}, err
 	}
+	caller.KeyThumbprint = kept.answer.Thumbprint
 	return caller, v.began.Add(kept.deadline), nil
 }
 

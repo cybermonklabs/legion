@@ -11,82 +11,98 @@ import type {
 import { PlanTaskFixesDefectSchema, TaskSlotCancelReasonSchema } from "./dispatch-verified-close";
 import { lazySchema } from "./lazy-schema";
 
-const key = z.string().min(1);
-const revision = z.number().int().nonnegative();
-const timestamp = z.iso.datetime({ offset: true });
+const key = /* @__PURE__ */ lazySchema("key", () => z.string().min(1));
+const revision = /* @__PURE__ */ lazySchema("revision", () => z.number().int().nonnegative());
+const timestamp = /* @__PURE__ */ lazySchema("timestamp", () => z.iso.datetime({ offset: true }));
 
-const issueTask = z.object({ issue: key, task_key: key });
-const issueState = z.object({ issue: key, status: key, open: z.boolean() });
-const personAction = z.object({
-  event_id: z.number().int().positive(),
-  sequence: revision,
-  at: timestamp,
-  actor: z.looseObject({ kind: key, id: key }),
-});
+const issueTask = /* @__PURE__ */ lazySchema("issueTask", () =>
+  z.object({ issue: key, task_key: key })
+);
+const issueState = /* @__PURE__ */ lazySchema("issueState", () =>
+  z.object({ issue: key, status: key, open: z.boolean() })
+);
+const personAction = /* @__PURE__ */ lazySchema("personAction", () =>
+  z.object({
+    event_id: z.number().int().positive(),
+    sequence: revision,
+    at: timestamp,
+    actor: z.looseObject({ kind: key, id: key }),
+  })
+);
 
-const approval = z.object({
-  required: z.boolean(),
-  approved: z.boolean(),
-  cited: z.array(
-    z.object({
-      artifact_id: key,
-      name: key,
-      version: z.number().int().positive(),
-      approved: z.boolean(),
-    })
-  ),
-  revision,
-});
+const approval = /* @__PURE__ */ lazySchema("approval", () =>
+  z.object({
+    required: z.boolean(),
+    approved: z.boolean(),
+    cited: z.array(
+      z.object({
+        artifact_id: key,
+        name: key,
+        version: z.number().int().positive(),
+        approved: z.boolean(),
+      })
+    ),
+    revision,
+  })
+);
 
-const ask = z.looseObject({
-  id: z.uuid(),
-  revision,
-  state: z.enum(["open", "answered", "resolved"]),
-  opened: personAction.nullable(),
-  wait: z
-    .object({
-      id: key,
-      ask_revision: revision,
-      deadline: timestamp.optional(),
-      task_key: key.nullable(),
-      attempt: z.uuid().nullable(),
-      declared: personAction,
-      answered: personAction.nullable(),
-      answer: z
-        .looseObject({
-          user: key,
-          selected: z.array(z.string()).nullable(),
-          text: z.string().nullable(),
-          at: timestamp,
-        })
-        .nullable(),
-      acknowledged_event_id: z.number().int().positive().nullable(),
-    })
-    .nullable(),
-});
+const ask = /* @__PURE__ */ lazySchema("ask", () =>
+  z.looseObject({
+    id: z.uuid(),
+    revision,
+    state: z.enum(["open", "answered", "resolved"]),
+    opened: personAction.nullable(),
+    wait: z
+      .object({
+        id: key,
+        ask_revision: revision,
+        deadline: timestamp.optional(),
+        task_key: key.nullable(),
+        attempt: z.uuid().nullable(),
+        declared: personAction,
+        answered: personAction.nullable(),
+        answer: z
+          .looseObject({
+            user: key,
+            selected: z.array(z.string()).nullable(),
+            text: z.string().nullable(),
+            at: timestamp,
+          })
+          .nullable(),
+        acknowledged_event_id: z.number().int().positive().nullable(),
+      })
+      .nullable(),
+  })
+);
 
-const notice = z.looseObject({
-  id: key,
-  kind: z.enum(["message", "comment", "thread", "wait_answer"]),
-  source_id: key,
-  recipient: key,
-  state: z.enum(["pending", "queued", "sent", "unread"]),
-  owed_at: timestamp,
-});
+const notice = /* @__PURE__ */ lazySchema("notice", () =>
+  z.looseObject({
+    id: key,
+    kind: z.enum(["message", "comment", "thread", "wait_answer"]),
+    source_id: key,
+    recipient: key,
+    state: z.enum(["pending", "queued", "sent", "unread"]),
+    owed_at: timestamp,
+  })
+);
 
-const taskBrief = z.looseObject({
-  text: z.string().optional(),
-  guidance: z.object({ skills: z.string(), docs: z.string() }),
-  role_prompt: z.string().nullable(),
-});
+const taskBrief = /* @__PURE__ */ lazySchema("taskBrief", () =>
+  z.looseObject({
+    text: z.string().optional(),
+    guidance: z.object({ skills: z.string(), docs: z.string() }),
+    role_prompt: z.string().nullable(),
+  })
+);
 
-const openingPullRequest = z.object({
-  repository: key,
-  number: z.number().int().positive(),
-  merge_commit: z.string().optional(),
-  pull_id: z.number().int().positive().optional(),
-  repository_id: z.number().int().positive().optional(),
-} satisfies Record<keyof ResultPullRequest, z.ZodType>);
+const openingPullRequest = /* @__PURE__ */ lazySchema("openingPullRequest", () =>
+  z.object({
+    repository: key,
+    number: z.number().int().positive(),
+    merge_commit: z.string().optional(),
+    pull_id: z.number().int().positive().optional(),
+    repository_id: z.number().int().positive().optional(),
+  } satisfies Record<keyof ResultPullRequest, z.ZodType>)
+);
 
 // Dispatch answers these facts in the same issue snapshot as the generated plan and attempt records.
 // Loose objects preserve fields owned by the existing OpenAPI components.

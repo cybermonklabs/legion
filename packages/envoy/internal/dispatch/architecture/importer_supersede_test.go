@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -153,9 +154,7 @@ func TestAHeldGitHubRateLimitEmitsOneSyncFailedEvent(t *testing.T) {
 	if !errors.As(err, &limited) || !limited.Held {
 		t.Fatalf("first sync: err = %v, want the held rate limit", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update github_rate_limits set until = until - interval '1 minute'`); err != nil {
-		t.Fatalf("pass a minute on the recorded limit: %v", err)
-	}
+	ratelimittest.ShortenLimits(t, database, time.Minute)
 	second, err := importer.Sync(ctx, "CORE", archRepo)
 	if !errors.As(err, &limited) || !limited.Held {
 		t.Fatalf("second sync: err = %v, want the held rate limit", err)
@@ -203,7 +202,7 @@ func TestALeasedImportPassRecordsTheRetryOfASupersededTryNotItsFailure(t *testin
 	branch.releaseHeld()
 	testwait.Receive(t, "the leased import pass to end", passed)
 
-	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.ArchitectureImport || !got[0].succeeded || got[0].cause != "" {
+	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.ArchitectureImport || !got[0].succeeded || got[0].failure.Cause != "" {
 		t.Fatalf("the pass whose superseded try met a 503 and whose retry read the source recorded %+v, want one succeeded %s attempt with no cause",
 			got, githubreads.ArchitectureImport)
 	}
@@ -266,8 +265,8 @@ func TestALeasedImportPassKeepsASupersededTrysFailureWhenItsRetryAsksGitHubNothi
 	branch.releaseHeld()
 
 	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.ArchitectureImport || got[0].succeeded ||
-		!strings.Contains(got[0].cause, "/repos/"+archRepo+"/commits/main") ||
-		!strings.HasSuffix(got[0].cause, context.DeadlineExceeded.Error()) {
+		!strings.Contains(got[0].failure.Cause, "/repos/"+archRepo+"/commits/main") ||
+		!strings.HasSuffix(got[0].failure.Cause, context.DeadlineExceeded.Error()) {
 		t.Fatalf("the pass whose superseded try's head lookup GitHub never answered, and whose retry asked GitHub nothing, recorded %+v; "+
 			"want one failed %s attempt whose cause is that lookup's deadline", got, githubreads.ArchitectureImport)
 	}

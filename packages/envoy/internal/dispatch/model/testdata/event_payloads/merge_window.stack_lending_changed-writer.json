@@ -4,8 +4,6 @@
     "repo": "acme/widgets",
     "pass": 601,
     "pass_at": "2026-12-20T10:00:00Z",
-    "lending": [
-      {"lower": 30, "lender": 31, "stack": 4, "trunk": "main"}
-    ]
+    "lending": [{ "lower": 30, "lender": 31, "stack": 4, "trunk": "main" }]
   }
 }

@@ -17,10 +17,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
+	"github.com/sjawhar/envoy/testnatsstream"
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -40,7 +40,7 @@ var (
 )
 
 func ownWakeStreamConfig() jetstream.StreamConfig {
-	return jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}}
+	return jetstream.StreamConfig{Name: notificationStream, Subjects: testnatsstream.Subjects()}
 }
 
 func ownWakeStream(t *testing.T) (jetstream.JetStream, jetstream.Stream) {
@@ -90,78 +90,58 @@ func TestEachDaemonReadsItsProjectsOwnWakesUnderFixedNames(t *testing.T) {
 		{name: "the login of every project with the scoped intake", scope: "*", scoped: true},
 		{name: "the login of its own project", scope: "-", scoped: true},
 	} {
-		for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-			t.Run(fmt.Sprintf("%s, %s names", login.name, mode), func(t *testing.T) {
-				t.Parallel()
-				ctx := testwait.Context(t)
-				logs := &lockedBuffer{}
-				spec := consumerSpec(logs)
-				spec.Logger = slog.New(slog.NewTextHandler(logs, nil))
-				spec.Names, spec.Scoped = mode, login.scoped
-				hub := DaemonLoginHub(t, login.scope, spec.Project)
-				admin, err := jetstream.New(hub.Admin(t))
-				if err != nil {
-					t.Fatal(err)
-				}
-				stream, err := admin.CreateStream(ctx, ownWakeStreamConfig())
-				if err != nil {
-					t.Fatal(err)
-				}
-				spec.Connect = DaemonLogin(t, hub, login.scoped, spec.Logger)
-				pool := migratedPool(t)
-				createWrites(t, pool)
-				if mode == consumernames.ModeFresh {
-					cutover(t, pool, consumernames.CutoverDone)
-				}
-				for _, reader := range ownWakes {
-					publish(t, admin, reader.subject, nativeWakeEnvelope(t, "stored before the first start of "+reader.name))
-				}
+		t.Run(login.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			logs := &lockedBuffer{}
+			spec := consumerSpec(logs)
+			spec.Logger = slog.New(slog.NewTextHandler(logs, nil))
+			spec.Scoped = login.scoped
+			hub := DaemonLoginHub(t, login.scope, spec.Project)
+			admin, err := jetstream.New(hub.Admin(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err := admin.CreateStream(ctx, ownWakeStreamConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool := migratedPool(t)
+			createWrites(t, pool)
+			for _, reader := range ownWakes {
+				publish(t, admin, reader.subject, nativeWakeEnvelope(t, "stored before the first start of "+reader.name))
+			}
 
-				conn, err := spec.Connect(ctx, "legion-daemon "+spec.Project)
-				if err != nil {
-					t.Fatalf("connect the daemon: %v\n%s", err, hub.ServiceLog())
+			conn, err := DaemonLogin(t, hub, login.scoped, spec.Logger)(ctx, "legion-daemon "+spec.Project)
+			if err != nil {
+				t.Fatalf("connect the daemon: %v\n%s", err, hub.ServiceLog())
+			}
+			js, err := jetstream.New(conn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			consumers := openIntake(t, js, pool, spec)
+			t.Cleanup(consumers.Close)
+			lags := consumers.Lag(ctx)
+			runConsumers(t, consumers, factMarks())
+			for _, reader := range ownWakes {
+				if lag := lagNamed(t, lags, reader.name); lag.Waiting != 1 {
+					t.Errorf("the lag of %s before it reads = %+v, want the one wake stored before it was made", reader.name, lag)
 				}
-				js, err := jetstream.New(conn)
-				if err != nil {
-					t.Fatal(err)
+				publish(t, admin, reader.subject, envelopeJSON(t, "ready on "+reader.subject, "envoy", `{"kind":"delivery_ready","path":"new","session":"ready","at":1}`))
+				last := publish(t, admin, reader.subject, nativeWakeEnvelope(t, "stored on "+reader.subject))
+				assertAcknowledgedThrough(t, stream, reader.name, last)
+				if config := consumerInfo(t, stream, reader.name).Config; config.FilterSubject != reader.subject || config.DeliverPolicy != jetstream.DeliverAllPolicy {
+					t.Errorf("%s reads %q by the deliver policy %v, want %q from its beginning", reader.name, config.FilterSubject, config.DeliverPolicy, reader.subject)
 				}
-				consumers := openIntake(t, js, pool, spec)
-				t.Cleanup(consumers.Close)
-				lags := consumers.Lag(ctx)
-				runConsumers(t, consumers, factMarks())
-				for _, reader := range ownWakes {
-					if lag := lagNamed(t, lags, reader.name); lag.Waiting != 1 {
-						t.Errorf("the lag of %s before it reads = %+v, want the one wake stored before it was made", reader.name, lag)
-					}
-					last := publish(t, admin, reader.subject, nativeWakeEnvelope(t, "stored on "+reader.subject))
-					assertAcknowledgedThrough(t, stream, reader.name, last)
-					if config := consumerInfo(t, stream, reader.name).Config; config.FilterSubject != reader.subject || config.DeliverPolicy != jetstream.DeliverAllPolicy {
-						t.Errorf("%s reads %q by the deliver policy %v, want %q from its beginning", reader.name, config.FilterSubject, config.DeliverPolicy, reader.subject)
-					}
-				}
-				if applied := writeHandlers(t, pool); len(applied) != 4 {
-					t.Errorf("the daemon applied %q, want both wakes of each of its two subjects", applied)
-				}
-				for _, name := range consumerNames(t, stream) {
-					if slices.ContainsFunc(ownWakes, func(reader wakeReader) bool { return isFresh(reader.name, name) }) {
-						t.Errorf("the stream holds %s, a changing name of a reader that keeps its fixed one", name)
-					}
-				}
-				if mode == consumernames.ModeFresh {
-					if current := currentName(t, pool, sharedWakes.name); !isFresh(sharedWakes.name, current) {
-						t.Errorf("control: %s selects %s, want a changing name", sharedWakes.name, current)
-					}
-					for _, reader := range ownWakes {
-						if _, _, err := storeOf(t, rigFamily(), pool).Read(ctx, reader.name); !errors.Is(err, consumernames.ErrNoRecord) {
-							t.Errorf("the selection record of %s: %v, want none", reader.name, err)
-						}
-					}
-				}
-				if refused := daemonGrantRefusals(logs, hub, spec.Project); refused != "" {
-					t.Errorf("the hub refused the daemon:\n%s", refused)
-				}
-			})
-		}
+			}
+			if applied := writeHandlers(t, pool); len(applied) != 4 {
+				t.Errorf("the daemon applied %q, want both wakes of each of its two subjects and no delivery_ready report", applied)
+			}
+			if refused := daemonGrantRefusals(logs, hub, spec.Project); refused != "" {
+				t.Errorf("the hub refused the daemon:\n%s", refused)
+			}
+		})
 	}
 }
 
@@ -330,41 +310,6 @@ func TestEndedWakesWriteTheirPlaceOnceASecond(t *testing.T) {
 		}
 	}
 	wantWakesApplied(t, pool, "applied")
-}
-
-func TestAFreshDaemonTakesTheWakesThatWaitUnderAnEarlierChangingName(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	pool := migratedPool(t)
-	createWrites(t, pool)
-	cutover(t, pool, consumernames.CutoverDone)
-	js, stream := ownWakeStream(t)
-	spec := freshSpec(t, &lockedBuffer{}, js)
-	earlier, err := newDurableNames(js, pool, spec, &remadeFailures{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	generation, err := earlier.open(ctx, jetstream.ConsumerConfig{Durable: ownPrivateWakes.name, FilterSubject: ownPrivateWakes.subject, AckPolicy: jetstream.AckExplicitPolicy})
-	if err != nil {
-		t.Fatal(err)
-	}
-	publish(t, js, ownPrivateWakes.subject, nativeWakeEnvelope(t, "applied"))
-	waiting := publish(t, js, ownPrivateWakes.subject, nativeWakeEnvelope(t, "waiting"))
-	message, err := generation.Next(jetstream.FetchContext(ctx))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := message.DoubleAck(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `insert into processed_events (source, event_id) values ('envoy', 'applied')`); err != nil {
-		t.Fatal(err)
-	}
-	earlier.close()
-
-	startConsume(t, js, spec, pool, factMarks())
-	assertAcknowledgedThrough(t, stream, ownPrivateWakes.name, waiting)
-	wantWakesApplied(t, pool, "waiting")
 }
 
 func TestAWakeStoredOnTwoSubjectsActsOnceByItsID(t *testing.T) {
@@ -674,6 +619,12 @@ func TestOnlyTheCopyThatAppliedAKeptRoleWakeAsksForItsReload(t *testing.T) {
 	}
 }
 
+// TestOldWakesReadAgainTakeNoFactLock and TestOnlyTheCopyThatAppliedAKeptRoleWakeAsksForItsReload keep
+// an exact count behind a window far above the handler's own work: one counts how often old wakes that
+// are read again take the fact lock, the other counts the reloads and the duplicate lines of a wake's
+// two copies. Both set spec.AckWait to testwait.Remaining(t). Over 2,000 old wakes read again on a
+// machine with 2 processors, one took 2.7 ms on average with its acknowledgement in the slowest of
+// three runs, and each row of the two tests took 18 s or less with its server's start in it.
 func TestOldWakesReadAgainTakeNoFactLock(t *testing.T) {
 	t.Parallel()
 	const old, unknown = 20, 5

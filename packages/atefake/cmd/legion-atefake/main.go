@@ -17,6 +17,7 @@ import (
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -145,6 +146,7 @@ func ctl(ctx context.Context, args []string, out, errOut io.Writer) error {
 	name := fs.String("actor", "", "actor name")
 	uid := fs.String("uid", "", "expected actor UID (reads the current UID if omitted)")
 	template := fs.String("template", "local", "template name for create")
+	optIn := fs.Bool("preview", false, "send the Ate-Preview-Allowed header, which a create from a template with an external volume needs")
 	worker := fs.String("worker", "local", "worker name for drain or terminate")
 	deadline := fs.Duration("timeout", 10*time.Second, "RPC deadline")
 	if err := fs.Parse(args[1:]); err != nil {
@@ -164,6 +166,9 @@ func ctl(ctx context.Context, args []string, out, errOut io.Writer) error {
 	defer conn.Close()
 	ctx, cancel := context.WithTimeout(ctx, *deadline)
 	defer cancel()
+	if *optIn {
+		ctx = metadata.AppendToOutgoingContext(ctx, "Ate-Preview-Allowed", "true")
+	}
 	c := ateapi.NewControlClient(conn)
 	ref := &ateapi.ObjectRef{Atespace: *space, Name: *name}
 	if *uid == "" && !workerOp && op != "create" && op != "get" {

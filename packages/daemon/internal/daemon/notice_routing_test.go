@@ -1278,12 +1278,12 @@ func TestAKeptDecisionIsToldOnceWhenACatchUpOutlivesItsLease(t *testing.T) {
 	})
 }
 
-func TestAKeptDecisionIsToldOnceWhenAReHeldCatchUpOutlivesItsLease(t *testing.T) {
+func TestAKeptDecisionIsToldOnceWhenACatchUpWhoseSendFailedOutlivesItsLease(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	l := newLapsingCatchUp(t)
 	l.publisher.answer = fmt.Errorf("publish notice: listener returned 504 Gateway Timeout: %w",
-		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses-architect"})
+		notify.ErrNotDelivered{Reason: notify.ReasonDeliveryFailed, Holder: "ses-architect"})
 	l.publisher.hook = func() error { return l.drop(1) }
 	key := rowKey(t, l.pool, l.row.ID)
 	if err := l.runner.runRow(ctx, l.row); err != nil {
@@ -1293,15 +1293,17 @@ func TestAKeptDecisionIsToldOnceWhenAReHeldCatchUpOutlivesItsLease(t *testing.T)
 	l.publisher.mu.Lock()
 	l.publisher.answer = nil
 	l.publisher.mu.Unlock()
-	l.clock.advance(noticeReholdDelays[0] + time.Second)
-	l.runDue(t)
-	l.toldOnce(t)
-	copied := false
-	for _, published := range l.publisher.published() {
-		copied = copied || published.key == key
+	for range 2 {
+		l.clock.advance(2 * time.Minute)
+		l.runDue(t)
 	}
-	if !copied {
-		t.Fatalf("no catch-up was published under the key of row %d: the re-hold queued no copy of it", l.row.ID)
+	l.toldOnce(t)
+	again := false
+	for _, published := range l.publisher.published() {
+		again = again || published.key == key
+	}
+	if !again {
+		t.Fatalf("no catch-up was published under the key of row %d, which its failed send left to be tried again", l.row.ID)
 	}
 	l.loggedTheRunPastItsLease(t)
 }

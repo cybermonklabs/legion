@@ -14,6 +14,8 @@ type ServerRouteState struct {
 
 	CapabilityRoutes []ApiRoute       `json:"-" dispatch:"private"`
 	OpenAPIV2Handler http.HandlerFunc `json:"-" dispatch:"private"`
-	ReferenceReads   *http.ServeMux   `json:"-" dispatch:"private"`
-	RouteRegistries  RouteRegistries  `json:"-" dispatch:"private"`
+
+	OpenAPIInternalHandler http.HandlerFunc `json:"-" dispatch:"private"`
+	ReferenceReads         *http.ServeMux   `json:"-" dispatch:"private"`
+	RouteRegistries        RouteRegistries  `json:"-" dispatch:"private"`
 }

@@ -125,7 +125,7 @@ type bucketsMissingError struct {
 }
 
 func (e *bucketsMissingError) Error() string {
-	return fmt.Sprintf("%s %s: no listener creates a bucket it copies; %s",
+	return fmt.Sprintf("%s %s: %s",
 		map[bool]string{true: "bucket", false: "buckets"}[len(e.buckets) == 1], strings.Join(e.buckets, ", "), missingBucketRepair)
 }
 
@@ -223,7 +223,7 @@ func (m *missingBuckets) report(logger *logging.Logger) {
 	for _, bucket := range m.required() {
 		logger.Error(missingBucketLine,
 			slog.String("bucket", bucket),
-			slog.String("action", missingBucketRepair+"; no listener creates a bucket it copies"))
+			slog.String("action", missingBucketRepair))
 	}
 	if m == nil {
 		return
@@ -235,7 +235,7 @@ func (m *missingBuckets) report(logger *logging.Logger) {
 	if warn {
 		logger.Warn(optionalBucketMissingLine,
 			slog.String("bucket", optionalCopiedBucket),
-			slog.String("action", missingBucketRepair+"; no listener creates a bucket it copies"))
+			slog.String("action", missingBucketRepair))
 	}
 }
 

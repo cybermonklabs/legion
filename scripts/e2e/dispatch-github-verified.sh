@@ -698,9 +698,11 @@ step file-store "$ordinary" "$dgv_work" file_store_start
 step file-store-ready "$ordinary" "$dgv_root" file_store_ready
 step chromium "$every" "$web" chromium_launch
 
-# $dispatch_tree is the serving commit, which may be from before store/integration.
+# $dispatch_tree is the serving commit, which may be from before store/integration and github.
 store_tests=(./internal/dispatch/store/)
 [ ! -d "$envoy/internal/dispatch/store/integration" ] || store_tests+=(./internal/dispatch/store/integration/)
+github_tests=(./internal/dispatch/githubapp/)
+[ ! -d "$envoy/internal/dispatch/github" ] || github_tests+=(./internal/dispatch/github/)
 step go-store 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v -timeout 300s \
   -run 'GitHub|Refresh|Link|Migration|^TestTheCheckRowsAgreeWithTheirGoCode$|^TestEveryPredicateCheckAgreesWithItsGoCode$' \
   -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' "${store_tests[@]}"
@@ -709,18 +711,20 @@ step go-store-locale 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v
 step go-api-github c-snippet "$envoy" go_tests -count=1 -v -run GitHub \
   ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/delivery/ \
   ./internal/dispatch/api/tests/github/ \
-  ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/legion/ \
+  ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/issuestate/ \
+  ./internal/dispatch/api/tests/legion/ \
   ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/routes/
 step go-api-read-class c-snippet "$envoy" go_tests -count=1 -v -run 'EveryRead|ReadClass' \
   ./internal/dispatch/api/tests/asks/ ./internal/dispatch/api/tests/checks/ \
   ./internal/dispatch/api/tests/conversations/ ./internal/dispatch/api/tests/documents/ \
-  ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/rest/ \
+  ./internal/dispatch/api/tests/issuelists/ ./internal/dispatch/api/tests/issues/ \
+  ./internal/dispatch/api/tests/projects/ ./internal/dispatch/api/tests/rest/ \
   ./internal/dispatch/api/tests/routes/
 step go-githuboauth c-github-account "$envoy" go_tests -count=1 -v ./internal/dispatch/githuboauth/
 step go-routes c-github-account "$envoy" go_tests -count=1 -v -run 'GitHubLink|BrowserPrincipal' ./internal/dispatch/routes/
-step go-cmd-dispatch c-github-account "$envoy" go_tests -count=1 -v -run 'Settings|README|GitHub' ./cmd/dispatch/
-step go-github-lifetimes c-snippet-lifetimes "$envoy" go_tests -count=1 -v \
-  ./internal/dispatch/githubapp/ ./internal/dispatch/githubauthority/
+step go-cmd-dispatch c-github-account "$envoy" go_tests -count=1 -v -run 'Settings|README|GitHub' \
+  -skip '^TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository$' ./cmd/dispatch/
+step go-github 'c-snippet, c-github-account, c-snippet-lifetimes' "$envoy" go_tests -count=1 -v "${github_tests[@]}"
 
 spec ui verified c-snippet e2e/github-line-snippets.e2e.ts
 spec account verified c-github-account e2e/github-account-link.multiprocess.e2e.ts

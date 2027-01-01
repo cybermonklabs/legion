@@ -5,9 +5,9 @@ import (
 	"strings"
 )
 
-// DispatchEventRelationships selects what the event routes of Dispatch hide: the issues outside the reader's projects that the
-// event of an issue, a check result, a comment or a plan names, and the agents of such projects in the event of a document. The
-// listener applies DispatchEventProjection, which covers more kinds and more names.
+// DispatchEventRelationships selects the issues outside the reader's projects that an event names: the event of an issue, a check
+// result, a comment or a plan, and the agents of such projects in the event of a document. `envoy-dispatch issue-records` applies it
+// to the event of a check result. Everything else applies DispatchEventProjection, which covers more kinds and more names.
 type DispatchEventRelationships string
 
 func ProjectableDispatchRelationships(kind string) DispatchEventRelationships {
@@ -23,7 +23,7 @@ func (relationships DispatchEventRelationships) Needed() bool { return relations
 // NeedsPayload reports whether the payload can name something hidden. Of the other events only the actor can.
 func (relationships DispatchEventRelationships) NeedsPayload() bool {
 	kind := string(relationships)
-	return kind == dispatchPlanRecorded || dispatchArtifactAttributionEvent(kind) || relationships.Needed() && !DispatchWorkflowActorScoped(kind)
+	return kind == dispatchPlanRecorded || DispatchArtifactAttributionEvent(kind) || relationships.Needed() && !DispatchWorkflowActorScoped(kind)
 }
 
 // Apply returns a replacement only when the event has details outside the reader's projects.
@@ -41,12 +41,10 @@ func (relationships DispatchEventRelationships) Apply(stored json.RawMessage, pa
 		namesHidden = redactNamedReferences(payload, sees)
 		changed, err = redactDispatchIssueEvent(kind, payload, sees)
 	case IsDispatchResultEvent(kind):
-		if changed = hiddenDispatchIssueKey(payload["issue"], sees); changed {
-			delete(payload, "issue")
-		}
+		changed = hiddenDispatchIssueKey(payload[DispatchSecondIssueField(kind)], sees) && HideDispatchResult(payload)
 	case kind == dispatchPlanRecorded:
 		changed, err = projectDispatchPlanEvent(payload, sees)
-	case dispatchArtifactAttributionEvent(kind):
+	case DispatchArtifactAttributionEvent(kind):
 		shown, hidden, err := RedactDispatchActors(stored, source, sees, func(string) bool { return true })
 		if err != nil || !hidden {
 			return nil, err
@@ -78,7 +76,7 @@ func redactNamedReferences(payload map[string]json.RawMessage, sees func(string)
 			Ref      string `json:"ref"`
 		}
 		if json.Unmarshal(value, &reference) != nil {
-			return false
+			return true
 		}
 		if (reference.Kind == "issue" && hidden(reference.ID)) || hidden(reference.IssueKey) {
 			return true

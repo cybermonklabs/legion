@@ -3,12 +3,20 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func openLabelTestStore(t *testing.T) *Store {
 	t.Helper()
-	ctx := context.Background()
 	database := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, database.Pool)
+	return seedLabelProject(t, database)
+}
+
+func seedLabelProject(t *testing.T, database *Store) *Store {
+	t.Helper()
+	ctx := context.Background()
 	for _, statement := range []struct {
 		why string
 		sql string

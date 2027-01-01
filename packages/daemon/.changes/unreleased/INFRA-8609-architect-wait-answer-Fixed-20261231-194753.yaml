@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A person's answer to a wait that an architect declared, and the word that the wait's time came, now also reach
+  the architect while it works a task of another role, for example the implementer's. Before, the daemon
+  took the person's wait for a wait of a task run, found no such run, and dropped the message.
+time: 2026-12-31T19:47:53Z
+custom:
+  Issue: INFRA-8609

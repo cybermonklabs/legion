@@ -3,15 +3,24 @@
 package delivery_test
 
 import (
+	"context"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -22,7 +31,9 @@ type notePause struct {
 
 type pausePoint struct {
 	match   func(core.DeliveryHubNoteForTest) bool
+	each    bool
 	reached chan struct{}
+	reach   sync.Once
 	note    core.DeliveryHubNoteForTest
 	resume  chan struct{}
 	once    sync.Once
@@ -39,10 +50,14 @@ func pauseNotes(hub *core.DeliveryHubForTest) *notePause {
 			pause.mu.Unlock()
 			return
 		}
-		pause.armed = nil
-		point.note = note
+		if !point.each {
+			pause.armed = nil
+		}
+		point.reach.Do(func() {
+			point.note = note
+			close(point.reached)
+		})
 		pause.mu.Unlock()
-		close(point.reached)
 		select {
 		case <-point.resume:
 		case <-lifetime.Done():
@@ -52,7 +67,15 @@ func pauseNotes(hub *core.DeliveryHubForTest) *notePause {
 }
 
 func (p *notePause) At(match func(core.DeliveryHubNoteForTest) bool) *pausePoint {
-	point := &pausePoint{match: match, reached: make(chan struct{}), resume: make(chan struct{})}
+	return p.arm(&pausePoint{match: match})
+}
+
+func (p *notePause) AtEach(match func(core.DeliveryHubNoteForTest) bool) *pausePoint {
+	return p.arm(&pausePoint{match: match, each: true})
+}
+
+func (p *notePause) arm(point *pausePoint) *pausePoint {
+	point.reached, point.resume = make(chan struct{}), make(chan struct{})
 	p.mu.Lock()
 	p.armed = point
 	p.mu.Unlock()
@@ -161,6 +184,106 @@ func TestAChangeAfterAReadsPositionRecomputesTheViewAgain(t *testing.T) {
 	}
 }
 
+// TestAnOlderReadPutsBackNoOldUnfetchableCount holds a view's read that counted no unfetchable pull
+// request, and lets another view's later read, which counted one, end first.
+func TestAnOlderReadPutsBackNoOldUnfetchableCount(t *testing.T) {
+	t.Parallel()
+	var pause *notePause
+	rig := testserver.NewStillHubRig(t, func(hub *core.DeliveryHubForTest) { pause = pauseNotes(hub) })
+	apitest.SeedHubSettings(t, rig.Database)
+	apitest.UpsertPR(t, rig.Database, apitest.HubPR(1, rig.Clock.Now().Add(-3*time.Hour)))
+	conn := testserver.NewFakeLiveConn()
+	timeline, pipeline := testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, ""), testserver.LivePipelineView(nil)
+	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("t", timeline))
+	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("p", pipeline))
+	conn.FirstSnapshots(t, "t", "p")
+	rig.SettlePastQuiet(t)
+	ofView := func(view core.DeliveryLiveView, what string) func(core.DeliveryHubNoteForTest) bool {
+		t.Helper()
+		spec, refusal := core.ParseDeliveryLiveViewForTest(view)
+		if refusal != nil {
+			t.Fatalf("read the %s view: %+v", view.Kind, refusal)
+		}
+		return func(note core.DeliveryHubNoteForTest) bool {
+			return core.DeliveryHubNoteWhatForTest(&note) == what && core.DeliveryHubNoteViewForTest(&note) == core.DeliveryLiveSpecKeyForTest(&spec)
+		}
+	}
+
+	start := rig.Mark()
+	older := pause.At(ofView(timeline, "recompute read"))
+	testcleanup.Add(t, older.proceed)
+	apitest.UpsertPR(t, rig.Database, apitest.HubPR(2, rig.Clock.Now().Add(-2*time.Hour)))
+	rig.PassQuiet(t)
+	older.Wait(t, "of the timeline's read, which has counted")
+	rig.WaitFor(t, start, "the end of the pipeline's read beside it", ofView(pipeline, "recompute end"))
+
+	if err := delivery.MarkPullRequestUnfetchable(t.Context(), rig.Database.Pool, "acme/widgets", 1, "the pull request is gone"); err != nil {
+		t.Fatalf("mark the pull request unfetchable: %v", err)
+	}
+	core.DeliveryHubCatchUpNowForTest(rig.Hub)
+	rig.WaitChangeCursor(t, latestChange(t, rig.Database))
+	rig.Clock.Advance(core.ViewQuietForTest)
+	rig.WaitFreshnessHeard(t, "the later read to count the unfetchable pull request", func(heard core.DeliveryFreshnessHeardForTest) bool {
+		return core.DeliveryFreshnessHeardUnfetchableForTest(&heard) == 1
+	})
+	older.proceed()
+	rig.SettlePastQuiet(t)
+
+	var counts []int
+	for len(conn.Frames) > 0 {
+		if fresh, ok := (<-conn.Frames).Frame.(core.DeliveryLiveFreshness); ok {
+			counts = append(counts, fresh.Freshness.UnfetchableCount)
+		}
+	}
+	if !slices.Equal(counts, []int{1}) {
+		t.Fatalf("the freshness frames carry the unfetchable counts %v, want 1 once: the held read's older count must not follow it", counts)
+	}
+}
+
+// TestACountOfUnfetchablePullRequestsWaitsForNoOther holds one view's count at its statement. The
+// count of another view ends meanwhile, and answers as the later of the two: a change that a count
+// misses commits after that count began, and the change log then brings one with a higher number.
+func TestACountOfUnfetchablePullRequestsWaitsForNoOther(t *testing.T) {
+	t.Parallel()
+	database, gate := storetest.Open(t), storetest.NewStatementGate()
+	slow := storetest.TracedStore(t, database, gate)
+	reached, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	testcleanup.Add(t, release)
+	countsUnfetchable := func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "unfetchable_at is not null")
+	}
+	gate.Arm(countsUnfetchable, func(context.Context, *pgx.Conn) {
+		close(reached)
+		<-resume
+	})
+	type ended struct {
+		read int64
+		err  error
+	}
+	var counter core.UnfetchableCounterForTest
+	count := func(through *store.Store) <-chan ended {
+		end := make(chan ended, 1)
+		go func() {
+			read, err := core.UnfetchableCounterReadForTest(&counter, t.Context(), through.Pool)
+			end <- ended{read, err}
+		}()
+		return end
+	}
+
+	held := count(slow)
+	testwait.Receive(t, "the first count to stand at its statement", reached)
+	later := testwait.Receive(t, "the second count to end while the first stands", count(database))
+	release()
+	first := testwait.Receive(t, "the first count to end", held)
+	if first.err != nil || later.err != nil {
+		t.Fatalf("the counts end with %v and %v, want no error", first.err, later.err)
+	}
+	if first.read >= later.read {
+		t.Errorf("the count that began first is read %d, and the one after it %d, want the lower number for the first", first.read, later.read)
+	}
+}
+
 func TestAChangeLogResetDuringAReadKeepsTheViewDirty(t *testing.T) {
 	t.Parallel()
 	var pause *notePause
@@ -264,7 +387,7 @@ func TestASessionTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain(t *test
 	apitest.UpsertPR(t, rig.Database, pr)
 	rig.PassQuiet(t)
 	point.Wait(t, "recompute read")
-	testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated",
+	testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(issuekit.ProjectOwnerForTest("HUB"), "user_state.updated",
 		model.Actor{Kind: "session", ID: session, Origin: &model.ActorOrigin{SessionTitle: "Hub reader"}}, model.UserStateEventPayload{}))
 	rig.WaitForEventCursor(t, apitest.EventHead(t, rig.Database), "the session's titled event while the read is held")
 	point.proceed()

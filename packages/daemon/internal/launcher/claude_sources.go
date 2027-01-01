@@ -75,10 +75,10 @@ func (k *claudeKeeper) fillList(f *keptFile, transcriptRow []byte) error {
 	if !bytes.Equal(want, f.seen) {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(f.path), 0o700); err != nil {
+	if err := rolefile.MakeDirectories(filepath.Dir(f.path), 0o700); err != nil {
 		return err
 	}
-	file, err := rolefile.OpenRegular(unix.AT_FDCWD, f.path, f.path, unix.O_WRONLY|unix.O_CREAT|unix.O_APPEND, 0o600)
+	file, err := rolefile.OpenFile(f.path, unix.O_WRONLY|unix.O_CREAT|unix.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}

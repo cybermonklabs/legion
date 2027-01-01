@@ -35,11 +35,11 @@ func TestARealServerLogsTheRefusalCode(t *testing.T) {
 			rig.handler.ServeHTTP(recorder, request)
 			return recorder
 		})
-		if response.Code != http.StatusNotFound || errorCode(response) != "NOT_FOUND" {
-			t.Fatalf("GET /api/v1/no-such-route answered %d %s, want 404 NOT_FOUND", response.Code, response.Body.String())
+		if response.Code != http.StatusGone || errorCode(response) != "API_V1_ENDED" {
+			t.Fatalf("GET /api/v1/no-such-route answered %d %s, want 410 API_V1_ENDED", response.Code, response.Body.String())
 		}
-		if line["code"] != "NOT_FOUND" || line["status"] != float64(http.StatusNotFound) {
-			t.Errorf("the request's line is %v, want status 404 and code NOT_FOUND", line)
+		if line["code"] != "API_V1_ENDED" || line["status"] != float64(http.StatusGone) {
+			t.Errorf("the request's line is %v, want status 410 and code API_V1_ENDED", line)
 		}
 	})
 

@@ -1,4 +1,4 @@
-import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { afterEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,18 +8,24 @@ import { newDpopKey } from "@legion/cipher-client/dpop";
 import type { BrokerToken } from "@legion/cipher-client/token-client";
 import { until } from "@legion/test-fixtures/wait";
 import { type ConnectionOptions, errors, type NatsConnection } from "@nats-io/nats-core";
-import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
 import { rightsTo, SESSION } from "../../test/native/hub-bench";
+import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
+import { brokerCredential, heldTokenFor } from "../broker-credential";
+import { createTransportPath } from "../host/transport-path";
 import { brokerSignIn } from "../native/broker-sign-in";
-import type { NatsToken, NatsTokenFunctions } from "../nats-credential";
+import type { SignedIn } from "../native/mail-connection";
+import { type NatsToken, type NatsTokenFunctions, sharedTokenFunctions } from "../nats-credential";
+import { natsBrokerStandIns } from "./broker-stand-ins";
 
 const key = await newDpopKey();
 const REFUSED = "'Authorization Violation'";
 const TOKEN_LIFE_MS = 3600000;
+const { podEnvironment } = natsBrokerStandIns("native-broker-sign-in");
 
 afterEach(() => {
   setSystemTime();
+  mock.restore();
 });
 
 function rig(about: { readonly expiresInMs?: number; readonly renewsAtOnce?: boolean } = {}) {
@@ -422,3 +428,289 @@ test("A11: an old connection redials with its old snapshot while replacement sig
   await old.connection.close();
   await newer.connection.close();
 });
+
+test("a redial trades before it presents an admitted token again, where the host's tokens ask for that", async () => {
+  const r = rig();
+  let isDropped = false;
+  let dialled: ConnectionOptions | undefined;
+  const signed = await brokerSignIn({
+    ...r.options,
+    tokens: {
+      ...r.options.tokens,
+      tradeBeforeRedial: true,
+      held: (name) => (isDropped ? undefined : r.options.tokens.held(name)),
+      drop: (token) => {
+        isDropped = true;
+        r.options.tokens.drop(token);
+      },
+    },
+    dial: async (options) => {
+      dialled = options;
+      await authenticate(options);
+      return r.hub.connect();
+    },
+  })();
+  r.trades(() => {
+    r.change(rightsTo("ACME"));
+    isDropped = false;
+  });
+  if (dialled === undefined) throw new Error("no dial");
+  const redial = await authenticate(dialled).catch(() => "no token until the trade answers");
+  expect(redial).toBe("no token until the trade answers");
+  await nextTurn();
+  expect(await authenticate(dialled)).toBe("token-2");
+  expect(r.dropped).toEqual(["token-1"]);
+  await signed.connection.close();
+});
+
+test("a sign-in whose rights change before its first CONNECT starts again at once, where the host's tokens ask for a trade", async () => {
+  const r = rig();
+  const shown: string[] = [];
+  let dials = 0;
+  const signingIn = brokerSignIn({
+    ...r.options,
+    tokens: { ...r.options.tokens, tradeBeforeRedial: true },
+    dial: async (options) => {
+      dials += 1;
+      if (dials === 1) r.change();
+      shown.push(await authenticate(options));
+      return r.hub.connect();
+    },
+  })();
+  await nextTurn();
+  expect(shown).toEqual(["token-2"]);
+  const signed = await signingIn;
+  expect(signed.rights?.projects).toEqual(["ACME", "OPS"]);
+  await signed.connection.close();
+});
+
+async function pathHost(tokens?: NatsTokenFunctions) {
+  const r = rig();
+  let rights = rightsTo("ACME");
+  let held: NatsToken | undefined;
+  let refuses = false;
+  let path = "native";
+  let gate: Promise<void> | undefined;
+  let reports = (_up: boolean) => {};
+  let signIn: () => Promise<SignedIn> = () => Promise.reject(new Error("no native start"));
+  const shown: string[] = [];
+  const dropped: string[] = [];
+  const starts: string[] = [];
+  const controller = createTransportPath({
+    context: {},
+    capabilities: {
+      host: "claude",
+      durableRecords: true,
+      confirmsDurableWrites: true,
+      removalRequestsAndReports: true,
+      library: { roleMail: true, sessionMailR7ToR11: true },
+      listenerSocket: false,
+      codexTakeBackApproved: false,
+    },
+    firstConnectionStands: true,
+    deliveryModes: { kind: "known", takes: [] },
+    broker: {
+      admitted: () => {},
+      trade: async () => {
+        if (held !== undefined) return held;
+        r.change(rights);
+        const next = await r.options.tokens.trade();
+        held = { ...next, token: { ...next.token, path } };
+        return held;
+      },
+      held: () => held,
+      drop: (token) => {
+        if (token !== held) return;
+        dropped.push(token.token.accessToken);
+        held = undefined;
+      },
+      ...tokens,
+    },
+    startRelay: async ({ connection }) => {
+      starts.push("relay");
+      connection(true);
+      return { close: async () => {}, sendFrame: () => true, onOrder: () => {} };
+    },
+    startNative: async ({ tokens, connection }) => {
+      if (tokens === undefined) throw new Error("no token functions");
+      starts.push("native");
+      reports = connection;
+      signIn = brokerSignIn({
+        ...r.options,
+        tokens,
+        dial: async (options) => {
+          shown.push(await authenticate(options));
+          if (refuses) throw new errors.AuthorizationError(REFUSED);
+          const opened = r.hub.connect();
+          const release = gate;
+          gate = undefined;
+          await release;
+          return opened;
+        },
+      });
+      const signed = await signIn();
+      connection(true);
+      return {
+        close: () => signed.connection.close(),
+        sendFrame: () => true,
+        onOrder: () => {},
+      };
+    },
+    tell: () => {},
+    onError: (error) => {
+      throw error;
+    },
+  });
+  await controller.start();
+  return {
+    controller,
+    clock: r.clock,
+    shown,
+    dropped,
+    starts,
+    signIn: () => signIn(),
+    reports: (up: boolean) => reports(up),
+    renewsWith: (projects: readonly string[]) => {
+      rights = rightsTo(...projects);
+      held = undefined;
+    },
+    movesTo: (next: string) => {
+      path = next;
+    },
+    holdsNextDial: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      gate = promise;
+      return resolve;
+    },
+    refuse: () => {
+      refuses = true;
+    },
+  };
+}
+
+test("a session's next sign-in never repeats the token of one that took over with other rights", async () => {
+  const host = await pathHost();
+  host.renewsWith(["ACME", "OPS"]);
+  const second = await host.signIn();
+  expect(second.rights?.projects).toEqual(["ACME", "OPS"]);
+  host.reports(false);
+  await second.connection.close();
+  const third = await host.signIn();
+  expect(host.shown).toEqual(["token-2", "token-3", "token-4"]);
+  expect(host.starts).toEqual(["native"]);
+  await third.connection.close();
+  await host.controller.close();
+});
+
+test("a refused sign-in with other rights leaves the session's standing connection up", async () => {
+  const host = await pathHost();
+  host.renewsWith(["ACME", "OPS"]);
+  host.refuse();
+  const ended = host.signIn().then(
+    () => "signed in",
+    () => "refused"
+  );
+  await host.clock.runUntil(host.clock.now() + 60_000);
+  expect(await ended).toBe("refused");
+  expect(host.dropped).toEqual(["token-3"]);
+  expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
+  expect(host.controller.sendFrame(Uint8Array.of(1))).toBe(true);
+  await host.controller.close();
+});
+
+test("two sign-ins that stand in the other order leave neither token to be shown again", async () => {
+  const host = await pathHost();
+  const release = host.holdsNextDial();
+  host.renewsWith(["ACME"]);
+  const first = host.signIn();
+  await until("the first sign-in's open dial", () => host.shown.length === 2);
+  host.renewsWith(["ACME"]);
+  const second = await host.signIn();
+  release();
+  await (await first).connection.close();
+  await second.connection.close();
+  host.reports(false);
+  host.movesTo("legacy");
+  const third = await host.signIn().then(
+    () => "signed in",
+    () => "refused"
+  );
+  await nextTurn();
+  expect(host.shown).toEqual(["token-2", "token-3", "token-4"]);
+  expect(third).toBe("refused");
+  expect(host.starts).toEqual(["native", "relay"]);
+  expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
+  await host.controller.close();
+});
+
+test("a new token whose answer names no path does not hold up the next request for one", async () => {
+  const host = await pathHost();
+  const signed = await host.signIn();
+  const asksAnew = async () => {
+    const ends = signed.refresh?.(new AbortController().signal).catch(() => "none came");
+    await host.clock.runUntil(host.clock.now() + 20_000);
+    return Promise.race([ends, nextTurn().then(() => "it still waits")]);
+  };
+  host.movesTo("elsewhere");
+  host.renewsWith(["ACME"]);
+  expect(await asksAnew()).toBe("none came");
+  expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
+  host.movesTo("native");
+  host.renewsWith(["ACME"]);
+  expect(await asksAnew()).toBe(true);
+  await signed.connection.close();
+  await host.controller.close();
+});
+
+for (const isBehindPath of [false, true])
+  test(`a token that another user of the shared client asked for before the call is not the new one${isBehindPath ? ", also where the host selects the path" : ""}`, async () => {
+    const env = podEnvironment("http://broker.test");
+    let requests = 0;
+    const arrived = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const answer = async () => {
+      requests += 1;
+      const number = requests;
+      if (number === 2) {
+        arrived.resolve();
+        await gate.promise;
+      }
+      return Response.json({
+        access_token: `shared-${number}`,
+        issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+        token_type: "DPoP",
+        expires_in: 600,
+        envoy_path: "native",
+        authority: rightsTo("ACME"),
+      });
+    };
+    spyOn(globalThis, "fetch").mockImplementation(answer as unknown as typeof fetch);
+    const tokens = sharedTokenFunctions(env, SESSION);
+    const r = rig();
+    const host = isBehindPath ? await pathHost(tokens) : undefined;
+    const signIn =
+      host?.signIn ??
+      brokerSignIn({
+        ...r.options,
+        tokens,
+        dial: async (options) => {
+          await authenticate(options);
+          return r.hub.connect();
+        },
+      });
+    const signed = await signIn();
+    const other = brokerCredential(env, SESSION);
+    const headers = await other.headers("GET", "http://dispatch.test/");
+    other.stale?.(undefined, headers);
+    const others = other.headers("GET", "http://dispatch.test/");
+    await arrived.promise;
+    const isSame = signed.refresh?.(new AbortController().signal);
+    await nextTurn();
+    gate.resolve();
+    await others;
+    expect(await isSame).toBe(true);
+    expect(requests).toBe(3);
+    expect(heldTokenFor(env, SESSION)?.token.accessToken).toBe("shared-3");
+    await signed.connection.close();
+    await host?.controller.close();
+  });

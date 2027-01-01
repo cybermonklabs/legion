@@ -346,7 +346,16 @@ const CASES: readonly (readonly [string, number, readonly Step[]])[] = [
       [activity(2, "completed"), "completed@2"],
       [idle(2.5), "completed@2"],
       [turn(3), "-"],
-      [followup(4), { id: CHILD, startedAt: ms(4), state: "running", title: "checker" }],
+      [
+        followup(4),
+        {
+          id: CHILD,
+          startedAt: ms(4),
+          state: "running",
+          title: "checker",
+          toolCallId: "activity-1",
+        },
+      ],
       [ended(2), "running"],
       [ended(5), "completed@5"],
     ],
@@ -360,7 +369,16 @@ const CASES: readonly (readonly [string, number, readonly Step[]])[] = [
       [v1.wait(2), "completed@2"],
       [idle(2.5), "completed@2"],
       [turn(3), "-"],
-      [v1.input(4), { id: CHILD, startedAt: ms(4), state: "running", title: "Carson" }],
+      [
+        v1.input(4),
+        {
+          id: CHILD,
+          startedAt: ms(4),
+          state: "running",
+          title: "Carson",
+          toolCallId: "spawn_agent-1",
+        },
+      ],
     ],
   ],
   [

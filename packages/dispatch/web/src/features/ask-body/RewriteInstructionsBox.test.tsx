@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { DOCUMENT_PLACE, holdKeysOfALostText } from "../shell/typing-hold";
 import { ASK_MENU_WORDS, REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
 import { RewriteInstructionsBox } from "./RewriteInstructionsBox";
 
@@ -53,6 +54,29 @@ test("the box opens with the focus in its field, and Enter sends what it holds, 
     expect(onSend.mock.calls).toEqual([["shorter, keep the term lease mirror"]]);
   } finally {
     view.unmount();
+  }
+});
+
+test("a box that opens by itself while keys are held takes no focus", () => {
+  const stop = holdKeysOfALostText();
+  const place = document.body.appendChild(document.createElement("section"));
+  place.setAttribute(DOCUMENT_PLACE, "artifact-1");
+  const text = place.appendChild(document.createElement("div"));
+  text.className = "ProseMirror";
+  text.contentEditable = "true";
+  text.tabIndex = 0;
+  text.focus();
+  text.remove();
+  const view = render(<Host onSend={() => {}} />);
+  try {
+    expect(field()).not.toHaveFocus();
+    const key = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "j" });
+    document.body.dispatchEvent(key);
+    expect(key.defaultPrevented).toBe(true);
+  } finally {
+    view.unmount();
+    place.remove();
+    stop();
   }
 });
 

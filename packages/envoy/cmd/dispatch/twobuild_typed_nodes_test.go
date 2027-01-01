@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -86,7 +87,7 @@ func (r typedNodesReads) ties(kind, id, tuple string) []string {
 
 func (r typedNodesReads) value(address, attribute string) string {
 	r.t.Helper()
-	value, _, err := graphstore.CurrentValue(context.Background(), r.builds.database.Pool, refs.BlockNodeKind, address, attribute)
+	value, _, err := graphstoretest.CurrentValue(context.Background(), r.builds.database.Pool, refs.BlockNodeKind, address, attribute)
 	if err != nil {
 		r.t.Fatalf("read %s of %s: %v", attribute, address, err)
 	}
@@ -150,29 +151,19 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 		t.Fatalf("read the spec's ref_key: %v", err)
 	}
 	address := func(block string) string { return refKey + "#" + block }
-	transportAsk, storeAsk := waitForBlockAsk(t, current, issue.Key, "a1"), waitForBlockAsk(t, current, issue.Key, "a2")
+	transportAsk, storeAsk := blockAskOf(t, current, issue.Key, "a1"), blockAskOf(t, current, issue.Key, "a2")
 	if answer := current.send(t, http.MethodPost, "/api/v1/asks/"+transportAsk+"/answer",
 		`{"selected":["REST"],"text":"Plain HTTP for now.","expected_edited_at":null}`, asUser("bob")); answer.status != http.StatusOK {
 		t.Fatalf("bob answers a1: %s", answer)
 	}
 	uploadTypedSpec(t, current, issue.Key, typedNodesMarkdown(issue.Key, transportAsk, false))
-	settled := func(what string) {
-		testwait.Until(t, what, func() (string, bool) {
-			var owed bool
-			if err := builds.database.Pool.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`,
-				issue.PrimaryArtifactID).Scan(&owed); err != nil {
-				t.Fatalf("read the spec's pending settlement: %v", err)
-			}
-			return fmt.Sprintf("the spec owes a settlement %t", owed), !owed
-		})
-	}
-	settled("this build's settlement of its write of the spec")
+	waitForSettlementOwed(t, builds.database, issue.PrimaryArtifactID, false)
 	builds.startPrevious(t, nil)
 	previous := builds.previous()
 	stop(t, current)
 	t.Logf("the %s, at block schema version %d, creates decision, reading and ask's shaped: %t", builds.previousName(), manifest.Version, creates)
 	uploadTypedSpec(t, previous, issue.Key, typedNodesMarkdown(issue.Key, transportAsk, true))
-	settled("the previous build's settlement of its write of the spec")
+	waitForSettlementOwed(t, builds.database, issue.PrimaryArtifactID, false)
 	var version int
 	if err := builds.database.Pool.QueryRow(ctx, `select max(number) from artifact_versions where artifact_id = $1::uuid`,
 		issue.PrimaryArtifactID).Scan(&version); err != nil {

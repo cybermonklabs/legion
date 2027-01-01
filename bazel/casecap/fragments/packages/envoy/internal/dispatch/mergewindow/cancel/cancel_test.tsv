@@ -1,5 +1,4 @@
 ["TestALeftWaitingEventIsHeldForItsWorker"]	60
-["TestAReleaseNotifiesTheChannelWithTheEventsRepository"]	60
 ["TestARenewalByAStaleOwnerIsRefused"]	60
 ["TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne"]	60
 ["TestAStoppingWorkerReleasesTheEventsItLeftWaiting"]	60

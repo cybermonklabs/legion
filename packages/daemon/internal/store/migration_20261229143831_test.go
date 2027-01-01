@@ -33,12 +33,12 @@ func TestTheKeptForgottenMigrationAndItsWayBackDropTheCompletenessMarksAlone(t *
 		}
 	}
 	write := `insert into processed_events (source, event_id) values ('kept-told', 'catch-up'), ('kept-forgotten', 'catch-up LEGION-1 ref'),
-		('kept-forgotten-recorded', 'catch-up') on conflict do nothing`
+		('kept-unread', 'catch-up'), ('kept-forgotten-recorded', 'catch-up') on conflict do nothing`
 	execAll(t, st, write)
 	if applied := migrateThrough(t, st, keptForgottenVersion); applied != 1 {
 		t.Fatalf("the migration up applied %d migrations, want one", applied)
 	}
-	marks("after the migration", "kept-forgotten", "kept-told")
+	marks("after the migration", "kept-forgotten", "kept-told", "kept-unread")
 	execAll(t, st, write)
 	block := wayBackOf(t, keptForgottenVersion, "the release before the daemon records what it forgets")
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, tree_generation)
@@ -68,7 +68,7 @@ func TestTheKeptForgottenMigrationAndItsWayBackDropTheCompletenessMarksAlone(t *
 		if err := runWayBack(t, st, block); err == nil || !strings.Contains(err.Error(), "criteria of LEGION-1") || !strings.Contains(err.Error(), "registered on the root") {
 			t.Fatalf("the way back over an approval of an earlier run %s ended with %v, want a refusal that names criteria of LEGION-1 and what ends it", lost.name, err)
 		}
-		marks("after the refusal over an approval "+lost.name, "kept-forgotten", "kept-forgotten-recorded", "kept-told")
+		marks("after the refusal over an approval "+lost.name, "kept-forgotten", "kept-forgotten-recorded", "kept-told", "kept-unread")
 		if applied := migrateThrough(t, st, keptForgottenVersion); applied != 0 {
 			t.Fatalf("the migration ran again %d times after a refusal, want none: its version stands", applied)
 		}
@@ -96,7 +96,7 @@ func TestTheKeptForgottenMigrationAndItsWayBackDropTheCompletenessMarksAlone(t *
 		if err := runWayBack(t, st, block); err == nil || !strings.Contains(err.Error(), names) || !strings.Contains(err.Error(), ends) {
 			t.Fatalf("the way back over %s ended with %v, want a refusal that names %q and %q", over, err, names, ends)
 		}
-		marks("after the refusal over "+over, "kept-forgotten", "kept-forgotten-recorded", "kept-told")
+		marks("after the refusal over "+over, "kept-forgotten", "kept-forgotten-recorded", "kept-told", "kept-unread")
 		kept("after the refusal over "+over, "LEGION-1 decisions, LEGION-2 criteria")
 		if after := owed(); !slices.Equal(after, before) {
 			t.Fatalf("the records of what a run owed after the refusal over %s are %q, want them as they were, %q", over, after, before)
@@ -132,7 +132,7 @@ func TestTheKeptForgottenMigrationAndItsWayBackDropTheCompletenessMarksAlone(t *
 	if err := runWayBack(t, st, strings.ReplaceAll(block, "<PROJECT>", "LEGION")); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}
-	marks("after the way back", "kept-forgotten", "kept-told")
+	marks("after the way back", "kept-forgotten", "kept-told", "kept-unread")
 	kept("after the way back", "LEGION-2 criteria")
 	if after := owed(); len(before) != 10 || !slices.Equal(after, before) {
 		t.Fatalf("the records of what a run owed after the way back are %q, want the 10 from before it, %q", after, before)

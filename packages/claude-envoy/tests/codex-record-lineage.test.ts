@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover"
@@ -222,6 +222,25 @@ test("a fork takes mail although the first row of the rollout behind it is broke
   expect(await run.fates(cards)).toEqual({ inherited: "done", unseen: "queued" })
 })
 
+test("a fork takes mail although the rollout behind it names a history that nothing can go on from", async () => {
+  const run = open(FORK)
+  const cards = {
+    inherited: run.mail("evt-inherited", "shown to the source before the fork"),
+    unseen: run.mail("evt-unseen", "never shown"),
+  }
+  const source = run.rollout({
+    thread: THREAD,
+    made: 1,
+    base: { thread_id: "no thread", end_ordinal_exclusive: 0, end_byte_offset: 0 },
+  })
+  source.append(...inputRows(run.card(cards.inherited)))
+  await run.start(run.rollout({ made: 2, base: source.here(), forkedFrom: THREAD }))
+  expect(run.takesNoMail()).toBe(false)
+  expect(await run.fates(cards)).toEqual({ inherited: "done", unseen: "queued" })
+  const rollout = realpathSync(source.path)
+  expect(run.logs(`the start of the Codex rollout ${rollout} is damaged`)).toBe(true)
+})
+
 type Conversation = ReturnType<typeof open>
 
 async function handed(
@@ -283,7 +302,7 @@ const LEFT_BEHIND: Readonly<
 }
 
 test.each(Object.keys(LEFT_BEHIND))(
-  "a card still reaches Codex once its rollout is deleted, but the lost file's row answers nothing, with %s",
+  "each card still reaches Codex once its rollout is deleted, but the lost file's rows answer nothing, with %s",
   async (left) => {
     const run = open(THREAD)
     const journal = run.rollout({ made: 1 })
@@ -297,11 +316,44 @@ test.each(Object.keys(LEFT_BEHIND))(
 
     const { answers, rows } = await handed(run, run.mail("evt-after", "shown after the deletion"))
     journal.append(...rows)
+    await run.until("the lost file's row to be refused", run.waitsForRecords)
     await span(1_000, "an answer that must not come leaves no later fact to wait for")
     expect(answers()).not.toContain("done")
     expect(run.queuedRuns()).toBe(2)
+
+    run.send(run.mail("evt-next", "sent after a row that nothing confirms"))
+    expect((await run.nextRun()).message).toContain("sent after a row that nothing confirms")
   },
 )
+
+test("a card whose rollout is moved away and back is answered once it is back, the next one goes on meanwhile, and neither shows twice", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  const cards = {
+    moved: run.mail("evt-moved", "shown while the rollout is away"),
+    behind: run.mail("evt-behind", "sent while the rollout is away"),
+  }
+  const sessions = join(run.home, "sessions")
+  const away = join(run.root, "sessions-away")
+  const moved = await handed(run, cards.moved)
+  renameSync(sessions, away)
+  journal.append(...moved.rows)
+  await run.until("the moved file's row to be refused", run.waitsForRecords)
+
+  const behind = run.send(cards.behind)
+  const queued = await run.nextRun()
+  queued.end()
+  journal.append(...inputRows(queued.message, queued.clientId))
+  expect([...moved.answers(), ...behind.answers()]).not.toContain("done")
+
+  renameSync(away, sessions)
+  await run.until("the moved card's answer", () => moved.answers().includes("done"))
+  await run.until("the next card's answer", () => behind.answers().includes("done"))
+  expect(await run.fates(cards)).toEqual({ moved: "done", behind: "done" })
+  expect(run.queuedRuns()).toBe(2)
+  expect(run.completions()).toHaveLength(2)
+})
 
 const OWN_DAMAGE: Readonly<Record<string, (path: string, whole: Buffer) => void>> = {
   "is missing": (path) => rmSync(path),

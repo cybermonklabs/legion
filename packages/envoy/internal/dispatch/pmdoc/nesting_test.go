@@ -178,7 +178,7 @@ func blockMarkdownReaders() []callerReader {
 		{name: "document", parse: Parse},
 		{name: "upload", parse: func(markdown string) (*Node, error) { return ParseForWrite(markdown, nil) }},
 		{name: "fragment", parse: func(markdown string) (*Node, error) {
-			return ParseFragment(markdown, true, NewWriteBudget())
+			return ParseFragmentHolding(markdown, true, NewWriteBudget(), nil)
 		}},
 	}
 }
