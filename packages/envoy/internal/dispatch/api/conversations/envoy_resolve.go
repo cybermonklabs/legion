@@ -89,7 +89,7 @@ type DeliveryTarget struct {
 	redirect                       *handoffRedirect[DeliveryTarget]
 	// reachHeld marks a resolveError the writer rule of a Legion role gave: the writer may not
 	// reach the role's project, or a read that rule needs did not answer. Nothing of the post goes
-	// to the role, whichever path sends it (prepareDeliveryAudience).
+	// to the role, whichever path sends it (PrepareDeliveryAudience).
 	reachHeld bool
 }
 

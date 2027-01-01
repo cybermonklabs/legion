@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -97,7 +98,10 @@ func TestAPinnedRoleMessageRetryRechecksTheWritersAccess(t *testing.T) {
 
 // TestAPinnedRoleMentionRetryRechecksTheWritersAccess has the relay try attempt 1 again, the attempt
 // that names the role's holder, and then has the writer Retry: a person's Retry of a mention opens a
-// new attempt that names no session, which asks the writer rule as a first send does.
+// new attempt that names no session, which asks the writer rule as a first send does. The restore of
+// attempt 1 leaves its intent tried with no cause, which reads as a try that began and was never
+// recorded, so the attempt keeps that the mention may have arrived (rolesend.EarlierCause), with the
+// writer rule's refusal as its resolve error.
 func TestAPinnedRoleMentionRetryRechecksTheWritersAccess(t *testing.T) {
 	t.Parallel()
 	rig := newPinnedRoleRetryRig(t)
@@ -139,8 +143,11 @@ func TestAPinnedRoleMentionRetryRechecksTheWritersAccess(t *testing.T) {
 	rig.listCarolOnPriv(t, false)
 	before, roleReads = rig.sends(), rig.front.Reads.Load()
 	attempt := retry(revoked)
-	if attempt.State != model.DeliveryStateFailed || attempt.EnvelopeID != nil || core.DerefForTest(attempt.Error) != listenerwire.NoRoleHolderError(pinnedRetryRole) {
-		t.Errorf("retry after access removal = %#v, want an ordinary no-holder failure without an envelope", attempt)
+	if attempt.State != model.DeliveryStateFailed || attempt.EnvelopeID != nil ||
+		core.DerefForTest(attempt.ResolveError) != listenerwire.NoRoleHolderError(pinnedRetryRole) ||
+		core.DerefForTest(attempt.Error) != rolesend.UnconfirmedCause {
+		t.Errorf("retry after access removal = %#v with the failure %q and the resolve error %q, want it failed without an envelope, refused by the writer rule and keeping that the earlier try may have arrived",
+			attempt, core.DerefForTest(attempt.Error), core.DerefForTest(attempt.ResolveError))
 	}
 	if rig.sends() != before || rig.front.Reads.Load() != roleReads {
 		t.Errorf("retry after access removal made %d sends and %d role reads, want none", rig.sends()-before, rig.front.Reads.Load()-roleReads)

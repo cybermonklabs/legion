@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -126,7 +127,7 @@ func (s *Server) DecisionBlockChecks(
 	})
 	checks := make([]displaymodel.DecisionBlockCheck, len(blocks))
 	var overflow []relatedCheckRecord
-	var running sync.WaitGroup
+	var running duty.Work
 	for index, block := range blocks {
 		source := suggestionSource{kind: "decision_block", blockID: block.ID, actor: actor}
 		if artifact.IssueKey != nil {
@@ -217,7 +218,7 @@ func (s *Server) startRelatedEmbedding(ctx context.Context, text string) *relate
 	clk := s.Clock()
 	embedCtx, stop := context.WithCancel(ctx)
 	embedding := &relatedEmbedding{done: make(chan struct{}), stop: stop}
-	s.GoReadWorker(func() {
+	if !s.GoReadWorker(func() {
 		defer close(embedding.done)
 		slot := relatedMeaningSlot{slots: s.MeaningSearchSlots()}
 		defer slot.release()
@@ -227,7 +228,10 @@ func (s *Server) startRelatedEmbedding(ctx context.Context, text string) *relate
 		embedding.mark(&embedding.called, clk.Now())
 		embedding.vector, embedding.err = s.embedQuery(embedCtx, text)
 		embedding.mark(&embedding.answered, clk.Now())
-	})
+	}) {
+		embedding.err = ErrShuttingDown
+		close(embedding.done)
+	}
 	return embedding
 }
 
@@ -406,7 +410,7 @@ func (s *Server) RunRelatedCheck(
 	stagesStarted := clk.Now()
 	pick := &relatedPick{ready: make(chan struct{}), matched: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
-	s.GoReadWorker(func() {
+	if !s.GoReadWorker(func() {
 		var stage relatedStage
 		if stage.err = s.DrainSearchItemsBeforeSearch(keywordCtx); stage.err != nil {
 			pick.chose(relatedTerms{}, stage.err)
@@ -415,7 +419,10 @@ func (s *Server) RunRelatedCheck(
 		}
 		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
-	})
+	}) {
+		pick.chose(relatedTerms{}, ErrShuttingDown)
+		keyword <- relatedStage{err: ErrShuttingDown}
+	}
 
 	meaningAllowance := min(cmp.Or(s.MeaningBound, relatedMeaningAllowance), allowance)
 	defer input.embedding.end()
@@ -454,11 +461,14 @@ func (s *Server) RunRelatedCheck(
 			crossRead = read
 		}
 		meaning = make(chan relatedStage, 1)
-		s.GoReadWorker(func() {
+		if !s.GoReadWorker(func() {
 			stage := s.RelatedMeaningStage(meaningRead, crossRead, project, input.Text, input.embedding, viewer, pick, excluded, input.Trees)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
-		})
+		}) {
+			meaning = nil
+			reason = RelatedReasonMeaningFailed
+		}
 	}
 
 	select {
@@ -605,7 +615,7 @@ func (s *Server) RelatedMeaningStage(
 	if crossRead != nil {
 		cross = make(chan []displaymodel.SearchResult, 1)
 		leg = &crossProjectLeg{started: s.Clock().Now()}
-		s.GoReadWorker(func() {
+		if !s.GoReadWorker(func() {
 			results, err := s.RelatedOtherProjects(crossRead, vector, project, s.Deps.Embedder.Identity(), viewer, leg)
 			leg.took = s.Clock().Now().Sub(leg.started)
 			if err != nil {
@@ -614,7 +624,10 @@ func (s *Server) RelatedMeaningStage(
 					"reason", crossProjectDropWords[leg.reason], "error", err)
 			}
 			cross <- results
-		})
+		}) {
+			leg.reason = CrossProjectReadFailed
+			cross <- nil
+		}
 	}
 	select {
 	case <-pick.matched:
@@ -1121,14 +1134,17 @@ func (s *Server) retryRecord(request context.Context, err error, write func(cont
 		s.Log().Warn(message+": too many records are already being retried", logged(err)...)
 		return
 	}
-	s.Detached.Go(func() {
+	if !s.Detached.Go(func() {
 		defer s.RelatedRecordRetrying.Add(-1)
 		ctx, cancel := s.Clock().WithTimeout(store.WithFenceStep(s.Lifetime, store.FenceStepOf(request)), RelatedRecordRetryTimeout)
 		defer cancel()
 		if err := write(ctx); err != nil {
 			s.Log().Warn(message, logged(err)...)
 		}
-	})
+	}) {
+		s.RelatedRecordRetrying.Add(-1)
+		s.Log().Warn(message, logged(err)...)
+	}
 }
 
 // ExecRecord runs one statement that records what a request did, in a transaction of its own

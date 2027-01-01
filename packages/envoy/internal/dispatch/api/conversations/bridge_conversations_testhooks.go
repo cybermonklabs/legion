@@ -84,7 +84,7 @@ func NewPressTimeForTest(f PressTimeFieldsForTest) *PressTime {
 }
 
 func NewResolvedDeliveryForTest(f ResolvedDeliveryFieldsForTest) *ResolvedDelivery {
-	return &ResolvedDelivery{body: f.Body, frame: f.Frame, idempotencyKey: f.IdempotencyKey, post: f.Post, route: f.Route, target: f.Target, wanted: f.Wanted}
+	return &ResolvedDelivery{body: f.Body, frame: f.Frame, idempotencyKey: f.IdempotencyKey, post: f.Post, route: f.Route, target: f.Target, throughRoleService: f.ThroughRoleService, wanted: f.Wanted}
 }
 
 var OpenCommentDeliveryAttemptForTest = openCommentDeliveryAttempt
@@ -114,13 +114,14 @@ type RecordedCopyForTest struct {
 func ResolvedDeliveryConnectedOnlyForTest(v *ResolvedDelivery) *bool { return &v.connectedOnly }
 
 type ResolvedDeliveryFieldsForTest struct {
-	Body           string
-	Frame          []byte
-	IdempotencyKey string
-	Post           listenerwire.DispatchPost
-	Route          string
-	Target         ResolvedMention
-	Wanted         contracts.ExpectsReply
+	Body               string
+	Frame              []byte
+	IdempotencyKey     string
+	Post               listenerwire.DispatchPost
+	Route              string
+	Target             ResolvedMention
+	ThroughRoleService bool
+	Wanted             contracts.ExpectsReply
 }
 
 func ResolvedDeliveryFrameForTest(v *ResolvedDelivery) *[]byte { return &v.frame }

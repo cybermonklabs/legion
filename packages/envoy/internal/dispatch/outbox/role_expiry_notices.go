@@ -403,6 +403,7 @@ type keptDeliveryAttempts struct {
 type settledAttempt struct {
 	attempt   int
 	createdAt time.Time
+	failure   string
 	receipt   model.Event
 }
 
@@ -411,6 +412,14 @@ func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.Di
 		return keptCommentAttempts(ctx, tx, post, target)
 	}
 	return keptMessageAttempts(ctx, tx, post, target)
+}
+
+// lostAnswerCauseSQL is the cause that the intent of the attempt in row d keeps of a try that may have
+// arrived, one of causes, and null where it keeps none.
+func lostAnswerCauseSQL(kind, post, target, causes string) string {
+	return `(select i.last_error from delivery_intents i
+		where i.post_kind = ` + kind + ` and i.post_id = ` + post + ` and i.target = ` + target + `
+		  and i.attempt = d.attempt and i.last_error = any(` + causes + `))`
 }
 
 func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
@@ -432,20 +441,20 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 		owner:        owner,
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
-				update comment_deliveries
-				set state = 'failed', error = $4, `+model.KeptExpiryMoveSQL+`
+				update comment_deliveries d
+				set state = 'failed', error = coalesce(`+lostAnswerCauseSQL("$5", "d.comment_id", "d.target", "$6")+`, $4), `+model.KeptExpiryMoveSQL+`
 				where comment_id = $1 and target = $2 and envelope_id = $3 and state = 'queued' and session_id is null and reply_id is null
-				returning attempt, delivery, duplicate
-			`, post.ID, target, envelopeID, failure)
+				returning attempt, delivery, duplicate, error
+			`, post.ID, target, envelopeID, failure, model.IntentPostComment, rolesend.PossiblyDeliveredCauses)
 			if err != nil {
 				return nil, err
 			}
 			return pgx.CollectRows(rows, func(row pgx.CollectableRow) (settledAttempt, error) {
 				payload := model.CommentDeliveryEventPayload{
-					CommentID: post.ID, AskID: askID, Target: target, State: model.DeliveryStateFailed, Error: failure,
+					CommentID: post.ID, AskID: askID, Target: target, State: model.DeliveryStateFailed,
 				}
-				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate)
-				return settledAttempt{attempt: payload.Attempt, receipt: model.CommentDeliveryEvent.New(owner, graphWriter, payload)}, err
+				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate, &payload.Error)
+				return settledAttempt{attempt: payload.Attempt, failure: payload.Error, receipt: model.CommentDeliveryEvent.New(owner, graphWriter, payload)}, err
 			})
 		},
 		deliver: func(ctx context.Context, tx pgx.Tx, envelopeID, session string) ([]settledAttempt, error) {
@@ -501,20 +510,20 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 		owner: owner,
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
-				update message_deliveries
-				set state = 'failed', error = $3, `+model.KeptExpiryMoveSQL+`
+				update message_deliveries d
+				set state = 'failed', error = coalesce(`+lostAnswerCauseSQL("$4", "d.message_id", "$5", "$6")+`, $3), `+model.KeptExpiryMoveSQL+`
 				where message_id = $1 and envelope_id = $2 and state = 'queued' and session_id = '' and reply_id is null
-				returning attempt, delivery, duplicate
-			`, post.ID, envelopeID, failure)
+				returning attempt, delivery, duplicate, error
+			`, post.ID, envelopeID, failure, model.IntentPostMessage, target, rolesend.PossiblyDeliveredCauses)
 			if err != nil {
 				return nil, err
 			}
 			return pgx.CollectRows(rows, func(row pgx.CollectableRow) (settledAttempt, error) {
 				payload := model.MessageDeliveryEventPayload{
-					MessageID: post.ID, Target: target, State: model.DeliveryStateFailed, Error: failure,
+					MessageID: post.ID, Target: target, State: model.DeliveryStateFailed,
 				}
-				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate)
-				return settledAttempt{attempt: payload.Attempt, receipt: model.MessageDeliveryEvent.New(owner, graphWriter, payload)}, err
+				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate, &payload.Error)
+				return settledAttempt{attempt: payload.Attempt, failure: payload.Error, receipt: model.MessageDeliveryEvent.New(owner, graphWriter, payload)}, err
 			})
 		},
 		deliver: func(ctx context.Context, tx pgx.Tx, envelopeID, session string) ([]settledAttempt, error) {
@@ -589,8 +598,9 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	if err != nil {
 		return holderWrite{}, false, err
 	}
-	ended := rolesend.End{Role: notice.Role, Known: rolesend.TellKeptEnd(end.ForwardUnconfirmed, end.Cause), Post: post}
+	ended, kept := rolesend.End{Role: notice.Role, Post: post}, ""
 	for _, one := range settled {
+		kept = cmp.Or(kept, rolesend.LastingCause(one.failure))
 		appended, err := deps.Broker.Append(ctx, tx, one.receipt)
 		if err != nil {
 			return holderWrite{}, false, fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", one.receipt.Type, post.Kind, post.ID, one.attempt, err)
@@ -599,6 +609,7 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 		ended.Attempts = append(ended.Attempts, one.attempt)
 	}
 	if len(settled) != 0 {
+		ended.Known = rolesend.TellKeptEnd(kept, end.ForwardUnconfirmed, end.Cause)
 		if written.commitComment, err = deps.Undelivered.Queue(ctx, tx, ended); err != nil {
 			return holderWrite{}, false, err
 		}
@@ -753,14 +764,15 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 	keptAt, droppedAt := time.UnixMilli(notice.KeptAt).UTC(), time.UnixMilli(notice.DroppedAt).UTC()
 	attempts := slog.Group("expiry", "event_id", eventID, "role", notice.Role, "notice_attempt", notice.Attempt,
 		"copy_sequence", notice.Sequence, "dedupe_key", notice.DedupeKey)
-	var repeat, ended, over bool
+	var repeat, ended, over, triedInVain bool
 	var attempt int
 	if err := tx.QueryRow(ctx, `
 		select coalesce(bool_or(copy_sequence = $3), false), coalesce(bool_or(outcome = $4), false),
-		       coalesce(bool_or(outcome = any($5) and dedupe_key = $6), false), coalesce(max(keep_attempt), 0) + 1
+		       coalesce(bool_or(outcome = any($5) and dedupe_key = $6), false), coalesce(max(keep_attempt), 0) + 1,
+		       (select `+failedTrySQL+` from (values ($1::bigint, $2::text)) c(event_id, role))
 		from outbox_role_copy_expiries where event_id = $1 and role = $2
 	`, eventID, notice.Role, int64(notice.Sequence), expiryUndelivered, []string{expiryForwarded, expirySkipped}, notice.DedupeKey).
-		Scan(&repeat, &ended, &over, &attempt); err != nil {
+		Scan(&repeat, &ended, &over, &attempt, &triedInVain); err != nil {
 		return nil, err
 	}
 	if repeat {
@@ -798,6 +810,8 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 	known := rolesend.Account{Arrival: rolesend.NotDelivered, Why: undeliveredAfterEveryKeep, Own: true}
 	if notice.ForwardUnconfirmed {
 		known = rolesend.Account{Arrival: rolesend.MayHaveArrived, Why: undeliveredLastKeepUnproven, Own: true}
+	} else if cause := deps.earlierTryCause(triedInVain); cause != "" {
+		known = known.AfterLostTry(cause)
 	}
 	return endRoleDelivery(ctx, deps, tx, undeliveredCopy{eventID: eventID, role: notice.Role, keeps: attempt, known: known})
 }

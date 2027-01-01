@@ -1087,8 +1087,8 @@ delivery mode; `key_conflict`, where the hub already stores a message for anothe
 the copy's id; or `too_large`, where the copy with the header that names where it was first
 published does not fit the bus. The attempt's error says which, and a notice with no cause, from
 a listener of an earlier release, reads as the end of the hour. When the notice says
-`forward_unconfirmed`, the
-attempt's error says the holder may already have the message, and the targeted message's card
+`forward_unconfirmed`, or an earlier try of the attempt got no answer, the
+attempt's error says that a session may already have the message, and the targeted message's card
 warns beside its Retry that sending it in a different mode delivers it again. A notice that
 reaches Dispatch before it has recorded the attempt settles it all the same: Dispatch records the
 forward of the copy (`kept_delivery_forwards`) or its end and its cause
@@ -1104,6 +1104,7 @@ instead. If the third keep also ends with no session taking it, Dispatch stops a
 comment that says so, at once. The comment names the event and the role, says when Dispatch first
 kept the event, when it stopped and why, and what to do. Where Envoy did not confirm whether the
 last copy arrived, the comment says that Dispatch does not know whether the event reached the role.
+With `DISPATCH_ROLE_DELIVERY=service` it says so too where an earlier try of the event failed.
 It is on the event's issue, or on the issue of the document the event is about, or on the project
 document. An event whose project document is deleted gets no comment, only a line in the server's
 log. Dispatch writes the comment itself, so the comment notifies no route and is not sent to the

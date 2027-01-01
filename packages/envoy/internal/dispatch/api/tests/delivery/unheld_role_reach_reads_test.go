@@ -40,10 +40,10 @@ func TestAReadTheRoleReachNeedsThatFailsIsRetriedAndNeverRefuses(t *testing.T) {
 	unread.Pool.Close()
 	brokenDeps := deps
 	brokenDeps.Store = unread
-	brokenDeps.RoleSender = &toldRoleSender{}
+	brokenDeps.RoleSender, brokenDeps.RolesAtService = &toldRoleSender{}, true
 	broken := testserver.DirectServer(brokenDeps)
 	asking := deps
-	asking.RoleSender = &toldRoleSender{}
+	asking.RoleSender, asking.RolesAtService = &toldRoleSender{}, true
 	reading := testserver.DirectServer(asking)
 
 	writer := *conversations.NewPostWriterForTest(conversations.PostWriterFieldsForTest{Author: model.Actor{Kind: "user", ID: apitest.RestrictedCarol}})
@@ -75,7 +75,7 @@ func TestAReadTheRoleReachNeedsThatFailsIsRetriedAndNeverRefuses(t *testing.T) {
 				t.Errorf("a later pass retries %q: %v, want %v", held.ResolveError, retried, row.retried)
 			}
 			audience := conversations.NewResolvedDeliveryForTest(conversations.ResolvedDeliveryFieldsForTest{
-				Target: held, Route: "role:" + privateReachRole,
+				Target: held, Route: "role:" + privateReachRole, ThroughRoleService: true,
 				Post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "m-reach"},
 			})
 			*conversations.ResolvedDeliveryProjectForTest(audience) = apitest.PrivateTestProject
@@ -164,7 +164,7 @@ func TestAPostTheWriterRuleRefusesDoesNotReachTheRoleService(t *testing.T) {
 	listener := apitest.NewStoppedAgentListener(t)
 	listener.NotAnswering.Store(true)
 	sender := &toldRoleSender{}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, RoleSender: sender})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, RoleSender: sender, RolesAtService: true})
 	apitest.SeedRestrictedCarol(t, handler, database, deps)
 	refused := listenerwire.NoRoleHolderError(privateReachRole)
 	sender.tell(rolesend.Answer{Outcome: rolesend.Stored}, rolesend.Answer{Outcome: rolesend.Stored})
@@ -203,7 +203,7 @@ func TestAPostTheWriterRuleRefusesDoesNotReachTheRoleService(t *testing.T) {
 func TestAPostTheWriterRuleRefusesDoesNotReachTheRoleServiceWithNoListener(t *testing.T) {
 	t.Parallel()
 	sender := &toldRoleSender{}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{RoleSender: sender})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{RoleSender: sender, RolesAtService: true})
 	apitest.SeedRestrictedCarol(t, handler, database, deps)
 	refused := listenerwire.NoRoleHolderError(privateReachRole)
 	sender.tell(rolesend.Answer{Outcome: rolesend.Stored}, rolesend.Answer{Outcome: rolesend.Stored})

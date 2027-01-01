@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -176,6 +177,7 @@ func announcements(t *testing.T, database *store.Store, project string) func(wha
 	if _, err := listener.Exec(t.Context(), "listen "+StateChannel); err != nil {
 		t.Fatalf("listen on %s: %v", StateChannel, err)
 	}
+	var last int64
 	return func(what string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -184,8 +186,13 @@ func announcements(t *testing.T, database *store.Store, project string) func(wha
 		if err != nil {
 			t.Fatalf("%s: no announcement on %s within 10s (%v): an open board would never hear it", what, StateChannel, err)
 		}
-		if notification.Payload != project {
-			t.Errorf("%s: announced %q, want the project %s", what, notification.Payload, project)
+		number, err := strconv.ParseInt(notification.Payload, 10, 64)
+		if err != nil || number <= last {
+			t.Errorf("%s: announced %q, want the number of a new row, above %d", what, notification.Payload, last)
+		}
+		last = number
+		if projects, every, err := ProjectsOfSignals(ctx, database.Pool, []string{notification.Payload}); err != nil || every || !slices.Equal(projects, []string{project}) {
+			t.Errorf("%s: the announced number %q stands for %v, every project %t (%v), want the project %s alone", what, notification.Payload, projects, every, err, project)
 		}
 	}
 }
@@ -820,7 +827,7 @@ func TestPruneReadsKeepsTheNewestReadOfEachReader(t *testing.T) {
 		{kind: readKindEvents, projects: []string{"INFRA", "VAULT"}, stays: true},
 	} {
 		at := time.Now().UTC().Add(-ReadRetention - time.Duration(20-index)*time.Hour).Truncate(time.Microsecond)
-		if _, err := database.Pool.Exec(t.Context(), insertRead, "LINUX", at, true, nil, 512, read.kind, nil, read.projects); err != nil {
+		if _, err := database.Pool.Exec(t.Context(), insertRead, "LINUX", at, true, nil, 512, read.kind, nil, read.projects, StateChannel); err != nil {
 			t.Fatalf("record read %d: %v", index, err)
 		}
 		if read.stays {
