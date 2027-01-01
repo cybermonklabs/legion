@@ -2876,7 +2876,26 @@ Without it, Pulumi waits until every server has the new pod template, and the de
 With it, a deploy passes before the servers have restarted, so take both out together when the hold ends.
 [`AccountGate`](#the-comparison-in-a-deploy) still makes the deploy wait for each server that nothing holds, ten minutes at most.
 
+**Taking a roll back while a server is not ready.** This is for a roll that has not finished, where one server is not ready and another one already has the new file or login level.
+Kubernetes 1.36 restarts the server with the highest number first, also where that one is healthy and another is not.
+Then two of three servers can be down.
+So set the partition to the number of servers in the apply that takes the roll back, and the StatefulSet restarts none by itself.
+Where the hub has [`AccountGate`](#the-comparison-in-a-deploy), give its `rollPartition` the same number.
+Then restart the servers by hand:
+
+1. Delete the pod of the server that is not ready.
+   Go on once it is ready and has the earlier file or level.
+   It gets them because the roll has not finished: after a finished roll, a pod below the partition comes back with the new ones.
+
+2. Delete the pod of each other server that still has the new file or level, one at a time, and each once the others are ready.
+   Do not restart one by another deploy with a lower partition, since that also restarts each server with a higher number.
+
+3. Take the partition, `rollPartition` and `pulumi.com/skipAwait` out together.
+
+Where every server is ready, or no other server has the new file or level, the StatefulSet may restart the servers by itself.
+
 **Going back.** Apply the earlier configuration.
+Where a server is not ready, first read "Taking a roll back while a server is not ready", above.
 The earlier text has the earlier name, and the component takes over the ConfigMap that still has it, or makes it again.
 A server that still runs that file does not restart.
 To go back to a file without a step, unset `accountLayout` and `dropSharedAuthConf` in one deploy.
@@ -2898,7 +2917,7 @@ A deploy whose `partition` differs from the one in Pulumi's record needs no refr
 
 A server that never got ready on the later file goes back the same way.
 In a held roll it stays on that file, also when its container restarts, while its number is below the partition.
-Lower the partition to its number, and the StatefulSet replaces its pod.
+Where no server with a higher number has the later file, lower the partition to its number, and the StatefulSet replaces its pod.
 If Kubernetes leaves that pod in place, delete it: the next one starts with the earlier file.
 
 **Old ConfigMaps stay.** Nothing deletes a `<name>-config-<hash>`, because a server that needs it could not start.
@@ -3037,7 +3056,8 @@ Take a step down from level 6 only while no fan-out service runs, since a client
 From level 3 to 2 it passes, since both deny the same subjects.
 From level 3 or 2 to 1 it fails once the hub holds `envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes` or `envoy_role_groups`, the four stores whose keys level 2 denies and level 1 does not.
 Where the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply.
-Where a roll is held, take the partition and `pulumi.com/skipAwait` out in this same apply.
+Where a server is not ready and another one has the higher level, follow "Taking a roll back while a server is not ready" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart).
+Otherwise, where a roll is held, take the partition and `pulumi.com/skipAwait` out in this same apply.
 Do not end the hold before it: that restarts the last server at the higher level, and a fault of the auth service at that level then locks out every new sign-in.
 Wait until each server from the old partition on is ready and reports the lower level.
 A server below it still reports the higher level if it restarted by itself during the hold.
@@ -3059,6 +3079,7 @@ Until no server reports the level, move no auth service to a release that does n
    Where every server reports the level, this way is closed.
 
 2. Take `loginLevel` out, leave the partition as it is, and apply.
+   Where a server is not ready and another one has the level, set the partition as "Taking a roll back while a server is not ready" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart) says, and follow that in place of the steps below.
    Do not set `loginLevel` to 0: a server without a level refuses that file until it restarts.
    If you did, take the line out now: such a server accepts the file without it at once.
 
