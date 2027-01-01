@@ -826,8 +826,9 @@ func routes() []apiRoute {
 		// leaves out is one the set does not hold from then on. A set whose as_of is not after the
 		// held one is 409 GROUPS_OUTDATED, whose held_as_of is the held set's as_of, and writes
 		// nothing; one more than a minute past the broker's clock is 400 GROUPS_AS_OF_AHEAD; a group
-		// the body names twice, in one spelling or two, is 400 GROUP_NAMED_TWICE; a body past 8 MiB
-		// is 413 REQUEST_TOO_LARGE. No admission check reads the set yet: every group a secret, a
+		// the body names twice, in one spelling or two, is 400 GROUP_NAMED_TWICE; a body that gives
+		// as_of or groups twice, or any other key, is 400 GROUPS_BODY; a body past 8 MiB is 413
+		// REQUEST_TOO_LARGE. No admission check reads the set yet: every group a secret, a
 		// requesters entry or a roster names is still read from Google Workspace (groups.Reader).
 		// Answers {"revision", "changed"}. It is the one route setsGroups reaches.
 		{http.MethodPut, "/v1/groups", accountAuth(setsGroups, (*server).replaceGroups)},

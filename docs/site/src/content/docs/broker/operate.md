@@ -877,8 +877,11 @@ answers `200 {"revision", "changed"}`. It refuses a body with these codes, and w
 - `400 GROUPS_AS_OF_AHEAD`: `as_of` is more than a minute past the broker's clock.
 - `400 GROUP_NAMED_TWICE`: the body names one group twice, in the same spelling or in two
   spellings that differ only in case.
-- `400 GROUPS_BODY`, `400 GROUP_ADDRESS_INVALID` or `400 GROUP_MEMBERS_NULL`: the body has
-  another form.
+- `400 GROUPS_BODY`: the body is not one JSON object whose keys are `as_of` and `groups`, each
+  given once; a body that gives either of them twice gets this refusal, even where the two values
+  are the same.
+- `400 GROUP_ADDRESS_INVALID`: a group or a member is not an address.
+- `400 GROUP_MEMBERS_NULL`: a group's members are `null`; a group with no member is `[]`.
 - `413 REQUEST_TOO_LARGE`: the body is larger than 8 MiB.
 
 Each accepted write logs `group members set`. Only a `409` logs `group members refused`, with the
@@ -5175,20 +5178,22 @@ address answers on the pod alone), every five seconds with three failures before
 the `/livez` of `envoy-dispatch` and `envoy-listener`, which answer `204` reading nothing, this one
 reads the service's own heartbeat, which a decision that never ends stops.
 
-**More Postgres connections per pod than the pool's own, and one on a session-mode path.** The
-fan-out below listens on a connection of its own, held for as long as the process runs and outside
-whatever `pool_max_conns` sizes, since a `LISTEN` ends when a pooled connection is recycled. Count
-one extra connection per pod against the database's connection limit. A broker with
+**More Postgres connections per pod than the pool's own, and two on a session-mode path.** The
+fan-out below listens on a connection of its own, and so does each process's copy of the set of
+group members (`PUT /v1/groups`), which follows every write on the channel `broker_group_members`.
+Each is held for as long as the process runs and outside whatever `pool_max_conns` sizes, since a
+`LISTEN` ends when a pooled connection is recycled. Count two extra connections per pod against
+the database's connection limit. A broker with
 `BROKER_NATS_URLS` keeps more open: a pool for the sessions' mail paths and lists of projects
 (`BROKER_NATS_PATH_POOL_SIZE`, default 8), with `BROKER_NATS_HOLD_READ=true` one for the read
 of the writer hold (`BROKER_NATS_HOLD_POOL_SIZE`, default 2), and with `BROKER_NATS_SERVER_NAMES` one of
-3 for the ended pods and accounts and for the looks that cut connections. So count nine extra
+3 for the ended pods and accounts and for the looks that cut connections. So count ten extra
 connections per pod for it, two more with the hold and three more with the cut, and more where you raise
 the settings. With `BROKER_NATS_LOGIN_DATABASE_URL` these pools stand in that database, and
-the count here is one again. Give the broker a session-mode path to Postgres:
+the count here is two again. Give the broker a session-mode path to Postgres:
 a transaction pooler (pgbouncer in transaction mode, RDS Proxy) hands each transaction whichever
-backend is free and carries no long-lived `LISTEN`. A pod that cannot hold the connection still
-boots and still serves; its listener redials for as long as it runs. Every connection the broker
+backend is free and carries no long-lived `LISTEN`. A pod that cannot hold the two connections still
+boots and still serves; each listener redials for as long as the pod runs. Every connection the broker
 opens sends `default_transaction_isolation = 'read committed'` in its startup message, so a pooler on
 that path must pass that parameter: PgBouncer refuses a startup parameter it does not track unless
 `track_extra_parameters` names it, and a name in `ignore_startup_parameters` drops it, which leaves

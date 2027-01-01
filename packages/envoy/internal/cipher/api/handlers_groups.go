@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,12 +25,48 @@ const (
 	groupsAsOfAhead = time.Minute
 )
 
-// groupsBody is PUT /v1/groups' body: when the sync read the set, and every group's members. The
-// groups object is kept raw and read in body order (namedGroups), so a group the body names twice
-// is refused rather than dropped, as a decode into a map would drop all but the last.
+// groupsBody is PUT /v1/groups' body: when the sync read the set, and every group's members. It is
+// read in body order (readGroupsBody), and the groups object is kept raw and read in body order
+// too (namedGroups), so a key or a group the body gives twice is refused rather than dropped, as a
+// decode into a struct or a map would drop all but the last.
 type groupsBody struct {
-	AsOf   time.Time       `json:"as_of"`
-	Groups json.RawMessage `json:"groups"`
+	AsOf   time.Time
+	Groups json.RawMessage
+}
+
+// readGroupsBody reads one JSON object from decoder in body order: as_of and groups, each at most
+// once and spelt exactly so. An error is a value that is no such object, a key other than those
+// two, or one of them given twice.
+func readGroupsBody(decoder *json.Decoder) (groupsBody, error) {
+	var body groupsBody
+	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
+		return body, cmp.Or(err, errors.New("the body is no JSON object"))
+	}
+	seen := make(map[string]bool, 2)
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return body, err
+		}
+		key, _ := token.(string)
+		if seen[key] {
+			return body, fmt.Errorf("the body gives %q twice", key)
+		}
+		seen[key] = true
+		switch key {
+		case "as_of":
+			err = decoder.Decode(&body.AsOf)
+		case "groups":
+			err = decoder.Decode(&body.Groups)
+		default:
+			err = fmt.Errorf("the body gives %q, which is neither as_of nor groups", key)
+		}
+		if err != nil {
+			return body, err
+		}
+	}
+	_, err := decoder.Token()
+	return body, err
 }
 
 // namedGroup is one group a body names, spelt as the body spells it.
@@ -97,10 +134,8 @@ func (s *server) replaceGroups(w http.ResponseWriter, r *http.Request, caller st
 		writeError(w, http.StatusServiceUnavailable, "GROUPS_OFF", "this broker keeps no group members")
 		return
 	}
-	var body groupsBody
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxGroupsBodyBytes))
-	decoder.DisallowUnknownFields()
-	first := decoder.Decode(&body)
+	body, first := readGroupsBody(decoder)
 	trailing := io.EOF
 	if first == nil {
 		trailing = decoder.Decode(&json.RawMessage{})
@@ -122,7 +157,7 @@ func (s *server) replaceGroups(w http.ResponseWriter, r *http.Request, caller st
 	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "GROUPS_BODY", fmt.Sprintf(
-			`the body is one JSON object of at most %d bytes: {"as_of": the RFC 3339 time the set was read, "groups": {"<group address>": ["<member address>", ...], ...}}`, maxGroupsBodyBytes))
+			`the body is one JSON object of at most %d bytes that gives each of its two keys once: {"as_of": the RFC 3339 time the set was read, "groups": {"<group address>": ["<member address>", ...], ...}}`, maxGroupsBodyBytes))
 		return
 	}
 	if ahead := body.AsOf.Sub(time.Now()); ahead > groupsAsOfAhead {

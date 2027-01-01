@@ -1634,6 +1634,10 @@ func newGroupReader(cfg config.Config, iamURL string, own oauth2.TokenSource) *g
 	}
 }
 
+// groupSetStartReadFailed is the line followGroupSet logs at WARN when its first read of the
+// stored set fails.
+const groupSetStartReadFailed = "group members: the stored set could not be read at start; the listener reads it again"
+
 // followGroupSet is the set of group members a sync last told the broker (PUT /v1/groups), as this
 // process holds it: read from the store, kept following every process's write until serving ends
 // (groups.Directory.Listen), and its age exported as groups.AgeMetric, so the set's freshness can
@@ -1646,7 +1650,7 @@ func newGroupReader(cfg config.Config, iamURL string, own oauth2.TokenSource) *g
 func followGroupSet(serving context.Context, st *store.Store, registry *metrics.Registry) *groups.Directory {
 	set := &groups.Directory{Pool: st.Pool}
 	if err := set.Load(serving); err != nil {
-		slog.Warn("group members: the stored set could not be read at start; the listener reads it again", "error", err)
+		slog.Warn(groupSetStartReadFailed, "error", err)
 	}
 	set.NewAgeGauge(registry)
 	go set.Listen(serving, st.Listener)
