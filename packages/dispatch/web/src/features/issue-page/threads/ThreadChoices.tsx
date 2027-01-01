@@ -1,6 +1,7 @@
+import { Chip, CONTROL_WRAP, PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { Chip } from "../../../components/Chip";
+import { CONTROL } from "../../../components/control-names";
 import { pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 
@@ -18,12 +19,20 @@ export function ThreadChoices({
   readonly onChoose: (next: ThreadChoice) => void;
 }): ReactNode {
   return (
-    <div className="flex min-w-0 flex-wrap gap-2" data-thread-choices="">
-      {CHOICE_ORDER.map((one) => (
-        <Chip key={one} onClick={() => onChoose(one)} pageShape="pill" selected={one === choice}>
-          <span {...pageChrome}>{THREADS_WORDS.choices[one]}</span>
-        </Chip>
-      ))}
-    </div>
+    <PaletteScope name="page">
+      <div className={`${CONTROL_WRAP} min-w-0`} data-thread-choices="">
+        {CHOICE_ORDER.map((one) => (
+          <Chip
+            {...pageChrome}
+            data-control={CONTROL.chip}
+            key={one}
+            label={THREADS_WORDS.choices[one]}
+            onClick={() => onChoose(one)}
+            selected={one === choice}
+            size="page"
+          />
+        ))}
+      </div>
+    </PaletteScope>
   );
 }
