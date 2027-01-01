@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -46,10 +47,22 @@ const (
 	unusedID        = "93000000-0000-4000-8000-00000000000d"
 )
 
+const commentStampProbe = "TestEveryWriteThatChangesARowsKeysStampsItInComments"
+
+func commentStampMark(t *testing.T, phase string, since *time.Time) {
+	if t.Name() == commentStampProbe {
+		t.Logf("comment-stamp phase=%s ns=%d", phase, time.Since(*since).Nanoseconds())
+		*since = time.Now()
+	}
+}
+
 func seedStampSources(t *testing.T, database *Store) {
 	t.Helper()
+	started := time.Now()
 	seedContentProjects(t, database)
+	commentStampMark(t, "seed.projects", &started)
 	seedContentCatalog(t, database, stampedTables())
+	commentStampMark(t, "seed.catalog", &started)
 	changeRow(t, database, `do $$
 declare held record;
 begin
@@ -60,6 +73,7 @@ begin
 end $$;
 alter table comment_list_marks disable trigger comment_list_marks_guard;
 alter table comment_watermarks disable trigger comment_watermarks_guard`)
+	commentStampMark(t, "seed.allow_writes", &started)
 	for _, statement := range []string{
 		`update agent_sessions set seen_before = false`,
 		`update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by ctid limit 1)`,
@@ -68,6 +82,7 @@ alter table comment_watermarks disable trigger comment_watermarks_guard`)
 	} {
 		contentExec(t, database, statement)
 	}
+	commentStampMark(t, "seed.auxiliary_rows", &started)
 	const writer = `{"kind":"user","id":"dave"}`
 	const other = `{"kind":"user","id":"dave","project":"SEEDB"}`
 	for _, row := range []struct {
@@ -107,6 +122,7 @@ alter table comment_watermarks disable trigger comment_watermarks_guard`)
 	}
 	contentExec(t, database, `delete from going_requests where id = $1`, unusedID)
 	contentExec(t, database, `delete from search_coverage_issues where key = 'KEYCASE-2'`)
+	commentStampMark(t, "seed.clone_rows_and_remove_sources", &started)
 }
 
 func cloneStoredRow(t *testing.T, database *Store, table string, patch map[string]any) error {
@@ -285,6 +301,8 @@ type stampedRow struct{ keys, want, value, written string }
 
 func stampProblems(t *testing.T, database *Store, table string, everyColumn bool) (wrong, unmoved, putBack []string) {
 	t.Helper()
+	started := time.Now()
+	measure := t.Name() == commentStampProbe
 	ctx := t.Context()
 	metadata := rowSecurityMetadataOf(t, table)
 	protection, _ := rowSecurityStoredProtection(t, database, table)
@@ -334,7 +352,16 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 			states = append(states, pgx.Identifier{RowSecurityClasses[table].KeyColumn()}.Sanitize()+` = null, owner = 'session:catalog-session', parties = '{}'`)
 		}
 		moved, stood, replaced, failed, tried := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]int{}
+		commentStampMark(t, "checks.read_catalog", &started)
+		stateNumber := 0
 		for _, state := range states {
+			var stateStarted time.Time
+			if measure {
+				stateNumber++
+				stateStarted = time.Now()
+			}
+			var attemptTime, updateTime, keyReadTime time.Duration
+			var attempts, keyReads int
 			err := pgx.BeginFunc(ctx, tx, func(formed pgx.Tx) error {
 				if state != "" {
 					for step := range strings.SplitSeq(state, " then ") {
@@ -381,12 +408,31 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 						return err
 					}
 					for _, value := range written {
+						var attemptStarted time.Time
+						if measure {
+							attempts++
+							attemptStarted = time.Now()
+						}
 						err := pgx.BeginFunc(ctx, formed, func(try pgx.Tx) error {
+							var statementStarted time.Time
+							if measure {
+								statementStarted = time.Now()
+							}
 							tag, err := try.Exec(ctx, "update public."+table+" t set "+assignment+" where"+held, value)
+							if measure {
+								updateTime += time.Since(statementStarted)
+							}
 							if err != nil || tag.RowsAffected() != 1 {
 								return errors.Join(err, errStampTried)
 							}
+							if measure {
+								statementStarted = time.Now()
+							}
 							after, err := read(try, column.name, column.kind, value)
+							if measure {
+								keyReads++
+								keyReadTime += time.Since(statementStarted)
+							}
 							if err != nil {
 								return err
 							}
@@ -400,6 +446,9 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 							}
 							return errStampTried
 						})
+						if measure {
+							attemptTime += time.Since(attemptStarted)
+						}
 						if !errors.Is(err, errStampTried) && ReadSQLState(err).PgError() == nil {
 							return fmt.Errorf("write %s.%s = %s after %q: %w", table, column.name, shownValue(value), state, err)
 						}
@@ -410,6 +459,11 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 				}
 				return errStampTried
 			})
+			if measure {
+				t.Logf("comment-stamp state=%d ns=%d attempts=%d key_reads=%d attempts_ns=%d updates_ns=%d key_reads_ns=%d",
+					stateNumber, time.Since(stateStarted).Nanoseconds(), attempts, keyReads,
+					attemptTime.Nanoseconds(), updateTime.Nanoseconds(), keyReadTime.Nanoseconds())
+			}
 			if err != nil && !errors.Is(err, errStampTried) {
 				if ReadSQLState(err).PgError() == nil {
 					return err
@@ -517,6 +571,13 @@ func TestEveryWriteThatChangesARowsKeysStampsItInEvents(t *testing.T) {
 // TestEveryWriteThatChangesARowsKeysStampsItInComments is the parts' check of comments alone.
 func TestEveryWriteThatChangesARowsKeysStampsItInComments(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
+	ending := started
+	t.Cleanup(func() { commentStampMark(t, "cleanup", &ending) })
+	defer func() {
+		commentStampMark(t, "body", &started)
+		ending = time.Now()
+	}()
 	requireEveryWriteStamps(t, []string{"comments"})
 }
 
@@ -558,10 +619,15 @@ func TestTheStampPartsHoldEveryStampedTable(t *testing.T) {
 
 func requireEveryWriteStamps(t *testing.T, tables []string) {
 	t.Helper()
+	started := time.Now()
 	database := openTestStore(t)
+	commentStampMark(t, "open_store", &started)
 	facts.LetRowsDiffer(t, database.Pool)
+	commentStampMark(t, "let_rows_differ", &started)
 	beginKeyFills(t, database)
+	commentStampMark(t, "key_fill_setup", &started)
 	seedStampSources(t, database)
+	commentStampMark(t, "seed.total", &started)
 
 	rows, err := database.Pool.Query(t.Context(), `select distinct c.relname::text from pg_trigger g join pg_class c on c.oid = g.tgrelid
 		where not g.tgisinternal and g.tgtype & 19 = 19 and g.tgname not like 'zz\_row\_security\_stamp%' and c.relname = any($1::text[])`, tables)
@@ -577,10 +643,12 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 			t.Errorf("the catalog names no other BEFORE UPDATE trigger on %s: %v", table, triggered)
 		}
 	}
+	commentStampMark(t, "read_trigger_catalog", &started)
 
 	explained := map[string]bool{}
 	for _, table := range tables {
 		wrong, unmoved, putBack := stampProblems(t, database, table, slices.Contains(triggered, table))
+		commentStampMark(t, "checks.total", &started)
 		for _, problem := range wrong {
 			t.Error(problem)
 		}
@@ -609,6 +677,7 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 			t.Errorf("stampUnmoved explains %s, whose writes do change its row's keys", name)
 		}
 	}
+	commentStampMark(t, "assertions", &started)
 }
 
 // TestAStampListWithoutOneColumnLeavesOtherKeys: the expected keys of a copied source read the stored copy, so a copy
