@@ -27,8 +27,10 @@ func comesFirst(change string) string {
 	return change + ", after which it can come before public on the search path \"$user\", public, where each later statement that names no schema, also in a later migration, creates its relation or type, which no audit of this migration can check"
 }
 
-// takesName is why check refuses a CREATE TABLE, VIEW or TYPE that names no schema and creates name,
-// which the previous release has in public.
+// takesName is why check refuses a statement that names no schema and creates name, which the previous
+// release has in public: a CREATE TABLE, VIEW or TYPE, a CREATE INDEX on a table named with no schema,
+// or the index of a named PRIMARY KEY, UNIQUE or EXCLUDE constraint or an identity column's SEQUENCE
+// NAME sequence, in a CREATE TABLE or an ALTER TABLE of such a table.
 func takesName(name string) string {
 	return "creates " + name + " with no schema, a name that the previous release has in public, where the statement fails or does nothing, so it takes effect only in a schema before public on the search path \"$user\", public, where it hides the previous release's " + name
 }
