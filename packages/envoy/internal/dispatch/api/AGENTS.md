@@ -62,7 +62,7 @@ If the route that takes its place does not exist yet, your feature is its first 
 
    - a list of a person's own things, without pages: `api/graph/route_api_v2_definitions+get.go`
 
-   - a list of things in projects: `api/issues/route_api_v2_issues+get.go` for the row, and the block of code below for the read
+   - a list of things in projects: `api/issues/lists/route_api_v2_issues+get.go` for the row, and the block of code below for the read
 
    - a change of one thing: `api/documents/route_api_v2_artifacts_{id}+patch.go`
 
@@ -106,7 +106,7 @@ People and agents can lack access to a project, and then it stays hidden from th
 
 - `SightPath`: the address names a thing, and somebody who may not see it gets the answer for a thing that does not exist.
   The server checks that by itself, once `ProjectOf` in the row says what the address names.
-  A new kind of thing in a project first needs its `ProjectPath` in `platform/routing/policy.go`, and its row and statement in `api/core/sight.go` beside those of the results.
+  A new kind of thing in a project first needs its `ProjectPath` in `platform/routing/policy.go`, and its row and statement in `api/core/sightkit/sight.go` beside those of the results.
 
 - `SightFiltered`: a list leaves out what its caller may not see, and its `total` does not count it.
 

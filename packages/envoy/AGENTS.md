@@ -108,7 +108,7 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `Node` (`internal/dispatch/refs/graph.go`), which takes the reader.
 
   - Code behind the caller gate that acts for the request's caller: can it act for somebody whom the gate did not admit?
-    Compare `AdmittedCallerOf` (`internal/dispatch/api/core/route_callers.go`).
+    Compare `AdmittedCallerOf` (`internal/dispatch/api/core/sightkit/route_callers.go`).
 
   - A route that stores the text of a comment or a message: can the text hold an ask block, which shows a question that nobody can answer?
     Compare `BlockBoundError(itemblocks.Check(...))` (`internal/dispatch/api/core/conversationkit/comment_create.go`).
