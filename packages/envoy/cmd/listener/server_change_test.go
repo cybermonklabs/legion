@@ -67,18 +67,32 @@ var serverChangeKinds = [kindCount]struct{ name, topic string }{
 	{"captured", serverChangeCaptured},
 }
 
+type soakWrite struct {
+	at      time.Time
+	attempt int
+}
+
 type soakMessage struct {
-	kind, number int
-	queuedAt     time.Time
-	writtenAt    []time.Time
-	done         chan struct{}
-	failure      string
+	kind, number    int
+	queuedAt        time.Time
+	writes          []soakWrite
+	acceptedAttempt int
+	acceptedAt      time.Time
+	done            chan struct{}
+	failure         string
 }
 
 func (m *soakMessage) writtenBetween(from, to time.Time) bool {
-	return slices.ContainsFunc(m.writtenAt, func(at time.Time) bool {
-		return !at.Before(from) && at.Before(to)
+	return slices.ContainsFunc(m.writes, func(write soakWrite) bool {
+		return !write.at.Before(from) && write.at.Before(to)
 	})
+}
+
+func (m *soakMessage) acceptedBetween(from, to time.Time) bool {
+	return !m.queuedAt.Before(from) && !m.acceptedAt.IsZero() && !m.acceptedAt.After(to) &&
+		slices.ContainsFunc(m.writes, func(write soakWrite) bool {
+			return write.at.After(from) && write.at.Before(to) && write.attempt == m.acceptedAttempt
+		})
 }
 
 type soakFrame struct {
@@ -101,6 +115,7 @@ type soakOutage struct {
 }
 
 type soakDisruption struct {
+	began          time.Time
 	kind           string
 	target         string
 	outage         soakOutage
@@ -138,6 +153,8 @@ type serverChangeSoak struct {
 	outages          []soakOutage
 	disruptions      []soakDisruption
 	quiet            [][2]time.Time
+	recoveries       [][2]time.Time
+	traffic          chan struct{}
 	registerFailures []string
 	replyFailures    []string
 	registeredAgain  struct {
@@ -208,6 +225,7 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 		stopped:     make(chan struct{}),
 		dropped:     make(chan time.Time, 1),
 		reconnected: make(chan string, 1),
+		traffic:     make(chan struct{}, 1),
 	}
 	stop := sync.OnceFunc(func() { close(s.stopped) })
 	t.Cleanup(stop)
@@ -236,12 +254,15 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	for kind := range kindCount {
 		senders.Go(func() { s.sendEvery(kind, stopSending) })
 	}
-	settledThrough := s.quietSending(t, 0)
+	s.quietSending(t, 0)
 	moves := 2 * serverChangeDisruptionsOfEachKind
 	for move := range moves {
 		s.disrupt(t, move%2 == 0, move == moves/2)
-		settledThrough = s.quietSending(t, settledThrough)
+		from := time.Now()
+		s.recoveries = append(s.recoveries, [2]time.Time{from, time.Time{}})
+		s.awaitRecoveredTraffic(t, move+1, from)
 	}
+	s.recoveries[moves-1][1] = time.Now()
 	close(stopSending)
 	senders.Wait()
 	sending := time.Since(sendStart)
@@ -578,7 +599,7 @@ func (s *serverChangeSoak) storedUnseenSince(from time.Time) *soakMessage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, message := range s.messages {
-		if message.kind == kindRole || !message.queuedAt.After(from) || len(message.writtenAt) == 0 {
+		if message.kind == kindRole || !message.queuedAt.After(from) || len(message.writes) == 0 {
 			continue
 		}
 		select {
@@ -644,16 +665,22 @@ func (s *serverChangeSoak) publish(message *soakMessage) {
 		"message":         fmt.Sprintf("server-change %s %d", kind.name, message.number),
 		"idempotency_key": uuid.NewString(),
 	}
-	wrote := func(at time.Time) {
-		s.mu.Lock()
-		message.writtenAt = append(message.writtenAt, at)
-		s.mu.Unlock()
-	}
 	for attempt := 1; attempt <= 2; attempt++ {
+		wrote := func(at time.Time) {
+			s.mu.Lock()
+			message.writes = append(message.writes, soakWrite{at: at, attempt: attempt})
+			s.mu.Unlock()
+			s.trafficChanged()
+		}
 		status, answer, err := s.call(s.via.port, http.MethodPost, "/v1/messages/publish", body, serverChangeAttemptTimeout, wrote)
 		switch {
 		case err == nil && status == http.StatusOK:
+			s.mu.Lock()
+			message.acceptedAttempt = attempt
+			message.acceptedAt = time.Now()
+			s.mu.Unlock()
 			message.failure = ""
+			s.trafficChanged()
 			return
 		case err == nil:
 			message.failure = fmt.Sprintf("attempt %d: %d %s", attempt, status, bytes.TrimSpace(answer))
@@ -744,6 +771,54 @@ func (s *serverChangeSoak) quietSending(t *testing.T, settledThrough int) int {
 	return end
 }
 
+func (s *serverChangeSoak) trafficChanged() {
+	select {
+	case s.traffic <- struct{}{}:
+	default:
+	}
+}
+
+func (s *serverChangeSoak) acceptedKinds(from, deadline time.Time) [kindCount]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ids [kindCount]int
+	for _, message := range s.messages {
+		if ids[message.kind] == 0 && message.acceptedBetween(from, deadline) {
+			ids[message.kind] = message.number
+		}
+	}
+	return ids
+}
+
+func (s *serverChangeSoak) awaitRecoveredTraffic(t *testing.T, move int, from time.Time) {
+	t.Helper()
+	deadline := from.Add(serverChangeQuiet)
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	for {
+		ids := s.acceptedKinds(from, deadline)
+		if !slices.Contains(ids[:], 0) {
+			t.Logf("move %d accepted role %d, team %d, captured %d after %s", move, ids[kindRole], ids[kindTeam], ids[kindCaptured], time.Since(from).Round(time.Millisecond))
+			return
+		}
+		select {
+		case <-s.traffic:
+		case <-timer.C:
+			ids = s.acceptedKinds(from, deadline)
+			for kind, id := range ids {
+				if id == 0 {
+					reportMissingQuietTraffic(t, kind, move+1)
+				}
+			}
+			return
+		}
+	}
+}
+
+func reportMissingQuietTraffic(t *testing.T, kind, n int) {
+	t.Errorf("assertion 4 (liveness): no %s message was sent in quiet window %d", serverChangeKinds[kind].name, n)
+}
+
 func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) {
 	t.Helper()
 	s.cluster.AwaitReady(t)
@@ -762,6 +837,10 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	var held *soakFrame
 	if registersAgain {
 		held = s.holdFrameBeforeDrop(t)
+	}
+	began := time.Now()
+	if n := len(s.recoveries); n > 0 {
+		s.recoveries[n-1][1] = began
 	}
 	for _, gate := range s.gates {
 		gate.Close()
@@ -823,7 +902,8 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	s.mu.Lock()
 	outage := s.outages[len(s.outages)-1]
 	s.disruptions = append(s.disruptions, soakDisruption{
-		kind: kind, target: target, outage: outage, registersAgain: registersAgain,
+		began: began,
+		kind:  kind, target: target, outage: outage, registersAgain: registersAgain,
 		heldFrame: held,
 	})
 	s.mu.Unlock()
@@ -876,6 +956,7 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 	strays := slices.Clone(s.strays)
 	disruptions := slices.Clone(s.disruptions)
 	quiet := slices.Clone(s.quiet)
+	outages := slices.Clone(s.outages)
 	t.Logf("registrations H refused %d %v, frame answers that did not go out %d %v",
 		len(s.registerFailures), s.registerFailures, len(s.replyFailures), s.replyFailures)
 	registeredAt, connected := s.registeredAgain.at, s.registeredAgain.connected
@@ -894,6 +975,11 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 			t.Logf("the listener accepted the registration %s after drop and %s before reconnect",
 				registeredAt.Sub(outage.dropped).Round(time.Millisecond),
 				outage.reconnected.Sub(registeredAt).Round(time.Millisecond))
+		}
+	}
+	for _, outage := range outages {
+		if !slices.ContainsFunc(disruptions, func(move soakDisruption) bool { return move.outage.dropped.Equal(outage.dropped) }) {
+			t.Errorf("the stand-in's connection moved outside a scheduled disruption at %s", outage.dropped.Format(time.StampMilli))
 		}
 	}
 	for _, stray := range strays {
@@ -933,7 +1019,7 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 				longest = max(longest, got[0].at.Sub(message.queuedAt))
 			}
 			if message.failure == "" && !received(message) {
-				missing = append(missing, strconv.Itoa(message.number))
+				missing = append(missing, fmt.Sprintf("%d (move %d)", message.number, s.messageMove(message, disruptions)))
 			}
 			for _, repeat := range got[min(1, len(got)):] {
 				first := got[0].envelope
@@ -941,8 +1027,9 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 					(repeat.envelope.DedupeKey == first.DedupeKey && contracts.DedupeKeyNamesTheUpstreamEvent(repeat.envelope)) {
 					continue
 				}
-				badRepeats = append(badRepeats, fmt.Sprintf("%d (first %s %s, repeat %s %s on %s)",
-					message.number, first.EventID, first.DedupeKey, repeat.envelope.EventID, repeat.envelope.DedupeKey, repeat.subject))
+				badRepeats = append(badRepeats, fmt.Sprintf("%d (move %d, sequence %d, first %s %s, repeat %s %s on %s)",
+					message.number, s.messageMove(message, disruptions), repeat.sequence, first.EventID, first.DedupeKey,
+					repeat.envelope.EventID, repeat.envelope.DedupeKey, repeat.subject))
 			}
 		}
 		t.Logf("%s: sent %d, received %d, errored %d, repeats %d, longest delay from queue to first receipt %s",
@@ -998,12 +1085,12 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 		}
 	}
 
-	for n, window := range quiet {
+	for n, window := range append(quiet, s.recoveries...) {
 		for kind := range kindCount {
 			sent := sentBetween(kind, window[0], window[1])
 			t.Logf("%d %s messages sent in quiet window %d", len(sent), serverChangeKinds[kind].name, n+1)
-			if len(sent) == 0 {
-				t.Errorf("assertion 4 (liveness): no %s message was sent in quiet window %d", serverChangeKinds[kind].name, n+1)
+			if n == 0 && len(sent) == 0 {
+				reportMissingQuietTraffic(t, kind, n+1)
 			}
 			var dead []string
 			for _, message := range sent {
@@ -1019,6 +1106,15 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 			}
 		}
 	}
+}
+
+func (s *serverChangeSoak) messageMove(message *soakMessage, disruptions []soakDisruption) int {
+	for i := len(disruptions) - 1; i >= 0; i-- {
+		if !message.queuedAt.Before(disruptions[i].began) {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 func lastLines(text string, n int) string {
