@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 // The names of the entries of MadeUpCases. The first is also the name of its own route, and no
@@ -104,12 +103,10 @@ func madeUpReadings(s *core.Server) core.RouteRow {
 			"issue": {Path: map[string]string{"key": "issue"}, Entry: core.RouteRow{
 				Method: http.MethodGet, Pattern: "/_test/issues/{key}/made-up-readings", Versions: core.OnlyV2ForAPI,
 				Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Sight: core.SightPathForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-				Read: core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI,
-					AtACut: "At a cut the read answers the title that the issue had then."},
-				AbsentFields: []asof.AbsentField{},
+				Read: core.ReadNoHistory,
 				Description:  "Read the made-up reading of an issue, which is its title.",
 				Resource:     "made-up-readings", Kind: core.KindReportForAPI,
-				Query: core.AsOfQuery{}, Shape: answer, RefusalForm: core.RefusalProblem,
+				Shape: answer, RefusalForm: core.RefusalProblem,
 				Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal},
 				Handler: func(w http.ResponseWriter, r *http.Request) {
 					title, key := "", r.PathValue("key")
