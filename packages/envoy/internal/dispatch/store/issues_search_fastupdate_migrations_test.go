@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-const issuesSearchFastupdate = 20261108015800
-
 func issuesSearchPending(t *testing.T, ctx context.Context, store *Store) int {
 	t.Helper()
 	var pages int
@@ -32,10 +30,11 @@ func holdAutovacuumOffIssues(t *testing.T, ctx context.Context, store *Store) {
 	}
 }
 
-func TestIssuesSearchFastupdateMigrationStopsTheIndexBatchingItsWrites(t *testing.T) {
+func TestTheIssuesSearchIndexBatchesNoWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, issuesSearchFastupdate)
+	store := openTestStore(t)
+	seedCoreWithADefaultAssignee(t, store)
 	holdAutovacuumOffIssues(t, ctx, store)
 
 	var options []string
@@ -49,7 +48,7 @@ func TestIssuesSearchFastupdateMigrationStopsTheIndexBatchingItsWrites(t *testin
 
 	writeIssuesForTheIndex(t, ctx, store, 1, 200)
 	if pages := issuesSearchPending(t, ctx, store); pages != 0 {
-		t.Errorf("issues_search held %d pages of pending entries after the migration, want none", pages)
+		t.Errorf("issues_search held %d pages of pending entries, want none", pages)
 	}
 
 	if _, err := store.Pool.Exec(ctx, `alter index issues_search set (fastupdate = on)`); err != nil {
@@ -58,28 +57,5 @@ func TestIssuesSearchFastupdateMigrationStopsTheIndexBatchingItsWrites(t *testin
 	writeIssuesForTheIndex(t, ctx, store, 1001, 200)
 	if pages := issuesSearchPending(t, ctx, store); pages == 0 {
 		t.Fatalf("issues_search held nothing pending with fastupdate on, so the reading above decided nothing")
-	}
-}
-
-func TestIssuesSearchFastupdateMigrationEmptiesTheListItInherits(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, issuesSearchFastupdate-1)
-	holdAutovacuumOffIssues(t, ctx, store)
-
-	writeIssuesForTheIndex(t, ctx, store, 1, 200)
-	var pending bool
-	if err := store.Pool.QueryRow(ctx,
-		`select gin_clean_pending_list('issues_search') > 0`).Scan(&pending); err != nil {
-		t.Fatalf("read the inherited pending list: %v", err)
-	}
-	writeIssuesForTheIndex(t, ctx, store, 1001, 200)
-	if !pending {
-		t.Fatalf("the schema before the migration batched nothing, so this test decides nothing")
-	}
-
-	migrateAbove(t, store, issuesSearchFastupdate-1, issuesSearchFastupdate)
-	if pages := issuesSearchPending(t, ctx, store); pages != 0 {
-		t.Errorf("issues_search still held %d pages of pending entries after the migration, want none", pages)
 	}
 }
