@@ -48,7 +48,7 @@ func TestTheServerAnswersForEachRouteOfTheEndedFolder(t *testing.T) {
 		method, path, _ := strings.Cut(placeholder.Replace(route), " ")
 		refusal := requireCodedRefusal(t, route, serveAt(handler, method, path), http.StatusGone, "API_ROUTE_ENDED")
 		if said, hint := endedV2Refusal(method+" "+path, successor); refusal.Error != said || refusal.Hint != hint {
-			t.Errorf("%s answered %q with the hint %q, and its file says %q", route, refusal.Error, refusal.Hint, successor)
+			t.Errorf("%s answered %q with the hint %q, and its file says %v", route, refusal.Error, refusal.Hint, successor)
 		}
 	}
 }

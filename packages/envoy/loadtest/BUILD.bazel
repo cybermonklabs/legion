@@ -483,7 +483,6 @@ go_test(
         "help_test.go",
         "hold_check_test.go",
         "issuelist_test.go",
-        "later_pages_test.go",
         "listener_census_test.go",
         "listread_test.go",
         "lists_test.go",
@@ -930,6 +929,7 @@ filegroup(
 )
 
 # gazelle:exclude api_test.go
+# gazelle:exclude later_pages_test.go
 # gazelle:exclude live_test.go
 # gazelle:exclude plandocs_test.go
 # gazelle:exclude read_target_test.go
@@ -943,6 +943,7 @@ go_test(
     size = "small",
     srcs = [
         "api_test.go",
+        "later_pages_test.go",
         "live_test.go",
         "plandocs_test.go",
         "read_target_test.go",

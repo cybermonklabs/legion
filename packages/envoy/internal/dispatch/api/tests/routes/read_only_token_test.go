@@ -198,7 +198,7 @@ func TestRegisterRefusesAGrantThatALimitedTokenCannotHold(t *testing.T) {
 	t.Parallel()
 	const route = "GET /api/v1/limits"
 	for says, change := range map[string]func(*core.RouteDeclForTest){
-		"grants to an approve-only token are invalid: " + route:   func(route *core.RouteDeclForTest) { route.ApproveStates = []string{"approved"} },
+		"grants to an approve-only token are invalid: " + route:   func(route *core.RouteDeclForTest) { route.ApproveApprovalAsks = true },
 		"grants to a delegation-only token are invalid: " + route: func(route *core.RouteDeclForTest) { route.Delegation = "no such operation" },
 	} {
 		if refusal := plantedRefusal(t, routeChange{route, change}); !strings.Contains(refusal, says) {

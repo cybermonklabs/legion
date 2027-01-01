@@ -5,7 +5,6 @@ package routes_test
 import (
 	"fmt"
 	"maps"
-	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
