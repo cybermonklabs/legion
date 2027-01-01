@@ -165,7 +165,7 @@ func TestEveryPageOfCommentsIsItsCutOfTheWholeList(t *testing.T) {
 	root := comment("alice", map[string]any{"body": "Read these words, @bob."})
 	comment("bob", map[string]any{"body": "I have.", "reply_to": root.ID})
 	comment("bob", apitest.WithQuote(map[string]any{"body": "All but these.", "reply_to": root.ID}, "reply_to_block", "b1", "words", 0))
-	comment("bob", apitest.WithQuote(map[string]any{"body": "Use the second alpha.", "ask_id": ask.ID}, "reply_to_block", "b1", "alpha", 1))
+	quoting := comment("bob", apitest.WithQuote(map[string]any{"body": "Use the second alpha.", "ask_id": ask.ID}, "reply_to_block", "b1", "alpha", 1))
 	deleted := comment("alice", map[string]any{"body": "Never mind."})
 	onNotes := comment("alice", map[string]any{"body": "See `#b1` of the notes."})
 	comment("bob", map[string]any{"body": "And `#b2`.", "reply_to": onNotes.ID})
@@ -181,32 +181,46 @@ func TestEveryPageOfCommentsIsItsCutOfTheWholeList(t *testing.T) {
 			from generate_series(1, 8) n, unnest(array['issue', 'document']) owner`)
 	apitest.SetScopedDocumentVisibility(t, database, notes.RefKey, graphstore.VisibilityAuthor)
 
-	for _, list := range []struct {
+	type list struct {
 		path, filter string
 		owner        core.OwnerForTest
 		holds        int
-	}{
-		{"/api/v2/issues/" + issue.Key + "/comments?", "", core.IssueOwnerForTest(issue.Key), 15},
-		{"/api/v2/issues/" + issue.Key + "/comments?artifact=" + notes.ID + "&", notes.ID, core.IssueOwnerForTest(issue.Key), 5},
-		{"/api/v2/issues/" + silent.Key + "/comments?", "", core.IssueOwnerForTest(silent.Key), 0},
-		{"/api/v2/artifacts/" + document.ID + "/comments?", "", core.DocumentOwnerForTest(document.ID), 8},
-	} {
-		for _, reader := range []model.Actor{apitest.PrivateNodeAuthor(), apitest.PrivateNodeReader()} {
-			var whole []json.RawMessage
-			if err := json.Unmarshal(wholeCommentList(t, served, reader, list.owner, list.filter, false), &whole); err != nil || len(whole) != list.holds {
-				t.Fatalf("the whole list of %s holds %d comments (%v), want %d", list.path, len(whole), err, list.holds)
-			}
-			for _, limit := range []int{1, 4, 200} {
-				for offset := 0; offset <= len(whole)+1; offset += max(1, limit-1) {
-					target := fmt.Sprintf("%slimit=%d&offset=%d", list.path, limit, offset)
-					page := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, apitest.WantStatus(t, "GET "+target,
-						apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, reader.ID), http.StatusOK))
-					from := min(offset, len(whole))
-					if want := whole[from:min(from+limit, len(whole))]; page.Total != len(whole) ||
-						!slices.EqualFunc(page.Items, want, func(got, want json.RawMessage) bool { return string(got) == string(want) }) {
-						t.Errorf("GET %s as %s answers %s and a total of %d, want %s and %d", target, reader.ID, page.Items, page.Total, want, len(whole))
-					}
+	}
+	pagesAreCuts := func(reader model.Actor, listed list, reserved bool) {
+		t.Helper()
+		var whole []json.RawMessage
+		if err := json.Unmarshal(wholeCommentList(t, served, reader, listed.owner, listed.filter, false), &whole); err != nil || len(whole) != listed.holds {
+			t.Fatalf("with the question reserved %t, the whole list of %s holds %d comments (%v), want %d", reserved, listed.path, len(whole), err, listed.holds)
+		}
+		for _, limit := range []int{1, 4, 200} {
+			for offset := 0; offset <= len(whole)+1; offset += max(1, limit-1) {
+				target := fmt.Sprintf("%slimit=%d&offset=%d", listed.path, limit, offset)
+				page := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, apitest.WantStatus(t, "GET "+target,
+					apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, reader.ID), http.StatusOK))
+				from := min(offset, len(whole))
+				if want := whole[from:min(from+limit, len(whole))]; page.Total != len(whole) ||
+					!slices.EqualFunc(page.Items, want, func(got, want json.RawMessage) bool { return string(got) == string(want) }) {
+					t.Errorf("with the question reserved %t, GET %s as %s answers %s and a total of %d, want %s and %d", reserved, target, reader.ID, page.Items, page.Total, want, len(whole))
 				}
+			}
+		}
+	}
+	for _, reserved := range []bool{false, true} {
+		if reserved {
+			apitest.SetScopedNodeVisibility(t, database, graphstore.KindAsk, ask.ID, apitest.PrivateNodeAuthor(), graphstore.VisibilityAuthor)
+		}
+		for _, reader := range []model.Actor{apitest.PrivateNodeAuthor(), apitest.PrivateNodeReader()} {
+			for _, listed := range []list{
+				{"/api/v2/issues/" + issue.Key + "/comments?", "", core.IssueOwnerForTest(issue.Key), 15},
+				{"/api/v2/issues/" + issue.Key + "/comments?artifact=" + notes.ID + "&", notes.ID, core.IssueOwnerForTest(issue.Key), 5},
+				{"/api/v2/issues/" + silent.Key + "/comments?", "", core.IssueOwnerForTest(silent.Key), 0},
+				{"/api/v2/artifacts/" + document.ID + "/comments?", "", core.DocumentOwnerForTest(document.ID), 8},
+			} {
+				pagesAreCuts(reader, listed, reserved)
+			}
+			whole := wholeCommentList(t, served, reader, core.IssueOwnerForTest(issue.Key), "", false)
+			if block := replyBlockDocumentOf(t, whole, quoting.ID, "the whole list"); (block == "no block") != reserved {
+				t.Errorf("with the question reserved %t, the comment that quotes it holds for %s a reply_block whose document is %s", reserved, reader.ID, block)
 			}
 		}
 	}
