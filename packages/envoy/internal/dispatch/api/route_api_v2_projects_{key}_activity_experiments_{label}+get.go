@@ -14,6 +14,8 @@ import (
 var (
 	experimentLabelMissingRefusal     = apicode.Refusal{Condition: apicode.ExperimentLabelMissing, Code: apicode.NotFound}
 	experimentProjectMalformedRefusal = apicode.Refusal{Condition: apicode.PathProjectMalformed, Code: apicode.InvalidProject}
+	experimentWindowRefusal           = apicode.Refusal{Condition: apicode.ExperimentWindowInvalid, Code: apicode.InvalidQuery}
+	experimentLabelNoIDRefusal        = apicode.Refusal{Condition: apicode.ExperimentLabelNamesNoID, Code: apicode.InvalidQuery}
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -257,6 +259,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: experimentActivityRead{},
 			NoETag: "Its sources' read times are the clock (experimentSourceReads).",
 		},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, experimentProjectMalformedRefusal, experimentLabelMissingRefusal},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, experimentProjectMalformedRefusal, experimentLabelMissingRefusal,
+			experimentWindowRefusal, experimentLabelNoIDRefusal},
 	}
 })

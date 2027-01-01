@@ -44,6 +44,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "experiments", Kind: core.KindCollectionForAPI,
 		Query:    experimentsV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: experimentLabelsRead{}},
-		Refusals: core.ListRefusals(core.ProjectMissingRefusal, experimentProjectMalformedRefusal),
+		Refusals: core.ListRefusals(core.ProjectMissingRefusal, experimentProjectMalformedRefusal, experimentWindowRefusal),
 	}
 })
