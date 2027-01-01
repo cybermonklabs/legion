@@ -669,11 +669,12 @@ func windowJournalOf(t *testing.T, record map[string]any, id string) map[string]
 // staging ended on. A listed check that is absent or ended with no result, or a list none of whose
 // checks ended with success, is no failure: the bot gives such a run no result (#20564
 // mergebot.judgeStagingChecks), and no result does not send a pull request out of its group or
-// split it. Such a verdict is a FAIL, and UNKNOWN while a listed check still runs. The bot's one
-// failure without a failed check is a run that ended at a job's time limit: cancelled, with a job
-// timed_out, where no listed check still runs and not every one passed (mergebot
-// judgeStagingChecksRun's stored timeout). The checks are those of the push the staging ended on, as
-// they stood at the journal's time of the verdict (mergebot.pushChecks): staging S2 ended with
+// split it. Such a verdict is a FAIL, also where a listed check still runs then: the bot gives no
+// verdict while it waits for one. The bot's one failure without a failed check is a run that ended
+// at a job's time limit: cancelled, with a job timed_out, where no listed check still runs and not
+// every one passed (mergebot judgeStagingChecksRun's stored timeout). The checks are those of the
+// push the staging ended on, as they stood at the journal's time of the verdict
+// (mergebot.pushChecks): staging S2 ended with
 // splits at 02:50 on run 9003, of its second push, intended at 02:10, and the rules require ci and
 // lint from GitHub Actions at its commit. A check still running then, or one that failed only later,
 // is no failure the bot saw; an Actions check of the first push's branch (run 9002), and another
