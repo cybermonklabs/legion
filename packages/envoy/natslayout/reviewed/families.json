@@ -406,9 +406,17 @@
   {
     "pattern": "$KV.envoy_fanout.>",
     "writers": ["fanout", "held-operator"],
-    "except": [],
+    "except": ["$KV.envoy_fanout.sign.*"],
     "class": "never-joins",
     "writer_accounts": { "first-hold": ["FANOUT", "JETSTREAM"], "containment": ["FANOUT", "STORE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
+  },
+  {
+    "pattern": "$KV.envoy_fanout.sign.*",
+    "writers": ["fanout", "operator", "held-operator"],
+    "except": [],
+    "class": "may-join",
+    "writer_accounts": { "first-hold": ["FANOUT", "CLIENTS", "JETSTREAM"], "containment": ["FANOUT", "CLIENTS", "STORE"] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
   },
   {

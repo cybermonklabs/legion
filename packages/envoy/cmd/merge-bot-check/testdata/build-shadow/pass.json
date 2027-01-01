@@ -1,0 +1,1068 @@
+{
+  "repo": "acme/widgets",
+  "since": "2026-12-24T09:00:00Z",
+  "until": "2026-12-24T12:00:00Z",
+  "objects": "gs://build-objects/out/legion/",
+  "principal": "dispatch@build-project.iam.gserviceaccount.com",
+  "ref_prefix": "checks/staged-build/",
+  "cluster": "build-cluster",
+  "project": "build-project",
+  "namespace": "builds-ns",
+  "session": {
+    "passed": [
+      "01a2a77e-4500-7000-8000-000000000001"
+    ],
+    "failed": [
+      {
+        "staging": "01a2a77e-4600-7000-8000-000000000002",
+        "cause": "leaves",
+        "members": [
+          104
+        ]
+      }
+    ],
+    "merged_stack": "https://github.com/acme/stack-test/pull/12"
+  },
+  "stagings": [
+    {
+      "id": "01a2a77e-4700-7000-8000-000000000003",
+      "group_id": "83fea3b0-838a-5063-a537-010801aa892a",
+      "base_sha": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+      "sha": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+      "tree": "9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e",
+      "started_at": "2026-12-24T09:30:00Z",
+      "ended_at": "2026-12-24T09:50:00Z",
+      "verdict": "passed",
+      "tester": "github",
+      "members": [
+        {
+          "number": 105,
+          "head": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "rank": {
+            "known": true,
+            "unread": "",
+            "has_issue": false,
+            "issue_key": "",
+            "project": "",
+            "resolved_priority": null,
+            "board_rank": "",
+            "ranked": null
+          }
+        }
+      ],
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "checks/staged/01a2a77e-4700-7000-8000-000000000003/1",
+          "reason": "first",
+          "intended_at": "2026-12-24T09:30:01Z",
+          "sent_at": "2026-12-24T09:30:02Z"
+        }
+      ],
+      "left": []
+    },
+    {
+      "id": "01a2a77e-4500-7000-8000-000000000001",
+      "group_id": "efb01f24-12f8-5876-8e52-3a40fae0143c",
+      "base_sha": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+      "sha": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "tree": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+      "started_at": "2026-12-24T10:00:00Z",
+      "ended_at": "2026-12-24T10:20:00Z",
+      "verdict": "passed",
+      "tester": "build",
+      "members": [
+        {
+          "number": 101,
+          "head": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "rank": {
+            "known": true,
+            "unread": "",
+            "has_issue": false,
+            "issue_key": "",
+            "project": "",
+            "resolved_priority": null,
+            "board_rank": "",
+            "ranked": null
+          }
+        },
+        {
+          "number": 102,
+          "head": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+          "rank": {
+            "known": true,
+            "unread": "",
+            "has_issue": false,
+            "issue_key": "",
+            "project": "",
+            "resolved_priority": null,
+            "board_rank": "",
+            "ranked": null
+          }
+        }
+      ],
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "checks/staged-build/01a2a77e-4500-7000-8000-000000000001/1",
+          "build": {
+            "jobs": [
+              {
+                "name": "mbb-01a2a77e-1-k3x9q2-plan",
+                "role": "plan",
+                "part": 0,
+                "manager_uid": "uid-mbb-01a2a77e-1-k3x9q2-plan",
+                "end": "complete",
+                "objects": [
+                  {
+                    "name": "plan.json",
+                    "generation": 900,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "run-manifest.json",
+                    "generation": 901,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  }
+                ],
+                "run": "mbb-01a2a77e-1-k3x9q2-plan"
+              },
+              {
+                "name": "mbb-01a2a77e-1-k3x9q2-p1",
+                "role": "part",
+                "part": 1,
+                "manager_uid": "uid-mbb-01a2a77e-1-k3x9q2-p1",
+                "end": "complete",
+                "group_exit": "0",
+                "objects": [
+                  {
+                    "name": "group.exit",
+                    "generation": 1000,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "part.json",
+                    "generation": 1001,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "bep.json",
+                    "generation": 1002,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "run-manifest.json",
+                    "generation": 1003,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "testlogs/a/a_test/test.xml",
+                    "generation": 1004,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  }
+                ],
+                "run": "mbb-01a2a77e-1-k3x9q2-p1"
+              },
+              {
+                "name": "mbb-01a2a77e-1-k3x9q2-p2",
+                "role": "part",
+                "part": 2,
+                "manager_uid": "uid-mbb-01a2a77e-1-k3x9q2-p2",
+                "end": "complete",
+                "group_exit": "0",
+                "objects": [
+                  {
+                    "name": "group.exit",
+                    "generation": 2000,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "part.json",
+                    "generation": 2001,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "bep.json",
+                    "generation": 2002,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "run-manifest.json",
+                    "generation": 2003,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "testlogs/b/b_test/test.xml",
+                    "generation": 2004,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "testlogs/c/c_test/test.xml",
+                    "generation": 2005,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  }
+                ],
+                "run": "mbb-01a2a77e-1-k3x9q2-p2"
+              }
+            ],
+            "result": {
+              "outcome": "passed",
+              "recorded_at": "2026-12-24T10:15:00Z"
+            }
+          },
+          "reason": "first",
+          "intended_at": "2026-12-24T10:00:01Z",
+          "sent_at": "2026-12-24T10:00:02Z"
+        }
+      ],
+      "left": []
+    },
+    {
+      "id": "01a2a77e-4600-7000-8000-000000000002",
+      "group_id": "e05a272a-0909-5a1f-8bbb-08920930c938",
+      "base_sha": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+      "sha": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b",
+      "tree": "8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e",
+      "started_at": "2026-12-24T11:00:00Z",
+      "ended_at": "2026-12-24T11:20:00Z",
+      "verdict": "leaves",
+      "tester": "build",
+      "members": [
+        {
+          "number": 103,
+          "head": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+          "rank": {
+            "known": true,
+            "unread": "",
+            "has_issue": false,
+            "issue_key": "",
+            "project": "",
+            "resolved_priority": null,
+            "board_rank": "",
+            "ranked": null
+          }
+        },
+        {
+          "number": 104,
+          "head": "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+          "rank": {
+            "known": true,
+            "unread": "",
+            "has_issue": false,
+            "issue_key": "",
+            "project": "",
+            "resolved_priority": null,
+            "board_rank": "",
+            "ranked": null
+          }
+        }
+      ],
+      "pushes": [
+        {
+          "n": 1,
+          "ref": "checks/staged-build/01a2a77e-4600-7000-8000-000000000002/1",
+          "build": {
+            "jobs": [
+              {
+                "name": "mbb-01a2a77e-1-m4n5p6-plan",
+                "role": "plan",
+                "part": 0,
+                "manager_uid": "uid-mbb-01a2a77e-1-m4n5p6-plan",
+                "end": "complete",
+                "objects": [
+                  {
+                    "name": "plan.json",
+                    "generation": 900,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "run-manifest.json",
+                    "generation": 901,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  }
+                ],
+                "run": "mbb-01a2a77e-1-m4n5p6-plan"
+              },
+              {
+                "name": "mbb-01a2a77e-1-m4n5p6-p1",
+                "role": "part",
+                "part": 1,
+                "manager_uid": "uid-mbb-01a2a77e-1-m4n5p6-p1",
+                "end": "complete",
+                "group_exit": "0",
+                "objects": [
+                  {
+                    "name": "group.exit",
+                    "generation": 1000,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "part.json",
+                    "generation": 1001,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "bep.json",
+                    "generation": 1002,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "run-manifest.json",
+                    "generation": 1003,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "testlogs/a/a_test/test.xml",
+                    "generation": 1004,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  }
+                ],
+                "run": "mbb-01a2a77e-1-m4n5p6-p1"
+              },
+              {
+                "name": "mbb-01a2a77e-1-m4n5p6-p2",
+                "role": "part",
+                "part": 2,
+                "manager_uid": "uid-mbb-01a2a77e-1-m4n5p6-p2",
+                "end": "complete",
+                "group_exit": "1",
+                "objects": [
+                  {
+                    "name": "group.exit",
+                    "generation": 2000,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "part.json",
+                    "generation": 2001,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "bep.json",
+                    "generation": 2002,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "run-manifest.json",
+                    "generation": 2003,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "testlogs/b/b_test/test.xml",
+                    "generation": 2004,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  },
+                  {
+                    "name": "testlogs/d/d_test/test.xml",
+                    "generation": 2005,
+                    "size": 1,
+                    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  }
+                ],
+                "run": "mbb-01a2a77e-1-m4n5p6-p2"
+              }
+            ],
+            "result": {
+              "outcome": "failed",
+              "recorded_at": "2026-12-24T11:15:00Z"
+            }
+          },
+          "reason": "first",
+          "intended_at": "2026-12-24T11:00:01Z",
+          "sent_at": "2026-12-24T11:00:02Z"
+        }
+      ],
+      "left": [
+        {
+          "number": 104,
+          "head": "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+          "reason": "own_failure",
+          "run": 0,
+          "test": "//c:c_test",
+          "told": true,
+          "comment": ""
+        }
+      ]
+    }
+  ],
+  "group_modes": [
+    {
+      "id": "efb01f24-12f8-5876-8e52-3a40fae0143c",
+      "pass_at": "2026-12-23T23:59:00Z",
+      "mode": "stage"
+    },
+    {
+      "id": "83fea3b0-838a-5063-a537-010801aa892a",
+      "pass_at": "2026-12-24T09:29:00Z",
+      "mode": "stage"
+    },
+    {
+      "id": "e05a272a-0909-5a1f-8bbb-08920930c938",
+      "pass_at": "2026-12-24T10:55:00Z",
+      "mode": "stage"
+    }
+  ],
+  "journal": [],
+  "merge_bot_checks": {
+    "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1": [],
+    "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2": [],
+    "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3": [],
+    "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4": []
+  },
+  "groups": [
+    {
+      "staging": "01a2a77e-4500-7000-8000-000000000001",
+      "push": 1,
+      "evidence": {
+        "audit": [
+          {
+            "job": "mbb-01a2a77e-1-k3x9q2-plan",
+            "principal": "dispatch@build-project.iam.gserviceaccount.com",
+            "uid": "uid-mbb-01a2a77e-1-k3x9q2-plan",
+            "code": 0,
+            "timestamp": "2026-12-24T10:00:05Z"
+          },
+          {
+            "job": "mbb-01a2a77e-1-k3x9q2-p1",
+            "principal": "dispatch@build-project.iam.gserviceaccount.com",
+            "uid": "uid-mbb-01a2a77e-1-k3x9q2-p1",
+            "code": 0,
+            "timestamp": "2026-12-24T10:00:05Z"
+          },
+          {
+            "job": "mbb-01a2a77e-1-k3x9q2-p2",
+            "principal": "dispatch@build-project.iam.gserviceaccount.com",
+            "uid": "uid-mbb-01a2a77e-1-k3x9q2-p2",
+            "code": 0,
+            "timestamp": "2026-12-24T10:00:05Z"
+          }
+        ],
+        "parts": [
+          {
+            "job": "mbb-01a2a77e-1-k3x9q2-p1",
+            "exit": 0,
+            "base_files": {
+              "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8",
+              "MODULE.bazel": "bd790a4048e2ed261c4a5c9e5dd25767888cf716e93026d83c643b8cc9457d04"
+            },
+            "bep": {
+              "complete": true,
+              "command": "test",
+              "commit": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+              "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+              "options": {
+                "remote_cache": "grpcs://cache.example",
+                "remote_upload_local_results": "true"
+              },
+              "built": [
+                "//a:a_test",
+                "//a:lib"
+              ],
+              "failed": {},
+              "tests": {
+                "//a:a_test": {
+                  "status": "PASSED",
+                  "ran": true,
+                  "cached": false,
+                  "remote": false
+                }
+              }
+            },
+            "test_xml": {
+              "//a:a_test": [
+                {
+                  "name": "a.TestA",
+                  "status": "PASSED"
+                },
+                {
+                  "name": "a.TestB",
+                  "status": "PASSED"
+                }
+              ]
+            }
+          },
+          {
+            "job": "mbb-01a2a77e-1-k3x9q2-p2",
+            "exit": 0,
+            "base_files": {
+              "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8",
+              "MODULE.bazel": "bd790a4048e2ed261c4a5c9e5dd25767888cf716e93026d83c643b8cc9457d04"
+            },
+            "bep": {
+              "complete": true,
+              "command": "test",
+              "commit": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+              "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+              "options": {
+                "remote_cache": "grpcs://cache.example",
+                "remote_upload_local_results": "true"
+              },
+              "built": [
+                "//b:b_test",
+                "//c:c_test"
+              ],
+              "failed": {},
+              "tests": {
+                "//b:b_test": {
+                  "status": "PASSED",
+                  "ran": false,
+                  "cached": true,
+                  "remote": true
+                },
+                "//c:c_test": {
+                  "status": "PASSED",
+                  "ran": false,
+                  "cached": true,
+                  "remote": true
+                }
+              }
+            },
+            "test_xml": {
+              "//b:b_test": [
+                {
+                  "name": "b_test",
+                  "status": "PASSED"
+                }
+              ],
+              "//c:c_test": [
+                {
+                  "name": "c.TestC",
+                  "status": "PASSED"
+                }
+              ]
+            }
+          }
+        ],
+        "plan": {
+          "dropped": []
+        }
+      },
+      "base_files": {
+        "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8",
+        "MODULE.bazel": "bd790a4048e2ed261c4a5c9e5dd25767888cf716e93026d83c643b8cc9457d04"
+      },
+      "query": [
+        {
+          "label": "//a:a_test",
+          "class": "go_test",
+          "tags": []
+        },
+        {
+          "label": "//a:lib",
+          "class": "go_library",
+          "tags": []
+        },
+        {
+          "label": "//b:b_test",
+          "class": "sh_test",
+          "tags": [
+            "external"
+          ]
+        },
+        {
+          "label": "//c:c_test",
+          "class": "go_test",
+          "tags": []
+        }
+      ],
+      "query_run": {
+        "commit": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "exit": 0,
+        "targets": 4
+      },
+      "batches": [
+        {
+          "run": "01a2a77e-4500-7000-8000-000000000001/1",
+          "commit": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+          "reports": [
+            {
+              "target": "//a:a_test",
+              "result": "PASSED",
+              "cached": false,
+              "external": false,
+              "cases": [
+                {
+                  "name": "a.TestA",
+                  "status": "PASSED"
+                },
+                {
+                  "name": "a.TestB",
+                  "status": "PASSED"
+                }
+              ],
+              "members": [
+                {
+                  "number": 101,
+                  "head": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                },
+                {
+                  "number": 102,
+                  "head": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+                }
+              ]
+            },
+            {
+              "target": "//b:b_test",
+              "result": "PASSED",
+              "cached": true,
+              "external": true,
+              "cases": [
+                {
+                  "name": "b_test",
+                  "status": "PASSED"
+                }
+              ],
+              "members": [
+                {
+                  "number": 101,
+                  "head": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                },
+                {
+                  "number": 102,
+                  "head": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+                }
+              ]
+            },
+            {
+              "target": "//c:c_test",
+              "result": "PASSED",
+              "cached": true,
+              "external": false,
+              "cases": [
+                {
+                  "name": "c.TestC",
+                  "status": "PASSED"
+                }
+              ],
+              "members": [
+                {
+                  "number": 101,
+                  "head": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                },
+                {
+                  "number": 102,
+                  "head": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+                }
+              ]
+            }
+          ],
+          "selection": {
+            "commit": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+            "reached": [
+              "//a:a_test",
+              "//b:b_test",
+              "//c:c_test"
+            ],
+            "universe": [
+              "//a:a_test",
+              "//b:b_test",
+              "//c:c_test"
+            ],
+            "not_selected": [],
+            "members": [
+              {
+                "number": 101,
+                "head": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              },
+              {
+                "number": 102,
+                "head": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+              }
+            ]
+          }
+        }
+      ],
+      "actions_runs": []
+    },
+    {
+      "staging": "01a2a77e-4600-7000-8000-000000000002",
+      "push": 1,
+      "evidence": {
+        "audit": [
+          {
+            "job": "mbb-01a2a77e-1-m4n5p6-plan",
+            "principal": "dispatch@build-project.iam.gserviceaccount.com",
+            "uid": "uid-mbb-01a2a77e-1-m4n5p6-plan",
+            "code": 0,
+            "timestamp": "2026-12-24T11:00:05Z"
+          },
+          {
+            "job": "mbb-01a2a77e-1-m4n5p6-p1",
+            "principal": "dispatch@build-project.iam.gserviceaccount.com",
+            "uid": "uid-mbb-01a2a77e-1-m4n5p6-p1",
+            "code": 0,
+            "timestamp": "2026-12-24T11:00:05Z"
+          },
+          {
+            "job": "mbb-01a2a77e-1-m4n5p6-p2",
+            "principal": "dispatch@build-project.iam.gserviceaccount.com",
+            "uid": "uid-mbb-01a2a77e-1-m4n5p6-p2",
+            "code": 0,
+            "timestamp": "2026-12-24T11:00:05Z"
+          }
+        ],
+        "parts": [
+          {
+            "job": "mbb-01a2a77e-1-m4n5p6-p1",
+            "bep": {
+              "complete": true,
+              "command": "test",
+              "commit": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b",
+              "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+              "options": {
+                "remote_cache": "grpcs://cache.example",
+                "remote_upload_local_results": "true"
+              },
+              "built": [
+                "//a:a_test",
+                "//a:lib"
+              ],
+              "failed": {},
+              "tests": {
+                "//a:a_test": {
+                  "status": "PASSED",
+                  "ran": true,
+                  "cached": false,
+                  "remote": false
+                }
+              }
+            },
+            "test_xml": {
+              "//a:a_test": [
+                {
+                  "name": "a.TestA",
+                  "status": "PASSED"
+                },
+                {
+                  "name": "a.TestB",
+                  "status": "PASSED"
+                }
+              ]
+            },
+            "exit": 0,
+            "base_files": {
+              "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8",
+              "MODULE.bazel": "bd790a4048e2ed261c4a5c9e5dd25767888cf716e93026d83c643b8cc9457d04"
+            }
+          },
+          {
+            "job": "mbb-01a2a77e-1-m4n5p6-p2",
+            "bep": {
+              "complete": true,
+              "command": "test",
+              "commit": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b",
+              "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+              "options": {
+                "remote_cache": "grpcs://cache.example",
+                "remote_upload_local_results": "true"
+              },
+              "built": [
+                "//b:b_test",
+                "//d:d_test"
+              ],
+              "failed": {
+                "//c:c_test": "ANALYSIS_FAILURE: //c:c_lib failed to build"
+              },
+              "tests": {
+                "//b:b_test": {
+                  "status": "PASSED",
+                  "ran": false,
+                  "cached": true,
+                  "remote": true
+                },
+                "//d:d_test": {
+                  "status": "PASSED",
+                  "ran": true,
+                  "cached": false,
+                  "remote": false
+                }
+              }
+            },
+            "test_xml": {
+              "//b:b_test": [
+                {
+                  "name": "b_test",
+                  "status": "PASSED"
+                }
+              ],
+              "//d:d_test": [
+                {
+                  "name": "d.TestD",
+                  "status": "PASSED"
+                }
+              ]
+            },
+            "exit": 1,
+            "base_files": {
+              "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8",
+              "MODULE.bazel": "bd790a4048e2ed261c4a5c9e5dd25767888cf716e93026d83c643b8cc9457d04"
+            }
+          }
+        ],
+        "plan": {
+          "dropped": []
+        }
+      },
+      "base_files": {
+        "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8",
+        "MODULE.bazel": "bd790a4048e2ed261c4a5c9e5dd25767888cf716e93026d83c643b8cc9457d04"
+      },
+      "query": [
+        {
+          "label": "//a:a_test",
+          "class": "go_test",
+          "tags": []
+        },
+        {
+          "label": "//a:lib",
+          "class": "go_library",
+          "tags": []
+        },
+        {
+          "label": "//b:b_test",
+          "class": "sh_test",
+          "tags": [
+            "external"
+          ]
+        },
+        {
+          "label": "//c:c_test",
+          "class": "go_test",
+          "tags": []
+        },
+        {
+          "label": "//d:d_test",
+          "class": "go_test",
+          "tags": []
+        }
+      ],
+      "query_run": {
+        "commit": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b",
+        "exit": 0,
+        "targets": 5
+      },
+      "batches": [
+        {
+          "run": "01a2a77e-4600-7000-8000-000000000002/1",
+          "commit": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b",
+          "reports": [
+            {
+              "target": "//a:a_test",
+              "result": "PASSED",
+              "cached": false,
+              "external": false,
+              "cases": [
+                {
+                  "name": "a.TestA",
+                  "status": "PASSED"
+                },
+                {
+                  "name": "a.TestB",
+                  "status": "PASSED"
+                }
+              ],
+              "members": [
+                {
+                  "number": 103,
+                  "head": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+                },
+                {
+                  "number": 104,
+                  "head": "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4"
+                }
+              ]
+            },
+            {
+              "target": "//b:b_test",
+              "result": "PASSED",
+              "cached": true,
+              "external": true,
+              "cases": [
+                {
+                  "name": "b_test",
+                  "status": "PASSED"
+                }
+              ],
+              "members": [
+                {
+                  "number": 103,
+                  "head": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+                },
+                {
+                  "number": 104,
+                  "head": "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4"
+                }
+              ]
+            },
+            {
+              "target": "//c:c_test",
+              "result": "",
+              "cached": false,
+              "external": false,
+              "cases": [],
+              "members": [
+                {
+                  "number": 103,
+                  "head": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+                },
+                {
+                  "number": 104,
+                  "head": "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4"
+                }
+              ],
+              "failure": "ANALYSIS_FAILURE: //c:c_lib failed to build"
+            },
+            {
+              "target": "//d:d_test",
+              "result": "PASSED",
+              "cached": false,
+              "external": false,
+              "cases": [
+                {
+                  "name": "d.TestD",
+                  "status": "PASSED"
+                }
+              ],
+              "members": [
+                {
+                  "number": 103,
+                  "head": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+                },
+                {
+                  "number": 104,
+                  "head": "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4"
+                }
+              ]
+            }
+          ],
+          "selection": {
+            "commit": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b",
+            "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+            "reached": [
+              "//a:a_test",
+              "//b:b_test",
+              "//c:c_test",
+              "//d:d_test"
+            ],
+            "universe": [
+              "//a:a_test",
+              "//b:b_test",
+              "//c:c_test",
+              "//d:d_test"
+            ],
+            "not_selected": [],
+            "members": [
+              {
+                "number": 103,
+                "head": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+              },
+              {
+                "number": 104,
+                "head": "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4"
+              }
+            ]
+          }
+        }
+      ],
+      "actions_runs": []
+    }
+  ],
+  "test_stack": {
+    "repo": "acme/stack-test",
+    "number": 12,
+    "journal": [
+      {
+        "id": 7,
+        "staging": "01a2a77e-4800-7000-8000-000000000004",
+        "action": "success_posted",
+        "main_before": "c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9",
+        "layers": [
+          {
+            "number": 11,
+            "head": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+            "commit": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+            "landed_at": "2026-12-23T15:00:10Z"
+          },
+          {
+            "number": 12,
+            "head": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+            "commit": "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2",
+            "landed_at": "2026-12-23T15:00:11Z"
+          }
+        ],
+        "refused_kind": "",
+        "refused_reason": "",
+        "intended_at": "2026-12-23T15:00:00Z",
+        "posted_at": "2026-12-23T15:00:02Z",
+        "confirmed_at": "2026-12-23T15:00:12Z",
+        "refused_at": null,
+        "failure_posted_at": null
+      }
+    ],
+    "pulls": [
+      {
+        "number": 11,
+        "node_id": "PR_11",
+        "head": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+        "created_at": "2026-12-23T14:00:00Z",
+        "merged_at": "2026-12-23T15:00:10Z",
+        "merge_commit_sha": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+        "author": "",
+        "merged_by": "",
+        "stack": {
+          "number": 5,
+          "position": 1,
+          "size": 2,
+          "base": {
+            "ref": "main"
+          }
+        }
+      },
+      {
+        "number": 12,
+        "node_id": "PR_12",
+        "head": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+        "created_at": "2026-12-23T14:00:00Z",
+        "merged_at": "2026-12-23T15:00:11Z",
+        "merge_commit_sha": "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2",
+        "author": "",
+        "merged_by": "",
+        "stack": {
+          "number": 5,
+          "position": 2,
+          "size": 2,
+          "base": {
+            "ref": "main"
+          }
+        }
+      }
+    ]
+  },
+  "window_actions_runs": []
+}
