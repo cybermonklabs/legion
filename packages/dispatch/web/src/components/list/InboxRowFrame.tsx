@@ -60,7 +60,7 @@ export function InboxRowShell({
       aria-current={selected ? "true" : undefined}
       aria-posinset={slot === undefined ? undefined : slot.index + 1}
       aria-setsize={slot?.count}
-      className={`rounded-lg ${onSelect === undefined ? `group ${listFocusRing}` : listRowClass(selected)}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
+      className={`rounded-lg ${listRowClass(selected)}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
       data-inbox-row={id}
