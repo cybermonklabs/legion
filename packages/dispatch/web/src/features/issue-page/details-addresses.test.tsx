@@ -61,7 +61,7 @@ function Where(): ReactNode {
   return <output data-testid="where">{`${pathname}${search}`}</output>;
 }
 
-function drawAt(width: number, at: string): QueryClient {
+function drawAt(width: number, at: string, issue = Promise.resolve(ISSUE)): QueryClient {
   happyDOM.setViewport({ width });
   window.dispatchEvent(new Event("resize"));
   restores.push(
@@ -70,7 +70,7 @@ function drawAt(width: number, at: string): QueryClient {
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "getCredentialPending").mockResolvedValue(null),
     spyOn(api, "listIssues").mockResolvedValue([]),
-    spyOn(api, "getIssue").mockResolvedValue(ISSUE),
+    spyOn(api, "getIssue").mockReturnValue(issue),
     spyOn(api, "getMyState").mockResolvedValue({
       [KEY]: { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
     }),
@@ -151,6 +151,32 @@ async function collaboratorsReached(what: string): Promise<void> {
     expect(document.activeElement, `${what} did not reach the collaborators`).toBe(collaborators())
   );
 }
+
+test("a load of /collaborators leaves the focus with a reader who moved it before the issue was read", async () => {
+  window.localStorage.setItem(DRAWER, "shut");
+  const user = userEvent.setup();
+  const read = Promise.withResolvers<typeof ISSUE>();
+  drawAt(1440, `/issues/${KEY}/collaborators${NEW}`, read.promise);
+  const reader = await screen.findByRole("link", { name: "Dispatch" });
+  await waitFor(() => expect(document.querySelector("[data-issue-page]")).not.toBeNull());
+  await user.tab();
+  reader.focus();
+  const moves: (string | null)[] = [];
+  const moved = ({ target }: FocusEvent) =>
+    moves.push(target instanceof HTMLElement ? target.textContent : null);
+  document.addEventListener("focusin", moved);
+  try {
+    await act(async () => read.resolve(ISSUE));
+    await bodyOpens(/^Dashboard/);
+    await waitFor(() => expect(details()).not.toHaveAttribute("hidden"));
+    await waitFor(() => expect(collaborators()).not.toBeNull());
+    await act(() => new Promise((drawn) => setTimeout(drawn, 300)));
+  } finally {
+    document.removeEventListener("focusin", moved);
+  }
+  expect(moves, "the late address moved the reader's focus").toEqual([]);
+  expect(document.activeElement).toBe(reader);
+});
 
 test.each([
   ["/activity", `/issues/${KEY}/activity${NEW}`, wholeHistory],
