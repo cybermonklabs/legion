@@ -31,6 +31,7 @@ if [[ $2 == yes ]]; then
   export RUSTUP_HOME='/toolchains/rust up' CARGO_HOME='/toolchains/cargo home'
 fi
 scratch_legion_config() { printf 'project: RIG\\n'; }
+${functions("github_uses_airlock")}
 ${functions("scratch_pane_env")}
 ${functions("write_legion_config")}
 write_legion_config

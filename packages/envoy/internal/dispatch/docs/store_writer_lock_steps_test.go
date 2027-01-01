@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -26,6 +27,7 @@ func TestEveryDocsStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newDocsWriterRig(t)
+	facts.LetRowsDiffer(t, rig.database.Pool)
 	for _, writer := range []docsWriter{rig.tick(), rig.settledVersion(), rig.settledAsk(), rig.settledAskAndVersion(), rig.tickEvents(), rig.anchorSpelling()} {
 		t.Run(writer.name, func(t *testing.T) {
 			requireTheDocsOrderAdmits(t, writer)
@@ -100,6 +102,9 @@ const (
 	docsSettlementFenceStatement = "select 1 from document_block_versions where artifact_id = $1 for no key update"
 	docsNodeStatement            = "insert into graph_nodes ("
 	docsBlockRowStatement        = "insert into document_blocks ("
+	docsTieRowStatement          = "insert into block_refs ("
+	docsTieRowDropStatement      = "with p as materialized ( select $1::uuid as owner_id, named.*"
+	docsLinkDropStatement        = "with p as materialized ( select $1::text as from_kind, $2::text as from_id, named.*"
 	docsAskRowStatement          = "insert into asks ("
 	docsEventStatement           = "with appended as ( insert into events ("
 	docsTupleStatement           = "with written as ("

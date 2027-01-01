@@ -38,6 +38,7 @@ depends_on:
   weborigin: build
 paths:
   - packages/envoy/internal/dispatch/accesslog
+  - packages/envoy/internal/dispatch/httpanswer
   - packages/envoy/internal/dispatch/processes
   - packages/envoy/internal/dispatch/readiness
   - packages/envoy/internal/dispatch/startup
@@ -50,12 +51,14 @@ paths:
   - packages/envoy/internal/dispatch/platform/threadpage
   - packages/envoy/internal/dispatch/platform/ownhistory
   - packages/envoy/internal/dispatch/horizontest
+  - packages/envoy/internal/dispatch/pgchannels
   - packages/envoy/internal/dispatch/testlimits
   - packages/envoy/internal/dispatch/safedeletehooks
   - packages/envoy/internal/dispatch/webcaps
   - packages/envoy/internal/dispatch/specgraph
   - packages/envoy/internal/dispatch/specreport
   - packages/envoy/internal/dispatch/api/apicode
+  - packages/envoy/internal/dispatch/api/indexretirement
   - packages/envoy/internal/dispatch/api/continuation
   - packages/envoy/internal/dispatch/apirefusal
   - packages/envoy/internal/dispatch/model/platform_model.go

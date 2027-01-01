@@ -22,7 +22,12 @@ import {
   type RowReference,
   type TakeoverCheckpoint,
 } from "@legion/envoy-client/host/records"
-import { followChange, relayPosition, savedFollows } from "@legion/envoy-client/host/saved-follows"
+import { createFollowWriter, type FollowWriter } from "@legion/envoy-client/host/removals"
+import {
+  relayPosition,
+  savedFollows,
+  withoutEmptyTopics,
+} from "@legion/envoy-client/host/saved-follows"
 import { rememberedTopics } from "@legion/envoy-client/stream-topics"
 import type { ClaudeHostRecords } from "./claude-host-records"
 import type { ClaudeKeeper, ClaudeKeeperCapability, ClaudeKeeperFailure } from "./claude-keeper"
@@ -44,6 +49,7 @@ import {
 import {
   firstAttempts,
   readOlderUserTurnState,
+  splitAttemptKey,
   type UserTurnStateFile,
   userTurnStateFile,
 } from "./user-turn-state"
@@ -116,6 +122,12 @@ export type TakeoverRecords = Pick<
     keeperCapability?(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
   }
 
+const emptyTopicLeftOut = (): void => {
+  process.stderr.write(
+    "envoy-channel: this session's older Envoy state follows an empty topic; it is left out\n",
+  )
+}
+
 export async function takeOverClaudeRecords(options: {
   readonly binding: Binding
   readonly records: TakeoverRecords
@@ -140,7 +152,9 @@ export async function takeOverClaudeRecords(options: {
     const [replayFile, turnsFile] = await Promise.all([source(replayPath), source(turnsPath)])
     const kept = replayFile === undefined ? undefined : await readKeptReplayState(replayPath)
     const replaySource = kept === undefined ? undefined : replayFile
-    const replay: ReplayStateFile = kept ?? { ledger: [] }
+    const older: ReplayStateFile = kept ?? { ledger: [] }
+    const olderFollows = { state: older.state, consumer: older.consumer }
+    const replay = { ...older, ...withoutEmptyTopics(olderFollows, emptyTopicLeftOut) }
     const olderTurns = turnsFile === undefined ? undefined : await readOlderUserTurnState(turnsPath)
     const turns: UserTurnStateFile = olderTurns ?? { handled: [], commands: [], rows: [] }
     if (turns.waiting !== undefined) {
@@ -290,14 +304,16 @@ export async function takeOverClaudeRecords(options: {
       follows =
         topics === undefined
           ? { kind: "retain" }
-          : { kind: "replace", topics: rememberedTopics(topics) }
+          : {
+              kind: "replace",
+              topics: rememberedTopics(withoutEmptyTopics(topics, emptyTopicLeftOut)),
+            }
     }
     const commandStates = new Map(turns.commands)
     const attempts = new Map<string, { readonly id: string; readonly attempt: number }>()
     const firstAttempt = firstAttempts(turns.handled, commandStates.keys())
     for (const key of new Set([...turns.handled, ...commandStates.keys()])) {
-      const end = key.lastIndexOf("#")
-      attempts.set(key, { id: key.slice(0, end), attempt: Number(key.slice(end + 1)) })
+      attempts.set(key, splitAttemptKey(key))
     }
     const olderPeople = [...attempts.values()].flatMap(({ id, attempt }) =>
       (["aside", "steer"] as const).map((mode) => personIdentity(binding, id, attempt, mode)),
@@ -456,27 +472,37 @@ export function claudeRecordReplay(view: RecordView): ReplayStateFile {
   return { ledger: [], state, consumer: position }
 }
 
+export interface RecordStateWriter extends ReplayStateWriter {
+  readonly claimRemoval: FollowWriter["claim"]
+}
+
 export function claudeRecordStateWriter(
-  runtime: Pick<ClaudeRecordRuntime, "append" | "record">,
+  runtime: ClaudeRecordRuntime,
   restored: ReplayStateFile,
-): ReplayStateWriter {
-  let follows = restored.state
+  earlier: Promise<void> = Promise.resolve(),
+): RecordStateWriter {
   let newest = restored.consumer
   let saved = JSON.stringify(newest)
-  let writing: Promise<void> = Promise.resolve()
-  const write = (step: () => Promise<void>): Promise<void> => {
+  let writing = earlier
+  const write = <T>(step: () => Promise<T>): Promise<T> => {
     const run = writing.then(step)
-    writing = run.catch(() => undefined)
+    writing = run.then(
+      () => undefined,
+      () => undefined,
+    )
     return run
   }
+  const follows = createFollowWriter({
+    binding: runtime.binding,
+    now: runtime.now,
+    inOrder: write,
+    saved: async () => restored.state,
+    append: (change) => runtime.append([runtime.record("follow-change", change)]),
+    appendIf: runtime.appendIf,
+  })
   return {
-    ledger: ({ state }) =>
-      write(async () => {
-        const next = { ...state, topics: rememberedTopics(state?.topics) }
-        const change = followChange(follows, next)
-        if (change !== undefined) await runtime.append([runtime.record("follow-change", change)])
-        follows = next
-      }),
+    ledger: ({ state }) => follows.save({ ...state, topics: rememberedTopics(state?.topics) }),
+    claimRemoval: follows.claim,
     consumer(snapshot) {
       newest = snapshot
       return write(async () => {
@@ -488,5 +514,7 @@ export function claudeRecordStateWriter(
       })
     },
     idle: () => writing,
+    state: () => ({ ledger: [], state: follows.newest() ?? restored.state, consumer: newest }),
+    areFollowsSaved: follows.isSaved,
   }
 }

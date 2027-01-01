@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -61,6 +63,12 @@ type Options struct {
 	// Migrations is the number of migrations the schema holds. A Start of the two replicas needs it:
 	// MigrateSchema checks that the first migration after a reset applied that many.
 	Migrations int
+
+	// OwnDDLWait makes MigrateSchema, on a store of two replicas, wait for the other replica
+	// itself (replicatedDDL) in place of ClickHouse's distributed DDL wait, which polls with a
+	// sleep of 50 ms more on each try. Without it, MigrateSchema sends each statement as
+	// production's telemetry.Migrate does, with ClickHouse's own wait.
+	OwnDDLWait bool
 
 	replicaNative [2]string
 	prebuilt      bool
@@ -112,6 +120,7 @@ type Store struct {
 	reset bool
 	// migrations is Options.Migrations.
 	migrations int
+	ownDDLWait bool
 
 	heldSubjects map[string]bool
 	heldMessages map[heldMessageKey]bool
@@ -145,6 +154,7 @@ func Start(t testing.TB, options Options) *Store {
 	if natsURL == "" || clickHouse == "" && !replicated {
 		t.Fatal(noServers)
 	}
+	storesStarted.Add(1)
 	// A reader a test kept (KeepReader) belongs to the store that test left. This store takes
 	// the same NATS durables and the same ClickHouse, and resets them, so that reader stops
 	// here rather than reading beside this store's own.
@@ -211,8 +221,7 @@ func Start(t testing.TB, options Options) *Store {
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, holdsViews: options.holdsViews, reset: reset, migrations: options.Migrations}
-	storesStarted.Add(1)
+		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, holdsViews: options.holdsViews, reset: reset, migrations: options.Migrations, ownDDLWait: options.OwnDDLWait}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -392,6 +401,71 @@ func clearStore(ctx context.Context, admin *telemetry.Client, servers []Server) 
 	return nil
 }
 
+// Unlocked is a telemetry.Lock that holds no key, for a store that has one runner.
+func Unlocked(ctx context.Context, fn func(context.Context, func(context.Context) error) error) error {
+	return fn(ctx, func(context.Context) error { return nil })
+}
+
+// MigrateBefore applies the embedded migrations older than version with no key held, and refuses a
+// store that records version or a later one. A test then stores rows as the release before version
+// would and applies the rest with telemetry.Migrate.
+func MigrateBefore(ctx context.Context, client *telemetry.Client, version int) ([]int, error) {
+	return migrateRelease(ctx, client, func(migration pgmigrate.Migration) bool { return migration.Version < version })
+}
+
+// baseLacks is how many of the newest migrations MigrateBase leaves out where the change adds none, so
+// that one pass of the runner over its store applies several: cmd/dispatch's boot test applies one.
+const baseLacks = 2
+
+// MigrateBase applies the embedded migrations whose versions the schema files named in base have, with
+// no key held: the store that the change's own migrations meet (cmd/storestate). A file
+// renamed since then keeps its version, and a store that recorded the version skips it. Where the
+// change adds a file, the store holds every version of base, so that a file older than base's newest
+// runs after it, as a running store applies it. Where base has every version, or names no file, the
+// baseLacks newest stay out.
+func MigrateBase(ctx context.Context, client *telemetry.Client, base []string) ([]int, error) {
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		return nil, err
+	}
+	held := make(map[int]bool, len(migrations))
+	added := false
+	for _, migration := range migrations {
+		held[migration.Version] = slices.ContainsFunc(base, func(name string) bool {
+			return strings.HasPrefix(name, strconv.Itoa(migration.Version)+"_")
+		})
+		added = added || !held[migration.Version]
+	}
+	if len(base) == 0 || !added {
+		for index, migration := range migrations {
+			held[migration.Version] = index < len(migrations)-baseLacks
+		}
+	}
+	return migrateRelease(ctx, client, func(migration pgmigrate.Migration) bool { return held[migration.Version] })
+}
+
+func migrateRelease(ctx context.Context, client *telemetry.Client, holds func(pgmigrate.Migration) bool) ([]int, error) {
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		return nil, err
+	}
+	release := slices.DeleteFunc(slices.Clone(migrations), func(migration pgmigrate.Migration) bool { return !holds(migration) })
+	applied, err := telemetry.MigrateWith(ctx, client, Unlocked, release)
+	if err != nil {
+		return applied, err
+	}
+	recorded, err := client.Query(ctx, "SELECT version FROM events.legion_schema_versions FINAL ORDER BY version FORMAT TabSeparated")
+	if err != nil {
+		return applied, fmt.Errorf("read the migrations the store records: %w", err)
+	}
+	for version := range strings.FieldsSeq(recorded) {
+		if !slices.ContainsFunc(release, func(migration pgmigrate.Migration) bool { return strconv.Itoa(migration.Version) == version }) {
+			return applied, fmt.Errorf("the store records clickhouse migration %s, which the release asked for does not hold", version)
+		}
+	}
+	return applied, nil
+}
+
 func (s *Store) ProvisionCI(t testing.TB) {
 	t.Helper()
 	if err := testnatsstream.ProvisionCI([]string{s.NATSURL}, streamSettings); err != nil {
@@ -469,14 +543,17 @@ func flushLogs(t testing.TB, admin *telemetry.Client) {
 	}
 }
 
+// StopServer stops one of the store's two replicas through the service controller, as KillServer
+// kills it. On clickhouse_replicas_first_migrated a test can stop or kill only the second one:
+// telemetrytest knows the first by its name in clickhouse_replicas.
 func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, "stop", "SIGTERM") }
 
+// StopServerAfterDraining stops the store's server name as StopServer does, without waiting out
+// idle connections: each other running server stops its fetches (PauseFetches), so it opens no new
+// connection to name, DropConnections runs, and the fetches start again once the stop returns.
 func (s *Store) StopServerAfterDraining(t testing.TB, name string) {
 	t.Helper()
 	began := time.Now()
-	defer func() {
-		t.Logf("%s: graceful stop path took %s", name, time.Since(began).Round(time.Millisecond))
-	}()
 	for _, peer := range s.servers {
 		if peer.Name != name && !s.down[peer.Name] {
 			resume := s.PauseFetches(t, peer.Name)
@@ -485,6 +562,7 @@ func (s *Store) StopServerAfterDraining(t testing.TB, name string) {
 	}
 	s.DropConnections(t, name)
 	s.StopServer(t, name)
+	t.Logf("stopped %s after draining its connections in %s", name, time.Since(began).Round(time.Millisecond))
 }
 
 // DropConnections readies a graceful stop of the store's server name that should not wait out idle
@@ -645,6 +723,23 @@ func (s *Store) Migrate(t testing.TB) []int {
 	return applied
 }
 
+// MigrateSchema applies the event store's migrations as the schema login, with telemetry.Migrate.
+// Each statement keeps ClickHouse's own wait for every replica, as in production, unless the store
+// was started with Options.OwnDDLWait. For a statement that adds an entry to the log of the
+// Replicated database events, ClickHouse waits for every replica by polling with a sleep of 50 ms
+// more on each try, so it answers about 50 ms after both replicas applied the statement, on each of
+// some 350 statements. With OwnDDLWait the statements therefore go through replicatedDDL. A
+// statement that ClickHouse's own parser, through formatQuerySingleLine, finds no ON CLUSTER in
+// goes to the first replica with distributed_ddl_task_timeout = 0, which applies it before it
+// answers; the proxy then waits for the other replica itself, and answers only after that replica,
+// in a state ClickHouse read from Keeper in that answer, holds the same database in Keeper, has a
+// log pointer that has reached the entry the first replica made, and wrote the status 0 in that
+// entry's finished node, which is the record ClickHouse's own wait reads. The wait ends, as
+// ClickHouse's does, after the schema login's distributed_ddl_task_timeout, and a statement whose
+// other replica does not reach the entry, records it as failed, or whose state cannot be read,
+// fails. Any other statement, ON CLUSTER or one the parser refuses, goes to ClickHouse unchanged
+// and keeps its own wait and the errors of its hosts. OwnDDLWait on a store with no other replica
+// fails.
 func (s *Store) MigrateSchema(t testing.TB) []int {
 	t.Helper()
 	live := s.reset && s.managedReplicas && len(s.down) == 0
@@ -656,7 +751,11 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 		}
 		mark = s.markServers(t)
 	}
-	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), telemetry.Unlocked)
+	client := s.Client(Schema)
+	if s.ownDDLWait {
+		client = s.replicatedDDL(t)
+	}
+	applied, err := telemetry.Migrate(t.Context(), client, Unlocked)
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
 	}

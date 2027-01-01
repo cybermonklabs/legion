@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -273,10 +272,6 @@ func TestNeitherAParentsStopNorAStaleWakeReachesTheParkedCheckerAgain(t *testing
 			rig.now = *check.WakeAt
 			rig.fact(intake.CheckWakeDue{Issue: waitChild, Look: 1, OpenedAt: check.OpenedAt, WakeAt: *check.WakeAt, Reason: parkedPending})
 		}},
-		{name: "the check's bound that comes due", rearm: "check_bound", happen: func(rig *waitRig, check record.ProductionCheck) {
-			rig.now = check.BoundAt.Add(time.Second)
-			rig.fact(intake.CheckBound{Issue: waitChild, OpenedAt: check.OpenedAt})
-		}},
 		{name: "the park fact again", rearm: "check_wake", happen: func(rig *waitRig, _ record.ProductionCheck) {
 			rig.controllerMoves("backlog", 2)
 		}},
@@ -301,27 +296,25 @@ func TestNeitherAParentsStopNorAStaleWakeReachesTheParkedCheckerAgain(t *testing
 	}
 }
 
-// parkedRootOwingALook parks a verifying root whose last look has ended, so that the resume owes
-// that look. The root is the issue the authority rule bites on: only a person's move back into the
-// workflow resumes it.
-func parkedRootOwingALook(t *testing.T) *waitRig {
+// parkedVerifyingRoot parks a verifying root with an open production check. The root is the issue
+// the authority rule bites on: only a person's move back into the workflow resumes it.
+func parkedVerifyingRoot(t *testing.T) *waitRig {
 	t.Helper()
 	rig := newWaitRig(t, claim.RoleTester)
 	rig.seedRoot(phase.Merging, "retro")
 	takeMergeAndOpenCheck(t, rig, waitRoot, waitRootNumber, waitRootMerge, headOne)
-	rig.lastLook(waitRoot)
 	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U",
 		DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2, StatusChanged: true})
 	rig.stands(waitRoot, phase.Verifying, "backlog")
-	check := rig.check(waitRoot)
-	rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
-	if got := rig.check(waitRoot); !got.Open() || got.LookOpen {
-		t.Fatalf("the parked check of %s = %+v, want it open with no look: the resume owes that look", waitRoot, got)
+	if got := rig.check(waitRoot); !got.Open() {
+		t.Fatalf("the parked check of %s = %+v, want it open", waitRoot, got)
 	}
 	return rig
 }
 
-func TestOnlyAnAuthorizedResumeRestoresTheOwedChecks(t *testing.T) {
+// A move that is no authorized resume leaves the root parked and its check as it stood; a person's
+// move resumes it, and the resume closes the check as not run and starts no look.
+func TestOnlyAnAuthorizedResumeClosesTheParkedRootsCheck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -342,7 +335,7 @@ func TestOnlyAnAuthorizedResumeRestoresTheOwedChecks(t *testing.T) {
 	} {
 		t.Run("no resume: "+tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := parkedRootOwingALook(t)
+			rig := parkedVerifyingRoot(t)
 			starts := len(rig.lookStarts(waitRoot))
 
 			tc.move(rig, 3)
@@ -351,31 +344,31 @@ func TestOnlyAnAuthorizedResumeRestoresTheOwedChecks(t *testing.T) {
 				t.Errorf("%s after %s stands at %s with status %q, want it still parked: that move is no authorized resume",
 					waitRoot, tc.name, got.Phase, got.Status)
 			}
-			if got := len(rig.lookStarts(waitRoot)); got != starts {
-				t.Errorf("look starts of %s after %s = %d, want %d: only an authorized resume restores the owed look", waitRoot, tc.name, got, starts)
+			if got := len(rig.lookStarts(waitRoot)); got != starts || len(resumeWakes(t, rig.pool, waitRoot)) != 0 {
+				t.Errorf("look starts of %s after %s = %d (want %d) with %d resume wakes (want none)",
+					waitRoot, tc.name, got, starts, len(resumeWakes(t, rig.pool, waitRoot)))
 			}
-
-			// The owed look is deferred, not lost: the person's move restores it.
-			rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 4, Type: "issue.updated", Status: "todo", Title: "root",
-				Rank: "U", PersonActor: "a-person", StatusChanged: true})
-			if got := len(rig.lookStarts(waitRoot)); got != starts+1 {
-				t.Errorf("look starts of %s after the person's todo = %d, want %d: the resume starts the look its park dropped",
-					waitRoot, got, starts+1)
+			if got := rig.check(waitRoot); !got.Open() {
+				t.Errorf("the check of %s after %s = %+v, want it still open: that move is no resume", waitRoot, tc.name, got)
 			}
 		})
 	}
 
 	t.Run("a person's move back into the workflow", func(t *testing.T) {
 		t.Parallel()
-		rig := parkedRootOwingALook(t)
+		rig := parkedVerifyingRoot(t)
 		starts := len(rig.lookStarts(waitRoot))
 
 		rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 3, Type: "issue.updated", Status: "todo", Title: "root",
 			Rank: "U", PersonActor: "a-person", StatusChanged: true})
 
 		rig.stands(waitRoot, phase.Verifying, PhaseStatus(phase.Verifying))
-		if got := len(rig.lookStarts(waitRoot)); got != starts+1 {
-			t.Errorf("look starts of %s after the person's todo = %d, want %d", waitRoot, got, starts+1)
+		if got := rig.check(waitRoot); got.Open() || got.Outcome != record.CheckNotRun {
+			t.Errorf("the check of %s after the person's todo = %+v, want it closed as not run: the daemon resumes no production look", waitRoot, got)
+		}
+		if got := len(rig.lookStarts(waitRoot)); got != starts || len(resumeWakes(t, rig.pool, waitRoot)) != 0 {
+			t.Errorf("look starts of %s after the person's todo = %d (want %d) with %d resume wakes (want none)",
+				waitRoot, got, starts, len(resumeWakes(t, rig.pool, waitRoot)))
 		}
 	})
 }
@@ -384,7 +377,7 @@ func TestOnlyAnAuthorizedResumeRestoresTheOwedChecks(t *testing.T) {
 // it: keepStatus records what the move showed, and no status-write row is queued.
 func TestAResumedStatusIsRecordedAndNotWrittenBack(t *testing.T) {
 	t.Parallel()
-	rig := parkedRootOwingALook(t)
+	rig := parkedVerifyingRoot(t)
 
 	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 3, Type: "issue.updated", Status: "todo", Title: "root",
 		Rank: "U", PersonActor: "a-person", StatusChanged: true})

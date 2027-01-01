@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -20,7 +19,6 @@ func TestAStoredReadyOrFailureOfAClaimWhoseLastRunsTaskWasRemovedApplies(t *test
 		name  string
 		state string
 		fact  func(key string) intake.Fact
-		died  int
 	}{
 		{name: "the ready", state: "ready",
 			fact: func(key string) intake.Fact {
@@ -29,8 +27,7 @@ func TestAStoredReadyOrFailureOfAClaimWhoseLastRunsTaskWasRemovedApplies(t *test
 		{name: "the failure", state: "failed",
 			fact: func(key string) intake.Fact {
 				return intake.ClaimFailed{Issue: key, Role: claim.RolePlanner, Reason: "the launch budget ran out"}
-			},
-			died: 1},
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -52,9 +49,8 @@ func TestAStoredReadyOrFailureOfAClaimWhoseLastRunsTaskWasRemovedApplies(t *test
 			if err != nil || result.Refusal != nil {
 				t.Fatalf("apply the planner's %s = %+v, %v; want it applied", tc.state, result.Refusal, err)
 			}
-			died := noticesOfKind(t, pool, root.Key, "worker-died")
-			if len(died) != tc.died || (tc.died == 1 && (died[0].Role != claim.RolePlanner || strings.Contains(died[0].Reason, "task b"))) {
-				t.Errorf("the worker-died notices after the planner's %s = %+v, want %d of the planner", tc.state, died, tc.died)
+			if died := noticesOfKind(t, pool, root.Key, "worker-died"); len(died) != 0 {
+				t.Errorf("the worker-died notices after the planner's %s = %+v, want none: the planner works no task", tc.state, died)
 			}
 		})
 	}

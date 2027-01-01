@@ -328,6 +328,10 @@ export interface DataTableProps<Row> {
   readonly waits?: string;
 }
 
+function touchPadding<TData>(column: Column<TData, unknown>): string {
+  return column.columnDef.meta?.fillsByTouch === true ? "any-pointer-coarse:p-0" : "";
+}
+
 function TableHeaderCell<TData>({
   compact,
   divider,
@@ -369,7 +373,7 @@ function TableHeaderCell<TData>({
     <th
       aria-sort={sorted}
       // biome-ignore lint/plugin/literal-style: these layers are the table's own, below every design layer: the head lies over the rows, and its pinned headings over the rest of it
-      className={`sticky top-0 border-b px-1 py-2 pr-2 text-left align-middle text-xs font-semibold md:px-2 ${borderDefault} ${surfaceBg} ${textSecondaryOnCanvas} ${pinned ? "z-30" : "z-20"} ${divider ? "border-r" : ""} ${filters && column.getCanResize() ? "xl:any-pointer-coarse:pr-4" : ""}`}
+      className={`sticky top-0 border-b px-1 py-2 pr-2 text-left align-middle text-xs font-semibold md:px-2 ${borderDefault} ${surfaceBg} ${textSecondaryOnCanvas} ${pinned ? "z-30" : "z-20"} ${divider ? "border-r" : ""} ${filters && column.getCanResize() ? "xl:any-pointer-coarse:pr-4" : ""} ${touchPadding(column)}`}
       data-column={column.id}
       onDragOver={(event) => {
         if (dragColumn !== undefined && !pinned) event.preventDefault();
@@ -534,7 +538,7 @@ export function DataTable<Row>({
             overflowAnchor: "none",
             height: fitRows ? undefined : layout.boxHeight,
             maxHeight: fitRows ? layout.boxHeight : undefined,
-            // biome-ignore lint/plugin/literal-style: a measured height, not a gap: a row that the browser scrolls into view stops below a sticky head of one line, which at the usual text size is 49 px high, or 61 px in a window under 768 px
+            // biome-ignore lint/plugin/literal-style: a measured height, not a gap: a row that the browser or the row keys scroll into view stops below a sticky head of one line, which at the usual text size is 49 px high, or 61 px in a window under 768 px
             scrollPaddingTop: 64,
           },
           tabIndex: -1,
@@ -581,7 +585,7 @@ export function DataTable<Row>({
                   ))}
                   {trailingWidth === 0 ? null : (
                     <th
-                      // biome-ignore lint/plugin/literal-style: this layer is the table's own, below every design layer: the head lies over the rows
+                      // biome-ignore lint/plugin/literal-style: this layer orders the table's own parts: the head lies over the rows
                       className={`sticky top-0 z-20 border-b ${borderDefault} ${surfaceBg}`}
                       style={{ width: trailingWidth }}
                     />
@@ -625,15 +629,15 @@ export function DataTable<Row>({
 export interface DataTableCellsProps<Row> {
   readonly row: TableRow<Row>;
   readonly cellClass?: (cell: Cell<Row, unknown>) => string;
+  readonly children?: ReactNode;
   readonly highlight?: string;
-  readonly trailing?: ReactNode;
 }
 
 export function DataTableCells<Row>({
   cellClass,
+  children,
   highlight,
   row,
-  trailing,
 }: DataTableCellsProps<Row>): ReactNode {
   return (
     <>
@@ -641,8 +645,8 @@ export function DataTableCells<Row>({
         const pinned = cell.column.getIsPinned() === "left";
         return (
           <td
-            // biome-ignore lint/plugin/literal-style: this layer is the table's own, below every design layer: a pinned cell lies over the cells that scroll under it
-            className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${highlight ?? surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, trailing !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""}`}
+            // biome-ignore lint/plugin/literal-style: this layer orders the table's own parts: a pinned cell lies over the cells that scroll under it
+            className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${highlight ?? surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, children !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""} ${touchPadding(cell.column)}`}
             key={cell.id}
             style={{
               width: cell.column.getSize(),
@@ -653,8 +657,12 @@ export function DataTableCells<Row>({
           </td>
         );
       })}
-      {trailing === undefined ? null : (
-        <td className={`border-b px-2 py-2 text-right ${borderDefault}`}>{trailing}</td>
+      {children === undefined ? null : (
+        <td
+          className={`border-b px-2 py-2 text-right any-pointer-coarse:has-[button]:h-11 ${borderDefault}`}
+        >
+          {children}
+        </td>
       )}
     </>
   );

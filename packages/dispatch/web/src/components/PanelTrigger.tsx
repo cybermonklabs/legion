@@ -1,5 +1,12 @@
-import { PaletteScope, ToolbarButton } from "@legion/design/ui";
-import { type KeyboardEvent, type ReactNode, useRef } from "react";
+import { CLEARANCE_FOR_32, PaletteScope, ToolbarButton } from "@legion/design/ui";
+import {
+  type ComponentType,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+  useRef,
+} from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { borderDefault, surfaceMutedBg, textSecondaryOnCanvas } from "../theme/shell-classes";
@@ -24,17 +31,36 @@ interface ClassAppearance {
   readonly kind: "class";
 }
 
-export type PanelTriggerAppearance = BarAppearance | ClassAppearance;
+export interface PanelItemProps {
+  readonly "aria-describedby"?: string;
+  readonly "aria-disabled"?: true;
+  readonly "aria-expanded": boolean;
+  readonly "aria-haspopup": "dialog";
+  readonly "aria-label"?: string;
+  readonly children: ReactNode;
+  readonly "data-control": ControlName;
+  readonly "data-dd-action-name"?: string;
+  readonly onClick: (event: MouseEvent<HTMLElement>) => void;
+  readonly ref: RefObject<HTMLElement | null>;
+}
+
+interface ItemAppearance {
+  readonly Item: ComponentType<PanelItemProps>;
+  readonly kind: "item";
+}
+
+export type PanelTriggerAppearance = BarAppearance | ClassAppearance | ItemAppearance;
 
 export type PanelTriggerFace =
   | { readonly appearance?: BarAppearance; readonly label: string }
-  | { readonly appearance?: ClassAppearance };
+  | { readonly appearance?: ClassAppearance | ItemAppearance };
 
 export interface PanelTriggerOptions {
   readonly actionName?: string;
   readonly align?: "left" | "right";
   readonly ariaDisabled?: boolean;
   readonly children: (close: () => void) => ReactNode;
+  readonly childrenAtOnce?: boolean;
   readonly control?: ControlName;
   readonly count?: number;
   readonly describedBy?: string;
@@ -47,7 +73,6 @@ export interface PanelTriggerOptions {
   readonly openOnArrow?: boolean;
   readonly panelClassName?: string;
   readonly panelLabel?: string;
-  readonly role?: "menuitem";
   readonly size?: ControlSize;
   readonly stacked?: boolean;
   readonly title?: string;
@@ -62,6 +87,7 @@ export function PanelTrigger({
   appearance,
   ariaDisabled = false,
   children,
+  childrenAtOnce = false,
   control = CONTROL.panelTrigger,
   count,
   describedBy,
@@ -74,7 +100,6 @@ export function PanelTrigger({
   openOnArrow = false,
   panelClassName,
   panelLabel,
-  role,
   size = "comfortable",
   stacked = false,
   title,
@@ -104,6 +129,7 @@ export function PanelTrigger({
     appearance?.kind === "bar" && typeof label === "string"
       ? { ...appearance.look, label }
       : undefined;
+  const Item = appearance?.kind === "item" ? appearance.Item : undefined;
   const counted = count !== undefined && count > 0;
   const shared = {
     "aria-describedby": describedBy,
@@ -126,11 +152,12 @@ export function PanelTrigger({
           }
         : undefined,
     ref: trigger,
-    role,
   } as const;
   return (
     <>
-      {bar === undefined ? (
+      {Item !== undefined ? (
+        <Item {...shared}>{label}</Item>
+      ) : bar === undefined ? (
         // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control for a trigger that passes a class of its own, and for one that passes no look, such as Epic actions; the design package has no part with those looks
         <button
           {...shared}
@@ -166,9 +193,12 @@ export function PanelTrigger({
         <PanelPopover
           align={align}
           anchorRef={trigger}
+          childrenAtOnce={childrenAtOnce}
           className={
             panelClassName ??
-            (fields ? FIELDS_FRAME : `${PANEL_FRAME} ${stacked ? "items-start gap-2 p-2" : ""}`)
+            (fields
+              ? FIELDS_FRAME
+              : `${PANEL_FRAME} ${stacked ? `items-start gap-2 p-2 ${CLEARANCE_FOR_32}` : ""}`)
           }
           focusOnOpen={focusOnOpen}
           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}

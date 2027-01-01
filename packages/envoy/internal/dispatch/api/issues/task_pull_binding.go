@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -24,7 +25,7 @@ import (
 type taskPullReads struct {
 	observed      map[report.ResultPullRequest]*delivery.PullRequestHead
 	inherited     string
-	callerProject string
+	callerProject core.ProjectTie
 }
 
 func normalizeTaskPullRequests(ctx context.Context, q store.Queryer, issue string, tasks []workflowstore.PlanTask) (inherited string, until int, err error) {
@@ -54,8 +55,24 @@ func normalizeTaskPullRequests(ctx context.Context, q store.Queryer, issue strin
 	return inherited, len(tasks), nil
 }
 
-func (s *Server) prepareTaskPullRequests(ctx context.Context, issue, callerProject string, tasks []workflowstore.PlanTask,
-	prepareSlots func([]workflowstore.PlanTask),
+type originalTaskPulls map[report.ResultPullRequest]originalTaskPull
+
+type originalTaskPull struct {
+	head delivery.PullRequestHead
+	err  error
+}
+
+func (pulls originalTaskPulls) read(ctx context.Context, s *apiMoveCore.Server, ref report.ResultPullRequest) (delivery.PullRequestHead, error) {
+	pull, held := pulls[ref]
+	if !held {
+		pull.head, pull.err = s.Deps.Attributor.ReadOriginalTaskPull(ctx, s.Deps.Store.Pool, s.Deps.GitHub, ref.Repository, ref.Number, s.Clock().Now())
+		pulls[ref] = pull
+	}
+	return pull.head, pull.err
+}
+
+func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, callerProject core.ProjectTie, tasks []workflowstore.PlanTask,
+	pulls originalTaskPulls, prepareSlots func([]workflowstore.PlanTask),
 ) (taskPullReads, error) {
 	pool := s.Deps.Store.Pool
 	inherited, until, normalizeErr := normalizeTaskPullRequests(ctx, pool, issue, tasks)
@@ -97,7 +114,7 @@ func (s *Server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 		if headKnown && current.Identified() {
 			continue
 		}
-		pull, err := s.Deps.Attributor.ReadOriginalTaskPull(ctx, pool, s.Deps.GitHub, ref.Repository, ref.Number, s.Clock().Now())
+		pull, err := pulls.read(ctx, s.Server, ref)
 		if err != nil || pull.VerifiedHeadRepository == "" {
 			if headKnown {
 				return reads, unidentifiedTaskPull(task, ref.Repository)
@@ -199,7 +216,7 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 		return unidentifiedTaskPull(task, repository)
 	}
 	// GitHub's ids name the pull request, and its repository's id must be the one the issue's
-	// project recorded from GitHub's repository read (ruling (a)): another id binds nothing.
+	// project recorded from a GitHub answer naming the repository (ruling (a)): another id binds nothing.
 	if held, reason, err := delivery.RepositoryIDHeld(ctx, tx, issue, current.RepositoryID); err != nil {
 		return err
 	} else if !held {
@@ -262,7 +279,7 @@ func (reads taskPullReads) checkTaskPullBinding(ctx context.Context, q store.Que
 		from issues i join projects p on p.key = i.project_key
 		left join workflow_task_slots slot on slot.issue_key = i.key and slot.task_key = $2
 		where i.key = $1`, boundIssue, boundTask).Scan(&project, &private, &taskID)
-	if err == nil && core.ReferenceSeen(ctx)(project) && (!private || reads.callerProject == "" || reads.callerProject == project) {
+	if err == nil && core.ReferenceSeen(ctx)(project) && (!private || reads.callerProject.Allows(project)) {
 		return core.Errorf(apicode.PlanInput, "pull request %s#%d is already bound to task %s in %s", task.Repository, task.PullRequest, taskID, boundIssue)
 	}
 	return core.Errorf(apicode.PlanInput, "pull request %s#%d is already bound to another task", task.Repository, task.PullRequest)

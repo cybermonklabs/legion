@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When a Legion pane on Claude Code stops itself, its Envoy server sends SIGTERM only to the parent it started under, while that process is still its parent, and never to process 1 or below. It logs the two parent pids and sends nothing otherwise. Before, a server whose parent had already exited sent the SIGTERM to the process that adopted it, such as the launcher that reaps a pod's orphans.
+time: 2026-12-31T03:38:27Z
+custom:
+  Issue: INFRA-9191
