@@ -119,6 +119,11 @@ func holderOf(t *testing.T, service *Service, artifactID, reference string) stri
 	if err != nil {
 		t.Fatalf("read %s: %v", artifactID, err)
 	}
+	return holderInDocument(t, artifactID, reference, markdown, blocks)
+}
+
+func holderInDocument(t *testing.T, artifactID, reference, markdown string, blocks []model.ArtifactBlock) string {
+	t.Helper()
 	offset := strings.Index(markdown, reference)
 	holder := -1
 	for index, block := range blocks {

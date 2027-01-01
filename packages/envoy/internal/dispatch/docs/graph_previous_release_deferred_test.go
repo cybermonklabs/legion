@@ -65,7 +65,7 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 	`, document).Scan(&event); err != nil {
 		t.Fatalf("read the event that recorded the deferred version: %v", err)
 	}
-	link := blockLinkRow{blockID: holderOf(t, service, document, "dispatch://CORE-2"), kind: "mentions"}
+	link := blockLinkRow{blockID: holderInDocument(t, document, "dispatch://CORE-2", markdown, blocks), kind: "mentions"}
 	if err := database.Pool.QueryRow(ctx, `
 		select to_kind, to_id from refs where from_kind = 'artifact' and from_id = $1
 	`, document).Scan(&link.toKind, &link.toID); err != nil {
