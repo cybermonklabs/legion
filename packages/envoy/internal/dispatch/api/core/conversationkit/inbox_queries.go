@@ -63,7 +63,7 @@ func (s askServer) CompleteReplies(ctx context.Context, tx pgx.Tx, replies *aski
 		if err != nil {
 			return nil, err
 		}
-		applyCut = QueueCommentsAtTheCut(ctx, &sides, replies.All, completing.At, completing.Trees)
+		applyCut = QueueCommentsAtTheCut(ctx, &sides, replies.All, completing.At, LeaveOutFlatAttempts, completing.Trees)
 	}
 	routes := &askRoutes{server: s.Server}
 	if completing.Routed {

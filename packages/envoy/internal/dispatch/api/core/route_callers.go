@@ -367,7 +367,21 @@ type Caller struct {
 	// a writer that is no daemon of the issue names it: "a step record", "a plan"
 	// (refuseNotTheDaemon).
 	Record string
+	// Answers is what the caller of the route answers a delivery with. A route that says it lets in
+	// the session that the delivery went to, and no other.
+	Answers DeliveryAnswer
 }
+
+// DeliveryAnswer is how a session answers a delivery.
+type DeliveryAnswer uint8
+
+const (
+	AnswersNoDelivery DeliveryAnswer = iota
+	// AnswersWithTake takes the delivery as the turn of the session's own user.
+	AnswersWithTake
+	// AnswersWithWords gives words or an error, to a delivery or to the side question of a definition.
+	AnswersWithWords
+)
 
 func CallerRuleRefusalCode(rule Caller) apicode.Code {
 	if rule.Kind == CallerBearer {

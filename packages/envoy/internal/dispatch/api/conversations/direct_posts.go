@@ -242,7 +242,7 @@ func dropDirectRefusal(ctx context.Context, post model.Comment) {
 }
 
 func AnswersDelivery(route core.ApiRoute) bool {
-	return core.AnswersSideQuestion(route) || route.Caller.Refusal == apicode.AcceptForbidden
+	return route.Caller.Answers != core.AnswersNoDelivery
 }
 
 func AnsweredBySession(ctx context.Context, q core.Queryer, id string, viewer model.Viewer) (bool, error) {

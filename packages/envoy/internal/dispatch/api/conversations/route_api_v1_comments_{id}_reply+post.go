@@ -34,7 +34,7 @@ const deliveryCallbackDescription = "The comment and message delivery callbacks 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/comments/{id}/reply",
-	Caller:  core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden},
+	Caller:  core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden, Answers: core.AnswersWithWords},
 	Sight:   core.SightPathForAPI,
 	Description: "Reply to a comment delivery or report a delivery error. A failed read of the mention is 500. A reply names one block of comment {id} in reply_to_block. " +
 		core.CommentQuoteDescription() + " " + definitionAnswerDescription + "\n\n" + deliveryCallbackDescription,

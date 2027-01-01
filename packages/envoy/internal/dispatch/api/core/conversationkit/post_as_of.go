@@ -59,11 +59,19 @@ func (s *Server) CommentsAtTheCut(ctx context.Context, comments []model.Comment,
 			return nil, fmt.Errorf("read which comments have no body at the cut: %w", err)
 		}
 	}
-	applyCommentsAtTheCut(ctx, cut, comments, at, trees, unknown, undated, undatedBlocks)
+	applyCommentsAtTheCut(ctx, cut, comments, at, LeaveOutFlatAttempts, trees, unknown, undated, undatedBlocks)
 	return undatedBlocks, nil
 }
 
-func QueueCommentsAtTheCut(ctx context.Context, b *pgx.Batch, comments []model.Comment, at func(int) string, trees bool) func() map[string]bool {
+// LeaveOutAttempts leaves out of the comment at place what no record at the cut gives of its attempts.
+type LeaveOutAttempts func(ctx context.Context, place string, attempts []model.CommentDelivery)
+
+// LeaveOutFlatAttempts is LeaveOutAttempts of an answer that holds the attempts of a comment in one list, deliveries.
+func LeaveOutFlatAttempts(ctx context.Context, place string, attempts []model.CommentDelivery) {
+	LeaveOutUndatedAttempts(ctx, place, attempts, func(attempt model.CommentDelivery) string { return attempt.State }, undatedCommentAttempt)
+}
+
+func QueueCommentsAtTheCut(ctx context.Context, b *pgx.Batch, comments []model.Comment, at func(int) string, leaveOutAttempts LeaveOutAttempts, trees bool) func() map[string]bool {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
 		return func() map[string]bool { return nil }
@@ -74,7 +82,7 @@ func QueueCommentsAtTheCut(ctx context.Context, b *pgx.Batch, comments []model.C
 	asof.QueueIDsAt(b, asof.CommentAnchorBlocksNotGivenStatement, unpinned, cut, &blocks)
 	asof.QueueIDsAt(b, asof.CommentBodiesNotGivenStatement, emptied, cut, &bodies)
 	return func() map[string]bool {
-		applyCommentsAtTheCut(ctx, cut, comments, at, trees, bodies, anchors, blocks)
+		applyCommentsAtTheCut(ctx, cut, comments, at, leaveOutAttempts, trees, bodies, anchors, blocks)
 		return blocks
 	}
 }
@@ -95,7 +103,7 @@ func commentCutIDs(comments []model.Comment) (emptied, anchored, unpinned []stri
 	return emptied, anchored, unpinned
 }
 
-func applyCommentsAtTheCut(ctx context.Context, cut asof.Cut, comments []model.Comment, at func(int) string, trees bool, bodies, anchors, blocks map[string]bool) {
+func applyCommentsAtTheCut(ctx context.Context, cut asof.Cut, comments []model.Comment, at func(int) string, leaveOutAttempts LeaveOutAttempts, trees bool, bodies, anchors, blocks map[string]bool) {
 	for index := range comments {
 		comment := &comments[index]
 		place := at(index)
@@ -109,7 +117,7 @@ func applyCommentsAtTheCut(ctx context.Context, cut asof.Cut, comments []model.C
 			asof.LeaveOut(ctx, place+"/anchor/block_id")
 		}
 		ReplyBlockAtTheCut(ctx, comment.ReplyBlock, place, trees)
-		LeaveOutUndatedAttempts(ctx, place, comment.Deliveries, func(attempt model.CommentDelivery) string { return attempt.State }, undatedCommentAttempt)
+		leaveOutAttempts(ctx, place, comment.Deliveries)
 	}
 }
 
