@@ -75,7 +75,10 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	for i, store := range declared {
 		require.Equal(t, store.Name(), listed.Stores[i].Name)
 		require.Equal(t, store.Config().MaxBytes, listed.Stores[i].MaxBytes, store.Name())
-		require.Equal(t, store.Config().Subjects, listed.Stores[i].Subjects, store.Name())
+		if config := store.Config(); config.Mirror == nil && len(config.Sources) == 0 {
+			require.NotEmpty(t, config.Subjects, "%s declares no subject, so a hub gives it its own name as one, and the list does not say so", store.Name())
+		}
+		require.Equal(t, append([]string{}, store.Config().Subjects...), listed.Stores[i].Subjects, store.Name())
 		switch listed.Stores[i].Name {
 		case "ENVOY_CI_REVISIONS", "ENVOY_NOTIFICATIONS", webhookHandledStream:
 			t.Errorf("topology list includes an unmanaged stream: %s", listed.Stores[i].Name)
@@ -206,7 +209,7 @@ func TestTopologyListGivesEachRowItsSubjects(t *testing.T) {
 	t.Parallel()
 	data, err := command.ListingJSON([]topology.Store{
 		{Stream: &nats.StreamConfig{Name: "TWO", Subjects: []string{"a.>", "b.*"}}},
-		{Stream: &nats.StreamConfig{Name: "NONE"}},
+		{Stream: &nats.StreamConfig{Name: "NONE", Mirror: &nats.StreamSource{Name: "TWO"}}},
 		{Bucket: &nats.KeyValueConfig{Bucket: "kept"}},
 		{Object: &nats.ObjectStoreConfig{Bucket: "bodies"}},
 	})

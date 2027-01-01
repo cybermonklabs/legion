@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -54,22 +55,17 @@ func TestOutsideTaskRosterReturnsOnlyTheExecutingProjectGrants(t *testing.T) {
 		t.Fatalf("a daemon from another project got different refusals for the existing and missing roster: %s and %s", forbidden.Body, missing.Body)
 	}
 	apitest.RequireRefused(t, missing, http.StatusForbidden, apicode.RunReportForbidden.Name())
-	visibility, err := rig.Database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer visibility.Rollback(t.Context())
-	actor := model.Actor{Kind: "user", ID: "alice"}
 	sourceProject := core.LegionProjectOfForTest(rig.Issue.Key)
-	if _, _, err := access.SetOwner(t.Context(), visibility, api.ServerDepsForTest(rig.Served).Events, sourceProject, actor.ID, actor); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := access.SetVisibility(t.Context(), visibility, api.ServerDepsForTest(rig.Served).Events, sourceProject, model.ProjectPrivate, actor); err != nil {
-		t.Fatal(err)
-	}
-	if err := visibility.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	apitest.AccessWrite(t, rig.Database, "make the source's project private", func(tx pgx.Tx) error {
+		actor := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(t.Context(), tx, api.ServerDepsForTest(rig.Served).Events, sourceProject, actor.ID, actor); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(t.Context(), tx, api.ServerDepsForTest(rig.Served).Events, sourceProject, model.ProjectPrivate, actor); err != nil {
+			return err
+		}
+		return nil
+	})
 	answer := rig.Send(t, route, testserver.TourRequest{As: taker.Daemon}, "")
 	if got := apitest.DecodeBody[struct{ Grants []apitest.RosterGrant }](t, apitest.WantStatus(t, "read the roster after the source becomes private", answer, http.StatusOK)).Grants; got == nil || len(got) != 0 {
 		t.Fatalf("the roster disclosed a grant for the private source: %+v", got)
