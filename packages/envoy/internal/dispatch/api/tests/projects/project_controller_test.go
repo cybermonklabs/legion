@@ -11,17 +11,38 @@ import (
 	"testing"
 	"time"
 
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 )
+
+func TestAControllerPublicationWithoutItsSessionIsRefused(t *testing.T) {
+	t.Parallel()
+	const project, session = apitest.BrokerTestProject, apitest.BrokerTestSession
+	rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{})
+	daemon, path := "daemon-"+project, apitest.ControllerAPIPath(project)
+	apitest.RequireTaken(t, "publish the controller", rig.Send(t, daemon, http.MethodPut, path, map[string]any{"session": session, "revision": 1}), http.StatusOK)
+	for sender, response := range map[string]*httptest.ResponseRecorder{
+		"the daemon":                       rig.Send(t, daemon, http.MethodPut, path, map[string]any{"status_session": session, "revision": 2}),
+		"the daemon with an empty session": rig.Send(t, daemon, http.MethodPut, path, map[string]any{"session": "", "revision": 2}),
+		"a person":                         rig.AsPerson(t, http.MethodPut, path, map[string]any{}),
+	} {
+		apitest.RequireRefused(t, response, http.StatusBadRequest, apicode.InvalidProject.V1Name())
+		if _, text := testserver.RefusalOf(t, response); text != "session must be a non-empty session ID or null" {
+			t.Errorf("%s was refused with %q, want the words that name session", sender, text)
+		}
+	}
+	if got := rig.ReadController(t, project); core.DerefForTest(got.Session) != session || core.DerefForTest(got.StatusSession) != session {
+		t.Errorf("after the refusals the controller reads back as %+v, want %s still published", got, session)
+	}
+}
 
 func TestProjectControllerStatusBindingFollowsThePublicationRevision(t *testing.T) {
 	t.Parallel()
@@ -334,8 +355,8 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 		published := rig.Publish(t, apitest.PrivateTestProject, new("private-controller-session"), 1)
 		apitest.RequireTaken(t, "publish own private controller", published, http.StatusOK)
 		privatePath := apitest.ControllerAPIPath(apitest.PrivateTestProject)
-		read := rig.Send(t, "controller", http.MethodGet, privatePath, nil)
-		apitest.RequireRefused(t, read, http.StatusNotFound, apicode.ProjectNotFound.V1Name())
+		read := rig.Send(t, "controller", http.MethodGet, apitest.ControllerReadPath(apitest.PrivateTestProject), nil)
+		apitest.RequireRefused(t, read, http.StatusNotFound, apicode.ProjectNotFound.Name())
 		clear := rig.Send(t, "controller", http.MethodPut, privatePath, map[string]any{"session": nil})
 		apitest.RequireRefused(t, clear, http.StatusForbidden, apicode.ProjectScope.V1Name())
 		want := apitest.DecodeBody[apitest.ControllerAPIRecord](t, published)
@@ -468,9 +489,9 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 	}
 	readController := func(t *testing.T) apitest.ControllerAPIRecord {
 		t.Helper()
-		read := rig.AsPerson(t, http.MethodGet, path, nil)
+		read := rig.AsPerson(t, http.MethodGet, apitest.ControllerReadPath(project), nil)
 		apitest.RequireTaken(t, "read controller of "+project, read, http.StatusOK)
-		return apitest.ControllerAPIRecord(apitest.DecodeBody[legion.ProjectControllerRecordForTest](t, read))
+		return apitest.ControllerAPIRecord(apitest.DecodeBody[legionwire.ProjectControllerRecord](t, read))
 	}
 
 	bound := bind(t)
@@ -532,7 +553,7 @@ func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 			if cleared.revised {
 				revision++
 			}
-			record := apitest.DecodeBody[legion.ProjectControllerRecordForTest](t, answer)
+			record := apitest.DecodeBody[legionwire.ProjectControllerRecord](t, answer)
 			if record.Session != nil || record.WrittenAt == nil || !record.WrittenAt.After(*restored.WrittenAt) {
 				t.Fatalf("clear by %s returned %+v, want no session and a write time after %v", cleared.name, record, restored.WrittenAt)
 			}

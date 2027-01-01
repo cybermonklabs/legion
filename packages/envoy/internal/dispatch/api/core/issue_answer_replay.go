@@ -68,23 +68,10 @@ func withoutChangedIssuesEligibility(changed []byte) ([]byte, error) {
 }
 
 func withoutIssueEligibility(stored []byte) ([]byte, error) {
-	if !bytes.Contains(stored, []byte(`"eligible"`)) && !bytes.Contains(stored, []byte(`"unmet_blockers"`)) {
-		return stored, nil
-	}
 	if !bytes.HasPrefix(bytes.TrimSpace(stored), []byte("{")) {
 		return stored, nil
 	}
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(stored, &members); err != nil {
-		return nil, err
-	}
-	held := len(members)
-	delete(members, "eligible")
-	delete(members, "unmet_blockers")
-	if len(members) == held {
-		return stored, nil
-	}
-	return contracts.EncodeInStoredOrder(stored, members)
+	return contracts.WithoutMembers(stored, "eligible", "unmet_blockers")
 }
 
 func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
@@ -128,7 +115,7 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 }
 
 var waitedIssueNotFound = regexp.MustCompile("^(?s:" +
-	fmt.Sprintf(waitedIssueNotFoundText, "(?:"+blockedByMember+"|"+needsMember+")", ".*") + ")$")
+	fmt.Sprintf(waitedIssueNotFoundText, "(?:"+BlockedByMember+"|"+needsMember+")", ".*") + ")$")
 
 func withoutWaitedIssueNotFound(ctx context.Context, q store.Queryer, body []byte, kept apirefusal.Form) ([]byte, error) {
 	details, err := readKeptRefusalDetails(body, kept)
@@ -193,7 +180,7 @@ func (sight keptIssueSight) issue(issue []byte) ([]byte, error) {
 	if issue, err = replaceMember(issue, "priority_from", sight.key); err != nil {
 		return nil, err
 	}
-	for _, field := range []string{"unmet_blockers", blockedByMember, needsMember} {
+	for _, field := range []string{"unmet_blockers", BlockedByMember, needsMember} {
 		if issue, err = replaceMember(issue, field, sight.keys); err != nil {
 			return nil, err
 		}
@@ -332,7 +319,7 @@ type keptRefusalDetails struct {
 
 func (details keptRefusalDetails) saysOneNamedIssueIsNotFound() bool {
 	return len(details.named) == 1 && slices.ContainsFunc(
-		[]string{parentNotFoundText, foldTargetNotFoundText, advancesIssueNotFoundText},
+		[]string{ParentNotFoundText, foldTargetNotFoundText, AdvancesIssueNotFoundText},
 		func(text string) bool { return details.reason == fmt.Sprintf(text, details.named[0]) })
 }
 
@@ -365,7 +352,7 @@ func readKeptRefusalDetails(body []byte, kept apirefusal.Form) (keptRefusalDetai
 	return details, nil
 }
 
-var issueKeyInText = regexp.MustCompile(text.IssueKeyShape)
+var IssueKeyInText = regexp.MustCompile(text.IssueKeyShape)
 
 func issueKeysIn(body []byte, leftOut ...string) ([]string, error) {
 	var keys []string
@@ -383,7 +370,7 @@ func issueKeysIn(body []byte, leftOut ...string) ([]string, error) {
 		}
 		depth := decoder.StackDepth()
 		if within, read := decoder.StackIndex(depth); within != '{' || read%2 == 0 {
-			keys = append(keys, issueKeyInText.FindAllString(token.String(), -1)...)
+			keys = append(keys, IssueKeyInText.FindAllString(token.String(), -1)...)
 		} else if depth == 1 && slices.Contains(leftOut, token.String()) {
 			if err := decoder.SkipValue(); err != nil {
 				return nil, err

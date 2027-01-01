@@ -1,0 +1,16 @@
+# nats-duties-waits-for-the-key-to-end: a replica takes a duty only once its key has ended by its age of 72 hours.
+# package: ./internal/catchup/duties/
+# must fail: TestADutyMovesWhenItsKeyStandsStill
+# package: ./internal/catchup/
+# must fail: TestTheReaderAndEachDutyMoveWithin15Seconds
+--- a/packages/envoy/internal/catchup/duties/keep.go
++++ b/packages/envoy/internal/catchup/duties/keep.go
+@@ -102,7 +102,7 @@
+ 			if read := (version{at.StoreID, at.Value.Seq}); read != last {
+ 				last, since = read, now
+ 			}
+-			if duty.Holder != "" && duty.Holder != s.Holder && now.Sub(since) < standsFor {
++			if duty.Holder != "" && duty.Holder != s.Holder && now.Sub(since) < 72*time.Hour {
+ 				return nil
+ 			}
+ 			duty.Holder, duty.Since = s.Holder, now.UnixMilli()

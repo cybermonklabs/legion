@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Reads of `events.github_deliveries_public` no longer parse the payload of every old delivery they
+  read. `named_repository`, `repository_id` and `repository_node_id` were added to
+  `events.github_deliveries` with a `DEFAULT` read from `payload`, and a part written before them
+  computed them at each read: rows received on 2026-12-18 read 1,098 bytes a row, and rows received
+  on 2026-12-26 read 38. Migration `20261227035900_github_deliveries_repository_columns_stored`
+  stores the three in those parts, in one background mutation it does not wait for. Preferably
+  after `by_kind_time`'s `MATERIALIZE PROJECTION`: if both are pending, ClickHouse may rewrite whole
+  parts once, with the same result (`internal/dispatch/telemetry/REFERENCE.md`).
+time: 2026-12-27T03:59:00Z
+custom:
+    Issue: INFRA-979

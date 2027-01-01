@@ -482,9 +482,9 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 			return len(r.envoy.publishedTo(token)) > 0
 		})
 		notice := r.envoy.publishedTo(token)[0]
-		if notice.at.Before(launchedAt[token]) || !strings.HasPrefix(notice.message, "Legion hook ") {
+		if notice.at.Before(launchedAt[token]) || !strings.HasPrefix(notice.Message, "Legion hook ") {
 			t.Fatalf("role %d's notice %q was delivered at %s, want the hook's prompt delivered after its launch at %s",
-				n, notice.message, notice.at, launchedAt[token])
+				n, notice.Message, notice.at, launchedAt[token])
 		}
 		delivered++
 	}
@@ -691,7 +691,7 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	}
 	testwait.Eventually(t, "H's held role message to reach the original session after Resume", func() bool {
 		sent := r.envoy.publishedTo(H)
-		return len(sent) == 1 && sent[0].message == message
+		return len(sent) == 1 && sent[0].Message == message
 	})
 	r.advanceTicked(trace, time.Minute, func() string {
 		for _, token := range []claim.Token{S, T, R} {

@@ -17,7 +17,7 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -627,6 +627,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	limited, done := context.WithTimeout(ctx, s.plan.orphanSweep)
 	defer done()
 	asked := false
+	var scopeErr error
 	due := rc.due(issue, round, recorded.Operation, at)
 	check := func(ctx context.Context) error {
 		cacheErr, unread := s.podUpdateCacheWait(ctx, issue, origin, true)
@@ -639,10 +640,21 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		if unsent := s.unsentReports(issue, pod); unsent != "" {
 			return fmt.Errorf("%w: %s", errReplacementNotDue, unsent)
 		}
-		return due(ctx)
+		if err := due(ctx); err != nil {
+			return err
+		}
+		if scopeErr = s.endOutsideTaskScopesBeforeReplacement(ctx, pod, s.machinesGroup(issue)); scopeErr != nil {
+			return fmt.Errorf("%w: %w", errReplacementNotDue, errors.Join(scopeErr, s.releaseRoundMembers(ctx, issue, recorded.Operation)))
+		}
+		return nil
 	}
 	if err := rc.call(limited, s.recordedDue(recorded, &asked, check)); err != nil {
 		switch {
+		case errors.Is(err, errReplacementNotDue) && scopeErr != nil:
+			if ctx.Err() == nil {
+				s.log.Warn("supervise: the update round keeps its pod until each outside task scope in it is ended against it; nothing was replaced and the round stays open",
+					"issue", issue, "round", round, "pod", pod, "error", err)
+			}
 		case errors.Is(err, errReplacementNotDue):
 			s.log.Info(rc.notDue, "issue", issue, "round", round, "pod", pod, "reason", err)
 		case errors.Is(err, runtime.ErrEvictionRefused):
@@ -664,6 +676,57 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		return
 	}
 	s.roundReplaced(ctx, replace, group, recorded, !asked)
+}
+
+func (s *supervision) endOutsideTaskScopesBeforeReplacement(ctx context.Context, pod string, group []supervise.Claim) error {
+	stopper, canStop := s.runtime.(runtime.TaskScopeStopper)
+	for _, c := range group {
+		if c.Generation == 0 {
+			continue
+		}
+		launches, err := s.supervisor.store.TaskProcessLaunches(ctx, c.Token, c.Generation)
+		if err != nil {
+			return err
+		}
+		for _, launch := range launches {
+			loc := launch.ProcessLocator
+			if !isOutsideTaskLaunch(launch) || launch.ScopeEnd != nil || loc == nil || loc.Sandbox == nil || loc.Sandbox.PodUID != pod {
+				continue
+			}
+			if !canStop {
+				return fmt.Errorf("the runtime cannot end the scope of %s task %s in pod %s before the round replaces it", launch.Issue, launch.Task, pod)
+			}
+			if err := stopper.StopTaskScope(ctx, *loc, launch.ProcessGeneration); err != nil {
+				return fmt.Errorf("end the scope of %s task %s in pod %s before the round replaces it: %w", launch.Issue, launch.Task, pod, err)
+			}
+			s.supervisor.post(c.Token, supervise.RuntimeObservation{Observation: runtime.Observation{
+				Locator: *loc, Kind: runtime.Gone, At: s.supervisor.deps.Clock.Now(), Displaced: true,
+				Detail: "the update round ended the scope of an outside task in the process before it replaces the pod",
+			}})
+			err := s.supervisor.store.RecordTaskScopeEnd(ctx, launch, runtime.Observation{Locator: *loc, Kind: runtime.Gone, At: s.supervisor.deps.Clock.Now()})
+			if errors.Is(err, store.ErrTaskCustodyChanged) {
+				err = s.scopeEndRecordedSince(ctx, launch, pod)
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *supervision) scopeEndRecordedSince(ctx context.Context, launch store.SavedTaskLaunch, pod string) error {
+	now, err := s.supervisor.store.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+	if errors.Is(err, store.ErrTaskCustodyChanged) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if loc := now.ProcessLocator; now.ScopeEnd == nil && loc != nil && loc.Sandbox != nil && loc.Sandbox.PodUID == pod {
+		return fmt.Errorf("the scope end of %s task %s in pod %s was not recorded, and its launch still names that pod", launch.Issue, launch.Task, pod)
+	}
+	return nil
 }
 
 func (s *supervision) unsentReports(issue, pod string) string {
@@ -1718,9 +1781,6 @@ func sha256ReviewHeadsDrift(rt runtime.Runtime, issue, pod string, group []super
 	return reasons
 }
 
-// sha256ReviewHeadLack says whether c's launch waits on pod because it reviews a SHA-256
-// repository's head and the pod's role-init cannot prepare one (the sandbox's
-// reviewRoleAwaitsCommits refuses that launch until a round replaces the pod).
 func sha256ReviewHeadLack(rt runtime.Runtime, issue, pod string, c supervise.Claim) (runtime.DriftReason, bool) {
 	heads, ok := rt.(runtime.IssuePodSHA256ReviewHeads)
 	if !ok || pod == "" || c.Locator != nil || podOf(c.AwaitsPod) != pod || commitid.FormatName(c.ReviewLaunchHead) != commitid.SHA256 {
@@ -1924,11 +1984,6 @@ func groupPod(group []supervise.Claim) (string, bool) {
 	return pod, false
 }
 
-// forgetLeftPods clears, in this reading of an issue's claims, the process of each claim that runs
-// nothing in a pod that no other claim of the issue runs in or waits on. A claim keeps the place of
-// its last process, and a replacement starts no agent whose work ended in the new pod, so that place
-// would read as a second pod for as long as the issue lives, and no round would open again. A claim
-// that records the round over that pod keeps it: the replacement is in flight.
 func forgetLeftPods(group []supervise.Claim) {
 	used := map[string]bool{}
 	for _, c := range group {
@@ -2235,7 +2290,7 @@ func blockedVolumeRestart(reason string) string {
 
 func keptDiskLocation(issue, unpushed string, moved repositoryMove) string {
 	if !moved.from.IsZero() {
-		if old, err := sandbox.WorkspaceDir(moved.from, issue); err == nil {
+		if old, err := rolestart.WorkspaceDir(moved.from, issue); err == nil {
 			return fmt.Sprintf("%[3]s is on that volume, in the workspace of `%[1]s` at `%[2]s`. When you can access the retained volume, read that work at `%[2]s`. ", moved.from, old, unpushed) +
 				saveOldWork
 		}
@@ -2300,7 +2355,7 @@ const saveOldWork = "Have each role resolve only its own unpublished work. Push 
 
 func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
 	if moved != (repositoryMove{}) {
-		if old, err := sandbox.WorkspaceDir(moved.from, issue); err == nil {
+		if old, err := rolestart.WorkspaceDir(moved.from, issue); err == nil {
 			if moved.unread() {
 				return fmt.Sprintf("%[3]s is on that volume, "+
 					"in the workspace of `%[1]s` at `%[2]s`. "+

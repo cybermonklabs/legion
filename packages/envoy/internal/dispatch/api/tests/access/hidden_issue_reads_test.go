@@ -4,6 +4,7 @@ package access_test
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -176,6 +177,88 @@ func TestResolveFindsAHiddenIssueOnlyForItsReaders(t *testing.T) {
 				ref.free, free.Code, free.Body)
 		}
 	}
+}
+
+func TestAnImportOfALinkedPullRequestNamesNoHiddenHolder(t *testing.T) {
+	t.Parallel()
+	reads := newHiddenIssueReads(t)
+	const both, hiddenAlone = "acme/widgets#7", "acme/widgets#8"
+	apitest.SeedExec(t, reads.Rig.Database, "link two pull requests to two issues each", `
+		insert into issue_external_links (issue_key, url, kind)
+		values ($1, 'https://github.com/acme/widgets/pull/7', 'url'), ($2, 'https://github.com/acme/widgets/issues/7', 'url'),
+		       ($1, 'https://github.com/acme/widgets/pull/8', 'url'), ($3, 'https://github.com/acme/widgets/issues/8', 'url')`,
+		reads.Hidden.Issue, reads.Seen.Issue, reads.HiddenChild)
+	for _, tc := range []struct {
+		external, login string
+		status          int
+		says            string
+	}{
+		{both, apitest.SightControl, http.StatusBadRequest, reads.Hidden.Issue + ", " + reads.Seen.Issue},
+		{both, apitest.SightOutsider, http.StatusBadRequest, "issues: " + reads.Seen.Issue + ", an issue of another project"},
+		{hiddenAlone, apitest.SightOutsider, http.StatusBadRequest, "issues: an issue of another project"},
+	} {
+		answer := apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": apitest.SightSeen, "external": tc.external}, tc.login)
+		if answer.Code != tc.status || !strings.Contains(answer.Body.String(), tc.says) {
+			t.Errorf("an import of %s answers %s %d %s, want %d saying %s", tc.external, tc.login, answer.Code, answer.Body, tc.status, tc.says)
+		}
+		if tc.login == apitest.SightOutsider {
+			reads.requireNothingHidden(t, "an import of "+tc.external, answer.Body.String())
+		}
+	}
+}
+
+func TestARefusalOfAParentOrAPriorityNamesNoHiddenIssue(t *testing.T) {
+	t.Parallel()
+	reads := newHiddenIssueReads(t)
+	move := map[string]any{"parent": reads.belowHiddenChild}
+	path := "/api/v1/issues/" + reads.Seen.Issue
+	every := apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch, path, move, apitest.SightControl)
+	whole := reads.Seen.Issue + " → " + reads.belowHiddenChild + " → " + reads.HiddenChild + " → " + reads.Seen.Issue
+	if every.Code != http.StatusConflict || !strings.Contains(every.Body.String(), whole) {
+		t.Fatalf("a ring through a hidden issue answers a member of HIDDEN %d %s, want 409 with the ring %s", every.Code, every.Body, whole)
+	}
+	seen := apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch, path, move, apitest.SightOutsider)
+	short := reads.Seen.Issue + " → " + reads.belowHiddenChild + " → " + reads.Seen.Issue
+	if seen.Code != every.Code || !strings.Contains(seen.Body.String(), short) {
+		t.Errorf("a ring through a hidden issue answers an outsider %d %s, want %d with the ring %s", seen.Code, seen.Body, every.Code, short)
+	}
+	reads.requireNothingHidden(t, path, seen.Body.String())
+
+	give := func(issue string, priority int) {
+		t.Helper()
+		apitest.RequireTaken(t, fmt.Sprintf("give %s the priority %d", issue, priority), apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch, "/api/v1/issues/"+issue,
+			map[string]any{"priority": priority}, apitest.SightControl), http.StatusOK)
+	}
+	token := testserver.PersonalTokenOwnedBy(t, reads.Rig.Database, apitest.SightOutsider)
+	clear := func(issue string, fields map[string]any, from string) (said string) {
+		t.Helper()
+		written := maps.Clone(fields)
+		written["actor"] = map[string]string{"kind": "session", "id": "ses-clears"}
+		patched := apitest.AgentRequest(t, reads.Rig.Handler, http.MethodPatch, "/api/v1/issues/"+issue, written, token)
+		checked := apitest.AgentRequest(t, reads.Rig.Handler, http.MethodPost, "/api/v2/me/capability-checks",
+			map[string]any{"command": "dispatch_issue_update", "targets": map[string]string{"issue": issue}, "policy": written}, token)
+		if patched.Code != http.StatusForbidden || checked.Code != http.StatusOK {
+			t.Errorf("a clear of %s by %v answers %d and its check %d, want 403 and 200", issue, fields, patched.Code, checked.Code)
+		}
+		for _, body := range []string{patched.Body.String(), checked.Body.String()} {
+			if !strings.Contains(body, "would take priority 0 from "+from+",") {
+				t.Errorf("a clear of %s by %v is refused by %s, want it to name %s", issue, fields, body, from)
+			}
+			said += body
+		}
+		return said
+	}
+	give(reads.Hidden.Issue, 0)
+	give(reads.belowHiddenLeaf, 2)
+	alone := map[string]any{"priority": nil}
+	reads.requireNothingHidden(t, "a clear two below", clear(reads.belowHiddenLeaf, alone, "an ancestor"))
+	give(reads.belowHidden, 2)
+	for _, fields := range []map[string]any{alone, {"priority": nil, "parent": nil}, {"priority": nil, "status": "done"}} {
+		reads.requireNothingHidden(t, "a clear below", clear(reads.belowHidden, fields, "an ancestor"))
+	}
+	reads.HiddenNoLonger(t)
+	clear(reads.belowHidden, alone, reads.Hidden.Issue)
 }
 
 func TestTheIssueMapEndsAtAHiddenIssue(t *testing.T) {

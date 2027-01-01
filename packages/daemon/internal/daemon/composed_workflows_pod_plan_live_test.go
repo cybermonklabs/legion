@@ -539,7 +539,7 @@ func composedPodPlanToClose(t *testing.T) {
 		pods = newSlotPods(t, workers, st, f.home.cfg.Project)
 		return pods
 	}
-	issue := f.issue(f.home, "Plan, build, review, merge and check one change", "backlog", "")
+	issue := f.issue(f.home, "Plan, build, review and merge one change", "backlog", "")
 	listener := f.deliveryListener()
 	pull := f.openDeliveryPull(listener, issue.Key, claim.IssueBranch(issue.Key), "main")
 	planner := composedTaskAs("plan", "planner")
@@ -549,7 +549,7 @@ func composedPodPlanToClose(t *testing.T) {
 	review["attests"] = []string{"work"}
 	doc := f.document(issue.Key, "plan", "work", "review")
 	f.selectPlan("pod-plan", issue.Key, uuid.NewString(), map[string]any{"source": "owner", "generation": 1, "artifact_id": doc,
-		"version": 1, "production_check_role": "tester", "tasks": []map[string]any{planner, work, review}})
+		"version": 1, "tasks": []map[string]any{planner, work, review}})
 	f.home.boot()
 	began := time.Now()
 	f.admitWithApprovedSpec(f.home, issue)
@@ -571,16 +571,11 @@ func composedPodPlanToClose(t *testing.T) {
 	step(claim.RoleReviewer, func() report.Facts {
 		return report.Facts{Summary: "The change does what the plan says", Verdict: "pass", Commit: pull.head, Body: `{}`}
 	})
-	var merge string
 	step(claim.RoleMerger, func() report.Facts {
-		merge = f.landDeliveryPull(listener, "pod-plan-merge", pull, true).Merge
 		return report.Facts{Summary: "The change is merged", Commit: pull.head, PullRequest: &report.ResultPullRequest{
-			Repository: composedSourceRepo, Number: pull.number, MergeCommit: merge}}
+			Repository: composedSourceRepo, Number: pull.number, MergeCommit: f.landDeliveryPull(listener, "pod-plan-merge", pull, true).Merge}}
 	})
-	step(claim.RoleTester, func() report.Facts {
-		return report.Facts{Summary: "The merged change works in production", Verdict: "pass", Commit: merge, Body: `{}`}
-	})
-	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the daemon to close "+issue.Key+" after its production check", func() bool {
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the daemon to close "+issue.Key+" after its merge", func() bool {
 		return f.readClose("pod-plan-closed", issue.Key).State == "closed"
 	})
 	built, refused, started, replaced, twice := pods.report()

@@ -78,7 +78,7 @@ func TestAPauseWithNoIdleReleaseResumesTheWorkflowsWorkAndNoBackloggedIssue(t *t
 	countHook := func() int {
 		count := 0
 		for _, sent := range r.envoy.publishedTo(worker(kept)) {
-			if strings.Contains(sent.message, hook) {
+			if strings.Contains(sent.Message, hook) {
 				count++
 			}
 		}

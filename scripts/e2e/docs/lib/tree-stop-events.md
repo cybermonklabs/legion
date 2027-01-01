@@ -1,6 +1,6 @@
 # lib/tree-stop-events.ts
 
-Reads and writes the rig's `ENVOY_NOTIFICATIONS` stream for the `tree-stop` scenario of [`single-node-acceptance.sh`](../single-node-acceptance.md#the-tree-stop-scenario).
+Reads and writes the rig's `ENVOY_NOTIFICATIONS` stream for the `tree-stop` scenario of `single-node-acceptance.sh`.
 It talks to the rig's NATS directly, as Dispatch and the daemon do, with no credential, since the rig's NATS takes none.
 
 ```sh

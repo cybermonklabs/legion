@@ -135,13 +135,14 @@ type SandboxConfig struct {
 }
 
 type MicroVMConfig struct {
-	ComputeClass  string
-	RuntimeClass  string
-	DefaultMemory int
-	StorageClass  string
-	KeepVolume    bool
-	BlockWork     *BlockWorkConfig
-	Metadata      *MetadataConfig
+	ComputeClass    string
+	RuntimeClass    string
+	DefaultMemory   int
+	StorageClass    string
+	KeepVolume      bool
+	KeepVolumeLimit *int
+	BlockWork       *BlockWorkConfig
+	Metadata        *MetadataConfig
 }
 
 type BlockWorkConfig struct {
@@ -1057,6 +1058,9 @@ func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) 
 			return nil, fmt.Errorf("%s.keep_volume must be true or false", microVMKey)
 		}
 	}
+	if block.KeepVolumeLimit, err = readKeepVolumeLimit(fields["keep_volume_limit"], block.KeepVolume); err != nil {
+		return nil, err
+	}
 	if work := fields["block_work"]; work != nil {
 		const key = microVMKey + ".block_work"
 		if work.Kind != yaml.MappingNode {
@@ -1096,6 +1100,21 @@ func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) 
 		return nil, err
 	}
 	return block, nil
+}
+
+func readKeepVolumeLimit(value *yaml.Node, keep bool) (*int, error) {
+	const key = microVMKey + ".keep_volume_limit"
+	limit, err := readInt(value, key)
+	if err != nil || limit == nil {
+		return nil, err
+	}
+	if *limit < 0 {
+		return nil, fmt.Errorf("%s must be a non-negative integer", key)
+	}
+	if !keep {
+		return nil, fmt.Errorf("%s limits kept volumes and needs %s.keep_volume: true", key, microVMKey)
+	}
+	return limit, nil
 }
 
 func readMetadata(value *yaml.Node) (*MetadataConfig, error) {
