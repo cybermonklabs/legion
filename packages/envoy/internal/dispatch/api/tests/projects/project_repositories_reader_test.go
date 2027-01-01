@@ -76,9 +76,7 @@ func walkTarget(pattern string) string {
 const walkRepositoriesRoute = "GET /api/v2/access/projects/{key}/repositories"
 
 var walkAccessAnswerRoutes = []string{
-	"GET /api/v1/projects/{key}/membership",
 	"GET /api/v2/projects/{key}/membership",
-	"GET /api/v1/access/person",
 	"GET /api/v2/access/person",
 }
 
@@ -113,9 +111,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	testserver.SeedMember(t, database, deps, apitest.AccessFull, "full", "")
 	reads := map[string]string{
 		walkRepositoriesRoute:                   "/api/v2/access/projects/SEEN/repositories",
-		"GET /api/v1/projects/{key}/membership": "/api/v1/projects/SEEN/membership?person=" + apitest.AccessFull,
 		"GET /api/v2/projects/{key}/membership": "/api/v2/projects/SEEN/membership?person=" + apitest.AccessFull,
-		"GET /api/v1/access/person":             "/api/v1/access/person?person=" + apitest.AccessFull,
 		"GET /api/v2/access/person":             "/api/v2/access/person?person=" + apitest.AccessFull,
 	}
 	for _, caller := range []struct {

@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/access/person", Caller: core.CallerRule{Kind: core.CallerAccessAccountForAPI},
+		Method: http.MethodGet, Pattern: "/access/person", Caller: core.CallerRule{Kind: core.CallerAccessAccountForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOpenOnlyForAPI,
 		Description: "Read the member kind of the person ?person= names (full, restricted, or none for a person Dispatch " +
 			"holds no row of), the database time the answer rests on, and held, false, since this Dispatch holds no " +
