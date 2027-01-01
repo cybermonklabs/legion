@@ -615,8 +615,8 @@ type startWorld struct {
 	dir   string
 	store string
 	held  []string
-	// blind gets, where it is there, the program as the two rules see it that are wrong on purpose (build).
-	blind []*groups.Program
+	// blind is the program as one of the rules sees it that are wrong on purpose (build).
+	blind *groups.Program
 }
 
 func (w *startWorld) write(sources map[string]string) error {
@@ -670,10 +670,11 @@ func (w *startWorld) build() (*groups.Program, *flags.Tables, string, error) {
 	if err == nil && p.Unknown != "" {
 		err = errors.New(p.Unknown)
 	}
-	if err != nil || w.blind == nil {
-		return p, tables, program, err
+	if err != nil {
+		return nil, nil, "", err
 	}
-	// Two that are wrong on purpose: one does not know what a package does as it starts, and the other not the order of the packages.
+	// It is wrong on purpose: it does not know what a package does as it starts. Nothing here can be blind to the order of the packages alone, since what
+	// each does says for which others it waits, and the rest of the order follows from their names.
 	less := func(home compiled.Home) (*compiled.Said, error) {
 		said, err := comes(home)
 		if err == nil {
@@ -683,15 +684,10 @@ func (w *startWorld) build() (*groups.Program, *flags.Tables, string, error) {
 		}
 		return said, err
 	}
-	for i, one := range []struct {
-		comes   groups.Comes
-		started []string
-	}{{less, started}, {comes, slices.Sorted(slices.Values(started))}} {
-		if w.blind[i], err = groups.Of(b, one.started, one.comes); err != nil {
-			return nil, nil, "", err
-		}
-		w.blind[i].Unknown = ""
+	if w.blind, err = groups.Of(b, started, less); err != nil {
+		return nil, nil, "", err
 	}
+	w.blind.Unknown = ""
 	return p, tables, program, nil
 }
 
@@ -722,14 +718,14 @@ type startCount struct {
 	kept                        [startRules]int
 }
 
-// startRules counts the rules. The first is the one that counts, and the others are wrong on purpose: blind to all that starts, to what each
-// package does then, and to the order of the packages.
-const startRules = 4
+// startRules counts the rules. The first is the one that counts, and the others are wrong on purpose: blind to all that starts, and to what each
+// package does then.
+const startRules = 3
 
 // tryStarts makes a program and its edits, and says what each rule got wrong.
 func tryStarts(dir, store string, seed uint64, edits int, count func(kind string, c startCount), wrong func(rule int, text string)) error {
 	random := rand.New(rand.NewPCG(seed, 9656))
-	w := &startWorld{dir: filepath.Join(dir, "s"), store: store, blind: make([]*groups.Program, 2)}
+	w := &startWorld{dir: filepath.Join(dir, "s"), store: store}
 	p := newStartProgram(random)
 	if err := w.write(p.sources()); err != nil {
 		return err
@@ -738,7 +734,7 @@ func tryStarts(dir, store string, seed uint64, edits int, count func(kind string
 	if err != nil {
 		return fmt.Errorf("the program does not build: %w\n%s", err, differing(nil, p.sources()))
 	}
-	before := slices.Clone(w.blind)
+	before := w.blind
 	records, saw := make([]*groups.Record, len(p.tests)), make([]string, len(p.tests))
 	for i := range p.tests {
 		test := "TestSees" + strconv.Itoa(i)
@@ -787,11 +783,9 @@ func tryStarts(dir, store string, seed uint64, edits int, count func(kind string
 			var kept [startRules]bool
 			kept[0], _ = r.Holds(now)
 			kept[1], _ = blind.Holds(now)
-			for n, was := range before {
-				other := *r
-				other.Start = was.Start
-				kept[2+n], _ = other.Holds(w.blind[n])
-			}
+			other := *r
+			other.Start = before.Start
+			kept[2], _ = other.Holds(w.blind)
 			for rule, k := range kept {
 				if k {
 					c.kept[rule]++

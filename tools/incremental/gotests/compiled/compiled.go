@@ -90,7 +90,7 @@ type Program struct {
 // generic one gets.
 type Function struct {
 	Name string
-	// Files are those of which it holds lines, its own among them, and Line is where it begins.
+	// Files has its own file, and more only where //line directives give it more. Line is where it begins.
 	Files []string
 	Line  int
 	node  int
@@ -368,23 +368,23 @@ func (f *Function) read(o *object, info []byte) {
 	number := func(at int) int { return int(int32(binary.LittleEndian.Uint32(info[at:]))) }
 	f.Line = number(functionNumber - 4)
 	files := number(functionNumber)
-	var own []string
-	for i := range files {
-		own = append(own, o.files[number(functionNumber+4+4*i)])
-	}
 	at := functionNumber + 4 + 4*files
 	for i := range number(at) {
 		one := info[at+4+i*inlinedSize:]
 		if int32(binary.LittleEndian.Uint32(one)) != -1 {
 			continue
 		}
-		// The call that was replaced stands in the function's own file.
+		// The call that was replaced stands in the function's own file. The list below has the files of the code in its place too.
 		f.Files = append(f.Files, o.files[binary.LittleEndian.Uint32(one[4:])])
 		if node := o.node(refAt(one[12:])); node >= 0 {
 			f.inlined = append(f.inlined, node)
 		}
 	}
-	f.Files = append(f.Files, own...)
+	if len(f.Files) == 0 {
+		for i := range files {
+			f.Files = append(f.Files, o.files[number(functionNumber+4+4*i)])
+		}
+	}
 }
 
 // Home says which declarations can hold a function, and nothing for what stands in no source of ours. Each process says of such a declaration whether it
@@ -401,9 +401,12 @@ type Said struct {
 	Without   int `json:"without"`
 }
 
-// unnumbered cuts off the number that the compiler gives to what has no name, one after the other in a package, as in pkg..stmp_12. Another function
-// before it changes that number.
+// unnumbered cuts off the number that the compiler gives to what has no name, one after the other in a package, as in pkg..stmp_12, or in what belongs
+// to a function without a name, as in pkg.glob..func3·f. Another function before it changes that number.
 func unnumbered(name []byte) []byte {
+	if bytes.Contains(name, []byte(".func")) {
+		name = numbered.ReplaceAll(name, []byte("${1}"))
+	}
 	at := len(name)
 	for at > 0 && name[at-1] >= '0' && name[at-1] <= '9' {
 		at--
@@ -423,7 +426,7 @@ func unnumbered(name []byte) []byte {
 }
 
 // numbered is a function without a name outside of all functions.
-var numbered = regexp.MustCompile(`\.(glob\.|init)\.func\d+`)
+var numbered = regexp.MustCompile(`(\.(?:glob\.|init)\.func)\d+`)
 
 // Numbered says whether the compiler named a function after no declaration.
 func Numbered(name string) bool { return strings.Contains(name, ".func") && numbered.MatchString(name) }

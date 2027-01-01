@@ -254,12 +254,12 @@ func TestAProcessHoldsOnlyWhileNothingItRanMoved(t *testing.T) {
 		{"a constant behind a function", "low/low.go", "Limit = 3", "Limit = 1", holds{true, false}},
 		{"a function literal in a variable", "m.go", `return "later"`, `return "now"`, holds{true, false}},
 		{"a first value that one uses through another variable", "low/low.go", `New("gone")`, `New("lost")`, neither},
-		{"a first value that none uses", "low/low.go", `New("unused")`, `New("still unused")`, neither},
+		{"a first value that none uses", "low/low.go", `New("unused")`, `New("still unused")`, both},
 		{"a first value that calls our own code", "low/low.go", `register("low")`, `register("lower")`, neither},
 		{"a first value that now has a side effect", "low/low.go", `= errors.New("unused")`, `= func() error { names = nil; return nil }()`, neither},
 		{"another order of a variable and the code that writes what it copies", "low/low.go", "var Started = start()\nvar Copied = current", "var Copied = current\nvar Started = start()", neither},
 		{"another order of a variable and the code that gets to it through an interface", "low/low.go", "var Early = texts(holder{}).text()\nvar late = errors.New(\"late\")", "var late = errors.New(\"late\")\nvar Early = texts(holder{}).text()", neither},
-		{"another order of two variables that nothing before them can use", "low/low.go", "var ErrGone = errors.New(\"gone\")\n", "var ErrNew = errors.New(\"new\")\nvar ErrGone = errors.New(\"gone\")\n", neither},
+		{"a new variable that needs no code to start", "low/low.go", "var ErrGone = errors.New(\"gone\")\n", "var ErrNew = errors.New(\"new\")\nvar ErrGone = errors.New(\"gone\")\n", both},
 		{"an init function", "m.go", `Sprint("start")`, `Sprint("go")`, neither},
 		{"a new init function", "m.go", "func Later()", "func init() { later = nil }\nfunc Later()", neither},
 		{"a new variable without a name", "m.go", "func Later()", "var _ = Later()\n\nfunc Later()", neither},
@@ -289,6 +289,25 @@ func TestAProcessHoldsOnlyWhileNothingItRanMoved(t *testing.T) {
 			t.Errorf("%s: %v (%s) and %v (%s), want %+v", c.name, one, why, other, whyOther, c.want)
 		}
 		write(t, dir, c.file, files[c.file])
+	}
+}
+
+// The compiler names a function without a name by a number, so only the place where it begins says which declaration it is in. Here code of a.go is built
+// into the one in b.go, and that begins at the line of the other.
+func TestAFunctionWithoutANameStandsInItsOwnFile(t *testing.T) {
+	dir := module(t)
+	write(t, dir, "a.go", "package m\n\nfunc Double(s string) string { return s + s }\n")
+	write(t, dir, "b.go", "package m\n\nvar loud = func(s string) string { return Double(s) + \"!\" }\n")
+	write(t, dir, "ab_test.go", "package m\n\nimport \"testing\"\n\nfunc TestDouble(t *testing.T) { t.Log(Double(t.Name())) }\n\nfunc TestLoud(t *testing.T)   { t.Log(loud(t.Name())) }\n")
+	b, before := load(t, dir, analysis.Options{})
+	double, loud := record(t, dir, b, before, false, "TestDouble"), record(t, dir, b, before, false, "TestLoud")
+	write(t, dir, "b.go", "package m\n\nvar loud = func(s string) string { return Double(s) + \"?\" }\n")
+	_, now := load(t, dir, analysis.Options{})
+	if holds, why := double.Holds(now); !holds {
+		t.Errorf("the process that did not run what changed runs again: %s", why)
+	}
+	if holds, _ := loud.Holds(now); holds {
+		t.Error("the process that ran what changed is kept")
 	}
 }
 

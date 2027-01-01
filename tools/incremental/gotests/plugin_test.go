@@ -141,6 +141,10 @@ func One() error { return ErrOne }
 func Spare() string { return ErrTwo.Error() }
 
 func Never() string { return "never" }
+
+var names = started("low")
+
+func started(name string) []string { return append([]string(nil), name) }
 `,
 	// No test runs low.Spare, and it is in the program all the same.
 	"m.go": `package m
@@ -209,7 +213,8 @@ func TestTheEngineRunsWhatUsedAChange(t *testing.T) {
 		{"a function that the linker leaves out", "low/low.go", `return "never"`, `return "not once"`, []string{made}},
 		{"a function", "m.go", `return "two"`, `return "deux"`, []string{made, "m TestTwo", "m TestStarts"}},
 		{"a function that now fails", "low/low.go", "return ErrOne", "return ErrTwo", []string{made, "failed m TestOne", "m TestStarts"}},
-		{"a start-up variable", "low/low.go", `New("two")`, `New("2")`, all},
+		{"a first value that a function sets", "low/low.go", `started("low")`, `started("lower")`, all},
+		{"a first value that needs no code, of a variable that no test uses", "low/low.go", `New("two")`, `New("2")`, []string{made, "m TestStarts"}},
 		{"a start-up variable that the linker leaves out", "low/low.go", `New("unused")`, `New("not used")`, []string{made}},
 		{"a file", "testdata/words.txt", "one", "two", []string{"m TestReads"}},
 		{"another name for a test", "m_test.go", "func TestTwo", "func TestDeux", []string{made, "m TestDeux", "m TestStarts"}},
@@ -702,7 +707,8 @@ func TestTwoDotsBehindALinkLeadOutOfTheDirectoryToWhichItLeads(t *testing.T) {
 	straight(dir+"/self/../x", nil)
 }
 
-// A person reads which changed code a kept test can reach without having run it, and from which commit its result is.
+// A person reads which changed code a kept test can reach without having run it, and from which commit its result is. Here that is a function that the
+// compiler does not build into the one that calls it: else the changed code is code of a function that ran.
 func TestAKeptProcessNamesTheChangedCodeThatItDidNotRun(t *testing.T) {
 	const source = `package m
 
@@ -713,7 +719,9 @@ func Maybe(often bool) string {
 	return rare()
 }
 
+//go:noinline
 func rare() string { return "rare" }
+
 func Other() string { return "other" }
 `
 	h := newHost(t, map[string]string{
