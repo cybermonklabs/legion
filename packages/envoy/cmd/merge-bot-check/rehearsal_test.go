@@ -60,6 +60,7 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"tree-mode-differs", 1, []string{"FAIL: tree:", "#303", "change/303.txt"}},
 		{"tree-merge-not-on-main", 1, []string{"FAIL: tree:", "#102", "not on main"}},
 		{"tree-merge-not-on-main-staging-unlisted", 1, []string{"FAIL: tree:", "#102", "not on main"}},
+		{"tree-merge-not-on-main-stagings-unreadable", 1, []string{"FAIL: tree:", "#102", "not on main"}},
 		{"tree-chain-unread-not-on-main", 1, []string{"FAIL: tree:", "#102", "not on main"}},
 		{"tree-directory-renamed", 3, []string{"UNKNOWN: tree:", "#303", "old/c.txt", "directory"}},
 		{"tree-empty-commit", 3, []string{"UNKNOWN: tree:", "names no merge commit"}},
@@ -106,12 +107,14 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"survivors-jobs-repeat", 3, []string{"UNKNOWN: planted:", "job 92031 twice"}},
 		{"survivors-job-other-attempt", 3, []string{"UNKNOWN: planted:", "job 92031", "attempt 2"}},
 		{"second-run-split-unlisted", 3, []string{"UNKNOWN: second-run:", "did not split"}},
+		{"second-run-split-unlisted-no-rerun", 1, []string{"FAIL: second-run:", "no second run"}},
 		{"no-second-run", 1, []string{"FAIL: second-run:", "no second run"}},
 		{"second-run-other-commit", 1, []string{"FAIL: second-run:", "another staging commit"}},
 		{"second-run-started-after-split", 1, []string{"FAIL: second-run:", "started", "after the group split"}},
 		{"second-run-ended-after-split", 1, []string{"FAIL: second-run:", "ended", "after the group split"}},
 		{"second-run-ended-before-child", 1, []string{"FAIL: second-run:", "ended", "after the group split at 2027-01-02T10:48:30Z"}},
-		{"second-run-third-attempt", 1, []string{"FAIL: second-run:", "3 attempts"}},
+		{"second-run-third-attempt", 1, []string{"FAIL: second-run:", "attempt 3", "a third time before the split"}},
+		{"second-run-third-attempt-after-window", 3, nil},
 		{"second-run-first-passed", 1, []string{"FAIL: second-run:", "attempt 1", "success"}},
 		{"second-run-job-not-rerun", 1, []string{"FAIL: second-run:", "did not run job test again"}},
 		{"second-run-job-skipped", 1, []string{"FAIL: second-run:", "job test", "skipped"}},
@@ -138,7 +141,7 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"silent-no-warn", 1, []string{"FAIL: silent:", "#301 left with no WARN line"}},
 		{"silent-no-page", 1, []string{"FAIL: silent:", "no page", "opened no alert"}},
 		{"silent-page-no-alert", 1, []string{"FAIL: silent:", "no page", "opened no alert"}},
-		{"silent-page-alert-before-warn", 1, []string{"FAIL: silent:", "no page", "alert 0.standstill301", "before the line"}},
+		{"silent-page-alert-before-warn", 3, []string{"UNKNOWN: silent:", "alert 0.standstill301", "was open at it"}},
 		{"silent-page-other-container", 1, []string{"FAIL: silent:", "no page", "opened no alert"}},
 		{"silent-page-filter-excludes-bot", 3, []string{"UNKNOWN: silent:", "alert 0.standstill301", "does not match"}},
 		{"silent-page-delivery-failed", 3, []string{"UNKNOWN: silent:", "Notification delivery throttled", "alert sink's log"}},
@@ -147,8 +150,12 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"silent-page-alert-no-pod", 3, []string{"UNKNOWN: silent:", "names no pod"}},
 		{"silent-page-alert-no-namespace", 3, []string{"UNKNOWN: silent:", "0.standstill301", "names no namespace_name"}},
 		{"silent-page-policy-changed", 3, []string{"UNKNOWN: silent:", "0.standstill301", "does not match the line now"}},
+		{"silent-page-policy-changed-late", 3, []string{"UNKNOWN: silent:", "0.standstill301", "does not match the line now"}},
+		{"silent-page-repo-label-empty", 3, []string{"UNKNOWN: silent:", "0.standstill301", "names no repo_json or repo_text"}},
+		{"silent-page-alert-no-type", 3, []string{"UNKNOWN: silent:", "0.standstill301", "names no resource type"}},
 		{"silent-page-alert-too-late", 1, []string{"FAIL: silent:", "no page", "opened no alert"}},
 		{"silent-page-read-before-late", 3, []string{"UNKNOWN: silent:", "read at 2027-01-02T11:31:00Z"}},
+		{"silent-page-no-policy-read-before-late", 3, []string{"UNKNOWN: silent:", "read at 2027-01-02T11:31:00Z"}},
 		{"silent-since-fraction", 3, []string{"UNKNOWN: silent:", "attempt 2", "same second"}},
 		{"silent-page-alert-late", 3, []string{"UNKNOWN: silent:", "0.standstill301", "after the line"}},
 		{"silent-page-after-until", 1, []string{"UNKNOWN: silent:", "0.standstill301", "outside the window"}},
@@ -160,21 +167,23 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"silent-others-merged-before", 1, []string{"FAIL: silent:", "#303 merged at", "before #301 left"}},
 		{"silent-others-merged-before-departure", 1, []string{"FAIL: silent:", "#303 merged at 2027-01-02T11:24:44Z", "before #301 left at 2027-01-02T11:24:50Z"}},
 		{"silent-others-merged-during-departure", 3, []string{"UNKNOWN: silent:", "#303 merged at 2027-01-02T11:24:44Z", "between 2027-01-02T11:24:40Z and 2027-01-02T11:24:50Z"}},
+		{"silent-others-merged-during-departure-unrelated-link", 3, []string{"UNKNOWN: silent:", "#303 merged at 2027-01-02T11:24:44Z", "between 2027-01-02T11:24:40Z and 2027-01-02T11:25:00Z"}},
 		{"silent-unreadable-upper", 3, []string{"UNKNOWN: silent:", "github pull 302"}},
 		{"restart-called-after-merge", 1, []string{"FAIL: restart:", "#103", "after it merged"}},
 		{"restart-merged-twice", 1, []string{"FAIL: restart:", "#101 merged twice"}},
+		{"restart-merged-twice-intent-before-stop", 1, []string{"FAIL: restart:", "#101 merged twice"}},
+		{"restart-merged-twice-pass-unlogged", 1, []string{"FAIL: restart:", "#101 merged twice"}},
 		{"restart-other-head", 1, []string{"FAIL: restart:", "#103 merged at another head"}},
 		{"restart-other-container", 3, []string{"UNKNOWN: restart:", "pod dispatch-1", "no start"}},
-		{"restart-start-not-completed", 1, []string{"FAIL: restart:", "lacks a restart", "merge window on"}},
+		{"restart-start-not-completed", 1, []string{"FAIL: restart:", "lacks a restart", "no process of the bot's container"}},
 		{"restart-window-on-other-repo", 1, []string{"FAIL: restart:", "lacks a restart during a landing", "merge window on"}},
 		{"restart-replica-ran-on", 1, []string{"FAIL: restart:", "lacks a restart during a landing", "dispatch-2"}},
 		{"restart-old-pod-silent", 3, []string{"UNKNOWN: restart:", "dispatch-2", "before the landing began"}},
 		{"restart-old-pod-no-stop", 3, []string{"UNKNOWN: restart:", "dispatch-2", "no line that it stopped"}},
-		{"restart-new-pod-no-pass", 3, []string{"UNKNOWN: restart:", "merge-window pass that ran"}},
-		{"restart-pass-late", 3, []string{"UNKNOWN: restart:", "merge-window pass that ran", "#102"}},
 		{"restart-receipt-untimed", 3, []string{"UNKNOWN: restart:", "#103", "no merge time"}},
 		{"restart-merge-before-pod-restart", 3, []string{"UNKNOWN: restart:", "#102", "dispatch-2", "2027-01-02T10:08:10Z"}},
-		{"restart-served-after-merges", 1, []string{"FAIL: restart:", "lacks a restart during a landing"}},
+		{"restart-intent-before-stop", 3, []string{"UNKNOWN: restart:", "journal row 2", "#102", "dispatch-2", "until 2027-01-02T10:08:32Z", "2027-01-02T10:08:02Z"}},
+		{"restart-intent-in-unit-budget", 3, []string{"UNKNOWN: restart:", "journal row 2", "#102", "dispatch-2", "until 2027-01-02T10:08:15Z", "merge unit"}},
 		{"restart-after-staging-ended", 1, []string{"FAIL: restart:", "lacks a restart during a landing"}},
 		{"restart-github-not-merged", 1, []string{"FAIL: restart:", "#103", "merged=false"}},
 		{"land-group-unstaged-member", 1, []string{"FAIL: land:", "lacks a group that merged whole", "#104"}},
@@ -185,6 +194,7 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"missing-silent", 1, []string{"FAIL: silent:", "lacks a member that left"}},
 		{"missing-restart", 1, []string{"FAIL: restart:", "lacks a restart"}},
 		{"missing-restart-staging-unlisted", 3, []string{"UNKNOWN: restart:", "lacks a restart", "019b7d9e-bd7c-7cd4-8c4a-43c385f2cf8d"}},
+		{"missing-restart-staging-unlisted-failure-posted", 3, []string{"UNKNOWN: restart:", "lacks a restart", "019b7432-fd3c-76c3-898f-e936d684406a"}},
 		{"missing-restart-staging-unlisted-landed", 3, []string{"UNKNOWN: restart:", "lacks a restart", "019b786b-b2ff-70cc-88f6-bace2fe048a3"}},
 		{"unreadable-journal", 3, []string{"UNKNOWN:", "Dispatch merge-bot/journal: HTTP 502"}},
 		{"unreadable-log", 3, []string{"UNKNOWN:", "Cloud Logging entries:list: HTTP 403"}},
@@ -392,9 +402,14 @@ func standInKey(t *testing.T, record rehearsalRecord, req *http.Request) string 
 	case req.URL.Path == "/v3/projects/theorem-agent-infra/alertPolicies":
 		return rehearsalPoliciesKey
 	case req.URL.Path == "/v3/projects/theorem-agent-infra/alerts":
-		want := fmt.Sprintf(`open_time >= %q AND open_time <= %q`, stamp(record.Since.Add(-12*time.Minute)), stamp(record.Until.Add(10*time.Minute)))
-		if query.Get("filter") != want {
-			t.Errorf("the alerts read asks for %q, want %q", query.Get("filter"), want)
+		since := stamp(record.Since.Add(-12 * time.Minute))
+		wants := []string{
+			fmt.Sprintf(`open_time >= %q AND open_time <= %q`, since, stamp(record.Until.Add(10*time.Minute))),
+			fmt.Sprintf(`open_time < %q AND state=open`, since),
+			fmt.Sprintf(`open_time < %q AND close_time >= %q`, since, since),
+		}
+		if !slices.Contains(wants, query.Get("filter")) {
+			t.Errorf("the alerts read asks for %q, want one of %q", query.Get("filter"), wants)
 		}
 		return rehearsalAlertsKey
 	}
@@ -460,6 +475,9 @@ func TestRehearsalLiveReadsRecordWhatTheStepsAsk(t *testing.T) {
 				key := standInKey(t, want, req)
 				mu.Lock()
 				asked[key]++
+				if key == rehearsalAlertsKey {
+					asked["alerts filter "+req.URL.Query().Get("filter")]++
+				}
 				mu.Unlock()
 				read, recorded := want.Reads[key]
 				if key == "" || !recorded {
@@ -519,21 +537,24 @@ func TestRehearsalLiveReadsRecordWhatTheStepsAsk(t *testing.T) {
 				}
 			}
 			for key, n := range asked {
-				if n > 1 && key != rehearsalLogKey {
+				if n > 1 && key != rehearsalLogKey && (key != rehearsalAlertsKey || n != 3) {
 					t.Errorf("the live run read %q %d times", key, n)
 				}
+			}
+			if _, read := got.Reads[rehearsalAlertsKey]; read && asked[rehearsalAlertsKey] != 3 {
+				t.Errorf("the live run read the alerts in %d lists, want 3", asked[rehearsalAlertsKey])
 			}
 			if lost := lostReads(&want, got.Reads); lost != "" {
 				t.Errorf("the live run did not make a read that case %s needs: %s", tc.name, lost)
 			}
-			live := stdout.String()
+			live, liveErr := stdout.String(), stderr.String()
 			stdout.Reset()
 			stderr.Reset()
 			if replay := run(t.Context(), []string{"rehearsal", "--from-file", recordPath}, &stdout, &stderr); replay != tc.code {
 				t.Fatalf("the replay of the live record exits %d, want %d:\n%s%s", replay, tc.code, stdout.String(), stderr.String())
 			}
-			if stdout.String() != live {
-				t.Errorf("the replay of the live record prints:\n%s\nand the live run printed:\n%s", stdout.String(), live)
+			if stdout.String() != live || stderr.String() != liveErr {
+				t.Errorf("the replay of the live record prints:\n%s%s\nand the live run printed:\n%s%s", stdout.String(), stderr.String(), live, liveErr)
 			}
 		})
 	}

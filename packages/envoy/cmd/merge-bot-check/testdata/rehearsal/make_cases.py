@@ -168,6 +168,8 @@ def render(**v):
     else:
         new_starts = (rt("10:06:32"), rt("10:06:58"))
     restart_at = new_starts[0]
+    stalled = v.get("restart_start_not_completed")
+    later_pod = old_pods[0] if v.get("missing_restart") or stalled else new_pods[0]
 
     main0 = w.commit("main0", {"README.md": [FILE, blob("README.md")]}, None, "initial")
     tip = [main0]
@@ -250,7 +252,7 @@ def render(**v):
                             "size": 3, "left_out": [], "mode": "land", "waits": None})
 
     def line(time, severity, message, container="envoy-dispatch", **fields):
-        pod = fields.pop("pod", new_pods[0] if time >= restart_at else old_pods[0])
+        pod = fields.pop("pod", later_pod if time >= restart_at else old_pods[0])
         payload = {"message": message}
         payload.update(fields)
         log.append({"logName": "projects/%s/logs/stdout" % PROJECT, "timestamp": at(time), "severity": severity,
@@ -311,27 +313,31 @@ def render(**v):
             lease("10:08:40", pod)
             lease("11:50:00", pod)
     else:
-        if not v.get("restart_container_restarted"):
-            line(rt("10:06:55"), "INFO", SHUTDOWN, pod=old_pods[0])
-        lease(rt("10:06:56"), old_pods[0], LEASE_CUT)
-        if v.get("restart_replica_ran_on"):
-            lease("10:08:40", old_pods[1])
-            lease("11:50:00", old_pods[1])
-        elif not (v.get("restart_old_pod_silent") or v.get("restart_old_pod_no_stop") or v.get("restart_container_restarted")):
-            line(rt("10:07:30"), "INFO", SHUTDOWN, pod=old_pods[1])
-        passed = LEASE_SKIPPED if v.get("restart_new_pod_no_pass") else LEASE_RAN
+        if stalled:
+            for pod in old_pods:
+                lease("10:08:40", pod)
+                lease("11:50:00", pod)
+        else:
+            if not v.get("restart_container_restarted"):
+                line(rt("10:06:55"), "INFO", SHUTDOWN, pod=old_pods[0])
+            lease(rt("10:06:56"), old_pods[0], LEASE_CUT)
+            if v.get("restart_replica_ran_on"):
+                lease("10:08:40", old_pods[1])
+                lease("11:50:00", old_pods[1])
+            elif not (v.get("restart_old_pod_silent") or v.get("restart_old_pod_no_stop") or v.get("restart_container_restarted")):
+                stop2 = "10:08:02" if v.get("restart_old_pod_late_stop") else ("10:07:45" if v.get("restart_old_pod_stop_in_budget") else rt("10:07:20"))
+                line(stop2, "INFO", SHUTDOWN, pod=old_pods[1])
         for i, (pod, start) in enumerate(zip(new_pods, new_starts)):
             line(start, "INFO", STARTING, processor="unknown", pod=pod,
                  container="dispatch-migrate" if v.get("restart_other_container") and i == 0 else "envoy-dispatch")
-            if not v.get("restart_start_not_completed"):
-                on_at = seconds_after("10:08:27", 2 * i) if v.get("restart_served_after_merges") else seconds_after(start, 21)
+            if not stalled:
                 on = "cybermonklabs/other-repository" if v.get("restart_window_on_other_repo") else REPO
-                line(on_at, "INFO", WINDOW_ON, repositories=[on], merge_bot_modes={on: "land"}, pod=pod)
-            lease(seconds_after(start, 50), pod, passed)
-            lease("11:50:00", pod, passed)
-        if not (v.get("restart_new_pod_no_pass") or v.get("restart_pass_late")):
-            lease("10:08:05", old_pods[0] if shift else new_pods[0])
-            lease("10:08:25", old_pods[0] if shift else new_pods[0])
+                line(seconds_after(start, 21), "INFO", WINDOW_ON, repositories=[on], merge_bot_modes={on: "land"}, pod=pod)
+                lease(seconds_after(start, 50), pod)
+                lease("11:50:00", pod)
+        if not v.get("restart_pass_late"):
+            lease("10:08:05", old_pods[0] if shift or stalled else new_pods[0])
+            lease("10:08:25", old_pods[0] if shift or stalled else new_pods[0])
     before = tip[0]
     m102 = merge(102, extra={"stray.txt": [FILE, blob("stray.txt")]} if v.get("tree_differs") else None)
     row(2, s1, 102, head(102), "" if v.get("tree_empty_commit") else m102, "10:08:00", "10:08:01", "10:08:05", "10:08:04", main_before=before)
@@ -365,6 +371,8 @@ def render(**v):
     pull(104)
     if v.get("staging_unlisted"):
         row(60, {"id": uid("s6")}, 104, head(104), "", "11:40:00", None, action="failure_posted", failure_at="11:40:05")
+    if v.get("staging_unlisted_failure_posted"):
+        row(62, {"id": uid("s8")}, 104, head(104), "", "09:30:00", None, action="failure_posted", failure_at="10:00:20")
     if v.get("staging_unlisted_landed"):
         row(61, {"id": uid("s7")}, 104, head(104), "", "09:30:00", "09:30:01", landed="10:00:30", action="failure_posted", failure_at="09:30:10")
 
@@ -441,6 +449,8 @@ def render(**v):
         attempts.append(("10:44:30", "10:48:00", "failure"))
     if v.get("second_run_third_attempt"):
         attempts.append(("10:48:05", "10:48:25", "failure"))
+    if v.get("second_run_third_attempt_after_window"):
+        attempts.append(("12:30:00", "12:34:00", "success"))
     s2a = staging("s2a", "g2", base2, g2, "10:40:00", push(9201, "10:40:05", "10:40:10"), verdict="splits", ended="10:48:30")
     run(9201, s2a["sha"], attempts)
     first_test = "success" if v.get("second_run_first_passed") else "failure"
@@ -586,6 +596,10 @@ def render(**v):
         left3 = []
         for n in (301, 302):
             comments[issue(n)] = [c for c in comments[issue(n)] if c["author"]["kind"] != "system"]
+    if v.get("silent_departure_link_unrelated"):
+        cid = "c" + sha("unrelated 301")[:12]
+        comment(301, cid, "11:24:42", "A note on #301.", author={"kind": "user", "id": "sjawhar"})
+        left3[0]["comment"] = "dispatch://%s/comment/%s" % (issue(301), cid)
     s3 = staging("s3", "g3", base3, g3, "11:10:00", push(9301, "11:10:05", "11:10:10"), ended=ended3, left=left3)
     run(9301, s3["sha"], [("11:10:20", "11:11:20" if v.get("silent_warn_waited_past_slack") else "11:14:00", "success")] +
         ([("11:14:19", "11:14:40", "failure"), ("11:14:50", "11:18:00", "success")] if v.get("silent_since_fraction") else []) +
@@ -691,6 +705,9 @@ def render(**v):
         hidden.update(s["id"] for s in stagings if s["half_of"] == s2a["id"])
     listed_stagings = [s for s in stagings if s["id"] not in hidden]
     for day in (DAY_BEFORE, DAY):
+        if day == DAY and v.get("staging_day_unreadable"):
+            put("dispatch staging " + day, error="Dispatch merge-bot/staging: HTTP 502")
+            continue
         put("dispatch staging " + day, {"stagings": [s for s in listed_stagings if s["started_at"][:10] == day]})
     put("dispatch staging-ended " + DAY, {"stagings": sorted((s for s in listed_stagings if s["ended_at"] and s["ended_at"][:10] == DAY), key=lambda s: s["ended_at"])})
     if v.get("unreadable_journal"):
@@ -798,16 +815,19 @@ def render(**v):
                  "filter": policy_filter("WARNING", "WARN", "dispatch: merge bot: GitHub refused a merge call"), "labelExtractors": extractors("repo")}}]})
     put("alert policies", {"alertPolicies": policies})
 
-    def alert(aid, policy, opened, labels, container="envoy-dispatch", closed="11:59:50", pod=new_pods[0], drop=()):
+    def alert(aid, policy, opened, labels, container="envoy-dispatch", closed="11:59:50", pod=later_pod, drop=(), typed=True):
         resource = {"project_id": PROJECT, "cluster_name": "dispatch", "namespace_name": "dispatch", "container_name": container}
         for label in drop:
             del resource[label]
         if pod:
             resource["pod_name"] = pod
-        return {"name": "projects/%s/alerts/%s" % (PROJECT, aid), "state": "CLOSED", "openTime": at(opened), "closeTime": at(closed),
-                "resource": {"type": "k8s_container", "labels": resource},
-                "log": {"extractedLabels": labels},
-                "policy": {"name": policy["name"], "displayName": policy["displayName"], "severity": policy["severity"]}}
+        out = {"name": "projects/%s/alerts/%s" % (PROJECT, aid), "state": "CLOSED" if closed else "OPEN", "openTime": at(opened)}
+        if closed:
+            out["closeTime"] = at(closed)
+        out["resource"] = {"type": "k8s_container", "labels": resource} if typed else {"labels": resource}
+        out["log"] = {"extractedLabels": labels}
+        out["policy"] = {"name": policy["name"], "displayName": policy["displayName"], "severity": policy["severity"]}
+        return out
     alerts = []
     if v.get("tree_differs_logged"):
         alerts.append(alert("0.untested102", policies[1], "10:08:40", {"commit_json": m102}))
@@ -818,10 +838,11 @@ def render(**v):
             opened = "11:34:30"
         if v.get("silent_page_alert_late"):
             opened = "11:29:30"
-        pod = new_pods[1] if v.get("silent_page_other_pod") else (None if v.get("silent_page_alert_no_pod") else new_pods[0])
-        alerts.append(alert("0.standstill301", policies[2] if v.get("silent_page_policy_changed") else policies[0], opened, {"repo_json": REPO},
+        pod = new_pods[1] if v.get("silent_page_other_pod") else (None if v.get("silent_page_alert_no_pod") else later_pod)
+        alerts.append(alert("0.standstill301", policies[2] if v.get("silent_page_policy_changed") else policies[0], opened,
+                            {"repo_json": "" if v.get("silent_page_repo_label_empty") else REPO},
                             container="other" if v.get("silent_page_other_container") else "envoy-dispatch", pod=pod,
-                            drop=("namespace_name",) if v.get("silent_page_alert_no_namespace") else ()))
+                            drop=("namespace_name",) if v.get("silent_page_alert_no_namespace") else (), typed=not v.get("silent_page_alert_no_type")))
     read_at = "11:26:00" if v.get("silent_page_read_too_soon") else ("11:31:00" if v.get("silent_page_read_before_late") else "13:00:00")
     put("alerts", {"alerts": alerts, "read_at": at(read_at)})
     events = []
@@ -877,6 +898,7 @@ CASES = {
     "tree-file-directory-collision": ({"tree_file_directory_collision": True}, "Main adds the file docs and #303 adds docs/x.txt: git reads a file/directory conflict, and the merge keeps #303's."),
     "tree-directory-renamed": ({"tree_directory_renamed": True}, "#303 adds old/c.txt, and main moves old/ to new/ before #303 merges: git may move #303's file with the directory."),
     "tree-merge-not-on-main-staging-unlisted": ({"tree_merge_not_on_main": True, "staging_s1_unlisted": True}, "As tree-merge-not-on-main, and Dispatch's staging routes do not list group 1's staging: #102's merge is still judged not on main."),
+    "tree-merge-not-on-main-stagings-unreadable": ({"tree_merge_not_on_main": True, "staging_day_unreadable": True}, "As tree-merge-not-on-main, and Dispatch's staging route for the rehearsal's day answers 502: #102's merge is still judged not on main."),
     "tree-chain-unread-not-on-main": ({"tree_merge_not_on_main": True, "tree_chain_unread": True}, "As tree-merge-not-on-main, and a commit of group 1's chain is unreadable: the merge's tree is unknown, and it is still not on main."),
     "tree-merged-outside-landing": ({"second_call_merged_outside_posted": True, "merged_outside_stray": True}, "The merge the bot refused as outside its landing holds stray.txt: it is no merge of the bot's, so the tree step does not judge it."),
     "tree-failure-row-merged-layer": ({"failure_row_merged_layer": True}, "#202's journal row failed, and still records that GitHub merged its layer, whose tree holds stray.txt."),
@@ -917,6 +939,8 @@ CASES = {
     "survivors-jobs-repeat": ({"survivors_jobs_repeat": True}, "The jobs list of the survivors' passed attempt holds its job twice."),
     "survivors-job-other-attempt": ({"survivors_job_other_attempt": True}, "The jobs list of the survivors' attempt 1 holds a job of attempt 2."),
     "second-run-split-unlisted": ({"split_unlisted": True}, "Dispatch's staging routes do not list the two halves of the planted group's staging, which the journal names: whether the group split is unknown."),
+    "second-run-split-unlisted-no-rerun": ({"split_unlisted": True, "no_second_run": True}, "As second-run-split-unlisted, and the failed run has one attempt: no second run."),
+    "second-run-third-attempt-after-window": ({"second_run_third_attempt_after_window": True}, "As good, and someone runs the failed run a third time at 12:30, after the window."),
     "no-second-run": ({"no_second_run": True}, "The planted group's failed run has no second attempt."),
     "second-run-other-commit": ({"second_run_other_commit": True}, "The bot runs the planted group again at another staging commit, not the failed job at the same one."),
     "second-run-started-after-split": ({"second_run_started_after_split": True}, "Attempt 2 started after the group split."),
@@ -949,7 +973,7 @@ CASES = {
     "silent-no-warn": ({"silent_no_warn": True}, "#301 leaves, and the bot's log holds no WARN line for it."),
     "silent-no-page": ({"silent_no_page": True}, "#301 leaves with its WARN line, and the alert policy for that line is disabled, so no alert opens."),
     "silent-page-no-alert": ({"silent_page_no_alert": True}, "#301 leaves with its WARN line, and Cloud Monitoring opens no alert for it."),
-    "silent-page-alert-before-warn": ({"silent_page_alert_before_warn": True}, "The only stand-still alert of the repository opened before #301's WARN line and stayed open, so the line paged nothing."),
+    "silent-page-alert-before-warn": ({"silent_page_alert_before_warn": True}, "The only stand-still alert of the repository opened before #301's WARN line and was open at it: Cloud Monitoring may send an additional notification of it for the line, which the check cannot read."),
     "silent-page-other-container": ({"silent_page_other_container": True}, "The only stand-still alert came from a line of another container."),
     "silent-page-filter-excludes-bot": ({"silent_page_filter_excludes_bot": True}, "The alert opens for the WARN line, and the policy's filter now keeps only another container: whether the alert was the line's is unknown."),
     "silent-page-delivery-failed": ({"silent_page_delivery_failed": True}, "The stand-still alert opens, and Cloud Monitoring logs that its notification failed: whether a retry reached Slack is in the alert sink's log."),
@@ -962,6 +986,10 @@ CASES = {
     "silent-page-alert-too-late": ({"silent_page_alert_too_late": True}, "Cloud Monitoring opens the stand-still alert 10 minutes and 10 seconds after the WARN line, past the 10 minutes the check waits for a late page: #301's WARN line has no page."),
     "silent-page-read-before-late": ({"silent_page_read_before_late": True}, "No stand-still alert opened, and the check read the alerts 6 minutes and 40 seconds after the WARN line, before a late page could still open."),
     "silent-since-fraction": ({"silent_since_fraction": True}, "The WARN line's since is 11:14:19.500, and a failed attempt of group 3's run started at 11:14:19, which GitHub gives to the second: which attempt governs the wait is unknown."),
+    "silent-page-repo-label-empty": ({"silent_page_repo_label_empty": True}, "The stand-still alert's extracted repository label is empty: whether it was the page of the line's repository is unknown."),
+    "silent-page-policy-changed-late": ({"silent_page_policy_changed": True, "silent_page_alert_late": True}, "As silent-page-policy-changed, and the alert opens 5 minutes and 10 seconds after the WARN line."),
+    "silent-page-no-policy-read-before-late": ({"silent_page_filter_excludes_bot": True, "silent_page_read_before_late": True}, "No policy's condition matches the WARN line now, no alert opened, and the check read the alerts before a late page could still open."),
+    "silent-page-alert-no-type": ({"silent_page_alert_no_type": True}, "The stand-still alert names no resource type: whether it came from the bot's container is unknown."),
     "silent-page-alert-no-pod": ({"silent_page_alert_no_pod": True}, "The stand-still alert names no pod: whether the WARN line's pod opened it is unknown."),
     "silent-page-alert-late": ({"silent_page_alert_late": True}, "Cloud Monitoring opens the stand-still alert 5 minutes and 10 seconds after the WARN line: whether it is the line's page is unknown."),
     "silent-page-after-until": ({"until": DAY + "T11:24:40Z"}, "The window ends 20 seconds after the WARN line, and the alert opens after it: the bot's lines after the window, which could have opened it, are unread."),
@@ -970,22 +998,24 @@ CASES = {
     "silent-others-unanswered": ({"silent_others_unanswered": True}, "The bot's log says that GitHub did not answer #303's read either, over a wait that overlaps #301's: the bot logs the landing's wait, not each member's silence, so whether GitHub left both unanswered at once is unknown."),
     "silent-others-merged-before": ({"silent_others_merged_before": True}, "#303 merges before #301 leaves."),
     "silent-others-merged-before-departure": ({"silent_others_merged_before_departure": True}, "#303 merges after the WARN line and before #301 leaves, 30 seconds after the line."),
+    "silent-others-merged-during-departure-unrelated-link": ({"silent_others_merged_during_departure": True, "silent_departure_link_unrelated": True}, "As silent-others-merged-during-departure, and #301's departure links a comment on its issue that someone else wrote at 11:24:42: that comment does not bound the departure."),
     "silent-others-merged-during-departure": ({"silent_others_merged_during_departure": True}, "#303 merges after the bot logs that #301 leaves and before the comments that tell it: whether the departure was written before the merge is unknown."),
     "silent-unreadable-upper": ({"silent_unreadable_upper": True}, "GitHub answers 502 for #302, the layer above #301."),
     "restart-called-after-merge": ({"restart_called_after_merge": True}, "After the restart, the bot calls GitHub again for #103, which merged before the call."),
     "restart-merged-twice": ({"restart_merged_twice": True}, "After the restart, the bot merges #101 again, with a second merge commit."),
     "restart-other-head": ({"restart_other_head": True}, "After the restart, #103 merges at a head other than its tested head."),
     "restart-other-container": ({"restart_other_container": True}, "The first new pod's dispatch: starting line is from another container than the bot's, so the bot's lines show no start of that pod, and its first line comes after the landing began: whether its process ran when the landing began is unknown."),
-    "restart-start-not-completed": ({"restart_start_not_completed": True}, "The new pods log dispatch: starting and no line that the merge bot started."),
+    "restart-start-not-completed": ({"restart_start_not_completed": True}, "The new pods log dispatch: starting and never start the merge bot or the merge window, so the rollout stalls: the old pods do not stop and run the landing to its end."),
     "restart-window-on-other-repo": ({"restart_window_on_other_repo": True}, "The new pods start and start the merge window only for another repository."),
-    "restart-served-after-merges": ({"restart_served_after_merges": True}, "The new pods start the merge bot for the repository only after group 1's members merged."),
     "restart-replica-ran-on": ({"restart_replica_ran_on": True}, "One old pod shuts down and the other runs the merge window's passes on through the landing: the bot did not restart."),
     "restart-old-pod-silent": ({"restart_old_pod_silent": True}, "One old pod logs its last line before the landing began and no line that it stopped: whether it ran the landing is unknown."),
     "restart-old-pod-no-stop": ({"restart_old_pod_no_stop": True}, "One old pod logs a pass after the landing began and no line that it stopped: whether the bot restarted is unknown."),
     "restart-receipt-untimed": ({"restart_receipt_untimed": True}, "As good, and the journal's receipt of #103 names its merge commit and no merge time: whether #103 merged after the restart is unknown."),
-    "restart-pass-late": ({"restart_pass_late": True}, "The new pods log no merge-window pass that ended in the minute after #102's merge, only passes long after: whether a new process ran the landing is unknown."),
     "restart-call-posted-after-window": ({"restart_call_posted_after_window": True}, "As restart-refusal-after-window, and the bot's intent of that call is at 11:59:59, in the window: its status post, and so its call, comes after the window."),
-    "restart-new-pod-no-pass": ({"restart_new_pod_no_pass": True}, "The new pods start the merge window for the repository, and log no pass of it that ran: whether a new process ran the landing is unknown."),
+    "restart-intent-before-stop": ({"restart_old_pod_late_stop": True}, "The old pod dispatch-2 shuts down at 10:08:02, after the journal's intent of #102's merge at 10:08:00 and before the merge: whether an old or a new process made it is unknown."),
+    "restart-merged-twice-pass-unlogged": ({"restart_merged_twice": True, "restart_pass_late": True}, "As restart-merged-twice, and the log read lacks the new pod's merge-window passes in the minute after #102's merge: #101's two merges in the journal still fail."),
+    "restart-intent-in-unit-budget": ({"restart_old_pod_stop_in_budget": True}, "The old pod dispatch-2 shuts down at 10:07:45, and #102's merge is intended at 10:08:00, less than 30 seconds later: a merge unit dispatch-2 began before it shut down could still write the journal then."),
+    "restart-merged-twice-intent-before-stop": ({"restart_merged_twice": True, "restart_old_pod_late_stop": True}, "As restart-merged-twice, and the old pod dispatch-2 shuts down only at 10:08:02, after #102's merge was intended: #101's two merges still fail."),
     "restart-merge-before-pod-restart": ({"restart_container_restarted": True, "restart_second_pod_late": True}, "Each pod's container restarts, and the second pod's new process starts only at 10:08:10: #102 merges at 10:08:04, before it, when the second pod's old process may still run."),
     "restart-after-staging-ended": ({"restart_after_staging_ended": True}, "The bot restarts after the staging of group 1 ended, so no landing was on."),
     "restart-github-not-merged": ({"restart_github_not_merged": True}, "The journal has a receipt of #103 after the restart, and GitHub says #103 is not merged."),
@@ -997,6 +1027,7 @@ CASES = {
     "missing-silent": ({"missing_silent": True}, "Every member of group 3 merges: no member's fact goes unanswered."),
     "missing-restart": ({"missing_restart": True}, "The bot's log holds no restart."),
     "missing-restart-staging-unlisted": ({"missing_restart": True, "staging_unlisted": True}, "The bot's log holds no restart, and the journal names a staging that Dispatch's staging routes do not list in the window."),
+    "missing-restart-staging-unlisted-failure-posted": ({"missing_restart": True, "staging_unlisted_failure_posted": True}, "The bot's log holds no restart, and a journal row intended before the window whose only time in the window is its failure post names a staging that Dispatch's staging routes do not list."),
     "missing-restart-staging-unlisted-landed": ({"missing_restart": True, "staging_unlisted_landed": True}, "The bot's log holds no restart, and a journal row whose only time in the window is its layer's merge names a staging that Dispatch's staging routes do not list."),
     "unreadable-journal": ({"unreadable_journal": True}, "Dispatch's journal answers 502."),
     "unreadable-log": ({"unreadable_log": True}, "Cloud Logging refuses the log read."),
