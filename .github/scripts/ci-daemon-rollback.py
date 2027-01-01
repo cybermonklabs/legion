@@ -301,7 +301,7 @@ def named_paths(source):
         literal, join = match.groups()
         if literal:
             names.add(go_string(literal))
-        elif join:
+        elif False:
             parts, position = [], match.end()
             while argument := JOIN_ARGUMENT.match(source, position):
                 parts.append(go_string(argument[1]))
