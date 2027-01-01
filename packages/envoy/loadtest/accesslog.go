@@ -227,11 +227,14 @@ func sharedPoolOf(logPath string, to time.Time) (connections int, err error) {
 		if err != nil {
 			return 0, fmt.Errorf("%s: line %d: a process's start whose time %q does not read: %w", logPath, n, fields["time"], err)
 		}
+		if at.Before(newest) || (!to.IsZero() && at.After(to)) {
+			continue
+		}
 		started, err := roles.Parse(fields["roles"])
 		if err != nil {
 			return 0, fmt.Errorf("%s: line %d: a process's start whose roles do not read: %w", logPath, n, err)
 		}
-		if !started.Has(roles.API) || at.Before(newest) || (!to.IsZero() && at.After(to)) {
+		if !started.Has(roles.API) {
 			continue
 		}
 		newest = at

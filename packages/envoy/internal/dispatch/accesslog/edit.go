@@ -24,7 +24,39 @@ type editFacts struct {
 	documentOpen                                    *bool
 	historyBytes                                    *int64
 	operations, documentBytes                       *int
+	again                                           EditCase
+	loadsUnderLock                                  int
 }
+
+// EditCase names why an edit had to do under its lock what it does before it: load or copy its
+// document, or render the whole of it.
+type EditCase string
+
+const (
+	// EditWaitingUpdate: the open document held an update that waits for a missing one when the edit came,
+	// or took one in after the edit's copy of it. The edit then copied it under the lock, or loaded it
+	// there where another request held it while it still lacked a stored write.
+	EditWaitingUpdate EditCase = "waiting_update"
+	// EditNewSchema: a new block schema was installed between the edit's load and its commit.
+	EditNewSchema EditCase = "new_schema"
+	// EditReplacedHistory: the document's history was replaced between the edit's load and its lock.
+	EditReplacedHistory EditCase = "replaced_history"
+	// EditCompactedHistory: a compaction took in an update that was stored after the edit's load.
+	EditCompactedHistory EditCase = "compacted_history"
+	// EditUnstoredText: the edit's copy of the open document holds a page's text that the store refused
+	// or lost, or a repair by the server that is not stored yet.
+	EditUnstoredText EditCase = "unstored_text"
+	// EditUnfitUpdate: an update that was stored after the edit's load waits for a missing one, or takes
+	// the document past its limit of items.
+	EditUnfitUpdate EditCase = "unfit_update"
+	// EditManyChanges: other writes added more changes to the open document between the edit's copy of it
+	// and its lock than a copy follows, which is 1 MiB, so the edit copied and read the document again.
+	EditManyChanges EditCase = "many_changes"
+	// EditOpenedDocument: the document opened, or closed and opened again, after the edit's load, or the
+	// open document lacked a stored write and got it while the edit had the lock. The edit then copied
+	// the open document.
+	EditOpenedDocument EditCase = "opened_document"
+)
 
 // StartEdit says that ctx's request edits a document, and gives the edit its hand on the line. The
 // layers below the route reach the same hand with EditOf. A context that carries no line, or one
@@ -102,8 +134,9 @@ func (e Edit) ReleaseLock() {
 }
 
 // Load records edit_load_ms through the store read, decoding and fork construction, including
-// a resident-room check or copy during that load. The caller calls loaded once the load ends or
-// fails. A second load adds to the first.
+// a resident-room check or copy during that load, or through the read of the updates that the open
+// document lacks. The caller calls loaded once the load ends or fails, and not at all where it had
+// nothing to read. A second load adds to the first.
 func (e Edit) Load() (loaded func()) {
 	return e.timed(func(facts *editFacts) **time.Duration { return &facts.load })
 }
@@ -179,6 +212,31 @@ func (e Edit) WroteDocument(bytes int) {
 	e.rec.edit.documentBytes = &bytes
 }
 
+// WorkedAgain records that the edit loads or copies its document, or renders the whole of it, under its lock, as
+// edit_again_under_lock. The first case of an edit counts, because each later one follows from it or
+// adds nothing to the time of the lock that the first does not explain.
+func (e Edit) WorkedAgain(why EditCase) {
+	if e.rec == nil || why == "" {
+		return
+	}
+	e.rec.mu.Lock()
+	defer e.rec.mu.Unlock()
+	if e.rec.edit.again == "" {
+		e.rec.edit.again = why
+	}
+}
+
+// LoadsUnderLock records one load of the edit's document under its lock. The line says of an edit with
+// more than one that it loaded twice, as edit_loaded_twice.
+func (e Edit) LoadsUnderLock() {
+	if e.rec == nil {
+		return
+	}
+	e.rec.mu.Lock()
+	defer e.rec.mu.Unlock()
+	e.rec.edit.loadsUnderLock++
+}
+
 func (facts editFacts) attrs(attrs []slog.Attr) []slog.Attr {
 	for _, part := range []struct {
 		field string
@@ -205,6 +263,12 @@ func (facts editFacts) attrs(attrs []slog.Attr) []slog.Attr {
 	}
 	if facts.documentBytes != nil {
 		attrs = append(attrs, slog.Int(fieldEditDocumentBytes, *facts.documentBytes))
+	}
+	if facts.again != "" {
+		attrs = append(attrs, slog.String(fieldEditAgain, string(facts.again)))
+	}
+	if facts.loadsUnderLock > 1 {
+		attrs = append(attrs, slog.Bool(fieldEditLoadedTwice, true))
 	}
 	return attrs
 }

@@ -290,12 +290,27 @@ func (s *Service) appendFailed(room string, instance *roomInstance, started time
 }
 
 func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) error {
-	failed := a.service.roomFailed(room)
+	failed, leaveRows := a.service.readForCompaction(room)
+	if leaveRows {
+		return nil
+	}
 	if failed {
 		a.service.hooks.countLockWaitingCompaction(room)
 	}
 	_, err := a.store.compactRoom(ctx, room, tailRule, failed)
 	return err
+}
+
+func (s *Service) readForCompaction(room string) (failed, leaveRows bool) {
+	state := s.lockExistingState(room)
+	if state == nil {
+		return false, false
+	}
+	defer s.unlockState(room, state)
+	if state.retiring != nil {
+		return state.failed != nil, state.retiring.leaveRows
+	}
+	return state.failed != nil, s.shuttingDown(room) && state.everKeptLocked()
 }
 
 func (s *Service) failRoomLoad(attempt *store.Attempt, room string, load *roomLoad, cause error) {
