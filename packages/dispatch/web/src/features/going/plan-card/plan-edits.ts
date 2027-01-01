@@ -217,7 +217,7 @@ function valuesOf(value: unknown): Values {
     : {};
 }
 
-function listOf(words: string): readonly string[] {
+export function listOf(words: string): readonly string[] {
   const items = words
     .split(/[,\n]/u)
     .map((item) => item.trim())
@@ -491,10 +491,6 @@ export function editedArguments(
     if (stable(parsed.value) !== stable(proposed(row, field))) values[field] = parsed.value;
   }
   return Object.keys(values).length === 0 ? undefined : values;
-}
-
-export function listedWords(words: string): readonly string[] {
-  return listOf(words);
 }
 
 export function rowProject(row: PlanRow): string {

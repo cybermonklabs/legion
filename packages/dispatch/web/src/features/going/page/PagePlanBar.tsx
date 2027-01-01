@@ -11,7 +11,7 @@ import {
 import type { RunPhase } from "../plan-card/PlanCard";
 import { Spinner } from "../plan-card/plan-parts";
 import {
-  approveHeld,
+  approveRefusal,
   approveWords,
   inReview,
   isTicked,
@@ -43,15 +43,14 @@ function Waiting({ model }: { readonly model: PageBarModel }): ReactNode {
   const ticked = rows.filter((row) => isTicked(model.ticks, row.row));
   const busy = model.busy !== undefined;
   const earlyId = useId();
-  const refused =
-    busy && model.busy !== "approve"
-      ? "Dispatch is answering."
-      : (approveHeld(rows, model.ticks, model.edits) ??
-        (model.readable
-          ? undefined
-          : model.pressedEarly
-            ? { id: earlyId, words: PRESSED_EARLY }
-            : "Read the plan first."));
+  const refused = approveRefusal(model.plan.rows ?? [], {
+    busy: model.busy,
+    early: model.pressedEarly ? { id: earlyId, words: PRESSED_EARLY } : undefined,
+    edits: model.edits,
+    readable: model.readable,
+    reading: false,
+    ticks: model.ticks,
+  });
   return (
     <>
       <span className="flex min-w-0 flex-col">

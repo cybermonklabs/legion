@@ -68,7 +68,7 @@ import { AnswerBlocks } from "../blocks/AnswerBlock";
 import { type ApprovalMode, MODE_LABELS } from "../RunControls";
 import type { ValueEdits } from "./call-values";
 import { Sparkle } from "./DoRow";
-import { type Editor, listedWords, rowEditors, rowProject } from "./plan-edits";
+import { type Editor, listOf, rowEditors, rowProject } from "./plan-edits";
 import {
   CHIP,
   ChangeLine,
@@ -82,7 +82,7 @@ import {
   Spinner,
 } from "./plan-parts";
 import {
-  approveHeld,
+  approveRefusal,
   approveWords,
   inReview,
   isTicked,
@@ -115,7 +115,6 @@ import {
   madeCounts,
   notMadeSentence,
   PRESSED_EARLY,
-  READING_AGAIN,
   type Reversal,
   resultWords,
   reversalOf,
@@ -510,7 +509,7 @@ function LabelsField({
       <IssueLabels
         disabled={readOnly}
         externalLinks={NO_LINKS}
-        labels={listedWords(editor.value)}
+        labels={listOf(editor.value)}
         onSave={(labels) => {
           onEdit(labels.join(", "));
           return Promise.resolve();
@@ -1374,17 +1373,15 @@ function PlanFoot({
   switch (model.phase) {
     case "review": {
       const early = model.pressedEarly;
-      const refused =
-        busy && model.busy !== "approve"
-          ? "Dispatch is answering."
-          : (approveHeld(rows, model.ticks, model.edits, model.values) ??
-            (model.readable
-              ? undefined
-              : model.reading
-                ? READING_AGAIN
-                : early
-                  ? { id: earlyId, words: PRESSED_EARLY }
-                  : "Read the plan first."));
+      const refused = approveRefusal(rows, {
+        busy: model.busy,
+        early: early ? { id: earlyId, words: PRESSED_EARLY } : undefined,
+        edits: model.edits,
+        readable: model.readable,
+        reading: model.reading,
+        ticks: model.ticks,
+        values: model.values,
+      });
       body = (
         <>
           <Button
@@ -1536,16 +1533,7 @@ function appliedWords(made: number, asked: number): string {
 const EDITOR_CONTROLS =
   "[data-plan-editors] :is(input, textarea, select, button, [tabindex='0']):not([aria-disabled='true'])";
 
-function plainLetter(event: KeyboardEvent<HTMLElement>): boolean {
-  return (
-    !event.altKey &&
-    !event.ctrlKey &&
-    !event.metaKey &&
-    !event.shiftKey &&
-    event.key.length === 1 &&
-    /\p{L}/u.test(event.key)
-  );
-}
+const LETTER = /^\p{L}$/u;
 
 function inPicker(target: EventTarget): boolean {
   return (
@@ -1568,6 +1556,7 @@ export function PlanList({
   const running = runningRow(rows, model.phase === "landing" && !model.waitsForChanges);
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (inputMethodKey(event) || inPicker(event.target)) return;
+    const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
     const ticks = [
       ...event.currentTarget.querySelectorAll<HTMLElement>(`[${PLAN_TICK_ATTRIBUTE}]`),
     ];
@@ -1580,7 +1569,7 @@ export function PlanList({
       event.preventDefault();
       const next = ticks[(at + (event.key === "ArrowDown" ? 1 : -1) + ticks.length) % ticks.length];
       next?.focus();
-    } else if (at !== -1 && plainLetter(event)) {
+    } else if (at !== -1 && plain && LETTER.test(event.key)) {
       const line = ticks[at]?.closest<HTMLElement>("[data-plan-row]");
       const edit = line?.querySelector<HTMLElement>("[data-plan-edit]");
       if (event.key.toLowerCase() !== "e" || line == null || edit == null) {
@@ -1598,7 +1587,6 @@ export function PlanList({
         (event.target instanceof HTMLElement && event.target.hasAttribute("data-plan-approve")))
     ) {
       event.preventDefault();
-      const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
       if (!plain || event.repeat) return;
       if (event.target instanceof HTMLInputElement) model.toBox();
       else model.enter();
