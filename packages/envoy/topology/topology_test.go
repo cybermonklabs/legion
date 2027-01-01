@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -180,4 +181,71 @@ func TestTheOwningCodeBucketsKeepTheirStorageAndHistory(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTheMarkedExpiryQueueKeepsItsNoticeWhenOrdinaryExpiriesAgeOut(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	ctx := testwait.Context(t)
+	js, err := conn.JetStream(nats.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const markedStream, markedSubject = "DISPATCH_MARKED_EXPIRIES", "envoy.dispatch.marked-expiry.v1"
+	const plainStream, plainSubject = "ENVOY_NOTIFICATIONS", "notifications.envoy.kept.expired.control"
+	const durable = "dispatch-marked-expiries"
+	row := rowNamed(t, markedStream)
+	cfg := row.Config()
+	if cfg.MaxAge != 0 || cfg.Retention != nats.WorkQueuePolicy || cfg.Discard != nats.DiscardNew || cfg.Storage != nats.FileStorage {
+		t.Fatalf("marked stream has the wrong retention or storage: %+v", cfg)
+	}
+	cfg.Replicas, cfg.MaxMsgs = 1, 1
+	if _, err := js.AddStream(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(row.Consumers) != 1 || row.Consumers[0].Config.Durable != durable ||
+		row.Consumers[0].Config.AckPolicy != nats.AckExplicitPolicy || row.Consumers[0].Config.MaxDeliver != -1 {
+		t.Fatalf("marked stream consumers = %+v, want one durable consumer with explicit acknowledgements and unlimited redelivery", row.Consumers)
+	}
+	if _, err := js.AddConsumer(markedStream, &row.Consumers[0].Config); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddStream(&nats.StreamConfig{Name: plainStream, Subjects: []string{plainSubject}, MaxAge: 100 * time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := js.Publish(markedSubject, []byte("first parked expiry"), nats.ExpectStream(markedStream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := js.Publish(plainSubject, []byte("ordinary expiry"), nats.ExpectStream(plainStream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.GetMsg(plainStream, plain.Sequence); err != nil {
+		t.Fatalf("the aging control never saw the ordinary expiry: %v", err)
+	}
+	if _, err := js.Publish(markedSubject, []byte("second parked expiry"), nats.ExpectStream(markedStream)); err == nil {
+		t.Fatal("the full marked stream accepted a second notice")
+	}
+	testwait.Eventually(t, "the ordinary expiry to age out", func() bool {
+		info, err := js.StreamInfo(plainStream)
+		return err == nil && info.State.Msgs == 0
+	})
+	bound, err := js.PullSubscribe(markedSubject, durable, nats.Bind(markedStream, durable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bound.Unsubscribe()
+	got, err := bound.Fetch(1, nats.Context(ctx))
+	if err != nil || len(got) != 1 || string(got[0].Data) != "first parked expiry" {
+		t.Fatalf("marked delivery after the ordinary expiry aged out: %v (%v)", got, err)
+	}
+	if err := got[0].AckSync(nats.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the acknowledged marked notice to leave the work queue", func() bool {
+		info, err := js.StreamInfo(markedStream)
+		return err == nil && info.State.Msgs == 0 && info.State.LastSeq == first.Sequence
+	})
 }

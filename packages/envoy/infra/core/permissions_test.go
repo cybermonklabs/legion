@@ -408,3 +408,27 @@ func TestListenerBucketsHoldNoTaskBucket(t *testing.T) {
 	t.Parallel()
 	require.NotContains(t, bus.ListenerBuckets(), legiontasks.Bucket)
 }
+
+// TestTheStaticDispatchUserHoldsTheStagedRights: the hub's static dispatch user holds what the auth
+// service gives a dispatch entry beyond Dispatch (natsgrant.DispatchStaged), among them the notice of
+// a marked expiry and the question about a mailbox's floor with its answers.
+func TestTheStaticDispatchUserHoldsTheStagedRights(t *testing.T) {
+	t.Parallel()
+	p := core.DispatchPermissions("example-dispatch")
+	staged := natsgrant.DispatchStaged()
+	require.Empty(t, absent(p.Publish.Allow, staged.Publish), "the static dispatch user publishes none of these")
+	require.Empty(t, absent(p.Subscribe.Allow, staged.Subscribe), "the static dispatch user subscribes to none of these")
+	require.Contains(t, p.Publish.Allow, "envoy.dispatch.marked-expiry.v1")
+	require.Contains(t, p.Publish.Allow, "envoy.dispatch.historical-mail-floor.v1")
+	require.Contains(t, p.Subscribe.Allow, "envoy.dispatch.historical-mail-floor-reply.*")
+}
+
+func absent(have, want []string) []string {
+	var missing []string
+	for _, entry := range want {
+		if !slices.Contains(have, entry) {
+			missing = append(missing, entry)
+		}
+	}
+	return missing
+}
