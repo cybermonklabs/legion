@@ -126,9 +126,9 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Results:       gate.ResultsAt,
 		GroupTargets:  records.GroupTargetReports,
 		Log:           slog.Default(),
-		Tokens:        mergeBotTokens{writer: writer},
+		Tokens:        mergeBotTokens{writer: writer, profiles: boot.MergeBotProfiles},
 		Teller:        teller,
-		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer),
+		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer).WithProfiles(boot.MergeBotProfiles),
 		Rules:         rules,
 	}
 	if worker != nil {
