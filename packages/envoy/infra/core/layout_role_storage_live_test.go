@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The role service's storage identity does its work across the accounts, as the auth service admits
@@ -24,7 +25,7 @@ import (
 // leases' account, gives it more values than fit without flow control and then a new one; it puts a
 // copy of role mail, reads it and purges it by its subject and sequence; it writes a group's record
 // and reads it; and the server tells it when its login ends. Its publish of the role mailboxes'
-// barrier, a direct get of a session's newest value in fan-out's state, and a direct get of a group's record and a consumer
+// barrier and of the one of a numbered stream of role mail, a direct get of a session's newest value in fan-out's state, and a direct get of a group's record and a consumer
 // on that bucket are refused by its grant, and the last two also have no way out of the role
 // account for a client there that may send any request.
 func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
@@ -89,6 +90,7 @@ func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
 				require.True(t, succeeded(t, purged), "%s", purged.Data)
 				require.Zero(t, streamMsgs(t, mail))
 				requireRefusedPublish(t, c, bus.RoleMailboxHoldBarrier, "", []byte("a barrier"))
+				requireRefusedPublish(t, c, topology.RoleMailStream(0).HoldBarrier(), "", []byte("a barrier"))
 			})
 			t.Run("groups", func(t *testing.T) {
 				key := groupKeys + bus.RoleGroupSmall

@@ -1,0 +1,14 @@
+# nats-layout-not-asked-for: a server that has to name its layout step and does not is answered without one.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAServerThatHasToNameItsLayoutLetsNobodyInWithoutIt
+--- a/packages/envoy/internal/cipher/natscallout/placement.go
++++ b/packages/envoy/internal/cipher/natscallout/placement.go
+@@ -93,7 +93,7 @@
+ 		return natslayout.Layout{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(err)
+ 	}
+ 	if step == natslayout.StepNone {
+-		if d.NeedsLayout {
++		if d.NeedsLayout && len(req.ServerTags) > 0 {
+ 			return natslayout.Layout{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(errors.New("the server names no layout step, and every server of the new set names its own"))
+ 		}
+ 		return natslayout.Layout{}, nil
