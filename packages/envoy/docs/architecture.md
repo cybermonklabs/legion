@@ -227,7 +227,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
     The client answers `received` both times, and that settles the gap of the lost topic, also on a frame with a key, so nothing tells it later.
     The client can pass over the gap in a registration's answer in the same way (`answered`).
     It shows nothing for a key that it has shown and not confirmed yet.
-    It shows nothing for a gap without a key where it resumes from the position at which its last gap left it, or where it has just told the session that the stream was made again.
+    It shows nothing for a gap without a key where its last gap moved it back to the position that it resumes from and no answer without a gap has come since, or where it has just told the session that the stream was made again.
     The listener takes the gap in that answer for told all the same.
 
   - A wildcard that is left on the consumer covers a topic as the session's row spells it, and not the other form of its subject.
@@ -2671,7 +2671,7 @@ It is wrong in these cases:
 - `between-listeners`: a replacement between the last look of one listener and the first look of the next counts nothing, as when a listener stops, or loses the session, before its restart's create is answered.
   The same holds for one listener that forgot what it had found, as at a bind that reads another holder where there was none (`holder-never-relayed` and `lease-without-binding`, above).
 
-- `session-end`: a replacement between the last look and the end of the session's record, or across that end, counts nothing, unless the listener finds the consumer at its own delete, or its repair after that delete finds none and makes one: another listener's sweep or the server's inactive threshold can take the consumer first; and a delete that comes after that timer has forgotten the session counts nothing, as where more sessions end together than the deletes before it take (`sessionConsumerSweepCap` in each pass), or where each delete of the session until then failed before it read the consumer.
+- `session-end`: a replacement between the last look and the end of the session's record, or across that end, counts nothing, unless the listener finds the consumer at its own delete, or its repair after that delete finds none first: another listener's sweep or the server's inactive threshold can take the consumer first; and a delete that comes after that timer has forgotten the session counts nothing, as where more sessions end together than the deletes before it take (`sessionConsumerSweepCap` in each pass), or where each delete of the session until then failed before it read the consumer.
 
 - `two-between-looks`: two replacements between two looks count as one.
 

@@ -27,12 +27,14 @@ import (
 )
 
 // Session is the session that moves, Topic one that it follows, and Token the tool's token. Words
-// are the text of each message in the log, which no output may hold.
+// are the text of each message in the log, which no output may hold. Machine is the listener that the
+// row of FollowsToo names, so the caller's listener takes that name.
 const (
 	Session = "ses_moved"
 	Topic   = "notifications.example.mail"
 	Token   = "the-token-of-the-tool"
 	Words   = "words-of-a-message-6e811ef5"
+	Machine = "moves-a"
 )
 
 // Hub is a server with the log and the buckets that a move reads or writes. Its methods act for the
@@ -177,7 +179,7 @@ func (s *Hub) FollowsToo(t testing.TB, stands *nats.ConsumerInfo, topic string) 
 	if _, err := s.JS.UpdateConsumer(bus.Stream, &config); err != nil {
 		t.Fatal(err)
 	}
-	s.Put(t, bus.InterestBucket, store.Interest{SessionID: s.ID, MachineID: "moves-a", UpdatedAt: 1, Topics: []string{s.Follows, topic}})
+	s.Put(t, bus.InterestBucket, store.Interest{SessionID: s.ID, MachineID: Machine, UpdatedAt: 1, Topics: []string{s.Follows, topic}})
 }
 
 // PutInPieces stores value as the listener stores one that is longer than a message, and gives the

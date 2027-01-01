@@ -93,7 +93,7 @@ func newStandAt(t *testing.T, url string, names consumernames.Mode, way func(url
 	if way != nil {
 		url = way(url)
 	}
-	s.listener = listenertest.Start(t, listenertest.Options{NATSURL: url, MachineID: "moves-a", Token: clientToken, Env: env, Unprovisioned: true})
+	s.listener = listenertest.Start(t, listenertest.Options{NATSURL: url, MachineID: livetest.Machine, Token: clientToken, Env: env, Unprovisioned: true})
 	awaitHealthy(t, s.listener)
 	log, err := s.hub.JS.StreamInfo(bus.Stream)
 	if err != nil {
@@ -287,7 +287,7 @@ func (m *mover) kill() {
 
 func (m *mover) stores(t *testing.T, topics ...string) {
 	t.Helper()
-	m.Put(t, bus.InterestBucket, store.Interest{SessionID: m.ID, MachineID: "moves-a", UpdatedAt: 1, Topics: topics})
+	m.Put(t, bus.InterestBucket, store.Interest{SessionID: m.ID, MachineID: livetest.Machine, UpdatedAt: 1, Topics: topics})
 }
 
 type registered struct {

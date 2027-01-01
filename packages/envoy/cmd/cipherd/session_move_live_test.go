@@ -76,7 +76,7 @@ func newMoveStand(t *testing.T) *moveStand {
 	if _, err := s.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: native.TransfersBucket, Storage: nats.MemoryStorage}); err != nil {
 		t.Fatal(err)
 	}
-	s.listener = listenertest.Start(t, listenertest.Options{NATSURL: s.hub, MachineID: "moves-a", Token: movesClientToken, Env: env, Unprovisioned: true})
+	s.listener = listenertest.Start(t, listenertest.Options{NATSURL: s.hub, MachineID: livetest.Machine, Token: movesClientToken, Env: env, Unprovisioned: true})
 	testwait.Until(t, "the listener to serve, with its own consumer", func() (string, bool) {
 		answer, err := http.Get(s.listener.URL + "/healthz")
 		if err != nil {

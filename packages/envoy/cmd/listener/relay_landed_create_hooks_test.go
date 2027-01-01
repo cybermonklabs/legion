@@ -55,9 +55,9 @@ func (r *landedCreateRig) leaveStartBelowFirst(t *testing.T) contracts.Envelope 
 // A create that lands gives the session a new consumer also where the stream is then read as another
 // one that ends before the consumer's start, or names no identity. The restart counts it, invalidates the registration and
 // checks the filter against the stored row, and starts no pull. The relay's next start writes the
-// filter where it is still wrong, before it pulls, and has what the create decided: the facts of the
-// consumer where that start keeps it, and those of its positions where that start is on the stream
-// the create named.
+// filter where it is still wrong, before it pulls. Where that start keeps the create's consumer, the
+// session's move is judged by the consumer that the create replaced. Where that start is on the stream
+// the create named, it has the positions that the create decided.
 func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 	t.Parallel()
 	const (
@@ -220,9 +220,9 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 				case belowFirst:
 					want.gap = true
 				}
-				judged := r.moveOf(landedCreateSession)
+				judged := moveOf(t, r.outcomeRig, landedCreateSession)
 				if got := (facts{priorCreated: judged.consumerCreated.UTC().String(), priorSent: judged.consumerDelivered, priorDelivered: next.start.PriorDelivered, gap: next.start.Gap}); got != want {
-					t.Errorf("the next start says %+v, want %+v", got, want)
+					t.Errorf("the next start and the judgement of its move say %+v, want %+v", got, want)
 				}
 				if view, _ := r.relayOf(landedCreateSession); row != nameless && view.priorDelivered < replaced.Delivered.Stream {
 					t.Errorf("the relay takes messages up to %d for ones sent before, want up to %d, what the replaced consumer had delivered", view.priorDelivered, replaced.Delivered.Stream)
