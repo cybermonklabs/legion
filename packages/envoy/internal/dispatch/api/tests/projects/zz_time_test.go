@@ -101,6 +101,7 @@ func TestZZTimeOfTheLabels(t *testing.T) {
 			t.Logf("%s, %s: p25 %s, median %s, p75 %s, n %d; medians of %d connections: least %s, middle %s, most %s", project.key, moved, a[len(a)/4], a[len(a)/2], a[len(a)*3/4], len(a), len(m), m[0], m[len(m)/2], m[len(m)-1])
 		}
 	}
+	t.Error("the numbers are above")
 }
 
 func labelsBefore(s *core.Server) http.HandlerFunc {
