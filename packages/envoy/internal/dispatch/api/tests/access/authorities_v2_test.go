@@ -83,7 +83,7 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	change.Versions, change.Method, change.Pattern, change.Kind = routing.OnlyV2, http.MethodPatch, "/widgets/{id}", routing.KindItem
 	change.Scope = routing.ScopeDeployment
 	change.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
-	change.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: person}}
+	change.Authorities = append(routing.AnyoneChanges("title"), routing.AuthorityRule{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: person})
 	inbox := testserver.MadeUpRow()
 	inbox.Versions, inbox.Query, inbox.List = routing.OnlyV2, widgetInboxQuery{}, routing.ListBounds{}
 	inbox.Authorities = []routing.AuthorityRule{
