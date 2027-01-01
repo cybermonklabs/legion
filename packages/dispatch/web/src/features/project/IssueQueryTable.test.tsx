@@ -10,7 +10,7 @@ import { issueSummary } from "../../__tests__/issue-picks";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api, NetworkError } from "../../api/client";
+import { ApiError, api, NetworkError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { documentIssueQuery } from "../../api/issue-query";
 import { liveSocketFor } from "../../api/live-socket";
@@ -140,6 +140,29 @@ function appendLine(editor: ProofEditorHandle, source: string): void {
   const { doc, schema, tr } = view.state;
   view.dispatch(tr.insert(doc.content.size, schema.node("paragraph", null, schema.text(source))));
 }
+
+test.each([
+  { offers: false, status: 403 },
+  { offers: true, status: 503 },
+])(
+  "issues of a query that Dispatch answers with $status offer Retry: $offers",
+  async ({ offers, status }) => {
+    const get = answerIssues(() => {
+      throw new ApiError(status, { code: "TEST", error: "no" });
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const mounted = mountDocument(client, () => drawTable("status=todo"));
+    try {
+      expect(await screen.findByRole("alert")).toHaveTextContent("Could not load issues.");
+      expect(screen.queryAllByRole("button", { name: "Retry loading issues" })).toHaveLength(
+        offers ? 1 : 0
+      );
+    } finally {
+      mounted.stop();
+      get.mockRestore();
+    }
+  }
+);
 
 for (const owner of ["editor", "Markdown reader"] as const) {
   test(`a document query waits for typing to settle and keeps the untouched table in the ${owner}`, async () => {

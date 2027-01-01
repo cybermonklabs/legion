@@ -399,8 +399,8 @@ function CheckResults({
   const [open, setOpen] = useState(false);
   const historyRead = checkHistoryQuery(issueKey, check.block_id);
   const history = useQuery({ ...historyRead, enabled: active && open });
-  const historyError = useFailedRead(historyRead.queryKey)?.error;
-  const historyFailed = open && historyError !== undefined;
+  const historyError = useFailedRead(historyRead.queryKey)?.error ?? history.error;
+  const historyFailed = open && historyError !== null;
   const opened = open
     ? history.data?.checks?.find((row) => row.block_id === check.block_id)
     : undefined;
