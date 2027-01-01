@@ -203,6 +203,7 @@ export function CreateDocument({
           armHeldClick(event);
           start();
         }}
+        wrap
       >
         {NEW_DOCUMENT_LABEL}
       </Button>

@@ -353,7 +353,6 @@ function NotArchitecturalRow({
               void write.submit({ mode: "inherit" });
             }}
             pending={write.pending}
-            wrap
           >
             Reconsider
           </Button>

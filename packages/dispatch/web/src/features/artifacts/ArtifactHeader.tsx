@@ -250,7 +250,7 @@ export function ArtifactHeader({
                   />
                 )}
                 {version === undefined ? null : nameVersion}
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {version === undefined ? (
                     nameVersion
                   ) : (
