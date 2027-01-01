@@ -89,6 +89,10 @@ A server that has SIGTERM answers a new request `503 NOT_READY`, which is why a 
 Dispatch answers a send when it has saved the message, and its relay sends the message to the session after that.
 A row that expects a sent message polls `getSentMessages` (`e2e/agents.ts`) with `expect.poll`.
 A row that saves a message and expects that none is sent first waits until the delivery is settled, because an empty list also passes before the relay has tried.
+`getSentMessages` holds only the messages the relay sends, such as a mention; an event a session follows, such as an ask's `ask.opened` or `ask.answered`, never appears there.
+Those events go to the session on the bus, which only the `chromium-bus` stack starts: a row that checks one is a `.bus.e2e.ts` spec run by `//packages/dispatch:e2e_chromium_bus`, and it reads `getBusEvents` (`e2e/agents.ts`).
+A new `.bus.e2e.ts` spec needs its name in `busSpecNames` (`e2e/configurations.ts`), in that target's data in `BUILD.bazel`, and in `E2E_OTHER_STEP_SPECS` (`e2e/browser-step-specs.bzl`).
+That target is `size = "small"`, so Bazel stops the whole run at 60 seconds: a row that waits out a long timeout on a missing control ends the run as TIMEOUT, not as a failure that names it.
 
 ### Supplied server builds
 
