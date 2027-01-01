@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -119,8 +120,10 @@ func TestRedeliverWebhooksSinceMakesAMissingRedeliveryBucket(t *testing.T) {
 // (main's cmd/dispatch/redeliver.go:202-219), so it swept while no Dispatch server ran. Here the
 // listener's sweep sends only while a Dispatch keeps its gate open; with no server, the command
 // must keep it open itself, sweep, redeliver the failed delivery, exit 0, and hand the gate back
-// closed. Fails at 3fc727af, whose command waited for a gate that no process opened, and with the
-// control that keeps no gate (controls/round2/4b-gate.patch).
+// closed. The test reads GitHub's redelivery requests at continuousRunBound whether or not the run
+// has ended, so a run whose sweep no gate let out fails that assertion, not a wait; it then ends a
+// run still going by its context. Fails at 3fc727af, whose command waited for a gate that no
+// process opened, and with the control that keeps no gate (controls/round2/4b-gate.patch).
 func TestRedeliverWebhooksContinuousRunsWithNoDispatchServer(t *testing.T) {
 	t.Parallel()
 	h := newHandoff(t, "")
@@ -130,19 +133,26 @@ func TestRedeliverWebhooksContinuousRunsWithNoDispatchServer(t *testing.T) {
 		"DISPATCH_APP_CLIENT_ID": handoffClientID, "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.webhook.URL(),
 	})
 	var stdout, stderr strings.Builder
+	runCtx, giveUp := context.WithCancelCause(t.Context())
+	defer giveUp(nil)
 	ended := make(chan int, 1)
 	go func() {
-		ended <- runSubcommand(t.Context(), []string{"redeliver-webhooks", "--continuous"}, env, &stdout, &stderr)
+		ended <- runSubcommand(runCtx, []string{"redeliver-webhooks", "--continuous"}, env, &stdout, &stderr)
 	}()
-	code, ok := testwait.Within(ended, continuousRunBound)
-	if !ok {
+	code, done := testwait.Within(ended, continuousRunBound)
+	if requests := h.webhook.Requests(); !slices.Contains(requests, failed.ID) {
+		t.Errorf("within %s the run asked GitHub to redeliver %v (run ended: %t), want the failed delivery %d: no gate let its sweep out",
+			continuousRunBound, requests, done, failed.ID)
+	}
+	if !done {
+		giveUp(errRunPastItsBound)
+		if _, stopped := testwait.Within(ended, cancelledRunBound); !stopped {
+			t.Fatalf("redeliver-webhooks --continuous did not end within %s of its context's cancel", cancelledRunBound)
+		}
 		t.Fatalf("redeliver-webhooks --continuous with no Dispatch server did not end within %s; it should sweep once and hand the gate back", continuousRunBound)
 	}
 	if code != 0 {
 		t.Fatalf("redeliver-webhooks --continuous with no Dispatch server exited %d:\n%s\n%s", code, stdout.String(), stderr.String())
-	}
-	if !slices.Contains(h.webhook.Requests(), failed.ID) {
-		t.Fatalf("the run asked GitHub to redeliver %v, want the failed delivery %d\n%s", h.webhook.Requests(), failed.ID, stderr.String())
 	}
 	if gate, _, err := redeliver.ReadGate(h.state, ""); err != nil || gate.Open(time.Now()) {
 		t.Errorf("after the run the gate is %+v (%v), want it handed back closed", gate, err)
@@ -154,14 +164,19 @@ func TestRedeliverWebhooksContinuousRunsWithNoDispatchServer(t *testing.T) {
 // 7b9822673f0c1614eae1e2dd56df22ebb6d3e3fa): main's continuous run ended once NATS closed its
 // connection for good (main's cmd/dispatch/redeliver.go:214-238). Here the run's GitHub closes the
 // connection at the first redelivery request, and the run must end with errRedeliveryNATSClosed.
-// Fails at 3fc727af, whose continuous run watched no close, and with the control that drops the
-// watch (controls/round2/4c-closed.patch).
+// A run still going at shortRunBound is ended by its context, so the assertion is on the error the
+// run answers, not on a wait: a run that watched no close answers the test's own cause. Fails at
+// 3fc727af, whose continuous run watched no close, and with the control that drops the watch
+// (controls/round2/4c-closed.patch).
 func TestRedeliverUntilCompleteEndsOnceItsNATSConnectionIsClosedForGood(t *testing.T) {
 	t.Parallel()
 	h := newHandoff(t, "")
 	client := connectSettingsBus(t, h.natsURL)
+	var closedAt atomic.Pointer[time.Time]
 	h.webhook.SetRedeliver(func(githubtest.Attempt) int {
 		client.Close()
+		now := time.Now()
+		closedAt.CompareAndSwap(nil, &now)
 		return http.StatusOK
 	})
 	for _, guid := range []string{"guid-close-0", "guid-close-1"} {
@@ -183,14 +198,24 @@ func TestRedeliverUntilCompleteEndsOnceItsNATSConnectionIsClosedForGood(t *testi
 		t.Fatal(err)
 	}
 	gate := newRedeliveryGate(leases, newHoldCarry(client, h.limits, h.hook))
+	runCtx, giveUp := context.WithCancelCause(t.Context())
+	defer giveUp(nil)
 	ended := make(chan error, 1)
-	go func() { ended <- redeliverUntilComplete(t.Context(), sweeper, gate, client.Conn) }()
-	err, ok := testwait.Within(ended, shortRunBound)
-	if !ok {
-		t.Fatalf("the continuous run did not end within %s of its start, although GitHub closed its NATS connection at the first redelivery request", shortRunBound)
+	began := time.Now()
+	go func() { ended <- redeliverUntilComplete(runCtx, sweeper, gate, client.Conn) }()
+	err, done := testwait.Within(ended, shortRunBound)
+	if !done {
+		giveUp(errRunPastItsBound)
+		if err, done = testwait.Within(ended, cancelledRunBound); !done {
+			t.Fatalf("the continuous run did not end within %s of its context's cancel", cancelledRunBound)
+		}
 	}
 	if !errors.Is(err, errRedeliveryNATSClosed) {
-		t.Errorf("the run answered %v, want %v", err, errRedeliveryNATSClosed)
+		closed := "GitHub got no redelivery request, so the connection was not closed"
+		if at := closedAt.Load(); at != nil {
+			closed = fmt.Sprintf("GitHub closed the run's NATS connection %s after the run began", at.Sub(began))
+		}
+		t.Errorf("the run answered %v, want %v; %s", err, errRedeliveryNATSClosed, closed)
 	}
 }
 
@@ -199,10 +224,16 @@ func TestRedeliverUntilCompleteEndsOnceItsNATSConnectionIsClosedForGood(t *testi
 // ends within gateHandBackBound; TestRedeliverWebhooksContinuousRunsWithNoDispatchServer's case cap
 // is 120 s (bazel/casecap/fragments/packages/envoy/cmd/dispatch/dispatch_test.tsv). shortRunBound
 // bounds a run whose hand-back fails at its first step, under the default case cap of 60 s.
+// cancelledRunBound bounds a run the test ended by its context after one of those bounds; it
+// bounds only the report of a test that has failed.
 const (
 	continuousRunBound = gateHandBackBound + 30*time.Second
 	shortRunBound      = 45 * time.Second
+	cancelledRunBound  = 15 * time.Second
 )
+
+// errRunPastItsBound is the cause with which a test ends a run still going at its bound.
+var errRunPastItsBound = errors.New("the test ended the run at its bound")
 
 // Main's continuous run swept under the sweep's database lease (duty.Leases, main's
 // cmd/dispatch/redeliver.go:202-219 at 7b9822673f0c1614eae1e2dd56df22ebb6d3e3fa), and left nothing

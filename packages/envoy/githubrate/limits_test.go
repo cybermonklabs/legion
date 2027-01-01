@@ -99,13 +99,16 @@ func TestARefusalWithAnEmptyRetryAfterIsNoLimit(t *testing.T) {
 	}
 }
 
-// A wait until GitHub's X-RateLimit-Reset is never shorter than GitHub's own clock asks: it is the
-// later of the reset from the reader's now and the reset from GitHub's Date header. Main's Dispatch
-// read the reset on its own clock; here a reader 30 s ahead of GitHub's clock waits as long as
-// GitHub's Date gives, and one 30 s behind as long as its own clock gives. With no Date the wait is
-// the reset from now, as before. Fails at fc878f95, whose wait read only the reader's clock, and
-// with the control that drops the Date (controls/fb10/fb10-21-date.patch).
-func TestAWaitUntilTheResetIsNeverShorterThanGitHubsDateGives(t *testing.T) {
+// A wait until GitHub's X-RateLimit-Reset is read on the reader's clock, as main read it
+// (githubrate/limits.go:156-169 at 7b9822673f0c1614eae1e2dd56df22ebb6d3e3fa), whatever GitHub's
+// Date header says: a reader 30 s ahead of GitHub's clock waits 30 s less than GitHub's Date gives,
+// and one 30 s behind 30 s more, so no client holds a call main sent. Fails with the control that
+// puts back the later of that wait and the one from GitHub's Date
+// (controls/fb11/fb11-1-date-wait.patch), as do main's TestCreateIssueComment,
+// TestListIssueCommentsSince, TestClosePullRequest and TestNewestIssueCloseEventSince, whose
+// checkCloseEndpointErrors wants main's wait
+// (internal/dispatch/githubapp/pull_request_writes_test.go:203).
+func TestAWaitUntilTheResetIsReadOnTheReadersClockAsOnMain(t *testing.T) {
 	github := time.Date(2027, time.January, 1, 12, 0, 0, 0, time.UTC)
 	reset := github.Add(10 * time.Minute)
 	for _, row := range []struct {
@@ -114,7 +117,7 @@ func TestAWaitUntilTheResetIsNeverShorterThanGitHubsDateGives(t *testing.T) {
 		dated bool
 		want  time.Duration
 	}{
-		{"a reader 30 s ahead of GitHub", 30 * time.Second, true, 10 * time.Minute},
+		{"a reader 30 s ahead of GitHub", 30 * time.Second, true, 10*time.Minute - 30*time.Second},
 		{"a reader 30 s behind GitHub", -30 * time.Second, true, 10*time.Minute + 30*time.Second},
 		{"a reader 30 s ahead of GitHub, with no Date", 30 * time.Second, false, 10*time.Minute - 30*time.Second},
 	} {
@@ -131,14 +134,14 @@ func TestAWaitUntilTheResetIsNeverShorterThanGitHubsDateGives(t *testing.T) {
 }
 
 // A Retry-After HTTP date names the end of GitHub's wait as X-RateLimit-Reset does: LimitEnd
-// answers it, so a reader that hands the limit on can hand the end on too, and the wait until it is
-// the later of the date from the reader's now and the date from GitHub's Date header. A reader 30 s
-// ahead of GitHub's clock waits as long as GitHub's Date gives, one 30 s behind as long as its own
-// clock gives, and with no Date the wait is the date from now. A Retry-After in seconds names no
-// end. Fails at 565d02db, whose LimitEnd (LimitReset) answered no end for a date and whose wait read
-// only the reader's clock, and with the control that drops the date from LimitEnd
-// (controls/round4/2-retry-after-date.patch).
-func TestARetryAfterDateNamesTheEndAndItsWaitIsNeverShorterThanGitHubsDateGives(t *testing.T) {
+// answers it, so a reader that hands the limit on can hand the end on too. The wait until it is
+// read on the reader's clock, as main read it (githubrate/limits.go:153-154 at 7b982267), whatever
+// GitHub's Date header says. A Retry-After in seconds names no end. Fails at 565d02db, whose
+// LimitEnd (LimitReset) answered no end for a date, with the control that drops the date from
+// LimitEnd (controls/round4/2-retry-after-date.patch), and, for a reader ahead with a Date, with
+// the control that puts back the later of the wait and the one from GitHub's Date
+// (controls/fb11/fb11-1-date-wait.patch).
+func TestARetryAfterDateNamesTheEndAndItsWaitIsReadOnTheReadersClockAsOnMain(t *testing.T) {
 	github := time.Date(2027, time.January, 1, 12, 0, 0, 0, time.UTC)
 	end := github.Add(2 * time.Minute)
 	for _, row := range []struct {
@@ -147,7 +150,7 @@ func TestARetryAfterDateNamesTheEndAndItsWaitIsNeverShorterThanGitHubsDateGives(
 		dated bool
 		want  time.Duration
 	}{
-		{"a reader 30 s ahead of GitHub", 30 * time.Second, true, 2 * time.Minute},
+		{"a reader 30 s ahead of GitHub", 30 * time.Second, true, 2*time.Minute - 30*time.Second},
 		{"a reader 30 s behind GitHub", -30 * time.Second, true, 2*time.Minute + 30*time.Second},
 		{"a reader 30 s ahead of GitHub, with no Date", 30 * time.Second, false, 2*time.Minute - 30*time.Second},
 	} {

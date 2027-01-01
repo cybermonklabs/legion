@@ -921,15 +921,15 @@ func TestACarriedAppLimitLastsGitHubsWaitWhateverTheListenersClock(t *testing.T)
 // and hands it to Dispatch, by its forward, or by the carry while Dispatch's hold service is down.
 // With Dispatch's clock and GitHub's Date right and the listener's clock 30 s ahead or behind,
 // Dispatch must hold the App at least until the reset, which is both main's end on Dispatch's clock
-// and the end GitHub's Date gives, and the listener must hold its own sweep for GitHub's wait by its
-// Date. Dispatch holds the App until the end GitHub stated and a second (redeliver.AppHoldEnd): its
-// Date plus its wait, which is the reset, or, with no Date, the reset itself
-// (githubrate.StatedEnd). Fails at fc878f95 for a listener ahead, whose Dispatch held the App 30 s
-// short; the subtests with no Date fail with the control that drops the end GitHub named where it
-// sent no Date (controls/fb10/fb10-15-no-named-end.patch), and the listener's own hold fails with
-// the control that drops GitHub's Date (controls/fb10/fb10-21-date.patch). With a Date, the wait the
-// listener hands on keeps Dispatch's hold to main's even under the first control. A listener
-// behind holds longer under each of them: those subtests show the fix shortens no hold.
+// and the end GitHub's Date gives, and the listener must hold its own sweep at least until the
+// reset on its own clock, as main's Dispatch held its sweep on its own clock. Dispatch holds the App
+// until the end GitHub stated and a second (redeliver.AppHoldEnd): its Date plus its wait, which is
+// the reset, or, with no Date, the reset itself (githubrate.StatedEnd). Fails at fc878f95 for a
+// listener ahead, whose Dispatch held the App 30 s short; the subtests with no Date fail with the
+// control that drops the end GitHub named where it sent no Date
+// (controls/fb10/fb10-15-no-named-end.patch). With a Date, the stated end the listener hands on
+// keeps Dispatch's hold to main's even under that control. A listener behind holds longer under
+// it: those subtests show the fix shortens no hold.
 func TestDispatchHoldsTheAppNoShorterThanMainForAResetWhateverTheListenersClock(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"forward", "carry"} {
@@ -956,10 +956,10 @@ func TestDispatchHoldsTheAppNoShorterThanMainForAResetWhateverTheListenersClock(
 // which ran the sweep, read the date on its own clock (githubrate/limits.go:153-154 at 7b982267);
 // here the listener reads it, and with its clock 30 s ahead its relative wait ends 30 s before the
 // date. The listener must hand the date on, and Dispatch must hold the App at least until it on
-// Dispatch's clock, by the forward or by the carry while Dispatch's hold service is down; with a
-// Date, the listener must hold its own sweep for GitHub's wait by its Date. Fails at 565d02db for a
-// listener ahead, whose LimitReset named no end for a date, so Dispatch held the App 30 s short,
-// and with the control that drops the date from LimitEnd
+// Dispatch's clock, by the forward or by the carry while Dispatch's hold service is down; the
+// listener must hold its own sweep at least until the date on its own clock, as main's Dispatch
+// did. Fails at 565d02db for a listener ahead, whose LimitReset named no end for a date, so
+// Dispatch held the App 30 s short, and with the control that drops the date from LimitEnd
 // (controls/round4/2-retry-after-date.patch). A listener behind holds longer at 565d02db and here.
 func TestDispatchHoldsTheAppNoShorterThanMainForARetryAfterDateWhateverTheListenersClock(t *testing.T) {
 	t.Parallel()
@@ -1032,8 +1032,9 @@ func checkEndHold(t *testing.T, carry bool, skew time.Duration, dated bool, stat
 		t.Errorf("Dispatch holds the App until %s, %s before the end GitHub named at %s, where main's Dispatch, which read the end on its own clock, held it until the end",
 			until.Format(time.RFC3339Nano), reset.Sub(until), reset.Format(time.RFC3339))
 	}
-	if listenerWait, githubWait := report.RateLimitedUntil.Sub(h.clock.Now()), reset.Sub(date); dated && listenerWait < githubWait {
-		t.Errorf("the listener holds its sweep for %s, less than GitHub's wait of %s by its Date", listenerWait, githubWait)
+	if report.RateLimitedUntil.Before(reset) {
+		t.Errorf("the listener holds its sweep until %s, %s before the end GitHub named at %s, where main's Dispatch, which read the end on its own clock, held its sweep until the end",
+			report.RateLimitedUntil.Format(time.RFC3339Nano), reset.Sub(report.RateLimitedUntil), reset.Format(time.RFC3339))
 	}
 }
 
@@ -1051,8 +1052,10 @@ func checkEndHold(t *testing.T, carry bool, skew time.Duration, dated bool, stat
 // internal/dispatch/telemetry/schema/20261219041748_github_use_views.up.sql:71-73 and 257-297 at
 // 7b9822673f0c1614eae1e2dd56df22ebb6d3e3fa), so each message is read as it came, and every hold in
 // it must be one of the two, by its ID, with their content; a second hold of either scope would be
-// a hold of its own there. Fails with the control that drops the pass's report of its holds
-// (controls/round4/5-combined.patch).
+// a hold of its own there. The test waits, within passReportBound, only for Dispatch to answer the
+// report of the pass's calls, which the pass sends with or without its holds, and then reads the
+// App's message once: a missing hold fails an assertion on that message, not a wait. Fails with the
+// control that drops the pass's report of its holds (controls/round4/5-combined.patch).
 func TestTheListenersSweepPutsBothItsHoldsInTheAppsGitHubRateMessage(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1066,7 +1069,20 @@ func TestTheListenersSweepPutsBothItsHoldsInTheAppsGitHubRateMessage(t *testing.
 	app := &auth.AppConfig{ID: appID, ClientID: handoffClientID}
 	authority := redeliveryAuthority{hook: h.hook, appID: appID, limits: limits, attempts: githubreads.NewAttempts(h.pool),
 		calls: newRedeliveryCallCounter(counter, app, func(context.Context) (bus.KeyValue, error) { return h.state, nil }), report: githubapp.AppLimitReport(app, counter)}
-	stop, err := bus.ServeDispatchRedelivery(ctx, connectSettingsBus(t, h.natsURL), authority.handle)
+	// The pass sends the report of its holds before the report of its calls, and each only once
+	// Dispatch has answered the one before it (redeliver's reportQueue.send), so once Dispatch has
+	// answered a report of calls, the App's message holds every hold the pass reported.
+	passReported := make(chan struct{}, 1)
+	stop, err := bus.ServeDispatchRedelivery(ctx, connectSettingsBus(t, h.natsURL), func(ctx context.Context, request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
+		answer, err := authority.handle(ctx, request)
+		if request.Operation == bus.RedeliveryCalls && len(request.Calls) > 0 {
+			select {
+			case passReported <- struct{}{}:
+			default:
+			}
+		}
+		return answer, err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1085,19 +1101,12 @@ func TestTheListenersSweepPutsBothItsHoldsInTheAppsGitHubRateMessage(t *testing.
 	})
 	appKey := githubrate.AppKey(strconv.Itoa(appID))
 	backoff := ratelimit.RedeliveryScope(h.hook)
-	// Each Take is one message's holds; Take clears what it answers, so each is kept as it came.
-	var messages [][]githubrate.Hold
-	carried := map[string]bool{}
-	testwait.Until(t, "the App's messages to carry the App's limit and the sweep's backoff", func() ([][]githubrate.Hold, bool) {
-		if _, got := holds.Take(appKey); len(got) > 0 {
-			messages = append(messages, got)
-			for _, hold := range got {
-				scope, _, _ := strings.Cut(hold.HoldID, "@")
-				carried[scope] = true
-			}
-		}
-		return messages, carried[githubapp.AppScope] && carried[backoff]
-	})
+	if _, reported := testwait.Within(passReported, passReportBound); !reported {
+		t.Fatalf("UNKNOWN: Dispatch answered no report of the listener's pass's calls within %s", passReportBound)
+	}
+	// Take clears what it answers, so what it answers now is the App's one message after the pass.
+	_, taken := holds.Take(appKey)
+	messages := [][]githubrate.Hold{taken}
 	var until, started time.Time
 	var cause, setBy *string
 	if err := h.pool.QueryRow(ctx, `select until, started_at, cause, set_by from github_rate_limits where scope = $1`, githubapp.AppScope).
@@ -1140,11 +1149,19 @@ func TestTheListenersSweepPutsBothItsHoldsInTheAppsGitHubRateMessage(t *testing.
 		}
 	}
 	for id, want := range wants {
-		if latest[id].UnixMilli() != want.until.UnixMilli() {
+		switch {
+		case latest[id].IsZero():
+			t.Errorf("the App's message after the pass carries no hold %s on %s, want it ending at %v", id, want.scope, want.until)
+		case latest[id].UnixMilli() != want.until.UnixMilli():
 			t.Errorf("the latest end the messages give the hold %s on %s is %v, want %v", id, want.scope, latest[id], want.until)
 		}
 	}
 }
+
+// passReportBound bounds a listener's first pass from its start to Dispatch's answer to the report
+// of its calls: one GitHub refusal, the forward of the App limit, the sweep's backoff in the
+// bucket, and two reports, each a NATS request and a write; under the default case cap of 60 s.
+const passReportBound = 30 * time.Second
 
 // Main's CI backfill counted its calls on a counter with no accumulator
 // (cmd/dispatch/ci_backfill.go:103-111 at 7b9822673f0c1614eae1e2dd56df22ebb6d3e3fa), and main's

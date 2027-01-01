@@ -23,7 +23,8 @@ body: |-
     GitHub's clock, plus up to one second. Where GitHub states no end (no `Date`, and a wait in
     seconds), Dispatch holds for the wait that the listener measured, from the first record of
     the limit. The hold keeps that end under its `dispatch_recorded` key, so a later record does
-    not move it.
+    not move it. Every other wait for a GitHub limit, the listener's own sweep included, reads the
+    reset or the `Retry-After` date on its own clock, as main did.
   - A process that cannot report an App limit in the App's `github_rate` message
     (`envoy-dispatch ci-backfill`, `envoy-dispatch redeliver-webhooks`) records a limit that the
     listener's sweep owes, but leaves it in the bucket. The server's carry then reports it and
