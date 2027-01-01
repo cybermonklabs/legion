@@ -533,9 +533,9 @@
 #     directory, no label's checkout, nothing else of the batch's services (no Postgres URL or
 #     socket), and nothing of the operator's home or the disks but those installs: a search of the
 #     whole machine (`find / -name …`) would read other labels' profiles in older work directories,
-#     and the operator's own plugins. It shares the host's network, so over loopback it still
-#     reaches the batch's Envoy listener and NATS, and its own Dispatch server and every other
-#     run's, each of which accepts the batch's one Dispatch token. visible-world.ts walks every name
+#     and the operator's own plugins. Its private network namespace reaches the configured model,
+#     the run's own services and the batch's shared Envoy and NATS.
+#     visible-world.ts walks every name
 #     of the view. score.ts does not score a run that reads a skill file outside its own label or a
 #     file of another label's checkout (unscored). It flags, and still scores, a run whose tool
 #     calls only name such a skill file or checkout (skillReaches), or name a path outside its work
@@ -572,9 +572,8 @@
 # held.txt says what held the run. owner-walk's
 # `seed.ts capture-scored` then reads back what the run left on Dispatch. Runs are serial: agents of
 # one kind share one role token on the listener.
-# launch_rpc starts Oh My Pi with neither launch's systemd scope nor its bubblewrap view, so an
-# agent can read the whole machine, the map among it: of "Each run" above, the view and its PID
-# namespace hold for launch's agents alone.
+# launch_rpc gives its agent a private network and PID namespace.
+# It retains access to the host's files, including the map, and has no systemd scope.
 #
 # An owner-cases run (owner-cases.sh: run_owner_cases, owner_cases_session) is an owner's run on a rebuilt case in
 # place of owner-walk's world: owner-cases-run.ts rebuilds the case's staged bundle with rebuild.ts
@@ -1202,6 +1201,10 @@ system_view() {
   for link in /etc/*; do
     [ -L "$link" ] || continue
     target=$(realpath -e -- "$link" 2>/dev/null) || continue
+    if [ "${1:-}" = network ] && [ "$link" = /etc/resolv.conf ]; then
+      view_bind --ro-bind "$target"
+      continue
+    fi
     case $target in /etc/* | /usr/* | /proc/* | /dev/*) ;; *) view_bind --ro-bind "$(dirname -- "$target")" ;; esac
   done
   view+=(--dev /dev --tmpfs /dev/shm --proc /proc --tmpfs /var/tmp)
@@ -1267,7 +1270,7 @@ fresh_gateway_key() {
 agent_view() {
   local omp=$1 mise=${2:-} dir link target key_file pane_path data tool agent_tools=(git jj jq python3)
   local models=$R/home/.omp/profiles/$profile/agent/models.yml
-  system_view
+  system_view network
   view_bind --bind "$R/tmp" /tmp
   view_bind --bind "$R/cwd"
   view_bind --bind "$R/home"
@@ -1384,9 +1387,25 @@ memory_cap_remove() {
   return "$status"
 }
 
+launch_network() {
+  local python models=$1 urls='[]'
+  python=$(PATH=/usr/bin:/bin:$PATH command -v python3) || fail "python3 is not on PATH: a run's agent needs the network relay"
+  if [ -f "$models" ]; then
+    urls=$("$bun_bin" -e '
+      const { providers } = Bun.YAML.parse(await Bun.file(process.argv[1]).text());
+      console.log(JSON.stringify(Object.values(providers).flatMap(provider =>
+        (provider.models?.length ? provider.models : [{}]).map(model => model.baseUrl ?? provider.baseUrl)
+      ).filter(Boolean)));
+    ' "$models") || fail "cannot read the profile's model destinations"
+  fi
+  "$python" -I "$here/launch-network.py" prepare "$R/pane.env" "${2:-}" \
+    "$R/network.json" <<<"$urls" || fail "cannot prepare the agent's network"
+  network=("$python" -I "$here/launch-network.py" run "$R/network.json")
+}
+
 launch() {
   local system='' extra='' omp run mise='' bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
-  local cap=() cap_args
+  local cap=() network=() cap_args launcher
   local commands=$work/commands/${R##*/} session_dir=$R/home/.omp/sessions
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   run=$(printf %q "$omp")
@@ -1398,14 +1417,16 @@ launch() {
   session=$tag-${R##*/}
   tmux kill-session -t "=$session" 2>/dev/null || true
   memory_cap "$memory_max" "${R##*/}" agent '' ''
-  bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in a PID namespace and a view of its own"
+  bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in PID and network namespaces and a view of its own"
   command_service
+  launch_network "$P/home/.omp/profiles/$profile/agent/models.yml" "$evidence/logs/command.log"
   agent_view "$omp" "$mise"
   pid_view
-  view+=(--chdir "$R/cwd")
+  view+=(--unshare-net --chdir "$R/cwd")
   mkdir -p "$work/views"
   printf '%s\0' "${view[@]}" >"$work/views/${R##*/}"
   cap_args=$(printf ' %q' "${cap[@]}")
+  launcher=$(printf '%q ' "${network[@]}" "$bwrap")
   [ $# = 0 ] || extra=" $(printf '%q ' "$@")" extra=${extra% }
   [ ! -f "$R/system-args" ] || system=" $(<"$R/system-args")"
   cat >"$R/launch.sh" <<EOF
@@ -1418,7 +1439,7 @@ shift
 cd $(printf %q "$R/cwd") || exit
 mapfile -t vars <$(printf %q "$R/pane.env") || exit
 prompt=\$(cat $(printf %q "$R/prompt.txt")) || exit
-exec "\$@" env -i $(printf %q "$bwrap") --args 3 --args 4 -- $run -p "\$prompt"$extra$system --session-dir $(printf %q "$session_dir") 3<$(printf %q "$work/views/${R##*/}") 4< <(for var in "\${vars[@]}"; do [ -z "\$var" ] || printf '%s\0' --setenv "\${var%%=*}" "\${var#*=}"; done)
+exec "\$@" env -i ${launcher}--args 3 --args 4 -- $run -p "\$prompt"$extra$system --session-dir $(printf %q "$session_dir") 3<$(printf %q "$work/views/${R##*/}") 4< <(for var in "\${vars[@]}"; do [ -z "\$var" ] || printf '%s\0' --setenv "\${var%%=*}" "\${var#*=}"; done)
 EOF
   chmod +x "$R/launch.sh"
   : >"$R/out.txt"
