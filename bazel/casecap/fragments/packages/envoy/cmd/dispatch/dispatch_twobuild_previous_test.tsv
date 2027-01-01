@@ -44,3 +44,8 @@
 ["TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark"]	120
 ["TestTwoConcurrentRowDeletionsMatchTheEarlierBuild"]	120
 ["TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish"]	120
+["TestZZTesterAMigrateStepKilledHalfWay"]	1500
+["TestZZTesterANewDatabaseMovesADocument"]	1500
+["TestZZTesterAReadOnlyTokenWritesNowhere"]	1500
+["TestZZTesterTablesGoUnderHeldLocks"]	1500
+["TestZZTesterThreeWindowsInARow"]	1500
