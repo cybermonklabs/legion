@@ -109,9 +109,9 @@ An end the daemon first judged a death of the role's own process stays that deat
 A read that finds the role's process running ends that judgement without telling the role it died.
 The death stays counted, as any death is.
 If the relaunch of that death still waits for its turn, in the wake pacing or behind a project pause, the daemon drops the relaunch and keeps the running process.
-The drop stands in for the ready of the launch it dropped: where the role's agent was already up, having said it was ready, the drop sets the launch failures to 0, as that ready would have.
-An agent that has not said it is ready, in any state before that ready, keeps its count until the next ready sets it to 0: its own, or that of the launch that replaces a process that cannot register.
-Otherwise, a launch failure the death's relaunch was charged stays counted until the role's next ready clears it.
+The drop takes back the launch failure that death charged, where that charge still waits on the dropped relaunch, whether or not the role's agent had said it was ready; the launch failures counted before the death stay counted, as a ready keeps them.
+Where the role's agent was already up, having said it was ready, the drop also clears the hour's record of failed launches, as a ready does.
+Where the relaunch no longer waits, a launch failure the death's relaunch was charged stays counted, and the role's next ready keeps it too.
 The next prompt still tells an earlier untold end in its own words, including the memory guidance if the task already carried an out-of-memory mark from that end.
 If the false death took the task back, the daemon sends it again with a sentence saying that it read the process wrongly as ended, after an earlier end that is still untold, in its own words, and with its memory guidance where the task carries that end's out-of-memory mark.
 That take-back replaced the prompt the role was running, so a result of that prompt, a provider error among them, is stale: the task sent again carries no note of it and no retry for it.
@@ -138,8 +138,9 @@ The next start of that role launches it in its kept session; for the worker of t
 
 An end of neither reading is one of the pod's own, or one the daemon cannot place.
 An end of neither reading is counted as before this release, as a stop of each role's process the pod ran ([Liveness rules](liveness-rules.md#liveness-rules)):
-each stop is one failed launch, which the relaunched agent's ready sets back to 0, as does the drop of that relaunch where the daemon finds an agent already up running while the relaunch still waits (above), so failed launches fail the claim only when they reach the limit with no ready between them; and, after the role's ready, a stop while the role held a task or a turn is also a death, which clears only when that work ends, so at the limit the deaths fail the claim.
-After a ready, a stop of a role that held neither is restarted with no limit, while a role that stops before its ready every time fails at the failed-launch limit.
+each stop is one failed launch, which the relaunched agent's ready keeps and which the drop of that relaunch takes back where the daemon finds the process running while the relaunch still waits (above), so failed launches fail the claim when they reach the limit unless a run between them stayed up for an hour after its ready; and, after the role's ready, a stop while the role held a task or a turn is also a death, which clears only when that work ends, so at the limit the deaths fail the claim.
+A role that stops within an hour of each ready, whether or not it held work, fails at the failed-launch limit, as one that stops before its ready every time does; a stop that ends a run that stayed up for an hour after its ready starts the count over.
+The exception is a root's architect whose issue still has a `refresh-held` notice queued: its claim does not end when its failed launches reach the limit, though its deaths with work outstanding still end it, and while that notice waits a relaunch waits out the hour once its failed launches since its last ready fill the limit ([Liveness rules](liveness-rules.md#liveness-rules)).
 `Evicted` with no `DisruptionTarget` condition is such an end:
 the kubelet gives that reason, and no condition, to a pod that went over its own ephemeral-storage limit, a container's ephemeral-storage limit or an `emptyDir`'s `sizeLimit`, and the pod that replaces it runs the same task into the same limit.
 An eviction for node memory pressure whose kubelet message names a container of the pod using more memory than it requested is such an end too, though it carries the condition:
