@@ -2158,7 +2158,7 @@ test("a message is handed back only while its session is the one that Claude Cod
       reads += 1
       if (arrives !== undefined && reads >= arrives.atRead && session !== arrives.id) {
         session = arrives.id
-        handoffs.push(writeSessionHandoff(file, session))
+        handoffs.push(Bun.sleep(300).then(() => writeSessionHandoff(file, session)))
       }
       return session
     },
