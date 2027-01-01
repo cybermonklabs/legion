@@ -1001,9 +1001,6 @@ func (r *askRefusals) behindFlush() []string {
 	for subject := range r.written {
 		subjects = append(subjects, subject)
 	}
-	for subject := range r.published {
-		subjects = append(subjects, subject)
-	}
 	return subjects
 }
 
