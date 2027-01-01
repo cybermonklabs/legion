@@ -620,7 +620,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
          tar -xzO --wildcards '*/test.log' | grep -aoE -- '--- [A-Z]+: Test[^ ]* \([0-9.]+s\)'
      done
    Each run must print "--- PASS" or "--- FAIL" with the name of the test and its time. If it prints neither, and no log says that the test timed out, the test did not run, also if the target passed. Correct the name, and run it again.
-   If a target ran out of time and names no test, run it again by itself with the lines for the failed targets.
+   If a target itself ran out of time, its result is TIMEOUT, or its log says "test timed out" or "ran past its deadline". Then some of its tests did not run. So also run the target again by itself, with the lines for the failed targets, and write the result in the comment below. That result counts as its second run.
    Write the results on the pull request too. Put the failed tests, the kind of their messages and the results of the tests that ran alone in place of <result>. Give no address of a log:
      gh pr comment --body "The tests of the new baseline were compared with main at $(git rev-parse HEAD) in <run>: <result>"
    Compare the names and the messages of the failed tests, not of the targets, because one target of store_test holds many tests. The first of these lines that fits a test decides:

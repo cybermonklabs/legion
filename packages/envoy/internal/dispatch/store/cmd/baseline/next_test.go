@@ -539,7 +539,7 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 		if code != exitNoAnswer {
 			t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
 		}
-		requireWords(t, stderr, "1. The replays and the proof use the client programs", `pg_dump is "pg_dump (PostgreSQL) 17.5", not of PostgreSQL 18`, "pg_restore is not on PATH", "psql is not on PATH")
+		requireWords(t, stderr, "1. The replays and the proof use the client programs", `pg_dump is "pg_dump (PostgreSQL) 17.5", not of PostgreSQL 18`, "pg_restore is not on PATH", "psql is not on PATH", "Install them.", `export PATH="/usr/lib/postgresql/18/bin:$PATH"`)
 		requireNoWords(t, stdout, "replays and the proof start")
 		c.requireUnchanged()
 	})
