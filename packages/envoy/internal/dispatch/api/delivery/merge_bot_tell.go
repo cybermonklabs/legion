@@ -395,10 +395,6 @@ func mergeBotForkNotice(left mergebot.StagingLeft) bool {
 	return left.Reason == mergebot.LeftFromFork || left.Reason == mergebot.LeftNotReady && left.Test == string(mergebot.LeftOutFromFork)
 }
 
-func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
-	return mergeBotTellCausedBody(left, mode, nil)
-}
-
 // mergeBotTellCausedBody words left's notice. cause is the departure that made the lowest layer of
 // left's stack leave, where left is a layer that left with it, and nil for any other departure.
 func mergeBotTellCausedBody(left mergebot.StagingLeft, mode string, cause *mergebot.StagingLeft) (string, error) {

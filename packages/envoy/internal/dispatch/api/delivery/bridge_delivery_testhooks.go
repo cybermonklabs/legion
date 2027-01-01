@@ -77,7 +77,10 @@ type MergeBotStagingV2ForTest = mergeBotStagingV2
 
 type MergeBotStagingsV2ForTest = mergeBotStagingsV2
 
-var MergeBotTellBodyForTest = mergeBotTellBody
+// MergeBotTellBodyForTest words left's notice as a departure that no lower layer caused.
+func MergeBotTellBodyForTest(left mergebot.StagingLeft, mode string) (string, error) {
+	return mergeBotTellCausedBody(left, mode, nil)
+}
 
 var MergeGroupMembersForTest = mergeGroupMembers
 
