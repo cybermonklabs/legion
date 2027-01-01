@@ -2,6 +2,7 @@ package core
 
 import (
 	"net/http"
+	"net/url"
 	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -94,12 +95,12 @@ const RefusalProblem RefusalForm = 1
 // JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
 // project-free credential calls only the GET routes that state one and the caller-introspection
 // routes, and the limited-token gate answers it 401 on every other route. On a route whose query
-// the /api/v2 decoder reads, Queries holds each whole query the judge may send, as url.Values
-// encodes what the decoder read of it and "" for none. The judge is answered 401 on any other
-// query there, because a query key can name another document or ask for more of an issue or an ask.
+// the /api/v2 decoder reads, Queries holds each whole query the judge may send. The judge is
+// answered 401 on any other query there, because a query key can name another document or ask for
+// more of an issue or an ask.
 type JudgeAdmission struct {
 	Slug    string
-	Queries []string
+	Queries []url.Values
 }
 
 // WithDefaults is p with each field it leaves at its zero value taken from defaults.
