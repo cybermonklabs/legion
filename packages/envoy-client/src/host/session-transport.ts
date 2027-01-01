@@ -466,10 +466,9 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     takenOver: takenOver.promise,
     ended: hasEnded.promise,
     async start() {
-      if (replaces === undefined) {
-        takenOver.resolve();
-        await nameReplacedBefore();
-      } else await takeOver(replaces);
+      if (replaces === undefined) takenOver.resolve();
+      else await takeOver(replaces);
+      await nameReplacedBefore();
       const { native } = await setup.view();
       const told = await toldBefore(native.noticeIds);
       if (isClosed) return;
