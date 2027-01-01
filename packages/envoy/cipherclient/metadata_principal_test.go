@@ -30,8 +30,8 @@ type metadataTrade struct {
 	account, token string
 }
 
-// Not parallel: the metadata client reads GCE_METADATA_HOST from the process environment.
 func TestMetadataPrincipalTracksAccount(t *testing.T) {
+	t.Parallel()
 	const audience = "https://broker.example/metadata"
 	issuer := oidctest.New(t)
 	issuerKey := issuer.PublishKey(t, "metadata-key")
@@ -63,7 +63,6 @@ func TestMetadataPrincipalTracksAccount(t *testing.T) {
 					var answer atomic.Pointer[metadataAccount]
 					answer.Store(&a)
 					host, identityReads := serveChangingMetadata(t, &answer, audience)
-					t.Setenv("GCE_METADATA_HOST", host)
 					broker, trades := serveMetadataBroker(t, person, a, b)
 					o := newOrigin(t)
 					env := env.with("GCE_METADATA_HOST", host).with("AGENT_SECRETS_URL", broker).with("XDG_RUNTIME_DIR", cacheRigRuntimeDir(t))

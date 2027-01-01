@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A Go session credential sends each request with its held token while that token is fresh, and reads its identity only when it trades or reads its disk cache. So a launcher re-enrollment or a broker outage no longer delays or fails a request that holds a fresh token.
-  After an origin answers `token_not_active` for a device-login token, the credential refreshes the login under its file lock before it trades again, and makes no trade with a revoked login.
-time: 2026-12-31T13:07:31Z
-custom:
-  Issue: INFRA-3469

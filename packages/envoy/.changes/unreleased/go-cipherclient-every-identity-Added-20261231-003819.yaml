@@ -4,11 +4,16 @@ body: |-
   `@legion/cipher-client` trades, the device login and the pane identity among them. Go reads and
   refreshes a device login that `dispatch login --device` made, in the same file and under the
   same lock as the TypeScript client, and stops with a final error when the broker ends the login
-  or another login replaces it in the file. It also reads the `dispatch` command's token files
-  (`DISPATCH_BROKER_TOKEN_FILE` and `DISPATCH_BROKER_DPOP_KEY_FILE`) and keeps each session's
-  credential only under `$XDG_RUNTIME_DIR/legion/tokens`, keyed by the identity it proves: a
-  Compute Engine machine reads its default service account each time it trades or reads its disk
-  cache, so a changed account trades again at its next refill. `agent-secrets`, `agent-secrets-helper`
+  or another login replaces it in the file. After a service answers a device-login token with
+  `BROKER_TOKEN_NOT_ACTIVE`, the credential refreshes the login under that lock before it trades
+  again, and makes no trade with a revoked login. It also reads the `dispatch` command's token
+  files (`DISPATCH_BROKER_TOKEN_FILE` and `DISPATCH_BROKER_DPOP_KEY_FILE`) and keeps each
+  session's credential only under `$XDG_RUNTIME_DIR/legion/tokens`, keyed by the identity it
+  proves, and for a device login by its broker, credential ID and key. A session credential sends
+  each request with the token it holds while that token is fresh, and reads its identity only
+  when it trades or reads its disk cache. So a launcher re-enrollment or a broker outage does not
+  delay or fail a request that holds a fresh token, and a Compute Engine machine whose default
+  service account changed trades again at its next refill. `agent-secrets`, `agent-secrets-helper`
   and `envoy-probe` refuse `AGENT_SECRETS_MACHINE_IDENTITY=pane` or `device-login` at start and
   say why, since they prove each trade with a key of their own.
 time: 2026-12-31T00:38:19Z

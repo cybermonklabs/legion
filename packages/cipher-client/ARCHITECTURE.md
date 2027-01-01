@@ -20,7 +20,7 @@ This package has no `AGENTS.md` or `README.md`.
 - Proof: the one RFC 9449 signer, which also signs the broker's own session proof.
 
 - Wire names and environment: the names the exchange is spoken in, and the variables a deployment sets, which the Go client reads too, so a deployment writes one set of values.
-  Both clients use the metadata host from the environment their caller supplies.
+  The Go client reads the metadata host, `GCE_METADATA_HOST`, from the environment its caller supplies; this client reads it from `process.env`, even when `machineIdentity` gets another environment.
   The Go client requires the spelling `localhost` for a plain HTTP broker at that hostname because alternative spellings such as `LOCALHOST` or `localhost.` can use `HTTP_PROXY`.
 
 It depends on `@legion/contracts`, `jose` and `openid-client`.
