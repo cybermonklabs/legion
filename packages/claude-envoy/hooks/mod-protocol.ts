@@ -289,6 +289,7 @@ export type ModEvent =
       readonly message: ModAppendMessage
       readonly wrote?: "message" | "pointer"
       readonly dispatchMessageId?: string
+      readonly isCard?: true
       readonly submitted?: true
     }
   | { readonly kind: "model"; readonly model: string }

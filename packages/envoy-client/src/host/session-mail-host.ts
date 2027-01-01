@@ -18,7 +18,7 @@ import {
   renderInbound,
 } from "../delivery";
 import type { DispatchClientOptions } from "../dispatch-http";
-import { messageFor } from "../errors";
+import { LoggableError, messageFor } from "../errors";
 import type { NativeClock } from "../native/clock";
 import type { HostWord, MailStatus, RoleGiven, RoleName } from "../native/host";
 import type { TopicChange } from "../native/session-news";
@@ -33,7 +33,7 @@ import {
   owedAnswer,
   sendDispatchAnswer,
 } from "./dispatch-answer";
-import { isOwnSubject } from "./follows";
+import { isOtherSessionsSubject, isOwnSubject } from "./follows";
 import { frameIdentity } from "./frame-identity";
 import {
   attemptKey,
@@ -71,7 +71,6 @@ import {
   InvalidRecordError,
   projectRecords,
   type RecordView,
-  type RowReference,
   type Unavailable,
 } from "./records";
 import {
@@ -176,7 +175,6 @@ export interface SessionMailHarness {
   showsEveryEvent?(): boolean;
   handOn?(
     message: HostMessage & {
-      readonly recipient: string;
       readonly body: string;
       readonly storedAt: number;
     }
@@ -187,7 +185,8 @@ export interface SessionMailHarness {
   accept(
     delivery: DispatchDelivery,
     signal: AbortSignal,
-    rendered: RenderInboundResult
+    rendered: RenderInboundResult,
+    isNew: () => Promise<boolean>
   ): Promise<Acceptance>;
   carryOut(message: PersonMessage, begin: BeginCommand): Placed<PersonEnd>;
   findAnswer(
@@ -199,9 +198,9 @@ export interface SessionMailHarness {
     result: DeliveryReplyArgs,
     client: DispatchClientOptions
   ): Promise<void>;
+  readonly knowsHandOver?: ((identity: HandledIdentity) => boolean) | undefined;
   mayHaveSeen(identity: HandledIdentity): Promise<boolean>;
   stillHandling(identity: HandledIdentity): Promise<ConfirmedOutcome> | undefined;
-  wasRead(row: RowReference): Promise<boolean>;
 }
 
 export type MailTimes = Pick<MailStatus, "listConfirmedAt" | "nothingMissingAt">;
@@ -584,10 +583,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     appendIf: (...start) => write(() => setup.records.appendIf(...start)),
     async findRepeat(requested, identity, at) {
       if ([...sentAgain].some((held) => isSameMessage(held, identity))) return { kind: "absent" };
-      const row = await setup.records.findRepeat(requested, identity, at);
-      if (lostAt === undefined || row.kind !== "found") return row;
-      if (row.seenAt !== undefined && row.seenAt > lostAt) return row;
-      return (await harness.wasRead(row.value)) ? row : { kind: "absent" };
+      return setup.records.findRepeat(requested, identity, at);
     },
   };
   const coordinator = createDeliveryCoordinator({ records, now, recordId: newId, hold });
@@ -878,6 +874,28 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     entry.mail.givenAt === undefined &&
     (entry.mayRun || !isCommand(entry));
 
+  const isNewAttempt = async (entry: OpenMail): Promise<boolean> => {
+    const isSame = ({ identity }: Pick<OpenMail, "identity">): boolean =>
+      isSameAttempt(identity, entry.identity);
+    const { attempts, commands, completions, handOvers, owed } = await view();
+    const isHandled =
+      openBefore(entry).some((other) => !other.gone.signal.aborted && isSame(other)) ||
+      [...commands.values()].some((command) => command.state !== "queued" && isSame(command)) ||
+      completions.some(isSame) ||
+      owed.some(isSame) ||
+      [...attempts.values()].some(
+        ({ payload }) => payload.stoppedAt !== undefined && isSame(payload)
+      );
+    if (isHandled) return false;
+    const begun = [...[...attempts.values()].map(({ payload }) => payload.identity), ...handOvers];
+    for (const identity of begun) {
+      if (!isSame({ identity })) continue;
+      const row = await ask(() => setup.records.findRow(binding, identity));
+      if (row.kind === "found") return false;
+    }
+    return true;
+  };
+
   const take = async (
     entry: OpenMail,
     person: DispatchDelivery,
@@ -891,7 +909,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     if (attempt === undefined)
       await append({ kind: "acceptance-attempt", payload: { identity, acceptedAt: askedAt } });
     signal.throwIfAborted();
-    return harness.accept(person, signal, entry.rendered);
+    return harness.accept(person, signal, entry.rendered, () => isNewAttempt(entry));
   };
   const askDispatch = (
     entry: OpenMail,
@@ -1018,10 +1036,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       entry.placed = placed;
       return placed;
     }
-    const { recipient, mail } = entry;
-    const { envelope, storedAt } = mail;
+    const { envelope, storedAt } = entry.mail;
     const body = JSON.stringify(envelope);
-    const handedOn = harness.handOn?.({ ...messageOf(entry), recipient, body, storedAt });
+    const handedOn = harness.handOn?.({ ...messageOf(entry), body, storedAt });
     if (handedOn === undefined) return placeHere(entry, begin);
     const { showsHere, taken } = handedOn;
     taken.catch(() => undefined);
@@ -1259,7 +1276,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         .findRepeat(earlier.binding, there, now())
         .catch(() => undefined);
       if (row?.kind === "found" && row.seenAt !== undefined) return "shown";
-      const wasBegun = earlier.view.handOvers.some((held) => isSameMessage(held, there));
+      const wasBegun =
+        harness.knowsHandOver?.(identity) !== true &&
+        earlier.view.handOvers.some((held) => isSameMessage(held, there));
       if (row?.kind !== "absent" || wasBegun) fate = "not-known";
     }
     return fate;
@@ -1305,11 +1324,12 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       (mail.givenAt === undefined &&
         (isOutsideRecord(mail) ||
           mail.isMarkedRepeat ||
-          handOvers.some((begun) =>
-            identity.person === undefined
-              ? isSameMessage(begun, identity)
-              : isSameAttempt(begun, identity)
-          ) ||
+          (harness.knowsHandOver?.(identity) !== true &&
+            handOvers.some((begun) =>
+              identity.person === undefined
+                ? isSameMessage(begun, identity)
+                : isSameAttempt(begun, identity)
+            )) ||
           (held.by === undefined && (await bound(harness.mayHaveSeen(identity), signal)))));
     return { ...held, fate, mayHaveBeenSeen };
   };
@@ -1319,7 +1339,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   };
 
   const prepare = async (entry: OpenMail): Promise<HostWord | undefined> => {
-    const { identity, mail, person } = entry;
+    const { identity, mail, person, rendered } = entry;
     const isFirstCopy = !openBefore(entry).some((other) => isSameMessage(other.identity, identity));
     const { by, current, fate, owed, isUnfinished, mayHaveBeenSeen } = await standingOf(entry);
     if (by === "name") return "handled-before";
@@ -1330,6 +1350,14 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       entry.mayHaveBeenSeen = true;
       return undefined;
     }
+    if (
+      by === undefined &&
+      !rendered.skip &&
+      mail.role === undefined &&
+      !isOfReplaced(entry) &&
+      isOtherSessionsSubject(sessionId, mail.subject)
+    )
+      throw new LoggableError(`a message to ${mail.subject} waits for its own session`);
     const isNewRepeat =
       by === undefined &&
       mail.givenAt === undefined &&

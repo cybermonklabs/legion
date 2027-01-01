@@ -1273,6 +1273,9 @@ describe("what the agent reads of a role's silence", () => {
 
 describe("since when mail may be missing", () => {
   const storedAt = (first_at: number) => ({ mail: { first_at } });
+  const toProto = (first_at: number) => ({
+    mail: { first_at, origin_subject: `notifications.agent.${PROTO}` },
+  });
   const openGap = (hours: number, fields: Parameters<typeof gap>[0] = {}) =>
     gap({ since: T0 + hours * HOUR, open_start: true, ...fields });
   const since = (time: string) => expect.stringContaining(` since ${time} may be missing.`);
@@ -1424,7 +1427,7 @@ describe("since when mail may be missing", () => {
       const process = await world.start();
       const known = T0 + HOUR + 5 * MINUTE;
       world.mailTimes = { listConfirmedAt: known, nothingMissingAt: new Map([[session, known]]) };
-      await process.handle(message("m-1", "own", storedAt(T0 + 5 * MINUTE)));
+      await process.handle(message("m-1", "own", toProto(T0 + 5 * MINUTE)));
       await process.handle(openGap(5, { session: PROTO }));
       expect(world.read.at(-1)).toEqual(since(time));
     }
@@ -1434,7 +1437,7 @@ describe("since when mail may be missing", () => {
     const own = new ProtoWorld();
     const process = await own.start();
     own.mailTimes = { listConfirmedAt: T0 + 4 * HOUR };
-    await process.handle(message("m-1", "own", storedAt(T0 + HOUR + 5 * MINUTE)));
+    await process.handle(message("m-1", "own", toProto(T0 + HOUR + 5 * MINUTE)));
     await (await own.start()).handle(openGap(5, { session: PROTO }));
     expect(own.read.at(-1)).toEqual(since(ONE));
 
@@ -2058,17 +2061,24 @@ describe("the order before the agent", () => {
     expect(world.read).toEqual([`${MAY_BE_A_REPEAT}\nhello`]);
   });
 
-  test("a session's message that an earlier process had begun to hand on says that it may be a repeat", async () => {
-    const world = new World();
-    world.isBusy = true;
-    (await world.start()).give(message("m-1", "hello"));
-    await world.settle();
-    const [{ identity } = expect.unreachable()] = world.shown;
-    world.seed({ kind: "hand-over", payload: { identity } });
-    world.isBusy = false;
-    await (await world.start()).handle(message("m-1", "hello"));
-    expect(world.read).toEqual([`${MAY_BE_A_REPEAT}\nhello`]);
-  });
+  test.each([
+    { knows: "does not know the end of", knowsHandOver: false, lines: [MAY_BE_A_REPEAT] },
+    { knows: "knows not to have shown", knowsHandOver: true, lines: [] },
+  ])(
+    "a session's message with a saved hand-over that the harness $knows says so",
+    async ({ knowsHandOver, lines }) => {
+      const world = new World();
+      world.knowsHandOver = knowsHandOver;
+      world.isBusy = true;
+      (await world.start()).give(message("m-1", "hello"));
+      await world.settle();
+      const [{ identity } = expect.unreachable()] = world.shown;
+      world.seed({ kind: "hand-over", payload: { identity } });
+      world.isBusy = false;
+      await (await world.start()).handle(message("m-1", "hello"));
+      expect(world.read).toEqual([[...lines, "hello"].join("\n")]);
+    }
+  );
 
   test("a message that another session handled is a card, and one that it may have handled says so", async () => {
     const world = new World();
@@ -2138,7 +2148,7 @@ describe("the order before the agent", () => {
     const world = new World();
     const process = await world.start();
     const instruction = agentInputSubject("acme", SESSION, "instruction");
-    const subagent = `${OWN_TOPIC}.task-1`;
+    const subagent = `notifications.agent.${taskSubagentAddress(SESSION, "task-1")}`;
     const verified = { mail: { origin_subject: instruction, origin_project: "ACME" } };
     await process.handle(message("m-1", "do it", verified));
     await process.handle(message("m-2", instruction));
@@ -2155,6 +2165,26 @@ describe("the order before the agent", () => {
 });
 
 describe("a person's message", () => {
+  test.each([
+    { left: "an earlier process left open", stop: {}, isNew: true },
+    { left: "its person stopped", stop: { stoppedAt: T0 + 1 }, isNew: false },
+  ])("an attempt that $left may run again: $isNew", async ({ stop, isNew }) => {
+    const world = new World();
+    world.isBusy = true;
+    (await world.start()).give(personsMessage("m-1", "look"));
+    await world.settle();
+    const [{ identity } = expect.unreachable()] = world.shown;
+    world.seed({ kind: "acceptance-attempt", payload: { identity, acceptedAt: T0, ...stop } });
+    world.isBusy = false;
+    const answers: boolean[] = [];
+    world.accept = async (delivery, _signal, ask) => {
+      answers.push(await ask());
+      return { kind: "taken", delivery };
+    };
+    await (await world.start()).handle(personsMessage("m-1", "look"));
+    expect(answers).toEqual([isNew]);
+  });
+
   test("without Dispatch's word it is a card after one minute, and late ones do not add up", async () => {
     const world = new World();
     const process = await world.start();
@@ -4069,18 +4099,14 @@ describe("a record that is gone or older than the mail", () => {
     expect(world.read).toEqual([RECORD_LOST, UNSEEN, LAST_DAYS]);
   });
 
-  test.each([
-    ["counts as handled where the agent read it", true, []],
-    ["shows again where the agent did not read it", false, [`${MAY_BE_A_REPEAT}\nhello`]],
-  ])("a line in the conversation %s", async (_what, wasRead, again) => {
+  test("a line in the conversation counts as handled after its record was lost", async () => {
     const world = new World();
     await (await world.start()).handle(message("m-1", "hello", { mail: { first_at: T0 - 1 } }));
     world.loseRecord();
-    world.wasRead = wasRead;
     const process = await world.start({ record: "gone-beside-native-lines" });
     const item = message("m-1", "hello", { mail: { first_at: T0 - 1 } });
     expect(await process.handle(item)).toBe("handled");
-    expect(world.read.filter((line) => line !== RECORD_LOST)).toEqual(["hello", ...again]);
+    expect(world.read.filter((line) => line !== RECORD_LOST)).toEqual(["hello"]);
     expect(world.read).toContain(RECORD_LOST);
   });
 
@@ -5732,18 +5758,25 @@ describe("what a start gives back", () => {
       expect([process.answerTo(again), world.read]).toEqual(["handled-before", []]);
     });
 
-    test("a message that the old session had begun says that it may be a repeat", async () => {
-      const before = new World();
-      before.isBusy = true;
-      (await before.start()).giveRole(ROLE, copy);
-      await before.settle();
-      const [{ identity } = expect.unreachable()] = before.shown;
-      before.seed({ kind: "hand-over", payload: { identity } });
-      const { world, process } = await moveFrom(before);
-      process.giveRole(ROLE, copy);
-      await world.settle();
-      expect(world.read).toEqual([`${MAY_BE_A_REPEAT}\nfor the role`]);
-    });
+    test.each([
+      { knows: "does not know the end of", knowsHandOver: false, lines: [MAY_BE_A_REPEAT] },
+      { knows: "knows not to have shown", knowsHandOver: true, lines: [] },
+    ])(
+      "a message that the old session had begun and that the harness $knows says so",
+      async ({ knowsHandOver, lines }) => {
+        const before = new World();
+        before.isBusy = true;
+        (await before.start()).giveRole(ROLE, copy);
+        await before.settle();
+        const [{ identity } = expect.unreachable()] = before.shown;
+        before.seed({ kind: "hand-over", payload: { identity } });
+        const { world, process } = await moveFrom(before);
+        world.knowsHandOver = knowsHandOver;
+        process.giveRole(ROLE, copy);
+        await world.settle();
+        expect(world.read).toEqual([[...lines, "for the role"].join("\n")]);
+      }
+    );
 
     test.each(["read", "findRow"] as const)(
       "where the old record does not answer a %s, a message from before the move says that it may be a repeat",
