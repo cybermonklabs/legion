@@ -127,18 +127,61 @@ LEGIOND_TEST = '//packages/daemon/cmd/legiond:legiond_test'
 # package that a route's handler or answer comes from can turn it red, though the change touches no file of the
 # census's package. #15158 turned the first two red at its head 0c6cf6fa through changes in other packages, and main
 # went red in the first once it landed. The graph selects each that a change reaches, small or medium: the required
-# job runs both sizes. A change must keep each a test that the required job runs (check_graph_tests). The parts of
-# api/tests/routes that walk the routes against a database follow its parts.bzl, and a new part needs a row here. On
-# the same change, the required job took 837 s with their 41 targets and 750 s without (#21188 and #21187).
+# job runs both sizes. A change must keep each a test that the required job runs (check_graph_tests), and a label that
+# it adds must be one (added_censuses): this stays a set of label strings, so that the comparison base's selector reads
+# the tested one without running it. The parts of api/tests/routes that walk the routes against a database follow its
+# parts.bzl, and a new part needs a row here. On the same change, the required job took 837 s with their 41 targets and
+# 750 s without (#21188 and #21187).
 ROUTE_CENSUSES = {
-    f'//{DISPATCH_API}/tests/issues:no_database_test',  # TestEachTextOfAReadHasATreeOrAReason
-    f'//{DISPATCH_API}/tests/access:hidden_targets_test',  # TestEvery*V2*AnswersAHiddenTargetAsOneThatNobodyHas*
-    f'//{DISPATCH_API}/tests/access:no_database_test',  # TestEachStepIsARowOfOneWalkOverHiddenTargets
-    f'//{DISPATCH_API}/tests/routes:no_database_test',  # TestTheServedV2RoutesAreTheListedOnes and 17 more
-    *(f'//{DISPATCH_API}/tests/routes:{walk}_test' for walk in (
-        *(f'caller_reads_{part}' for part in range(1, 11)), *(f'caller_writes_{part}' for part in range(1, 19)),
-        *(f'second_addresses_{part}' for part in range(1, 7)), *(f'other_project_walk_{part}' for part in range(1, 5)),
-        'route_inventory_1', 'route_inventory_2', 'route_tour')),
+    # TestEachTextOfAReadHasATreeOrAReason
+    '//packages/envoy/internal/dispatch/api/tests/issues:no_database_test',
+    # TestEvery*V2*AnswersAHiddenTargetAsOneThatNobodyHas*
+    '//packages/envoy/internal/dispatch/api/tests/access:hidden_targets_test',
+    # TestEachStepIsARowOfOneWalkOverHiddenTargets
+    '//packages/envoy/internal/dispatch/api/tests/access:no_database_test',
+    # TestTheServedV2RoutesAreTheListedOnes and 17 more
+    '//packages/envoy/internal/dispatch/api/tests/routes:no_database_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_1_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_2_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_3_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_4_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_5_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_6_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_7_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_8_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_9_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_10_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_1_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_2_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_3_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_4_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_5_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_6_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_7_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_8_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_9_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_10_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_11_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_12_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_13_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_14_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_15_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_16_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_17_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_18_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_1_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_2_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_3_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_4_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:route_inventory_1_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:route_inventory_2_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:route_tour_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_1_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_2_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_3_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_4_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_5_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_6_test',
 }
 GRAPH_TESTS = {LEGIOND_TEST, *ROUTE_CENSUSES}
 # Files that the graph must show as inputs of these tests, as it must hold each row of DISPATCH_TEST_INPUTS.
@@ -245,17 +288,21 @@ def git(*args):
 SELECTOR = '.github/scripts/ci-required.py'
 
 
-def known_failure_nodes(module):
+def assignment_nodes(module, name):
     return [node for node in module.body
             if (isinstance(node, ast.Assign) and
-                any(isinstance(target, ast.Name) and target.id == 'KNOWN_FAILURES' for target in node.targets)) or
+                any(isinstance(target, ast.Name) and target.id == name for target in node.targets)) or
             (isinstance(node, ast.AnnAssign) and node.value is not None and
-             isinstance(node.target, ast.Name) and node.target.id == 'KNOWN_FAILURES')]
+             isinstance(node.target, ast.Name) and node.target.id == name)]
 
 
-def listed_failures(module):
-    """The KNOWN_FAILURES that a selector's syntax tree assigns last, read without running the selector."""
-    nodes = known_failure_nodes(module)
+def known_failure_nodes(module):
+    return assignment_nodes(module, 'KNOWN_FAILURES')
+
+
+def assigned_labels(module, name):
+    """The labels that a selector's syntax tree assigns to name last, read without running the selector."""
+    nodes = assignment_nodes(module, name)
     if not nodes:
         return set()
     try:
@@ -263,9 +310,14 @@ def listed_failures(module):
     except (TypeError, ValueError):
         labels = None
     if not (labels == {} or (isinstance(labels, set) and all(isinstance(label, str) for label in labels))):
-        sys.exit(f'KNOWN_FAILURES in {SELECTOR} must be a set of label strings: the selector reads it without '
+        sys.exit(f'{name} in {SELECTOR} must be a set of label strings: the selector reads it without '
                  'running the file.')
     return set(labels)
+
+
+def listed_failures(module):
+    """The KNOWN_FAILURES that a selector's syntax tree assigns last, read without running the selector."""
+    return assigned_labels(module, 'KNOWN_FAILURES')
 
 
 def selector_module(commit):
@@ -275,6 +327,16 @@ def selector_module(commit):
         return ast.parse(subprocess.check_output(['git', 'show', f'{commit}:{SELECTOR}']))
     except SyntaxError:
         sys.exit(f'{SELECTOR} at {commit} does not parse.')
+
+
+def added_censuses(base, head):
+    """The labels that ROUTE_CENSUSES of the tested selector adds to GRAPH_TESTS. The comparison base's selector runs
+    the selection, so it reads them without running the tested one, and the selection checks each (check_graph_tests)
+    before a later base's graph query names it."""
+    if not git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', base, head, '--', SELECTOR):
+        return set()
+    module = selector_module(head)
+    return set() if module is None else assigned_labels(module, 'ROUTE_CENSUSES') - GRAPH_TESTS
 
 
 def quarantined(base, head):
@@ -1332,15 +1394,24 @@ def check_kept(omitted, packages):
                  'request.')
 
 
-def check_graph_tests(unselected):
-    """Refuse the change where a test of GRAPH_TESTS that it could change is no longer a small or medium nonmanual test
-    of the head. The graph's query names each, so the graph of the next base would fail to load without it, or the
-    required job would no longer run it."""
-    present = (query_labels(set(), 'required', related=unselected) |
-               query_labels(set(), 'required medium', related=unselected))
-    if gone := sorted(unselected - present):
-        sys.exit(f'GRAPH_TESTS names {", ".join(gone)}, which the change removes or renames, tags manual or makes '
-                 'large. First merge a selector that no longer names it.')
+def required_tests_among(labels, tree=None, cwd=None):
+    """Which of labels are small or medium nonmanual tests of the tested checkout, or of the checkout in cwd."""
+    held = {label for label in labels if tree is None or label_package(label) in tree}
+    return (query_labels(set(), 'required', cwd=cwd, related=held) |
+            query_labels(set(), 'required medium', cwd=cwd, related=held))
+
+
+def check_graph_tests(unselected, tree, added, base):
+    """Refuse the change where a test of GRAPH_TESTS that it could change, or that it adds, is no small or medium
+    nonmanual test of the head. The graph's query names each, so the graph of the next base would fail to load without
+    it, or the required job would not run it. A test of the base's GRAPH_TESTS that the base already lacks is none that
+    the change drops."""
+    gone = unselected - required_tests_among(unselected, tree)
+    if before := gone - added:
+        gone -= before - required_tests_among(before, cwd=comparison_workspace(base))
+    if gone:
+        sys.exit(f'GRAPH_TESTS names {", ".join(sorted(gone))}, which is no small or medium nonmanual test of the '
+                 'head. Keep each such a test, or first merge a selector that no longer names it.')
 
 
 WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_pins', '//bazel/go:check_go_work_sum')
@@ -1354,7 +1425,7 @@ def workspace_changed(base, head):
 
 def macros_changed(base, head):
     return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
-                    ':(glob)**/*.bzl'))
+                    ':(glob)**/*.bzl', ':(glob)**/*.scl'))
 
 
 def outside_imports(source):
@@ -1430,7 +1501,7 @@ def select(base, head, mode='required'):
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
      notes_changed, path_patterns, dispatch_inputs, script_tests) = changed_inputs(
          base, head, exclude_docs=mode == 'medium')
-    related, previous, guarded, whole, reached, watched = set(), set(), set(), set(), set(), set()
+    related, previous, guarded, whole, reached, watched, added = set(), set(), set(), set(), set(), set(), set()
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     extra_tests = set()
     if mode == 'required':
@@ -1469,8 +1540,11 @@ def select(base, head, mode='required'):
         reached = {label for label in reached if label_package(label) in new_tree}
         macros = macros_changed(base, head)
         # The graph's query names each test of GRAPH_TESTS, so a change that could remove or rename one of the base's,
-        # tag it manual or make it large must keep it a test that the required job runs (check_graph_tests).
+        # tag it manual or make it large, and each label that the change adds to ROUTE_CENSUSES, must keep it or make it
+        # a test that the required job runs (check_graph_tests).
         watched = graphed if macros else {label for label in graphed if label_package(label) in changed}
+        added = added_censuses(base, head)
+        watched |= added
         if macros:
             compared |= labels_in(RELATED_TESTS, old_tree)
             guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related - reached
@@ -1489,7 +1563,7 @@ def select(base, head, mode='required'):
     if mode == 'required' and (larger := reached & GRAPH_TESTS - labels):
         labels |= query_labels(set(), 'required medium', related=larger)
     if watched - labels:
-        check_graph_tests(watched - labels)
+        check_graph_tests(watched - labels, new_tree, added, base)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':

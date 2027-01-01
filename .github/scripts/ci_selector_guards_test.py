@@ -1053,8 +1053,10 @@ class ReachedGraphTestsTest(unittest.TestCase):
         self.base.update({f'//{package}:small_test': ('small', []) for package in self.packages})
         self.base[self.other] = ('medium', [])
 
-    def select(self, changed, head_packages, *, head=None, reads_graph=False, reached=(), macros=False):
+    def select(self, changed, head_packages, *, head=None, reads_graph=False, reached=(), macros=False, added=(),
+               base=None):
         head = self.base if head is None else head
+        base = self.base if base is None else base
         old_tree = {package: '100644' for package in self.packages}
         new_tree = {package: '100644' for package in head_packages}
         inputs = (changed, changed & new_tree.keys(), set(), set(), {}, old_tree, new_tree, [], False, False, (),
@@ -1062,7 +1064,7 @@ class ReachedGraphTestsTest(unittest.TestCase):
         queries = []
 
         def rows(query, cwd=None, **_):
-            tests = self.base if cwd else head
+            tests = base if cwd else head
             if cwd is None:
                 queries.append(query)
             sizes = re.search(r'attr\(size, "\^\(?([a-z|]+)\)?\$"', query)
@@ -1081,6 +1083,7 @@ class ReachedGraphTestsTest(unittest.TestCase):
             'dispatch_readers': set(reached), 'macros_changed': macros, 'go_imports_changed': False,
             'workspace_changed': False, 'comparison_workspace': 'base', 'gazelle_changed': False,
             'vet_native_modules': None, 'build_service': False, 'quarantined': set(), 'check_kept': None,
+            'added_censuses': set(added),
         }
         select = self.selector['select']
         patched = {name: mock.Mock(return_value=value) for name, value in answers.items()}
@@ -1116,6 +1119,11 @@ class ReachedGraphTestsTest(unittest.TestCase):
                                     reads_graph=True, macros=macros)
                     self.assertIn(f'GRAPH_TESTS names {label},', str(refusal.exception))
 
+    def test_a_test_of_the_graph_that_the_base_already_lacks_is_none_that_the_change_drops(self):
+        tree = {name: value for name, value in self.base.items() if name != self.small}
+        selected, _ = self.select({self.access}, self.packages, head=tree, base=tree, reads_graph=True)
+        self.assertEqual({f'//{self.access}:small_test'}, selected)
+
     def test_a_change_that_deletes_the_package_of_a_test_of_the_graph_is_refused(self):
         with self.assertRaises(SystemExit) as refusal:
             self.select({self.store, self.access}, self.packages - {self.access}, reads_graph=True)
@@ -1127,3 +1135,77 @@ class ReachedGraphTestsTest(unittest.TestCase):
                                         reached={f'//{web}:small_test'})
         self.assertEqual({f'//{self.store}:small_test'}, selected)
         self.assertEqual([], [query for query in queries if f'//{web}:' in query])
+
+    def test_a_label_that_the_change_adds_must_be_a_test_that_the_required_job_runs(self):
+        routes = 'packages/envoy/internal/dispatch/api/tests/routes'
+        for label, head_packages, refused in ((f'//{routes}:typo_test', self.packages, True),
+                                              ('//packages/nowhere:census_test', self.packages, True),
+                                              (f'//{routes}:small_test', self.packages, False)):
+            with self.subTest(label=label):
+                if refused:
+                    with self.assertRaises(SystemExit) as refusal:
+                        self.select({self.store}, head_packages, reads_graph=True, added={label})
+                    self.assertIn(f'GRAPH_TESTS names {label},', str(refusal.exception))
+                else:
+                    self.assertEqual({f'//{self.store}:small_test'},
+                                     self.select({self.store}, head_packages, reads_graph=True, added={label})[0])
+
+
+class AddedCensusesTest(unittest.TestCase):
+    """The comparison base's selector reads the labels that the tested selector adds to ROUTE_CENSUSES from its syntax
+    tree, without running it."""
+
+    def test_the_labels_that_the_tested_selector_adds(self):
+        selector = runpy.run_path(str(SCRIPT), run_name='ci_required_added')
+        known = sorted(selector['ROUTE_CENSUSES'])[0]
+        path = selector['SELECTOR']
+        with tempfile.TemporaryDirectory() as tree:
+            def commit(text):
+                target = Path(tree, path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+                subprocess.run(['git', '-C', tree, 'add', '-A'], check=True)
+                subprocess.run(['git', '-C', tree, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x',
+                                '--allow-empty'], check=True)
+                return subprocess.check_output(['git', '-C', tree, 'rev-parse', 'HEAD'], text=True).strip()
+
+            subprocess.run(['git', 'init', '-q', tree], check=True)
+            base = commit(f'ROUTE_CENSUSES = {{{known!r}}}\n')
+            same = commit(f'ROUTE_CENSUSES = {{{known!r}}}\n')
+            added = commit(f'X = 1\nROUTE_CENSUSES = {{{known!r}, "//new:census_test"}}\n')
+            built = commit("ROUTE_CENSUSES = {f'//new:{name}' for name in ('census_test',)}\n")
+            cwd = os.getcwd()
+            os.chdir(tree)
+            try:
+                self.assertEqual(set(), selector['added_censuses'](base, same))
+                self.assertEqual({'//new:census_test'}, selector['added_censuses'](base, added))
+                with self.assertRaises(SystemExit) as refusal:
+                    selector['added_censuses'](base, built)
+                self.assertIn('ROUTE_CENSUSES in', str(refusal.exception))
+            finally:
+                os.chdir(cwd)
+
+
+class MacroChangeTest(unittest.TestCase):
+    """A changed .scl file counts as a macro change, as a .bzl file does: Bazel loads both into BUILD files."""
+
+    def test_a_changed_bzl_or_scl_file_is_a_macro_change(self):
+        selector = runpy.run_path(str(SCRIPT), run_name='ci_required_macros')
+        with tempfile.TemporaryDirectory() as tree:
+            def commit(name, text):
+                Path(tree, name).write_text(text)
+                subprocess.run(['git', '-C', tree, 'add', '-A'], check=True)
+                subprocess.run(['git', '-C', tree, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x'],
+                               check=True)
+                return subprocess.check_output(['git', '-C', tree, 'rev-parse', 'HEAD'], text=True).strip()
+
+            subprocess.run(['git', 'init', '-q', tree], check=True)
+            commits = [commit('notes.txt', '1'), commit('notes.txt', '2'), commit('defs.scl', 'A = 1\n'),
+                       commit('defs.bzl', 'B = 1\n')]
+            cwd = os.getcwd()
+            os.chdir(tree)
+            try:
+                self.assertEqual([False, True, True], [selector['macros_changed'](before, after)
+                                                       for before, after in zip(commits, commits[1:])])
+            finally:
+                os.chdir(cwd)

@@ -66,6 +66,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A route census walks every route of Dispatch's server and judges what each takes or answers, so a change to a handler or an answer in another package can turn it red.
   The selector takes a test that `GRAPH_TESTS` names when it is small or medium, the sizes that the required `ci` job runs.
   A change that removes or renames such a test, tags it manual or makes it large fails the selection: first merge a selector that no longer names it.
+  So does a label that a change adds to `ROUTE_CENSUSES` and that names no such test.
+  The comparison base's selector reads that label from the tested `ci-required.py` without running it, so `ROUTE_CENSUSES` stays a set of label strings.
   An added file counts as a change to each target of its package, a changed, added or deleted `BUILD` file as a change to each target of the package that holds its directory before the change and of the one that holds it after, and a changelog entry as no change.
   A changed `.bzl` file that a package of that graph loads selects every one of these tests, and so does a changed file that Bazel reads outside the packages of the graph: a module file, a Bazel or Go module file, a file that a module file, a module extension or a repository rule names, or a file that a repository rule read, except a Go file that only `@legion_vet_tags` read.
   A repository rule's `.bzl` file can also name a file that only a build action reads, such as `bazel/images/merged-usr-layer.sh` in `bazel/images/debian.bzl`: such a file selects too many tests, never too few.
@@ -74,6 +76,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A CI job whose search for it fails, and any other run, take the release that the pins name.
   Each test that `DISPATCH_TEST_INPUTS` names for a tree must read that tree in the graph, each test that `GRAPH_FILE_READERS` names for a file must read that file, each test that `GRAPH_TESTS` names and each target that `GRAPH_GAPS` names must be in the graph, and a repository rule must read each file that `GRAPH_GAPS` names.
   Where one does not, the selection prints an error and selects every small test of `packages/dispatch` and each test of `GRAPH_TESTS`.
+  A label of `GRAPH_TESTS` that names no target fails Bazel's query of the whole graph instead, so the selection refuses a change that would leave one.
   `.github/workflows/dispatch-graph.yaml` keeps the graph of each commit of `main` under the key of the commit's inputs of the graph and the commit, and then fails where a row does not hold.
   The key holds each path of the tree with its mode, and the content of the Bazel files, the Go module files, the files that the module files, a module extension or a repository rule name, and `ci-required.py`.
   The graph also records the files that repository rules read, and it serves a commit with its key only where those files match; a Go file that only `@legion_vet_tags` read matches where `bazel/go/vet_tag_matrix.py` reads the same build constraint in it.
