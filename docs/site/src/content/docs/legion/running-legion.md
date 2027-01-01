@@ -1815,6 +1815,8 @@ Size its pod under `runtime.kubernetes.resources.controller`: with no requests i
 the kubelet evicts under memory pressure.
 The controller's volume outlives its pods, but each of its pods has temporary directories of its own, `/legion/.role-tmp/<pod UID>/controller/tmp` and `/legion/.role-tmp/<pod UID>/controller/var-tmp`, and the next pod's launcher removes those of the pods before it.
 So the controller's `/tmp` and `/var/tmp` last as long as the pod.
+The controller's pod trims no cache: the controller's launcher builds a trimmer too, but the controller's answer from the daemon carries no trimmer settings, so that trimmer reads, deletes and reports nothing (`serveVolumeTrim`, `packages/daemon/internal/launcher/launcher.go`).
+In gVisor, before the daemon's first answer the controller's memory guard runs at the controller pod's own defaults, an act share of 85 and a wait of 1 second (`memoryguard.ControllerStart`), and that answer hands it `runtime.kubernetes.memory_guard.controller_pod`'s settings (`launcherHelloAck`).
 To hand the controller back to a person, set `controller: operator`, drop
 `runtime.kubernetes.resources.controller` and `runtime.kubernetes.pod.controller_service_account` (the daemon refuses each of those keys unless `controller: daemon`)
 and restart the daemon: at boot it stops its own controller's claim and releases the pod, deleting
