@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
-	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/indexretirement"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -49,7 +47,7 @@ func (startup *startupState) fillPause(database store.Queryer, lines textversion
 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
-	boot, decisionStep := startup.boot, startup.decisionStep
+	boot := startup.boot
 	listenerHub, wakes, leases, runner := startup.listenerHub, startup.wakes, startup.leases, &startup.runner
 	schemaWake := wakes.schema
 	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices
@@ -140,23 +138,19 @@ func (startup *startupState) startStoreLoops() {
 	startup.startVersionPass()
 	runner.startJob(jobHNSWFreeze, func() {
 		(&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
-			Every: boot.HNSWFreezeInterval}).Run(ctx, leases.jobs[jobHNSWFreeze])
+			Every: boot.HNSWFreezeInterval, LockWait: boot.HNSWFreezeLockTimeout}).Run(ctx, leases.jobs[jobHNSWFreeze])
 	})
 	runner.startJob(jobEditNotices, func() {
 		documentService.RunEditNotices(ctx, leases.jobs[jobEditNotices], editNoticesWake, boot.LeaseInterval)
 	})
 	runner.startJob(jobBlockIndexReconciliation, func() {
 		if !wakes.blockIndexTest.run(ctx, documentService, leases.jobs[jobBlockIndexReconciliation]) {
-			documentService.RunBlockIndexReconciliation(ctx, leases.jobs[jobBlockIndexReconciliation], boot.LeaseInterval)
+			documentService.RunBlockIndexReconciliation(ctx, leases.jobs[jobBlockIndexReconciliation], wakes.leftBlockIndexes, boot.LeaseInterval)
 		}
 	})
 	runner.startJob(jobRefsFormsReconciliation, func() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
 	})
-	// kept for one release: decisions-step
-	if !boot.MigrateStep && !boot.DecisionsStepHeld() {
-		runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
-	}
 	runner.startJob(jobRecipientsCatchUp, func() {
 		runRecipientsCatchUp(poolguard.WithTransactionTracking(ctx), database)
 	})
@@ -180,9 +174,4 @@ func (startup *startupState) startMeaningVectorIndexBuild() {
 	startup.runner.startJob(jobMeaningVectorIndexBuild, func() {
 		search.RunMeaningVectorIndexBuild(startup.ctx, startup.database, startup.boot.MeaningGraphBuild)
 	})
-}
-
-// kept for one release: decisions-step
-func decisionsStepInterval(boot bootConfig) time.Duration {
-	return cmp.Or(boot.DecisionsStepInterval, docs.BlockIndexReconcileInterval)
 }

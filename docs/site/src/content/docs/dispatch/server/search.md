@@ -117,6 +117,7 @@ A search of the present ranks a keyword list for each kind: the best 100 of the 
 One kind of search keeps the lists of each kind also then: that of a restricted member which names no project.
 A restricted member is a person whose member kind is `restricted`, who sees only the projects that they own or that name them.
 `DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=one` gives that search the one list too.
+The search takes its lists by the same reading of the person's access as its rows.
 The choice rests on who asks and on whether the search names a project (`everyProjectOfARestrictedMember`), so no project that is added or made private changes it.
 A server that ranks without pg_textsearch, or that has no index over every kind yet, reads as without the setting.
 Until the fill of the stored terms is done (`search_items_bm25_terms_fill`), a server with `one` makes a list for each kind too, because the score of a long text rests on its stored terms.
@@ -129,6 +130,7 @@ Equal scores go to the row written last, then to the lower id.
 A search that names no project reads the list from the index over every kind, but for a restricted member's.
 So does a search that names projects which together hold at least `SearchKeywordListWideRows` rows of `search_items`.
 A search of fewer rows, one with a condition, one with a status, author or time filter, and a restricted member's that names no project read the own index of each kind instead, take the best 100 of each and keep the best 300 of those.
+A status comment is one of the 100 comments.
 A search that names kinds takes the best 100 of each kind, with no cut at 300.
 A search without a word to rank by, such as `-ferry`, takes the newest 100 of each kind in place of the best, and keeps the newest 300 of those where it names no kinds.
 A search that names all five kinds is read as one that names none.
@@ -147,6 +149,11 @@ The one is a row that was saved a moment ago, because it is scored on its own an
 The other, in a search for one word, is a text of more than 65,536 words: the index takes it for a shorter one and sets it too high, so its exact score can only move it down.
 No row that is left unread can be better than the index says, so the hundred that count prove the place of the last one.
 So the scan reads the hundred rows, those that score as the last one does, and the rows of those two kinds that stand among them.
+That scan names no limit to pg_textsearch, which then scores the 1,000 best rows first, and scores the whole index again for twice as many each time the scan goes on.
+The index tests no status, author or date, so a search that names one passes many rows before it has its hundred.
+So does a search that names kinds without comments in the index over every kind, because most of its rows are comments.
+Such a search takes 16,000 rows at first (`searchKeywordListFirstBatch`), and 100,000 where both hold (`searchKeywordListLargeFirstBatch`): few rows have most statuses, and the index of a kind other than comments is small.
+What decides is only what the reader typed, and the setting for it ends with the keyword read.
 The scan over every kind reads on to 1,001 rows instead, or to its end, because it also counts them.
 Where a row that it did not reach could still belong to the list, the search scans once more, and that scan ends by the same rule.
 So a search whose last place falls among many thousands of rows of one score reads all of them.
@@ -210,7 +217,8 @@ A name, the stored one and the one a query types, reads each `-`, `_`, `.` and `
 The same holds for a number inside a key, which the parser reads as a signed number: the vector of `SRCH-1042 follow-up` holds `-1042`, and its name the word `1042`, so `1042` finds that title.
 A title can therefore hold every word of a name query while its item's vector holds none, so the BM25 title scans ask for no query word in the vector, and the built-in read takes such a row in a second arm, for its title list alone.
 That arm runs in each search with a word to rank by whose kinds include issues or documents, reads every row of those kinds, since no index holds the names' words, and tests the name before the vector: on a scratch database of 30,293 issues, 61,250 documents and 1.4 million items, testing the out-of-line vector first cost about 172,000 buffers and 690 ms a search, and the name first 13,000 to 65,000 buffers.
-A document's stored name leaves out the ending of its file name (`store.SearchNameOfDocument`), so for documents alone the title scans read each word of the query without an ending `.md` or `.markdown` (`store.SearchDocumentNameWords`).
+A document's stored name leaves out the ending of its file name (`store.SearchNameOfDocument`), so for documents alone the title scans read each word of the query without an ending `.md` or `.markdown`, also where a space stands before the ending, as in `Quokka .md` (`store.SearchDocumentNameWords`).
+The name without that ending, which a document's vector holds beside the whole name, is cut by the same list of endings (`store.SearchDocumentNameStemSQL`).
 Every other ending stays a word of the query, so `go.mod` and `package.json` keep their meaning, and a search for the full file name of a document with another ending, such as `notes.txt`, does not find it by its name, since its stored name leaves that ending out too.
 A query for `runbook.md` can also list `runbook.txt` by its name, which holds the words typed.
 A document's vector holds its text alone, so a quoted name meets its quotes in the document's own name, set before that vector where the two fit under PostgreSQL's limit on a vector's size as read, not as stored.
@@ -221,6 +229,7 @@ A quoted name that a document's name meets is a match as written, so the search 
 A search for a document's file name finds that document, with or without quotes.
 An issue's title is scored with the query's `md`, so an issue whose title writes the file name can come before the document.
 A name made only of stop words, as `about.md`, finds no title; a name with a dash after a space, as `Release plan - December.md`, reads its last part as a word to leave out; a further word that the name does not hold, quoted or not, a path before the name, a line number after it, as `lq73-reindex-playbook.md:12`, an ending outside the quotes, as `"Copy (1)".md`, two file names joined by `OR`, a name whose `.md` the parser reads as a word of its own in a search that writes `OR` or a `-word`, a search at a past time, the built-in ranker and a name that more than 100 documents hold may still miss the document by its name.
+A phrase near the end of a text of over about 16,000 words can match or miss wrongly in the title list, since the name set before the text's vector moves the text's places by about 100 to 300 and PostgreSQL stops counting places at 16,383.
 Stored word counts can spare a long candidate the parse of its whole text when it is scored.
 Keep the ranked BM25 read at the query's top level or in a `FROM` subquery: pg_textsearch 1.5.1 does not take its ranked top-k path inside a CTE.
 A scan inside a CTE also scores the whole text of each row that it gives a second time.
@@ -302,6 +311,10 @@ After an identity change, meaning search finds only text embedded under the new 
 During such a change, with the roles in processes of their own, no queued item is embedded from the stop of the last old `worker` process to that of the last old process: the work waits in the queue.
 An `api` process still embeds search queries with its own embedder.
 The holder of the embedding queue's hold gives it up once its own identity is no longer active, so that a process of the active identity can take it.
+It reads its identity and the search upkeep gate each second, and one failed read does not end the hold, because the model calls in flight would be lost and paid for again.
+It gives the hold up when no such read has passed for 15 seconds, which is as long as a hold lives without renewal.
+A failed model call that the holder cannot record at once stays in its memory, and it records the failure before it sends that text to the model again.
+That memory ends with the hold, so the next holder can send such a text once more with no record of the failure.
 
 A model change on Azure takes a new deployment name or endpoint host, since the embedder's identity names the host and the deployment, not the model behind them.
 Background embedding shares one token bucket across processes because a provider's quota belongs to the account or deployment, not one process; a call whose reservation fails goes out without it.
@@ -352,6 +365,12 @@ Some documents cannot be repaired from what they store at that moment:
 The repair then stores the cause as the owner's `reason`, leaves the windows as they are and does not try that owner again.
 A later edit of such a document writes its windows as usual.
 Such an owner keeps its old block IDs until ordinary indexing writes its windows again.
+
+A document whose latest version an older renderer wrote is not one of these where its content has not changed since that version.
+The two texts can then differ in blank space, and ordinary indexing, the window pass and the repair all take the live text for the latest version.
+An earlier release refused such documents for one of three reasons, and the repair tries each owner with one of those three once more.
+While an open room in the repair's own process gives the text, nothing proves the document unchanged, so the owner stays listed without a reason until the room closes.
+Where that release had already ended the repair, `completed_at` is null again until those owners are decided.
 
 `20261230225100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.
 None of these migrations changes the older trigger functions or the compatibility probe, `search_upkeep_kept_triggers_stand()`, so the record alone does not stop their work.
@@ -459,6 +478,14 @@ The cause says which part, and where several apply, the first in this order is n
 - `filter_budget`: in a search filtered by status, author or date, a large project's comments or documents ran past their time, or their walk may have missed some that pass the filter.
 
 A comment or document that the keyword half finds takes its meaning from its own windows where its meaning arm cannot find it yet, such as one whose text changed after it was embedded, so that it does not rank on its words alone until its new vector is written.
+Those windows can hold the vector of its older text, so until the new vector is stored such a hit can still rank by that text.
+Once the fill is done, a search with the setting on, or with the header, finds no item by a vector whose new text is queued.
+Any other search does not make that test, so it can find an issue, an ask or a message by its older text until the new vector is stored.
+The edit of a comment, message, ask or document does not queue its new text itself: a background pass does, and until it reaches the item, a search by meaning can still find the item by its older text.
+That pass runs every 30 seconds, and every 2 seconds while it has more items than one run takes.
+On a switched database the edit of an issue does not queue its new text either: search upkeep does, which the edit wakes and which also looks for edits once a second.
+Where a comment or document holds the same text twice and the first place is edited, a search by meaning can miss the second until the first has its new vector and the next maintenance pass has run, usually within about a minute.
+A text that failed 10 times gets no vector, and then the second place stays missed: `select count(*) from embedding_queue where dead` counts such texts.
 
 ### Meaning slots
 
@@ -498,7 +525,27 @@ Whoever raises that limit to near 15 s must give this connection `store.AllowIdl
 ### Ranking and paging
 
 A search finds an issue with a terse title by what its spec says, and BM25 can rank the longer issue text below the spec document.
+With `DISPATCH_RERANKER=azure`, a full search of the present whose offset is below 50 sends its first 50 hits to a reranker when its request sends the header `Dispatch-Reranker: on`, and every such search does with `DISPATCH_RERANK_EVERY_SEARCH=on` too.
+The header is for tests, and the server does not check who sends it: another value than `on` asks for nothing, as with `Dispatch-Meaning-Vector-Arms`, and without `DISPATCH_RERANKER` the header changes nothing.
+The issues that the query names by key stay first, in their order, and the reranker orders the rest.
+An issue still stands above its own documents.
+Each hit keeps its fused `rank`, so on a reranked page the ranks need not fall from one hit to the next.
+The search statement itself gives the reranker step its input (each hit's kind, owner and document name, and its text as the item holds it now), so the step reads nothing of its own.
+An issue's text there is its key, its title and its specification, not its indexed text, which can be older than the issue.
+A comment's text there is the text its reader may see, as in the snippet.
+In a document's or an issue's text there, each plan task keeps its words and leaves out its attribute set (its id, its role and its `needs` and `issue` values), for every caller.
+The step cuts each text at its blank lines into passages of at most 1,600 characters.
+It sends the first 600 characters and the later passage that best matches the query's words, or, when the first passage matches best or no passage matches, the longer of the first 600 characters and the first passage.
+The call ends at its timeout or 5 seconds before the search's own deadline, whichever comes first, so a slow search still has time to read its page's marks.
+If the reranker fails, answers no result or is out of time, the page keeps the fused order and the answer sets `rerank_fallback`, which says nothing about the meaning half (`degraded`).
+Keyword-only searches, past-time searches and pages from hit 51 on are never reranked.
+Nor is a search whose every word is a key written with its hyphen, in any case, of a project its caller can read, such as `SAIL-1` or `SAIL-1, SAIL-2`, since it lists the named issues and then what references them: it has no `rerank` step in its record and no `rerank_fallback`.
+Nor is a search of a bare run ID, one number of at least 10 digits with no kind named, since it lists the items that hold that number first; with a kind named, it keeps the fused order and can be reranked.
+A word such as `SAIL 1`, `sail1`, `sha256` or `phase 2` is no key, and neither is `SHA-256` where no project `SHA` exists or `PRIV-1` for a caller who cannot read `PRIV`: a project hidden from the caller reads as one that does not exist.
+An issue search (`kind=issue` alone) is the exception: there `SAIL 1` and `sail1` name the issue `SAIL-1`, as `SAIL-1` does, when its caller can read `SAIL`, and the search answers from that key before the reranker is asked, so it is not reranked either.
+The statement that reads the search's query tests the keys' projects, and only for a search that could be reranked and whose every word has a key's form, so the test adds no statement.
 Hits that score alike are ordered by recency and id, so that consecutive offsets walk one ranking once while neither the corpus nor its ranking changes.
+A reranked search is the exception: each page makes its own reranker call, so when one call fails or orders the hits otherwise, an item can stand on two pages or on none.
 A page that another reading answers, such as keywords alone, has another ranking, so a hit can repeat or be missed between it and the next.
 Adding an issue that is not itself a hit, which `DISPATCH_SEARCH_ADDED_ISSUES` turns on, is never done for broadened reads, or for operator queries because checking the issue's conditions would require reading its search vector.
 Go normalizes issue-key forms so the statement can join by the `issues` primary key instead of testing a pattern against every issue.
@@ -579,7 +626,7 @@ On the graphs of `meaning_vectors`, a search of either time makes that check for
 A search at a past time that reads `embeddings` needs no such check, because it walks no graph of `embeddings`.
 Its window arms look up each owner by primary key, so that the join does not compare every window with every owner.
 Score a ranking change on runs against production with `scripts/search-measure/score_set.py` ([Measuring Dispatch search](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md)).
-Compare the reads of two checkouts on a disposable corpus database, seeded or restored, with `packages/envoy/scripts/search-reads-compare.sh`, and their latency on one restored from production data with `search-latency-compare.sh`.
+Compare the reads of two checkouts on a disposable corpus database, seeded or restored, with `packages/envoy/scripts/search-reads-compare.sh`.
 The API test's synthetic corpus does not measure production scale.
 
 ### Ranking without pg_textsearch
@@ -620,7 +667,10 @@ On an instance that `gcp:Dispatch` made, that lasts only until the component's n
 ### Search records
 
 Use search records for query text and fallback diagnosis because the access log deliberately omits query text.
-Records whose `pipeline_version` differs come from another build, embedder, embedded-text version, second embedding deployment or keep-warm setting.
+Records whose `pipeline_version` differs come from another build, embedder, embedded-text version, second embedding deployment, keep-warm setting, reranker, reranker timeout or `DISPATCH_RERANK_EVERY_SEARCH`.
+Turning the reranker on or off changes it too; the header `Dispatch-Reranker` does not, so a search with it and one without it on one server record the same version.
+A search that the reranker does not run for, because no reranker is set or the search did not ask, has no `rerank` step.
+A search that asks and could be reranked but has no hits, or whose page starts after its last hit, makes no model call, and records its `rerank` step as `skipped`.
 Once any project is private, the record of a search that names no project filter, a search from the page of a project or an issue among them, is listed only to whoever sees every project and to the one who made it, because the search ran over every project.
 A restricted member gets no record of a search that names neither a project filter nor the project of a page, and of a search from the page of a project only their own, where they see that project.
 For a person at their own sign-in, the one who made it is the person, whichever of their credentials sent the search.

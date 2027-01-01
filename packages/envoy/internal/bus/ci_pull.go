@@ -33,9 +33,12 @@ func (m CIMessage) Nak() error { return m.msg.Nak() }
 
 func (m CIMessage) NakWithDelay(delay time.Duration) error { return m.msg.NakWithDelay(delay) }
 
+// CIConsumerState is what the server answered about a CI durable. Where Counting is set, the server was
+// still counting the messages that wait: a NumPending above 0 is then an upper bound.
 type CIConsumerState struct {
 	Exists             bool
 	StreamAbsent       bool
+	Counting           bool
 	NumPending         uint64
 	NumAckPending      int
 	AckFloorStreamSeq  uint64
@@ -55,7 +58,8 @@ func (c *Client) CIConsumerInfoOn(ctx context.Context, stream, durable string) (
 	}
 	var response struct {
 		nats.ConsumerInfo
-		Error *jetstream.APIError `json:"error"`
+		Counting bool                `json:"counting"`
+		Error    *jetstream.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
 		return CIConsumerState{}, fmt.Errorf("bus: read the info of %s's %s: %w", stream, durable, err)
@@ -72,6 +76,7 @@ func (c *Client) CIConsumerInfoOn(ctx context.Context, stream, durable string) (
 	}
 	return CIConsumerState{
 		Exists:             true,
+		Counting:           response.Counting,
 		NumPending:         response.NumPending,
 		NumAckPending:      response.NumAckPending,
 		AckFloorStreamSeq:  response.AckFloor.Stream,

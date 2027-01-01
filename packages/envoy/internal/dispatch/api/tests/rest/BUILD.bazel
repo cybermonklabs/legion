@@ -20,7 +20,7 @@ go_test(
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 3,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -150,6 +150,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/logform",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/dispatch/usecases/asking",
@@ -197,4 +198,5 @@ test_parts(
         "capability_matrix_issues_test",
         "capability_matrix_posts_test",
     ],
+    part_tools = {"on_request_test": ["jj"]},
 )

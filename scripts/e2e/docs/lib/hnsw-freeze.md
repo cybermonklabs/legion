@@ -89,7 +89,7 @@ It also observes this build's document block-index debt, whole/block grammar and
 It reuses the document block-index consumer's SQL and the window consumers' APIs, including their retired-document and marking-rule semantics.
 It reads grammar queues, item block-index markers and pending settlements directly in one SQL snapshot.
 The `search_indexes` probe calls `SearchIndexesReady`; it issues no HTTP search that could drain queues.
-Each Warm tick reads the real `/healthz` response once for its nullable commit, recorded as `health_commit`, and its decisions counter, which must be present, non-null and zero.
+Each Warm tick reads the real `/healthz` response once for its status and its nullable commit, recorded as `health_commit`.
 After the high control stops gracefully and its unchanged-frozen-XID control passes, the low process starts and runs every Warm probe again.
 These observations write no marker, start no consumer and drain no work.
 The observation cadence is one second; the [seed guide](../hnsw-freeze-seed.md) lists the complete barrier.
@@ -116,7 +116,7 @@ Each overlay has absolute source and replacement paths in its `Replace` map.
 
 - `no-freeze` drops `FREEZE` from the VACUUM; case a must reject a catalog `relfrozenxid` that stays short of the removable cutoff, whether or not a checkpoint runs before the pass.
 
-- `no-lock-timeout` sets that statement's lock timeout to zero; case d must reject a wait beyond 30 seconds.
+- `no-lock-timeout` makes the freeze's lock timeout value zero, so its VACUUM waits for the lock without limit; case d must reject it, because no `lock_not_taken` line arrives inside the window the case allows for its server's wait.
 
 - `cached-catalog` keeps the first catalog query, scan and error handling together inside a first-read branch, then reuses that inventory, ages included; case b must reject it on `stale_inventory`, a second run of the first heap before the database is aged again.
 

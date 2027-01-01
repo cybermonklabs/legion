@@ -53,6 +53,9 @@ func holdSessionUse(t *testing.T, database *store.Store, session string) (releas
 	if _, err := store.RecordSessionUse(t.Context(), hold, store.SessionUse{Session: session}); err != nil {
 		t.Fatalf("hold the first use of %s: %v", session, err)
 	}
+	if _, err := hold.Exec(t.Context(), `set local transaction_timeout = 0`); err != nil {
+		t.Fatalf("let the hold of %s last until its release: %v", session, err)
+	}
 	return release
 }
 
@@ -468,7 +471,7 @@ func TestNoProofIsAcceptedWhileAnotherPersonsOlderTieStands(t *testing.T) {
 	testserver.SeedSessionProjects(t, rig.Database, apitest.BrokerTestProject)
 	issue := testserver.CreateProjectIssue(t, rig.Handler, apitest.BrokerTestProject, "An issue that a handed-over session writes on", "")
 	path := "/api/v1/issues/" + issue + "/comments"
-	if err := access.TieSession(t.Context(), rig.Database.Pool, apitest.BrokerTestSession, apitest.SessionPersonOther); err != nil {
+	if _, err := access.TieSession(t.Context(), rig.Database.Pool, apitest.BrokerTestSession, apitest.SessionPersonOther, access.ProofHeld); err != nil {
 		t.Fatalf("tie the session to its former person: %v", err)
 	}
 	former := apitest.MintPersonalToken(t, rig.Handler, apitest.SessionPersonOther, "the former person's token", nil).Token
@@ -531,6 +534,7 @@ func TestASessionUseThatGivesUpOnALockKeepsTheRequestsConnection(t *testing.T) {
 	issue := testserver.CreateProjectIssue(t, rig.Handler, apitest.BrokerTestProject, "An issue that a session writes on", "")
 	const session = "ses_held"
 	handler, pid := testserver.OneConnectionHandler(t, rig.Deps)
+	before := pid()
 	holdSessionUse(t, rig.Database, session)
 	request := apitest.BrokerRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "A note.", "actor": model.Actor{Kind: "session", ID: session}}, "Bearer agent-token", "")
@@ -545,7 +549,7 @@ func TestASessionUseThatGivesUpOnALockKeepsTheRequestsConnection(t *testing.T) {
 	if comments := apitest.CountRows(t, rig.Database, `select count(*) from comments where author ->> 'id' = $1`, session); comments != 1 {
 		t.Errorf("the request committed %d comments, want 1", comments)
 	}
-	if open := apitest.CountRows(t, rig.Database, `select count(*) from pg_stat_activity where datname = current_database() and pid = $1`, pid); open != 1 {
+	if open := apitest.CountRows(t, rig.Database, `select count(*) from pg_stat_activity where datname = current_database() and pid = $1`, before); open != 1 {
 		t.Error("the use that gave up closed the connection that the request runs on")
 	}
 }

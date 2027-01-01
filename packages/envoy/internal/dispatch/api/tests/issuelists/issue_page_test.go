@@ -193,6 +193,82 @@ func TestListIssuesWithoutPagingAnswersEveryIssue(t *testing.T) {
 	}
 }
 
+func TestListIssuesFiltersByRepeatedProject(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	first := apitest.CreateListedIssues(t, handler, "FIRST", 2)
+	second := apitest.CreateListedIssues(t, handler, "SECOND", 1)
+	apitest.CreateListedIssues(t, handler, "OTHER", 1)
+	both := append(slices.Clone(first), second...)
+	slices.Sort(both)
+
+	for _, row := range []struct {
+		query string
+		want  []string
+	}{
+		{"project=FIRST&open=true", first},
+		{"project=SECOND&open=true", second},
+		{"project=FIRST&project=FIRST&open=true", first},
+		{"project=FIRST&project=SECOND&open=true", both},
+		{"project=SECOND&project=FIRST&open=true", both},
+	} {
+		got := issuestest.ListedKeys(t, handler, row.query)
+		slices.Sort(got)
+		if !slices.Equal(got, row.want) {
+			t.Errorf("?%s lists %v, want %v", row.query, got, row.want)
+		}
+		page, ok := issuestest.ReadPage(t, handler, row.query+"&limit=1")
+		if ok && (page.Total != len(row.want) || len(page.Issues) != 1 || !slices.Contains(row.want, page.Issues[0].Key)) {
+			t.Errorf("?%s&limit=1 lists %v with total %d, want one of %v and total %d",
+				row.query, issuestest.SummaryKeys(page.Issues), page.Total, row.want, len(row.want))
+		}
+	}
+}
+
+func TestListIssuesRepeatedProjectsWithRankAndHistory(t *testing.T) {
+	t.Parallel()
+	handler, database, settle := issuestest.NewIssueAtCutServer(t)
+	first := apitest.CreateListedIssues(t, handler, "FIRST", 1)[0]
+	second := apitest.CreateListedIssues(t, handler, "SECOND", 1)[0]
+	apitest.CreateListedIssues(t, handler, "OTHER", 1)
+	settle()
+	cut := apitest.DatabaseCut(t, database)
+	apitest.AwaitDatabasePast(t, database, cut.Time())
+	later := apitest.AsOfIssue(t, handler, map[string]any{"project": "SECOND", "title": "Written after the cut"}).Key
+	settle()
+
+	for _, check := range []struct {
+		projectQuery string
+		present      []string
+		history      []string
+	}{
+		{"project=&project=FIRST", []string{first}, []string{first}},
+		{"project=SECOND&project=&project=FIRST", []string{first, second, later}, []string{first, second}},
+	} {
+		for _, order := range []string{"", "&order=rank"} {
+			current := check.projectQuery + order
+			historical := strings.TrimPrefix(testserver.WithAsOf(t, "/api/v1/issues?"+current, cut), "/api/v1/issues?")
+			for _, query := range []struct {
+				address string
+				keys    []string
+			}{
+				{current, check.present},
+				{historical, check.history},
+			} {
+				found := issuestest.ListedKeys(t, handler, query.address)
+				slices.Sort(found)
+				if !slices.Equal(found, query.keys) {
+					t.Errorf("?%s lists %v, want %v", query.address, found, query.keys)
+				}
+				page, ok := issuestest.ReadPage(t, handler, query.address+"&limit=1&offset=1")
+				if ok && (page.Total != len(query.keys) || len(page.Issues) != min(1, len(query.keys)-1)) {
+					t.Errorf("?%s page contains %v with total %d, want offset 1 of %v", query.address, issuestest.SummaryKeys(page.Issues), page.Total, query.keys)
+				}
+			}
+		}
+	}
+}
+
 func TestListIssuesFiltersStillApplyBesidePaging(t *testing.T) {
 	t.Parallel()
 	roster := &apitest.FakeRoster{}
