@@ -43,18 +43,18 @@ import (
 )
 
 const (
-	testProject        = "LEGION"
-	testIssue          = "LEGION-208"
-	testTree           = "LEGION-208"
-	otherIssue         = "LEGION-209"
-	issueTemplate      = "legion-issue"
-	controllerTemplate = "legion-controller"
+	testProject          = "LEGION"
+	testIssue            = "LEGION-208"
+	testTree             = "LEGION-208"
+	otherIssue           = "LEGION-209"
+	issueTemplate        = "legion-issue"
+	controllerTemplate   = "legion-controller"
 	issueColdTemplate    = "legion-issue-cold"
 	releasedTemplate     = "legion-issue-r2"
 	releasedColdTemplate = "legion-issue-r2-cold"
-	streamHost         = "legion.legion.example"
-	testStopGrace      = 2 * time.Second
-	testHead           = "0123456789abcdef0123456789abcdef01234567"
+	streamHost           = "legion.legion.example"
+	testStopGrace        = 2 * time.Second
+	testHead             = "0123456789abcdef0123456789abcdef01234567"
 )
 
 func testActorsConfig() *config.Actors {
@@ -62,7 +62,7 @@ func testActorsConfig() *config.Actors {
 	return &config.Actors{
 		APIAddress: "https://substrate.legion.example", IssueTemplate: issueTemplate, ControllerTemplate: controllerTemplate,
 		IssueColdTemplate: issueColdTemplate,
-		WorkerStreamHost: streamHost,
+		WorkerStreamHost:  streamHost,
 		TokenRoutes: config.ActorTokenRoutes{
 			Launcher: "https://launcher-token.legion.example", ModelGateway: "https://model-token.legion.example",
 			Cipher: "https://cipher-token.legion.example",
@@ -166,10 +166,10 @@ type rig struct {
 	loseDelete atomic.Bool
 	// rolesUp holds, for each actor since its last launch, a channel closed once each role of
 	// its first adoption has said hello.
-	rolesUp map[string]chan struct{}
-	boots   string
-	calls   []string
-	pid1    map[string]*shimwire.Writer
+	rolesUp     map[string]chan struct{}
+	boots       string
+	calls       []string
+	pid1        map[string]*shimwire.Writer
 	holdStop    chan struct{}
 	refuseStart atomic.Bool
 }
