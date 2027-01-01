@@ -34,10 +34,9 @@ function sizeOf({ body, origin_subject, publisher }: CopyEntry["message"]): numb
 
 function elsewhere(
   { woke, others_place, maybe_up_to = 0n }: SessionRecord,
-  { seq, message, elsewhere: said }: CopyEntry,
+  { seq, message }: CopyEntry,
   isOwn: boolean
 ): SessionHandledElsewhere {
-  if (said !== undefined) return said;
   if (message.isInstruction || (isOwn && woke !== true)) return "no";
   if (seq <= maybe_up_to) return "maybe";
   return isOwn && seq <= (others_place?.seq ?? 0n) ? "yes" : "no";

@@ -526,11 +526,6 @@ export function readCall(state: Mailbox, why: ReadReason): ReadCall {
   };
 }
 
-export function readWanted(state: Mailbox, options: ReadWish): ReadCall | undefined {
-  const why = whyRead(state, options);
-  return why && readCall(state, why);
-}
-
 export function readSent(state: Mailbox, call: ReadCall, now: number): Mailbox {
   const tries = new Map([...state.tries].filter(([, at]) => isOnItsWay(at, now)));
   tries.set(call.moment, now);
@@ -875,6 +870,7 @@ const isUnfinished = (state: Mailbox, { message_id }: Passed): boolean =>
   message_id !== undefined && !isComplete(state, message_id);
 
 export function standingPlace(state: Mailbox): Spot | undefined {
+  if (state.reading === "none") return undefined;
   let place: Spot | undefined;
   const dropped = lowestDropped(state);
   for (const one of state.passed) {
@@ -884,6 +880,13 @@ export function standingPlace(state: Mailbox): Spot | undefined {
   }
   return place;
 }
+
+/** @internal The reading has gone over a message that is not finished and that nobody holds, so only a new reading brings it. */
+export const hasLeftOut = (state: Mailbox, isHeld: (id: string) => boolean): boolean =>
+  state.reading === "stands" &&
+  state.passed.some(
+    (one) => one.message_id !== undefined && isUnfinished(state, one) && !isHeld(one.message_id)
+  );
 
 export function place(state: Mailbox): Spot | undefined {
   const at = standingPlace(state);
