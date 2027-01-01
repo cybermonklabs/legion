@@ -236,7 +236,7 @@ func TestAPriorityPageKeepsNativeEligibilityAndCancelledCloseSequence(t *testing
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": project}, "alice")
 	apitest.CreateTestPriority(t, handler, map[string]any{"id": priority, "title": "Listing witness"}, "alice")
 	blocker := apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "Cancelled prerequisite", "advances": []string{priority}})
-	issuestest.CloseTestIssue(t, handler, blocker.Key)
+	apitest.CloseIssue(t, handler, blocker.Key)
 	issuestest.RecordCloseDisposition(t, database, blocker.Key, model.IssueCloseCancelled)
 	waiter := apitest.AsOfIssue(t, handler, map[string]any{
 		"project": project, "title": "Dependent issue", "advances": []string{priority}, "blocked_by": []string{blocker.Key},
@@ -303,7 +303,7 @@ func TestTheListAnswersACloseSequenceOnlyWhereTheLastCloseCancelled(t *testing.T
 				apitest.MoveTestIssue(t, handler, key, "todo", "alice")
 				continue
 			}
-			issuestest.CloseTestIssue(t, handler, key)
+			apitest.CloseIssue(t, handler, key)
 			if step == cancelled {
 				issuestest.RecordCloseDisposition(t, database, key, model.IssueCloseCancelled)
 			}
@@ -485,10 +485,8 @@ func factsResolvedApart(t *testing.T) string {
 	return apart
 }
 
-// A listing is held by its statements together: its keys, a page's total, the values beside its rows
-// and the rows. The values beside the rows are read through one read of issue_resolved, and cost no
-// more than when each of them looks its issue up there again. The counts are of plans that run in one
-// process, since the workers of a parallel scan divide its pages differently each time.
+// The counts are of plans that run in one process, since the workers of a parallel scan divide its
+// pages differently each time.
 //
 // If this test fails because it is brittle, delete it.
 //
