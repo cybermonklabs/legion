@@ -212,8 +212,12 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() {})
 			scene.takeTheRouteAway(t)
 			turn := scene.outbox.hold.Load()
+			renewals, _ := openTransaction(t, scene.database, `select from duty_holds where name = '`+publisherHold+`' for update`)
 			holds.Set(turn.Deadline())
 			testwait.Receive(t, "the first process to lose its hold at the hold's own deadline", turn.Lost())
+			if err := renewals.Rollback(t.Context()); err != nil {
+				t.Fatalf("let the hold's row go: %v", err)
+			}
 			batches := scene.outbox.claims.Load()
 			lapseHold(t, scene.database, scene.outbox.instance)
 			next, hold := scene.successorOffTheProxy(t)

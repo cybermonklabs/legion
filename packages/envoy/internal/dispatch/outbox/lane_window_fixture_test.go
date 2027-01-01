@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -246,7 +247,7 @@ func newLaneSceneAt(t *testing.T, url string, options ...envoybustest.ConnectOpt
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	envoybustest.SetStreamAllowsBatches(t, conn, true)
-	noAnswerTimesOut := envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now()))
+	noAnswerTimesOut := envoybustest.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))
 	return laneSceneOn(t, url, conn, testnats.StartProxy(t, url), append([]envoybustest.ConnectOption{noAnswerTimesOut}, options...)...)
 }
 
