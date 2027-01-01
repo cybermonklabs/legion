@@ -70,7 +70,7 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 	const pullID int64 = 9007199254740993
 	pull := func(repository, id string) map[string]any {
 		p := readinessTestPull("CONFLICTING", "base")
-		p["fullDatabaseId"] = id
+		p["fullDatabaseId"], p["reviewDecision"] = id, "REVIEW_REQUIRED"
 		p["repository"] = map[string]any{"fullDatabaseId": repository}
 		if observedBase != "" {
 			p["baseRefOid"] = observedBase
@@ -234,6 +234,7 @@ func TestReadinessCensusRequiresTheExactNativeTerminalPull(t *testing.T) {
 			}
 			incomplete := readinessTestPull("CONFLICTING", "base")
 			delete(incomplete, "baseRef")
+			incomplete["reviewDecision"] = "REVIEW_REQUIRED"
 			fake.pulls = []map[string]any{incomplete}
 			other := func(number int) map[string]any {
 				p := windowTestPull(number, "main")
