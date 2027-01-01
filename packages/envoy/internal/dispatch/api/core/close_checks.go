@@ -301,6 +301,15 @@ type CloseCheckRead struct {
 	authorize    CloseAuthority
 }
 
+// Refused is the refusal that the read itself ended in, or nil.
+func (read *CloseCheckRead) Refused() error { return read.Refusal }
+
+// CloseCheckReadOf is the read that a write call holds, or nil for a call that holds none.
+func CloseCheckReadOf(held CloseRead) *CloseCheckRead {
+	read, _ := held.(*CloseCheckRead)
+	return read
+}
+
 func (read *CloseCheckRead) authorizeWholeReads(ctx context.Context, request *closeRequest) error {
 	if len(request.pendingWholeReads()) == 0 {
 		return nil
@@ -943,6 +952,15 @@ func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key strin
 		}
 	}
 	if read.Verified {
+		for repo, before := range read.copies.defaults {
+			now, err := s.Branches.MarkDefaultBranch(ctx, q, repo)
+			if err != nil {
+				return false, err
+			}
+			if read.run.live.requestOf(ctx).marks[repo].LearnedAnother(now, before.branch) {
+				return false, ErrStaleCloseChecks
+			}
+		}
 		return recheck, read.Refusal
 	}
 	for repo, before := range read.copies.defaults {
@@ -1039,10 +1057,11 @@ func closeCheckReason(check displaymodel.CheckBlock) string {
 }
 
 type CloseWindowCounts struct {
-	Confirmed, stale map[string]int `json:"-" dispatch:"private"`
-	Refusal          error          `json:"-" dispatch:"private"`
-	last             map[string]error
-	tried, shared    int
+	Confirmed     map[string]int `json:"-" dispatch:"private"`
+	stale         map[string]int
+	Refusal       error `json:"-" dispatch:"private"`
+	last          map[string]error
+	tried, shared int
 }
 
 func NewCloseWindowCounts() *CloseWindowCounts {

@@ -89,7 +89,7 @@ type IssueWriteCall struct {
 	Fields         UpdateIssueInput  `json:"-" dispatch:"private"`
 	Gates          []IssueDesignGate `json:"-" dispatch:"private"`
 	GatesOpen      *GatesOpen        `json:"-" dispatch:"private"`
-	CloseRead      *CloseCheckRead   `json:"-" dispatch:"private"`
+	CloseRead      CloseRead         `json:"-" dispatch:"private"`
 	closeRetry     *closeLockRetry
 	Outliving      context.Context     `json:"-" dispatch:"private"`
 	AdviceRoute    string              `json:"-" dispatch:"private"`
@@ -102,13 +102,17 @@ type IssueWriteCall struct {
 	firstRead      *firstIssueRead
 }
 
+// CloseRead is the read of an issue's checks that an ordinary close rests on. A call only carries it:
+// CloseCheckReadOf gives the write the whole read.
+type CloseRead interface{ Refused() error }
+
 type IssueWriteCallStep struct {
 	Named       string                                                                 `json:"-" dispatch:"private"`
 	Fence       *IssueWriteFence                                                       `json:"-" dispatch:"private"`
 	Claim       *RequestKeyClaim                                                       `json:"-" dispatch:"private"`
 	Leaves      func(ctx context.Context, q Queryer, before model.Issue) (bool, error) `json:"-" dispatch:"private"`
 	Moved       func(before model.Issue) StatusChangeMove                              `json:"-" dispatch:"private"`
-	ReadClose   func(ctx context.Context) (*CloseCheckRead, error)                     `json:"-" dispatch:"private"`
+	ReadClose   func(ctx context.Context) (CloseRead, error)                           `json:"-" dispatch:"private"`
 	SweepsLater bool                                                                   `json:"-" dispatch:"private"`
 }
 
@@ -488,7 +492,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 				return IssueWriteResult{}, err
 			}
 		}
-		if call.CloseRead == nil {
+		if CloseCheckReadOf(call.CloseRead) == nil {
 			closeSharedOf(ctx).answersOf(call.Key).startAttempt()
 		}
 	}
@@ -517,7 +521,7 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, wr
 		}
 		return read, err
 	}
-	if call.CloseRead != nil && call.CloseRead.Schema == pmdoc.ServedSchema() {
+	if held := CloseCheckReadOf(call.CloseRead); held != nil && held.Schema == pmdoc.ServedSchema() {
 		return nil, nil
 	}
 	edit, err := newCloseBasisEdit(call.Fields.ExternalLinks, write.repo, write.repoProvided, write.parent, write.parentNamed)
@@ -532,7 +536,7 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, wr
 	if err != nil {
 		return nil, err
 	}
-	if call.CloseRead != nil && call.CloseRead.Refusal == nil {
+	if read := CloseCheckReadOf(call.CloseRead); read != nil && read.Refused() == nil {
 		if err := authorize(ctx); err != nil {
 			return nil, err
 		}
@@ -611,7 +615,7 @@ func (s *Server) writeIssueTransaction(
 	if verifiedRead != nil {
 		err = lockCloseDeploys(ctx, tx, verifiedRead.Close.Deploys)
 	} else {
-		err = LockCloseReads(ctx, tx, call.CloseRead)
+		err = LockCloseReads(ctx, tx, CloseCheckReadOf(call.CloseRead))
 	}
 	if err != nil {
 		return IssueWriteResult{}, err
@@ -960,7 +964,7 @@ func (s *Server) PrepareIssueWrite(
 	}
 	var recheckCloseBasis bool
 	if closing && call.Close == nil && read.ordinaryClose() {
-		recheckCloseBasis, err = s.ConfirmCloseCheckRead(ctx, tx, key, call.CloseRead)
+		recheckCloseBasis, err = s.ConfirmCloseCheckRead(ctx, tx, key, CloseCheckReadOf(call.CloseRead))
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
@@ -1218,10 +1222,11 @@ func (s *Server) PrepareIssueWrite(
 			if err != nil {
 				return IssueWriteResult{}, err
 			}
-			if after.artifact != "" && !call.CloseRead.Inputs.basis.equal(after.basis) {
+			inputs := CloseCheckReadOf(call.CloseRead).Inputs
+			if after.artifact != "" && !inputs.basis.equal(after.basis) {
 				return IssueWriteResult{}, closeBasisChanged(key)
 			}
-			if after.artifact != "" && !call.CloseRead.Inputs.equalBesideApproval(after) {
+			if after.artifact != "" && !inputs.equalBesideApproval(after) {
 				return IssueWriteResult{}, ErrStaleCloseChecks
 			}
 		}
