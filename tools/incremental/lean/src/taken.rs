@@ -1,7 +1,7 @@
 //! Takes the files that another build of the project made, in place of a compile. With it a test decides in seconds what a build
 //! of a day decided.
 
-use crate::compile::{Compiled, Files, output_of};
+use crate::compile::{Compiled, Files, left_in, output_of};
 use crate::graph::Graph;
 use crate::plug::Compiler;
 use crate::project::{Lib, Project};
@@ -37,7 +37,7 @@ impl Compiler for Taken {
         let lib = project.lib(module);
         let files = Files::of(lib, module);
         let theirs = |file: &PathBuf| self.from.join(project.name(file));
-        let (mut outputs, mut placed) = (BTreeMap::new(), Vec::new());
+        let (mut outputs, mut left, mut placed) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
         for part in PARTS {
             let file = files.part(part);
             let from = theirs(&file);
@@ -46,6 +46,7 @@ impl Compiler for Taken {
                 continue;
             }
             std::fs::create_dir_all(file.parent().expect("it is in a directory")).on(file.display())?;
+            left.insert(part.to_owned(), left_in(&from).on(from.display())?);
             std::fs::copy(&from, &file).on(from.display())?;
             outputs.insert(part.to_owned(), output_of(project, lib, part, &file)?);
             placed.push(file);
@@ -55,6 +56,7 @@ impl Compiler for Taken {
         Ok(Compiled {
             failed,
             outputs,
+            left,
             asked: Vec::new(),
             touched: Vec::new(),
             wrote_unsaid: false,

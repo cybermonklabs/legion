@@ -9,12 +9,12 @@ use crate::dec::Dec;
 use crate::graph::{Edge, Graph, Node};
 use crate::opens::{self, Began};
 use crate::project::{Lib, Module, Project, hex, sha256};
-use incremental::message::{Answer, Asked, Output, Question};
+use incremental::message::{Answer, Asked, Left, Output, Question};
 use incremental::place::{Below, ROOT};
 use incremental::world::{Object, content};
 use incremental::{Error, On as _, Result};
 use serde_json::Value;
-use std::borrow::Cow;
+use sha2::{Digest as _, Sha256};
 use std::cell::LazyCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -37,6 +37,9 @@ pub struct Compiled {
     /// as the engine names it. With the full record of the compile (`qtrace`) its key record (`qkeys`) is one too. Where files of
     /// it stayed on a build service, `there` says which ([`away`]).
     pub outputs: BTreeMap<String, Output>,
+    /// What the compile left at each output that is here, by the same name: the digest of the bytes that it wrote, read before
+    /// they came to their place. The store keeps an output only where it reads those ([`incremental::message::Ran::left`]).
+    pub left: BTreeMap<String, Left>,
     /// What its read record says that it used besides its imports, its source and its own directory.
     pub asked: Vec<Asked>,
     /// The paths below the root that it made, took away or renamed, and that no output of it stands for: what
@@ -87,6 +90,9 @@ pub(crate) struct Ready<'a> {
     stage: Stage,
     setup_file: PathBuf,
     start: Instant,
+    /// Each file of a module below it that it was handed, or whose digest the build service got, and that somebody else
+    /// wrote in this run ([`Entries::is_foreign`]).
+    foreign: Mutex<Vec<String>>,
 }
 
 impl<'a> Ready<'a> {
@@ -142,6 +148,7 @@ impl<'a> Ready<'a> {
             stage,
             setup_file,
             start,
+            foreign: Mutex::default(),
         }))
     }
 
@@ -186,8 +193,10 @@ impl<'a> Ready<'a> {
     }
 
     /// A line for each file of a module below it: its name there, and the digest that `digests` gives for it, in their order. Most
-    /// of these files are of many compiles, so the lines of each module are kept.
+    /// of these files are of many compiles, so the lines of each module are kept, with the files among them that somebody else
+    /// wrote in this run, by a look after the digests.
     pub(crate) fn inputs_there(&self, digests: impl Fn(&There) -> Result<Vec<String>>) -> Result<String> {
+        let shared = &self.setup.shared;
         let mut text = String::new();
         for there in self.setup.entries.iter().map(|entry| &entry.there) {
             // Who holds it asks, and the others wait for that.
@@ -197,9 +206,16 @@ impl<'a> Ready<'a> {
                 for ((name, _), digest) in there.files.iter().zip(digests(there)?) {
                     let _ = writeln!(of, "{name}\t{digest}");
                 }
-                *lines = Some(of.into());
+                let meta = |file: &PathBuf| Some((file.display().to_string(), std::fs::metadata(file).ok()?));
+                let metas = there.files.iter().filter_map(|(_, file)| meta(file));
+                let foreign =
+                    metas.filter(|(_, meta)| shared.is_foreign(&look_of(meta), meta.nlink())).map(|(path, _)| path);
+                *lines = Some((of.into(), foreign.collect()));
             }
-            text.push_str(lines.as_deref().unwrap_or_default());
+            if let Some((of, foreign)) = &*lines {
+                text.push_str(of);
+                self.foreign.lock().unwrap_or_else(PoisonError::into_inner).extend(foreign.iter().cloned());
+            }
         }
         Ok(text)
     }
@@ -252,6 +268,19 @@ impl<'a> Ready<'a> {
             let name = project.name(&self.module.source).display().to_string();
             asked.push(Asked::Alone(Question::File(name)));
         }
+        // A file of an import that somebody else wrote in this run can be other bytes than those that the engine knows of it,
+        // and the compile got them. The engine names it to the user.
+        let mut foreign = std::mem::take(&mut *self.foreign.lock().unwrap_or_else(PoisonError::into_inner));
+        foreign.sort_unstable();
+        foreign.dedup();
+        for path in foreign {
+            let name = project.name(Path::new(&path)).display().to_string();
+            missing.push(format!("it was handed {name}, which somebody else wrote in this run"));
+            let question = Asked::Alone(Question::File(name));
+            if !asked.contains(&question) {
+                asked.push(question);
+            }
+        }
         let keys = std::fs::read(staged(&files.qkeys)).ok();
         match &keys {
             Some(keys) => missing.extend(check_keys(keys, &self.identity, project.runtime_digest.as_deref())),
@@ -283,23 +312,40 @@ impl<'a> Ready<'a> {
         for part in &parts {
             outputs.insert((*part).to_owned(), output_of(project, lib, part, &files.part(part))?);
         }
+        // All its files are in its directory, and none is in its place yet.
+        crate::hold::at("files are staged");
         files.clear()?;
-        let mut placed = Vec::new();
+        // Each file is read before it goes to its place, where others can write into it: the store keeps it only where it reads
+        // these bytes there. It is looked at right after it came to its place, and the compiles that import it hold it against
+        // that look ([`Entries::is_foreign`]).
+        let (mut placed, mut left) = (Vec::new(), BTreeMap::new());
         for part in &parts {
             let file = files.part(part);
-            publish(&staged(&file), &file)?;
+            let new = staged(&file);
+            let digest = left_in(&new).map_err(|error| on(&new, error))?;
+            match publish(&new, &file)? {
+                Some(meta) => {
+                    self.setup.shared.made(look_of(&meta), meta.nlink());
+                    left.insert((*part).to_owned(), digest);
+                }
+                None => {
+                    missing.push(format!("its file {} was written by somebody else", project.name(&file).display()))
+                }
+            }
             placed.push(file);
+            if placed.len() == 1 {
+                // The old files are gone, and the first new one is in its place.
+                crate::hold::at("one file is in place");
+            }
         }
         // The setup file and the times of the commands (`.qtimes`) go with the compile's own directory. Lake keeps them beside
         // the outputs, but nothing reads them there: Lake writes the setup anew for each compile and reads the times from the
         // compile's own directory. No record names them, so they would stay where their module goes, and compile-time code that
         // lists the directory would see files that a module put back from the store does not have.
         incremental::clock::settle(&placed);
-        if let Some(entries) = self.graph.entries.get() {
-            entries.forget(self.node);
-        }
+        self.setup.shared.forget(self.node);
         let took_ms = millis(self.start);
-        Ok(Compiled { failed: None, outputs, asked, touched, wrote_unsaid, keys, missing, took_ms })
+        Ok(Compiled { failed: None, outputs, left, asked, touched, wrote_unsaid, keys, missing, took_ms })
     }
 }
 
@@ -307,12 +353,16 @@ impl<'a> Ready<'a> {
 /// what it asked, with the answers, which is for a check alone ([`crate::check`]). When it returns, the files are in their
 /// places and the clock of their file system has moved past them.
 pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> Result<Compiled> {
+    // The engine started it, and nothing of its imports is looked at yet.
+    crate::hold::at("a compile is started");
     let ready = match Ready::of(project, graph, node)? {
         Ok(ready) => ready,
         Err(why) => return Ok(why),
     };
     let stamps = ready.stage.dir.join("reads.stamps");
-    std::fs::write(&stamps, ready.setup.stamps()).map_err(|error| on(&stamps, error))?;
+    let Stamped { text: given, foreign } = ready.setup.stamps();
+    *ready.foreign.lock().unwrap_or_else(PoisonError::into_inner) = foreign;
+    std::fs::write(&stamps, &given).map_err(|error| on(&stamps, error))?;
     let file = |part: &str| ready.staged(part).display().to_string();
     // The flags of `Lake.Module.buildLean` and `compileLeanModule`, in their order.
     let mut args: Vec<String> = ready.lib.lean_args.clone();
@@ -335,6 +385,8 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> 
     }
     args.extend(["--setup".to_owned(), ready.setup_file.display().to_string(), "--json".to_owned()]);
     let began = ready.began(&stamps)?;
+    // What `lean` is given is looked at, and it has not begun to read.
+    crate::hold::at("lean starts");
     let ran = run(project, ready.lib, &args, ready.source.clone())?;
     if let Some(failed) = ready.failed(&ran) {
         return Ok(failed);
@@ -342,7 +394,11 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> 
     let handed = LazyCell::new(|| ready.setup.paths().collect::<HashSet<String>>());
     let is_handed = |path: &str| handed.contains(path);
     let used = match Record::read(&ready.staged("reads")) {
-        Ok(record) => ready.reads(&record, is_handed, &began),
+        Ok(record) => {
+            let mut used = ready.reads(&record, is_handed, &began);
+            used.add_other_than_handed(project, &record, &given);
+            used
+        }
         Err(why) => Reads::unknown(why),
     };
     ready.take(&ran, used, is_full)
@@ -487,18 +543,49 @@ fn gone(file: &Path) -> Result<()> {
     }
 }
 
-/// Puts `staged` at `file` by a rename, or else by a copy that is then renamed over it (`Lake.publishFile`).
-fn publish(staged: &Path, file: &Path) -> Result<()> {
+/// Puts `staged` at `file` by a rename, or else by a copy that is then renamed over it (`Lake.publishFile`). It gives the look
+/// at the file right after the rename, where nobody wrote there in between ([`renamed`]).
+fn publish(staged: &Path, file: &Path) -> Result<Option<std::fs::Metadata>> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|error| on(dir, error))?;
     }
-    if std::fs::rename(staged, file).is_ok() {
-        return Ok(());
+    if let Ok(after) = renamed(staged, file) {
+        return Ok(after);
     }
     let new = PathBuf::from(format!("{}.{}.new", file.display(), std::process::id()));
     std::fs::copy(staged, &new).map_err(|error| on(&new, error))?;
-    std::fs::rename(&new, file).map_err(|error| on(file, error))?;
-    std::fs::remove_file(staged).map_err(|error| on(staged, error))
+    let after = renamed(&new, file).map_err(|error| on(file, error))?;
+    std::fs::remove_file(staged).map_err(|error| on(staged, error))?;
+    Ok(after)
+}
+
+/// Renames `from` to `to`, with a look at the file right before and right after. It gives the look after, where that finds the
+/// same file with the same size and time of a change of its bytes: a rename moves the time of a change alone. Else somebody
+/// wrote there in between, and it gives none. A write in between that keeps the size and puts that time back is not seen
+/// here: the store finds other bytes than the ones that went there ([`left_in`]).
+pub(crate) fn renamed(from: &Path, to: &Path) -> std::io::Result<Option<std::fs::Metadata>> {
+    let before = std::fs::symlink_metadata(from)?;
+    std::fs::rename(from, to)?;
+    // The file is in its place, and nobody looked at it there yet.
+    crate::hold::at("a file is renamed");
+    let key = |meta: &std::fs::Metadata| (meta.dev(), meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec());
+    Ok(std::fs::symlink_metadata(to).ok().filter(|after| key(after) == key(&before)))
+}
+
+/// What a look at a file sees: its device, its inode and its size, and its times of change of the bytes and of anything. A
+/// write changes one of them, and a new file in its place too.
+type Look = ((u64, u64, u64), [i64; 4]);
+
+fn look_of(meta: &std::fs::Metadata) -> Look {
+    ((meta.dev(), meta.ino(), meta.len()), [meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec()])
+}
+
+/// What a run left at an output, as the digest of the bytes of its new file, read before the file goes to its place
+/// ([`incremental::message::Left`]). The store reads the file at its place, and keeps it only where it finds these bytes.
+pub(crate) fn left_in(new: &Path) -> std::io::Result<Left> {
+    let mut hash = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(new)?, &mut hash)?;
+    Ok(Left::Digest(hex(&hash.finalize())))
 }
 
 /// The directory of one compile, new and empty, which goes when the compile ends.
@@ -928,6 +1015,8 @@ struct Setup {
     entries: Vec<Arc<Entry>>,
     /// The shared libraries that the compile loads, in their order ([`crate::native::loads`]).
     libs: Vec<crate::native::Load>,
+    /// What the setups of the graph share.
+    shared: Arc<Entries>,
 }
 
 impl Setup {
@@ -947,7 +1036,7 @@ impl Setup {
                 return Err(format!("it imports {}, which can not be compiled: {why}", other.name));
             }
         }
-        let shared = graph.entries.get_or_init(|| Entries::new(&graph.nodes));
+        let shared = Entries::of(graph);
         // An object's keys in the order of Lean's `RBNode` of texts, from the last
         slots.sort_unstable_by_key(|(at, _)| Reverse(shared.rank[*at]));
         // `toolchainBoundaryListed`: the graph has an import only of a module of the project or of the toolchain's
@@ -960,6 +1049,7 @@ impl Setup {
             options: Json::of(&lib.options),
             entries,
             libs: Vec::new(),
+            shared,
         })
     }
 
@@ -969,9 +1059,10 @@ impl Setup {
         self.entries.iter().flat_map(|entry| entry.paths().cloned()).chain(libs)
     }
 
-    /// The device, inode and state of each file that it hands the compile, as Lake writes them for `lean --reads-stamps`.
-    fn stamps(&self) -> String {
-        let mut text = String::new();
+    /// The device, inode and state of each file that it hands the compile, as Lake writes them for `lean --reads-stamps`, and
+    /// each file of a module below it among them that somebody else wrote in this run ([`Entries::is_foreign`]).
+    fn stamps(&self) -> Stamped {
+        let (mut text, mut foreign) = (String::new(), Vec::new());
         // Each library first, where its path is its own real path (`lib` lines of `Lake.Module.recBuildLean`)
         for file in self.libs.iter().map(|load| &load.file) {
             let path = file.display().to_string();
@@ -980,8 +1071,12 @@ impl Setup {
                 let _ = writeln!(text, "lib\t{path}\t{}\t{}\t{}", meta.dev(), meta.ino(), state_of(&meta));
             }
         }
-        self.entries.iter().for_each(|entry| text.push_str(&entry.stamps()));
-        text
+        for entry in &self.entries {
+            let stamped = entry.stamps(&self.shared);
+            text.push_str(&stamped.text);
+            foreign.extend(stamped.foreign.iter().cloned());
+        }
+        Stamped { text, foreign }
     }
 
     /// The fields of the setup but `importArts`, by their keys (`ModuleSetup`'s `ToJson`).
@@ -1108,8 +1203,14 @@ struct Entry {
     /// Its text as the last of `importArts`.
     last: String,
     /// See [`Entry::stamps`].
-    stamps: OnceLock<String>,
+    stamps: Mutex<Option<Arc<Stamped>>>,
     there: There,
+}
+
+/// The lines of the files of an entry in the stamps of a compile, and those of its files that somebody else wrote in this run.
+struct Stamped {
+    text: String,
+    foreign: Vec<String>,
 }
 
 /// A module that a compile elsewhere is given: its files lie in one directory there with those of all others.
@@ -1123,8 +1224,8 @@ pub(crate) struct There {
     pub(crate) files: Vec<(String, PathBuf)>,
     /// What these names have before the part, and the file that says which parts stayed there ([`THERE`]).
     of: (String, PathBuf),
-    /// What [`Ready::inputs_there`] says of these files, until the module compiles again.
-    lines: Mutex<Option<Arc<str>>>,
+    /// What [`Ready::inputs_there`] says of these files, and which of them somebody else wrote, until the module compiles again.
+    lines: Mutex<Option<(Arc<str>, Vec<String>)>>,
 }
 
 /// What the setups of a graph share.
@@ -1133,21 +1234,136 @@ pub(crate) struct Entries {
     of: Vec<[OnceLock<Arc<Entry>>; Rows::COUNT]>,
     /// The place of each module's name among all.
     rank: Vec<usize>,
+    /// The change time of a file that the plug-in wrote in its own directory when it began ([`Entries::begin`]): a file with
+    /// this change time or a later one changed in this run.
+    began: Mutex<Option<(i64, i64)>>,
+    /// What this run made of files, by their device and inode: what a look found right after a compile put one in its place,
+    /// and what the store says of one after it gave it another name ([`Entries::named`]).
+    ours: Mutex<HashMap<(u64, u64), Made>>,
+}
+
+/// A file that this run made: what a look at it found, and how many names it had then, where that is known.
+#[derive(Clone, Copy)]
+struct Made {
+    look: Look,
+    names: Option<u64>,
 }
 
 impl Entries {
+    /// Those of `graph`.
+    pub(crate) fn of(graph: &Graph) -> Arc<Self> {
+        graph.entries.get_or_init(|| Arc::new(Self::new(&graph.nodes))).clone()
+    }
+
     fn new(nodes: &[Node]) -> Self {
         let mut by_name: Vec<usize> = (0..nodes.len()).collect();
         by_name.sort_unstable_by(|one, two| nodes[*one].name.cmp(&nodes[*two].name));
         let mut rank = vec![0; nodes.len()];
         by_name.into_iter().enumerate().for_each(|(place, node)| rank[node] = place);
-        Self { of: nodes.iter().map(|_| std::array::from_fn(|_| OnceLock::new())).collect(), rank }
+        let of = nodes.iter().map(|_| std::array::from_fn(|_| OnceLock::new())).collect();
+        Self { of, rank, began: Mutex::default(), ours: Mutex::default() }
     }
 
-    /// Forgets which files the module at `node` has, since it compiled.
-    fn forget(&self, node: usize) {
+    /// Takes the time of the kernel's clock from a file that it writes in its own directory, where the compiles write first,
+    /// before the engine looks at any file, and removes that file. The local file systems of the build have that clock. A
+    /// build directory on a network file system can have another one, and there a write can be seen too late or too soon.
+    pub(crate) fn begin(&self, project: &Project) {
+        let mut dirs = project.libs.iter().map(|lib| &lib.stages);
+        if let Some(dir) = dirs.clone().find(|dir| dir.starts_with(&project.root)).or_else(|| dirs.next()) {
+            self.begin_in(dir);
+        }
+    }
+
+    fn begin_in(&self, dir: &Path) {
+        let file = dir.join(format!(".began.{}", std::process::id()));
+        if std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&file, b"")).is_err() {
+            return;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(&file) {
+            *self.began.lock().unwrap_or_else(PoisonError::into_inner) = Some((meta.ctime(), meta.ctime_nsec()));
+        }
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// Whether somebody else wrote the file that a look found so, with this many names, in this run: it is another file than
+    /// this run made, or it changed after the plug-in began, and this run did not make it. A file that this run made and that
+    /// has more names now, with the same bytes and time of a change of them, got a name from the store, which keeps the
+    /// outputs of a unit that ran before the plug-in hears of that ([`Entries::named`]). Until it hears of that, a write into
+    /// the file that puts back its size and its time of a change of the bytes is not seen.
+    fn is_foreign(&self, found: &Look, names: u64) -> bool {
+        let ((dev, ino, size), [modified, modified_ns, changed, changed_ns]) = *found;
+        if let Some(made) = self.ours.lock().unwrap_or_else(PoisonError::into_inner).get(&(dev, ino)) {
+            let ((_, _, was), [was_modified, was_modified_ns, ..]) = made.look;
+            let is_same = (size, modified, modified_ns) == (was, was_modified, was_modified_ns);
+            let is_named = is_same && made.names.is_some_and(|had| names > had);
+            return made.look != *found && !is_named;
+        }
+        let began = *self.began.lock().unwrap_or_else(PoisonError::into_inner);
+        began.is_some_and(|began| (changed, changed_ns) >= began)
+    }
+
+    /// This run put a file in its place, and a look right after that found this, with this many names.
+    fn made(&self, found: Look, names: u64) {
+        let ((dev, ino, _), _) = found;
+        let made = Made { look: found, names: Some(names) };
+        self.ours.lock().unwrap_or_else(PoisonError::into_inner).insert((dev, ino), made);
+    }
+
+    /// The store gave these files another name, which changed their change time and nothing else. Where this run made one or
+    /// did not see it yet, it holds as it is after that, also at each other path of the file.
+    pub(crate) fn named(&self, names: &[incremental::plugin::OwnName]) {
+        let look = |stamp: &incremental::world::Stamp| -> Look {
+            let (dev, ino) = stamp.file;
+            ((dev, ino, stamp.size), [stamp.modified.0, stamp.modified.1, stamp.changed.0, stamp.changed.1])
+        };
+        let mut ours = self.ours.lock().unwrap_or_else(PoisonError::into_inner);
+        for name in names {
+            let (before, after) = (look(&name.before), look(&name.after));
+            let known = ours.get(&name.after.file).copied();
+            if known.is_none_or(|made| made.look == before) {
+                // Any change of it after this one is seen.
+                ours.insert(name.after.file, Made { look: after, names: None });
+            }
+        }
+    }
+
+    /// The engine put the files of the module at `node` back from the store, and this comes before anything that imports it
+    /// is decided: each holds as it is now. The store can put back a copy, a new file that nothing tells from one that
+    /// somebody else wrote. A file that this run knows already holds as it is now only where its size and the time of a change
+    /// of its bytes stayed; else it changed in this run, and is held as written by somebody else. A write between the engine's
+    /// and this look is not seen.
+    pub(crate) fn put_back(&self, project: &Project, graph: &Graph, node: usize) {
+        let Some(at) = graph.nodes[node].module else { return };
+        let module = &project.modules[at];
+        let files = Files::of(project.lib(module), module);
+        let mut ours = self.ours.lock().unwrap_or_else(PoisonError::into_inner);
+        for part in ["olean", "olean.server", "olean.private", "ir.sig", "ir"] {
+            let Ok(meta) = std::fs::symlink_metadata(files.part(part)) else { continue };
+            // How long after the file got its last change this look comes, in nanoseconds: the time in which a write is not seen.
+            crate::hold::tell("put back", || {
+                let (seconds, nanos) = (u64::try_from(meta.ctime()), u32::try_from(meta.ctime_nsec()));
+                let changed =
+                    std::time::UNIX_EPOCH + std::time::Duration::new(seconds.unwrap_or(0), nanos.unwrap_or(0));
+                format!("{}\n", changed.elapsed().map_or(0, |took| took.as_nanos()))
+            });
+            let found = look_of(&meta);
+            let ((dev, ino, size), [modified, modified_ns, ..]) = found;
+            let is_same = |made: &Made| {
+                let ((_, _, was), [was_modified, was_modified_ns, ..]) = made.look;
+                (size, modified, modified_ns) == (was, was_modified, was_modified_ns)
+            };
+            if ours.get(&(dev, ino)).is_none_or(is_same) {
+                ours.insert((dev, ino), Made { look: found, names: None });
+            }
+        }
+    }
+
+    /// Forgets which files the module at `node` has, since it compiled, or its files come back from the store: they are
+    /// other files then.
+    pub(crate) fn forget(&self, node: usize) {
         for entry in self.of[node].iter().filter_map(OnceLock::get) {
             *entry.there.lines.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            *entry.stamps.lock().unwrap_or_else(PoisonError::into_inner) = None;
         }
     }
 
@@ -1178,7 +1394,7 @@ impl Entry {
             inner: pretty_in(&doc, 2, ","),
             last: pretty_in(&doc, 2, "},"),
             json,
-            stamps: OnceLock::new(),
+            stamps: Mutex::default(),
             there,
         }
     }
@@ -1188,22 +1404,31 @@ impl Entry {
     }
 
     /// The lines of its files in the stamps of a compile. A module's files are made before anything imports it, so they are
-    /// looked at once, as in Lake, which has the stamps from when it hashed the files. Where a file is another one by then,
-    /// `lean` only writes down that it loaded it.
-    fn stamps(&self) -> Cow<'_, str> {
-        if let Some(text) = self.stamps.get() {
-            return Cow::Borrowed(text);
+    /// looked at once, as in Lake, which has the stamps from when it hashed the files, and once more only where the module
+    /// compiled again or its files came back ([`Entries::forget`]). Who looks first looks, and the others wait for that. The
+    /// same look finds what somebody else wrote in this run ([`Entries::is_foreign`]).
+    fn stamps(&self, shared: &Entries) -> Arc<Stamped> {
+        let mut known = self.stamps.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(stamped) = &*known {
+            return stamped.clone();
         }
-        let (mut text, mut has_all) = (String::new(), true);
+        let (mut text, mut foreign, mut has_all) = (String::new(), Vec::new(), true);
         for path in self.paths().filter(|path| !path.contains(['\t', '\n'])) {
             match std::fs::metadata(path) {
                 Ok(meta) => {
                     let _ = writeln!(text, "{path}\t{}\t{}\t{}", meta.dev(), meta.ino(), state_of(&meta));
+                    if shared.is_foreign(&look_of(&meta), meta.nlink()) {
+                        foreign.push(path.clone());
+                    }
                 }
                 Err(_) => has_all = false,
             }
         }
-        if has_all { Cow::Borrowed(self.stamps.get_or_init(|| text)) } else { Cow::Owned(text) }
+        let stamped = Arc::new(Stamped { text, foreign });
+        if has_all {
+            *known = Some(stamped.clone());
+        }
+        stamped
     }
 }
 
@@ -1619,6 +1844,39 @@ impl Reads {
     pub(crate) fn unknown(why: &str) -> Self {
         Self { asked: Vec::new(), touched: Vec::new(), missing: vec![why.to_owned()], wrote_unsaid: true }
     }
+
+    /// Adds each file that the compile was handed and found as another file than the one in `given`, the stamps that it
+    /// was handed ([`Setup::stamps`]). The plug-in looks at the files before `lean` starts, and `lean` only writes down the
+    /// state in which it loaded each: where somebody wrote one in between, the compile read other bytes than those of the
+    /// module that the engine knows. So its record is not whole, and the file is asked about as any other that it read:
+    /// where it holds other bytes at the end than those that the module had, the compile runs again.
+    fn add_other_than_handed(&mut self, project: &Project, record: &Record, given: &str) {
+        let given: HashMap<&str, [&str; 3]> = given
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.strip_prefix("lib\t").unwrap_or(line).split('\t');
+                Some((parts.next()?, [parts.next()?, parts.next()?, parts.next()?]))
+            })
+            .collect();
+        let mut seen = HashSet::new();
+        for row in &record.rows {
+            let [path, op, _, state, dev, ino, ..] = row.as_slice() else { continue };
+            let Some([was_dev, was_ino, was_state]) = given.get(path.as_str()) else { continue };
+            let is_read = ["open", "mmap", "digest", "dlopen"].contains(&op.as_str());
+            if !is_read
+                || [dev, ino, state].map(String::as_str) == [*was_dev, *was_ino, *was_state]
+                || !seen.insert(path)
+            {
+                continue;
+            }
+            let name = project.name(Path::new(path)).display().to_string();
+            self.missing.push(format!("it ran against {name}, which was another file than the one that it was handed"));
+            let question = Asked::Alone(Question::File(name));
+            if !self.asked.contains(&question) {
+                self.asked.push(question);
+            }
+        }
+    }
 }
 
 /// The record that `lean` writes of what it read: a row for each thing that it did with a path.
@@ -1972,7 +2230,7 @@ mod tests {
                     inner: pretty_in(&doc, 2, ","),
                     last: pretty_in(&doc, 2, "},"),
                     json,
-                    stamps: OnceLock::new(),
+                    stamps: Mutex::default(),
                     there: There::default(),
                 })
             })
@@ -1985,6 +2243,7 @@ mod tests {
             options: Json::Obj(BTreeMap::new()),
             entries,
             libs: Vec::new(),
+            shared: Arc::new(Entries::new(&[])),
         }
     }
 
@@ -2027,6 +2286,94 @@ mod tests {
         assert!(scratch.has("/tmp/x/b", "remove", "", "", ""));
         assert!(!scratch.has("/tmp/y", "open", "file:1", "1", "7"));
         assert!(!scratch.has("/tmp/x/a", "rename", "", "1", "7"));
+    }
+
+    /// `lean` writes down the state in which it loaded each handed file. Where that is not the stamp that it was handed,
+    /// somebody wrote the file after the plug-in looked at it: the record is not whole, and the file is asked about, once.
+    #[test]
+    fn a_handed_file_that_is_another_one_is_asked_about() {
+        let project = Project::of(Vec::new());
+        let given =
+            "/p/B.olean\t1\t7\tfile:8:1.000000001:1.000000001\nlib\t/p/l.so\t1\t8\tfile:9:1.000000001:1.000000001\n";
+        let row = |path: &str, op: &str, state: &str, ino: &str| {
+            [path, op, "h", state, "1", ino, "0", ""].map(str::to_owned).to_vec()
+        };
+        let record = |rows| Record { rows, cwd: String::new(), scratch: Scratch::default() };
+        let mut reads = Reads { asked: Vec::new(), touched: Vec::new(), missing: Vec::new(), wrote_unsaid: false };
+        let same = vec![
+            row("/p/B.olean", "mmap", "file:8:1.000000001:1.000000001", "7"),
+            row("/p/l.so", "dlopen", "file:9:1.000000001:1.000000001", "8"),
+            row("/p/C.olean", "mmap", "file:5:1.000000001:1.000000001", "3"),
+        ];
+        reads.add_other_than_handed(&project, &record(same), given);
+        assert!(reads.missing.is_empty() && reads.asked.is_empty(), "{:?}", reads.missing);
+        let other = vec![
+            row("/p/B.olean", "open", "file:6:2.000000001:2.000000001", "7"),
+            row("/p/B.olean", "mmap", "file:6:2.000000001:2.000000001", "7"),
+            row("/p/l.so", "dlopen", "file:9:1.000000001:1.000000001", "9"),
+        ];
+        reads.add_other_than_handed(&project, &record(other), given);
+        assert_eq!(reads.missing.len(), 2, "{:?}", reads.missing);
+        assert_eq!(
+            reads.asked,
+            [Question::File("/p/B.olean".into()), Question::File("/p/l.so".into())].map(Asked::Alone)
+        );
+    }
+
+    /// A file is held as written by somebody else where it changed after the plug-in began and this run did not make it, or
+    /// this run made it and it changed since. A name that the store gives a file of this run is no such change, before and
+    /// after the plug-in hears of it.
+    #[test]
+    fn a_file_that_somebody_else_wrote_in_the_run_is_seen() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::env::temp_dir().join(format!("leanplug-foreign-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |name: &str| dir.join(name);
+        let seen = |shared: &Entries, name: &str| {
+            let meta = std::fs::metadata(at(name)).unwrap();
+            shared.is_foreign(&look_of(&meta), meta.nlink())
+        };
+        let stamp = |name: &str| {
+            let meta = std::fs::metadata(at(name)).unwrap();
+            incremental::world::Stamp {
+                file: (meta.dev(), meta.ino()),
+                size: meta.len(),
+                mode: meta.mode(),
+                changed: (meta.ctime(), meta.ctime_nsec()),
+                modified: (meta.mtime(), meta.mtime_nsec()),
+            }
+        };
+        std::fs::write(at("A.olean"), "before").unwrap();
+        incremental::clock::settle(&[at("A.olean")]);
+        let shared = Entries::new(&[]);
+        shared.begin_in(&at("leanplug"));
+        std::fs::write(at("B.olean"), "made").unwrap();
+        let meta = std::fs::metadata(at("B.olean")).unwrap();
+        shared.made(look_of(&meta), meta.nlink());
+        std::fs::write(at("C.olean"), "theirs").unwrap();
+        let first = [seen(&shared, "A.olean"), seen(&shared, "B.olean"), seen(&shared, "C.olean")];
+        // The store gives the file of this run another name, and the plug-in hears of that later.
+        incremental::clock::settle(&[at("B.olean")]);
+        let before = stamp("B.olean");
+        std::fs::hard_link(at("B.olean"), at("stored")).unwrap();
+        let after = stamp("B.olean");
+        let linked = seen(&shared, "B.olean");
+        shared.named(&[incremental::plugin::OwnName { path: at("stored"), before, after }]);
+        let named = [seen(&shared, "B.olean"), seen(&shared, "stored")];
+        // Then somebody writes into it, and puts its size and its time of a change of the bytes back.
+        incremental::clock::settle(&[at("B.olean")]);
+        let modified = std::fs::metadata(at("B.olean")).unwrap().modified().unwrap();
+        std::fs::write(at("B.olean"), "mine").unwrap();
+        std::fs::File::options().write(true).open(at("B.olean")).unwrap().set_modified(modified).unwrap();
+        let written = seen(&shared, "B.olean");
+        let is_began = shared.began.lock().unwrap().is_some();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(is_began);
+        assert_eq!(first, [false, false, true]);
+        assert_ne!(before.changed, after.changed);
+        assert!(!linked);
+        assert_eq!(named, [false, false]);
+        assert!(written);
     }
 
     #[test]

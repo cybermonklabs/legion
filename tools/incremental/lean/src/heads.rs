@@ -71,6 +71,8 @@ pub struct Heads {
     /// The modules whose record leaves out what a search in an extension gives, by that extension. What is below a module
     /// comes from the graph ([`Graph::reach`]), which no run changes.
     unsearched: HashMap<u64, Bits, Same>,
+    /// What the setups of the compiles of the graph share, which hold the stamps of the files of each module.
+    entries: std::sync::Arc<crate::compile::Entries>,
 }
 
 const MANY: u32 = u32::MAX;
@@ -184,16 +186,19 @@ impl Heads {
             // Of a module whose record was not read nobody knows what it gives.
             marked: Bits::all(count),
             unsearched: HashMap::default(),
+            entries: crate::compile::Entries::of(graph),
         }
     }
 
     /// This module compiled, or its files come back. Where its record was read before that, the engine decided it a second time
     /// in this run, and the record can be another one. No module is settled then: [`Heads::settle`] stops at one that is, and
-    /// would not come to this one. Each record that did not change is only looked at again.
+    /// would not come to this one. Each record that did not change is only looked at again. The stamps of its files that a
+    /// compile of an importer was handed do not hold either: the next one looks at them anew.
     pub fn made_anew(&mut self, node: usize) {
         if self.is_settled[node] {
             self.is_settled.fill(false);
         }
+        self.entries.forget(node);
     }
 
     /// Reads the records of all modules below these that are not settled. All those are now, so that each is read once, but for
@@ -554,6 +559,7 @@ mod tests {
             doubtful_bits: [Bits::none(count), Bits::none(count)],
             marked: Bits::none(count),
             unsearched: HashMap::default(),
+            entries: crate::compile::Entries::of(&chain(count)),
         }
     }
 

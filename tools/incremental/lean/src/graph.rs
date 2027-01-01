@@ -58,8 +58,8 @@ pub struct Graph {
     names: HashMap<String, usize>,
     /// What the compile of each loads, once somebody asked.
     pub(crate) loads: OnceLock<crate::native::Loads>,
-    /// What the setups of all compiles share, once there was one.
-    pub(crate) entries: OnceLock<crate::compile::Entries>,
+    /// What the setups of all compiles share, once there was one ([`crate::compile::Entries::of`]).
+    pub(crate) entries: OnceLock<std::sync::Arc<crate::compile::Entries>>,
     /// The file of what the starts of the sources say, and its new text, where it has to be written ([`Graph::keep_headers`]).
     unwritten: Option<(PathBuf, String)>,
     /// What is below each module, once somebody asked. The imports of a run do not change, so it is worked out once; a

@@ -92,6 +92,8 @@ flock "$PROJECT" rm -rf "$STORE"
 
 Each compile writes into a directory of its own below `.lake/build/leanplug`.
 The plug-in puts the files in their places when the compile has ended.
+It reads each file before it goes to its place and tells the engine the digest of its bytes (`left`); the store keeps an output only where it reads those bytes, so a write by somebody else before the store takes the file makes the module compile again in the next build.
+It also looks at each file right after it came to its place, and a compile that imports the file holds it against that look.
 When its input ends, the plug-in ends at once.
 A `lean` that still runs then writes into its own directory only, and the next plug-in removes it.
 
@@ -212,6 +214,10 @@ A file or directory that a compile makes for itself under a random name is no in
 - An earlier version of this plug-in did not compare those bytes. A module whose own code opened a file that was there compiles once more for that.
   One whose code only loaded a library itself (`dlopen`) does not, since its record does not say that this library came from the module's own code.
   The library is compared from its next compile on. To have it compile now, change its source or withdraw its record (`incremental-engine withdraw`).
+- Somebody else can write into a file of an import while the build runs, before the plug-in hands it to the compile.
+  The plug-in sees that by the file's time of a change, which the kernel sets: it takes that clock when it begins, from a file in `.lake/build/leanplug`, and keeps what it saw of each file that the build made or put back.
+  A build directory on a network file system can have another clock, and there such a write can be missed.
+  Not seen either: a write in the moment between the engine putting a file back and the plug-in hearing of that, and a write into a new output before it goes to its place, in the directory of its compile or under the name of this run beside its place (nobody writes there in ordinary work).
 
 **What it leaves out of the engine's optional words:**
 
@@ -255,3 +261,9 @@ A file or directory that a compile makes for itself under a random name is no in
   At the path where Lake writes the setup file of a module the plug-in writes nothing: a compile removes the link, and where outputs are put back it stays.
   With the fault `copies` (`LINKS_CONTROL`), the cases of a link at an output fail.
   A case that the engine does not meet yet is marked open (`OPEN`): it says so in one line, and fails once it behaves in any other way.
+- `test/at_once.py` runs two builds at once: in one checkout, in two checkouts with one store, with one of them killed while its `lean` runs or while it puts files in their place, with two versions of one module, and with a package by path that another build compiles anew meanwhile.
+  Each checkout has to hold, after its last build, what a build from nothing of its sources leaves, and the build after that compiles nothing; a second build in the same checkout may only refuse to start. With `--with` and the variables of `LAKE_REMOTE_EXEC`, the modules compile on the build service.
+- `test/import_writes.py` writes into the `.olean` of an import while a project builds: in place, with its old time of change put back, as a new file, with other bytes of the same size, and without a changed byte; before the build, once the engine started the module that imports it, before that module's `lean` starts, while that `lean` has the file mapped, and while the file goes to its place.
+  It also replaces all files of a module by those of another project while a third module compiles, from outside and from that module's own code.
+  The build in which the write came has to end well or name what failed, the next one has to leave what a build from nothing leaves, and the one after that compiles nothing. Cases that the engine does not meet yet are marked open (`OPEN`), as in `test/links.py`.
+  One case has no write, and no write may be seen: two modules whose files the store keeps as one file, one of them put back while a module that imports both compiles.

@@ -310,6 +310,8 @@ impl Service {
         // The modules whose files nothing brings back, and why. The request goes on without them for the names of what else is
         // lost, and nobody takes what it gives.
         let (mut without, mut why_not) = (HashSet::new(), None);
+        // The digests of what it is given are taken, and the client has not begun to send anything.
+        crate::hold::at("the service is asked");
         loop {
             let mut head = head.clone();
             if why_not.is_some() {
@@ -607,6 +609,8 @@ impl Compiler for Service {
     }
 
     fn compile(&self, project: &Project, graph: &Graph, node: usize) -> Result<Compiled> {
+        // The engine started it, and nothing of its imports is looked at yet.
+        crate::hold::at("a compile is started");
         let mut ready = match Ready::of(project, graph, node)? {
             Ok(ready) => ready,
             Err(why) => return Ok(why),

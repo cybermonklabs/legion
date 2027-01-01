@@ -275,6 +275,7 @@ impl Shared {
             }
             ran.ended = Ended::Done;
             ran.outputs = linked.outputs;
+            ran.left = linked.left;
             ran.asked = linked.asked;
             ran.asked.push(Asked::Got(own("native", &step_of.name), native.clone()));
             let missing = |why: &[String]| Complete::No(format!("{}: {}", step_of.name, why.join("; ")).into());
@@ -464,6 +465,7 @@ impl Shared {
         }
         ran.ended = Ended::Done;
         ran.outputs = compiled.outputs;
+        ran.left = compiled.left;
         ran.asked = compiled.asked;
         let at_root = |path| incremental::place::Below { place: String::new(), path };
         ran.touched = compiled.touched.into_iter().map(at_root).collect();
@@ -600,6 +602,8 @@ impl Lake {
     /// The plug-in for this project, which compiles so many modules at once.
     pub fn new(mut project: Project, graph: Graph, compiler: Box<dyn Compiler>, jobs: usize) -> Result<Self> {
         let (is_led, heads) = (lists::led_by_meta(&graph.nodes), Mutex::new(Heads::new(&graph)));
+        // Before the engine looks at any file: what changed after this was written by this run or by somebody else.
+        crate::compile::Entries::of(&graph).begin(&project);
         let (mut steps, mut loads) = (Vec::new(), HashMap::new());
         if compiler.loads() {
             steps = native::steps(&project, &graph)?;
@@ -958,6 +962,20 @@ impl Plugin for Lake {
         for unit in units {
             self.brought(unit).iter().for_each(|file| drop(std::fs::remove_file(file)));
         }
+        Ok(())
+    }
+
+    fn named(&mut self, names: Vec<incremental::plugin::OwnName>) -> Result<()> {
+        crate::compile::Entries::of(&self.shared.graph).named(&names);
+        Ok(())
+    }
+
+    fn ended_without_run(&mut self, units: Vec<incremental::plugin::WithoutRun>) -> Result<()> {
+        // What the engine put back holds as it is now, for the compiles that import it ([`crate::compile::Entries::put_back`]).
+        let (project, graph) = (&self.shared.project, &self.shared.graph);
+        let entries = crate::compile::Entries::of(graph);
+        let back = units.iter().filter(|unit| !unit.restored.is_empty());
+        back.filter_map(|unit| self.shared.node(&unit.unit)).for_each(|node| entries.put_back(project, graph, node));
         Ok(())
     }
 

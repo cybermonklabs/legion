@@ -120,6 +120,9 @@ pub struct Linked {
     pub failed: Option<String>,
     /// Its file, as the engine names it: `c.o.export` or `so`.
     pub outputs: BTreeMap<String, Output>,
+    /// What the step left at its file, by the same name: the digest of the bytes that the tool wrote, read before the file came
+    /// to its place. The store keeps the file only where it reads those ([`incremental::message::Ran::left`]).
+    pub left: BTreeMap<String, incremental::message::Left>,
     /// The outputs of other units that it read.
     pub asked: Vec<Asked>,
     /// Why its record does not hold all that it read, where that is so.
@@ -755,12 +758,19 @@ pub fn run(project: &Project, step: &Step, paths: Paths, read_in_run: &Mutex<Sta
         let failed = format!("{} {why}: {}", tools.cc, said.trim());
         return Ok(Linked { failed: Some(failed), took_ms: took(start), ..Linked::default() });
     }
-    std::fs::rename(&tmp, &step.output).map_err(|error| on(&step.output, error))?;
+    // What the tool wrote, read before it goes to its place, where others can write into it: the store keeps the file only where
+    // it reads these bytes there.
+    let digest = crate::compile::left_in(&tmp).map_err(|error| on(&tmp, error))?;
+    let look = crate::compile::renamed(&tmp, &step.output).map_err(|error| on(&step.output, error))?;
+    if look.is_none() {
+        missing.push(format!("its file {} was written by somebody else", step.output.display()));
+    }
     // What a build service made of it before is no file of this result.
     let _ = std::fs::remove_file(there::there_file(&step.output));
     incremental::clock::settle(std::slice::from_ref(&step.output));
     let (part, kind) = step.made.names();
     let outputs = BTreeMap::from([(part.to_owned(), output_of(project, kind, &step.output)?)]);
+    let left = BTreeMap::from([(part.to_owned(), digest)]);
     let asked: Vec<Asked> = inputs.into_iter().map(Input::asked).collect();
     let listed = listed.map(|listed| listed.iter().map(|path| reads::name_of(&project.root, path)).collect());
     // What the step gave its tool from the root, which the tool can put into the output as it got it: for a compile the
@@ -771,7 +781,7 @@ pub fn run(project: &Project, step: &Step, paths: Paths, read_in_run: &Mutex<Sta
             step.inputs.iter().map(|input| named(project, input, Paths::FromRoot)).collect()
         }
     };
-    Ok(Linked { failed: None, outputs, asked, missing, listed, given, watched, took_ms: took(start) })
+    Ok(Linked { failed: None, outputs, left, asked, missing, listed, given, watched, took_ms: took(start) })
 }
 
 /// Starts the tool of a step under the recorder, with what it writes to its errors in its output, and waits for it. The
