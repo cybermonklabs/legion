@@ -1,6 +1,6 @@
 import { Button, TextButton } from "@legion/design/ui";
 import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefCallback, useRef, useState } from "react";
+import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Actor } from "../../api/types";
@@ -191,7 +191,7 @@ function CommentBody({
   }
   return (
     <>
-      {anchor === null ? null : (
+      {anchor === null || suggestion !== null ? null : (
         <blockquote className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}>
           {}
           {anchor.quote}
@@ -544,6 +544,8 @@ export function ThreadCard({
   const decidedWithNoSend =
     decided !== undefined && (heldReply === undefined || replyDeleted !== null);
   const showsReplyComposer = expanded && replyOpen && replyDeleted === null && !decidedWithNoSend;
+  const focusTaken = showsReplyComposer ? reply?.focusTaken : undefined;
+  useEffect(() => focusTaken?.(), [focusTaken]);
   const canOpenReply =
     (!replyOpen || (onOpenReply !== undefined && decided === undefined)) &&
     takesReply &&
@@ -576,7 +578,7 @@ export function ThreadCard({
           box="margin-thread-reply"
           closed={isClosed}
           finishing={terminalSuggestion}
-          focusOnReply={reply?.focus}
+          focusOnReply={reply === undefined || reply.focusTaken !== undefined}
           frame={composerClassName}
           inline
           key={`${replyParent.id}:${replyMentions !== undefined}`}

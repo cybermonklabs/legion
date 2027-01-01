@@ -3,14 +3,14 @@
 `advisorystore` holds one row for each advisory lock that Dispatch takes (`rows.go`), and a Go call on its row takes its lock through that row's take (`take.go`).
 Until every caller moves onto its row, callers in `store` and elsewhere still take the same keys through their older functions.
 This file publishes the order in which a transaction takes those locks, and says how a take in a batch is timed.
-The doc comments of `rows.go`, `take.go`, `batch.go`, `lockwait.go`, `timers.go`, `writeclock.go`, `recorder.go` and `order.go` say how a row, a take, a wait, a timer, the write clock and a record work.
+The doc comments of `rows.go`, `take.go`, `batch.go`, `lockwait.go`, `timers.go`, `writeclock.go`, `recorder_testhooks.go` and `order.go` say how a row, a take, a wait, a timer, the write clock and a record work.
 
 ## The lock order
 
-The lock order is learned from what runs, by the method of the Linux kernel's lock validator, lockdep (`order.go`).
-With `DISPATCH_LOCK_ORDER_RECORD` set to a directory, the registry records each take of a traced connection with the classes that connection holds (`recorder.go`).
-No production configuration sets the variable.
-A test binary hands its value to the registry before its tests (`RecordTo`).
+The lock order is learned from what runs, by the method of the Linux kernel's lock validator, lockdep (`order_testhooks.go`).
+With `DISPATCH_LOCK_ORDER_RECORD` set to a directory, the registry of a test binary records each take of a traced connection with the classes that connection holds (`recorder_testhooks.go`).
+Only a build with the `testhooks` tag holds the recorder and the graph, so the production server has neither.
+A test binary that imports `store/storetest` hands the variable's value to the registry before its tests (`RecordTo`, in `storetest/lockorder.go`).
 
 The order tests (`order_test.go`) read the records of that directory, build the graph of "taken after" between classes, and fail on each of these:
 
@@ -31,6 +31,9 @@ A key that its transaction made is no proof that no other transaction waits for 
 
 A try never waits, so it adds no edge into what it took.
 So a move between equal neighbours, which tries the `issue-rank` key of each of its projects after its owner locks (`boardrank.TryRankKeys`), adds no edge from an owner lock into `issue-rank`, and `issue-rank` keeps its place in the order.
+A create also only tries the `issue-rank` key of its project after its last owner lock (`boardrank.LockLast`).
+When another write holds that key, the create gives every lock back, waits for the key alone, keeps it, and then only tries its other locks.
+So it never waits for the key while it holds an owner lock, nor for an owner lock while it holds the key.
 A class that a try took orders the takes after it, as any held class does.
 
 The recorder sees the holds of one connection.
@@ -38,7 +41,7 @@ So a wait between two connections, through a row lock or a pool, is not in the g
 
 One cycle is known and listed in `KnownCycles`:
 
-- a create takes `owner-lock/project`, then `issue-rank`;
+- a create of the release before this one takes `owner-lock/project`, then `issue-rank`;
 
 - a board PATCH that moves an issue takes `issue-rank`, then `owner-lock/issue`;
 
@@ -51,7 +54,7 @@ The change that `KnownCycles` names in `RemovedBy` removes the cycle at the boar
 A write that takes one owner after another takes the project whose event it appends last, as `putThreadRead` takes its thread's owner and then the project's.
 A project document's upload, rename and removal take `project-artifacts` before `owner-lock/artifact` (`docs.LockProjectArtifacts`, then the document's owner lock), so no taker makes the reverse edge that would let two writes wait on each other.
 A document write takes its owner lock, then the document service's in-memory writer slot (`docs.JoinWrite`), then `project-copies` and `document-room`.
-Most writers take their row locks and row writes, the owner row's among them, only in their write phase, after every advisory lock; some do not, such as `markInboxReadThreads`, `delivery.UpsertPullRequestHead` and the delivery-attempt routes.
+Most writers take their row locks and row writes, the owner row's among them, only in their write phase, after every advisory lock; some do not, such as `delivery.UpsertPullRequestHead` and the delivery-attempt routes.
 
 A row that no recorded edge names stands where the code of its writers takes it; the comment of `Order` explains where several such rows stand.
 
@@ -169,11 +172,9 @@ So each of these takes waits past the default: those of `access` (`access-group-
 Two of docs' waits lift the default the same way through `store`'s `QueueLockWait` rather than a take of this package: the owner lock that `lockArtifactOwner` takes through `store.HoldOwnerAndRead` (in a turn's opening it is a try, and the queue does the waiting), and the settlement's row fence (`lockSettlementFence`, a `for no key update` read of the document's block versions).
 A third, the lock of a project's documents (`project-artifacts`, through `LockProjectArtifacts`), lifts it through `store.LockAdvisory`, which is a try in a turn's opening too.
 Delivery's locks of a head write and of the pass over stored pull requests go the same way: `repository-default-branch` (through `LockRepositoryHeadWrites`, and exclusive in the write of the branch) and `pull-request-link-read` (through `lockHeadLinkReadOf` and `lockStoredPullRequestHeads`).
-The registry times no take that goes through `store`.
+The registry times no take that goes through `store`, but for the locks of the dependency graph and the try of `issue-rank` that a create makes (`Granted`, below).
 
 - `delivery-change-log`: a group write, which only a `testhooks` build has, queues its take ahead of the write, on the write's own batch, and tracks it there (`Batch.Track`, through delivery's `queueLockChanges`), so the registry times the take and records its hold as it does for a take sent alone.
-  A move of the waiting changes tries the key inside the statement that moves them (`TryDeliveryChangeLog`, through `delivery.ChangeMover`); where it is refused, one mover for each process waits for the key, in a pipeline that queues the take's statement and the statements around its wait itself (`delivery.DrainPending`).
-  The registry times neither.
 
 - `document-room`: a settlement during the document service's shutdown waits for the room's lock at most 100 ms, under a `lock_timeout` of its own that it sets in a savepoint and gives back after the take, and answers an error while the lock stays held (`docs`' `lockSettlementCursor`); outside a shutdown a settlement waits for the lock as any take does.
 
@@ -211,6 +212,10 @@ A try of several receipts' `ci-loss` keys (`TryCILosses`) times, holds and recor
 A select that embeds a try of `backlink-counts-ask` for each of its rows (`TryBacklinkCountsMarkedAsks`, `TryBacklinkCountsAsksToFill`) does the same for each ask it answers.
 Such a select holds only the keys of the rows it answers when it applies its try after its other conditions.
 The try is then the only condition of an outer select over a subquery that holds the other conditions, and a `limit` or an `offset 0` in the subquery keeps Postgres from pulling the subquery up or moving the try down into it.
+
+The locks of the dependency graph that a write takes in its turn (`store.LockDependencyGraph`, `store.LockDependencyTrees`), and the `issue-rank` key of a create (`boardrank.LockLast`), go through statements of the store's queue, and the registry notes each grant (`Granted`).
+Its wait runs from the write's first ask for that lock to the grant, with the waits in memory.
+A write that gives its locks back to wait for another one takes them again later, and each grant counts.
 
 pgx sends a batch as one pipeline, and Postgres sends its answers only at the batch's end, so no client clock can time one statement of a batch.
 A take in a batch, including a queued try, is timed on the server's clock instead (`Batch.Send`); every take that waits and that no statement embeds goes through a batch.

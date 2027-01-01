@@ -1,15 +1,4 @@
 import { expect, jest, setSystemTime, spyOn, test } from "bun:test";
-import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
-import { memo, type ReactNode, StrictMode } from "react";
-
-import { realClock, tick } from "../../__tests__/fake-clock";
-import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
-import { eventRefreshTargets } from "../../api/event-refresh";
-import { referenceTargetsQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   ArtifactWithTrees,
   Ask,
@@ -20,7 +9,17 @@ import type {
   IssueReferenceSummary,
   ReferenceQuestions,
   Version,
-} from "../../api/types";
+} from "@legion/contracts";
+import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
+import { memo, type ReactNode, StrictMode } from "react";
+import { realClock, tick } from "../../__tests__/fake-clock";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { api } from "../../api/client";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { referenceTargetsQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import { getAskThread } from "../ask-body/ask-writes";
 import { useAskThreadRead } from "../inbox/useAskThreadRead";
 import {
@@ -475,7 +474,7 @@ test("an event's refetch of cached data goes through a reader's hold without rel
 const FACE_READ = "/api/v1/agents/ses-1/artifacts/face-png";
 
 function faceBytes(number: number): string {
-  return `${FACE_READ}/versions/${number}`;
+  return `/api/v2/artifacts/artifact-face/versions/${number}`;
 }
 
 function faceVersion(number: number): Version {

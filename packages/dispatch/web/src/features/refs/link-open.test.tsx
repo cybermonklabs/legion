@@ -1,12 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
+import type { IssueReferenceSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
 import { api } from "../../api/client";
-import type { IssueReferenceSummary } from "../../api/types";
 import { artifactVersionUrl } from "../artifacts/version-address";
 import { LinkClickHost, useLinkOpener } from "./link-open";
 

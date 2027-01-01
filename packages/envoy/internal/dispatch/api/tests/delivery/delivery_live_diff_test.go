@@ -173,14 +173,13 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	if set := slices.Sorted(maps.Keys(legionDelta.Set)); !slices.Equal(set, []string{"columns", "header", "telemetry"}) {
 		t.Fatalf("the Legion board's delta sends the fields %v, want the columns, the header and the telemetry", set)
 	}
-	legionSnapshotAt, legionChangedAt := liveLegionAt.Add(-time.Minute), legionNextAt.Add(-time.Minute)
-	legionDelta.Sub, legionDelta.Seq, legionDelta.ChangedAt = "legion-1", "42", &legionChangedAt
+	legionDelta.Sub, legionDelta.Seq = "legion-1", "0"
 
 	event := testserver.LiveFixtureEventFrame(t)
 	frames := map[string]any{
-		"legion_snapshot.json": core.DeliveryLiveEncodedSnapshotForTest(legionHeld, "legion-1", 41, &legionSnapshotAt),
+		"legion_snapshot.json": core.DeliveryLiveEncodedSnapshotForTest(legionHeld, "legion-1"),
 		"legion_delta.json":    legionDelta,
-		"legion_after.json":    core.DeliveryLiveEncodedSnapshotForTest(legionNext, "legion-1", 42, &legionChangedAt),
+		"legion_after.json":    core.DeliveryLiveEncodedSnapshotForTest(legionNext, "legion-1"),
 		"heartbeat.json":       core.LiveHeartbeatForTest,
 		"error.json": dispatchwire.LiveError{
 			Type: "error", Sub: "legion-1", Code: "LEGION_NOT_CONFIGURED",

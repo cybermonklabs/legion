@@ -14,6 +14,7 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -158,11 +159,16 @@ func TestAPageWaitsForTheSpaceThatALoadHolds(t *testing.T) {
 	}
 }
 
+func passLoadWait(_ *Service, fake *clocktest.Fake, _ context.CancelFunc) { fake.Advance(loadWait) }
+
+func leavePage(_ *Service, _ *clocktest.Fake, leave context.CancelFunc) { leave() }
+
+func stopSpaceWaits(service *Service, _ *clocktest.Fake, _ context.CancelFunc) {
+	service.EndWaitsForSpace()
+}
+
 func TestAWaitForALoadEnds(t *testing.T) {
 	t.Parallel()
-	atItsBound := func(_ *Service, fake *clocktest.Fake, _ context.CancelFunc) { fake.Advance(loadWait) }
-	withItsPage := func(_ *Service, _ *clocktest.Fake, leave context.CancelFunc) { leave() }
-	withItsProcess := func(service *Service, _ *clocktest.Fake, _ context.CancelFunc) { service.EndWaitsForSpace() }
 	withItsService := func(service *Service, _ *clocktest.Fake, _ context.CancelFunc) {
 		now, end := context.WithCancel(context.Background())
 		end()
@@ -175,14 +181,14 @@ func TestAWaitForALoadEnds(t *testing.T) {
 		fits          bool
 		want          error
 	}{
-		{name: "at its bound", end: atItsBound},
-		{name: "at its bound, with space that came meanwhile", space: true, end: atItsBound, fits: true},
-		{name: "at its bound, with space and no turn to close another document", noTurn: true, space: true, end: atItsBound, fits: true},
-		{name: "with its page", end: withItsPage, want: context.Canceled},
-		{name: "with its page, with space and no turn", noTurn: true, space: true, end: withItsPage, want: context.Canceled},
-		{name: "with its process", end: withItsProcess, want: ErrServiceUnavailable},
-		{name: "with its process, with space that came meanwhile", space: true, end: withItsProcess, want: ErrServiceUnavailable},
-		{name: "with its process, with no turn", noTurn: true, end: withItsProcess, want: ErrServiceUnavailable},
+		{name: "at its bound", end: passLoadWait},
+		{name: "at its bound, with space that came meanwhile", space: true, end: passLoadWait, fits: true},
+		{name: "at its bound, with space and no turn to close another document", noTurn: true, space: true, end: passLoadWait, fits: true},
+		{name: "with its page", end: leavePage, want: context.Canceled},
+		{name: "with its page, with space and no turn", noTurn: true, space: true, end: leavePage, want: context.Canceled},
+		{name: "with its process", end: stopSpaceWaits, want: ErrServiceUnavailable},
+		{name: "with its process, with space that came meanwhile", space: true, end: stopSpaceWaits, want: ErrServiceUnavailable},
+		{name: "with its process, with no turn", noTurn: true, end: stopSpaceWaits, want: ErrServiceUnavailable},
 		{name: "with its document service", end: withItsService, want: ErrServiceUnavailable},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -221,6 +227,57 @@ func TestAWaitForALoadEnds(t *testing.T) {
 			if got := testwait.Receive(t, "the wait to end while the document still loads", ended); got.fits != test.fits || !errors.Is(got.err, test.want) {
 				t.Errorf("the wait ended with space %t and %v, want %t and %v", got.fits, got.err, test.fits, test.want)
 			}
+		})
+	}
+}
+
+func TestAWaitForACloseEnds(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		end  func(service *Service, fake *clocktest.Fake, leave context.CancelFunc)
+		want error
+	}{
+		{name: "at its bound", end: passLoadWait},
+		{name: "with its page", end: leavePage, want: context.Canceled},
+		{name: "with its process", end: stopSpaceWaits, want: ErrServiceUnavailable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			service, _ := newTestServiceInstanceOnClock(t, storetest.Open(t), nil, fake)
+			service.srv.RoomIdleTimeout = time.Hour
+			ids := denseDocuments(t, service, 2, 1)
+			charge := storedLogOf(t, service, ids[1]).charge()
+			waiting := make(chan struct{}, 1)
+			service.awaitingRetirement = func(string) { signal(waiting) }
+			openWithNoPage(t, service, ids[0])
+			closing, letClose := holdCloses(t, service)
+			closed := make(chan error, 1)
+			go func() {
+				_, err := service.retireRoom(withRoomClose(context.Background()), ids[0], func(*roomState, *crdt.Doc) bool { return true }, retireOptions{})
+				closed <- err
+			}()
+			testwait.Receive(t, "the unused document to start its close", closing)
+
+			page, leave := context.WithCancel(t.Context())
+			defer leave()
+			type outcome struct {
+				fits bool
+				err  error
+			}
+			ended := make(chan outcome, 1)
+			go func() {
+				fits, err := service.takeSpace(page, ids[1], charge)
+				ended <- outcome{fits, err}
+			}()
+			testwait.Receive(t, "the page of the other document to wait for the close", waiting)
+			test.end(service, fake, leave)
+			if got := testwait.Receive(t, "the wait to end while the first document still closes", ended); got.fits || !errors.Is(got.err, test.want) {
+				t.Errorf("the wait ended with space %t and %v, want none and %v", got.fits, got.err, test.want)
+			}
+			letClose()
+			testwait.Receive(t, "the first document's close to end", closed)
 		})
 	}
 }

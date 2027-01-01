@@ -21,7 +21,7 @@ func (f v2IssueFilterSet) prefix() string {
 }
 
 func (o v2Order) name() string {
-	return [...]string{"", "_status_desc", "_rank", "_rank_desc"}[o]
+	return [...]string{"", "_status_desc", "_rank", "_rank_desc", "_closed", "_closed_desc"}[o]
 }
 
 func (k v2IssueListTextKey) Name() string {

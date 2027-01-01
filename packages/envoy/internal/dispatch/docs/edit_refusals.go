@@ -486,6 +486,7 @@ func isEditRefusal(err error) bool {
 	var branches *ErrInvalidCheckBranches
 	var crossed *ErrFindCrossesSpan
 	var doesNotFit *ErrInsertDoesNotFit
+	var missing *ErrPreconditionMissing
 	return errors.Is(err, pmdoc.ErrTargetNotFound) ||
 		errors.Is(err, pmdoc.ErrTargetSpansBlocks) ||
 		errors.Is(err, pmdoc.ErrTableWidth) ||
@@ -495,7 +496,8 @@ func isEditRefusal(err error) bool {
 		errors.As(err, &ciCheck) ||
 		errors.As(err, &branches) ||
 		errors.As(err, &crossed) ||
-		errors.As(err, &doesNotFit)
+		errors.As(err, &doesNotFit) ||
+		errors.As(err, &missing)
 }
 
 func IsProposalRefusal(err error) bool {

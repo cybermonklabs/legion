@@ -68,6 +68,7 @@
           "^packages/dispatch/web/src/features/ask-body/RewriteInstructionsBox\\.tsx$",
           "^packages/dispatch/web/src/features/ask-body/answer-actions-slot\\.ts$",
           "^packages/dispatch/web/src/features/ask-body/answer-change\\.ts$",
+          "^packages/dispatch/web/src/features/ask-body/answer-result-drawn\\.ts$",
           "^packages/dispatch/web/src/features/ask-body/ask-agent\\.tsx$",
           "^packages/dispatch/web/src/features/ask-body/ask-body-words\\.ts$",
           "^packages/dispatch/web/src/features/ask-body/ask-rewrite-write\\.ts$",
@@ -203,6 +204,7 @@
           "^packages/dispatch/web/src/features/inbox/answer-drafts\\.ts$",
           "^packages/dispatch/web/src/features/inbox/answer-failure\\.ts$",
           "^packages/dispatch/web/src/features/inbox/answer-place\\.ts$",
+          "^packages/dispatch/web/src/features/inbox/ask-approval-answer\\.ts$",
           "^packages/dispatch/web/src/features/inbox/ask-card-keys\\.ts$",
           "^packages/dispatch/web/src/features/inbox/ask-card\\.ts$",
           "^packages/dispatch/web/src/features/inbox/ask-decision\\.ts$",
@@ -210,6 +212,7 @@
           "^packages/dispatch/web/src/features/inbox/ask-rewrite\\.ts$",
           "^packages/dispatch/web/src/features/inbox/ask-turn\\.ts$",
           "^packages/dispatch/web/src/features/inbox/ask-writes\\.ts$",
+          "^packages/dispatch/web/src/features/inbox/back-to-the-row\\.ts$",
           "^packages/dispatch/web/src/features/inbox/block-question\\.ts$",
           "^packages/dispatch/web/src/features/inbox/card-head\\.tsx$",
           "^packages/dispatch/web/src/features/inbox/clarification-write\\.ts$",
@@ -232,7 +235,6 @@
           "^packages/dispatch/web/src/features/inbox/question-label\\.ts$",
           "^packages/dispatch/web/src/features/inbox/reading-view-slots\\.tsx$",
           "^packages/dispatch/web/src/features/inbox/reply-drafts\\.ts$",
-          "^packages/dispatch/web/src/features/inbox/second-press\\.ts$",
           "^packages/dispatch/web/src/features/inbox/sections\\.ts$",
           "^packages/dispatch/web/src/features/inbox/send-form-landing\\.ts$",
           "^packages/dispatch/web/src/features/inbox/snooze\\.ts$",
@@ -432,7 +434,6 @@
           "^packages/dispatch/web/src/features/shell/AppDialog\\.tsx$",
           "^packages/dispatch/web/src/features/shell/DeploymentResilience\\.tsx$",
           "^packages/dispatch/web/src/features/shell/ErrorBoundary\\.tsx$",
-          "^packages/dispatch/web/src/features/shell/KeptPanel\\.tsx$",
           "^packages/dispatch/web/src/features/shell/KeyHints\\.tsx$",
           "^packages/dispatch/web/src/features/shell/ModalForm\\.tsx$",
           "^packages/dispatch/web/src/features/shell/NotFoundPage\\.tsx$",
@@ -440,7 +441,6 @@
           "^packages/dispatch/web/src/features/shell/ViewportAnchor\\.tsx$",
           "^packages/dispatch/web/src/features/shell/early-words\\.ts$",
           "^packages/dispatch/web/src/features/shell/keymap\\.ts$",
-          "^packages/dispatch/web/src/features/shell/native-anchoring\\.ts$",
           "^packages/dispatch/web/src/features/shell/roving\\.ts$",
           "^packages/dispatch/web/src/features/shell/save-before-reload\\.ts$",
           "^packages/dispatch/web/src/features/shell/shell-navigation\\.tsx$",
@@ -467,9 +467,12 @@
           "^packages/dispatch/web/src/features/writes/LateStatus\\.tsx$",
           "^packages/dispatch/web/src/features/writes/StopTrying\\.tsx$",
           "^packages/dispatch/web/src/features/writes/conflicts\\.ts$",
+          "^packages/dispatch/web/src/features/writes/discard-write\\.ts$",
           "^packages/dispatch/web/src/features/writes/draft-store\\.ts$",
           "^packages/dispatch/web/src/features/writes/earlier-conversation-write\\.ts$",
           "^packages/dispatch/web/src/features/writes/keyed-write\\.ts$",
+          "^packages/dispatch/web/src/features/writes/read-hold\\.tsx$",
+          "^packages/dispatch/web/src/features/writes/second-press\\.ts$",
           "^packages/dispatch/web/src/features/writes/shown-writes\\.ts$",
           "^packages/dispatch/web/src/features/writes/stable-mutation-options\\.ts$",
           "^packages/dispatch/web/src/features/writes/tab-storage\\.ts$",
@@ -500,10 +503,10 @@
     },
     {
       "name": "data-draws-nothing",
-      "comment": "API, feature logic and top-level write modules import no React DOM, shared components, theme, UI modules or pages. Keep rendering in a page or UI module and pass it data.",
+      "comment": "API, feature logic and top-level write modules import no React DOM, components, theme, UI modules or pages, in any directory of those names. Keep rendering in a page or UI module and pass it data. A test under features/*/logic/ is held too.",
       "severity": "error",
       "from": {
-        "pathNot": "(\\.test\\.|\\.spec\\.|\\.e2e\\.|fixture|\\.coverage\\.)[^/]*$|/(__tests__|fixtures|__fixtures__|testdata)/",
+        "pathNot": "^(?!packages/dispatch/web/src/features/[^/]+/logic/).*((\\.test\\.|\\.spec\\.|\\.e2e\\.|fixture|\\.coverage\\.)[^/]*$|/(__tests__|fixtures|__fixtures__|testdata)/)",
         "path": [
           "^packages/dispatch/web/src/api/",
           "^packages/dispatch/web/src/features/[^/]+/logic/",
@@ -515,19 +518,19 @@
           "^react-dom(/|$)",
           "(^|/)node_modules/react-dom/",
           "(^|/)node_modules/@types/react-dom/",
-          "^packages/dispatch/web/src/(components|theme)/",
-          "^packages/dispatch/web/src/ui/",
-          "^packages/dispatch/web/src/.*/ui/",
+          "^@legion/design/ui(/|$)",
+          "^packages/design/src/ui/",
+          "^packages/dispatch/web/src/(.*/|)(components|theme|ui)(/|\\.[cm]?[jt]sx?$)",
           "Page\\.tsx?$"
         ]
       }
     },
     {
       "name": "shared-ui-reads-no-data",
-      "comment": "Shared UI imports no React Query, API clients, data hooks, logic, writes or pages. A feature can read the data and pass values and callbacks to the UI.",
+      "comment": "Shared UI imports no React Query, API clients, data hooks, logic, writes or pages, in any directory of those names. A feature can read the data and pass values and callbacks to the UI. A test under features/*/ui/ is held too.",
       "severity": "error",
       "from": {
-        "pathNot": "(\\.test\\.|\\.spec\\.|\\.e2e\\.|fixture|\\.coverage\\.)[^/]*$|/(__tests__|fixtures|__fixtures__|testdata)/",
+        "pathNot": "^(?!packages/dispatch/web/src/features/[^/]+/ui/).*((\\.test\\.|\\.spec\\.|\\.e2e\\.|fixture|\\.coverage\\.)[^/]*$|/(__tests__|fixtures|__fixtures__|testdata)/)",
         "path": [
           "^packages/dispatch/web/src/(components|theme)/",
           "^packages/dispatch/web/src/features/[^/]+/ui/"
@@ -537,17 +540,28 @@
         "path": [
           "^@tanstack/react-query(/|$)",
           "(^|/)node_modules/@tanstack/react-query/",
-          "^packages/dispatch/web/src/api/",
-          "^packages/dispatch/web/src/hooks/(useIsHuman|useSending)\\.ts$",
-          "^packages/dispatch/web/src/logic/",
-          "^packages/dispatch/web/src/.*/logic/",
-          "^packages/dispatch/web/src/features/writes/",
-          "Page\\.tsx?$"
+          "^packages/dispatch/web/src/(.*/|)api(/|\\.[cm]?[jt]sx?$)",
+          "^packages/dispatch/web/src/(.*/|)hooks/(useIsHuman|useSending)(/|\\.[cm]?[jt]sx?$)",
+          "^packages/dispatch/web/src/(.*/|)logic(/|\\.[cm]?[jt]sx?$)",
+          "^packages/dispatch/web/src/(.*/|)writes(/|\\.[cm]?[jt]sx?$)",
+          "^packages/dispatch/web/src/(.*/|)[^/]*Page(/|\\.[cm]?[jt]sx?$)"
         ],
         "pathNot": [
-          "^packages/dispatch/web/src/api/(paths|types)\\.ts$",
-          "^packages/dispatch/web/src/features/writes/(LandedWithoutAnswer|StopTrying)\\.tsx$"
+          "^packages/dispatch/web/src/(.*/|)api/(paths|types)\\.ts$",
+          "^packages/dispatch/web/src/(.*/|)writes/(LandedWithoutAnswer|StopTrying)\\.tsx$"
         ]
+      }
+    },
+    {
+      "name": "editor-stack-in-widget",
+      "comment": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them, and tests are held too. check:modules tests this rule against the name an import writes too, so an alias that resolves elsewhere is refused.",
+      "severity": "error",
+      "from": {
+        "path": "^packages/dispatch/web/src/",
+        "pathNot": "^packages/dispatch/web/src/features/doc/editor\\.ts$"
+      },
+      "to": {
+        "path": "(^|(^|/)node_modules/)(prosemirror-[^/]+|yjs|y-prosemirror|y-protocols|@milkdown/[^/]+|@hocuspocus/[^/]+)(/|$)"
       }
     },
     {

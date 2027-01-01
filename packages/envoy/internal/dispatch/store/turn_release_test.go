@@ -69,11 +69,16 @@ func TestARepeatThatHasWaitedLongLeavesThePlaceOfItsOvertakenAttempt(t *testing.
 	process := newTurnProcess(t, database, "turn-release-repeat", releasingAfter(time.Second))
 	ctx, leave := KeepPlaceForRepeat(turnRequestContext(t), func() bool { return true })
 	t.Cleanup(leave)
+	began := time.Now()
 	process.leavePlaceOfAnOvertakenAttempt(ctx, free, stuck)
 	release := holdOutside(t, database, stuck)
 	repeat := process.start(ctx, "the repeat", lockEach(stuck))
-	process.awaitCounts("the repeat in line and the place of its attempt", turnCounts{inLine: 1, kept: 1})
-	requireTurnCommit(t, process.begin(turnRequestContext(t), "a later write of the free issue", free))
+	later := process.begin(turnRequestContext(t), "a later write of the free issue", free)
+	if waited := time.Since(began); waited < time.Second {
+		t.Errorf("the later write of the free issue went after %s, before the repeat's time was over", waited)
+	}
+	requireTurnCommit(t, later)
+	process.awaitCounts("the repeat in line, and no place of its attempt", turnCounts{inLine: 1})
 	release()
 	requireTurnCommit(t, process.granted(repeat, "the repeat"))
 	process.requireNobodyLeft()
@@ -86,19 +91,21 @@ func TestAWriteThatHasWaitedLongForALockAloneLetsThoseWhoShareItPass(t *testing.
 		return LockAdvisoriesShared(ctx, tx, key, []string{"one"})
 	}
 	for _, test := range []struct {
-		name   string
-		inside bool
-	}{{"shared in its own process", true}, {"shared in another process", false}} {
+		name    string
+		inside  bool
+		release time.Duration
+	}{{"shared in its own process", true, time.Millisecond}, {"shared in another process", false, time.Second}} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
-			process := newTurnProcess(t, database, "turn-alone", releasingAfter(time.Second))
-			other := newTurnProcess(t, database, "turn-alone-2", releasingAfter(time.Second))
+			process := newTurnProcess(t, database, "turn-alone", releasingAfter(test.release))
+			other := newTurnProcess(t, database, "turn-alone-2", releasingAfter(test.release))
 			holds := other
 			if test.inside {
 				holds = process
 			}
 			holder := holds.granted(holds.start(turnRequestContext(t), "the one that shares it", share), "the one that shares it")
+			began := time.Now()
 			alone := process.start(turnRequestContext(t), "the write that needs it alone", func(ctx context.Context, tx pgx.Tx) error {
 				return LockAdvisories(ctx, tx, key, []string{"one"})
 			})
@@ -107,7 +114,11 @@ func TestAWriteThatHasWaitedLongForALockAloneLetsThoseWhoShareItPass(t *testing.
 				return counts.inMemory+counts.inLine == 1
 			})
 			for _, later := range []*turnProcess{process, other} {
-				requireTurnCommit(t, later.granted(later.start(turnRequestContext(t), "a later one that shares it", share), "a later one that shares it, in "+later.name))
+				shared := later.granted(later.start(turnRequestContext(t), "a later one that shares it", share), "a later one that shares it, in "+later.name)
+				if waited := time.Since(began); waited < test.release {
+					t.Errorf("a later one that shares it went after %s, before the time of the one that needs it alone was over", waited)
+				}
+				requireTurnCommit(t, shared)
 			}
 			if len(alone) != 0 {
 				t.Error("the write that needs the lock alone had its turn while another one shared it")
@@ -138,7 +149,10 @@ func TestAWriteThatGaveItsOtherLocksBackGoesBeforeALaterOneOfItsBusyIssue(t *tes
 		}
 		requireTurnCommit(t, got.tx)
 	case got := <-later:
-		t.Fatalf("the later write went first (%v)", errors.Join(got.err, got.tx.Commit(context.Background())))
+		if got.err == nil {
+			got.err = got.tx.Commit(context.Background())
+		}
+		t.Fatalf("the later write went first (%v)", got.err)
 	}
 	requireTurnCommit(t, process.granted(later, "the later write"))
 	process.requireNobodyLeft()

@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/fanout/slice/place.go b/packages/envoy/internal/fanout/slice/place.go
+--- a/packages/envoy/internal/fanout/slice/place.go
++++ b/packages/envoy/internal/fanout/slice/place.go
+@@ -58,7 +58,11 @@
+ 
+ func (c *core) writePlace() bool {
+ 	c.placeDue = false
+-	if c.looked == nil && c.stopCause == "" || !c.leave().given() {
++	permit := c.leave()
++	if c.stopCause != "" {
++		permit.looked = permit.now
++	}
++	if c.looked == nil && c.stopCause == "" || !permit.given() {
+ 		return false
+ 	}
+ 	p, m := c.placed, c.placedMessage
