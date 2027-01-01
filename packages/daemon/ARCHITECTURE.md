@@ -223,6 +223,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   While it holds, the daemon queues no word of that end, and a word that meets the stop ends without a start.
   The transaction that stores that end forgets that the word was queued, unless the claim was already given it: then that delivery stays, and the word is not queued again.
   After a retry or a newer start lifts the stop, the daemon reads the issue again, and that read queues a forgotten word once, if the wait still stands (`reconcilePersonWaits`).
+  The word serves its wait and not a generation: when the issue's next generation starts while the word waits, it is said in that one.
+  The word is also forgotten where its start ends for another reason before the architect was given it, for example because the issue left the workflow (`forgetUnsaidWait`).
 
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
   Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
