@@ -1,5 +1,3 @@
-//go:build hubkind || natslive
-
 package gcp_test
 
 import (
@@ -19,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func websocketTLS(t *testing.T) (string, *tls.Config) {
+func websocketTLS(t *testing.T) (string, *tls.Config) { //nolint:unused,nolintlint // used by the hubkind and natslive tests
 	t.Helper()
 	dir := t.TempDir()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
