@@ -525,6 +525,10 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		command.Agent = agentOrder(l, r)
 		if r.runsEnvoyProgram() {
 			command.Env = append(command.Env, "ENVOY_AGENT_SOCKET="+stateHome+"/agent/beside/envoy.sock")
+			if l.runsOMP() {
+				// Claude Code's plugin gets this with its tool server. Oh My Pi loads the plugin itself.
+				command.Env = append(command.Env, "ENVOY_INBOUND=off")
+			}
 		}
 		if l.spec.Role != claim.RoleController {
 			command.Env = append(command.Env, shimwire.WarmCodegraphEnv+"=1")

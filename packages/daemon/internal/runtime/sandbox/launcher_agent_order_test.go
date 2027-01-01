@@ -294,6 +294,39 @@ func TestAnOhMyPiRunOfTheNewWayReadsTheSettingsFilesOfTheOldWay(t *testing.T) {
 	}
 }
 
+// If this regresses, Oh My Pi's plugin and Envoy's program both take the messages of the agent, or nobody does.
+func TestEnvoysProgramTakesTheMessagesOfAnOhMyPiRun(t *testing.T) {
+	t.Parallel()
+	for name, envoy := range map[string]bool{"a deployment with Envoy": true, "a deployment without Envoy": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			opts := goldenOptions()
+			if !envoy {
+				opts.EnvoyURL, opts.NATSURLs = "", nil
+			}
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, program := range []string{shimwire.AgentProgramOhMyPi, ""} {
+				spec := ohMyPiAgentSpec(t)
+				spec.AgentProgram = program
+				start := launcherCommand(launchOf(t, r, spec), r)
+				var beside [][]string
+				if start.Agent != nil {
+					beside = start.Agent.Beside
+				}
+				runs := slices.EqualFunc(beside, [][]string{{envoyProgram, "-role", string(spec.Claim)}}, slices.Equal)
+				off, socket := shimwire.EnvValue(start.Env, "ENVOY_INBOUND") == "off", shimwire.EnvValue(start.Env, "ENVOY_AGENT_SOCKET") != ""
+				if want := envoy && program != ""; runs != want || off != want || socket != want {
+					t.Errorf("the program %q: Envoy's program runs beside it %t (%q), its plugin takes no message %t, it has the program's socket %t, want each %t",
+						program, runs, beside, off, socket, want)
+				}
+			}
+		})
+	}
+}
+
 func TestAnOhMyPiRunOfTheNewWayGoesOnWithTheConversationOfItsClaim(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
