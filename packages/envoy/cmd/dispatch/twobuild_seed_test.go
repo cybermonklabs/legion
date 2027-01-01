@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -147,9 +146,6 @@ func countRows(t *testing.T, conn *pgx.Conn, tables []string) map[string]int64 {
 	for _, table := range tables {
 		var count int64
 		err := conn.QueryRow(context.Background(), "select count(*) from "+pgx.Identifier{"public", table}.Sanitize()).Scan(&count)
-		if store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
-			continue
-		}
 		if err != nil {
 			t.Fatalf("count the rows of %s: %v", table, err)
 		}
