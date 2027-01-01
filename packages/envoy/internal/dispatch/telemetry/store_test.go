@@ -124,13 +124,12 @@ func reaches(store *telemetrytest.Store, lane string) bool {
 	return lane == testnatsstream.CIFilter || slices.Contains(store.Carried, lane)
 }
 
-var oneRecordParts = [4]map[string][]string{
+var oneRecordParts = [5]map[string][]string{
 	{
 		"ci-job":                  {"ci_jobs", "ci_markers"},
 		"ci-run":                  {"ci_runs"},
 		"github-delivery":         {"github_deliveries"},
 		"github-merge-state-copy": {"github_deliveries"},
-		"github-rate":             {"github_rate"},
 		"github-review-body":      {"github_deliveries"},
 	},
 	{
@@ -140,6 +139,9 @@ var oneRecordParts = [4]map[string][]string{
 	{
 		"daemon-state":    {"legion_state_events"},
 		"dispatch-record": {"dispatch_records"},
+	},
+	{
+		"github-rate": {"github_rate"},
 	},
 	{
 		"design-gate":   {"legion_state_events"},
@@ -180,6 +182,10 @@ func TestOneRecordPart3(t *testing.T) {
 
 func TestOneRecordPart4(t *testing.T) {
 	oneRecord(t, 3)
+}
+
+func TestOneRecordPart5(t *testing.T) {
+	oneRecord(t, 4)
 }
 
 func oneRecord(t *testing.T, part int) {

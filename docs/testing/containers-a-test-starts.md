@@ -25,10 +25,13 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   On `clickhouse_replicas_first_migrated` a test can stop or kill only the second one: `telemetrytest` knows the first by its name in `clickhouse_replicas`.
   ClickHouse Keeper stays up during those faults.
   Only the first test of a target gets the store that Bazel prepared; each later one drops it and runs every migration again, unless it sets `KeepSchema`, which keeps the schema and empties every table that holds rows.
-  The one-record cases run in two targets, because together they take most of one target's limit on a slow machine: `TestOneRecord` alone in `telemetry_containers_one_record_test`, and `TestOneRecordPart2` to `TestOneRecordPart4` in `telemetry_containers_github_rate_contract_test`.
-  `TestOneRecord` may take 300 seconds and each of the other three tests 60, the default for one test, so do not join those three.
-  They are in that target for its limit, not its subject: its own two tests need about 10 of the 300 seconds, and a new target may have only 60 for the store's start and its tests together.
-  The standalone rig (`packages/envoy/scripts/telemetry-rig.sh`) runs both, and the other targets that take recorded events.
+
+- The one-record cases run in three Bazel targets, because together they take most of one target's limit on a slow machine: the test `TestOneRecord` alone in `telemetry_containers_one_record_test`, `TestOneRecordPart4` alone in `telemetry_containers_one_record_github_rate_test`, and `TestOneRecordPart2`, `TestOneRecordPart3` and `TestOneRecordPart5` in `telemetry_containers_github_rate_contract_test`, whose budget is 300 seconds.
+  Each of the five tests may take 60 seconds, the default for one test, so do not join any two of them.
+  `TestOneRecordPart4` holds the github-rate case alone: for each of its 14 publishes, the test holds the first insert so that the stream delivers the message again before the reader acknowledges it.
+  Keep it out of `telemetry_containers_github_rate_contract_test`: after that target's own tests, the median interval between a copy and the first was about 2.0 seconds, against 1.17 seconds in `telemetry_containers_one_record_test`.
+  Parts 2, 3 and 5 are in that target for its limit, not its subject: its own two tests need about 10 of the 300 seconds, and a new target may have only 60 for the store's start and its tests together.
+  The standalone rig (`packages/envoy/scripts/telemetry-rig.sh`) runs all three, and the other targets that take recorded events.
 
 - In a script, `docker run` takes `--cpus` and `--memory` before the image.
   A Postgres whose data directory is a `tmpfs` mount counts that data against its memory limit.
