@@ -32,7 +32,7 @@ func protectedTestNames() []protectedTestName {
 	pair := func(name, family, key string) {
 		names = append(names, protectedTestName{name: name, family: family, key: key}, protectedTestName{name: name + "%2", family: family, key: key})
 	}
-	for _, name := range []string{"delivery-events", "delivery-jobs", "legion-state-events"} {
+	for _, name := range []string{"delivery-events", "delivery-jobs", "legion-state-events", "delivery-pull-requests"} {
 		pair(name, "dispatch", "")
 	}
 	names = append(names,
