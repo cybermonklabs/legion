@@ -1055,7 +1055,6 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = ["abort_bound_test.go"],
-    data = ["README.md"],  # keep
     deps = ["//packages/envoy/internal/dispatch/store"],
 )
 
@@ -1889,6 +1888,22 @@ dispatch_build_test(
 
 _BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"
 
+_BASEBUILD_ENV = {
+    "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+    "ENVOY_TEST_BINARIES": json.encode({
+        "binaries": [{
+            "flags": [
+                "-tags",
+                SERVER_TAG,
+                "-ldflags",
+                "-X main.buildCommit=" + _BASEBUILD_HEAD_STAMP,
+            ],
+            "path": "$(rlocationpath :dispatch_test_basebuild_head)",
+        }],
+        "command": "envoy-dispatch",
+    }),
+}
+
 # keep
 go_binary(
     name = "dispatch_test_basebuild_head",
@@ -1904,27 +1919,9 @@ dispatch_build_test(
     name = "dispatch_basebuild_test",
     size = "small",
     base = "//packages/envoy/scripts:dispatch_base_release",
-    data = [
-        ":dispatch_test_basebuild_head",
-        "//plugins/pi-dispatch:dispatch_cli_bundle",
-    ],
+    data = [":dispatch_test_basebuild_head"],
     deadline = 60,
-    env = {
-        "DISPATCH_TEST_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
-        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
-        "ENVOY_TEST_BINARIES": json.encode({
-            "binaries": [{
-                "flags": [
-                    "-tags",
-                    SERVER_TAG,
-                    "-ldflags",
-                    "-X main.buildCommit=" + _BASEBUILD_HEAD_STAMP,
-                ],
-                "path": "$(rlocationpath :dispatch_test_basebuild_head)",
-            }],
-            "command": "envoy-dispatch",
-        }),
-    },
+    env = _BASEBUILD_ENV,
     inner = ":dispatch_basebuild_inner",
     services = ["postgres"],
     tags = [
@@ -1933,6 +1930,31 @@ dispatch_build_test(
         "x86_64",
     ],
     test = "TestNoReadReachesTheDecisionsDocument",
+    tools = ["jq"],
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_attribute_removal_test",
+    size = "small",
+    base = "//packages/envoy/scripts:dispatch_base_release",
+    data = [
+        ":dispatch_test_basebuild_head",
+        "//packages/dispatch-client:dispatch_cli_bundle",
+    ],
+    deadline = 60,
+    env = dict(
+        _BASEBUILD_ENV,
+        DISPATCH_TEST_CLI = "$(rlocationpath //packages/dispatch-client:dispatch_cli_bundle)",
+    ),
+    inner = ":dispatch_basebuild_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "resources:memory:2700",
+        "x86_64",
+    ],
+    test = "TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes",
     tools = [
         "bun",
         "jq",
