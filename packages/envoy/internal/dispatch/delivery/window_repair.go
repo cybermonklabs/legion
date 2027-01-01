@@ -534,7 +534,7 @@ func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch,
 		repo, branch, prior).Scan(&still); err != nil || !still {
 		return false, err
 	}
-	if _, err := markWindowBaseForcePush(ctx, tx, windowEnvelope{repo: repo, p: map[string]string{}}, branch); err != nil {
+	if _, err := markWindowBaseForcePush(ctx, tx, repo, branch, nil, false); err != nil {
 		return false, err
 	}
 	return true, tx.Commit(ctx)
@@ -580,15 +580,15 @@ func markWindowOwedBaseMove(ctx context.Context, tx pgx.Tx, repo, ref string) er
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, branch)
-	var owed bool
-	err = branch.QueryRow(ctx, `select true from merge_window_base_moves_owed where repo = $1 and base_ref = $2 for update`, repo, ref).Scan(&owed)
+	var uncertain bool
+	err = branch.QueryRow(ctx, `select uncertain from merge_window_base_moves_owed where repo = $1 and base_ref = $2 for update`, repo, ref).Scan(&uncertain)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if _, err := markWindowBaseForcePush(ctx, branch, windowEnvelope{repo: repo, p: map[string]string{}}, ref); err != nil {
+	if _, err := markWindowBaseForcePush(ctx, branch, repo, ref, nil, uncertain); err != nil {
 		return err
 	}
 	if _, err := branch.Exec(ctx, `delete from merge_window_base_moves_owed where repo = $1 and base_ref = $2`, repo, ref); err != nil {
