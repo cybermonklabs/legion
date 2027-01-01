@@ -445,7 +445,8 @@ var callerHandlerChecks = []callerHandlerCheck{
 	{code: apicode.RoleHolderNotProven, check: "the role-holder writes' hold of the daemon to a credential that proves its session (writeRoleHoldersNotProven)",
 		why: "the role-holder rule admits a credential that names the issue's daemon session and proves none, the shared token, " +
 			"and only the handler refuses it",
-		mounts: []string{"PUT /api/v2/issues/{key}/role-holder-set", "PUT /api/v2/issues/{key}/role-holder-session-set"},
+		mounts: []string{"PUT /api/v2/issues/{key}/role-holder-set",
+			"PUT /api/v2/issues/{key}/role-holder-session-set"},
 		witness: callerMounted{server: callerServer{public: true}, mount: "PUT /api/v2/issues/{key}/role-holder-set"},
 		admit:   admitAsIssueDaemon},
 	{code: apicode.StepWriter, check: "the step write's and the commits write's hold of a person to the issue's assignee and to an acceptance run that person makes (refuseAllButTheAssignee, workflowstore.PutOwnAcceptance)",
