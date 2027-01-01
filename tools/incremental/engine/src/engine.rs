@@ -4152,6 +4152,11 @@ impl<'a> Engine<'a> {
         self.made_otherwise.remove(unit)
     }
 
+    /// What [`Engine::made_otherwise`] says the next time.
+    pub(crate) fn is_made_otherwise(&self, unit: &str) -> bool {
+        self.made_otherwise.contains(unit)
+    }
+
     /// Notes the paths that a run of this unit wrote and that no output stands for, or at which the engine took away what another
     /// result of it had left ([`Engine::clear_left`]). They are no outputs: the engine keeps nothing of them and lets two units
     /// write the same one. They say only that whoever asks about such a path reads from this unit, so [`crate::drive`] decides

@@ -7,7 +7,7 @@ mod common;
 
 use common::*;
 use incremental::drive::{End, drive};
-use incremental::message::{Asked, Output, Question, Ran};
+use incremental::message::{Asked, Kept, Output, Question, Ran};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
@@ -23,7 +23,8 @@ fn later() {
 /// Runs with `mode` 0 and then 1 leave a result of each with each mode. Then a run in which `slow` and `other` run, and somebody
 /// writes 0 into `mode` while `other` runs, after `use` was decided by the text `t1`. At the end the plug-in says 0 for `first`,
 /// which is decided again and kept by its older result: its text is `t0` now. `use` rests on `t1`. It may not end the run as
-/// kept by the result with `pt1`, unless the run says that the next one starts it.
+/// kept by the result with `pt1`, unless the run says that the next one starts it. And the plug-in hears that `first` is kept by
+/// another result: one that keeps what it knows of each result would go on with the older one.
 #[test]
 fn a_unit_kept_on_a_text_that_is_kept_again_with_another_text_is_not_left_kept() {
     let scratch = Scratch::new();
@@ -78,6 +79,8 @@ fn a_unit_kept_on_a_text_that_is_kept_again_with_another_text_is_not_left_kept()
         said_later.borrow_mut().extend(units.iter().map(|one| one.unit.clone()));
         Ok(true)
     }));
+    // The text of `first` in each result by which the last run said that nobody had to run it, in turn.
+    let heard = RefCell::new(Vec::new());
     let mut go = |writes: &[(&str, &str)]| -> (BTreeMap<String, End>, String) {
         later();
         writes.iter().for_each(|(path, text)| scratch.write(path, text));
@@ -86,6 +89,9 @@ fn a_unit_kept_on_a_text_that_is_kept_again_with_another_text_is_not_left_kept()
         let ends = drive(&mut engine, &[], 4).unwrap();
         let text = format!("{:?}", engine.outputs("first"));
         drop(engine);
+        let of_first = plugin.without_run.take().into_iter().filter(|(_, one)| one.unit == "first");
+        *heard.borrow_mut() =
+            of_first.map(|(_, one)| one.record.map(|record| record.outputs["text"].clone())).collect();
         (ends, text)
     };
     let (ends, _) = go(&[("mode", "0"), ("in", "a"), ("in2", "a")]);
@@ -101,6 +107,11 @@ fn a_unit_kept_on_a_text_that_is_kept_again_with_another_text_is_not_left_kept()
     assert!(
         text.contains("\"t0\""),
         "UNKNOWN: `first` was not kept again with its older text: it has {text}; ends {ends:?}"
+    );
+    assert_eq!(
+        *heard.borrow(),
+        ["t1", "t0"].map(|text| Some(Kept::Text(text.to_owned()))),
+        "the plug-in hears of each result"
     );
     // What the next run, with nothing changed, does with `use`.
     let (next, _) = go(&[]);

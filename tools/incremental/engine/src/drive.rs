@@ -1251,8 +1251,10 @@ impl<'a, 'b> Drive<'a, 'b> {
                 },
                 Err(why) => End::Unplaced(why),
             };
+            // Kept once more, by a result with other outputs than the one before.
+            let is_otherwise = self.engine.is_made_otherwise(&unit.unit);
             self.end(&unit, end.clone())?;
-            if !was_good || !matches!(end, End::Kept(_)) {
+            if !was_good || is_otherwise || !matches!(end, End::Kept(_)) {
                 let restored = self.engine.restored(&unit.unit);
                 let record = self.engine.used(&unit.unit);
                 ended.push(WithoutRun { unit: unit.unit.clone(), end, restored, took, record });
