@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -43,6 +44,9 @@ type ResolvedMention struct {
 	attemptSessionID string
 	redirect         *handoffRedirect[ResolvedMention]
 	unheldRole       string
+	// namesExactly has the attempt name this session, or none, in place of the one it named before.
+	// Without it an attempt keeps the first session it named.
+	namesExactly bool
 }
 
 func (s *Server) resolveMentionTarget(ctx context.Context, target, delivery string) ResolvedMention {
@@ -109,13 +113,12 @@ type resolvedDelivery struct {
 	connectedOnly  bool
 	directSend     *listenerwire.DirectSend
 	deadline       func() time.Time
-	checked        bool
-}
+	anyPrivate     bool
 
-type PreparedDelivery struct {
-	resolvedDelivery
 	throughRoleService bool
 }
+
+type PreparedDelivery struct{ resolvedDelivery }
 
 func (d PreparedDelivery) sendLimitPassed() bool {
 	if d.deadline == nil {
@@ -127,21 +130,20 @@ func (d PreparedDelivery) sendLimitPassed() bool {
 
 func (s *Server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery) (PreparedDelivery, SendOutcome) {
 	target := d.target
-	throughRoleService := s.throughRoleService(d)
-	if target.ResolveError != "" && !throughRoleService {
+	if target.ResolveError != "" && !d.throughRoleService {
 		return PreparedDelivery{}, SendOutcome{failure: target.ResolveError}
 	}
 	session := ""
 	if routeRole(d.route) == "" && target.redirect == nil {
 		session = core.Deref(target.SessionID)
 	}
-	frame, err := s.sessionAudienceFrame(ctx, d.frame, session)
+	frame, err := s.agentFrame(ctx, d.frame, session, d.project, d.anyPrivate)
 	if err != nil {
 		slog.Error("dispatch: filter session delivery audience", apirefusal.LogFields(err)...)
 		return PreparedDelivery{}, SendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
-	return PreparedDelivery{resolvedDelivery: d, throughRoleService: throughRoleService}, SendOutcome{}
+	return PreparedDelivery{resolvedDelivery: d}, SendOutcome{}
 }
 
 func (s *Server) SendResolvedDelivery(ctx context.Context, d PreparedDelivery) SendOutcome {
@@ -791,14 +793,8 @@ func (s *Server) commitMentionRetryIntent(
 }
 
 type commentReplyInput struct {
-	Actor        *model.Actor `json:"actor"`
-	Target       *string      `json:"target"`
-	Attempt      int          `json:"attempt" required:"true"`
-	Body         *string      `json:"body"`
-	Error        *string      `json:"error"`
-	ReplyToBlock *string      `json:"reply_to_block"`
-	Quote        *string      `json:"quote"`
-	Occurrence   *int         `json:"occurrence"`
+	posts.CommentReply
+	Actor *model.Actor `json:"actor"`
 }
 
 type commentReplyPlan struct {
@@ -1047,19 +1043,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		core.WriteError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}
-	if intentNamesActor {
-		pinned, err := core.ScanCommentDelivery(tx.QueryRow(r.Context(), `
-			update comment_deliveries set session_id = $4
-			where comment_id = $1 and target = $2 and attempt = $3
-			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, actor.ID,
-		))
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		attempt = pinned
-	}
+	session := s.answeredBy(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID)
 	if attempt.ReplyID != nil {
 		reply, err := s.LoadComment(r.Context(), tx, *attempt.ReplyID)
 		if err != nil {
@@ -1097,10 +1081,10 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 		updated, err := core.ScanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries
-			set state = 'failed', error = $4, error_author = $5
+			set state = 'failed', error = $4, error_author = $5, session_id = nullif($6, '')
 			where comment_id = $1 and target = $2 and attempt = $3
 			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, *input.Error, errorAuthor,
+			comment.ID, attempt.Target, input.Attempt, *input.Error, errorAuthor, session,
 		))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -1164,9 +1148,9 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if _, err := tx.Exec(r.Context(), `
-		update comment_deliveries set reply_id = $4, state = 'sent', error = null
+		update comment_deliveries set reply_id = $4, state = 'sent', error = null, session_id = nullif($5, '')
 		where comment_id = $1 and target = $2 and attempt = $3
-	`, comment.ID, attempt.Target, input.Attempt, reply.ID); err != nil {
+	`, comment.ID, attempt.Target, input.Attempt, reply.ID, session); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -1194,10 +1178,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answered := answeredDelivery{was: attempt.State, itemKind: graphstore.KindComment, itemID: comment.ID}
-	if attempt.SessionID != nil {
-		answered.session = *attempt.SessionID
-	}
+	answered := answeredDelivery{session: session, was: attempt.State, itemKind: graphstore.KindComment, itemID: comment.ID}
 	writes := writequeue.New(tx, writequeue.Hooks{})
 	defer writes.Discard()
 	if err := writes.Queue(func(b *store.WriteBatch) error {

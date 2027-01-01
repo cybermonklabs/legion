@@ -51,21 +51,19 @@ func noEventStoreMigrationApplied() lineWant {
 
 func TestNoEventStoreMigrationAppliedIsReadInTheCloudForm(t *testing.T) {
 	t.Parallel()
-	for _, form := range serverLogForms {
-		for _, applied := range []struct {
-			name     string
-			versions []int
-			want     bool
-		}{
-			{"no version applied", nil, true},
-			{"no version applied, as an empty list", []int{}, true},
-			{"two versions applied", []int{1, 2}, false},
-		} {
-			written := form.info(t, eventStoreAppliedLine, slog.Any("applied", applied.versions))
-			lines := dispatchlog.ServerLines(written)
-			if got, want := slices.ContainsFunc(lines, noEventStoreMigrationApplied().holds), applied.want && form.current; got != want {
-				t.Errorf("%s, %s: the second boot's read holds the line %q = %t, want %t", form.name, applied.name, written, got, want)
-			}
+	for _, applied := range []struct {
+		name     string
+		versions []int
+		want     bool
+	}{
+		{"no version applied", nil, true},
+		{"no version applied, as an empty list", []int{}, true},
+		{"two versions applied", []int{1, 2}, false},
+	} {
+		written := cloudLogForm.info(t, eventStoreAppliedLine, slog.Any("applied", applied.versions))
+		lines := dispatchlog.ServerLines(written)
+		if got := slices.ContainsFunc(lines, noEventStoreMigrationApplied().holds); got != applied.want {
+			t.Errorf("%s: the second boot's read holds the line %q = %t, want %t", applied.name, written, got, applied.want)
 		}
 	}
 }

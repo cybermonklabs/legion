@@ -11,9 +11,6 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	apiMoveModel "github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 )
@@ -22,10 +19,6 @@ import (
 // names has a package of its own.
 
 type CapabilityCheckRequestForTest = capabilityCheckRequest
-
-func MergeBotGroupV2OfForTest(group mergebot.Group, viewer model.Viewer) apidelivery.MergeBotGroupV2 {
-	return apidelivery.MergeBotGroupV2Of(group, apidelivery.MergeBotSightOf(viewer, map[int]bool{}, apidelivery.MergeBotGroupPulls([]mergebot.Group{group})))
-}
 
 func ServerBroadcastResolveBudgetForTest(v *server) *time.Duration { return &v.BroadcastResolveBudget }
 

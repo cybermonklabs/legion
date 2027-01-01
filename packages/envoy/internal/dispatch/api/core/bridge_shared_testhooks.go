@@ -16,6 +16,7 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -40,7 +41,7 @@ const AdviceBoundForTest = adviceBound
 
 const AgentTokenUseForTest = agentTokenUse
 
-const SessionUseBeginForTest = sessionUseBegin
+const SessionUseBeginForTest = "begin isolation level read committed; " + sessionUseSettings
 
 type AmbiguousIDErrorForTest = ambiguousIDError
 
@@ -120,7 +121,11 @@ const AuthServiceTokenForTest = authServiceToken
 
 const AuthSharedTokenForTest = authSharedToken
 
+func AuthTimeCredentialForTest(v *AuthTime) authCredential { return v.credential }
+
 type AuthTimeForTest = AuthTime
+
+type AuthTimeKeyForTest = AuthTimeKey
 
 func AuthTimeMuForTest(v *AuthTime) *sync.Mutex { return &v.mu }
 
@@ -182,7 +187,7 @@ func CallerKindFactsRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.
 
 func CallerKindFactsRefusesUnlistedForTest(v *CallerKindFacts) bool { return v.RefusesUnlisted }
 
-type CallerKindForTest = callerKind
+type CallerKindForTest = CallerKind
 
 const CallerFenceRaiserForTest = CallerFenceRaiserForAPI
 
@@ -304,8 +309,6 @@ const CloseOutcomeClosedForTest = closeOutcomeClosed
 
 const CloseOutcomeRefusedForTest = closeOutcomeRefused
 
-var CollectDeclaredMembersForTest = collectDeclaredMembers
-
 type CommentInputForTest = CommentInput
 
 type CommentReadForTest = CommentRead
@@ -408,9 +411,7 @@ func DeliveryHubNoteViewForTest(v *deliveryHubNote) string { return v.view }
 
 func DeliveryHubNoteWhatForTest(v *deliveryHubNote) string { return v.what }
 
-func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.observe }
-
-func DeliveryHubWaitFuncForTest(v *DeliveryHub) func() { return v.Wait }
+func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.hooks.observe }
 
 func DeliveryLiveClassesListsForTest(v *deliveryLiveClasses) []string { return v.lists }
 
@@ -528,6 +529,8 @@ func FootnoteParseOfForTest(markdown, artifactID string, ranged bool) footnotePa
 }
 
 var NestedBlocksForTest = nestedBlocks
+
+var GitHubSnippetFilesInitForTest = (*GitHubSnippetFiles).init
 
 type GoingActionV2ForTest = GoingActionV2
 
@@ -765,6 +768,8 @@ const MaxJSONRequestBytesForTest = MaxJSONRequestBytes
 
 const MaxNewArtifactKeyBytesForTest = MaxNewArtifactKeyBytes
 
+const MaxNewArtifactNameBytesForTest = MaxNewArtifactNameBytes
+
 const MeaningEveryProjectForTest = meaningEveryProject
 
 const MeaningOneProjectForTest = meaningOneProject
@@ -853,7 +858,7 @@ func NewParentStatusRuleForTest(f ParentStatusRuleFieldsForTest) *ParentStatusRu
 }
 
 func NewPastAnswerForTest(f PastAnswerFieldsForTest) *PastAnswer {
-	return &PastAnswer{ResponseWriter: f.ResponseWriter, Absent: f.Absent, Cut: f.Cut, Misnamed: f.Misnamed, Route: f.Route}
+	return &PastAnswer{ResponseWriter: f.ResponseWriter, Absent: f.Absent, Cut: f.Cut, decided: f.Decided, Misnamed: f.Misnamed, Route: f.Route}
 }
 
 func NewReasoningCallerForTest(f ReasoningCallerFieldsForTest) *ReasoningCaller {
@@ -877,7 +882,7 @@ func NewRefusedRowForTest(f RefusedRowFieldsForTest) *RefusedRow {
 }
 
 func NewRelatedInputForTest(f RelatedInputFieldsForTest) *RelatedInput {
-	return &RelatedInput{ExcludeIssues: f.ExcludeIssues, KeywordsOnly: f.KeywordsOnly, Project: f.Project, Question: f.Question, record: f.Record, source: f.Source, Text: f.Text, Title: f.Title, Viewer: f.Viewer}
+	return &RelatedInput{embedding: f.Embedding, ExcludeIssues: f.ExcludeIssues, KeywordsOnly: f.KeywordsOnly, Project: f.Project, Question: f.Question, record: f.Record, source: f.Source, Text: f.Text, Title: f.Title, Viewer: f.Viewer}
 }
 
 func NewRequestKeyClaimForTest(f RequestKeyClaimFieldsForTest) *RequestKeyClaim {
@@ -905,7 +910,7 @@ func NewRuleStepForTest(f RuleStepFieldsForTest) *RuleStep {
 }
 
 func NewSearchParametersForTest(f SearchParametersFieldsForTest) *SearchParameters {
-	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who}
+	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, lists: f.Lists, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who, wideRows: f.WideRows}
 }
 
 func NewSpecFormDocumentForTest(f SpecFormDocumentFieldsForTest) *specFormDocument {
@@ -954,7 +959,9 @@ const OptionIncludeChildrenForTest = OptionIncludeChildren
 
 const OptionUnlinkChildrenForTest = OptionUnlinkChildren
 
-var OutsideProjectScopeErrorForTest = OutsideProjectScopeError
+func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
+	return OutsideProjectScopeError(TiedTo(covers))
+}
 
 func OwnerEventForTest(own Owner, eventType string, actor model.Actor, payload any) model.Event {
 	event := own.Event(actor)
@@ -1007,6 +1014,7 @@ type PastAnswerFieldsForTest struct {
 	ResponseWriter http.ResponseWriter
 	Absent         []asof.AbsentField
 	Cut            asof.Cut
+	Decided        bool
 	Misnamed       func(route string, problem string)
 	Route          string
 }
@@ -1068,6 +1076,8 @@ const ProjectPathSessionForTest = ProjectPathSessionForAPI
 const ProjectPrivacyAckPatternForTest = ProjectPrivacyAckPattern
 
 const ProjectPrivacyStatePatternForTest = ProjectPrivacyStatePattern
+
+const PullRequestIssuesSQLForTest = pullRequestIssuesSQL
 
 type QueryerForTest = Queryer
 
@@ -1137,6 +1147,7 @@ const RelatedCheckAllowanceForTest = relatedCheckAllowance
 const RelatedFoundForTest = RelatedFound
 
 type RelatedInputFieldsForTest struct {
+	Embedding     *relatedEmbedding
 	ExcludeIssues []string
 	KeywordsOnly  bool
 	Project       string
@@ -1212,8 +1223,6 @@ func RosterCacheSilenceTTLForTest(v *RosterCache) *time.Duration { return &v.Sil
 func RosterCacheTimeoutForTest(v *RosterCache) *time.Duration { return &v.timeout }
 
 func RosterCacheTtlForTest(v *RosterCache) *time.Duration { return &v.Ttl }
-
-var RouteDeclBodyLimitForTest = RouteDecl.BodyLimitForAPI
 
 type RouteDeclForTest = RouteDecl
 
@@ -1308,11 +1317,7 @@ const SearchBM25IndexForTest = searchBM25Index
 
 var SearchBM25KindIndexForTest = searchBM25KindIndex
 
-var SearchBM25KindNameIndexForTest = searchBM25KindNameIndex
-
 const SearchBM25NameIndexForTest = searchBM25NameIndex
-
-var SearchBM25NamedForTest = searchBM25Named
 
 const SearchBM25NarrowForTest = searchBM25Narrow
 
@@ -1344,6 +1349,8 @@ const SearchFusionKForTest = searchFusionK
 
 var SearchIndexedKindsForTest = SearchIndexedKinds
 
+var SearchKeyFormsForTest = searchKeyForms
+
 var SearchKeywordRankForTest = searchKeywordRank
 
 var SearchKeywordScanForTest = &searchKeywordScan
@@ -1352,7 +1359,11 @@ var SearchKindsCandidateKindsForTest = SearchKinds.candidateKinds
 
 type SearchKindsForTest = SearchKinds
 
-var SearchKindsStatementsForTest = SearchKinds.statements
+func SearchKindsStatementsForTest(kinds SearchKinds) *searchStatements {
+	return kinds.statements(searchKindLists)
+}
+
+var SearchKindsStatementsOfForTest = SearchKinds.statements
 
 const SearchMeaningFloorForTest = searchMeaningFloor
 
@@ -1366,15 +1377,24 @@ const SearchMeaningSeenParamForTest = searchMeaningSeenParam
 
 var SearchParametersBm25CountForTest = SearchParameters.bm25Count
 
-var SearchParametersBm25ReadForTest = SearchParameters.bm25Read
+func SearchParametersBm25ReadForTest(p SearchParameters, path searchBM25Path) (read string, names bool) {
+	parts := searchWordsAlone
+	if p.Engine != nil {
+		parts = p.Engine.parts()
+	}
+	return p.bm25Read(path, parts)
+}
 
 func SearchParametersBuiltinForTest(v *SearchParameters) *bool { return &v.builtin }
 
-var SearchParametersCountScanForTest = SearchParameters.countScan
+func SearchParametersCountScanForTest(parameters SearchParameters) (set, reset []string) {
+	return parameters.countScan("")
+}
 
 type SearchParametersFieldsForTest struct {
 	Author         string
 	KeywordsOnly   bool
+	Lists          searchKeywordLists
 	Kinds          SearchKinds
 	Limit          int
 	MissingIndexes store.SearchIndexSet
@@ -1391,10 +1411,15 @@ type SearchParametersFieldsForTest struct {
 	Until          *time.Time
 	Versions       *store.TextVersions
 	Viewer         model.Viewer
+	WideRows       int
 	Who            model.Actor
 }
 
 type SearchParametersForTest = SearchParameters
+
+func SearchParametersListsForTest(v *SearchParameters) *searchKeywordLists { return &v.lists }
+
+func SearchParametersWideRowsForTest(v *SearchParameters) *int { return &v.wideRows }
 
 func SearchParametersKindsForTest(v *SearchParameters) *SearchKinds { return &v.Kinds }
 
@@ -1451,6 +1476,7 @@ type ServerFieldsForTest struct {
 	DeploysRefusal         string
 	Deps                   Deps
 	Lifetime               context.Context
+	ServerQuestionsState   ServerQuestionsStateFieldsForTest
 	ServerSearchState      ServerSearchStateFieldsForTest
 	Telemetry              *telemetry.Reader
 }
@@ -1503,6 +1529,8 @@ type SpecFormResultFieldsForTest struct {
 }
 
 var SpecFormResultRefusalForTest = specFormResult.refusal
+
+func SpecFormRootsForTest(v *SpecForm) []string { return v.Roots }
 
 var SpecFormSpecFormOfForTest = SpecForm.SpecFormOf
 
@@ -1655,3 +1683,6 @@ type TaskNoticeMessageFieldsForTest struct {
 }
 
 type TaskNoticeMessageForTest = TaskNoticeMessage
+
+// Ref is the reference of the declaration the route was mounted from.
+func (r Route) Ref() RouteRef { return r.Route.Ref }

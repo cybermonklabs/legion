@@ -254,7 +254,11 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	}
 	resolved, err := goingplan.ResolveCreates(row, created)
 	if err != nil {
-		return skip(err.Error())
+		words, failed := a.planWords(request.Run, err)
+		if failed != nil {
+			return none, failed
+		}
+		return skip(words)
 	}
 	before, err := backend.Observe(ctx, row.Change())
 	if err != nil {
@@ -306,7 +310,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			return err
 		}
 		current, refused := a.authorizeCallOn(ctx, tx, request, true)
-		if refused != nil && refused.Code == apicode.AgentSignInUnavailable.FrameName() {
+		if refused.HasCode(apicode.AgentSignInUnavailable) {
 			return identity.ErrSignInUnavailable
 		}
 		if refused != nil {
@@ -380,7 +384,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if code.IsZero() {
 		code = apicode.AgentCallFailed
 	}
-	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: apirefusal.AgentBody(code, GoingAnswerMessage(answer)), ContentType: "application/json"}
+	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: apirefusal.AgentBody(code, GoingAnswerMessage(code, answer)), ContentType: "application/json"}
 	if err := a.finishGoingCall(ctx, request, landing, "failed"); err != nil {
 		return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
@@ -396,7 +400,15 @@ var goingPassingCodes = map[apicode.Code]bool{
 	apicode.RouteChanged:    true,
 }
 
-func GoingAnswerMessage(answer agentwire.CallAnswer) string {
+const heldByAnotherWords = "the issue's claim is held by someone else"
+
+func GoingAnswerMessage(code apicode.Code, answer agentwire.CallAnswer) string {
+	switch {
+	case slices.Contains(holderRefusals, code):
+		return heldByAnotherWords
+	case code == apicode.EnvoyUnavailable:
+		return goingRowRefusedWords
+	}
 	var told struct{ Error string }
 	if json.Unmarshal(answer.Body, &told) != nil || told.Error == "" {
 		return goingRowRefusedWords

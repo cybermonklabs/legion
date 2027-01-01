@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -122,7 +122,7 @@ type roleSendRig struct {
 func newRoleSendRig(t *testing.T, options ...func(*testserver.TestServerOptions)) *roleSendRig {
 	t.Helper()
 	rig := &roleSendRig{reads: newHolderReads(t), sender: &toldRoleSender{}}
-	input := testserver.TestServerOptions{EnvoyURL: rig.reads.url, EnvoyTimeout: apitest.PastAnyRun, RoleSender: rig.sender}
+	input := testserver.TestServerOptions{EnvoyURL: rig.reads.url, EnvoyTimeout: apitest.PastAnyRun, RoleSender: rig.sender, RolesAtService: true}
 	for _, option := range options {
 		option(&input)
 	}
@@ -131,6 +131,23 @@ func newRoleSendRig(t *testing.T, options ...func(*testserver.TestServerOptions)
 	rig.server = testserver.DirectServer(deps)
 	rig.issue = apitest.CreateInteractionIssue(t, rig.handler, "TEST", "A message for a role", "before").Key
 	return rig
+}
+
+// newSplitRoleSendRig is a rig whose API is served by a process that relays nothing and has no RoleSender.
+func newSplitRoleSendRig(t *testing.T) *roleSendRig {
+	t.Helper()
+	rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.RoleSender = nil })
+	relays := *api.ServerDepsForTest(rig.server)
+	relays.RoleSender = rig.sender
+	rig.server = testserver.DirectServer(relays)
+	return rig
+}
+
+func (rig *roleSendRig) exec(t *testing.T, statement string, args ...any) {
+	t.Helper()
+	if _, err := rig.database.Pool.Exec(t.Context(), statement, args...); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
 }
 
 func (rig *roleSendRig) seed(t *testing.T, kind string) listenerwire.DispatchPost {
@@ -171,6 +188,34 @@ func (rig *roleSendRig) retry(t *testing.T, post listenerwire.DispatchPost) {
 	testserver.AwaitIntentsSettled(t, rig.database, post.ID)
 }
 
+func TestEveryRoleTopicDispatchWritesSaysTheRolesProject(t *testing.T) {
+	t.Parallel()
+	rig := newRoleSendRig(t)
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		for _, named := range []struct{ role, topic string }{
+			{"legion-infra-infra-9-planner", "notifications.role.INFRA.legion-infra-infra-9-planner"},
+			{"lead-reviewer", "notifications.role._.lead-reviewer"},
+		} {
+			t.Run(kind+", "+named.role, func(t *testing.T) {
+				post := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+named.role).Post
+				rig.sender.tell(rolesend.Answer{Outcome: rolesend.Stored})
+				requireRelayed(t, rig.server, post.ID)
+				requests := rig.sender.requests()
+				if len(requests) != 1 {
+					t.Fatalf("the relay made %d sends, want 1: %+v", len(requests), requests)
+				}
+				request := requests[0]
+				if request.Envelope.Topic != named.topic {
+					t.Errorf("the relay sent the %s on %q, want %q", kind, request.Envelope.Topic, named.topic)
+				}
+				if request.Role != named.role || !slices.Equal(request.Projects, []string{"TEST"}) {
+					t.Errorf("the relay asked for role %q with projects %v, want role %q with the post's project TEST", request.Role, request.Projects, named.role)
+				}
+			})
+		}
+	}
+}
+
 func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("owed"))
@@ -192,7 +237,7 @@ func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 	listened, roles := newListenerLog(t, listener.url), &toldRoleSender{}
 	deps := (*api.ServerDepsForTest(f.Served))
 	deps.Envoy = envoy.New(listened.url, envoy.WithTimeout(apitest.PastAnyRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listened.url)))
-	deps.RoleSender = roles
+	deps.RoleSender, deps.RolesAtService = roles, true
 	relay := testserver.DirectServer(deps)
 	for _, row := range []struct {
 		name, target, addressee, state string
@@ -226,6 +271,7 @@ const (
 	unconfirmedSend = "Envoy did not confirm that it took the message for the role; the message may already have been delivered."
 	unreadSend      = "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered."
 	holderLacksMode = "session s-role-holder (Holder) does not advertise steer"
+	idIsTaken       = "Envoy already holds another message under its id (`key_taken`)"
 )
 
 func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
@@ -283,7 +329,7 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 				{"refused with too_large", held, []rolesend.Answer{refused("too_large")},
 					recordedAttempt{state: "failed", session: holder, failure: "it is too large for Envoy (`too_large`)"}, ""},
 				{"refused with key_taken", held, []rolesend.Answer{refused("key_taken")},
-					recordedAttempt{state: "failed", session: holder, failure: "Envoy already holds another message under its id (`key_taken`)"}, ""},
+					recordedAttempt{state: "failed", session: holder, failure: idIsTaken}, ""},
 				{"refused with a word that nobody knows", held, []rolesend.Answer{refused("a_later_word")},
 					recordedAttempt{state: "failed", session: holder, failure: "`a_later_word`"}, ""},
 				{"refused with a bare 400", held, []rolesend.Answer{rolesend.StatusAnswer(400)},
@@ -301,13 +347,13 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 					recordedAttempt{state: "failed", session: holder, failure: unconfirmedSend}, ""},
 
 				{"unavailable", held, []rolesend.Answer{unavailable("")},
-					recordedAttempt{state: "pending", session: holder}, "Envoy could not take it"},
+					recordedAttempt{state: "pending"}, "Envoy could not take it"},
 				{"a missing right", held, []rolesend.Answer{rolesend.StatusAnswer(403)},
-					recordedAttempt{state: "pending", session: holder}, "Envoy could not take it"},
+					recordedAttempt{state: "pending"}, "Envoy could not take it"},
 				{"refused with forbidden_caller", held, []rolesend.Answer{refused("forbidden_caller")},
-					recordedAttempt{state: "pending", session: holder}, "Envoy did not let Dispatch send to this role (`forbidden_caller`)"},
+					recordedAttempt{state: "pending"}, "Envoy did not let Dispatch send to this role (`forbidden_caller`)"},
 				{"refused with topic_not_in_project", held, []rolesend.Answer{refused("topic_not_in_project")},
-					recordedAttempt{state: "pending", session: holder}, "Envoy did not let Dispatch send to this role's project (`topic_not_in_project`)"},
+					recordedAttempt{state: "pending"}, "Envoy did not let Dispatch send to this role's project (`topic_not_in_project`)"},
 				{"maybe_stored, then unavailable", held, []rolesend.Answer{unavailable("maybe_stored"), unavailable("")},
 					recordedAttempt{state: "pending", session: holder}, unconfirmedSend},
 				{"maybe_stored, then a refusal", held, []rolesend.Answer{unavailable("maybe_stored"), refused("key_taken")},
@@ -426,6 +472,36 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 		}
 	})
 
+	t.Run("a refusal, after a try that stopped before its record", func(t *testing.T) {
+		t.Parallel()
+		rig := newRoleSendRig(t)
+		rig.reads.set(held)
+		for _, row := range []struct {
+			name, kind, want       string
+			nobody, selectedBefore bool
+		}{
+			{name: "of the listener, which had found nobody to send to", kind: listenerwire.DispatchPostComment, nobody: true, want: idIsTaken},
+			{name: "of a comment, selected before that try", kind: listenerwire.DispatchPostComment, selectedBefore: true, want: unconfirmedSend},
+			{name: "of a message, selected before that try", kind: listenerwire.DispatchPostMessage, selectedBefore: true, want: unconfirmedSend},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				post := rig.seed(t, row.kind)
+				rig.sender.tell(refused("key_taken"))
+				selected := testserver.IntentOfPost(t, rig.database, post.ID)
+				rig.exec(t, `update delivery_intents set first_tried_at = now(), last_error = case when $2 then 'no holder' end where post_id = $1`, post.ID, row.nobody)
+				if !row.selectedBefore {
+					selected = testserver.IntentOfPost(t, rig.database, post.ID)
+				}
+				if _, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), selected, nil, model.Fence{}); err != nil {
+					t.Fatalf("relay the post: %v", err)
+				}
+				if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateFailed || got.failure != row.want {
+					t.Errorf("the attempt is %s with the failure %q, want failed with %q", got.state, got.failure, row.want)
+				}
+			})
+		}
+	})
+
 	t.Run("a copy that was kept and has expired", func(t *testing.T) {
 		t.Parallel()
 		rig := newRoleSendRig(t)
@@ -513,8 +589,8 @@ func requireKeys(t *testing.T, requests []rolesend.Request, post listenerwire.Di
 			request.Role != servedRole || request.ConnectedOnly || !slices.Equal(request.Projects, []string{"TEST"}) {
 			t.Errorf("try %d was %+v, want the post %+v to the role %s alone", index+1, request, post, servedRole)
 		}
-		if kind := bus.ClassifyKeptCopy(envelope); kind != bus.KeptCopyDispatchDelivery {
-			t.Errorf("a copy of try %d that is kept is of kind %d, want %d: its end is told to Dispatch by that kind", index+1, kind, bus.KeptCopyDispatchDelivery)
+		if kind := envoybustest.ClassifyKeptCopy(envelope); kind != envoybustest.KeptCopyDispatchDelivery {
+			t.Errorf("a copy of try %d that is kept is of kind %d, want %d: its end is told to Dispatch by that kind", index+1, kind, envoybustest.KeptCopyDispatchDelivery)
 		}
 	}
 	if first := requests[0].Envelope.EventID; first == "" || first == requests[1].Envelope.EventID {

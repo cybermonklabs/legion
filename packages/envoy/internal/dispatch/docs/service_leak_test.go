@@ -7,7 +7,6 @@ import (
 	"os"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,32 +31,6 @@ var (
 	builtServicesMu sync.Mutex
 	builtServices   []builtService
 )
-
-func init() { newServiceHook = recordBuiltService }
-
-func recordBuiltService(service *Service) {
-	entry := builtService{service: weak.Make(service), test: buildingTest()}
-	builtServicesMu.Lock()
-	defer builtServicesMu.Unlock()
-	builtServices = append(builtServices, entry)
-}
-
-func buildingTest() string {
-	var pcs [64]uintptr
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
-	for {
-		frame, more := frames.Next()
-		if name := frame.Function; strings.Contains(name, "docs.Test") {
-			if cut := strings.LastIndex(name, "/"); cut >= 0 {
-				name = name[cut+1:]
-			}
-			return name
-		}
-		if !more {
-			return "an unnamed caller"
-		}
-	}
-}
 
 type liveService struct {
 	test     string
@@ -192,6 +165,11 @@ func (c leakCheck) tellWaiting(live []liveService) {
 	}
 }
 
+// The check flushes the stopped timers before each look (flushStoppedTimers): one P takes over the
+// timers of the others, which drops the stopped ones, and then clears its own, because the check has
+// just stopped more timers than a quarter of its heap. The check therefore does not show a stopped
+// timer that keeps a service in memory for hours.
+//
 //nolint:paralleltest // the check sets the whole process's GOMAXPROCS, and a case puts its timers on one processor.
 func TestTheLeakCheckFailsForAServiceThatMoreThanAStoppedTimerHolds(t *testing.T) {
 	for _, arm := range []struct {

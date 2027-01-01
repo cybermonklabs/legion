@@ -1,6 +1,13 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { type ReactNode, useCallback, useContext, useRef, useState } from "react";
+import {
+  type ComponentType,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
@@ -25,6 +32,7 @@ import { UnfurlRead } from "./Unfurl";
 import {
   ATTACH_BATCH,
   type BeforeMarkdownAttach,
+  MarkdownPortals,
   type PaintMarkdown,
   type TransformReferenceAnchors,
   useRenderedMarkdown,
@@ -248,10 +256,12 @@ type MarkdownBodyProps = {
   chips?: boolean;
   knownIssueKeys?: readonly string[];
   elementTiming?: string | undefined;
+  inheritBlockProse?: boolean;
   keepsPlace?: boolean;
   localizeAgentTimestamps?: boolean;
   markdown: string;
   namesScrollers?: boolean;
+  onCurrentRendered?: () => void;
   pictures?: "framed";
   onRendered?: () => void;
   onPaintFailed?: () => void;
@@ -269,9 +279,9 @@ type MarkdownBodyProps = {
   | {
       variant: "editor";
       editor: {
+        Boxes: ComponentType<{ children: ReactNode }>;
         className: string;
         paint: PaintMarkdown;
-        wrap: (body: ReactNode) => ReactNode;
       };
     }
   | { variant?: "block" | "inline"; editor?: never }
@@ -287,10 +297,12 @@ function PaintedBody({
   editor,
   knownIssueKeys,
   elementTiming,
+  inheritBlockProse = false,
   keepsPlace,
   localizeAgentTimestamps = false,
   markdown,
   namesScrollers = true,
+  onCurrentRendered,
   pictures,
   onRendered,
   onPaintFailed,
@@ -386,7 +398,13 @@ function PaintedBody({
       keepsPlace,
       localizeAgentTimestamps: !inline && localizeTimestamps,
       pictures: inline ? "inline" : (pictures ?? "block"),
-      onRendered: onRendered === undefined ? undefined : () => onRendered(),
+      onRendered:
+        onRendered === undefined && onCurrentRendered === undefined
+          ? undefined
+          : (current) => {
+              onRendered?.();
+              if (current) onCurrentRendered?.();
+            },
       onPaintFailed,
       ...sliceOptions,
       rawHtml: "text",
@@ -405,7 +423,11 @@ function PaintedBody({
       )
     : null;
   useNamedScrollers(blockRoot, { enabled: namesScrollers && !inline });
-  const links = <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>;
+  const links = (
+    <RecordIssue.Provider value={source?.issue}>
+      <MarkdownPortals {...portals} />
+    </RecordIssue.Provider>
+  );
 
   if (inline) {
     return (
@@ -424,7 +446,10 @@ function PaintedBody({
   }
   const block = (
     <div
-      className={editor?.className ?? `${markdownClassName} max-w-none`}
+      className={
+        editor?.className ?? (inheritBlockProse ? undefined : `${markdownClassName} max-w-none`)
+      }
+      data-ask-saved-body={inheritBlockProse ? "" : undefined}
       data-markdown-fallback={isFallback || undefined}
       data-markdown-pending={isPending || undefined}
       data-markdown-source={isSource || undefined}
@@ -437,7 +462,7 @@ function PaintedBody({
     </div>
   );
   if (editor !== undefined) {
-    return editor.wrap(block);
+    return <editor.Boxes>{block}</editor.Boxes>;
   }
   return (
     <>

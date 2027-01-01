@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Legion tells the issue's architect once when a saved task report has waited at least ten minutes for Dispatch to confirm its pull request identity. The report stays pending. The notice names the report and how to correct the pull request number or recover a missing GitHub event.
+  The daemon can send the notice after the process exits. It skips the notice if Dispatch has retired the launch or holds a standing report receipt for it.
+time: 2026-12-31T01:56:03Z
+custom:
+  Issue: report-pull-wait

@@ -753,7 +753,7 @@ start_with_only "$DISPATCH_LOG" "${dispatch_settings[@]}" -- \
 DISPATCH_PID=$started_pid
 await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_LOG" 'the address it serves on' dispatch_addr_in
 DISPATCH_URL="http://$awaited"
-await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_URL/api/v1" 'its route index answering' answered_at
+await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_URL/healthz" 'a healthy /healthz' answered_at
 echo "dev-stack: dispatch $DISPATCH_URL" >&2
 
 cat >"$METADATA_SCRIPT" <<PY

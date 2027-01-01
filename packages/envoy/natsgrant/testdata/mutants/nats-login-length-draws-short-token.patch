@@ -1,11 +1,11 @@
 # nats-login-length-draws-short-token: a token with less than two minutes left is shortened too.
 # package: ./internal/cipher/natscallout/
 # must fail: TestLoginLengthDrawsFromTimeLeft/almost-two-minutes
---- a/packages/envoy/natsgrant/natsgrant.go
-+++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -875,6 +875,3 @@
+--- a/packages/envoy/natscred/service.go
++++ b/packages/envoy/natscred/service.go
+@@ -108,6 +108,3 @@
  func ShortestCalloutLife(left time.Duration) time.Duration {
--	if left < 2*time.Minute {
+-	if left < ShortestDrawnToken {
 -		return left
 -	}
  	return left * 7 / 10

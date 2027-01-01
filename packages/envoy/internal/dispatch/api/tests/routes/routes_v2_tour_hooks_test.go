@@ -31,7 +31,7 @@ func witnessedTour(t *testing.T) *testserver.RouteTour {
 
 func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
 	t.Helper()
-	apitest.InstallDependencyWitness(t, tour.Database, apitest.WitnessTrees)
+	apitest.InstallDependencyWitness(t, tour.Database)
 	return tour
 }
 
@@ -61,7 +61,9 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, group int, steps []t
 //     request's open timer (GateReads.UntimedQuestions), so a new route's gate cannot stay out of the
 //     auth series unseen. TestEachAccessReadOfARequestIsOnItsOpenTimer judges the other access reads.
 //   - unknown-keys: each step sent again with ?zz_undeclared=1 is answered 400 QUERY_KEY_UNKNOWN,
-//     naming the key and every key the route declares, and writes nothing (R4).
+//     naming the key and every key the route declares, and writes nothing (R4). The document must
+//     list this refusal on the operation, and those of missing-objects and unauthenticated
+//     (HoldRefusalAnswer).
 //   - undeclared-members: each write step sent with a body member, or an upload's field, the
 //     route does not declare is answered the status the step names, as it is without it (R4).
 //   - missing-objects: each step whose path names a stored object, sent naming one that does not
@@ -95,7 +97,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					gates.Taken()
 					response := tour.Send(t, route, request, "")
 					visits.Add(route)
-					for sender, sql := range gates.UntimedQuestions() {
+					for sender, sql := range gates.UntimedQuestions(t, tour.Database) {
 						t.Errorf("%s asks only whether the caller may see something, on no open timer: time it (core.AuthTimeOf(ctx).Span)\n\t%.300s", sender, sql)
 					}
 					if response.Code != step.Status {
@@ -112,6 +114,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		inTourWalkGroups(t, func(t *testing.T, _ int, steps []testserver.TourStep) {
 			tour := witnessedTour(t).Walking(table)
 			testserver.EnsureRelayBeside(t, tour.Database)
+			contract := testserver.NewTourContract(t)
 			for _, step := range steps {
 				t.Run(step.NameMethod(), func(t *testing.T) {
 					route := tour.StepRoute(t, step)
@@ -134,6 +137,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 						sessionsBefore = apitest.AgentSessionRows(t, tour.Database)
 					}
 					response := tour.Serve(sending)
+					contract.HoldRefusalAnswer(t, route, response, apicode.QueryKeyUnknown)
 					refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
 					if want := testserver.DeclaredQueryKeys(route); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 						refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
@@ -200,6 +204,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		t.Parallel()
 		tour := witnessedTour(t).Walking(table)
 		steps := testserver.TourSteps()
+		contract := testserver.NewTourContract(t)
 		for _, step := range steps {
 			for _, missing := range step.Missing {
 				t.Run(step.NameMethod()+" "+missing.Param, func(t *testing.T) {
@@ -214,6 +219,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					}
 					request = missing.Naming(t, tour, route, request)
 					response := tour.Send(t, route, request, "")
+					contract.HoldRefusalAnswer(t, route, response, missing.Code)
 					if route.ProjectScopedCallers {
 						existing := maps.Clone(request.Path)
 						existing[missing.Param] = tour.Project(t)
@@ -277,6 +283,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		t.Parallel()
 		tour := witnessedTour(t).Walking(table)
 		steps := testserver.TourSteps()
+		contract := testserver.NewTourContract(t)
 		for _, step := range steps {
 			if tour.StepRoute(t, step).Caller.Kind == core.CallerNoneForTest {
 				continue
@@ -287,6 +294,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				request.As = testserver.TourCaller{}
 				response := tour.Send(t, route, request, "")
 				want := cmp.Or(step.NoCredential, apicode.NoIdentity)
+				contract.HoldRefusalAnswer(t, route, response, want)
 				if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusUnauthorized || code != want.Name() {
 					t.Fatalf("with no credential: answered %d %s, want 401 %s", response.Code, response.Body.String(), want.Name())
 				}

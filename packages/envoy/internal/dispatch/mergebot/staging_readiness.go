@@ -211,6 +211,13 @@ func (b *Bot) designGateReady(ctx context.Context, issue, repo string, number in
 	if !legion {
 		return true, nil
 	}
+	taskForm, ready, err := b.Stagings.TaskDesignReady(ctx, issue)
+	if err != nil {
+		return false, fmt.Errorf("read the design readiness of %s: %w", issue, err)
+	}
+	if taskForm {
+		return ready, nil
+	}
 	open, published, openPresent, err := b.Stagings.DesignGate(ctx, issue)
 	if err != nil {
 		return false, fmt.Errorf("read the design gate of %s: %w", issue, err)

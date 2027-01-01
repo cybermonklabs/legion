@@ -82,6 +82,8 @@ profile names. An installation on any other account gets no token.
 The deployment creates an empty secret named `GITHUB_APP_<PERSON>`, with the `type: github-app`
 and `github-owners` tags. Your access lets you set its value.
 
+On a different store, or until your client and broker both support version confirmation, omit `--confirm-version`.
+
 Set the private key only in a secret that has the `type: github-app` tag. If the secret has no
 `type` tag, a session that has a grant for it gets the stored value. That value is your private
 key. To change a secret without a type to `github-app`, do these steps in this sequence:

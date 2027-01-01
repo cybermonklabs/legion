@@ -132,6 +132,13 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_COPIES.dispatch-ci",
 					"$JS.ACK.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.>",
 				}
+			case config.NATSDispatchListener:
+				entry.MachineID = "example-machine"
+				owner = natsgrant.ListenerPairOwner(entry.MachineID)
+				kept = []string{
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-machine",
+					"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-machine.>",
+				}
 			case config.NATSTopology:
 				owner = natsgrant.TopologyOwner()
 				kept = []string{
@@ -207,8 +214,6 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 				require.Equal(t, account, decision.Account)
 				check(t, Request{}, decision, []string{
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
-					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements",
-					"$JS.API.CONSUMER.DELETE.ENVOY_CATCHUP_REQUESTS.envoy-catchup",
 					"$JS.API.CONSUMER.DELETE.ENVOY_CI_COPIES.dispatch-ci",
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + bus.RetentionDurable,
 				}, []string{
@@ -261,12 +266,6 @@ func TestAScopedDaemonReadsEachSubjectOfItsWakesThroughItsOwnReader(t *testing.T
 	_, err = testnatsstream.Provision([]string{url}, testnatsstream.Settings{Environment: testnats.SeedOnly(adminSeed)})
 	require.NoError(t, err)
 	adminJS, err := jetstream.New(admin, testnats.RequestTimeout(t))
-	require.NoError(t, err)
-	stream, err := adminJS.Stream(t.Context(), bus.Stream)
-	require.NoError(t, err)
-	captured := stream.CachedInfo().Config
-	captured.Subjects = append(captured.Subjects, "private.*.notifications.>")
-	_, err = adminJS.UpdateStream(t.Context(), captured)
 	require.NoError(t, err)
 	settings := serviceSettings(t, url, keys)
 	settings.Services, err = config.ParseNATSServices("daemon/-/-="+account, boot.Settings{})

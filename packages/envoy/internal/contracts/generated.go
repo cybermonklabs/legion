@@ -166,6 +166,11 @@ const StoreUnconfirmedCause = "The listener sent the message but could not confi
 // string the dashboard keys its retry wording on cannot drift apart.
 const KeptForwardUnconfirmedCause = "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered."
 
+// HiddenDeliveryCause is the reason of a failed delivery for a reader who may not see the agent.
+// Generated from HIDDEN_DELIVERY_CAUSE in packages/contracts so the string Dispatch writes and the
+// string the dashboard keys its retry wording on cannot drift apart.
+const HiddenDeliveryCause = "the delivery failed"
+
 // MaxBroadcastRecipients is the most sessions one broadcast sends to. Generated from
 // MAX_BROADCAST_RECIPIENTS in packages/contracts so the server's limit and the dashboard's
 // cannot drift apart.
@@ -221,10 +226,9 @@ const ProjectKeyRule = "an uppercase letter, then 1 to 9 uppercase letters or di
 // command checks a key against, so the two accept the same keys.
 const ProjectKeyPattern = "^[A-Z][A-Z0-9]{1,9}$"
 
-// SearchKindDepth is how many of its best matches each kind of content lists before
-// GET /api/v1/search merges the kinds; a kind's later matches count in the total and no offset
-// returns them. Generated from SEARCH_KIND_DEPTH in packages/contracts so the server's cut and the
-// `dispatch search` command's account of it cannot drift apart.
+// SearchKindDepth is how many of its best matches each kind of content puts into a list of
+// GET /api/v1/search that is cut by kind; a match that no list holds counts in the total and no
+// offset returns it. Generated from SEARCH_KIND_DEPTH in packages/contracts.
 const SearchKindDepth = 100
 
 // SearchTotalCap is how many items a search of the present (GET /api/v1/search) counts at most:
@@ -582,28 +586,10 @@ var DispatchEventTypes = []string{
 	"workflow.wait.declared",
 }
 
-// DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
-// search keeps versions of: an issue's title or primary document, or the body of a comment, a
-// message or an ask. Generated from the text effect each type declares in EVENT_TYPE_MEMBERS in
-// packages/contracts. The keyword fill (internal/dispatch/textversions) has a rule for each of these
-// types and for no other.
-var DispatchTextEventTypes = []string{
-	"artifact.version",
-	"ask.answered",
-	"ask.edited",
-	"ask.opened",
-	"comment.answered",
-	"comment.created",
-	"comment.deleted",
-	"comment.edited",
-	"issue.closed",
-	"issue.created",
-	"issue.updated",
-	"message.answered",
-	"message.created",
-	"message.deleted",
-	"message.edited",
-}
+// DispatchWithheldEvent is the type of the row that one issue's event list shows in place of a child event whose child its reader
+// may not see. Dispatch writes no event of this type. Generated from WITHHELD_EVENT_TYPE in packages/contracts, which Dispatch's web
+// app reads to draw no line for the row.
+const DispatchWithheldEvent = "event.withheld"
 
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
 // CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
@@ -832,8 +818,10 @@ const DocumentDeletedCloseReason = "DOC_DELETED_SINCE_OPENED"
 // It does not send that refusal for a deletion, a child count or order rule, an update that only
 // waits for a predecessor, or a value the decoder could not decode. A later refusal of a parked
 // part closes no page. No server sends the other reasons yet.
-// DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it is to close a browser
-// Dispatch cannot serve for now. No server sends that code yet.
+// DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it closes a browser whose
+// document does not fit within the process's memory limit for open documents for now, and one past
+// the process's cap on document connections, whose document may be open. Either close comes before
+// any other frame. The browser is to connect again by itself.
 // Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,
 // DOCUMENT_TOO_TANGLED_CLOSE_REASON, DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
 // DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
@@ -876,16 +864,29 @@ const DocumentNewerContentCloseReason = "DOC_NEWER_CONTENT"
 
 // DocumentAdmissionRevokedCloseCode and DocumentAdmissionRevokedCloseReason close an open writable
 // document socket whose page the live server processes no longer admit, once the message in flight
-// on it is out, an open document socket whose upgrade's Identity-Aware Proxy assertion has
-// expired, every document socket of a room whose store failed, or did not hold within the
-// delivery limit, an edit the socket was to receive, and an earlier page's socket whose document
-// was deleted since its admission. The Hocuspocus provider reconnects on the code, and the
-// reconnect is admitted again and reads the document the store holds.
+// on it is out, one that they alone held read-only once they admit its page, an open document
+// socket whose upgrade's Identity-Aware Proxy assertion has expired, every document socket of a
+// room whose store failed, or did not hold within the delivery limit, an edit the socket was to
+// receive, and an earlier page's socket whose document was deleted since its admission. The
+// Hocuspocus provider reconnects on the code, and the reconnect is admitted again and reads the
+// document the store holds.
 // Generated from DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE and DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON
 // in packages/contracts so the server's close and the dashboard's reading of it cannot drift
 // apart.
 const DocumentAdmissionRevokedCloseCode = 4412
 const DocumentAdmissionRevokedCloseReason = "DOC_ADMISSION_REVOKED"
+
+// UncountedImageAttributes are the attributes of an image that schema_creatable leaves out
+// (pmdoc.SchemaCreatable), although a build creates them: the link around a picture and its title.
+// An editor built before them drops them from its copy of a document and takes no text with them,
+// so it is judged by the document: it is read-only where one held a linked picture when its page
+// connected, and writes everywhere else. This is an exception for these two. The number guards
+// every other element, and an attribute whose loss costs text does not belong here. Generated from
+// UNCOUNTED_IMAGE_ATTRIBUTES in packages/contracts, so each server and each page count alike.
+var UncountedImageAttributes = []string{
+	"link",
+	"linkTitle",
+}
 
 // LiveSocketMaxAgeClose is the close code Dispatch ends a live socket with once the socket reaches
 // its age, a random point in [LiveSocketMinAge, LiveSocketMaxAge), or once its upgrade's
@@ -994,6 +995,11 @@ var NoRouteRetryDelaysMS = []int{1000, 2000, 4000}
 
 const NoRouteRollingReleaseMessage = "The Dispatch process that answered does not offer this action yet, because a new release of Dispatch is in progress. Try again in one minute."
 
+// UserTurnAcceptLongest is the longest a session waits for the accept of a post before the post
+// arrives as a card: the listener tries that long to record a first handling, and Dispatch waits
+// for the record no longer. Generated from USER_TURN_ACCEPT_TIMEOUT_MS in packages/contracts.
+const UserTurnAcceptLongest = 18750 * time.Millisecond
+
 // CheckStatesUnsettled is the code of the 503 a test handoff answers, in a release whose test
 // handoff waits for its issue's check states, when the check states its issue's results changed
 // are not all published within its wait: nothing is recorded. The keyed layer stores it under the
@@ -1001,6 +1007,14 @@ const NoRouteRollingReleaseMessage = "The Dispatch process that answered does no
 // handoff after a later settle. Generated from CHECK_STATES_UNSETTLED in packages/contracts so the
 // server's code and the clients' reading of it cannot drift apart.
 const CheckStatesUnsettled = "CHECK_STATES_UNSETTLED"
+
+// Close refusal codes shared by Dispatch and its clients.
+const (
+	IssueChecksChanged     = "ISSUE_CHECKS_CHANGED"
+	IssueChecksNotPassing  = "ISSUE_CHECKS_NOT_PASSING"
+	IssueChecksUnreadable  = "ISSUE_CHECKS_UNREADABLE"
+	IssueCloseBasisChanged = "ISSUE_CLOSE_BASIS_CHANGED"
+)
 
 // IdempotencyKeyTTL is how long Dispatch keeps a key's answer, and IdempotencyLease how long a
 // key's first request holds it before a repeat may run it again. Generated from
@@ -1056,11 +1070,12 @@ const DispatchAsOfFilledThroughHeader = "Dispatch-As-Of-Filled-Through"
 // HistoryIdentityRule is the rule every projection-only identity of a stored version's block
 // follows, and the text that opens one; HistoryBlockIDPrefix opens the block id the rule chooses
 // for a block its version saved no id for, its path following; HistoryProjectionIDPattern is one
-// whole projection-only identity. docs.BuildLegacySourceView builds every such identity from the
-// first two, and no store address of a block matches the third. Generated from
-// HISTORY_IDENTITY_RULE, HISTORY_BLOCK_ID_PREFIX and HISTORY_PROJECTION_ID_PATTERN in
-// packages/contracts, whose schema of the issue tree at a stored version reads them, so the
-// identities the server builds and the ones a client reads are spelled once.
+// whole projection-only identity. docs.BuildLegacySourceView, which only a build with the tag
+// testhooks holds, builds every such identity from the first two, and no store address of a block
+// matches the third. Generated from HISTORY_IDENTITY_RULE, HISTORY_BLOCK_ID_PREFIX and
+// HISTORY_PROJECTION_ID_PATTERN in packages/contracts, whose schema of the issue tree at a stored
+// version reads them, so the identities that function builds and the ones a client reads are
+// spelled once.
 const HistoryIdentityRule = "history:v1"
 const HistoryBlockIDPrefix = "history-v1-p"
 const HistoryProjectionIDPattern = "^history:v1:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9][0-9]*:p(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*))*$"
@@ -1106,12 +1121,6 @@ const (
 // that arrangement, so the pane's refresh and the listener's window cannot drift apart.
 const SessionHeartbeat = 90000 * time.Millisecond
 const SessionLiveWindow = 300000 * time.Millisecond
-
-// SessionClaimStale is the claim-staleness duration the Legion daemon reads through
-// sessiontiming.ClaimStale for noticeReholdDelays to time its last re-hold of a notice. Listener
-// freshness uses the session registry's live/gone windows instead. Generated from
-// SESSION_CLAIM_STALE_MS in packages/contracts.
-const SessionClaimStale = 300000 * time.Millisecond
 
 // ListenerCallTimeout is how long one attempt of an envoy-client call waits for the listener,
 // ListenerCallRetryDelay the longest wait before the next attempt, which the client draws
@@ -1275,6 +1284,12 @@ func RoleTopic(token string) string {
 	return "notifications.role." + token
 }
 
+// KeptRoleSubject names the lane where a role's messages wait until the role has a holder. The role
+// keeps its spelling, as RoleTopic writes it.
+func KeptRoleSubject(role string) string {
+	return "notifications.envoy.kept.role." + role
+}
+
 func LegionWakeSubject(token string) string {
 	return "notifications.legion." + token + ".wake"
 }
@@ -1314,6 +1329,22 @@ func GithubRepositoryPrefix(owner, repo string) string {
 
 func GithubSubject(owner string, repo string, kind string) string {
 	return GithubRepositoryPrefix(owner, repo) + "." + kind
+}
+
+// GithubCIKind is the kind token, after a repository, under which every CI subject of GitHub's lane
+// sits: notifications.github.<owner>.<repo>.ci.>. The copy GitHub's lane carries of a CI delivery
+// (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
+// check_run and check_suite are named by it in githubEventKinds too, and the listener publishes no
+// other envelope of either: a pull request's CI folds into the CI store, and a finished Actions job
+// is also published as job.<run_id>.completed.
+const GithubCIKind = "ci"
+
+// GithubCIRepair is the last token of GithubCIRepairSubject.
+const GithubCIRepair = "repair"
+
+// GithubCIRepairSubject names the lane of the repair messages of one repository's CI events.
+func GithubCIRepairSubject(owner, repo string) string {
+	return "notifications.github." + SanitizeSubjectSegment(owner) + "." + SanitizeSubjectSegment(repo) + ".ci.repair"
 }
 
 func SlackSubject(team string, channel string, kind string) string {

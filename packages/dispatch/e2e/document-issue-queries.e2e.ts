@@ -12,6 +12,7 @@ import {
 import { openDocument, seedIssueArtifact, spec } from "./document-pages";
 import { documentEditor } from "./editor";
 import { listOf, pickFromList } from "./filters";
+import { openView, viewPanel } from "./issue-views";
 import { sql } from "./psql";
 import { setNextIssueNumber } from "./seed";
 import { expect, type Locator, test } from "./test";
@@ -270,15 +271,15 @@ test("Verification keeps issue list page two after switching from Spec", async (
 
   await page.setViewportSize({ width: 1440, height: 1000 });
   await openDocument(page, document, "Issue query checks");
-  const specPanel = page.getByRole("tabpanel", { name: "Spec", exact: true });
+  const specPanel = viewPanel(page, "Spec");
   const specTable = specPanel.getByRole("table", { name: firstList });
   const specPager = specPanel.getByTestId("list1-pager");
   await expectKeys(specTable, [first.key]);
   await expect(specPager).toContainText("Page 1 of 1");
 
-  await page.getByRole("tab", { name: "Verification", exact: true }).click();
+  await openView(page, "Verification");
   await expect(page).toHaveURL(verification.path);
-  const verificationPanel = page.getByRole("tabpanel", { name: "Verification", exact: true });
+  const verificationPanel = viewPanel(page, "Verification");
   const verificationTable = verificationPanel.getByRole("table", { name: firstList });
   const verificationPager = verificationPanel.getByTestId("list1-pager");
   await expect(verificationPager).toContainText("26 of 26 issues");
@@ -298,7 +299,7 @@ test("Verification keeps issue list page two after switching from Spec", async (
     (url) => url.pathname === verification.path && url.searchParams.get("list1.page") === "2"
   );
 
-  await page.getByRole("tab", { name: "Spec", exact: true }).click();
+  await openView(page, "Spec");
   await expect(page).toHaveURL(document.path);
   await expectKeys(specTable, [first.key]);
   await expect(specPager).toContainText("Page 1 of 1");
@@ -324,7 +325,7 @@ test("returning to Spec restores the reader's place among issue lists", async ({
   );
   await page.setViewportSize({ width: 1440, height: 640 });
   await openDocument(page, document, heading);
-  const specPanel = page.getByRole("tabpanel", { name: "Spec", exact: true });
+  const specPanel = viewPanel(page, "Spec");
   const tables = specPanel.getByRole("table", { name: "Issues: Label scroll-check table" });
   await expect(tables).toHaveCount(8);
   const target = tables.nth(5);
@@ -338,9 +339,7 @@ test("returning to Spec restores the reader's place among issue lists", async ({
   await page.keyboard.press("k");
   await expect(page).toHaveURL(verification.path);
   await expect(
-    page
-      .getByRole("tabpanel", { name: "Verification", exact: true })
-      .getByText("A short Verification document", { exact: true })
+    viewPanel(page, "Verification").getByText("A short Verification document", { exact: true })
   ).toBeVisible();
   await page.keyboard.press("t");
   await page.keyboard.press("s");
@@ -375,10 +374,10 @@ test("browser Back closes the issue list popup and keeps the destination address
   await openDocument(page, document, heading);
   const specTable = page.getByRole("table", { name: "Issues: Label popup-check table" });
   await expectKeys(specTable, [issue.key]);
-  await page.getByRole("tab", { name: "Verification", exact: true }).click();
+  await openView(page, "Verification");
   await expect(page).toHaveURL(verification.path);
   const destination = page.url();
-  await page.getByRole("tab", { name: "Spec", exact: true }).click();
+  await openView(page, "Spec");
   await expect(page).toHaveURL(document.path);
   const trigger = page.getByTestId("list1-pager").getByRole("button", { name: /Rows per page/ });
   await trigger.click();
@@ -389,9 +388,7 @@ test("browser Back closes the issue list popup and keeps the destination address
   const popover = page.locator(`[id="${popoverId}"]`);
   await page.goBack();
   await expect(page).toHaveURL(destination);
-  await expect(page.getByRole("tabpanel", { name: "Verification", exact: true })).toContainText(
-    "Back to Verification"
-  );
+  await expect(viewPanel(page, "Verification")).toContainText("Back to Verification");
   const visibleAfterBack = await popover.isVisible();
   if (visibleAfterBack) {
     await popover.getByRole("option", { name: "25 per page", exact: true }).click();
@@ -434,7 +431,7 @@ test("returning to Spec restores scroll after an access change clears issue list
   }
   await page.setViewportSize({ width: 1440, height: 640 });
   await openDocument(page, specDocument, heading);
-  const panel = page.getByRole("tabpanel", { name: "Spec", exact: true });
+  const panel = viewPanel(page, "Spec");
   const tables = panel.getByRole("table", { name: `Issues: Label ${label} table` });
   await expect(tables).toHaveCount(8);
   const target = tables.nth(6);

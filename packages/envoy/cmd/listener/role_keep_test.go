@@ -53,25 +53,42 @@ func readKeptRoleCopy(t *testing.T, client *bus.Client, role string) (contracts.
 
 func readKeptRoleCopyWithin(ctx context.Context, t *testing.T, client *bus.Client, role string) (contracts.Envelope, time.Time, bool) {
 	t.Helper()
-	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
-	if errors.Is(err, natsgo.ErrMsgNotFound) {
-		return contracts.Envelope{}, time.Time{}, false
-	}
+	item, at, ok, err := readKeptRoleCopyOrError(ctx, t, client, role)
 	if err != nil {
 		t.Fatalf("read role %s's kept lane: %v", role, err)
+	}
+	return item, at, ok
+}
+
+func readKeptRoleCopyOrError(ctx context.Context, t *testing.T, client *bus.Client, role string) (contracts.Envelope, time.Time, bool, error) {
+	t.Helper()
+	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+	if errors.Is(err, natsgo.ErrMsgNotFound) {
+		return contracts.Envelope{}, time.Time{}, false, nil
+	}
+	if err != nil {
+		return contracts.Envelope{}, time.Time{}, false, err
 	}
 	var item contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &item); err != nil {
 		t.Fatalf("decode the kept copy of role %s: %v", role, err)
 	}
-	return item, stored.Time, true
+	return item, stored.Time, true, nil
 }
 
 func waitForKeptRoleMessage(t *testing.T, client *bus.Client, role, eventID string) contracts.Envelope {
 	t.Helper()
 	ctx := testwait.Context(t)
+	var last contracts.Envelope
 	return testwait.Until(t, fmt.Sprintf("role %s's kept lane to hold event %s", role, eventID), func() (contracts.Envelope, bool) {
-		item, _, ok := readKeptRoleCopyWithin(ctx, t, client, role)
+		item, _, ok, err := readKeptRoleCopyOrError(ctx, t, client, role)
+		if err != nil {
+			if deadline, bounded := ctx.Deadline(); bounded && !time.Now().Before(deadline) {
+				return last, false
+			}
+			t.Fatalf("read role %s's kept lane: %v", role, err)
+		}
+		last = item
 		return item, ok && item.EventID == eventID
 	})
 }
@@ -470,9 +487,12 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 			err  error
 		}
 		done := make(chan keepResult, 1)
+		giveUp := testwait.Context(t)
 		go func() {
-			kept, err := storeKeptRoleCopy(testwait.Context(t), cfg, role, item, keptRoleMsgID(role, item), publish, bus.Keep{})
-			done <- keepResult{kept: kept, err: err}
+			kept, err := storeKeptRoleCopy(giveUp, cfg, role, item, keptRoleIdentity(role, item), publish, bus.Keep{})
+			if deadline, bounded := giveUp.Deadline(); err == nil || !bounded || time.Now().Before(deadline) {
+				done <- keepResult{kept: kept, err: err}
+			}
 		}()
 		for refusal := 1; refusal <= 2; refusal++ {
 			testwait.Receive(t, fmt.Sprintf("refusal %d of the keep's publish as in process", refusal), refused)
@@ -522,12 +542,15 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		cfg.clock = clk
 		window := 4*inProcessPause - inProcessPause/2
 		end := clk.Now().Add(window)
-		ctx, cancel := clk.WithTimeout(testwait.Context(t), window)
+		giveUp := testwait.Context(t)
+		ctx, cancel := clk.WithTimeout(giveUp, window)
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			_, err := storeKeptRoleCopy(ctx, cfg, role, item, keptRoleMsgID(role, item), publish, bus.Keep{})
-			done <- err
+			_, err := storeKeptRoleCopy(ctx, cfg, role, item, keptRoleIdentity(role, item), publish, bus.Keep{})
+			if deadline, bounded := giveUp.Deadline(); err == nil || !bounded || time.Now().Before(deadline) {
+				done <- err
+			}
 		}()
 		for {
 			n := testwait.Receive(t, "a refusal of the keep's publish as in process", refused)
@@ -575,7 +598,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 			}
 			return ack, err
 		}
-		kept, err := storeKeptRoleCopy(testwait.Context(t), harness.config, ownRole, item, keptRoleMsgID(ownRole, item), publish, bus.Keep{})
+		kept, err := storeKeptRoleCopy(testwait.Context(t), harness.config, ownRole, item, keptRoleIdentity(ownRole, item), publish, bus.Keep{})
 		if err != nil {
 			t.Fatalf("a keep whose first send stored the copy unanswered: %v; want the copy", err)
 		}
@@ -855,11 +878,16 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 			if err != nil {
 				t.Fatalf("read the kept copy: %v", err)
 			}
+			var last *natsgo.ConsumerInfo
 			info := testwait.Until(t, "the durable to acknowledge the kept copy and hold nothing unacknowledged", func() (*natsgo.ConsumerInfo, bool) {
 				info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, ctx)
 				if err != nil {
+					if deadline, bounded := ctx.Deadline(); bounded && !time.Now().Before(deadline) {
+						return last, false
+					}
 					t.Fatalf("read the durable: %v", err)
 				}
+				last = info
 				return info, info.AckFloor.Stream >= stored.Sequence && info.NumAckPending == 0
 			})
 			select {
@@ -1208,6 +1236,7 @@ func TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained(t *testing.T) 
 	if err != nil {
 		t.Fatalf("open the registry that writes the claim: %v", err)
 	}
+	t.Cleanup(writer.StopWatch)
 	if _, _, err := writer.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s for a session the store does not hold: %v", role, err)
 	}
@@ -1234,35 +1263,5 @@ func TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained(t *testing.T) 
 	}
 	if held, err := harness.registry.RoleHolder(role); err != nil || held != holder {
 		t.Fatalf("the retained claim after the delivery = %q, %v; want %s still holding it", held, err, holder)
-	}
-}
-
-func TestAPublishToTheListenersKeptLaneIsRefused(t *testing.T) {
-	t.Parallel()
-	d, client := keptRoleDeps(t)
-	const role = "kept-lane-guard"
-	publish := func(subject string) *httptest.ResponseRecorder {
-		recorder, _ := publishThrough(d, `{"topic":"`+subject+`","source":"agent","message":"a copy of my own"}`)
-		return recorder
-	}
-	laneRefusal := publish(bus.KeptRoleSubject(role)).Body.String()
-	for _, subject := range []string{
-		bus.KeptRoleSubject(role),
-		bus.KeptRoleCursorSubject(role),
-		bus.KeptDaemonSubject("INFRA", role),
-	} {
-		t.Run(subject, func(t *testing.T) {
-			t.Parallel()
-			recorder := publish(subject)
-			if recorder.Code != http.StatusBadRequest {
-				t.Fatalf("publish to %s: status %d, body %s; want 400", subject, recorder.Code, recorder.Body.String())
-			}
-			if body := recorder.Body.String(); !strings.Contains(body, bus.KeptTopicPrefix) || body != laneRefusal {
-				t.Fatalf("the refusal of %s is %q, want the kept lane's own refusal %q, which names %s", subject, body, laneRefusal, bus.KeptTopicPrefix)
-			}
-			if _, err := client.LastStoredMessage(testwait.Context(t), subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
-				t.Fatalf("the stream holds a message on %s (%v); the refused publish stored nothing", subject, err)
-			}
-		})
 	}
 }

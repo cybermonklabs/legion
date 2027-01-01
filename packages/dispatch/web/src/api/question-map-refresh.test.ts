@@ -178,3 +178,23 @@ test("a group's write invalidates cached question maps and leaves unrelated read
     client.clear();
   }
 });
+
+// If this test fails because it is brittle, delete it.
+test("a group's write rereads question maps, navigation, Finished, and Steps", () => {
+  expect(QUESTION_MAP_RULES["access_group.changed"]).toBe("access");
+  const written = eventOf(
+    "access_group.changed",
+    { change: "updated", name: "crew" },
+    { issue: null }
+  );
+  const everyMap = [{ exact: false, queryKey: ["references", "questions"], tested: false }];
+  expect(questionMapTargets(written).map(shapeOf)).toEqual(everyMap);
+  const targets = eventRefreshTargets(written, "alice");
+  expect(targets.map(shapeOf)).toEqual(
+    expect.arrayContaining([...everyMap, { exact: false, queryKey: ["projects"], tested: false }])
+  );
+  expect(targets.find(({ queryKey }) => queryKey[0] === "project-plans")?.discardData).toBe(true);
+  const steps = targets.find(({ queryKey, discardData }) => queryKey[0] === "issue" && discardData);
+  expect(steps?.matchesKey?.(["issue", "CORE-1", "steps"])).toBe(true);
+  expect(steps?.matchesKey?.(["issue", "CORE-1"])).toBe(false);
+});

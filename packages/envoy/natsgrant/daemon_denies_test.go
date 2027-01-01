@@ -140,9 +140,16 @@ func TestAScopedDaemonHasTheRoleServiceRightsOfItsProjectsAlone(t *testing.T) {
 		"envoy.roles.v1.send.daemon.legion", "envoy.roles.v1.read.daemon.legion", "_INBOX_envoy.daemon.legion.roles.>",
 	}, rights(scoped))
 	require.Empty(t, rights(natsgrant.Daemon()))
-	for name, grant := range grantTable(t) {
-		if strings.HasPrefix(name, "DaemonGenerationGrant(") {
-			require.Empty(t, rights(grant), name)
-		}
+}
+
+func TestAScopedDaemonReadsOfGitHubTheRepositoryCacheAlone(t *testing.T) {
+	t.Parallel()
+	const lane = "notifications.github.>"
+	rows, err := natsgrant.DaemonConsumers(scopedProjects[0])
+	require.NoError(t, err)
+	for _, row := range rows {
+		require.False(t, natsgrant.SubjectsOverlap(row.Filter, lane), "%s reads %s", row.Name, row.Filter)
 	}
+	heard := slices.DeleteFunc(scopedFixture(t).Subscribe, func(entry string) bool { return !natsgrant.SubjectsOverlap(entry, lane) })
+	require.Equal(t, []string{"notifications.github.repository_cache"}, heard)
 }

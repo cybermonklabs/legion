@@ -41,6 +41,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"claim is in, read from the Envoy listener, each null where there is none; where the listener did not " +
 			"answer, a route's route_status is unknown with route_status_reason unreachable or refilling, a session " +
 			"holder's holder_state is unknown, and route_holder, last_seen and takeable_at are null; " +
+			"a route whose holder the caller may not see reads no_holder, and where they may not see the session that " +
+			"holds the claim, last_seen is null, holder_state is gone and takeable_at is now if the claim can be taken " +
+			"now, and else holder_state is unknown; " +
 			"referenced_by_count, how many references to it stand; pull_request, one pull request that Dispatch " +
 			"attributes to it, as {repo, number, state, url}: the open one with the highest number, else the one that " +
 			"merged last, else the closed one with the highest number, left out when it has none (GET " +
@@ -54,7 +57,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"its Legion state from what the Legion intake recorded of the daemon of its project, the body a " +
 			"/ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion " +
 			"daemon, state is null where the daemon does not record the issue, waiting_on in the shape GET " +
-			"/api/v1/issues/{key}/legion answers it, read is the newest read of the daemon " +
+			"/api/v1/issues/{key}/legion answers it, read is the newest read of the daemon, " +
+			"for a caller who does not see every project the newest one about projects they see, " +
 			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
 			"run, and grows with each write of a run that stores something new. A project that names no daemon is not " +
 			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
@@ -84,9 +88,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"before any issue lookup. A server that predates exclude names that key in the refusal.",
 		Handler:  (&server{Server: s}).getIssueV2,
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
-		Query:       apiissues.IssueReadV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		Query:    apiissues.IssueReadV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal},
 	}
 })

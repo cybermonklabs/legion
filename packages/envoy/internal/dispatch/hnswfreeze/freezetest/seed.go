@@ -137,6 +137,19 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 		probes["boot_cursors_empty"], probes["refs_and_search_queues_empty"], probes["current_display_tree_done"] = cursors, queues, tree
 		probes["display_tree_version"] = pmdoc.DisplayTreeVersionNow()
 		ready = ready && cursors && queues && tree
+		var hasMembershipRepair bool
+		if err := h.DB.Pool.QueryRow(ctx, `select to_regclass('public.embedding_window_membership_repair') is not null`).Scan(&hasMembershipRepair); err != nil {
+			return identity, err
+		}
+		if hasMembershipRepair {
+			var repaired bool
+			if err := h.DB.Pool.QueryRow(ctx, `select exists (
+				select from embedding_window_membership_repair where id and completed_at is not null)`).Scan(&repaired); err != nil {
+				return identity, err
+			}
+			probes["window_membership_repaired"] = repaired
+			ready = ready && repaired
+		}
 		var documentsEmpty, blockGrammarEmpty, refsGrammarEmpty, itemBlocksEmpty, settlementsEmpty bool
 		if err := h.DB.Pool.QueryRow(ctx, `select
 			not exists(`+refs.OwedBlockIndexDebts+`),

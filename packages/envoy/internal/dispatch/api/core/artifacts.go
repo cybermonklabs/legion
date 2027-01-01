@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -35,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -49,7 +51,8 @@ import (
 const (
 	maxArtifactBlobSize      = files.MaxObjectSize
 	MaxDocumentMarkdownBytes = pmdoc.MaxDocumentBytes // A Markdown document, and what a write may grow one to (docs' refuseGrowth); maxJSONRequestBytes bounds an issue's spec and every edit the same way (LEGION-465).
-	MaxNewArtifactKeyBytes   = 2692
+	MaxNewArtifactKeyBytes   = 512
+	MaxNewArtifactNameBytes  = 2692
 )
 
 func IncludeDeletedQuery(w http.ResponseWriter, r *http.Request) (includeDeleted, ok bool) {
@@ -116,8 +119,7 @@ func (target ArtifactTarget) AtSlug(slug string) (where string, args []any) {
 }
 
 type JsonArtifactUpload struct {
-	Name         string                  `json:"name" required:"true"`
-	Content      *string                 `json:"content"`
+	documents.ArtifactUpload
 	Primary      json.RawMessage         `json:"primary"`
 	Summary      string                  `json:"summary"`
 	Actor        *model.Actor            `json:"actor"`
@@ -593,7 +595,7 @@ func (s *Server) storeArtifact(
 	answer uploadAnswer,
 ) {
 	if target.IssueKey != nil {
-		if err := s.refuseOwnerBeforeResolving(r.Context(), IssueOwner(*target.IssueKey), RefusedWhenClosed); err != nil {
+		if err := s.refuseOwnerBeforeLocking(r.Context(), IssueOwner(*target.IssueKey), RefusedWhenClosed); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -618,6 +620,11 @@ func (s *Server) storeArtifact(
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		if destination, err = s.lockUploadDestination(ctx, tx, target, input, kind, newDocument); err != nil || kind != "doc" {
 			return err
+		}
+		if !destination.created {
+			if err := ClaimDocument(tx, destination.artifact); err != nil {
+				return err
+			}
 		}
 		return s.RequirePlanDocumentWrite(r, tx, destination.uploaded(target, kind), actor)
 	})
@@ -786,6 +793,7 @@ func (s *Server) storeArtifact(
 			r.Context(), tx, RouteName(r.Context()), *target.IssueKey, actor, adviceAsks{}, *destination.issueStatus, "", false,
 		)
 	}
+	s.PublishFirst(r.Context(), ledger, published...)
 	var responsePayload any
 	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		responsePayload, err = answer(ctx, tx, artifact, version)
@@ -810,7 +818,6 @@ func (s *Server) storeArtifact(
 	if kind == "doc" {
 		s.Deps.Docs.ScheduleSettlement(artifact.ID)
 	}
-	s.Publish(r.Context(), AppendedEvents(published...)...)
 	var blocks *displaymodel.DocumentBlocks
 	if kind == "doc" {
 		blocks = documentBlocksFor(documentReadBack, documentMarkdown)
@@ -1074,15 +1081,15 @@ func readsAsks(r *http.Request) bool {
 }
 
 func (s *Server) artifactTextBody(r *http.Request, artifactID string, withBlocks bool) (ArtifactText, error) {
-	return s.documentText(r.Context(), artifactID, withBlocks, !readsAsks(r))
+	return s.documentText(r.Context(), artifactID, "", withBlocks, !readsAsks(r))
 }
 
-func (s *Server) documentText(ctx context.Context, artifactID string, withBlocks, kept bool) (ArtifactText, error) {
+func (s *Server) documentText(ctx context.Context, artifactID, place string, withBlocks, kept bool) (ArtifactText, error) {
 	var text docs.AskedText
 	var blocks *[]model.ArtifactBlock
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		var err error
-		if text, blocks, err = s.artifactTextAtTheCut(ctx, artifactID, withBlocks, kept); err != nil {
+		if text, blocks, err = s.artifactTextAtTheCut(ctx, artifactID, place, withBlocks, kept); err != nil {
 			return ArtifactText{}, err
 		}
 	} else {
@@ -1124,11 +1131,11 @@ func answeredText(text docs.AskedText, blocks *[]model.ArtifactBlock, version *i
 	}
 }
 
-func (s *Server) documentTexts(ctx context.Context, artifactIDs []string, withBlocks, kept bool) ([]ArtifactText, error) {
+func (s *Server) documentTexts(ctx context.Context, artifactIDs, places []string, withBlocks, kept bool) ([]ArtifactText, error) {
 	if _, atCut := asof.CutFrom(ctx); atCut || len(artifactIDs) == 1 {
 		texts := make([]ArtifactText, len(artifactIDs))
 		for index, artifactID := range artifactIDs {
-			text, err := s.documentText(ctx, artifactID, withBlocks, kept)
+			text, err := s.documentText(ctx, artifactID, places[index], withBlocks, kept)
 			if err != nil {
 				return nil, err
 			}
@@ -1180,7 +1187,7 @@ func (s *Server) describedTexts(ctx context.Context, artifactIDs []string, texts
 			return err
 		})
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1221,16 +1228,7 @@ func (s *Server) GetArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
-	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		blocks, err := s.artifactBlocksAtTheCut(r.Context(), artifact.ID)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		WriteJSON(w, http.StatusOK, blocks)
-		return
-	}
-	blocks, err := s.documentBlocks(r.Context(), artifact.ID)
+	blocks, err := s.documentBlocks(r.Context(), artifact.ID, "")
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1238,7 +1236,10 @@ func (s *Server) GetArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, blocks)
 }
 
-func (s *Server) documentBlocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
+func (s *Server) documentBlocks(ctx context.Context, artifactID, place string) ([]model.ArtifactBlock, error) {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return s.artifactBlocksAtTheCut(ctx, artifactID, place)
+	}
 	blocks, err := s.Deps.Docs.Blocks(ctx, artifactID)
 	if err != nil {
 		return nil, err
@@ -1384,7 +1385,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	var q Queryer = pool
 	if artifact.Kind == "doc" && options.Blocks && options.TaskIdentities && !options.Download && number > 1 {
 		var err error
-		snapshot, err = pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		snapshot, err = pool.Snapshot(ctx)
 		if err != nil {
 			refuse(err)
 			return
@@ -1415,6 +1416,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 				}
 				w.Header().Set("ETag", tag)
 			}
+			httpanswer.Declare(w, httpanswer.Download)
 			w.Header().Set("Content-Type", answerType)
 			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
 			w.Header().Set("Cache-Control", TaggedAnswerCacheControl)
@@ -1728,6 +1730,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	}
 	s.PauseContentWrite(r.Context(), artifact.ID)
 	onLine := accesslog.StartEdit(r.Context())
+	onLine.AskOperations(len(input.Ops))
 	eventOwner := OwnerForArtifact(artifact)
 	begin := s.BeginInTurn
 	if len(input.Ops) != 0 || input.Precondition != nil {
@@ -1824,6 +1827,10 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 			r.Context(), tx, ledger, RouteName(r.Context()), artifactIssueKey(artifact), artifact.ID,
 		)
 	}
+	var reverting []displaymodel.AdviceAsk
+	if actor.Kind == "session" && edit.RewordsAsks() {
+		reverting = s.answeredAsksRevertingAdvice(r.Context(), tx, RouteName(r.Context()), artifactIssueKey(artifact), artifact.ID, edit)
+	}
 	var advice *displaymodel.WriteAdvice
 	if artifact.IssueKey != nil && status != nil {
 		advice = s.WriteAdvice(
@@ -1858,6 +1865,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 			return mutation.Keep(ctx, tx, nil, http.StatusOK)
 		}
 	}
+	s.PublishFirst(r.Context(), ledger, published...)
 	if err := ledger.CommitReading(r.Context(), keep); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1866,12 +1874,12 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	if edit.Applied > 0 {
 		s.Deps.Docs.ScheduleSettlement(artifact.ID)
 	}
-	s.Publish(r.Context(), AppendedEvents(published...)...)
 	responsePayload.LostOps = lostOps(ledger, artifact.ID)
 	blocks := &displaymodel.EditBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
 		DecisionBlockChecks: s.DecisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, committed,
 			func(ctx context.Context) (model.Viewer, error) { return s.CallerViewer(r.WithContext(ctx)) }),
+		AnsweredAsksReverting: reverting,
 	}
 	if artifact.IssueKey == nil || advice == nil {
 		WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(responsePayload, DocumentWriteAdvice{
@@ -1896,16 +1904,9 @@ func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {
 	return refusal
 }
 
-const storedHistoryStatementTimeout = 250 * time.Millisecond
-
-const storedHistoryBytesStatement = `select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1`
-
 func (s *Server) noteStoredHistory(ctx context.Context, onLine accesslog.Edit, artifactID string) {
-	var bytes int64
-	batch := &pgx.Batch{}
-	store.QueueBoundedRead(batch, storedHistoryStatementTimeout)
-	batch.Queue(storedHistoryBytesStatement, artifactID).QueryRow(func(row pgx.Row) error { return row.Scan(&bytes) })
-	if err := s.Deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+	bytes, err := s.Deps.Docs.StoredHistoryBytes(ctx, s.Deps.Store.Pool, artifactID)
+	if err != nil {
 		if ctx.Err() == nil {
 			s.Log().Warn("dispatch: read the size of an edited document's stored history for its request line", "artifact", artifactID, "error", docs.LoggedError(err))
 		}
@@ -2826,12 +2827,12 @@ func fileUnderRoleNameRefusal(target ArtifactTarget, kind, name string, found *m
 }
 
 func NewArtifactNameRefusal(name string) error {
-	if len(name) <= MaxNewArtifactKeyBytes {
+	if len(name) <= MaxNewArtifactNameBytes {
 		return nil
 	}
 	return Errorf(apicode.InvalidArtifact,
 		"artifact name is %d bytes, past the %d bytes a new artifact's name may hold; give it a shorter name",
-		len(name), MaxNewArtifactKeyBytes)
+		len(name), MaxNewArtifactNameBytes)
 }
 
 func newArtifactKeyRefusal(target ArtifactTarget, slug string) error {

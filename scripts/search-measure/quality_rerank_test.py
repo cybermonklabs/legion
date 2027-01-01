@@ -18,7 +18,7 @@ import quality_score
 from quality_run import read_saved_run, write_saved_run
 from quality_run_test import SearchHandler
 from quality_set import read_set
-from quality_set_test import ISSUE, ITEM, agent, data, header, held_out
+from quality_set_test import ISSUE, ITEM, agent, data, held_out
 
 MEASUREMENT = {"model": "synthetic-model", "deployment": "synthetic-deployment", "timeout_ms": 60000}
 

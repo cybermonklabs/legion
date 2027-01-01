@@ -127,7 +127,7 @@ var (
 	}
 	callName  = regexp.MustCompile(`^((claim|read|catchup|receipt|refuse|release|host|push) [ab]|heartbeat|end) [1-9][0-9]*$`)
 	stepNames = []string{
-		"start", "store", "gap", "lose_leases", "take", "let_go", "host_claim", "host_release", "host_hand_back", "rights",
+		"start", "store", "gap", "lose_leases", "own_name", "claims_wait", "take", "let_go", "hand_back", "other_ends", "host_claim", "host_release", "host_hand_back", "rights",
 		"break", "new_session", "stop", "take_own", "end_own", "open", "crash",
 	}
 	rightsNames = []string{"", "full", "other", "narrow"}
@@ -232,8 +232,8 @@ func (r Runs) StuckRuns() []Run {
 	return out
 }
 
-// MixedRuns is the fixed list of runs with several faults. Both libraries pick by the same rule, so
-// run i is one run in both.
+// MixedRuns is the fixed list of runs with several faults. The TypeScript player picks by the same rule from the scripts that it
+// can play, so run i is one run in both only where both play all of them.
 func (r Runs) MixedRuns() []Run {
 	var out []Run
 	for i := range r.Mixed.Runs {

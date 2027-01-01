@@ -11,6 +11,7 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { statesOf } from "../../__tests__/registry-states";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -38,6 +39,8 @@ import { eventDescription } from "./event-description";
 import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
 import { IssueHeader } from "./IssueHeader";
 import { stateForIssue } from "./pins";
+
+pressEachControlAtItsOwnPlace();
 
 const AGENT = "0123456789abcdef";
 
@@ -182,6 +185,7 @@ async function openHeader(): Promise<OpenPlace> {
     client,
     <IssueHeader
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={false}
       issue={ISSUE}
       priorityWrite={idlePriorityWrite}
@@ -458,7 +462,8 @@ async function retryInPending({ client }: OpenPlace, title = "Planner"): Promise
     .getAllByRole("listitem")
     .find((item) => item.textContent.includes(` for ${title} from `));
   if (row === undefined) throw new Error(`Pending changes has no row for ${title}`);
-  await press(within(row).getByRole("button", { name: "Retry" }));
+  const user = userEvent.setup({ delay: null });
+  await user.click(within(row).getByRole("button", { name: "Retry" }));
   pending.unmount();
 }
 
@@ -1317,7 +1322,7 @@ function keepUnsentPress({ owner, path, saved }: ListPlace): void {
     made: "saved",
     presentation: "indicator",
     pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1,
-    request: { method: "DELETE", path, underKey: true },
+    request: { method: "DELETE", path },
     sent: false,
     state: { status: "sending" },
     subject: `subscribers:${owner.issue_key ?? owner.artifact_id}`,

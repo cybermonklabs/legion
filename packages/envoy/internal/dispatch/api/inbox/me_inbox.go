@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -25,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
-	"golang.org/x/sync/errgroup"
 )
 
 type meInboxQuery struct {
@@ -166,8 +166,7 @@ func (s *Server) WriteMeInbox(w http.ResponseWriter, r *http.Request, body MeInb
 	head, tail := empty[:len(opening)], append(empty[len(opening):], '\n')
 	chunks := make([][]byte, (len(body.Items)+meInboxChunkEntries-1)/meInboxChunkEntries)
 	sums := make([][sha256.Size]byte, len(chunks))
-	var group errgroup.Group
-	group.SetLimit(runtime.GOMAXPROCS(0))
+	group, _ := duty.NewGroup(r.Context(), runtime.GOMAXPROCS(0))
 	for index := range chunks {
 		group.Go(func() error {
 			entries := body.Items[index*meInboxChunkEntries : min((index+1)*meInboxChunkEntries, len(body.Items))]
@@ -247,7 +246,7 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	var agents []displaymodel.MyReplyRow
 	threads := make([]displaymodel.MyReplyRow, len(page.Threads))
 	threadRanks := make([]*meInboxPriorityRank, len(page.Threads))
-	group, groupCtx := errgroup.WithContext(ctx)
+	group, groupCtx := duty.NewGroup(ctx, 0)
 	group.Go(func() error {
 		reads, ranks, err := s.decodeInboxAsks(groupCtx, page.Asks)
 		if err != nil {
@@ -396,7 +395,7 @@ func (s *Server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]co
 		return nil, nil, err
 	}
 	for index := range shown {
-		reads[index].Ask = core.InboxAskOf(shown[index])
+		reads[index].Ask = core.InboxAskOf(ctx, shown[index])
 	}
 	return reads, ranks, nil
 }
@@ -426,10 +425,7 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (asking.Thread,
 		}
 	}
 	blocks := map[refs.ItemKind]map[string]*model.ReplyBlock{refs.ItemAsk: {}, refs.ItemComment: {}}
-	var seesStatusProject func(string) bool
-	if core.ViewerHidesRows(ctx) {
-		seesStatusProject = core.ProjectSeen(ctx)
-	}
+	seesStatusProject := core.StatusProjectSeen(ctx)
 	for kind, records := range map[refs.ItemKind][]inbox.Record{refs.ItemAsk: row.AskBlocks, refs.ItemComment: row.CommentBlocks} {
 		for _, record := range records {
 			replyID, block, err := refs.ScanReplyBlock(record, kind, seesStatusProject)

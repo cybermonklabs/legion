@@ -92,13 +92,14 @@ func NewRewriteListener(t *testing.T, capabilities ...string) (string, *apitest.
 }
 
 type RewriteRig struct {
-	T        *testing.T
-	Handler  http.Handler
-	Database *store.Store
-	Served   *api.ServerForTest
-	Stand    *modeltest.Model
-	Listener *apitest.RewriteListener
-	Issue    string
+	T           *testing.T
+	Handler     http.Handler
+	Database    *store.Store
+	Served      *api.ServerForTest
+	EndLifetime context.CancelFunc
+	Stand       *modeltest.Model
+	Listener    *apitest.RewriteListener
+	Issue       string
 }
 
 func NewRewriteRig(t *testing.T, capabilities []string, rules ...modeltest.Rule) *RewriteRig {
@@ -134,15 +135,17 @@ func NewRewriteRigWith(t *testing.T, capabilities []string, options apitest.Rewr
 	if options.Clock == nil {
 		options.Clock = clock.Real()
 	}
+	lifetime, endLifetime := context.WithCancel(t.Context())
 	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{
 		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		EnvoyURL:      listenerURL, EnvoyTimeout: 2 * time.Second, Clock: options.Clock, Settle: options.Settle, Relay: true,
 		defineBound: options.DefineBound, Logger: options.Logger, BuildCommit: options.BuildCommit,
 		TestHooks:       options.TestHooks,
+		Lifetime:        lifetime,
 		DocsTestOptions: options.DocsTestOptions,
 		Metrics:         options.Metrics, Tracer: options.Tracer,
 	})
-	rig := &RewriteRig{T: t, Handler: handler, Database: database, Served: served, Stand: stand, Listener: listener}
+	rig := &RewriteRig{T: t, Handler: handler, Database: database, Served: served, EndLifetime: endLifetime, Stand: stand, Listener: listener}
 	rig.Issue = apitest.CreateInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
 	return rig
 }
@@ -311,7 +314,7 @@ func (rig *RewriteRig) UploadBlock(markdown string) string {
 		rig.T.Fatalf("the document with a decision block: %d %s", response.Code, response.Body.String())
 	}
 	var askID string
-	apitest.PollUntil(rig.T, 20*time.Second, "the decision block's ask", func() bool {
+	apitest.WaitUntil(rig.T, "the decision block's ask", func() bool {
 		return rig.Database.Pool.QueryRow(context.Background(), `
 			select id::text from asks where block_id is not null and issue_key = $1`, rig.Issue).Scan(&askID) == nil
 	})
@@ -426,7 +429,7 @@ func (rig *RewriteRig) BlockDocument(id string) (string, int) {
 		rig.T.Fatal(err)
 	}
 	var version int
-	apitest.PollUntil(rig.T, 20*time.Second, "a version of the decision block's document that holds the block", func() bool {
+	apitest.WaitUntil(rig.T, "a version of the decision block's document that holds the block", func() bool {
 		var markdown string
 		return rig.Database.Pool.QueryRow(context.Background(), `
 			select number, coalesce(markdown, '') from artifact_versions where artifact_id = $1::uuid order by number desc limit 1`,

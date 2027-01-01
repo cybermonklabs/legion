@@ -34,7 +34,9 @@ import {
 } from "../decision-card/change-anchor";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import {
+  type ChangeCancel,
   fieldAfterChangeError,
+  useChangeCancel,
   useChangeField,
   useChangeSend,
   writeKeptWords,
@@ -194,6 +196,7 @@ function DecisionControls({
     else drafts?.delete(decision.ref);
     if (!open && !pending) send.reset();
   };
+  const { cancel, formLeft, opener } = useChangeCancel(() => change(false));
   const lineButton = lineButtonOf(tones);
   return (
     <>
@@ -220,6 +223,7 @@ function DecisionControls({
             aria-expanded={changing}
             className={`${DECISION_BUTTON} bg-page-paper text-page-decision`}
             onClick={() => change(!changing)}
+            ref={opener}
             tabIndex={tabStops ? undefined : -1}
             type="button"
             {...ROW_ACTION_MARKS.change}
@@ -306,13 +310,14 @@ function DecisionControls({
             field.write(words);
             drafts?.set(decision.ref, words);
           }}
-          onDone={() => change(false)}
+          onDone={cancel}
           onSend={() => {
             drafts?.delete(decision.ref);
             sendChange(field.words, () => change(false));
           }}
           pending={pending}
           quote={quote}
+          ref={formLeft}
           source={source}
         />
       ) : null}
@@ -332,6 +337,7 @@ function ChangeComposer({
   onSend,
   pending,
   quote,
+  ref,
   source,
 }: {
   block: DisplayTree | undefined;
@@ -345,6 +351,7 @@ function ChangeComposer({
   onSend: () => void;
   pending: boolean;
   quote: string;
+  ref: ChangeCancel["formLeft"];
   source: TextSource | undefined;
 }): ReactNode {
   const { reads: quoteReads, text: quoted } = usePlainHeadline(block, undefined, {
@@ -367,6 +374,7 @@ function ChangeComposer({
         keepFocusOnRow(event.currentTarget);
         onSend();
       }}
+      ref={ref}
     >
       <blockquote
         className={`border-l-2 pl-2 text-xs break-words ${tones.rule} ${tones.words}`}

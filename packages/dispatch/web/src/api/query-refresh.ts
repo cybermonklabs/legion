@@ -35,7 +35,7 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
 /**
  * The one refresh scheduler: what happens to the queries an event batch names (`api/event-feed.ts`
  * asks, `api/event-refresh.ts` decides which), and to the reads an owner of a query asks for
- * (`ownQuery`). It starts at most one fetch per query each second:
+ * (`ownQuery`). An ordinary refresh never cancels a request, and it fetches one query at most once a second:
  *
  * - an inactive query is marked stale only, and fetches when something mounts it; a query an
  *   owner holds, which no enabled observer renders, fetches only when its owner reads it; a
@@ -43,8 +43,8 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  *   (`heldAfterSearchTimeout` in `api/query-client.ts`), is marked stale only, and is never
  *   fetched here, so such a search is never sent again on its own and fetches when the reader
  *   asks for it again;
- * - an ordinary refresh waits for a fetch already underway before requesting a fresh answer;
- *   a discard resets the query and its in-flight answer before scheduling a fresh read;
+ * - a query already fetching is fetched again once that fetch settles, so the answer composed
+ *   after the event is the one shown, and the response already on its way is never discarded;
  * - a query whose last fetch began less than `MIN_REFETCH_INTERVAL_MS` ago is fetched at that
  *   start plus the interval;
  * - while the page is hidden (TanStack's `focusManager`, which reads `visibilitychange`), no
@@ -67,20 +67,23 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
 export const MIN_REFETCH_INTERVAL_MS = 1_000;
 
 /**
- * Which queries a refresh reaches: every query `queryKey` matches (by prefix unless `exact`), and,
- * with `when`, only those whose answer it accepts. `when` runs against the query's data at the
+ * Which queries a refresh reaches: every query `queryKey` matches (by prefix unless `exact`),
+ * filtered by `matchesKey` before considering any response. With `when`, it reaches only those
+ * whose answer it accepts. `when` runs against the query's data at the
  * flush, and against `undefined` for a query that holds none and is not fetching (an error, a
  * query never fetched); the query itself is beside it, for a test on the answer rather than the
  * body, such as a 404 a later event cannot change (`answeredNotFound`). For a query with a fetch
  * out - a first load or a refetch - it runs on the response that lands, not on the data that
  * response replaces, which is then fetched again if `when` accepts it; a body composed after the
- * event is not.
+ * event is not. With `discardData`, a query it reaches drops its data and any fetch out before it
+ * fetches again, so no answer read before the refresh is shown.
  */
 export interface RefreshTarget {
   readonly queryKey: QueryKey;
   readonly exact?: boolean;
-  readonly discard?: boolean;
+  readonly matchesKey?: (key: QueryKey) => boolean;
   readonly when?: RefreshCheck;
+  readonly discardData?: true;
 }
 
 /** A test of one query's answer (`RefreshTarget.when`): its data, the query, and the client the
@@ -180,6 +183,15 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       state.settled.set(hash, Date.now());
     }
     if (action.type === "error") {
+      // A refused refetch must not leave the answer from before the refusal on screen.
+      if (
+        query.meta?.discardOnAccessRefusal === true &&
+        action.error instanceof ApiError &&
+        (action.error.status === 403 || action.error.status === 404) &&
+        query.state.data !== undefined
+      ) {
+        query.setState({ data: undefined, dataUpdatedAt: 0 });
+      }
       // A first load that failed has no body to judge: the query shows its error and retries on
       // its own terms. A refetch that failed leaves the data it would have replaced on screen,
       // which is judged instead.
@@ -453,7 +465,7 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
   // One entry per query, however many targets reach it: `true` when one reaches it whatever its
   // data, else every predicate that does.
   const reached = new Map<Query, true | RefreshCheck[]>();
-  const discarded = new Set<Query>();
+  const discard = new Set<Query>();
   if (targets === undefined) {
     for (const query of cache.getAll()) {
       // No Dispatch event changes GitHub's answer. Explicit refreshes, window focus and each
@@ -475,8 +487,11 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
       const check: RefreshCheck | undefined =
         when === undefined ? undefined : (data, query) => when(data, query, queryClient);
       for (const query of cache.findAll({ exact: target.exact, queryKey: target.queryKey })) {
-        if (target.discard === true) discarded.add(query);
         const current = reached.get(query);
+        if (target.matchesKey?.(query.queryKey) === false) {
+          continue;
+        }
+        if (target.discardData === true) discard.add(query);
         if (current === true) {
           continue;
         }
@@ -489,12 +504,6 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
   const accepted: Query[] = [];
   for (const [query, condition] of reached) {
     if (isLiveQuery(query)) {
-      continue;
-    }
-    if (discarded.has(query)) {
-      state.deferred.delete(query.queryHash);
-      query.reset();
-      accepted.push(query);
       continue;
     }
     if (condition !== true) {
@@ -521,6 +530,19 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
       Number(queryScreenState(queryClient, first.queryHash) === "on")
   );
   for (const query of accepted) {
+    if (discard.has(query)) {
+      state.deferred.delete(query.queryHash);
+      const dataUpdateCount = Math.max(query.state.dataUpdateCount, Number(query.isFetched()));
+      void query.cancel({ silent: true });
+      // Keep isFetched true for settled reads so a loaded view can still draw its other reads.
+      query.setState({
+        ...query.resetState,
+        data: undefined,
+        dataUpdateCount,
+        dataUpdatedAt: 0,
+        status: "pending",
+      });
+    }
     owe(state, query, requestedAt);
     drive(state, queryClient, query.queryHash);
     for (const listener of [...(state.owners.get(query.queryHash) ?? [])]) {

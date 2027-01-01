@@ -36,6 +36,9 @@ type taskGateResult struct {
 	sourceReceipt     string
 	forwardFrom       string
 	joinedProof       *workflowstore.JoinedMergeProof
+	// awaiting is set where only checks that hold no result at a merge of the base fail
+	// (awaitsManualResults): the carry is recorded, and no joined approval stands.
+	awaiting bool
 }
 
 // taskMergeEvidence calls the one R24 decision, workflowstore's MergeEvidence, on the snapshot w and
@@ -260,7 +263,8 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 		}
 		source := w.MergeProducer(c.repo, c.number)
 		if source == nil || !source.PassStands ||
-			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID)) {
+			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID) ||
+				g.S.Deps.ForwardMergeManualResults && w.AwaitsJoinedApproval(source, pull)) {
 			continue
 		}
 		if _, err := g.ResultsAt(ctx, issue, c.head, c.repo, c.base, c.number); err != nil {
@@ -376,6 +380,9 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 			return err
 		}
 	}
+	// On the default branch the recorded base must still be the base the decision read. Dispatch
+	// records no tip of another base: the decision read it from its caller (the bot's judged head of
+	// that branch), so only the stored head, base branch and state are compared there.
 	var eligible, recorded int
 	err = tx.QueryRow(ctx, `
 		with eligible as (
@@ -386,21 +393,21 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 			join workflow_task_slots s on s.issue_key = a.issue_key and s.task_key = a.task_key
 			  and coalesce(s.attempt, s.result_attempt) = a.id
 			join pull_request_heads p on p.issue_key = a.issue_key and lower(p.repo) = lower($3) and p.number = $4
-			join merge_window_repositories b on b.repo = lower(p.repo) and b.default_branch = p.base_ref
+			join merge_window_repositories b on b.repo = lower(p.repo)
 			where r.issue_key = $1 and r.id = any($2::text[]::uuid[]) and r.state in ('accepted', 'applied') and r.task_decision = 'pass'
 			  and not s.cancelled and p.attribution_complete and p.head_sha = $6
 			  and (s.closed_at is null or not exists (
 			      select from workflow_task_failure_rounds round
 			      where round.issue_key = s.issue_key and round.merged_into is null and a.id = any(round.failed)
 			  ))
-			  and p.state = 'open' and b.base_sha = $5 and p.base_ref = $7
+			  and p.state = 'open' and (b.default_branch <> p.base_ref or b.base_sha = $5) and p.base_ref = $7
 		), recorded as (
 			insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha, joined_scopes)
 			select e.issue_key, e.receipt_id, e.repository, e.pull_request, e.base_ref, $5, e.head_sha,
 			       case when e.receipt_id::text = $8 then $9::jsonb end from eligible e
 			where (select count(*) from eligible) = cardinality($2::text[])
 			on conflict (issue_key, repository, pull_request, base_ref, head_sha, receipt_id, base_sha)
-			do update set joined_withdrawn = false,
+			do update set joined_withdrawn = false, carry_kept = false,
 			              joined_scopes = coalesce(excluded.joined_scopes, workflow_task_carried_heads.joined_scopes)
 			where (workflow_task_carried_heads.joined_scopes is null or excluded.joined_scopes is not null)
 			  and (workflow_task_carried_heads.joined_withdrawn or
@@ -424,7 +431,13 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 		}
 		return g.confirmJoinedApproval(ctx, issue, repo, number, decided.Pull.Base, base, head, evidence, recorded != 0)
 	}
-	if recorded == 0 {
+	kept := false
+	if evidence.awaiting {
+		if kept, err = withdrawJoinedApprovalKeepingCarry(ctx, tx, issue, repo, number, decided.Pull.Base, base, head, evidence.sourceReceipt); err != nil {
+			return err
+		}
+	}
+	if recorded == 0 && !kept {
 		return tx.Commit(ctx)
 	}
 	return g.publishTaskCarry(ctx, tx, held, evidence.sourceTask)

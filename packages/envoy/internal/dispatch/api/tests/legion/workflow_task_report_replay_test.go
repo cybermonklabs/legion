@@ -104,6 +104,35 @@ func TestTaskReportRetirementPreservesSubmissionIdentityAndDisposition(t *testin
 	}
 }
 
+func TestLosingSameLaunchReportReturnsExactConflict(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	team := uuid.NewString()
+	attempt := rig.Take(t, "work", team)
+	worker := rig.Worker(t, "session-reporting-worker")
+	binding := rig.Confirm(t, attempt, team, worker)
+	facts := report.Facts{Summary: "Implemented the task", Commit: apitest.TaskWorkflowHead, Body: "{}"}
+	first := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the worker's report",
+		rig.Submit(t, attempt, binding, worker, facts), http.StatusOK))
+	if first.Status != report.Accepted || !first.ForLaunch(rig.Issue.Key, attempt, 1, worker.Token) {
+		t.Fatalf("first report = %+v, want an accepted receipt for the bound launch", first)
+	}
+
+	facts.Summary = "Reported different work for the same launch"
+	loser := report.Submission{Launch: 1, BindingID: binding, Session: worker.Token, Facts: facts}
+	request := rig.ReportRequest(t, attempt, rig.Daemon, loser, uuid.NewString())
+	refused := apitest.WantStatus(t, "refuse the daemon forwarding different facts for the same launch",
+		rig.Serve(request), http.StatusConflict)
+
+	// The launcher's runner.forward saves the daemon's reply verbatim, and report senders
+	// match this conflict's code and exact error text to tell a lost correction from a refusal.
+	type problem struct{ Code, Error string }
+	want := problem{Code: "RUN_REPORT_CONFLICT", Error: "this submission already holds different report facts"}
+	if got := apitest.DecodeBody[problem](t, refused); got != want {
+		t.Fatalf("same-launch report conflict = %+v in %s, want %+v", got, refused.Body, want)
+	}
+}
+
 func TestTaskDowngradeCannotReturnAnAcceptedReceipt(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask())
 	attempt := f.Take(t, "join", f.Team)

@@ -456,7 +456,7 @@ func TestTheCapabilityRouteNamesTheGroupsModel(t *testing.T) {
 			t.Fatalf("%s with a model: status=%d body=%s, want %s", path, response.Code, response.Body.String(), want)
 		}
 	}
-	if unauthenticated := apitest.DispatchRequest(t, configured, http.MethodGet, "/api/v1/going/capability", nil, ""); unauthenticated.Code != http.StatusUnauthorized {
+	if unauthenticated := apitest.DispatchRequest(t, configured, http.MethodGet, "/api/v2/settings/text-model", nil, ""); unauthenticated.Code != http.StatusUnauthorized {
 		t.Fatalf("with no credential: status=%d body=%s, want 401", unauthenticated.Code, unauthenticated.Body.String())
 	}
 }

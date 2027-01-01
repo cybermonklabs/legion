@@ -1,0 +1,20 @@
+# nats-session-path-hold-of-a-persons-machine-not-asked: a machine writes on under the name of a held person's machine, since nobody asks for that person.
+# package: ./internal/cipher/oauth/
+# must fail: TestAHeldPersonsMachineLendsItsKeyToNoBox
+# must fail: TestAHoldReachesTheTokensUnderThePersonsMachinesName
+# must fail: TestABoxWaitsWhileNobodyCanTellWhetherTheMachinesPersonIsHeld
+# must fail: TestAPanesNameIsJudgedByThePersonOfItsRegistration/the-entry-names-another-person
+# must fail: TestAPanesNameIsJudgedByThePersonOfItsRegistration/the-entry-names-nobody
+# must fail: TestAPanesNameIsJudgedByThePersonOfItsRegistration/the-entry-is-gone
+# must fail: TestALapsedNameOfAPersonsMachineIsJudgedByThatPerson
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -1196,7 +1196,7 @@
+ 	if enrollment == "" {
+ 		return "", "", nil
+ 	}
+-	person := p.holdingPerson(held)
++	_, person := oauthstore.KindOf(holder)
+ 	if person == "" {
+ 		return holder, "", nil
+ 	}

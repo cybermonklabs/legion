@@ -3,6 +3,7 @@ title: Dispatch projects and access
 parent: dispatch-server
 depends_on:
   clock: build
+  contracts: build
   dispatch-api: build
   dispatch-duty: build
   dispatch-events: build
@@ -11,6 +12,7 @@ depends_on:
   dispatch-platform: build
   dispatch-store: build
   envoy: build
+  envoy-listener: build
 paths:
   - packages/envoy/internal/dispatch/access
   - packages/envoy/internal/dispatch/privateprojects
@@ -22,4 +24,5 @@ paths:
   - packages/envoy/internal/dispatch/api/deps_projects.go
   - packages/envoy/internal/dispatch/api/core/deps_projects.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_projects.go
+  - packages/envoy/dispatchwire/projects
 ---
