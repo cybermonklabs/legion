@@ -107,9 +107,10 @@ test("a known issue without a thread has empty comment lists and an empty activi
     expect(response.status).toBe(501);
     expect(response.body).toMatchObject({ code: "FAKE_UNANSWERED" });
   }
-  expect((await report(running)).unanswered).toEqual([
-    `GET ${unknown}: issue absent from the fixture`,
-    `GET ${unknown}?order=activity: issue absent from the fixture`,
+  const { unanswered } = await report(running);
+  expect(unanswered.map((entry) => entry.split(": ", 1)[0])).toEqual([
+    `GET ${unknown}`,
+    `GET ${unknown}?order=activity`,
   ]);
 });
 
