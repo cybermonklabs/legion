@@ -638,8 +638,8 @@ check "prints no option" "$(is "$out" '')"
 check "reports the failure" "$(contains "$err" '::error::Build service: the sign-in failed')"
 check "pins nothing" "$(is "$(cat "$work/hosts-fail" 2> /dev/null || true)" '')"
 echo "With no resolver that tailnet left, a sign-in ends with an error that names the missing secret, also with BUILD_SERVICE_TAILNET in its environment:"
-for given in "" "$tailnet"; do
-  no_resolver=1 run BUILD_SERVICE="$secret" ${given:+BUILD_SERVICE_TAILNET="$given"} "${oidc[@]}"
+for given in "" "BUILD_SERVICE_TAILNET=$tailnet"; do
+  no_resolver=1 run BUILD_SERVICE="$secret" ${given:+"$given"} "${oidc[@]}"
   check "exits 1" "$(is "$status" 1)"
   check "prints no option" "$(is "$out" '')"
   check "names the missing secret" "$(contains "$err" '^::error::Build service: .*BUILD_SERVICE_TAILNET')"
