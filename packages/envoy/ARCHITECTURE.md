@@ -1404,7 +1404,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The file of a route that goes moves to `ended/` beside it, and the route then answers `410 API_ROUTE_ENDED`, which names what took its place, or says that nothing did where the line is `none`.
   In `ended/` the line can also name `GET /assets/{chunk}.js.map`, the source map of a script and the only address outside `/api/` that a line can name.
   `internal/dispatch/routes/v2/going-allowed.txt` names each route that has had a file there or in `testdata/v1-routes/`.
-  Once such a route is served no more, a test asks for its file in `ended/` or `testdata/v1-ended/`: without one, the callers of a route of `/api/v2` would get a bare `404`, and those of `/api/v1` a `410 API_V1_ENDED` that names nothing in its place.
+  Once such a route is served no more, a test asks for its file in `ended/` or `testdata/v1-ended/`.
+  Without it, the callers of a route of `/api/v2` would get a bare `404`; the file of a route of `/api/v1` changes no answer, and only keeps the route from coming back unseen.
   A test also refuses a route that is served and has a file in one of these two, and a new route of `/api/v1`, which is ending.
   A route that goes leaves its line in that list.
   A route that is to stay after all leaves the list with its file.
@@ -1420,7 +1421,7 @@ The four share one module, which pins their dependency versions, and one image; 
   `POST /api/internal/rum/forward` alone is no row: `internal/dispatch/routes/mounted_paths.go` mounts it, as it mounts its public address, since no caller rule of a row answers an agent's token with the forward's `401 NO_IDENTITY`.
   `internal/dispatch/api/internal_mounts.go` states its programs, its callers and its refusals, from which the document describes it.
   The same handler stands at each address, so the caller rule, the sight class, the project, the Legion fence, the request key, the types and the refusals are one.
-  A call that takes or refuses more than the public one is a row of its own: the read of one report also takes the receipt `latest`, and answers `RUN_HAS_NO_REPORT` where the run has no report.
+  A call that takes or refuses more than the public one is a row of its own: the read of one report also takes the receipt `latest`, and answers it with `RUN_HAS_NO_REPORT` where the run has no report.
   The internal address can have another method and other words than the row, and a rule that finds a route by its method or its path asks `ApiRoute.RowAddress`, which is the same at each address.
   One rule compares the public address instead: whoever removed a document gets its kept answer again at `DELETE /api/v2/artifacts/{id}` alone (`ownRemovalFirst`), so that row takes no internal address while the rule stands so.
   The digest of a keyed write covers the public address at both (`ApiRoute.KeyedAddress`), so a write sent again at the row's other address gets its first answer.
@@ -3873,9 +3874,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The socket goes by `access.DocumentClause`, as the document's `GET` does, when it opens, at each check and at each stored edit.
 
 - Each of the merge bot's pages judges pull requests by `core.PullRequestSights` and by the rank that the merge bot recorded for them (`internal/dispatch/api/delivery/merge_bot_sight.go`).
-  `shadow` judges those of the day's recorded groups alone: one that stands only in a queue read or an outcome is not judged, so what these two show of it must be what a hidden one keeps.
   A link to a comment, a review or the files of a pull request counts as a link to it, there as in the GitHub proxy.
   A hidden one keeps its number, head, reason and state, and loses its issue key, its checks and its tests.
+  `shadow` judges the pull requests of the day's recorded groups alone.
+  It also shows others, from a queue read, an outcome or a group of an earlier day, and may show of them only what a hidden one keeps.
   What the merge bot records once for a whole batch, such as the tests that ran again, tells of each of its pull requests, so it goes where the batch holds a hidden one, also beside a visible one.
   A departure keeps its words where they speak of the departed one alone: its own failure, its conflict, or the layer below it.
   An entry with number 0 is a pull request that GitHub did not name: it counts as hidden for a reader who does not see every project.
