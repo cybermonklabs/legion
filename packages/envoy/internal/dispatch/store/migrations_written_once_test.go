@@ -76,6 +76,7 @@ const firstOfRequestRoles = "20261225163000"
 
 // writtenAgain names what a later migration writes again, with the reason why its first form stands until then.
 var writtenAgain = map[string]string{
+	"function delivery_runs_changed":       "the later one only also passes over jobs_final_attempt_verified, which its own file adds in the same step, so no row has that column while the first one stands",
 	"function events_controller_feed":      "both write the same events, and the later one only asks first whether a controller can receive one",
 	"function events_controller_feed_lock": "the later one only locks fewer projects, and no row keeps a lock",
 	"function events_row_security_stamp":   "the releases before knew no node.changed or no issue.role_failed, and left such an event to the readers of every project",
