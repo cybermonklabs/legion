@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -46,13 +47,15 @@ func keptRunAnswersOf(t *testing.T, rig testserver.TaskWorkflowRig) keptRunAnswe
 // TestEachWriteOfARunMovesEachKeptAnswer makes each write that begins, changes or ends a run that an
 // attempt of a task holds. After each one, the merge bot's revision of the issue, the revision of its
 // live view and the time of its last change have all moved, and the same request again moves none. An
-// update of the issue appends an event each time, so there the live view alone must stay.
+// update of the issue appends an event each time, so there the live view alone must stay. A write that
+// tells of a run with an event of its own also announces each event that it stored, or an open page
+// would not hear of it.
 func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 	t.Parallel()
 	type runWrite struct {
 		name    string
 		arrange func(t *testing.T) (testserver.TaskWorkflowRig, func(t *testing.T))
-		tells   int
+		tells   int64
 		silent  bool
 		updates bool
 	}
@@ -273,8 +276,9 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig, write := row.arrange(t)
-			told := rig.EventCount(t, rig.Issue.Key, report.TaskChangedEvent)
 			before := keptRunAnswersOf(t, rig)
+			tally, end := apitest.TallyEvents(t, api.ServerDepsForTest(rig.Served).Events, rig.Database)
+			defer end()
 			write(t)
 			after := keptRunAnswersOf(t, rig)
 			for answer, moved := range map[string]bool{
@@ -288,9 +292,11 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 				}
 			}
 			if row.tells != 0 {
-				if got := rig.EventCount(t, rig.Issue.Key, report.TaskChangedEvent) - told; got != row.tells {
+				_, stored := tally.AwaitCounted(t, row.name)
+				if got := stored[report.TaskChangedEvent]; got != row.tells {
 					t.Errorf("the write appended %d %s events, want %d", got, report.TaskChangedEvent, row.tells)
 				}
+				tally.Require(t, row.name, stored)
 			}
 			write(t)
 			again := keptRunAnswersOf(t, rig)
