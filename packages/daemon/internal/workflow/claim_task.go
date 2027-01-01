@@ -72,7 +72,7 @@ func (e *Engine) architectOwedEntry(ctx context.Context, tx pgx.Tx, key string, 
 	if err != nil || entry.Entry != 0 && !OwedEntry(run, *root, claim.RoleArchitect, entry.Entry) {
 		return false, err
 	}
-	if !lifted {
+	if lifted || !lifted {
 		if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(root.GenerationOf("start", claim.RoleArchitect), root.Phase, c.State) {
 			return false, nil
 		}
