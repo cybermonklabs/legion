@@ -25,10 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -170,7 +172,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 			return parameter.In == "header" && parameter.Name == contracts.IdempotencyKeyHeader && parameter.Required
 		})
 		if !mounted || !requiredKey {
-			t.Fatalf("%s must be mounted with a required Idempotency-Key header", reportWriteRow)
+			t.Fatalf("%s must be mounted with a required Idempotency-Key header", callerfixture.ReportWriteRow)
 		}
 		oldPath := strings.TrimPrefix(apitest.LatestReportReadRow, "GET ")
 		if _, mounted := operations[oldPath]["put"]; mounted {
@@ -574,7 +576,7 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 				tag   string
 			}
 			publicRead := func(route core.ApiRouteForTest) bool {
-				return route.Method == http.MethodGet && route.Caller.Kind == core.CallerNoneForTest
+				return route.Method == http.MethodGet && route.Caller.Kind == routing.CallerNone
 			}
 			visits := apptest.VisitsOf(t, api.ServerDepsForTest(served).TestHooks.Enabled, publicRead)
 			var reads []cachedPublicRead

@@ -21,6 +21,8 @@ const readerFixtures = "leanreader/testdata"
 
 const readerWitness = "Witness.lean"
 
+const readerNative = "leanreader/reader"
+
 type readerDeclaration struct {
 	Kind        string `json:"kind"`
 	Name        string `json:"name"`
@@ -93,6 +95,7 @@ func TestLeanReaderMatchesLean24(t *testing.T) { testLeanFixtures(t, 23) }
 func testLeanFixtures(t *testing.T, group int) {
 	t.Helper()
 	lean := readerToolchain(t, "LEAN_READER_R24")
+	native := fixtureNativeReader(t)
 	data, err := os.ReadFile(filepath.Join(readerFixtures, "expected.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +121,7 @@ func testLeanFixtures(t *testing.T, group int) {
 			t.Parallel()
 			project := stageLeanFixture(t, name)
 			buildLeanFixtureImports(t, lean, project)
-			got := runLeanReader(t, lean, project, readerWitness)
+			got := runLeanReader(t, lean, native, project, readerWitness)
 			if want.Error {
 				if got.HeaderErrors+got.Errors == 0 || name == "LakeOptionAutoImplicit" && got.Errors == 0 {
 					t.Errorf("Lean rejected the file, but the reader returned %d header and %d command errors", got.HeaderErrors, got.Errors)
@@ -210,7 +213,7 @@ func stageR26Import(t *testing.T) (project, leanPath string) {
 func TestLeanReaderToolchainImportMatching(t *testing.T) {
 	r26 := readerToolchain(t, "LEAN_READER_R26")
 	project, _ := stageR26Import(t)
-	assertLeanOracleAnswer(t, runLeanReader(t, r26, project, readerWitness), r26ImportAnswer)
+	assertLeanOracleAnswer(t, runLeanReader(t, r26, "", project, readerWitness), r26ImportAnswer)
 }
 
 func TestLeanReaderToolchainImportDifferent(t *testing.T) {
@@ -221,7 +224,7 @@ func TestLeanReaderToolchainImportDifferent(t *testing.T) {
 	start := time.Now()
 	output, err := cmd.CombinedOutput()
 	t.Logf("r24 compiler: %.2f s", time.Since(start).Seconds())
-	got := runLeanReader(t, r24, project, readerWitness)
+	got := runLeanReader(t, r24, "", project, readerWitness)
 	if err != nil {
 		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || !bytes.Contains(output, []byte("incompatible header")) {
 			t.Fatalf("r24 compiler did not report a toolchain mismatch: %v\n%s", err, output)
@@ -248,6 +251,21 @@ func readerToolchain(t *testing.T, variable string) string {
 		t.Fatalf("%s must be an absolute path to bin/lean, got %q", variable, lean)
 	}
 	return lean
+}
+
+func fixtureNativeReader(t *testing.T) string {
+	t.Helper()
+	if os.Getenv("TEST_SRCDIR") == "" {
+		return ""
+	}
+	native, err := filepath.Abs(readerNative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(native); err != nil {
+		t.Fatalf("Bazel did not supply the compiled reader: %v", err)
+	}
+	return native
 }
 
 func stageLeanFixture(t *testing.T, name string) string {
@@ -314,20 +332,32 @@ func buildLeanFixtureImports(t *testing.T, lean, project string) {
 	}
 }
 
-func runLeanReader(t *testing.T, toolchain, project, file string) readerAnswer {
+func runLeanReader(t *testing.T, toolchain, native, project, file string) readerAnswer {
 	t.Helper()
-	source := os.Getenv("LEAN_READER_SOURCE")
-	if source == "" {
-		source = filepath.Join("leanreader", "Reader.lean")
+	command, reader, how := native, []string{}, "compiled reader"
+	if native == "" {
+		source := os.Getenv("LEAN_READER_SOURCE")
+		if source == "" {
+			source = filepath.Join("leanreader", "Reader.lean")
+		}
+		source, err := filepath.Abs(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(source); err != nil {
+			t.Fatal(err)
+		}
+		command, reader, how = toolchain, []string{"--run", source}, "lean --run"
 	}
-	source, err := filepath.Abs(source)
-	if err != nil {
-		t.Fatal(err)
+	readerCommand := func(args ...string) *exec.Cmd {
+		cmd := fixtureLeanCommand(t, toolchain, project, command, slices.Concat(reader, args)...)
+		if native != "" {
+			sysroot := filepath.Dir(filepath.Dir(toolchain))
+			cmd.Env = append(cmd.Env, "LEAN_SYSROOT="+sysroot, "LD_LIBRARY_PATH="+filepath.Join(sysroot, "lib", "lean")+":"+filepath.Join(sysroot, "lib"))
+		}
+		return cmd
 	}
-	if _, err := os.Stat(source); err != nil {
-		t.Fatal(err)
-	}
-	optionsCmd := fixtureLeanCommand(t, toolchain, project, toolchain, "--run", source, "options", project, file)
+	optionsCmd := readerCommand("options", project, file)
 	var options readerOptions
 	optionsStart := time.Now()
 	readFixtureJSON(t, optionsCmd, &options)
@@ -335,12 +365,12 @@ func runLeanReader(t *testing.T, toolchain, project, file string) readerAnswer {
 	if options.File != file || options.Module == "" || len(options.Options) == 0 || options.Options[0] != '{' || options.LeanPath == nil {
 		t.Fatalf("invalid reader options for %s: %+v", file, options)
 	}
-	cmd := fixtureLeanCommand(t, toolchain, project, toolchain, "--run", source, "read", file, options.Module, string(options.Options))
+	cmd := readerCommand("read", file, options.Module, string(options.Options))
 	cmd.Env = append(cmd.Env, "LEAN_PATH="+strings.Join(options.LeanPath, string(os.PathListSeparator)))
 	var answer readerAnswer
 	readStart := time.Now()
 	readFixtureJSON(t, cmd, &answer)
-	t.Logf("reader with %s: options %.2f s, read %.2f s (import %d ms, elaboration %d ms)", filepath.Base(filepath.Dir(filepath.Dir(toolchain))),
+	t.Logf("reader with %s (%s): options %.2f s, read %.2f s (import %d ms, elaboration %d ms)", filepath.Base(filepath.Dir(filepath.Dir(toolchain))), how,
 		optionsTook.Seconds(), time.Since(readStart).Seconds(), answer.ImportMillis, answer.ElabMillis)
 	module := strings.ReplaceAll(strings.TrimSuffix(file, ".lean"), "/", ".")
 	if answer.Version != 1 || answer.File != file || answer.Module != module || answer.HeaderErrors < 0 || answer.Errors < 0 || answer.Declarations == nil || answer.CustomCommandTheorems == nil {

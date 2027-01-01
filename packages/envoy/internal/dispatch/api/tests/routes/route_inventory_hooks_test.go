@@ -2,9 +2,7 @@
 
 package routes_test
 
-import (
-	"testing"
-)
+import "testing"
 
 // TestEveryResolvingIDRouteAnswersTheNotFoundItNames drives every composed route that resolves an
 // id (everyResolvingIDRouteAnswersTheNotFoundItNames).

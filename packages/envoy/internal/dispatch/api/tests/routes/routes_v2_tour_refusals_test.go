@@ -93,6 +93,11 @@ func refusalQuery(name, value string) func(*testing.T, *testserver.RouteTour, te
 	}
 }
 
+func refusalAfterInTheOrderOfHeartbeats(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	request.Query = apitest.WithQueryValue(apitest.WithQueryValue(request.Query, "sort", "-last_seen"), "after", "ses_tour")
+	return request
+}
+
 func refusalReversedWindow(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	query := url.Values{}
 	for key, values := range request.Query {

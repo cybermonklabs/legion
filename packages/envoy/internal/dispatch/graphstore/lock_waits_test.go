@@ -39,17 +39,17 @@ func TestTheWritersLockWaitsPastTheRolesDefault(t *testing.T) {
 	writeNode(t, ctx, database, node)
 	run := uuid.NewString()
 	writeNode(t, ctx, database, Node{
-		Kind: KindInteraction, ID: run, Supertag: KindInteraction,
+		Type: TypeInteraction, ID: run,
 		Visibility: VisibilityProject, State: StateLive, MadeAt: at, MadeBy: alice, SourceEvent: NoEvent,
 	})
 	lens := uuid.NewString()
 	writeNode(t, ctx, database, Node{
-		Kind: KindLens, ID: lens, Supertag: KindLens,
+		Type: TypeLens, ID: lens,
 		Visibility: VisibilityProject, State: StateLive, Project: "WAIT", MadeAt: at, MadeBy: alice, SourceEvent: NoEvent,
 	})
 	scope := func(ctx context.Context, tx pgx.Tx) error {
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			lockScopeNodes(b, []string{node.Kind}, []string{node.ID})
+			lockScopeNodes(b, []string{node.Type.Kind()}, []string{node.ID})
 			return nil
 		})
 	}
@@ -61,11 +61,11 @@ func TestTheWritersLockWaitsPastTheRolesDefault(t *testing.T) {
 		return err
 	}
 	holdIssueNode := func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, NodeRowLockSQL, node.Kind, node.ID)
+		_, err := tx.Exec(ctx, NodeRowLockSQL, node.Type.Kind(), node.ID)
 		return err
 	}
 	retarget := func(ctx context.Context, tx pgx.Tx) error {
-		pointer := Tuple{FromKind: node.Kind, FromID: node.ID, Kind: TupleTriggeredBy, ToKind: KindIssue, ToID: "WAIT-2"}
+		pointer := Tuple{FromKind: node.Type.Kind(), FromID: node.ID, Kind: LinkTriggeredBy, ToKind: KindIssue, ToID: "WAIT-2"}
 		if _, err := planRetarget(ctx, tx, pointer, KindIssue, "WAIT-3"); !errors.Is(err, ErrPointerNotHeld) {
 			return err
 		}
