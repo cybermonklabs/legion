@@ -414,6 +414,13 @@ func TestAStaticCheckRefusesWhatTheReleaseRefuses(t *testing.T) {
 // run the checker as the wrapper does and read its exit status.
 const runAsChecker = "LEGION_ROLLBACK_CHECK_RUN_MAIN"
 
+func checkerCopyRefusal() error {
+	if value, ok := os.LookupEnv(runAsChecker); ok {
+		return fmt.Errorf("this process has %s=%s, so a test started it as the checker, but it runs the tests: this build of the tests has no TestMain that runs the checker, and a copy started here would run the tests again", runAsChecker, value)
+	}
+	return nil
+}
+
 // TestTheCheckerExitsAsTheWrapperReadsIt runs main() as a process on commits. The wrapper reads only
 // its exit status and output: a static refusal must exit 1, a static run that leaves an index to the
 // replay must exit 0, --replay with --static is a usage error, and a run with neither mode refuses
@@ -440,6 +447,9 @@ func TestTheCheckerExitsAsTheWrapperReadsIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gitRepository(t, claimsReader, map[string]string{migration: tc.sql})
+			if err := checkerCopyRefusal(); err != nil {
+				t.Fatal(err)
+			}
 			cmd := exec.Command(checker, append(slices.Clone(tc.args), "HEAD~1", "HEAD")...)
 			cmd.Env = append(os.Environ(), runAsChecker+"=1")
 			output, err := cmd.CombinedOutput()
@@ -453,6 +463,33 @@ func TestTheCheckerExitsAsTheWrapperReadsIt(t *testing.T) {
 			if status != tc.status || !strings.Contains(string(output), tc.want) {
 				t.Errorf("migration-rollback-check %s HEAD~1 HEAD = exit %d, %q; want exit %d with %q",
 					strings.Join(tc.args, " "), status, output, tc.status, tc.want)
+			}
+		})
+	}
+}
+
+// TestACopyOfTheCheckerStartsNoCopy runs checkerCopyRefusal, which a test asks before it starts a
+// copy of this test binary as the checker: it refuses in a process that carries the checker's marker,
+// with any value, and permits the start in a process without it.
+func TestACopyOfTheCheckerStartsNoCopy(t *testing.T) {
+	t.Setenv(runAsChecker, "")
+	if err := os.Unsetenv(runAsChecker); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkerCopyRefusal(); err != nil {
+		t.Fatalf("checkerCopyRefusal without %s = %v, want nil", runAsChecker, err)
+	}
+	for _, value := range []string{"1", "", "0"} {
+		t.Run(fmt.Sprintf("%s=%q", runAsChecker, value), func(t *testing.T) {
+			t.Setenv(runAsChecker, value)
+			if err := checkerCopyRefusal(); err == nil {
+				t.Errorf("checkerCopyRefusal with %s=%q = nil, want a refusal", runAsChecker, value)
+			}
+			if err := os.Unsetenv(runAsChecker); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkerCopyRefusal(); err != nil {
+				t.Fatalf("checkerCopyRefusal once %s is gone = %v, want nil", runAsChecker, err)
 			}
 		})
 	}
