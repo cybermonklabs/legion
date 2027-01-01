@@ -21,7 +21,7 @@ import { api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
 import type { Issue, IssueDetails, ProjectV2, UpdateIssueInput } from "../../api/types";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { AssigneeControl } from "./AssigneeControl";
 import { RepoControl } from "./RepoControl";
 
