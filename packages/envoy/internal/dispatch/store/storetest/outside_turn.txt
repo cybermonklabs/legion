@@ -18,8 +18,6 @@ internal/dispatch/api/checks.(*Server).putArchitectureSourceFrom
 internal/dispatch/api/checks.(*Server).putSpecSourceFrom
 internal/dispatch/api/checks.(*Server).recordResultSupersession
 internal/dispatch/api/checks.(*Server).retractCheckResultAs
-internal/dispatch/api/conversations.(*Server).beginDeliverySettlement
-internal/dispatch/api/conversations.(*Server).settleRelayIntentAttempt
 internal/dispatch/api/core/conversationkit.(*Server).UnsubscribeSession
 internal/dispatch/api/core/conversationkit.(*Server).recordUnsubscribeRequest
 internal/dispatch/api/delivery.(*GateReader).confirmJoinedApproval
@@ -27,7 +25,6 @@ internal/dispatch/api/delivery.(*GateReader).recordLandedTaskCarry
 internal/dispatch/api/delivery.(*GateReader).recordTaskCarry
 internal/dispatch/api/delivery.(*GateReader).returnTaskHead
 internal/dispatch/api/delivery.(*GateReader).settleMergedJoinedInputs
-internal/dispatch/api/delivery.(*checkStatesSettler).publish
 internal/dispatch/api/documents.(*Server).convertPremortemRoute
 internal/dispatch/api/going.(*Server).keepUnchangedGoingUndo
 internal/dispatch/api/inbox.(*Server).dismissInboxThreads
@@ -58,7 +55,6 @@ internal/dispatch/api/issues.(*issueStateRun).attempt
 internal/dispatch/api/issues.putIssueRoleHoldersFrom[...]
 internal/dispatch/api/issues/issuekit.(*Server).CreateIssueFrom
 internal/dispatch/api/issues/issuekit.(*Server).WriteDecisionKeep
-internal/dispatch/api/issues/issuekit.(*Server).repairIssueAsksUnderSchema
 internal/dispatch/api/issues/issuekit.(*Server).respondWithExistingExternalIssue
 internal/dispatch/api/issues/issuekit.(*Server).writeIssueTransaction
 internal/dispatch/api/legion.(*Server).joinExistingOutage
@@ -90,7 +86,6 @@ internal/dispatch/docs.(*Service).lockWindowOwner
 internal/dispatch/docs.(*Service).readEventsAfterCursor
 internal/dispatch/docs.(*Service).recordReconciledExcerpts
 internal/dispatch/docs.(*Service).repairWindowOwner
-internal/dispatch/docs.(*Service).sendEditNotice
 internal/dispatch/docs.(*Service).windowItem
 internal/dispatch/docs.(*roomLockWaits).tryUnderLock
 internal/dispatch/docs.(*settlement).run
