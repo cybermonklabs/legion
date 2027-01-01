@@ -173,6 +173,11 @@ func blockKindAt(kind string) string {
 // its excerpt was cut from (Edge.Source): the string the node's loader scanned where the read cut
 // the excerpt from it, and a document block's text_sha256 where the excerpt is the block's stored
 // one.
+//
+// All the edges into an issue and all the edges out of a document (query.Within false) are read under
+// force_generic_plan. For these two, Postgres costs each custom plan below the generic one, so by its
+// own choice it plans the whole view again at every read. A read of named edges is planned for its
+// values at every read.
 func Edges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]Edge, error) {
 	resolved, err := resolveEdges(ctx, q, who, query)
 	if err != nil {
@@ -333,9 +338,8 @@ const EdgesTag = "/* refs.Edges */"
 // the statement, so which plan a read got depended on which nodes that connection happened to read
 // first: a connection that had read the 5,000-edge node kept the generic plan, 1.5 ms; one that
 // had read only small nodes planned the whole view again for every execution, 20 ms (on this pod,
-// for a node with 7 edges into it). With the id read as a value, the custom plan is the generic
-// plan, every connection keeps the generic plan from its sixth execution on, and that plan walks
-// graph_tuples_as_of_in and the arms' own indexes keyed on the far end, as the custom plan did
+// for a node with 7 edges into it). With the id read as a value, the generic plan walks
+// graph_tuples_as_of_in and the arms' own indexes keyed on the far end, as the custom plan does
 // (check c-read-cost).
 func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]edgeRow, error) {
 	argument, err := readerAccess(who)
@@ -364,19 +368,25 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		defer rows.Close()
 		return scanEdgeRows(rows)
 	}
+	keepPlan := query.Direction == "in" && query.Kind == "issue" || query.Direction == "out" && query.Kind == "artifact"
 	var edges []edgeRow
-	err = sendEdgeRead(ctx, q, statement+edgeRowsOrder, args, func(rows pgx.Rows) error {
+	err = sendEdgeRead(ctx, q, statement+edgeRowsOrder, args, keepPlan, func(rows pgx.Rows) error {
 		edges, err = scanEdgeRows(rows)
 		return err
 	})
 	return edges, err
 }
 
-func sendEdgeRead(ctx context.Context, q BatchQueryer, statement string, args []any, read func(pgx.Rows) error) error {
+func sendEdgeRead(ctx context.Context, q BatchQueryer, statement string, args []any, keepPlan bool, read func(pgx.Rows) error) error {
 	batch := &pgx.Batch{}
-	restore := store.QueueStatementTimeout(batch, edgesStatementTimeout)
+	restoreMode := func() {}
+	if keepPlan {
+		restoreMode = store.QueuePlanCacheMode(batch, "force_generic_plan")
+	}
+	restoreTimeout := store.QueueStatementTimeout(batch, edgesStatementTimeout)
 	batch.Queue(statement, args...).Query(read)
-	restore()
+	restoreTimeout()
+	restoreMode()
 	return q.SendBatch(ctx, batch).Close()
 }
 
