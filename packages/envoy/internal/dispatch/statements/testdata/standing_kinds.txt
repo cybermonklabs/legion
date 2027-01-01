@@ -73,6 +73,7 @@ node/plan
 node/plan_role
 node/plan_task
 node/priority
+node/project
 node/pull_request_attestation
 node/reading
 node/requirement

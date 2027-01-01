@@ -111,6 +111,7 @@ node/plan text | the plan of an issue as the Legion daemon took it, from which t
 node/plan_role setting | a role that the plan of an issue defines for its tasks, with its model and its instructions | kind block
 node/plan_task duty | one piece of work in the plan of an issue, and what it waits for | kind block
 node/priority node | a goal of the company that issues can bring forward
+node/project node | a body of work with a key of its own, its members, and whether others may see it
 node/pull_request_attestation judgement | the newest word of a task that checks another task's work, for one pull request: pass, fail or only read
 node/reading judgement | what an agent took the answer of a person to mean | kind block
 node/requirement text | one thing that must be true of what an issue builds

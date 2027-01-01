@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const standingKindsSum = "545d27352effb16e636ac83daf7284fab34c6494a3982e332993ab5adde95e8a"
+const standingKindsSum = "34204736f8b09681613e65473d6679d49e215e83868bea0143d49253ade02521"
 
 func TestEveryKindSaysWhatItIs(t *testing.T) {
 	t.Parallel()
