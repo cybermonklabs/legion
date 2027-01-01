@@ -63,10 +63,17 @@ func TestAHeldMergedChildStaysHeldOnADoneOfItsArchitectsSessionThatIsNotProvenOr
 				if len(notices) != 1 || !strings.HasSuffix(notices[0].Reason, heldDoneSetBack) {
 					t.Fatalf("close-waits notices = %+v, want the one set-back that says the child stays held with its task stopped", notices)
 				}
+				// A passing check neither stands it in verifying nor closes it. (On its next change the read of that open
+				// change still publishes its wait, as it does with no done.)
 				rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
-				staysHeld(rig, phase.Admitted, "todo", "a passing check")
-				if got := rig.statusWrites(waitChild, "done"); got != 0 {
-					t.Fatalf("%s's done status writes after a passing check = %d, want none: it stays held", waitChild, got)
+				rig.stands(waitChild, phase.Held, "todo")
+				if hold := rig.issue(waitChild).Hold; hold == nil || hold.From != phase.Admitted || hold.Reason != record.HoldTaskStopped {
+					t.Fatalf("%s's hold after a passing check = %+v, want it held from admitted for its stopped task", waitChild, hold)
+				}
+				for _, status := range []string{"testing", "done"} {
+					if got := rig.statusWrites(waitChild, status); got != 0 {
+						t.Fatalf("%s's %s status writes after a passing check = %d, want none: it stays held", waitChild, status, got)
+					}
 				}
 			})
 		}
