@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -102,13 +103,16 @@ func ReadOnlyPersonalTokens(t *testing.T, rig *BrokerTokenRig) []ReadOnlyWalkTok
 }
 
 func DeclaredClass(route core.ApiRouteForTest) routing.Read {
+	if route.Ref.NamesOperation() {
+		return route.Read
+	}
 	if core.ApiRouteColumnsForTest(&route) {
 		return declaredRowReads()[route.RowAddress().Method+" "+route.RowAddress().Pattern]
 	}
 	name := route.Method + " " + route.Pattern
 	for _, declaration := range core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()) {
 		if declaration.Method+" "+declaration.Pattern == name ||
-			(declaration.TestHook && declaration.Method+" "+core.TestHookV2PatternForTest(declaration.Pattern) == name) {
+			(declaration.TestHook && declaration.Method+" "+issues.TestHookV2PatternForTest(declaration.Pattern) == name) {
 			return declaration.Read
 		}
 	}
