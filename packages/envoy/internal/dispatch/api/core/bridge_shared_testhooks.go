@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/clock"
 
@@ -78,10 +79,6 @@ type ApiVersionForTest = ApiVersion
 
 const ArtifactByIDStatementForTest = ArtifactByIDStatement
 
-const AsOfAnswersForTest = AsOfAnswersForAPI
-
-const AsOfNoHistoryForTest = AsOfNoHistoryForAPI
-
 const AsOfParameterForTest = AsOfParameter
 
 var AskRewriteBoundForTest = AskRewriteBound
@@ -118,39 +115,7 @@ func AuthTimeOpenForTest(v *AuthTime) int { return v.open }
 
 func AuthTimeSpentForTest(v *AuthTime) time.Duration { return v.spent }
 
-type AuthorityRuleForTest = AuthorityRuleForAPI
-
-type AuthorityWhereForTest = AuthorityWhereForAPI
-
-const BodyJSONForTest = BodyJSONForAPI
-
-const BodyKindUnionForTest = BodyKindUnionForAPI
-
-const BodyStateUnionForTest = BodyStateUnionForAPI
-
-const BodyUploadForTest = BodyUploadForAPI
-
 type BroadcastExclusionForTest = BroadcastExclusion
-
-const CallerAccessAccountForTest = CallerAccessAccountForAPI
-
-const CallerAdminApproveForTest = CallerAdminApproveForAPI
-
-const CallerAdminForTest = CallerAdminForAPI
-
-const CallerBearerForTest = CallerBearerForAPI
-
-const CallerBoxSessionForTest = CallerBoxSessionForAPI
-
-const CallerBrowserForTest = CallerBrowserForAPI
-
-const CallerBrowserSignInForTest = CallerBrowserSignInForAPI
-
-const CallerExclusionRosterReaderForTest = CallerExclusionRosterReaderForAPI
-
-const CallerFollowerForTest = CallerFollowerForAPI
-
-const CallerIssuePlanForTest = CallerIssuePlanForAPI
 
 var CallerKindFactsOfForTest = CallerKindFactsOf
 
@@ -158,59 +123,7 @@ func CallerKindFactsRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.
 
 func CallerKindFactsRefusesUnlistedForTest(v *CallerKindFacts) bool { return v.RefusesUnlisted }
 
-type CallerKindForTest = CallerKind
-
-const CallerFenceRaiserForTest = CallerFenceRaiserForAPI
-
-const CallerLegionDaemonForTest = CallerLegionDaemonForAPI
-
-const CallerNamedSessionForTest = CallerNamedSessionForAPI
-
-const CallerNoneForTest = CallerNoneForAPI
-
-const CallerNoticeDaemonForTest = CallerNoticeDaemonForAPI
-
-const CallerOwnSessionForTest = CallerOwnSessionForAPI
-
-const CallerPersonApproveForTest = CallerPersonApproveForAPI
-
-const CallerPersonForTest = CallerPersonForAPI
-
-const CallerPersonalCredentialForTest = CallerPersonalCredentialForAPI
-
-const CallerPrivacyStoreForTest = CallerPrivacyStoreForAPI
-
-const CallerProjectDaemonForTest = CallerProjectDaemonForAPI
-
-const CallerProjectRepositoryReaderForTest = CallerProjectRepositoryReaderForAPI
-
-const CallerProvenSessionForTest = CallerProvenSessionForAPI
-
-const CallerReportDaemonForTest = CallerReportDaemonForAPI
-
-const CallerReportSessionForTest = CallerReportSessionForAPI
-
-const CallerResultsTokenForTest = CallerResultsTokenForAPI
-
-const CallerRoleHolderDaemonForTest = CallerRoleHolderDaemonForAPI
-
-type CallerRuleForTest = CallerRule
-
 var CallerRuleRefusalCodeForTest = CallerRuleRefusalCode
-
-const CallerServiceAloneForTest = CallerServiceAloneForAPI
-
-const CallerSessionMoveConsumerForTest = CallerSessionMoveConsumerForAPI
-
-const CallerSettingsOrControllerForTest = CallerSettingsOrControllerForAPI
-
-const CallerSignedInForTest = CallerSignedInForAPI
-
-const CallerStepWriterForTest = CallerStepWriterForAPI
-
-const CallerUnscopedForTest = CallerUnscopedForAPI
-
-const CallerWorkflowWaitSessionForTest = CallerWorkflowWaitSessionForAPI
 
 type CapabilityStepAnswerForTest = CapabilityStepAnswer
 
@@ -258,8 +171,6 @@ type ComponentsInputForTest = ComponentsInput
 const CompressedEncodingForTest = CompressedEncoding
 
 const CompressibleMinimumForTest = CompressibleMinimum
-
-const ControllerRuleForTest = ControllerRuleForAPI
 
 type GoingRouteMutationFieldsForTest struct {
 	Following *bool
@@ -453,12 +364,6 @@ var KeyedBodyCloseForTest = (*KeyedBody).Close
 
 type KeyedRouteForTest = KeyedRoute
 
-const KindCollectionForTest = KindCollectionForAPI
-
-const KindItemForTest = KindItemForAPI
-
-const KindStateForTest = KindStateForAPI
-
 const KnownSessionIDMaxForTest = KnownSessionIDMax
 
 type LegionBoardCardForTest = legionBoardCard
@@ -488,8 +393,6 @@ var LegionProjectOfForTest = LegionProjectOf
 type ListAnswerBytesForTest = ListAnswerBytes
 
 var ListAnswerCacheAnsweredForTest = (*ListAnswerCache).answered
-
-type ListBoundsForTest = ListBoundsForAPI
 
 type LiveKindFieldsForTest struct {
 	Resumes bool
@@ -653,8 +556,6 @@ func NewV2RequestForTest(f V2RequestFieldsForTest) *V2Request {
 	return &V2Request{Body: f.Body, BodyRead: f.BodyRead, Members: f.Members, Raw: f.Raw}
 }
 
-const OnlyV2ForTest = OnlyV2ForAPI
-
 const OptionIncludeChildrenForTest = OptionIncludeChildren
 
 const OptionUnlinkChildrenForTest = OptionUnlinkChildren
@@ -700,10 +601,6 @@ var ParseDeliveryLiveViewForTest = parseDeliveryLiveView
 
 var ParseIssueRepoForTest = ParseIssueRepo
 
-const PartBodyForTest = PartBodyForAPI
-
-const PartQueryForTest = PartQueryForAPI
-
 type PastAnswerFieldsForTest struct {
 	ResponseWriter http.ResponseWriter
 	Absent         []asof.AbsentField
@@ -727,26 +624,6 @@ const PrioritySideOfStatisticsForTest = prioritySideOfStatistics
 
 var ProjectNamedPeopleSQLForTest = projectNamedPeopleSQL
 
-const ProjectPathArtifactForTest = ProjectPathArtifactForAPI
-
-const ProjectPathAskForTest = ProjectPathAskForAPI
-
-const ProjectPathCommentForTest = ProjectPathCommentForAPI
-
-type ProjectPathForTest = ProjectPathForAPI
-
-const ProjectPathIssueForTest = ProjectPathIssueForAPI
-
-const ProjectPathMessageForTest = ProjectPathMessageForAPI
-
-const ProjectPathNoneForTest = ProjectPathNoneForAPI
-
-const ProjectPathProjectForTest = ProjectPathProjectForAPI
-
-const ProjectPathResultForTest = ProjectPathResultForAPI
-
-const ProjectPathSessionForTest = ProjectPathSessionForAPI
-
 const PullRequestIssuesSQLForTest = pullRequestIssuesSQL
 
 type QueryerForTest = Queryer
@@ -755,13 +632,7 @@ type QueuedLiveEventForTest = QueuedLiveEvent
 
 func QueuedLiveEventWireForTest(v *QueuedLiveEvent) LiveEventFrame { return v.Wire }
 
-type ReadEntryForTest = ReadEntry
-
 var ReadSightRowForTest = ReadSightRow
-
-const ReadWritesNothingForTest = ReadWritesNothingForAPI
-
-const ReadWritesStateForTest = ReadWritesStateForAPI
 
 type ReasoningCallerFieldsForTest struct {
 	Proving  model.Actor
@@ -790,8 +661,6 @@ type RefusedRowFieldsForTest struct {
 }
 
 var ReplayKeptMembersForTest = replayKeptMembers
-
-type RequestBodyForTest = RequestBodyForAPI
 
 func RequestKeyClaimCreatedAtForTest(v *RequestKeyClaim) *time.Time { return &v.CreatedAt }
 
@@ -849,10 +718,10 @@ func RouteRegistriesV1LegacyForTest(v *RouteRegistries) *routeRegistry { return 
 
 func RouteRegistryDeclsForTest(v *routeRegistry) *[]RouteDecl { return &v.decls }
 
-func RouteRegistryDefaultsForTest(v *routeRegistry) *Policy { return &v.Defaults }
+func RouteRegistryDefaultsForTest(v *routeRegistry) *routing.Policy { return &v.Defaults }
 
 type RouteRegistryFieldsForTest struct {
-	Defaults Policy
+	Defaults routing.Policy
 	Module   string
 	Rows     []func(*Server) RouteRow
 }
@@ -866,8 +735,6 @@ const RouteRosterQueryForTest = RouteRosterQuery
 func RouteRouteForTest(v *Route) *ApiRoute { return &v.Route }
 
 type RouteRowForTest = RouteRow
-
-type RouteScopeSetForTest = RouteScopeSet
 
 type RouteShapeForTest = RouteShape
 
@@ -897,15 +764,7 @@ type RuleStepFieldsForTest struct {
 
 type RuleStepForTest = RuleStep
 
-const ScopeDeploymentForTest = ScopeDeploymentForAPI
-
-const ScopeProjectForTest = ScopeProjectForAPI
-
-const ScopeSessionForTest = ScopeSessionForAPI
-
 var ScopelessCredentialForTest = ScopelessCredential
-
-const SearchWordsMemoryForTest = SearchWordsMemory
 
 var SeenAskStatementForTest = seenAskStatement
 
@@ -923,15 +782,7 @@ var ServiceAccountCredentialForTest = serviceAccountCredential
 
 const SideQuestionWaitForTest = SideQuestionWait
 
-const SightFilteredForTest = SightFilteredForAPI
-
 var SightIssueStatementForTest = sightIssueStatement
-
-const SightOpenOnlyForTest = SightOpenOnlyForAPI
-
-const SightPathForTest = SightPathForAPI
-
-const SightProjectSettingsForTest = SightProjectSettingsForAPI
 
 func SightRowKindForTest(v *sightRow) string { return v.Kind }
 

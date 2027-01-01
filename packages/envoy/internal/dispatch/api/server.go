@@ -308,6 +308,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		GraphDeps:                core.GraphDeps(input.GraphDepsInput),
 		DashboardAssets:          input.DashboardAssets,
 		Clock:                    input.Clock,
+		CheckInClock:             checkInClockOf(input.Clock),
 		Telemetry:                input.Telemetry,
 		Logger:                   input.Logger,
 	}
@@ -452,7 +453,7 @@ type Background struct {
 	// log's lock in the process. Wait waits for it.
 	DeliveryChanges *delivery.ChangeMover
 	RunRankOrders   func(context.Context, <-chan struct{})
-	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
+	// RunCheckStates is the check states settler's loop (RunCheckStates, api/delivery/check_states.go), which
 	// each process whose roles include worker runs on its own reservation of the lease pool and its
 	// listener hub's wake on CheckStatesOwedChannel, until ctx ends: it publishes one
 	// check.state_changed event for each change of the state of a `before_merge` check at an open
@@ -691,7 +692,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.ReadOnlyRefusal = readOnlyRefusalFor(routes)
 	s.PublisherRefusal = legionPublisherRefusalFor(routes)
 	checked := slices.Concat(routes, []core.ApiRoute{platform.SourceMapRoute(s.Server)})
-	if refused := apiusecases.CallerRuleRefusals(checked, core.SocketMounts); len(refused) > 0 {
+	if refused := apiusecases.CallerRuleRefusals(core.RoutesAndEntries(checked), core.SocketMounts); len(refused) > 0 {
 		panic("api.Register: the route table holds a route whose caller rule cannot be mounted: " + strings.Join(refused, "; "))
 	}
 	if set.Has(roles.API) {
@@ -710,7 +711,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 	if refused := s.startRefusals(checked); len(refused) > 0 {
 		panic(strings.Join(refused, "; "))
 	}
-	if refused := apiusecases.SightClassRefusals(checked); len(refused) > 0 {
+	if refused := apiusecases.SightClassRefusals(core.RoutesAndEntries(checked)); len(refused) > 0 {
 		// A route that states no sight class is one nobody has read for what it answers a caller
 		// that does not see its rows, so the table is refused rather than mounted with such a
 		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
@@ -760,8 +761,10 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 	refuse("api.Register: a module's default policy sets what only a route's own declaration states: ",
 		slices.Concat(requestkit.DefaultRefusals(registries.Api.Module, registries.Api.Defaults),
 			requestkit.DefaultRefusals(registries.V1Legacy.Module, registries.V1Legacy.Defaults)))
-	refuse("api.Register: the route table holds a mutating row the project-scope check cannot decide: ", apiusecases.Of(s.Server).UndecidableWrites(routes))
+	refuse("api.Register: the route table holds a route whose cases the server cannot tell apart or serve: ", s.caseFaults(routes))
 	refuse("api.Register: the route table holds an internal address that breaks its row: ", requestkit.InternalAddressFaults(routes))
+	routes = core.RoutesAndEntries(routes)
+	refuse("api.Register: the route table holds a mutating row the project-scope check cannot decide: ", apiusecases.Of(s.Server).UndecidableWrites(routes))
 	refuse("api.Register: the route table names the controller rule where it may not stand: ", requestkit.ControllerRuleFaults(routes))
 	refuse("api.Register: the route table has invalid read classes or caller-introspection marks: ", readClassRefusals(routes))
 	refuse("api.Register: the route table holds a row with no request and response shape: ", requestkit.ShapelessRoutes(routes))
@@ -774,8 +777,10 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 }
 
 func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
-	handler := s.routeLayers(route)
-	handler = apiusecases.Of(s.Server).AddInvocationStepsToRefusals(route, handler)
+	handler := s.answers(route)
+	if !route.HasCases() {
+		handler = apiusecases.Of(s.Server).AddInvocationStepsToRefusals(route, handler)
+	}
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
 	handler = requestkit.Of(s.Server).DecideServiceToken(requestkit.Of(s.Server).DecideBrokerToken(routeContext(handler)))
@@ -832,6 +837,13 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 	return s.throughLayers(routeLayerTable(), route)
 }
 
+func (s *server) answers(route core.ApiRoute) http.HandlerFunc {
+	if route.HasCases() {
+		return s.switchHandler(route)
+	}
+	return s.routeLayers(route)
+}
+
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
 	handler := requestkit.Of(s.Server).RouteOwnHandler(route.Handler)
 	if route.Deadline != 0 {
@@ -854,10 +866,20 @@ func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.Ha
 	}
 }
 
+type credentialLayer int
+
+const (
+	credentialNone credentialLayer = iota
+	credentialGate
+	credentialRule
+	credentialNarrow
+)
+
 type routeLayer struct {
 	applies func(core.ApiRoute) bool
 	wrap    func(*server, core.ApiRoute, http.HandlerFunc) http.HandlerFunc
 	judge   layerJudge
+	reads   credentialLayer
 }
 
 func routeLayerTable() []routeLayer {
@@ -1030,22 +1052,22 @@ func routeLayerTable() []routeLayer {
 		{applies: everyRoute, wrap: (*server).asOfGate, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
-		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+		{reads: credentialRule, applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).GateCallerRule(route, next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeCallerRule(arg0, arg1, caller, step, arg4)
 		}},
-		{applies: requestkit.RouteWrites, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+		{reads: credentialGate, applies: requestkit.RouteWrites, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 			return requestkit.Of(s.Server).WriteNeedsASignedInPerson(route, handler)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeSignIn(arg0, arg1, caller, step, arg4)
 		}},
-		{applies: requestkit.RouteWrites, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+		{reads: credentialGate, applies: requestkit.RouteWrites, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return s.refuseChangedLogin(next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
-		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+		{reads: credentialGate, applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return requestkit.Of(s.Server).GateCallerScopes(route, next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeCallerScopes(arg0, arg1, caller, step, arg4)
@@ -1055,7 +1077,7 @@ func routeLayerTable() []routeLayer {
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
-		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+		{reads: credentialNarrow, applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return s.RefuseLimitedToken(route, next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeLimitedToken(arg0, arg1, caller, step, arg4)
@@ -1252,25 +1274,37 @@ func withoutAsOf(r *http.Request) *http.Request {
 	return r
 }
 
+const undecodableAsOf = "as_of: the query names as_of and does not decode (%v): send a query in which each pair decodes"
+
+func readsAtItsCut(credential *model.Credential) bool {
+	return credential != nil && credential.ReadOnly && !credential.Cut.IsZero()
+}
+
+type credentialReader func(http.ResponseWriter, *http.Request) (*model.Credential, bool)
+
+func resolvedCredential(_ http.ResponseWriter, r *http.Request) (*model.Credential, bool) {
+	return core.ResolvedCredential(r.Context()), true
+}
+
 func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+	if core.CallerKindFactsOf(route.Caller.Kind).NoCredential {
+		return s.asOfGateOf(route, resolvedCredential, next)
+	}
+	return s.asOfGateOf(route, s.AdmittedCredential, next)
+}
+
+func (s *server) asOfGateOf(route core.ApiRoute, credentialOf credentialReader, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	absent := route.AbsentFields
 	answers := route.Read.AsOf == core.AsOfAnswersForAPI
 	queryDecoded := route.Decoded()
 	notServed := core.AsOfParameter + ": " + name + " holds no history; it answers the present only"
-	gated := !core.CallerKindFactsOf(route.Caller.Kind).NoCredential
 	return func(w http.ResponseWriter, r *http.Request) {
-		var credential *model.Credential
-		if gated {
-			admitted, ok := s.AdmittedCredential(w, r)
-			if !ok {
-				return
-			}
-			credential = admitted
-		} else {
-			credential = core.ResolvedCredential(r.Context())
+		credential, ok := credentialOf(w, r)
+		if !ok {
+			return
 		}
-		if credential != nil && credential.ReadOnly && !credential.Cut.IsZero() {
+		if readsAtItsCut(credential) {
 			if answers {
 				if queryDecoded {
 					r = withoutAsOf(r)
@@ -1307,8 +1341,7 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 			return
 		}
 		if undecodable != nil {
-			core.WriteError(w, r, apicode.InvalidAsOf, fmt.Sprintf(
-				"as_of: the query names as_of and does not decode (%v): send a query in which each pair decodes", undecodable))
+			core.WriteError(w, r, apicode.InvalidAsOf, fmt.Sprintf(undecodableAsOf, undecodable))
 			return
 		}
 		if len(values) > 1 {
@@ -1334,10 +1367,8 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 				cut, core.CutText(now)))
 			return
 		}
-		if !gated {
-			if _, decided := r.Context().Value(core.ResolvedCallerKey{}).(core.ResolvedCaller); !decided {
-				r = s.WithResolvedCaller(r)
-			}
+		if _, decided := r.Context().Value(core.ResolvedCallerKey{}).(core.ResolvedCaller); !decided {
+			r = s.WithResolvedCaller(r)
 		}
 		requestkit.ServeAtCut(w, r, name, absent, cut, accesslog.CutFromAsOf, next)
 	}
