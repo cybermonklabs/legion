@@ -1125,14 +1125,14 @@ func TestPlanBindingAndParentPullRekeyAtTheSameHeadBothCommit(t *testing.T) {
 		planAnswer <- answer
 	}()
 	if early, answered := storetest.WaitForQueuedBehind(t, blocker, planPID, planAnswer); answered {
-		t.Fatalf("plan backend %d answered before waiting for its head row: %d %s", planPID, early.Code, early.Body)
+		t.Fatalf("plan backend %d answered before waiting for its head row: %d %s", planPID(), early.Code, early.Body)
 	}
 	if originalReads.Load() == 0 {
 		t.Fatal("plan selection did not read the unidentified original pull from GitHub")
 	}
 	if taken, err := store.TryLockOwners(ctx, blocker, store.IssueOwner(rig.Issue.Key)); err != nil || len(taken) != 0 {
 		t.Fatalf("plan backend %d must already hold issue %s while waiting for its head row, probe acquired %v with error %v",
-			planPID, rig.Issue.Key, taken, err)
+			planPID(), rig.Issue.Key, taken, err)
 	}
 
 	rekeyAnswer := make(chan error, 1)
@@ -1145,7 +1145,7 @@ func TestPlanBindingAndParentPullRekeyAtTheSameHeadBothCommit(t *testing.T) {
 			nil, refreshed, parentPull, time.Now())
 	}()
 	if early, answered := storetest.WaitForQueuedBehindBackend(t, rig.Database, planPID, rekeyPID, rekeyAnswer); answered {
-		t.Fatalf("parent rekey backend %d answered before waiting behind plan backend %d: %v", rekeyPID, planPID, early)
+		t.Fatalf("parent rekey backend %d answered before waiting behind plan backend %d: %v", rekeyPID(), planPID(), early)
 	}
 	var rekeyWaitsForAdvisory bool
 	if err := blocker.QueryRow(ctx, `
@@ -1155,7 +1155,7 @@ func TestPlanBindingAndParentPullRekeyAtTheSameHeadBothCommit(t *testing.T) {
 		select exists (
 			select from pg_locks, expected where pid = $1 and locktype = 'advisory' and not granted
 			and objsubid = 1 and classid = ((key >> 32) & 4294967295)::oid and objid = (key & 4294967295)::oid
-		)`, rekeyPID, fork, apitest.TaskWorkflowHead).Scan(&rekeyWaitsForAdvisory); err != nil {
+		)`, rekeyPID(), fork, apitest.TaskWorkflowHead).Scan(&rekeyWaitsForAdvisory); err != nil {
 		t.Fatalf("read the rekey backend's waiting lock: %v", err)
 	}
 	if err := blocker.Rollback(ctx); err != nil {
@@ -1182,7 +1182,7 @@ func TestPlanBindingAndParentPullRekeyAtTheSameHeadBothCommit(t *testing.T) {
 		t.Fatalf("refresh the parent pull after releasing the plan's head row: %v", rekeyErr)
 	}
 	if !rekeyWaitsForAdvisory {
-		t.Fatalf("parent rekey backend %d did not wait for the commit's advisory lock", rekeyPID)
+		t.Fatalf("parent rekey backend %d did not wait for the commit's advisory lock", rekeyPID())
 	}
 	var boundIssue, boundTask string
 	var boundRepoID, boundPullID int64

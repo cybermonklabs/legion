@@ -578,7 +578,7 @@ func TestTheFullBackfillCompletesWithAnUninstalledFork(t *testing.T) {
 			if tc.statusesOnly {
 				args = append(args, "--statuses-only")
 				rig.storeStatusAt(parentSHA, ciContext, "pending", 100, statusAt.Add(-time.Second))
-				rig.recordLaneGap()
+				rig.recordLaneGap(time.Now().UTC())
 			}
 			if tc.lateHeld {
 				var addHead sync.Once
