@@ -395,6 +395,9 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 	if err := e.listClosedSet(p.PropertySchema, p.Field); err != nil {
 		return err
 	}
+	if err := openAPIEnumAsNumbers(p.PropertySchema, p.Field); err != nil {
+		return err
+	}
 	if err := openAPIEnumOntoItems(p.PropertySchema, p.Field); err != nil {
 		return err
 	}
@@ -510,6 +513,33 @@ func (e *openAPIEmitter) listClosedSet(schema *jsonschema.Schema, field reflect.
 		schema.Enum[index] = value
 	}
 	return nil
+}
+
+// openAPIEnumAsNumbers states the values of a number's enum tag as numbers: the library keeps a list
+// with commas as text. It refuses a list in JSON, which the library reads and Huma does not, since
+// Huma splits each enum tag at its commas.
+func openAPIEnumAsNumbers(schema *jsonschema.Schema, field reflect.StructField) error {
+	tag := field.Tag.Get("enum")
+	if schema == nil || tag == "" || !openAPIIsNumber(field.Type) {
+		return nil
+	}
+	values := strings.Split(tag, ",")
+	schema.Enum = make([]any, len(values))
+	for index, value := range values {
+		number, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return fmt.Errorf("the enum tag of the field %s is %q, and the one of a number lists numbers with a comma between them, as 1,2,4", field.Name, tag)
+		}
+		schema.Enum[index] = number
+	}
+	return nil
+}
+
+func openAPIIsNumber(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
+		t = t.Elem()
+	}
+	return reflect.Int <= t.Kind() && t.Kind() <= reflect.Float64 && t.Kind() != reflect.Uintptr
 }
 
 func openAPIEnumOntoItems(schema *jsonschema.Schema, field reflect.StructField) error {
