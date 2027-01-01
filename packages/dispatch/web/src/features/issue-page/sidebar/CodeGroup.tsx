@@ -112,24 +112,6 @@ export function CodeGroup({
           ) : null}
         </Property>
       )}
-      <Property
-        label={PROPERTY_LABELS.repository}
-        marks={rowMarks(PROPERTY_LABELS.repository, "repository")}
-      >
-        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1" ref={repoValue}>
-          <RepoControl
-            disabled={isClosed}
-            inRow
-            issueKey={issue.key}
-            project={issue.project}
-            projectsFreshness={EVENT_FRESH}
-            repo={issue.repo}
-            resolvedRepo={issue.resolved_repo}
-          >
-            {sayRepoFailure}
-          </RepoControl>
-        </div>
-      </Property>
       <Property label={PROPERTY_LABELS.components} marks={rowMarks(PROPERTY_LABELS.components)}>
         <div
           className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1"
