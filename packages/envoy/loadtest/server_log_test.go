@@ -484,8 +484,9 @@ func TestServerLogReadFollowsToTheServersEnd(t *testing.T) {
 	}
 	select {
 	case got := <-read:
-		if got.err != nil || got.text != want.String()+"final without an end" {
-			t.Errorf("the follow gave %d bytes and %v, want all %d to the last", len(got.text), got.err, want.Len()+20)
+		var with exitStatusError
+		if !errors.As(got.err, &with) || with.status != 5 || got.text != want.String()+"final without an end" {
+			t.Errorf("the follow gave %d bytes and %v, want all %d to the last and the status 5 that cluster.sh takes for the server's end", len(got.text), got.err, want.Len()+20)
 		}
 	default:
 		t.Error("the filter ended before its reader had printed the last line")

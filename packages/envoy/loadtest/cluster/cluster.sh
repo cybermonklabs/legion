@@ -478,8 +478,9 @@
 #       carries DISPATCH_FINAL_METRICS_LOG=1 where its build lists that setting, up's help), follows
 #       each Dispatch pod's log for its life (loadgen server-log-read in the pod, into the gzip file
 #       <step>/final-metrics-<pod>.log, a pod a rollout or kill replaces its own file; a follow that
-#       brings no line while the pod logs on starts again from its last line, and the run's log says
-#       how often), starts the per-process sampler (loadgen scrape-processes) and loadgen
+#       ends before its server, or brings no line while the pod logs on, starts again from its last
+#       line, and the run's log says how often), starts the per-process sampler (loadgen
+#       scrape-processes) and loadgen
 #       pg-statements (statements and the lock waits and, with -meaning-graphs -bound of each
 #       --graph-bound as given, the meaning graphs' state) at the window's start, runs loadgen run
 #       -source mix with the mix, the copy's copy.json and the copy's DSN, sends pg-statements its
@@ -487,8 +488,9 @@
 #       drain of 60 s and two scrape intervals, writes pods.json, lists every pod of the run and
 #       records each pod the cluster disturbed (disturbed-pods.json, below), stops the sampler,
 #       writes <step>/images.json and runs loadgen fleet-peers (the copy's DSN) for
-#       <step>/fleet.json, stops each Dispatch pod so it writes its final metrics lines, collects
-#       the step's files, and,
+#       <step>/fleet.json, brings each pod's copied log up to the pod's last line, or says in the
+#       run's log which copy stays short and by how much, stops each Dispatch pod so it writes its
+#       final metrics lines, collects the step's files, and,
 #       where the database is the copy's Postgres pod, writes the database's CPU over the window,
 #       db-cpu.json, from the Postgres container's cgroup samples (loadgen pod-cpu; a database
 #       outside the pod has its CPU read from Cloud Monitoring by the judge), then runs loadgen
@@ -2630,17 +2632,19 @@ PG_DISK_WATCHER="" PG_DISK_WATCH_STEP=""
 REPLAY_METRICS_PORT=8766
 REPLAY_SCRAPE_INTERVAL=5
 REPLAY_DRAIN_SECONDS=60
-REPLAY_LOG_PIDS=()
+declare -A REPLAY_LOG_PIDS=()
 REPLAY_LOG_SEEN=" "
-REPLAY_LOG_SILENT_SECONDS=3 REPLAY_LOG_QUIET_SECONDS=10
+REPLAY_LOG_SILENT_SECONDS=3 REPLAY_LOG_QUIET_SECONDS=10 REPLAY_LOG_WHOLE_SECONDS=300
 SERVER_LOG_READ=(/opt/loadgen/loadgen server-log-read -dir /var/run/server-log)
 # shellcheck disable=SC2016 # awk's variables
 REPLAY_LOG_LINES='
 /\001$/ { again = 1; next }
+/^[0-9]+\002$/ { wanted = $0 + 0; next }
 match($0, /^[0-9]+ [0-9]+-[0-9]+-[0-9]+T[0-9:.]+Z /) {
   second = substr($0, 1, RLENGTH - 1)
   $0 = substr($0, RLENGTH + 1)
   at = substr(second, 1, index(second, " ") - 1)
+  if (wanted != "" && at + 0 >= wanted) { wanted = ""; print at >(newest_file ".whole"); close(newest_file ".whole") }
   if (again && last != "" && at + 0 <= last + 0) next
   again = 0
   last = at
@@ -9327,16 +9331,18 @@ replay_dispatch_pods() {
 
 # replay_log_lines POD STARTED NEWEST: POD's log for the life of its container that started at STARTED,
 # or that runs where STARTED is empty. NEWEST names the file that holds the newest second's first position
-# and the second, and NEWEST.again gets how often a follow was started again.
+# and the second, and NEWEST.again gets how often a follow was started again. Whoever makes NEWEST.ask
+# gets the position of POD's last line in NEWEST.wanted, and NEWEST.whole once the copy holds that line.
 replay_log_lines() {
   : >"$3"
   # Without -W interactive, mawk reads no line of a pipe before its buffer is full.
   replay_log_follows "$@" | awk -W interactive -v newest_file="$3" "$REPLAY_LOG_LINES"
 }
 
-# A follow is asked about once it has been silent for ask seconds.
+# A follow is asked about once it has been silent for ask seconds. Only the log reader's status 5 says
+# that the server ended: kubectl exec ends with 0 where its connection drops.
 replay_log_follows() {
-  local pod=$1 started=$2 newest=$3 log=(kubectl -n "$NS" exec "$1" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -positions -timestamps) follow from="" at="" position second running line silent=0 ask=$REPLAY_LOG_SILENT_SECONDS again=0 gone=0 rc
+  local pod=$1 started=$2 newest=$3 log=(kubectl -n "$NS" exec "$1" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -positions -timestamps) follow from="" at="" position second running line silent=0 ask=$REPLAY_LOG_SILENT_SECONDS again=0 gone=0 asked="" rc
   set +e
   "${log[@]}" -follow 2>"$newest.said" &
   follow=$!
@@ -9345,13 +9351,17 @@ replay_log_follows() {
     if [ -n "$follow" ] && ! kill -0 "$follow" 2>/dev/null; then
       wait "$follow"
       rc=$?
-      [ "$rc" != 0 ] || return 0
+      [ "$rc" != 5 ] || return 0
       replay_log_follow_end
       if ((rc == 3 || rc == 4)); then
         printf '%s: %s\n' "$pod" "$(server_log_said "$newest.said")" >"$newest.log-stopped"
         return 0
       fi
       silent=$ask
+    fi
+    if [ -e "$newest.ask" ]; then
+      rm -f -- "$newest.ask"
+      asked=1 silent=$ask
     fi
     if ((silent < ask)); then
       sleep 1
@@ -9372,12 +9382,20 @@ replay_log_follows() {
       return 0
     fi
     line=$(kube_for 20 "${log[@]:3}" -tail=1 2>/dev/null)
-    [[ $line =~ ^[0-9]+\ ([0-9-]+T[0-9:]{8}) ]] || continue
+    [[ $line =~ ^([0-9]+)\ ([0-9-]+T[0-9:]{8}) ]] || continue
     ! read -r position second <"$newest" || from=$position at=$second
-    [[ ${BASH_REMATCH[1]} > $at ]] || continue
-    replay_log_follow_end
-    again=$((again + 1)) silent=0 ask=$REPLAY_LOG_SILENT_SECONDS
-    printf '%s\n' "$again" >"$newest.again"
+    if [ -n "$asked" ]; then
+      replay_log_follow_end
+      asked=""
+      printf '%s\n' "${BASH_REMATCH[1]}" >"$newest.wanted"
+      printf '%s\002\n' "${BASH_REMATCH[1]}"
+    else
+      [ -z "$follow" ] || [[ ${BASH_REMATCH[2]} > $at ]] || continue
+      replay_log_follow_end
+      again=$((again + 1))
+      printf '%s\n' "$again" >"$newest.again"
+    fi
+    silent=0 ask=$REPLAY_LOG_SILENT_SECONDS
     "${log[@]}" -follow ${from:+-from="$from"} 2>"$newest.said" &
     follow=$!
   done
@@ -9401,11 +9419,40 @@ replay_logs_follow() {
     REPLAY_POD_ADDRESS[$pod]=${ip:+$ip:$REPLAY_METRICS_PORT}
     file=$dir/final-metrics-$pod.log
     replay_log_lines "$pod" "$started" "$RUN_DIR/tmp/follow-$name-$pod" | gzip -6 >"$file" &
-    REPLAY_LOG_PIDS+=("$!")
+    REPLAY_LOG_PIDS[$pod]=$!
     note "replay-mix $name: following $pod's log into ${file##*/}, compressed, for its final metrics lines"
   done < <(kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json |
     jq -r --arg l "$DEPLOYMENT_LABEL" '.items[] | select(.metadata.deletionTimestamp == null) | [.metadata.name, (.metadata.labels[$l] // ""), (.status.podIP // ""),
       ([.status.containerStatuses[]? | select(.name == "envoy-dispatch") | .state.running.startedAt // empty][0] // "")] | join("|")')
+}
+
+# replay_logs_whole NAME: each followed pod's copy gets the lines that its pod's log holds and the copy
+# lacks. It runs while the servers run, since a log goes with its pod.
+replay_logs_whole() {
+  local name=$1 pod file wanted position waited=0 short=""
+  for pod in "${!REPLAY_LOG_PIDS[@]}"; do : >"$RUN_DIR/tmp/follow-$name-$pod.ask"; done
+  for pod in "${!REPLAY_LOG_PIDS[@]}"; do
+    file=$RUN_DIR/tmp/follow-$name-$pod
+    while [ ! -s "$file.whole" ] && kill -0 "${REPLAY_LOG_PIDS[$pod]}" 2>/dev/null; do
+      if ((waited >= REPLAY_LOG_WHOLE_SECONDS)); then
+        position=0
+        read -r position _ <"$file" || true
+        if read -r wanted 2>/dev/null <"$file.wanted"; then
+          short+="${short:+, }$pod (up to $((wanted - ${position:-0})) bytes before position $wanted)"
+        else
+          short+="${short:+, }$pod (an unknown amount, since its last line could not be read)"
+        fi
+        break
+      fi
+      sleep 1
+      waited=$((waited + 1))
+    done
+  done
+  if [ -n "$short" ]; then
+    note "replay-mix $name: LOGS INCOMPLETE: $waited s after the look at each pod, final-metrics-<pod>.log still lacks lines that the pod's own log holds: $short"
+  else
+    note "replay-mix $name: before the stop, the copy of each standing pod's log holds the log's last line"
+  fi
 }
 
 replay_logs_stop() {
@@ -9420,7 +9467,7 @@ replay_logs_stop() {
     counts+="${counts:+, }$pod $again"
     [ ! -s "$RUN_DIR/tmp/follow-$name-$pod.cut" ] || cut+="${cut:+, }$pod"
   done
-  note "replay-mix $name: how often the follow of each Dispatch pod's log was started again, since the pod logged on and the follow did not: ${counts:-no pod was followed}"
+  note "replay-mix $name: how often the follow of each Dispatch pod's log was started again, since it ended before the server did or the pod logged on without it: ${counts:-no pod was followed}"
   [ -z "$cut" ] || note "replay-mix $name: the servers of these pods ended before their logs were read to the end, so final-metrics-<pod>.log lacks their last lines: $cut"
   ! stopped=$(server_log_stopped) || die "replay-mix $name: the log of $stopped"
 }
@@ -10203,6 +10250,7 @@ replay_mix_run() {
 
   [ "$name" != "$CONNECTION_MEMORY_SPLIT_STEP" ] || connection_memory_split "$name" "$dir" step_end shared_ended
   replay_logs_follow "$name" "$dir"
+  replay_logs_whole "$name"
   note "replay-mix $name: stopping each Dispatch process so it writes its final metrics lines"
   local stopd
   REPLAY_STOPPING_AT=$(utc_ms)

@@ -2848,8 +2848,10 @@ case $verb in
       # FAKE_DIR/livelog.POD, where a part writes one, is the pod's whole log with those times, and
       # livelog.POD.follows says how its next follows go, one a line and each used once: "N stall" gives
       # the log's first N lines and the start of the next, then nothing until it is killed; "N cut" gives
-      # them and fails; "N stop" gives them and ends as the reader does where the server was stopped. A
-      # follow with no such line gives the whole log and ends once the listing holds the pod no more.
+      # them and fails; "N drop" gives them and ends with 0, as kubectl does where its connection drops;
+      # "N stop" gives them and ends as the reader does where the server was stopped. A follow with no
+      # such line gives the whole log and ends once the listing holds the pod no more, with the reader's
+      # status of a server that ended.
       # With no livelog the log is FAKE_DIR/followlog.POD, ten of its lines to a second, else the lines
       # of its meaning-vector prewarm, one in each build's words, among its other lines, and a follow
       # ends once it is printed. The call becomes the awk that prints the log wherever nothing follows
@@ -2896,7 +2898,7 @@ case $verb in
             'time=2026-12-22T10:00:02Z level=INFO msg="outbox: published 12"' \
             'time=2026-12-22T10:00:03Z level=INFO msg="dispatch: meaning vector prewarm session read 3 partitions"')
         fi
-        log_lines=(awk -v live="$([ ! -f "$live" ] || echo 1)" -v since="${since%Z}" -v tail="$tail" -v times="$times" -v positions="$positions" -v from="$from" -v how="$how" -v most="$most" -v per="$per_second" '
+        log_lines=(awk -v live="$([ ! -f "$live" ] || echo 1)" -v follows="$follows" -v since="${since%Z}" -v tail="$tail" -v times="$times" -v positions="$positions" -v from="$from" -v how="$how" -v most="$most" -v per="$per_second" '
           !live { second = int(NR / per); $0 = sprintf("2026-12-22T10:%02d:%02d.%09dZ ", second / 60, second % 60, NR % per) $0 }
           { at = total + 0; total += length($0) - index($0, " ") + 1 }
           at < from || substr($0, 1, 19) < since { next }
@@ -2907,16 +2909,17 @@ case $verb in
           END {
             if (tail) print line
             if (how == "cut") exit 1
-            if (how != "stop") exit
+            if (how != "stop") exit follows == "true" && how == "" ? 5 : 0
             print "loadgen server-log-read: the log could not be written to its file, so the server was stopped\ncommand terminated with exit code 3" >"/dev/stderr"
             exit 3
           }')
-        if ! "$follows" || [ "$how" = cut ] || [ "$how" = stop ] || [ ! -f "$live" ]; then exec "${log_lines[@]}" <&"$log_fd"; fi
+        if ! "$follows" || [ "$how" = cut ] || [ "$how" = drop ] || [ "$how" = stop ] || [ ! -f "$live" ]; then exec "${log_lines[@]}" <&"$log_fd"; fi
         "${log_lines[@]}" <&"$log_fd"
         while [ "$how" = stall ] || grep -qF "\"$pod\"" "$FAKE_DIR/pods.role.dispatch.json"; do
           [ -d "$FAKE_DIR" ] || break
           read -r -t 0.1 || :
         done <>"$FAKE_DIR/sample-hold"
+        exit 5
         ;;
       *" deployment/dispatch-fill -c envoy-dispatch ")
         n=$(($(cat -- "$FAKE_DIR/search-build-reads" 2>/dev/null || echo 0) + 1))
@@ -8083,12 +8086,15 @@ pass "replay-mix gives --warmup to the measured run, its webhook sender and the 
 pass "replay-mix gives a schema 2 --mix and --share to the measured run, its webhook sender and replay-plan, and --phase-mix at the mix's own hour, with no share, to the pre-window phase's run and webhook sender; it takes a one-project --mix-change with one rate and refuses it with none or two; loadgen roster-sessions gets the load's own count of registered sessions; the run's mix reaches the Job's log alone beside its files"
 }
 
-# followed_logs_check: the follows of four Dispatch pods' logs. dispatch-busy's first follow falls
+# followed_logs_check: the follows of the Dispatch pods' logs. dispatch-busy's first follow falls
 # silent within a second that holds three lines, and within a line; its second is cut within a line;
 # its third ends with the pod. dispatch-quiet logs one line and then nothing, and its follow does not
 # end with the pod. dispatch-anew's container ends, and the one that replaces it logs too.
 # dispatch-last's follow is silent before the last line of a pod that is gone when it is asked about,
-# so a note names it. dispatch-halted's follow says that the server was stopped, which ends the run.
+# so a note names it. dispatch-dropped's first follow ends with 0 while the pod runs on, and its second
+# falls silent within the last second that the pod logs in, so only the look at each pod before the
+# stop brings that second's last line. dispatch-halted's follow says that the server was stopped, which
+# ends the run.
 # Then the two streams of a shape run, item 2's and the prewarm's, whose first follows fall silent.
 # A nap is so short here that a slow machine starts a sound follow once more, so the note's counts of
 # dispatch-busy and dispatch-late have a least value and no exact one.
@@ -8119,6 +8125,9 @@ followed_logs_check() {
   printf '1 cut\n' | tee "$fake/livelog.dispatch-late.follows" >"$fake/livelog.dispatch-anew.follows"
   : >"$fake/livelog.dispatch-late"
   printf '1 stall\n' | tee "$fake/livelog.dispatch-quiet.follows" >"$fake/livelog.dispatch-last.follows"
+  for tries in 1 2; do followed_line "2026-12-28T10:00:0$tries.000000001" "$tries"; done >"$fake/livelog.dispatch-dropped"
+  followed_line 2026-12-28T10:00:02.000000002 3 >>"$fake/livelog.dispatch-dropped"
+  printf '1 drop\n2 stall\n' >"$fake/livelog.dispatch-dropped.follows"
   printf '1 stall\n1 stall\n' >"$fake/livelog.dispatch-stream.follows"
   for tries in 1 2; do followed_line "2026-12-28T10:00:0$tries.000000001" "$tries"; done | tee "$fake/livelog.dispatch-stream" | cut -d' ' -f2- >"$dir/stream"
   (
@@ -8129,17 +8138,21 @@ followed_logs_check() {
     sleep() {
       while read -r -t 0.05 <>"$fake/sample-hold" || [ ! -e "$tmp/followed-logs/ask" ]; do :; done
     }
-    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-anew=1 dispatch-last=1 dispatch-late=waiting
+    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-anew=1 dispatch-last=1 dispatch-late=waiting dispatch-dropped=1
     replay_logs_follow followed "$dir/step"
-    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-anew=2 dispatch-late=waiting
+    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-anew=2 dispatch-late=waiting dispatch-dropped=1
     followed_line 2026-12-28T10:00:09.000000001 2 >>"$fake/livelog.dispatch-anew"
     : >"$tmp/followed-logs/ask"
     followed_wait "a follow that brings no line while its pod logs on was not started again from its last line, nor one that was cut" \
       followed_calls dispatch-busy '-follow -from=[1-9][0-9]*' 2
+    followed_wait "a follow that ended with 0 while its pod ran on was not started again from its last line" \
+      followed_calls dispatch-dropped '-follow -from=' 1
     followed_wait "a quiet pod's log was not asked for its last line" followed_calls dispatch-quiet -tail=1 2
     for tries in 1 2; do followed_line "2026-12-28T10:00:0$tries.000000001" "$tries"; done >"$fake/livelog.dispatch-late"
-    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-late=1
+    followed_pods dispatch-busy=1 dispatch-quiet=1 dispatch-late=1 dispatch-dropped=1
     followed_wait "a pod whose container was not running yet was not followed once it ran" followed_calls dispatch-late -follow 2
+    for pod in anew last; do followed_wait "the follow of dispatch-$pod did not end with its container" test -s "$dir/run/tmp/follow-followed-dispatch-$pod.cut"; done
+    replay_logs_whole followed
     followed_pods
     replay_logs_stop followed
     RUNNER_POD=$runner_pod SHAPE_PREWARM_LOG_PATTERN=n=2
@@ -8164,23 +8177,24 @@ followed_logs_check() {
     ! runner_wait replay-mix-halted 600 "$dir/step" >"$dir/halted-wait" 2>&1 || fail "the wait for the load went on after a server's log ended early"
     (replay_logs_stop halted) >"$dir/halted-stop" 2>&1 && fail "the run went on after a server's log ended early: $(cat "$dir/halted-stop")" || :
   ) >"$dir/said" 2>&1 || fail "following the Dispatch pods' logs failed: $(cat "$dir/said")"
-  for pod in busy quiet anew last late; do
+  for pod in busy quiet anew last late dropped; do
     gzip -dc -- "$dir/step/final-metrics-dispatch-$pod.log" >"$dir/$pod" || fail "the kept log of dispatch-$pod is no whole gzip stream after the stop"
   done
-  for pod in busy late; do
+  for pod in busy late dropped; do
     cut -d' ' -f2- "$fake/livelog.dispatch-$pod" | cmp - "$dir/$pod" || fail "the kept log of dispatch-$pod does not hold each line of its pod once: $(cat "$dir/$pod")"
   done
   for pod in halted-wait halted-stop; do
     grep -qF 'dispatch-halted: loadgen server-log-read: the log could not be written to its file, so the server was stopped' "$dir/$pod" || fail "$pod does not say why the server was stopped: $(cat "$dir/$pod")"
   done
-  grep -qE "ended before their logs were read to the end, .*: .*dispatch-last" "$dir/said" && ! grep -qE "read to the end, .*: .*dispatch-(busy|late)" "$dir/said" ||
+  grep -qE "ended before their logs were read to the end, .*: .*dispatch-last" "$dir/said" && ! grep -qE "read to the end, .*: .*dispatch-(busy|late|dropped)" "$dir/said" ||
     fail "the stop does not name the pods whose logs were not read to the end, and those alone: $(cat "$dir/said")"
+  grep -qF "the copy of each standing pod's log holds the log's last line" "$dir/said" || fail "no note says that the copies were whole before the stop: $(cat "$dir/said")"
   for pod in quiet anew last; do
     head -n1 "$fake/livelog.dispatch-$pod" | cut -d' ' -f2- | cmp - "$dir/$pod" || fail "the kept log of dispatch-$pod is not its container's one line: $(cat "$dir/$pod")"
     calls=$(grep -c "exec dispatch-$pod -c envoy-dispatch -- .* -follow" "$fake/kubectl.log")
-    [ "$calls" = 1 ] || fail "dispatch-$pod's log was followed $calls times, though its container logged nothing more"
+    [ "$calls" = "$([ "$pod" = quiet ] && echo 2 || echo 1)" ] || fail "dispatch-$pod's log was followed $calls times, though its container logged nothing more: once, and once more where the pod stood before the stop"
   done
-  grep -qE 'dispatch-busy ([2-9]|[1-9][0-9]+), dispatch-quiet 0, dispatch-anew 0, dispatch-last 0, dispatch-late [1-9]' "$dir/said" || fail "no note says how often each follow was started again: $(cat "$dir/said")"
+  grep -qE 'dispatch-busy ([2-9]|[1-9][0-9]+), dispatch-quiet 0, dispatch-anew 0, dispatch-last 0, dispatch-late [1-9][0-9]*, dispatch-dropped [1-9]' "$dir/said" || fail "no note says how often each follow was started again: $(cat "$dir/said")"
 }
 
 part_replay_mix_pod() {
