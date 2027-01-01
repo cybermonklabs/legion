@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -220,7 +221,7 @@ func TestKeptRoleDeliberateCopyPassesAnUnconfirmedRoutineForward(t *testing.T) {
 	deliberate.EventID, deliberate.Source = deliberate.DedupeKey, "dispatch"
 	deliberate.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	keep := bus.Keep{For: time.Hour}
-	_, err = reader.PublishStoredAckKeptFor(ctx, lane.subject(), routine, routine.DedupeKey, keep)
+	routineAck, err := reader.PublishStoredAckKeptFor(ctx, lane.subject(), routine, routine.DedupeKey, keep)
 	require.NoError(t, err)
 	require.NoError(t, writer.Conn.FlushWithContext(ctx))
 	walk := func(lane keptLane) error {
@@ -232,7 +233,10 @@ func TestKeptRoleDeliberateCopyPassesAnUnconfirmedRoutineForward(t *testing.T) {
 		return err
 	}
 
-	reads.Fail(bustest.SequenceRead, "", -1)
+	var laterSequence atomic.Uint64
+	reads.FailWhere(func(read bustest.StoredRead) bool {
+		return read.Kind == bustest.SequenceRead && read.Seq != routineAck.Sequence && read.Seq != laterSequence.Load()
+	})
 	deliberateStored := make(chan struct{})
 	letRead := sync.OnceFunc(func() { close(deliberateStored) })
 	defer letRead()
@@ -261,6 +265,7 @@ func TestKeptRoleDeliberateCopyPassesAnUnconfirmedRoutineForward(t *testing.T) {
 	require.Equal(t, routine.EventID, frame.EventID)
 	later, err := reader.PublishStoredAckKeptFor(ctx, lane.subject(), deliberate, deliberate.DedupeKey, keep)
 	require.NoError(t, err)
+	laterSequence.Store(later.Sequence)
 	replies.Release()
 	letRead()
 	passErr := testwait.Receive(t, "the shared kept-role walk to complete", done)
@@ -1026,11 +1031,16 @@ func TestKeptRoleDeliberateCopyPassesADeadLetterAwaitingAuthority(t *testing.T) 
 			require.Equal(t, deliberate.EventID, frame.Envelope().EventID)
 			require.Equal(t, deliberate.Payload, frame.Envelope().Payload)
 			require.Empty(t, expired)
+			var owed bus.NoticeIdentity
 			if fault != "healthy" {
 				require.Less(t, debt.Cursor.Kept, first.Sequence)
 				require.Zero(t, debt.Cursor.Claiming)
+				require.NotNil(t, debt.Cursor.Progress)
+				require.Len(t, debt.Cursor.Progress.Owed, 1)
+				owed = debt.Cursor.Progress.Owed[0].Notice
+				require.NotEmpty(t, owed.Nonce, "the owed copy must keep the identity its dead letter is stored under")
 				require.Equal(t, &bus.KeptRoleProgress{Through: later.Sequence, Owed: []bus.KeptRoleOwedCopy{
-					{Sequence: first.Sequence, ExpiryClaim: "expired", DroppedAt: start.UnixMilli(), DroppedWithHolder: true},
+					{Sequence: first.Sequence, ExpiryClaim: "expired", DroppedAt: start.UnixMilli(), DroppedWithHolder: true, Notice: owed},
 				}}, debt.Cursor.Progress)
 			}
 			require.Len(t, letters, 1)
@@ -1039,6 +1049,13 @@ func TestKeptRoleDeliberateCopyPassesADeadLetterAwaitingAuthority(t *testing.T) 
 			require.NoError(t, err)
 			require.Equal(t, firstCopy.EventID, frame.Envelope().SourceEventID)
 			require.Equal(t, start.UnixMilli(), frame.Envelope().IssuedAt)
+			if owed.Nonce != "" {
+				kept, err := native.NoticeKeptMessageID(owed.Nonce)
+				require.NoError(t, err)
+				require.Equal(t, kept, letters[0].MsgID, "the letter must be stored under the identity its owed copy kept")
+				require.Equal(t, owed.EventID, frame.Envelope().EventID)
+				require.Equal(t, owed.DedupeKey, frame.Envelope().DedupeKey)
+			}
 			settled, err := reader.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
 			require.NoError(t, err)
 			require.Equal(t, later.Sequence, settled.Cursor.Kept)
