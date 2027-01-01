@@ -1,10 +1,10 @@
 import { type RefObject, useRef, useState } from "react";
 
 import type { Agent, MessageDeliveryMode } from "../../api/types";
+import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { newSendKey } from "../../lib/send-key";
 import { broadcastDelivery, deliveryCapabilities } from "../conversation/delivery";
 import type { MentionFieldHandle } from "../conversation/MentionField";
-import { resetTextareaHistory } from "../conversation/textarea-history";
 import { retriesUnderItsKey } from "../writes/keyed-write";
 import type { RestoredBroadcast } from "./broadcast-plan";
 import type { BroadcastSend } from "./broadcast-queue";

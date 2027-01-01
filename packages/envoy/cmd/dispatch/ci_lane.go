@@ -40,8 +40,9 @@ serve switches the readers to the stored CI evidence, once the full backfill of 
 read the head of every open pull request.
 Before serve, verify every Dispatch replica runs a release whose changelog says that the CI verify
 loop goes on after ci-lane serve, and every listener has the suite-completeness guard and a running
-repair reader. Keep ENVOY_CI_VERIFY on at every listener, and turn it on where it is off: the loop
-that answers it runs in both modes. Before a roll back to an older release, run legacy.
+repair reader. Update every listener to a release that may have ENVOY_CI_VERIFY on beside this
+Dispatch, as ci-lane.md says, then turn it on where it is off: the loop that answers it runs in both
+modes. Before a roll back to an older release, run legacy.
 legacy restores the legacy readers without suspending copying or intake. It starts no polling of
 GitHub for the CI of open heads: this release has none. To poll again, run legacy, then roll every
 Dispatch process back to the release before the one that removed the CI reconcile.
