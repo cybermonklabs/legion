@@ -134,7 +134,7 @@ func TestABatchsWaitForItsFirstAnswerEndsWithItsWindow(t *testing.T) {
 
 func TestABatchGivenUpIsClosedOnceItsFirstAnswerComes(t *testing.T) {
 	t.Parallel()
-	w, proxy := pinnedThroughProxy(t, WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	w, proxy := pinnedThroughProxy(t)
 	if _, err := w.batchGate(t.Context()); err != nil {
 		t.Fatal(err)
 	}

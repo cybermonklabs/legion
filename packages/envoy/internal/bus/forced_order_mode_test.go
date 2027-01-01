@@ -47,7 +47,7 @@ func forcedPull(t *testing.T, ctx context.Context, consumers *SessionConsumers, 
 	}
 	var pull *SessionPull
 	err := madeAgainOnceBack(ctx, func() (err error) {
-		pull, err = consumers.Pull(ctx, sessionID, start.Name)
+		pull, err = consumers.Pull(ctx, sessionID, start.Name, nil)
 		return err
 	})
 	return pull, err

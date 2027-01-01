@@ -5,7 +5,7 @@
     "write": {
       "event_type": "issue.updated",
       "event_id": 1006,
-      "actor": {"kind": "system", "id": "example-controller"}
+      "actor": { "kind": "system", "id": "example-controller" }
     },
     "changes": null,
     "text": "No recorded change details"

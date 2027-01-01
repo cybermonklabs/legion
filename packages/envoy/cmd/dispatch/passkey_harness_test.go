@@ -76,6 +76,10 @@ func newPasskeyHarness(t *testing.T) *passkeyHarness {
 func newPasskeyHarnessWith(t *testing.T, overrides map[string]string) *passkeyHarness {
 	t.Helper()
 	h := &passkeyHarness{database: storetest.Open(t), issuer: newPasskeyIssuer(t)}
+	// A first enrollment makes a limited member, which Dispatch refuses while a request can still
+	// run without the row policies (store.RequireRowSecurity), as an operator's switch decides in
+	// production. The switch goes on before the server opens any transaction that would be older.
+	storetest.TurnRowSecurityOn(t, h.database)
 	h.process = startPasskeyProcess(t, h.database, h.issuer, "example.com", overrides)
 	h.admin = signInWithGoogle(t, h.process, h.issuer, passkeyAdmin, "example.com")
 	return h
@@ -264,12 +268,17 @@ type passkeyLink struct {
 
 func (h *passkeyHarness) makeLink(t *testing.T, email, origin string) passkeyLink {
 	t.Helper()
-	answer := passkeyRequest(t, h.process, origin, http.MethodPost, passkeyLinkPath(email), "{}", h.admin, "", uuid.NewString())
-	requirePasskeyStatus(t, answer, http.StatusCreated, "")
-	var link passkeyLink
-	if err := json.Unmarshal(answer.body, &link); err != nil || link.ExpiresAt.IsZero() {
-		t.Fatalf("mint did not return a link with expiry: %v", err)
+	answer := passkeyRequest(t, h.process, origin, http.MethodPatch, personPath(email), passkeyLinkBody, h.admin, "", uuid.NewString())
+	requirePasskeyStatus(t, answer, http.StatusOK, "")
+	var person struct {
+		Email       string      `json:"email"`
+		LoginsEnded bool        `json:"logins_ended"`
+		PasskeyLink passkeyLink `json:"passkey_link"`
 	}
+	if err := json.Unmarshal(answer.body, &person); err != nil || person.Email != email || person.LoginsEnded || person.PasskeyLink.ExpiresAt.IsZero() {
+		t.Fatalf("mint did not return the email and a link with expiry: %s (%v)", answer, err)
+	}
+	link := person.PasskeyLink
 	parsed, err := url.Parse(link.Link)
 	if err != nil || parsed.Scheme+"://"+parsed.Host != passkeyOrigin || parsed.Path != "/enroll" || parsed.RawQuery != "" {
 		t.Fatal("mint did not return the canonical /enroll address")

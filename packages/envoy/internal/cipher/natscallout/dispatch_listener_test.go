@@ -4,10 +4,13 @@ package natscallout
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -42,6 +45,12 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		}
 		return subjects
 	}
+	dispatchsLane := []string{"notifications.dispatch.issue.INFRA-1.comment"}
+	for _, family := range append(contracts.SubjectProjectFamilies(), natsgrant.DaemonEngineSubjects) {
+		if prefix := strings.TrimSuffix(family, ">"); strings.HasPrefix(prefix, bus.DispatchTopicPrefix) && prefix != native.DispatchAgentPrefix {
+			dispatchsLane = append(dispatchsLane, prefix+"a", prefix+"a.b", prefix+"a.b.c")
+		}
+	}
 	for _, row := range []struct {
 		name          string
 		subjects      []string
@@ -59,6 +68,7 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 			"notifications.envoy.takeover.INFRA.controller.ses_a.ses_b",
 		}, true, true},
 		{"legion-wakes-and-reports", []string{"notifications.legion.wake", "notifications.legion.INFRA.wake", "notifications.legion.INFRA.reports"}, true, true},
+		{"dispatchs-copy-for-one-session", []string{"notifications.dispatch.agent.INFRA.ses_a", "notifications.dispatch.agent._.ses_a"}, true, true},
 		{"the-origin-of-a-direct-send", []string{"envoy.private.direct_send.origin.ses_a.message.1"}, true, true},
 		{"the-stream", append(calls("ENVOY_NOTIFICATIONS", "INFO", "CREATE", "UPDATE", "MSG.GET"),
 			"$JS.API.INFO", "$JS.API.STREAM.NAMES", "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS"), true, true},
@@ -79,7 +89,11 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		), true, true},
 		{"the-reads-of-the-privacy-answer", calls("KV_envoy_privacy_answer", "INFO", "MSG.GET"), true, true},
 
-		{"dispatchs-lane", []string{"notifications.dispatch.issue.INFRA-1.comment"}, true, false},
+		{"dispatchs-lane", dispatchsLane, true, false},
+		{"dispatchs-lane-in-no-form-of-a-known-family", []string{
+			"notifications.dispatch.agent", "notifications.dispatch.agent.ses_a", "notifications.dispatch.agent.INFRA.ses_a.more",
+			"notifications.dispatch.unknown", "notifications.dispatch.unknown.a", "notifications.dispatch.unknown.a.b.c",
+		}, true, false},
 		{"githubs-lane", []string{"notifications.github.acme.widgets.ci.repair"}, true, false},
 		{"the-ci-lane", []string{"notifications.ci.acme.widgets.1"}, true, false},
 		{"dispatchs-voice-at-the-role-service", []string{

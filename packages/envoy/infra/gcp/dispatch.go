@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/searchbound"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
@@ -131,6 +132,7 @@ type DispatchArgs struct {
 	FrontDoorToolsImage                string            `pulumi:"frontDoorToolsImage,optional"`
 
 	NatsUrl        pulumi.StringInput `pulumi:"natsUrl,optional"`
+	NativeNatsUrls []string           `pulumi:"nativeNatsUrls,optional"`
 	NatsSeedSecret pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
 	NatsAudience   string             `pulumi:"natsAudience,optional"`
 	OwnReplyInbox  bool               `pulumi:"ownReplyInbox,optional"`
@@ -279,6 +281,11 @@ type DispatchArgs struct {
 	AzureEmbedKeepWarmInterval   *string            `pulumi:"azureEmbedKeepWarmInterval,optional"`
 	AzureEmbedKeepWarmDeployment pulumi.StringInput `pulumi:"azureEmbedKeepWarmDeployment,optional"`
 	AzureEmbedTokensPerMinute    *int               `pulumi:"azureEmbedTokensPerMinute,optional"`
+
+	AzureRerankEndpoint   pulumi.StringInput `pulumi:"azureRerankEndpoint,optional"`
+	AzureRerankDeployment pulumi.StringInput `pulumi:"azureRerankDeployment,optional"`
+	RerankTimeout         *string            `pulumi:"rerankTimeout,optional"`
+	RerankEverySearch     *bool              `pulumi:"rerankEverySearch,optional"`
 
 	AzureChatEndpoint        pulumi.StringInput `pulumi:"azureChatEndpoint,optional"`
 	AzureChatDeployment      pulumi.StringInput `pulumi:"azureChatDeployment,optional"`
@@ -672,6 +679,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
 	}
+	if args.RerankTimeout != nil && bus.HoldsSeed(*args.RerankTimeout) {
+		return "rerankTimeout", true
+	}
 	if args.AzureChatApiVersion != nil && bus.HoldsSeed(*args.AzureChatApiVersion) {
 		return "azureChatApiVersion", true
 	}
@@ -801,7 +811,7 @@ type dispatchSettings struct {
 	agentSecretsURL, agentSecretsAudience       string
 	githubRead                                  dispatchGitHubRead
 	broker                                      dispatchBroker
-	natsAudience                                string
+	nativeNATSURLs, natsAudience                string
 	ownReplyInbox                               bool
 	roleService                                 bool
 	oidcAudience, oidcIssuer                    string
@@ -879,13 +889,39 @@ type dispatchAzure struct {
 	tokensPerMinute  int
 	audience         string
 	keepWarmInterval string
+	rerankTimeout    time.Duration
+	rerankEvery      *bool
 }
 
 func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	keyless := args.AzureTenantId != nil || args.AzureClientId != nil
 	azure := dispatchAzure{embedder: args.AzureEmbedEndpoint != nil, keyless: keyless}
-	if args.AzureEmbedEndpoint == nil && args.AzureChatEndpoint == nil {
-		if err := refuseDispatchInputsWithout("azureEmbedEndpoint or azureChatEndpoint", "the Azure sign-in is shared, read by whichever of the embedder and the answerer is on Azure", []dispatchInput{
+	if args.AzureRerankEndpoint == nil {
+		if err := refuseDispatchInputsWithout("azureRerankEndpoint", "the endpoint enables Azure reranking", []dispatchInput{
+			{"azureRerankDeployment", args.AzureRerankDeployment != nil},
+			{"rerankTimeout", args.RerankTimeout != nil},
+			{"rerankEverySearch", args.RerankEverySearch != nil},
+		}); err != nil {
+			return dispatchAzure{}, err
+		}
+	} else {
+		if args.AzureRerankDeployment == nil {
+			return dispatchAzure{}, core.InputErrorf("azureRerankDeployment", "azureRerankDeployment is required with azureRerankEndpoint")
+		}
+		if args.RerankTimeout == nil {
+			return dispatchAzure{}, core.InputErrorf("rerankTimeout", "rerankTimeout is required with azureRerankEndpoint")
+		}
+		timeout, err := time.ParseDuration(strings.TrimSpace(*args.RerankTimeout))
+		if err != nil || timeout <= 0 || timeout >= searchbound.Statement {
+			return dispatchAzure{}, core.InputErrorf("rerankTimeout", "rerankTimeout must be a positive Go duration below %s; Dispatch refuses a longer one at boot", searchbound.Statement)
+		}
+		if !keyless {
+			return dispatchAzure{}, core.InputErrorf("azureTenantId", "azureRerankEndpoint requires the shared federated sign-in: azureTenantId and azureClientId")
+		}
+		azure.rerankTimeout, azure.rerankEvery = timeout, args.RerankEverySearch
+	}
+	if args.AzureEmbedEndpoint == nil && args.AzureChatEndpoint == nil && args.AzureRerankEndpoint == nil {
+		if err := refuseDispatchInputsWithout("azureEmbedEndpoint, azureChatEndpoint or azureRerankEndpoint", "the Azure sign-in is shared and needs an Azure service that reads it", []dispatchInput{
 			{"azureTenantId", args.AzureTenantId != nil},
 			{"azureClientId", args.AzureClientId != nil},
 			{"azureFederationAudience", args.AzureFederationAudience != nil},
@@ -1251,6 +1287,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowCIGateRepos", len(args.MergeWindowCIGateRepos) > 0},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},
 		{"natsUrl", args.NatsUrl != nil},
+		{"nativeNatsUrls", len(args.NativeNatsUrls) > 0},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
 		{"ownReplyInbox", args.OwnReplyInbox},
@@ -1332,6 +1369,10 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"azureEmbedKeepWarmDeployment", args.AzureEmbedKeepWarmDeployment != nil},
 		{"azureEmbedTokensPerMinute", args.AzureEmbedTokensPerMinute != nil},
 		{"azureEmbedKeySecret", args.AzureEmbedKeySecret != nil},
+		{"azureRerankEndpoint", args.AzureRerankEndpoint != nil},
+		{"azureRerankDeployment", args.AzureRerankDeployment != nil},
+		{"rerankTimeout", args.RerankTimeout != nil},
+		{"rerankEverySearch", args.RerankEverySearch != nil},
 		{"azureTenantId", args.AzureTenantId != nil},
 		{"azureClientId", args.AzureClientId != nil},
 		{"azureFederationAudience", args.AzureFederationAudience != nil},
@@ -2119,6 +2160,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if args.NatsUrl == nil {
 		return dispatchSettings{}, core.InputErrorf("natsUrl", "natsUrl is required")
 	}
+	nativeNATSURLs, err := core.DispatchNativeNATSURLs(args.NativeNatsUrls)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchNATSCredential(args); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2289,6 +2334,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.agentSecretsAudience = args.AgentSecretsAudience
 	s.githubRead = githubRead
 	s.broker = broker
+	s.nativeNATSURLs = nativeNATSURLs
 	s.natsAudience = args.NatsAudience
 	s.ownReplyInbox = args.OwnReplyInbox
 	switch args.RoleDelivery {

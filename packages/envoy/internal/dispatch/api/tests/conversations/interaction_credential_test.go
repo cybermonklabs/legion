@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -316,7 +317,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 	return run, comment
 }
 
-// before the run is checked (withinGoingRun, answerRefusedRun), and the issue holds that one
+// before the run is checked (WithinGoingRun, answerRefusedRun), and the issue holds that one
 func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Handler, server *api.ServerForTest, database *store.Store, alice interactionCredential, issue, run string) {
 	ctx := context.Background()
 	const key = "a-comment-repeated-after-its-run-ended"
@@ -365,9 +366,7 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 	if firstEdit := editKeyed(edited); firstEdit.Code != http.StatusOK {
 		t.Fatalf("edit the comment under the run with %s and a key: status=%d body=%s", alice.name, firstEdit.Code, firstEdit.Body.String())
 	}
-	if _, err := database.Pool.Exec(ctx, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, run); err != nil {
-		t.Fatalf("end run %s: %v", run, err)
-	}
+	facts.Exec(t, database.Pool, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, run)
 	fresh := alice.Request(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
 		"body": "A comment written for the run once it ended.", "actor": map[string]any{"kind": "session", "id": "alice-agent"},
 	}, run)

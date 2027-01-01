@@ -11,6 +11,7 @@ go_library(
         "catalog.go",
         "choose.go",
         "compare.go",
+        "covered.go",
         "cut.go",
         "driver.go",
         "dump.go",
@@ -22,6 +23,9 @@ go_library(
         "pins.go",
         "postdata.go",
         "prove.go",
+        "repeats.go",
+        "revokes.go",
+        "rights.go",
         "source.go",
         "tables.go",
         "trunk.go",
@@ -45,7 +49,7 @@ go_library(
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_pmezard_go_difflib//difflib",
         "@com_github_wasilibs_go_pgquery//:go-pgquery",
-        "@in_gopkg_yaml_v3//:yaml_v3",
+        "@org_golang_google_protobuf//proto",
     ],
 )
 
@@ -59,8 +63,10 @@ go_test(
     name = "baseline_test",
     srcs = [
         "checkout_test.go",
+        "checkouts_test.go",
         "choose_test.go",
         "compare_test.go",
+        "covered_test.go",
         "cut_test.go",
         "driver_fixture_test.go",
         "driver_test.go",
@@ -72,7 +78,10 @@ go_test(
         "next_test.go",
         "postdata_test.go",
         "prove_test.go",
+        "repeats_test.go",
+        "revokes_test.go",
         "rights_test.go",
+        "second_cut_test.go",
         "source_driver_test.go",
         "source_metadata_test.go",
         "states_test.go",
@@ -98,6 +107,7 @@ go_test(
         "go",
         "jq",
         "postgresql",
+        "tar",
     ],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",

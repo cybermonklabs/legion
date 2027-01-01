@@ -38,7 +38,7 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 	drives := map[string]apitest.RowDrive{}
 	for _, route := range apptest.ReadOnlyTable() {
 		name := route.Method + " " + route.Pattern
-		if route.Method != http.MethodGet || route.Read.Writes != class {
+		if route.Method != http.MethodGet || route.Read.Writes != class || route.AtSecondAddress() {
 			continue
 		}
 		if len(only) > 0 && !only[name] {
@@ -197,7 +197,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 		if world == nil {
 			world = testserver.NewDriveRigServing(t, apptest.RegisterModules)
 			world.SeedWrites(t)
-			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world)
+			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world.Rig.Database.Pool)
 			worlds[version] = world
 		}
 		writer := world.BrokerSend("the writing token", world.Writer)

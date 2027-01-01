@@ -10,14 +10,19 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 const (
@@ -28,7 +33,7 @@ const (
 func issueListRoutesV2(t *testing.T) map[string]core.ApiRouteForTest {
 	t.Helper()
 	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range api.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))) {
+	for _, route := range requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))) {
 		if route.Method == http.MethodGet && (route.Pattern == issueListPatternV2 || route.Pattern == projectIssueListPatternV2) {
 			routes[route.Pattern] = route
 		}
@@ -112,7 +117,7 @@ func TestTheNextLinkKeepsTheQueryButItsPagingKeys(t *testing.T) {
 	for _, row := range rows {
 		route := routes[row.pattern]
 		request := decodedIssueListRequest(t, route, row.sent)
-		values := core.V2QueryValues(request)
+		values := issues.V2QueryValues(request)
 		sentValues := cloneQueryValues(values)
 		target := continuation.NextTarget(request.URL.EscapedPath(), values, testPageToken)
 		if target != row.want {
@@ -125,7 +130,7 @@ func TestTheNextLinkKeepsTheQueryButItsPagingKeys(t *testing.T) {
 		if !maps.EqualFunc(values, sentValues, slices.Equal[[]string]) {
 			t.Errorf("%s: building the link changed the decoder's record of the query from %v to %v", row.name, sentValues, values)
 		}
-		followed := core.V2QueryValues(decodedIssueListRequest(t, route, target))
+		followed := issues.V2QueryValues(decodedIssueListRequest(t, route, target))
 		_, offset := followed["offset"]
 		_, continued := followed["continuation"]
 		if offset || continued || !slices.Equal(followed["page_token"], []string{testPageToken}) ||
@@ -181,6 +186,8 @@ func queryFieldsOf(route core.ApiRouteForTest) map[string]core.QueryField {
 
 var digestPagingKeys = []string{"limit", "offset", "continuation", "page_token"}
 
+const digestRefusedKey = "as_of"
+
 // The filter digest is the SHA-256, in lower-case hex, of the request's query as the decoder
 // accepted it without limit, offset, continuation and page_token, encoded as the link encodes it.
 // Over both lists, through their decoders: two queries that differ only in a paging key, or in
@@ -189,7 +196,8 @@ var digestPagingKeys = []string{"limit", "offset", "continuation", "page_token"}
 // digest otherwise, and so does one key's two values in another order and another session, which
 // the decoder reads beside every route and so belongs to the request's decoded query. The filters are
 // the keys each row's query type declares, read from its query tags (queryFieldsOf), so a filter
-// a later change adds without a row in digestFilterValues fails here.
+// a later change adds without a row in digestFilterValues fails here. as_of is no such filter: a
+// list at a past time refuses continuation and page_token, so no continuation is ever of one.
 func TestTheFilterDigestCoversEveryFilterAndMovedAndNoPagingKey(t *testing.T) {
 	t.Parallel()
 	routes := issueListRoutesV2(t)
@@ -199,7 +207,7 @@ func TestTheFilterDigestCoversEveryFilterAndMovedAndNoPagingKey(t *testing.T) {
 		if route.Pattern == projectIssueListPatternV2 {
 			path = "/api/v2/projects/P/issues"
 		}
-		return continuation.FilterDigest(core.V2QueryValues(decodedIssueListRequest(t, route, path+"?"+query)))
+		return continuation.FilterDigest(issues.V2QueryValues(decodedIssueListRequest(t, route, path+"?"+query)))
 	}
 
 	sent := "status=done&project=P&limit=2&continuation=true&status=todo"
@@ -215,7 +223,7 @@ func TestTheFilterDigestCoversEveryFilterAndMovedAndNoPagingKey(t *testing.T) {
 		var filters []string
 		for _, key := range slices.Sorted(maps.Keys(fields)) {
 			declared[key] = true
-			if !slices.Contains(digestPagingKeys, key) {
+			if key != digestRefusedKey && !slices.Contains(digestPagingKeys, key) {
 				filters = append(filters, key)
 			}
 		}
@@ -226,6 +234,9 @@ func TestTheFilterDigestCoversEveryFilterAndMovedAndNoPagingKey(t *testing.T) {
 			if _, paged := fields[key]; !paged {
 				t.Errorf("GET %s declares no %s, a paging key the digest leaves out", pattern, key)
 			}
+		}
+		if _, dated := fields[digestRefusedKey]; !dated {
+			t.Errorf("GET %s declares no %s, a key a continued list refuses", pattern, digestRefusedKey)
 		}
 		for _, key := range filters {
 			values, covered := digestFilterValues[key]
@@ -268,6 +279,16 @@ func TestTheFilterDigestCoversEveryFilterAndMovedAndNoPagingKey(t *testing.T) {
 	for key := range digestFilterValues {
 		if !declared[key] {
 			t.Errorf("digestFilterValues holds %s, which neither list declares", key)
+		}
+	}
+	past := asof.WithCut(t.Context(), asof.CutAt(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)))
+	for form, filters := range map[string]issues.IssueFiltersV2{
+		"continuation": {Continuation: true}, "page_token": {PageToken: new(testPageToken)},
+	} {
+		answer := httptest.NewRecorder()
+		refused := issues.RefuseIssueListAtCut(answer, httptest.NewRequestWithContext(past, http.MethodGet, "/api/v2/issues", nil), filters)
+		if !refused || answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), apicode.AsOfNotServed.Name()) {
+			t.Errorf("a list with %s and %s answers %d %s, want 400 %s: the digest covers no %s", digestRefusedKey, form, answer.Code, answer.Body, apicode.AsOfNotServed.Name(), digestRefusedKey)
 		}
 	}
 }

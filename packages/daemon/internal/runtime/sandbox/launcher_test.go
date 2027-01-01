@@ -17,14 +17,12 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -272,8 +270,7 @@ func TestOnlyTheRolesContainerMountsTheSlotStorageAndCredentialProjection(t *tes
 			want = append(want, corev1.KeyToPath{Key: GitHubHostsKey(owner), Path: prefix + owner + "/" + ghconfig.HostsFile},
 				corev1.KeyToPath{Key: GitHubConfigKey(owner), Path: prefix + owner + "/" + ghconfig.ConfigFile})
 		}
-		want = append(want, corev1.KeyToPath{Key: GitHubPairsKey, Path: prefix + ghconfig.PairsFile},
-			corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: prefix + ghconfig.PrepushRepositoriesFile})
+		want = append(want, corev1.KeyToPath{Key: GitHubPairsKey, Path: prefix + ghconfig.PairsFile})
 		if source := projection.Sources[i].Secret; source == nil || source.Name != roleSecretName(l.name, role) || !slices.Equal(source.Items, want) {
 			t.Errorf("%s's projection is %+v, want %s's items %+v", role, source, roleSecretName(l.name, role), want)
 		}
@@ -289,52 +286,6 @@ func TestOnlyTheRolesContainerMountsTheSlotStorageAndCredentialProjection(t *tes
 		if start[name] != want {
 			t.Errorf("the launching role's agent is told %s=%q, want %q", name, start[name], want)
 		}
-	}
-}
-
-func TestEachRoleGetsTheTrustedPrepushListFromItsSecret(t *testing.T) {
-	t.Parallel()
-	opts := goldenOptions()
-	opts.PrepushRepositories = []string{"https://github.com/cybermonklabs/legion.git"}
-	r, err := configure(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if path := GHConfigDir + "/" + ghconfig.PrepushRepositoriesFile; path != "/var/run/legion/gh/prepush-repositories.txt" {
-		t.Fatalf("the list's fixed path is %s, want /var/run/legion/gh/prepush-repositories.txt", path)
-	}
-	item := corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile}
-	projected := func(t *testing.T, pod corev1.PodSpec, role claim.Role) {
-		t.Helper()
-		var gh *corev1.SecretVolumeSource
-		for _, volume := range pod.Volumes {
-			if volume.Name == roleVolume(claim.SlotVolumeGH, role) {
-				gh = volume.Secret
-			}
-		}
-		if gh == nil || len(gh.Items) == 0 || gh.Items[len(gh.Items)-1] != item || gh.DefaultMode == nil || *gh.DefaultMode != 0o440 {
-			t.Fatalf("%s's gh volume projects %+v, want its Secret's %s last, as %s, at the volume's mode 0440", role, gh, item.Key, item.Path)
-		}
-		if at := slices.IndexFunc(gh.Items, func(each corev1.KeyToPath) bool { return each.Key == GitHubPairsKey }); at != len(gh.Items)-2 {
-			t.Errorf("%s's gh volume projects %+v, want the trusted list right after the pairs file", role, gh.Items)
-		}
-	}
-	l := launchOf(t, r, rootSpec(t))
-	issue := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: l.name}, Spec: r.podTemplate(l).Spec}
-	for _, role := range claim.Roles {
-		source := slotSecretProjection(issue, role)
-		want := item
-		want.Path = string(role) + "/gh/" + want.Path
-		if source == nil || len(source.Items) < 2 || source.Items[len(source.Items)-1] != want || source.Items[len(source.Items)-2].Key != GitHubPairsKey {
-			t.Errorf("%s's projection is %+v, want its trusted list last after the pairs file at %s", role, source, want.Path)
-		}
-	}
-	controller := r.podTemplate(launchOf(t, r, controllerSpec(t))).Spec
-	projected(t, controller, claim.RoleController)
-	gh := roleDir(claim.RoleController) + "/" + launcher.RoleGHDir
-	if mount := mountHolding(containerNamed(t, controller, string(claim.RoleController)), gh+"/"+ghconfig.PrepushRepositoriesFile); mount == nil ||
-		mount.Name != roleVolume(claim.SlotVolumeGH, claim.RoleController) || mount.MountPath != gh || !mount.ReadOnly {
-		t.Errorf("the controller's container mounts %+v over its list, want its gh volume read-only at %s", mount, gh)
 	}
 }
 

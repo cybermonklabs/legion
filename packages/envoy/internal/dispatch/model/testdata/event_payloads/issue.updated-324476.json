@@ -28,23 +28,14 @@
     "number": 922,
     "parent": "ACME-2",
     "status": "todo",
-    "changed": [
-      "blocked_by"
-    ],
+    "changed": ["blocked_by"],
     "project": "ACME",
     "assignee": "alice@example.com",
     "last_seq": 7,
     "priority": null,
-    "ancestors": [
-      "ACME-2",
-      "ACME-3"
-    ],
+    "ancestors": ["ACME-2", "ACME-3"],
     "closed_at": null,
-    "blocked_by": [
-      "ACME-4",
-      "ACME-5",
-      "ACME-6"
-    ],
+    "blocked_by": ["ACME-4", "ACME-5", "ACME-6"],
     "components": {
       "ids": [],
       "mode": "inherit",
