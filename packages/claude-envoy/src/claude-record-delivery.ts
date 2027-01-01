@@ -1755,7 +1755,8 @@ export function createClaudeRecordDelivery(
         }
       }
       for (const { identity, debt } of (await runtime.read()).owed) {
-        if (debt.kind === "card") void show(identity, debt.subject, debt.raw).catch(() => undefined)
+        if (debt.kind !== "card" || debt.handledElsewhere !== undefined) continue
+        void show(identity, debt.subject, debt.raw).catch(() => undefined)
       }
     },
 

@@ -47,8 +47,8 @@ import {
   holdRequest,
   issueComment,
   names,
-  reached,
   type RecordedTestHost,
+  reached,
   settlement,
   typedRows,
   WORDS,
@@ -390,6 +390,30 @@ describe("mail on the native path", () => {
         rowProbe(() => words.length === mail.length)
       );
       expect(new Set(words)).toEqual(new Set(["handled"]));
+    })
+  );
+
+  test(
+    "a saved message that another session handled shows on the relay after a restart, and starts no turn",
+    inRow(async () => {
+      const first = await start("elsewhere-relay");
+      await first.host.startTurn();
+      const mail = Array.from({ length: 5 }, (_, index) => `elsewhere ${index + 10}`);
+      const item = { mail: { handled_elsewhere: "yes" } } as const;
+      const given = mail.map((name) => first.envoy.library.give(name, sessionMail(name), item));
+      expect(await given[4]).toBe("handled");
+
+      const { host } = await startAgain(
+        "elsewhere-relay-again",
+        first.host,
+        new StandInEnvoy("legacy")
+      );
+      await until(
+        "the saved message to show",
+        rowProbe(() => host.shown("words elsewhere 14").length > 0)
+      );
+      expect(host.shown("words elsewhere")).toHaveLength(1);
+      expect(host.shown("words elsewhere 14")[0]?.options).toMatchObject({ triggerTurn: false });
     })
   );
 
