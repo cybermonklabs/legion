@@ -81,6 +81,7 @@ const (
 	jobHNSWFreeze
 	jobEditNotices
 	jobBlockIndexReconciliation
+	jobObjectNodes
 	jobRefsFormsReconciliation
 	jobIssueAskRepair
 	jobGitHubReadsCopy
@@ -101,7 +102,6 @@ const (
 	jobPushSender
 	jobDeliveryIntakes
 	jobLegionIntake
-	jobSearchCoverageCounts
 	jobSearchCoverageReport
 	jobSearchUpkeep
 	jobSearchUpkeepRecount
@@ -184,6 +184,7 @@ var jobs = [...]struct {
 	jobHNSWFreeze:                     {"HNSW freeze", workerRole, []string{"HNSW freeze"}, []string{hnswfreeze.Lease}},
 	jobEditNotices:                    {"edit notices", workerRole, []string{"edit notices"}, []string{"edit-notices"}},
 	jobBlockIndexReconciliation:       {"block index reconciliation", workerRole, []string{"block index"}, []string{docs.BlockIndexLease}},
+	jobObjectNodes:                    {"object nodes", workerRole, []string{"object nodes"}, []string{docs.ObjectNodesLease}},
 	jobRefsFormsReconciliation:        {"refs forms reconciliation", workerRole, []string{"refs forms"}, []string{docs.RefsFormsLease}},
 	jobIssueAskRepair:                 {"issue ask repair", workerRole, []string{"issue ask repair"}, []string{"issue-ask-repair"}},
 	jobGitHubReadsCopy:                {"GitHub reads copy", workerRole, nil, nil},
@@ -204,7 +205,6 @@ var jobs = [...]struct {
 	jobPushSender:                     {"push sender", workerRole, push.LeaseCallers(), push.Duties()},
 	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},
 	jobLegionIntake:                   {"Legion state intake", workerRole, legion.LeaseCallers(), legion.Duties()},
-	jobSearchCoverageCounts:           {"search coverage counts", workerRole, nil, nil},
 	jobSearchCoverageReport:           {"search coverage report", workerRole, []string{"search coverage report"}, []string{embedqueue.ReportLease}},
 	jobSearchUpkeep:                   {"search upkeep", workerRole, upkeep.LeaseCallers(), []string{upkeep.HoldName}},
 	jobSearchUpkeepRecount:            {"search upkeep recount", workerRole, nil, nil},

@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Large documents no longer wait for their block index while a `worker` process looks for rows with
+  no node in the graph and for nodes of documents that are gone. That pass reads all documents, issues,
+  asks and messages, and it held the lease of the block index for its whole run. It now has a lease of
+  its own, `object-nodes`, and one pass every ten minutes serves all processes of a build, where each
+  `worker` process made its own. Each `worker` process opens one more database connection:
+  `store.ConnectionsPerProcess` is 143 in this release, and `dispatchConnectionsPerPod` of the infra component with it.
+  A `worker` process that sets `DISPATCH_POOL_SIZE_LEASES`, or `poolSizes.leases`, needs at least 53
+  there in this release: with 52 it refuses to start.
+  The log line of a pass that wrote something is `dispatch: object pass`; the line `dispatch: block
+  index` no longer holds `object_nodes`, `orphans_gone` and `stale_lenses_gone`. The migration
+  `20270101165500_object_pass_finished_at` adds one nullable column.
+time: 2027-01-01T17:00:00Z
+custom:
+  Issue: INFRA-7170
