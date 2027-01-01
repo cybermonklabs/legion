@@ -436,7 +436,7 @@ test("tree-touch-keys: a tap at the start of a row's words takes the row, and a 
   const rows = page.locator("[data-tree-row]");
   const before = await rows.allInnerTexts();
   await page.keyboard.type(
-    "a quick wolf jumps above a lazy fox, which is a big dog, and not a cat"
+    "a quick wolf jumps above the lazy fox, and nothing else"
   );
   await expect(page, "no letter moved the reader").toHaveURL(address);
   await expect(page.getByRole("tab", { name: "Conversation", selected: true })).toBeVisible();
