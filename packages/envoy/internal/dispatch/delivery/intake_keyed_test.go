@@ -426,7 +426,7 @@ func TestAStoppingIntakeDoesNotWaitOutAGitHubCallThatDoesNotAnswer(t *testing.T)
 		stop()
 	}()
 	budget := tuningFor(t).stopBudget
-	if armed := stopClock.AwaitArmed(t, "the held handler's deadline, its commit read's and the stop's", 3); !armed[0].Equal(signalled.Add(budget)) {
+	if armed := stopClock.AwaitArmed(t, "the held handler's deadline and the stop's", 2); !armed[0].Equal(signalled.Add(budget)) {
 		t.Fatalf("the stop armed its deadline for %v, want %v: the intake's stopBudget (%s) from the signal", armed[0], signalled.Add(budget), budget)
 	}
 	stopClock.Advance(budget)
@@ -474,7 +474,7 @@ func TestABindThatReturnsAfterTheSignalStopsByTheBudgetFromTheSignal(t *testing.
 		defer close(stopped)
 		stop()
 	}()
-	if armed := stopClock.AwaitArmed(t, "the held handler's deadline, its commit read's and the stop's, armed as Run's ctx ended", 3); !armed[0].Equal(signalled.Add(tuning.stopBudget)) {
+	if armed := stopClock.AwaitArmed(t, "the held handler's deadline and the stop's, armed as Run's ctx ended", 2); !armed[0].Equal(signalled.Add(tuning.stopBudget)) {
 		t.Fatalf("the stop armed its deadline for %v, want %v: the intake's stopBudget (%s) from the signal, before the bind returned",
 			armed[0], signalled.Add(tuning.stopBudget), tuning.stopBudget)
 	}

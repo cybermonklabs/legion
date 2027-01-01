@@ -51,6 +51,8 @@ func patchHubIssue(t *testing.T, handler http.Handler, key string, patch map[str
 	apitest.ChangeIssue(t, handler, key, patch, "alice")
 }
 
+// passAnnouncedQuiet announces new Legion state of project, as the Legion intake does, and moves the
+// clock a quiet past the mark that the announcement leaves on the project's board.
 func passAnnouncedQuiet(t *testing.T, rig *testserver.HubRig, project string) {
 	t.Helper()
 	due := rig.Clock.Now().Add(core.ViewQuietForTest)
@@ -772,10 +774,8 @@ func TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnceUntilOneIsNamed(t *testi
 	rig.WaitFor(t, start, "a recompute of the change", testserver.RecomputeBegin(core.DeliveryCauseChangeForTest))
 	rig.RequireNothingSentPastQuiet(t, conn, "a second recompute while the project names no daemon")
 
-	named := rig.Mark()
 	apitest.NameLegionDaemon(t, rig.Handler, "HUB", "http://legion-hub.invalid:13370")
-	rig.WaitFor(t, named, "the notice of the daemon's name", heardLegionState)
-	rig.PassQuiet(t)
+	passAnnouncedQuiet(t, rig, "HUB")
 	snapshot := conn.Snapshot(t, "b")
 	apitest.RequireSameBody(t, "the first snapshot once configured", snapshot.Body, testserver.FreshViewBody(t, rig.Handler, core.LegionBoardViewForTest, snapshot.Body))
 }

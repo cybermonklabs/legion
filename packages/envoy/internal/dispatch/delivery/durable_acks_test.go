@@ -132,10 +132,11 @@ func TestAMergeWhoseWindowRecordAnEarlierDeliveryStoredWritesAnAckLineAtTheCap(t
 	for _, row := range []struct {
 		name            string
 		refuseFirstSave bool
+		wantSaved       int
 		want            []string
 	}{
-		{name: "kept at the cap", want: []string{"github nak 1", "github ack 2"}},
-		{name: "kept by a later delivery", refuseFirstSave: true, want: []string{"github nak 1", "github nak 2", "github ack 3"}},
+		{name: "kept at the cap", wantSaved: 1, want: []string{"github nak 1", "github ack 2"}},
+		{name: "applied by a later delivery", refuseFirstSave: true, want: []string{"github nak 1", "github nak 2", "github ack 3"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
@@ -167,12 +168,15 @@ func TestAMergeWhoseWindowRecordAnEarlierDeliveryStoredWritesAnAckLineAtTheCap(t
 					t.Fatal("the refused owed write was acknowledged without a hand-back")
 				}
 			}
-			if saved := owedCount(t, m.ctx, m.pool); saved != 1 {
-				t.Fatalf("after the last delivery's deadline: %d saved envelopes, want one", saved)
+			if saved := owedCount(t, m.ctx, m.pool); saved != row.wantSaved {
+				t.Fatalf("after the last delivery's answer: %d saved envelopes, want %d", saved, row.wantSaved)
 			}
 			if row.refuseFirstSave {
-				if inserts, err := owedInserts(); err != nil || inserts != 2 {
-					t.Fatalf("after retrying retention: %d owed writes, %v; want one refused and one saved", inserts, err)
+				if inserts, err := owedInserts(); err != nil || inserts != 1 {
+					t.Fatalf("after the redelivery: %d owed writes, %v; want the refused one alone", inserts, err)
+				}
+				if heads := m.storedHeads(t); heads != 1 {
+					t.Errorf("after the redelivery: %d head rows, want the merge's one", heads)
 				}
 			}
 			merge := streamLastSeq(t, m.nats)

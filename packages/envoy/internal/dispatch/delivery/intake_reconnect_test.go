@@ -187,12 +187,13 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	if rows := headRows(t, ctx, pool, handlerFinishedNumber); rows != 1 {
 		t.Errorf("acme/widgets#%d has %d rows after both processes handled it, want 1: every write of this handler is an upsert", handlerFinishedNumber, rows)
 	}
-	if moved := count(t, ctx, pool, `select count(*) from events where issue_key = $1 and type = $2`, issue, model.IssuePullRequestAttributionChanged.Type()); moved != 1 {
-		t.Errorf("%s carries %d attribution events after both processes handled the merge, want 1: a person reads the credit once however many processes handled its message",
-			issue, moved)
+	var carried string
+	if err := pool.QueryRow(ctx, `select coalesce(string_agg(type, ', ' order by type), '') from events where issue_key = $1`, issue).Scan(&carried); err != nil {
+		t.Fatalf("read the events of %s: %v", issue, err)
 	}
-	if all := count(t, ctx, pool, `select count(*) from events where issue_key = $1`, issue); all != 1 {
-		t.Errorf("%s carries %d events after both processes handled the merge, want the one of its attribution: nothing else reaches a person twice either", issue, all)
+	if want := model.IssuePullRequestAttributionChanged.Type() + ", " + model.PullRequestFinalized.Type(); carried != want {
+		t.Errorf("%s carries the events %s after both processes handled the merge, want %s: a person reads the credit and the merge once each, however many processes handled its message",
+			issue, carried, want)
 	}
 }
 
