@@ -484,7 +484,7 @@ An image rollback needs no schema change, but go back only to a release that hol
 - An issue or a window whose text changed and then changed back gets that text back in its `embeddings` row, whichever step finds that its vector already holds the text: the queue's settlement, the repair of issues, search upkeep's own pass or the repair of window ages.
   A release that lacks this fix in any of those steps can leave the text of the change in the row, and embeds that text after a change of embedder.
 
-The [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) of 80.1.0 holds search upkeep, both fixes and `20261230232000_search_upkeep_switch_functions`.
+The [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) of 90.0.0 holds search upkeep, both fixes and `20261230232000_search_upkeep_switch_functions`.
 
 A release from before search upkeep looks for changed issue text in `embeddings`, where nothing writes it after the switch, so it never embeds that text.
 Once a server has begun to remove the older objects, the release must hold that migration too.
@@ -496,7 +496,7 @@ Remove the window repair's tables only after every process that uses them has st
 Once search upkeep is active on a switched database, a `worker` process removes the older triggers with their functions, tables, columns and indexes, in the background after it serves (`store.RetireSearchUpkeep`).
 No migration does it, because the drop of a trigger or a column waits for every open write of its table.
 
-Deploy this release only after `legion-envoy-v80.1.0`, whose newest search upkeep migration is `20261230232000_search_upkeep_switch_functions`, has served and has activated search upkeep.
+Deploy this release only after `legion-envoy-v90.0.0`, whose newest search upkeep migration is `20261230232000_search_upkeep_switch_functions`, has served and has activated search upkeep.
 Every server that still runs, and every release that a rollback may go back to, must hold that migration.
 Such a release holds a removal off while it uses these objects: its transaction takes `search_upkeep_switched` in `row share` mode before it locks or reads a table that the removal locks.
 The removal does not check which builds run.
@@ -520,7 +520,7 @@ Run the named release until `select activated_at from search_upkeep_state` answe
 An issue whose text waits only in `embeddings` causes no refusal, because the coverage repair queues it again from its title and its primary spec.
 
 A dump from before the removal restores with the older objects, and the first `worker` process on the copy removes them.
-After the removal, each release before this one, back to `legion-envoy-v80.1.0`, still owes `embeddings_window_embedded_since`, `embeddings_window_unembedded_since` and `embeddings_dead_model`, and cannot build them, because their columns are gone.
+After the removal, a release before this one still owes `embeddings_window_embedded_since`, `embeddings_window_unembedded_since` and `embeddings_dead_model`, and cannot build them, because their columns are gone.
 So its processes write two errors, both while a deploy replaces them and after a rollback to such a release.
 Each `worker` process writes `dispatch: an index build failed` once for each of the three.
 Each process of every role writes `dispatch: an index build is overdue` for each of the three at its start and then every hour, where the migrations that made the indexes were applied more than six hours before.
