@@ -235,7 +235,7 @@ func TestASessionOfAPrivateProjectListsItsPublicItemsToNoNonmember(t *testing.T)
 				t.Fatalf("parse the cursor %q: %v", cursor, err)
 			}
 			newest, _ := f.NewestEvent(t)
-			change, err := sessionanswers.Changes(t.Context(), f.Database.Pool, viewer, apitest.AnswersSession, after, newest, time.Now().Add(-conversations.SessionAnswersOldestForTest), false)
+			change, err := sessionanswers.Changes(t.Context(), f.Database.Pool, viewer, apitest.AnswersSession, false, after, newest, time.Now().Add(-conversations.SessionAnswersOldestForTest), false)
 			if err != nil || len(change.Changed) != want {
 				t.Fatalf("the changes give %s %d items (%v), want %d: %+v", login, len(change.Changed), err, want, change.Changed)
 			}
@@ -333,6 +333,59 @@ func TestSessionAnswersAtACutHideAFilePostOfASessionPlacedLater(t *testing.T) {
 		`insert into session_projects (session_id, project_key) values ($1, 'LATER')`, apitest.ConversationSession)
 	requireListed("once the file's session works in a later private project", "bob", 0)
 	requireListed("once the file's session works in a later private project", "alice", 1)
+}
+
+func TestATokenWithoutAPersonFindsAHiddenAgentsAnswersAsThoseOfAnAgentWithoutARecord(t *testing.T) {
+	t.Parallel()
+	const hidden, unknown = apitest.AnswersSession, apitest.AnswersOther
+	rig := testserver.NewAsOfRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, "ANS", "Public deploys", "The issue's spec.")
+	f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served, Issue: issue.Key}
+	apitest.CreateInteractionIssue(t, f.Handler, "LATER", "The hidden agent's project", "The issue's spec.")
+	apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
+	cursor := f.List(t, unknown, "").Cursor
+	comment := f.Comment(t, map[string]any{"body": "The deploy is done."}, "alice")
+	apitest.SeedExec(t, f.Database, "the comment, delivered to both agents", `
+		insert into events (issue_key, seq, type, actor, payload, notify, published_at, published_destinations)
+		select issue_key, 1000, 'comment.created', author, to_jsonb(c), true, now(), array[$2::text, $3::text]
+		from comments c where id = $1`, comment, contracts.LegacyAgentSubject(hidden), contracts.LegacyAgentSubject(unknown))
+	apitest.SeedExec(t, f.Database, "both agents as that event's recipients", `
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select e.id, $2, agent, $3, 1, true, false, e.created_at
+		from events e cross join unnest(array[$4::text, $5::text]) agent
+		where e.issue_key = $1 and e.seq = 1000`, issue.Key, model.RecipientKindSession, model.RecipientReasonPublished, hidden, unknown)
+	rig.Settle(t)
+	cut := apitest.DatabaseCut(t, f.Database)
+	read := func(t *testing.T, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.AgentRequest(t, f.Handler, http.MethodGet, path, nil, "agent-token")
+	}
+	requireListed := func(when, agent string, want int) {
+		t.Helper()
+		requireComment := func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
+			t.Helper()
+			if items[0].ID != comment {
+				t.Errorf("%s %s lists %+v, want the comment %s", agent, when, items[0], comment)
+			}
+		}
+		checkAnswerAccessReads(t, agent, cursor, read, want, requireComment)
+		path := testserver.WithAsOf(t, "/api/v1/agents/"+agent+"/answers", cut)
+		past := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, apitest.WantStatus(t, path+" "+when, read(t, path), http.StatusOK))
+		if past.Total != want || len(past.Items) != want {
+			t.Errorf("%s %s lists %+v of %d, want %d", path, when, past.Items, past.Total, want)
+		}
+	}
+	for _, agent := range []string{hidden, unknown} {
+		requireListed("while every project is public", agent, 1)
+	}
+	makeProjectPrivate(t, f, "LATER")
+	apitest.SeedExec(t, f.Database, "place the hidden agent in the private project",
+		`insert into session_projects (session_id, project_key) values ($1, 'LATER')`, hidden)
+	for _, agent := range []string{hidden, unknown} {
+		requireListed("while a project is private", agent, 0)
+	}
+	apitest.SeedExec(t, f.Database, "put the unknown agent on record", `insert into agent_sessions (id) values ($1)`, unknown)
+	requireListed("once the agent is on record", unknown, 1)
 }
 
 func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) {
