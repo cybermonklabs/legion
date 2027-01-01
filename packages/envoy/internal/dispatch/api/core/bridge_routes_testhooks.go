@@ -151,6 +151,8 @@ func RecoveryRouteHandlerForTest(v *RecoveryRoute) http.HandlerFunc { return v.H
 
 func RequestKeyClaimAttemptForTest(v *RequestKeyClaim) int { return v.Attempt }
 
+func RequestKeyClaimKeyForTest2(v *RequestKeyClaim) string { return v.Key }
+
 func RequestKeyClaimLoginForTest(v *RequestKeyClaim) string { return v.Login }
 
 func ResolvedCallerErrForTest(v *ResolvedCaller) error { return v.Err }

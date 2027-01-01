@@ -43,9 +43,9 @@ const (
 
 var RequestKeyPattern = regexp.MustCompile(contracts.IdempotencyKeyPattern)
 
-var ErrRequestKeyTakenOver = Errorf(apicode.KeyInFlight,
-	"another attempt under this %s took the request over; this attempt was not run: ask again under the same key",
-	contracts.IdempotencyKeyHeader)
+var ErrRequestKeyTakenOver = &apicode.Refused{Code: apicode.KeyInFlight, RetryAfter: 1,
+	Message: "another attempt under this " + contracts.IdempotencyKeyHeader +
+		" took the request over before this one ended: ask again under the same key"}
 
 type KeyedReplay func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte)
 

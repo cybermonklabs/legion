@@ -81,7 +81,7 @@ type beforeRequestWriteCommitKey struct{}
 func beforeCommitOf(ctx context.Context) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	return chainBeforeCommit(requestWrite, chainBeforeCommit(writeCheckOf(ctx).commit, ordinary))
+	return observedSteps(ctx, chainBeforeCommit(requestWrite, chainBeforeCommit(writeCheckOf(ctx).commit, ordinary)))
 }
 
 func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {

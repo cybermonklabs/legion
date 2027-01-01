@@ -21,7 +21,7 @@ import (
 
 type CallerWrite func(t *testing.T, tour *testserver.RouteTour) CallerSend
 
-func callerWrites() map[string]CallerRequest {
+func CallerWrites() map[string]CallerRequest {
 	requests := map[string]CallerRequest{}
 	for mount, write := range CallerWriteSends() {
 		requests[mount] = func(_ *testing.T, w *CallerWorld, m CallerMount) func(t *testing.T) CallerBuilt {
@@ -302,17 +302,29 @@ func CallerWriteSends() map[string]CallerWrite {
 	add("PUT /api/v1/me/threads/{id}/read", func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 		return CallerSend{Target: "/api/v1/me/threads/" + comment(t, tour) + "/read", Body: map[string]any{"read_through": now()}}
 	})
+	replied := func(t *testing.T, tour *testserver.RouteTour) string {
+		t.Helper()
+		made := tour.Issue(t)
+		answered := apitest.SessionRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+made.Key+"/comments", map[string]any{
+			"body": "The tour answers.", "reply_to": tour.Comment(t, made), "actor": map[string]any{"kind": "session", "id": apitest.TourSession},
+		})
+		if answered.Code != http.StatusCreated {
+			t.Fatalf("answer alice's thread on %s: status=%d body=%s", made.Key, answered.Code, apitest.CutBody(answered.Body.String()))
+		}
+		return tour.ProjectOf(t, made)
+	}
 	inbox := func(path, through string) CallerWrite {
 		return func(t *testing.T, tour *testserver.RouteTour) CallerSend {
-			project := tour.ProjectOf(t, tour.Issue(t))
+			project := replied(t, tour)
 			return CallerSend{Target: path, Body: map[string]any{"project": []string{project}, through: now()}}
 		}
 	}
 	add("POST /api/v1/me/inbox/dismiss", inbox("/api/v1/me/inbox/dismiss", "dismiss_through"))
 	add("POST /api/v1/me/inbox/read", inbox("/api/v1/me/inbox/read", "read_through"))
 	byType := func(path, through string) CallerWrite {
-		return func(*testing.T, *testserver.RouteTour) CallerSend {
-			return CallerSend{Target: path, Body: map[string]any{"type": []string{"decision"}, through: now()}}
+		return func(t *testing.T, tour *testserver.RouteTour) CallerSend {
+			replied(t, tour)
+			return CallerSend{Target: path, Body: map[string]any{"type": []string{"comment"}, through: now()}}
 		}
 	}
 	add("POST /api/v1/me/inbox/dismiss-by-type", byType("/api/v1/me/inbox/dismiss-by-type", "dismiss_through"))
@@ -340,18 +352,19 @@ func CallerWriteSends() map[string]CallerWrite {
 		}
 		return nil
 	}))
-	add("POST /api/v1/projects/{key}/architecture-source/sync", func(t *testing.T, tour *testserver.RouteTour) CallerSend {
-		key, _ := tour.ArchitectureSource(t)
-		return CallerSend{Target: "/api/v1/projects/" + key + "/architecture-source/sync"}
-	})
-	add("POST /api/v1/projects/{key}/architecture-sources/sync", func(t *testing.T, tour *testserver.RouteTour) CallerSend {
-		key, _ := tour.ArchitectureSource(t)
-		return CallerSend{Target: "/api/v1/projects/" + key + "/architecture-sources/sync"}
-	})
-	add("POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync", func(t *testing.T, tour *testserver.RouteTour) CallerSend {
+	imported := func(t *testing.T, tour *testserver.RouteTour) string {
+		t.Helper()
 		key := tour.Project(t)
 		testserver.PutSource(t, tour.Handler, key, callerArchRepo, "main")
-		return CallerSend{Target: "/api/v1/projects/" + key + "/architecture-sources/" + callerArchRepo + "/sync"}
+		return key
+	}
+	for _, sync := range []string{"/architecture-source/sync", "/architecture-sources/sync"} {
+		add("POST /api/v1/projects/{key}"+sync, func(t *testing.T, tour *testserver.RouteTour) CallerSend {
+			return CallerSend{Target: "/api/v1/projects/" + imported(t, tour) + sync}
+		})
+	}
+	add("POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync", func(t *testing.T, tour *testserver.RouteTour) CallerSend {
+		return CallerSend{Target: "/api/v1/projects/" + imported(t, tour) + "/architecture-sources/" + callerArchRepo + "/sync"}
 	})
 	add("PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}", func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 		key := tour.ProjectOf(t, tour.Issue(t))

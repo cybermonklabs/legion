@@ -188,7 +188,10 @@ A step whose process died, or that the broker did not answer, keeps its point: i
 While nothing of it is committed in Dispatch's database, it reads as `recovered`, and the same step sent again under its key asks again and gets its answer.
 Where that answer is a refusal, the step reads as `answered` with the refusal's status, and a later refusal still names it.
 A sign-in's revoke that is sent again this way says `tokens_ended` 0, because the first request ended the tokens and its count is lost.
-Once a step's own write is committed, such as the record of the messages that a stop withdrew, it reads as `committed`, and the same step sent again gets `409 KEY_COMMITTED`.
+When a session answers a stop in time with the messages that it withdrew, the server tries to store that list as the step's recovery point, in the place of the first one.
+Where it is stored, such a stop reads as `recovered` until its answer is stored, and the same step sent again records the withdrawals that the first request did not, asks the session nothing and gets its answer.
+The server stores no list where that write fails or where the session answers too late, and the stop then keeps its first point.
+Any step whose own write is committed, and that keeps no recovery point or only that first one, reads as `committed`, and the same step sent again gets `409 KEY_COMMITTED`.
 
 Set `DISPATCH_INVOCATIONS=on` only once every replica handles invocations, because a replica that ignores the headers runs each step as a plain key.
 The setting changes only what the served OpenAPI document declares: this build handles the headers while it is off.

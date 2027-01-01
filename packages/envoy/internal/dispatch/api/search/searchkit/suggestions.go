@@ -75,14 +75,18 @@ func (s *Server) RelatedBounds(ctx context.Context) (context.Context, context.Ca
 }
 
 func (s *Server) RelatedCheckNotRun(ctx context.Context, input RelatedInput, reason, text string) *displaymodel.Suggestions {
-	suggestions := NotMadeSuggestions(text)
+	row := NotRunRelatedCheck(input, reason, text)
 	if input.Record {
-		s.RecordRelatedChecks(ctx, RelatedCheckRecord{
-			Source: input.Source, Suggestions: suggestions,
-			Record: RelatedRecord{Project: input.Project, Reason: reason, Terms: []string{}},
-		})
+		s.RecordRelatedChecks(ctx, row)
 	}
-	return suggestions
+	return row.Suggestions
+}
+
+func NotRunRelatedCheck(input RelatedInput, reason, text string) RelatedCheckRecord {
+	return RelatedCheckRecord{
+		Source: input.Source, Suggestions: NotMadeSuggestions(text),
+		Record: RelatedRecord{Project: input.Project, Reason: reason, Terms: []string{}},
+	}
 }
 
 func NotMadeSuggestions(text string) *displaymodel.Suggestions {
