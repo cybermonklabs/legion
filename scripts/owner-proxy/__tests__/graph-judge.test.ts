@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
@@ -77,6 +84,7 @@ test("the judge's home holds the models file, the no-shared-setup marker and set
   const home = join(dir, "home");
   const settings = await prepareJudgeHome(home, models);
   const profile = join(home, ".omp", "profiles", JUDGE_PROFILE);
+  expect(readlinkSync(join(profile, "agent", "models.yml"))).toBe(models);
   expect(readFileSync(join(profile, "agent", "models.yml"), "utf8")).toBe("providers: {}\n");
   expect(readFileSync(join(profile, ".no-shared-setup"), "utf8")).toBe("");
   expect(readFileSync(settings, "utf8")).toBe(JUDGE_SETTINGS);

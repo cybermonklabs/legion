@@ -105,8 +105,8 @@ cleanup() {
 
   trap 'printf "cleanup warning: line %s exited %s\n" "$LINENO" "$?" >&2' ERR
 
-  rm -f "$work/agent-model-key" "$work/agent-key-header"
-  rm -rf "$work/model-gateway-key" "$work/app-key" || true
+  rm -f "$secrets/agent-model-key" "$secrets/agent-key-header"
+  rm -rf "$work/model-gateway-key" "$secrets/app-key" || true
   stop_tree "$watcher_pid"
   stop_tree "$relay_pid"
   stop_tree "$guard_pid"
@@ -127,7 +127,7 @@ cleanup() {
   release_nats_host
   collect_transcripts
   remove_run_branches
-  rm -rf "$work/model-gateway-cache" || true
+  rm -rf "$secrets" || true
   if [ -n "${ok:-}" ]; then
     rm -rf "$work" || true
   else
@@ -136,7 +136,7 @@ cleanup() {
   printf "the run's evidence is %s\n" "$evidence" >&2
   [ -n "${ok:-}" ] || [[ $status =~ ^(129|130|143)$ ]] || [ ! -d "$evidence/model-gateway" ] ||
     bash "$root/scripts/e2e/lib/model-gateway-unserved.sh" --notes "$evidence/model-gateway" "$check_started" "$check" >&2 || true
-  app_key_left "$work/app-key" || exit 1
+  app_key_left "$secrets/app-key" || exit 1
   if [ "$swept" != 0 ]; then
     [ -z "${ok:-}" ] || echo "$proof_name e2e: FAIL (process-sweep)" >&2
     exit "$((status == 0 ? 1 : status))"
@@ -663,10 +663,10 @@ proof_prerequisites() {
   command -v agent-secrets >/dev/null || fail "agent-secrets, the secrets broker's client every role's token_command runs, is required"
   [ "$model_route" != gateway ] || command -v hawk-token >/dev/null || fail "hawk-token is required under LEGION_E2E_MODEL_ROUTE=gateway"
   if [ "$model_route" = key-file ]; then
-    (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$work/agent-model-key")
-    [ -s "$work/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file) holds no key"
-    model_key_preflight "$model_base_url" "$work/agent-model-key" "$work/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file)"
-    rm -f "$work/agent-model-key"
+    (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$secrets/agent-model-key")
+    [ -s "$secrets/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file) holds no key"
+    model_key_preflight "$model_base_url" "$secrets/agent-model-key" "$secrets/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file)"
+    rm -f "$secrets/agent-model-key"
     note "the Oh My Pi agents' key from $agent_key_file: ${model_base_url:-Anthropic} accepts it"
   fi
   github_apps_client_preamble=$dispatch_broker_client_preamble
@@ -683,12 +683,13 @@ proof_prerequisites() {
   tmux_socket="$work/tmux/tmux-$(id -u)/legion-$ptoken"
   [ "${#tmux_socket}" -le 107 ] ||
     fail "the daemon's tmux socket $tmux_socket is ${#tmux_socket} bytes, past the 107 a socket path holds: run with a shorter TMPDIR"
-  mkdir -p "$state" "$work/xdg" "$work/tmux"
-  chmod 0700 "$state" "$work/xdg" "$work/tmux"
+  make_state_dir
+  mkdir -p "$work/xdg" "$work/tmux"
+  chmod 0700 "$work/xdg" "$work/tmux"
   make_omp_home "$omp_home"
   case "$model_route" in
   gateway)
-    key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$work/model-gateway-cache") ||
+    key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$secrets/model-gateway-cache") ||
       fail "the Oh My Pi agents' model route through the Hawk model gateway could not be installed (the reason is above)"
     ;;
   key-file)
