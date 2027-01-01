@@ -428,6 +428,7 @@ func (w questionWork) Release(ctx context.Context, keep bool) error {
 var outsideUnread = map[string]bool{
 	apicode.AgentRepositoryUnmapped.FrameName(): true,
 	apicode.AgentGitHubUnavailable.FrameName():  true,
+	apicode.AgentGitHubUnset.FrameName():        true,
 	apicode.AgentAddressRefused.FrameName():     true,
 	apicode.AgentWebFailed.FrameName():          true,
 	apicode.AgentSearchUnavailable.FrameName():  true,
@@ -463,7 +464,8 @@ func (w questionWork) Outside(ctx context.Context, label string, read question.O
 	answer, refusal := w.retried(ctx, request)
 	switch {
 	case refusal != nil && outsideUnread[refusal.Code]:
-		return w.ended(ctx, outside, question.OutsideUnread{Reason: refusal.Message})
+		return w.ended(ctx, outside, question.OutsideUnread{Reason: refusal.Message,
+			Unset: refusal.Code == apicode.AgentSearchUnavailable.FrameName() || refusal.Code == apicode.AgentGitHubUnset.FrameName()})
 	case refusal != nil:
 		return w.ended(ctx, outside, refusal)
 	case ctx.Err() != nil:

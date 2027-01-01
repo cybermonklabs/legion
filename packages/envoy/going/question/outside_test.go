@@ -248,10 +248,14 @@ func TestAnOutsideReadTheServerDoesNotMakeIsSaidAndTheAnswerGoesOn(t *testing.T)
 	const words = "what does FERRY-7 say about winter, and what is the forecast"
 	run := ferryRun("[FERRY-7](1) has a winter timetable; the forecast could not be read.")
 	run.yes = map[string]bool{askWebSearch: true}
-	run.unread = map[string]error{"web_search " + words: OutsideUnread{Reason: "this server has no web search"}}
+	run.unread = map[string]error{"web_search " + words: OutsideUnread{Reason: "this server has no web search", Unset: true}}
 	outcome := ask(t, run, words)
-	if !strings.Contains(run.inputs[0], "this server has no web search") || !strings.Contains(run.inputs[0], "Searched the web for") {
-		t.Fatalf("the writer was not told that the search was not made, and why:\n%s", run.inputs[0])
+	said := "Dispatch could not search the web for “" + words + "”, because this server has no web search. An administrator of Dispatch can set it up."
+	if !strings.HasSuffix(outcome.Answer, "\n\n"+said) || !strings.HasSuffix(run.streamed(), "\n\n"+said) {
+		t.Fatalf("the answer is %q, want it to end with what Dispatch did not read, why and what to do: %q", outcome.Answer, said)
+	}
+	if strings.Contains(run.inputs[0], "this server has no web search") {
+		t.Errorf("the writer was given why the search was not made, which invites it to say what it cannot do:\n%s", run.inputs[0])
 	}
 	if !strings.HasPrefix(outcome.Answer, "[FERRY-7](dispatch://FERRY-7)") {
 		t.Fatalf("the answer is %q, want it written from what Dispatch holds", outcome.Answer)
@@ -362,5 +366,20 @@ func TestAGeneralQuestionThatNeedsNoWebMakesNoOutsideReadAndKeepsItsWriter(t *te
 	}
 	if _, asked := run.asked[askWebSearch]; asked || len(run.systems) != 1 || run.systems[0] != generalAloneRules {
 		t.Errorf("a general question that needs no web asked of the web %t, or its writer had other rules than before", asked)
+	}
+}
+
+func TestAGeneralQuestionWhoseSearchTheServerDoesNotMakeEndsWithWhatWasNotRead(t *testing.T) {
+	const words = "what is the latest major release of PostgreSQL"
+	run := ferryRun("PostgreSQL releases a new major version each year.")
+	run.yes = map[string]bool{aspectGeneral: true, aspectWeb: true}
+	run.unread = map[string]error{"web_search " + words: OutsideUnread{Reason: "the search did not answer"}}
+	outcome := ask(t, run, words)
+	said := "Dispatch could not search the web for “" + words + "”, because the search did not answer. Asking again later may read it."
+	if want := "PostgreSQL releases a new major version each year.\n\n" + said; outcome.Answer != want || run.streamed() != want {
+		t.Errorf("the answer is %q, streamed %q, want %q", outcome.Answer, run.streamed(), want)
+	}
+	if strings.Contains(run.inputs[0], "did not answer") {
+		t.Errorf("the writer was given why the search was not made:\n%s", run.inputs[0])
 	}
 }

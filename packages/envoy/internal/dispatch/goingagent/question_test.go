@@ -392,6 +392,10 @@ func TestAnOutsideReadIsSavedAsAToolStepThatShowsOnlyItsLabel(t *testing.T) {
 			return agentwire.CallAnswer{Status: 200, Cut: true}, nil
 		case request.Kind == agentwire.KindWeb && request.URL == "http://10.0.0.1/":
 			return agentwire.CallAnswer{}, &agentwire.Error{Code: apicode.AgentAddressRefused.FrameName(), Message: "the address is not public"}
+		case request.Kind == agentwire.KindWebSearch && request.Query == "no provider":
+			return agentwire.CallAnswer{}, &agentwire.Error{Code: apicode.AgentSearchUnavailable.FrameName(), Message: "this server has no web search"}
+		case request.Kind == agentwire.KindGitHub && request.Path == "/repos/acme/ferry":
+			return agentwire.CallAnswer{}, &agentwire.Error{Code: apicode.AgentGitHubUnset.FrameName(), Message: "this server holds no GitHub App"}
 		case request.Kind == agentwire.KindWeb:
 			return agentwire.CallAnswer{}, &agentwire.Error{Code: apicode.AgentGrantEnded.FrameName(), Message: "the person signed out"}
 		}
@@ -418,16 +422,21 @@ func TestAnOutsideReadIsSavedAsAToolStepThatShowsOnlyItsLabel(t *testing.T) {
 	if err != nil || saved.Tool != agentwire.KindWebSearch || string(saved.Arguments) != `{"query":"ferry timetables"}` || string(saved.Body) != results {
 		t.Errorf("the saved search = %+v, %v", saved, err)
 	}
-	for name, outside := range map[string]question.OutsideRead{
-		"a GitHub answer cut to nothing": {Kind: question.OutsideGitHub, Path: "/repos/acme/ferry/pulls/7", Query: "per_page=30"},
-		"a refused address":              {Kind: question.OutsideWeb, URL: "http://10.0.0.1/"},
+	for name, outside := range map[string]struct {
+		read  question.OutsideRead
+		unset bool
+	}{
+		"a GitHub answer cut to nothing": {question.OutsideRead{Kind: question.OutsideGitHub, Path: "/repos/acme/ferry/pulls/7", Query: "per_page=30"}, false},
+		"a refused address":              {question.OutsideRead{Kind: question.OutsideWeb, URL: "http://10.0.0.1/"}, false},
+		"a search with no provider":      {question.OutsideRead{Kind: question.OutsideWebSearch, Query: "no provider"}, true},
+		"a GitHub read with no App":      {question.OutsideRead{Kind: question.OutsideGitHub, Path: "/repos/acme/ferry"}, true},
 	} {
 		before := len(wire.seen())
 		var unread question.OutsideUnread
-		if _, err := asked.Outside(t.Context(), "Read it", outside); !errors.As(err, &unread) || unread.Reason == "" {
-			t.Errorf("%s answered %v, want the reason it was not read", name, err)
+		if _, err := asked.Outside(t.Context(), "Read it", outside.read); !errors.As(err, &unread) || unread.Reason == "" || unread.Unset != outside.unset {
+			t.Errorf("%s answered %v (unset %t), want the reason it was not read, unset %t", name, err, unread.Unset, outside.unset)
 		}
-		if after := wire.said()[before:]; strings.Join(after, "\n") != strings.Join([]string{"frames " + question.FrameStep, "call " + string(outside.Kind), "frames " + question.FrameStep}, "\n") {
+		if after := wire.said()[before:]; strings.Join(after, "\n") != strings.Join([]string{"frames " + question.FrameStep, "call " + string(outside.read.Kind), "frames " + question.FrameStep}, "\n") {
 			t.Errorf("%s did %v, want its start, its call and its end, and no step", name, after)
 		}
 	}

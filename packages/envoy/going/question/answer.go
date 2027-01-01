@@ -172,6 +172,7 @@ type answer struct {
 	listed       bool
 	missed       bool
 	missedReads  []string
+	notes        []string
 	counted      string
 	none         bool
 	answering    []string
