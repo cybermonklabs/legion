@@ -236,10 +236,10 @@ func storeOf(subject string) string {
 	return ""
 }
 
-func less(grant natsgrant.Permissions, kept []string) natsgrant.Permissions {
+func less(grant natsgrant.Permissions) natsgrant.Permissions {
 	ofAnother := func(subject string) bool {
 		store := storeOf(subject)
-		return store != "" && !slices.Contains(kept, store)
+		return store != "" && !slices.Contains(reducedGrantStores, store)
 	}
 	grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), ofAnother)
 	grant.Subscribe = slices.DeleteFunc(slices.Clone(grant.Subscribe), ofAnother)
@@ -278,7 +278,7 @@ func TestAReducedGrantLosesOnlyItsStores(t *testing.T) {
 		grant := grantOf(t, p)
 		grant.Publish = slices.Concat(grant.Publish, calls("OBJ_storeaudit"))
 		grant.Subscribe = slices.Concat(grant.Subscribe, calls("OBJ_storeaudit"))
-		reduced := less(grant, reducedGrantStores)
+		reduced := less(grant)
 		taken := 0
 		for _, store := range lost {
 			for _, subject := range calls(store) {

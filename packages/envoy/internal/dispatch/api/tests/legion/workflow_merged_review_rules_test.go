@@ -195,7 +195,7 @@ func testMergedReviewSettlesFromRollup(t *testing.T, roleType string) {
 				if got := w.Attempt(review.Run); w.AttemptDeliveryMerge(got) != merge {
 					t.Fatalf("the settled review did not deliver its own protected pull: %+v", got)
 				}
-				requireVerifiedCloseOnce(t, testserver.CloseRig{RouteTour: r.RouteTour, Issue: r.Issue.Key, Daemon: r.Daemon})
+				testserver.CloseRig{RouteTour: r.RouteTour, Issue: r.Issue.Key, Daemon: r.Daemon}.RequireVerifiedCloseOnce(t)
 			}
 			return
 		}
