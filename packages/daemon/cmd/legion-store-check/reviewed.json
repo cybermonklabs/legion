@@ -523,11 +523,12 @@
     },
     {
       "name": "decisions_step_gone",
-      "sha256": "ee41bb7299551577788ccbf670d3a469229d8d575dd4bc7b7c1cd4ba47297ddd",
+      "sha256": "1b4e7c3ce8fb47d583dd322ab9c167b7b5b11e1006233650e975c82d9dc747a4",
       "effect": [
         "design_gates.decisions",
         "readmitted_approvals.decisions",
-        "outbox.design_gates-decisions"
+        "outbox.design_gates-decisions",
+        "issues.ready_pending-decisions"
       ]
     }
   ],
@@ -2379,6 +2380,22 @@
       "reason": "The queued publication of an issue's design gates keeps each other gate and loses the one of the step decisions, which Dispatch drops when it takes it.",
       "verdict": "no longer needed",
       "basis": "rows"
+    },
+    {
+      "id": "issues.ready_pending-decisions",
+      "table": "issues",
+      "difference": "changed",
+      "columns": [
+        "ready_pending_step",
+        "ready_pending_version"
+      ],
+      "before": "old->>'ready_pending_step' = 'decisions'",
+      "after": "new->'ready_pending_step' = 'null' and new->'ready_pending_version' = 'null'",
+      "migration": "decisions_step_gone",
+      "reason": "The approval of the step decisions that a merge once waited on. No daemon of today waits on one there.",
+      "verdict": "no longer needed",
+      "basis": "source",
+      "cites": "legion 1c4937ab, packages/daemon/internal/store/migrations/20261029120700_merging_closes_the_issue.up.sql:26: the daemon neither reads nor writes ready_pending_version, and no code outside the migrations names either column."
     }
   ],
   "unread": [

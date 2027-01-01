@@ -30,6 +30,8 @@ func TestTheMigrationRemovesEachRowOfTheDecisionsStepAndSaysHowMany(t *testing.T
 			('LEGION-1', 'LEGION-1', 'LEGION', 'both steps', 'admitted', 1, 'in_progress', 'A', 1),
 			('LEGION-2', 'LEGION-2', 'LEGION', 'the old step alone', 'done', 1, 'done', 'B', 1),
 			('LEGION-3', 'LEGION-3', 'LEGION', 'no old step', 'admitted', 1, 'in_progress', 'C', 1)`,
+		`update issues set ready_pending_step = 'decisions', ready_pending_version = 2 where key = 'LEGION-1'`,
+		`update issues set ready_pending_step = 'criteria', ready_pending_version = 1 where key = 'LEGION-3'`,
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version) values
 			('LEGION-1', 'decisions', 'doc-1-decisions', 3, 2), ('LEGION-1', 'spec', 'doc-1-spec', 4, 4),
 			('LEGION-2', 'decisions', 'doc-2-decisions', 1, null), ('LEGION-3', 'criteria', 'doc-3-criteria', 1, null)`,
@@ -44,6 +46,7 @@ func TestTheMigrationRemovesEachRowOfTheDecisionsStepAndSaysHowMany(t *testing.T
 		got := map[string][]string{
 			"design_gates":         rowsAsText(t, store, `select issue || ' ' || step || ' ' || coalesce(approved_version::text, '-') from design_gates order by 1`),
 			"readmitted_approvals": rowsAsText(t, store, `select issue || ' ' || step from readmitted_approvals order by 1`),
+			"issues":               rowsAsText(t, store, `select key || ' ' || coalesce(ready_pending_step, '-') || ' ' || coalesce(ready_pending_version::text, '-') from issues order by key`),
 			"outbox":               rowsAsText(t, store, `select payload::text || ' ' || attempts || ' ' || last_error from outbox order by id`),
 		}
 		if !reflect.DeepEqual(got, want) {
@@ -57,6 +60,7 @@ func TestTheMigrationRemovesEachRowOfTheDecisionsStepAndSaysHowMany(t *testing.T
 	left := map[string][]string{
 		"design_gates":         {"LEGION-1 spec 4", "LEGION-3 criteria -"},
 		"readmitted_approvals": {"LEGION-3 criteria"},
+		"issues":               {"LEGION-1 - -", "LEGION-2 - -", "LEGION-3 criteria 1"},
 		"outbox": {
 			`{"open": true, "gates": [{"step": "spec", "holds": true, "artifactId": "doc-1-spec"}], "issue": "LEGION-1"} 2 refused`,
 			`{"gates": [], "issue": "LEGION-2"} 0 `,
@@ -65,7 +69,7 @@ func TestTheMigrationRemovesEachRowOfTheDecisionsStepAndSaysHowMany(t *testing.T
 	}
 	holds("after the migration", left)
 	if log := logged.String(); strings.Count(log, "level=WARN") != 1 || !strings.Contains(log, "20270101051500_decisions_step_gone.up.sql") ||
-		!strings.Contains(log, "2 design gates, 1 kept approvals, 2 queued publications; approved: LEGION-1 document doc-1-decisions version 2") {
+		!strings.Contains(log, "2 design gates, 1 kept approvals, 2 queued publications, 1 pending steps; approved: LEGION-1 document doc-1-decisions version 2") {
 		t.Fatalf("the daemon logged %q, want one warning with the migration, what it removed and the one document with an approval", log)
 	}
 

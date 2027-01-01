@@ -53,7 +53,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee, gated_steps) values ('FAST', 'FAST', 'alice', '{decisions,spec}')`); err != nil {
+		if _, err := tx.Exec(ctx, `
+			insert into projects (key, name, default_assignee) values ('FAST', 'FAST', 'alice');
+			insert into issues (key, project_key, number, title, created_by, rank) values ('FAST-1', 'FAST', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+				values ('FAST-1', 'FAST', 'decisions-md', 'decisions.md', 'doc', '{"kind":"user","id":"alice"}')
+		`); err != nil {
 			t.Fatal(err)
 		}
 		key := "FAST"
@@ -65,9 +70,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the decisions step to count the project within 10s with the 100ms interval", func() bool {
+		testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the decisions step to count the document within 10s with the 100ms interval", func() bool {
 			owed := step.Owed()
-			return owed != nil && owed.GatedStepsLists == 1
+			return owed != nil && owed.DecisionsDocuments == 1
 		})
 	},
 })

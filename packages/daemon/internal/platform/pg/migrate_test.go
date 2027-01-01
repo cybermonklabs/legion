@@ -311,7 +311,6 @@ func TestMigrateLogsTheWarningsOfAMigrationAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	pool.UseProject("LEGION")
 	warn := func(level, text string) string {
 		return "do $$ begin raise " + level + " '" + text + "'; end $$"
 	}

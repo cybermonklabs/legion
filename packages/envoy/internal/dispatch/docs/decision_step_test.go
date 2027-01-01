@@ -82,7 +82,7 @@ func askMarked(t *testing.T, database *store.Store, ask string) bool {
 	return marked
 }
 
-func storeGatedProject(t *testing.T, database *store.Store, key string) {
+func storeDecisionsDocument(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -91,9 +91,13 @@ func storeGatedProject(t *testing.T, database *store.Store, key string) {
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `
-		insert into projects (key, name, default_assignee, gated_steps) values ($1, $1, 'alice', '{decisions,spec}')
+		with owner as (insert into projects (key, name, default_assignee) values ($1, $1, 'alice') returning key),
+		holder as (insert into issues (key, project_key, number, title, created_by, rank)
+			select key || '-1', key, 1, 'One', '{"kind":"user","id":"alice"}', 'U' from owner returning key, project_key)
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			select key, project_key, 'decisions-md', 'decisions.md', 'doc', '{"kind":"user","id":"alice"}' from holder
 	`, key); err != nil {
-		t.Fatalf("store a list of gated steps holding decisions: %v", err)
+		t.Fatalf("store a decisions document: %v", err)
 	}
 	if _, err := events.NewBroker().Append(ctx, tx, model.Event{
 		ProjectKey: &key, Type: "project.created", Actor: catchUpAlice, Payload: model.ProjectCreatedPayload{Project: model.Project{Key: key}},
@@ -136,9 +140,9 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 		ticked := probes.ticks.Load() - first
 		return fmt.Sprintf("%d ticks after the first", ticked), ticked >= idleTicks
 	})
-	storeGatedProject(t, database, "GATE")
-	waitFor(t, 10*time.Second, "the step's ticks to count the list of gated steps holding decisions", func() bool {
-		return *step.Owed() == DecisionStepOwed{GatedStepsLists: 1, Total: 1}
+	storeDecisionsDocument(t, database, "GATE")
+	waitFor(t, 10*time.Second, "the step's ticks to count the decisions document", func() bool {
+		return *step.Owed() == DecisionStepOwed{DecisionsDocuments: 1, Total: 1}
 	})
 }
 

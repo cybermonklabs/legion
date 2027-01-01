@@ -43,6 +43,7 @@ insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 	('design_gates_publish', 'FIX-1', '{"issue":"FIX-1","gates":[{"step":"decisions","artifactId":"a-old","holds":false},{"step":"spec","artifactId":"a-FIX-1","holds":true}],"open":true}', 0, now(), '');
 insert into run_retros (issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, entry, ended_at, outcome, ended_by)
 	values ('FIX-2', 1, 'FIX-2', now(), now(), now(), now(), 'legion-fix-fix-2-implementer', 0, now(), 'stopped', 'bound');
+update issues set ready_pending_step = 'decisions', ready_pending_version = 1 where key = 'FIX-1';
 insert into pod_holds (project, issue, reason, first_at, at) values ('fix', 'FIX-1', 'unpushed_work', now(), now());
 insert into pod_replacements (project, operation, issue, pod_uid, takes, target_uid, with_pod, record, written_at)
 	values ('fix', 'op-1', 'FIX-1', 'u-1', 'pod', 'u-2', false, '{"at":"x","role":"tester","head":"h","kept":"k"}', now());

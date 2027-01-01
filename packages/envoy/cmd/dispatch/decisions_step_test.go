@@ -73,15 +73,18 @@ func TestHealthzAnswersWhatTheDecisionsStepOwes(t *testing.T) {
 	countLine("after the first tick", "owed=0 decisions_documents=0 answers_left_spec=0 gated_steps_lists=0 commit=c0ffee")
 
 	if _, err := database.Pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee, gated_steps) values ('GATE', 'Gated', 'alice', '{decisions,spec}')
+		insert into projects (key, name, default_assignee) values ('DEC', 'Decided', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank) values ('DEC-1', 'DEC', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			values ('DEC-1', 'DEC', 'decisions-md', 'decisions.md', 'doc', '{"kind":"user","id":"alice"}')
 	`); err != nil {
-		t.Fatalf("store a list of gated steps holding decisions: %v", err)
+		t.Fatalf("store a decisions document: %v", err)
 	}
 	if err := step.Tick(ctx); err != nil {
 		t.Fatalf("run a tick of the step: %v", err)
 	}
-	if gated := owed("after a pass over one list of gated steps holding decisions"); gated != 1 {
-		t.Errorf("decisions_step_owed = %v, want 1, the one list of gated steps holding decisions", gated)
+	if standing := owed("after a pass over one decisions document"); standing != 1 {
+		t.Errorf("decisions_step_owed = %v, want 1, the one decisions document", standing)
 	}
-	countLine("after the gated list", "owed=1 decisions_documents=0 answers_left_spec=0 gated_steps_lists=1 commit=c0ffee")
+	countLine("after the decisions document", "owed=1 decisions_documents=1 answers_left_spec=0 gated_steps_lists=0 commit=c0ffee")
 }

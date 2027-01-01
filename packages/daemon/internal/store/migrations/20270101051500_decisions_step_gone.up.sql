@@ -4,15 +4,18 @@
 -- 20261202213731_decisions-step-gone writes a row of the step decisions or acts on one, and each of
 -- them read past such a row. This release reads none past it, so the rows go here: the step's rows of
 -- design_gates and readmitted_approvals, and its entry in each queued publication of an issue's
--- design gates. A publication keeps its other entries and its place in the queue.
+-- design gates. A publication keeps its other entries and its place in the queue. An issue that names
+-- it in ready_pending_step loses that name with ready_pending_version, as issues_ready_pending_shape
+-- ties the two. No code reads or writes that pair.
 --
 -- No approval is lost. A row's approved version is the daemon's copy of a review that Dispatch keeps.
 --
 -- Where it removes something it raises a warning that says how much, which the daemon writes to its
 -- log (pg.Open). It names each document with an approved version, by which Dispatch answers the review.
 --
--- The checks design_gates_step_check and readmitted_approvals_step_check still admit the step: the
--- release check runs the tests of the release before on this schema, and those tests store such a row.
+-- The checks design_gates_step_check, readmitted_approvals_step_check and
+-- issues_ready_pending_step_check still admit the step: the release check runs the tests of the
+-- release before on this schema, and those tests store such a row.
 --
 -- There is no down file. The way back deletes this migration's version row alone, so a roll forward
 -- runs the file again. The release before reads past the rows that are gone, so it needs none back.
@@ -26,6 +29,7 @@ declare
   gates bigint;
   kept bigint;
   publications bigint;
+  pending bigint;
   approved text;
 begin
   with gone as (
@@ -44,8 +48,11 @@ begin
     where kind = 'design_gates_publish' and payload -> 'gates' @> '[{"step": "decisions"}]';
   get diagnostics publications = row_count;
 
-  if gates + kept + publications > 0 then
-    raise warning 'removed the design-gate step decisions: % design gates, % kept approvals, % queued publications; approved: %',
-      gates, kept, publications, coalesce(approved, 'none');
+  update issues set ready_pending_step = null, ready_pending_version = null where ready_pending_step = 'decisions';
+  get diagnostics pending = row_count;
+
+  if gates + kept + publications + pending > 0 then
+    raise warning 'removed the design-gate step decisions: % design gates, % kept approvals, % queued publications, % pending steps; approved: %',
+      gates, kept, publications, pending, coalesce(approved, 'none');
   end if;
 end $decisions$;
