@@ -4,9 +4,7 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -264,23 +262,10 @@ func runTwoBuildStoreCensus(t *testing.T, builds *twoBuilds) string {
 
 func runCurrentCommand(t *testing.T, builds *twoBuilds, wants []int, args ...string) string {
 	t.Helper()
-	return runCommand(t, builds, wants, strings.Join(args, " "), exec.Command(builds.executable.path, args...))
-}
-
-func runCommand(t *testing.T, builds *twoBuilds, wants []int, shown string, command *exec.Cmd) string {
-	t.Helper()
-	command.Env = append(command.Environ(), "DATABASE_URL="+builds.databaseURL(t))
+	command := dispatchCommand(t, builds.executable.path, map[string]string{"DATABASE_URL": builds.databaseURL(t)}, args...)
 	output, err := runTwoBuildCommand(t, builds.executable, command)
-	code := 0
-	var exit *exec.ExitError
-	switch {
-	case errors.As(err, &exit):
-		code = exit.ExitCode()
-	case err != nil:
-		t.Fatalf("run %s: %v", shown, err)
-	}
-	if !slices.Contains(wants, code) {
-		t.Fatalf("%s exited %d, want one of %v:\n%s", shown, code, wants, output)
+	if code := exitCode(t, command, err, string(output)); !slices.Contains(wants, code) {
+		t.Fatalf("%s exited %d, want one of %v:\n%s", strings.Join(args, " "), code, wants, output)
 	}
 	return string(output)
 }

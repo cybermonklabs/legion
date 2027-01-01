@@ -310,7 +310,7 @@ func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
 		commit string
 		want   HoldAnswer
 	}{{after, Holds}, {before, DoesNotHold}, {unread, HoldUnknown}} {
-		if got, _ := branches.CommitHolds(ctx, pool, client, "acme/widgets", row.commit, merge, now, false); got != row.want {
+		if got, _ := branches.CommitHolds(ctx, pool, client, nil, "acme/widgets", row.commit, merge, now, false); got != row.want {
 			t.Fatalf("CommitHolds(%s, %s) = %v, want %v", row.commit, merge, got, row.want)
 		}
 	}
@@ -338,21 +338,21 @@ func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
 	}
 
 	later := now.Add(24 * time.Hour)
-	if got, _ := branches.CommitHolds(ctx, pool, client, "Acme/Widgets", after, merge, later, false); got != Holds {
+	if got, _ := branches.CommitHolds(ctx, pool, client, nil, "Acme/Widgets", after, merge, later, false); got != Holds {
 		t.Fatalf("CommitHolds(%s) a day later = %v, want Holds", after, got)
 	}
-	if got, _ := branches.CommitHolds(ctx, pool, client, "acme/widgets", before, merge, later, false); got != DoesNotHold {
+	if got, _ := branches.CommitHolds(ctx, pool, client, nil, "acme/widgets", before, merge, later, false); got != DoesNotHold {
 		t.Fatalf("CommitHolds(%s) a day later = %v, want DoesNotHold", before, got)
 	}
-	if got, err := branches.CommitHolds(ctx, pool, client, "acme/widgets", unread, merge, later, false); got != HoldUnknown || err == nil {
+	if got, err := branches.CommitHolds(ctx, pool, client, nil, "acme/widgets", unread, merge, later, false); got != HoldUnknown || err == nil {
 		t.Fatalf("CommitHolds(%s) again = %v, %v; want HoldUnknown and the read's error", unread, got, err)
 	}
-	if got, err := branches.CommitHolds(ctx, pool, nil, "acme/widgets", unread, merge, later, false); got != HoldUnknown || !errors.Is(err, githubapp.ErrNoAppKey) {
+	if got, err := branches.CommitHolds(ctx, pool, nil, nil, "acme/widgets", unread, merge, later, false); got != HoldUnknown || !errors.Is(err, githubapp.ErrNoAppKey) {
 		t.Fatalf("CommitHolds(%s) with no reader = %v, %v; want HoldUnknown and %v", unread, got, err, githubapp.ErrNoAppKey)
 	}
 	failed, cancel := context.WithCancel(ctx)
 	cancel()
-	if got, err := branches.CommitHolds(failed, pool, nil, "acme/widgets", unread, merge, later, false); got != HoldUnknown ||
+	if got, err := branches.CommitHolds(failed, pool, nil, nil, "acme/widgets", unread, merge, later, false); got != HoldUnknown ||
 		!errors.Is(err, context.Canceled) || errors.Is(err, githubapp.ErrNoAppKey) {
 		t.Fatalf("CommitHolds(%s) with a failed store read and no reader = %v, %v; want HoldUnknown and the store read's error", unread, got, err)
 	}

@@ -431,6 +431,7 @@ type Client struct {
 
 	heard                      heardErrors
 	deniedPublishes            map[string][]publishViolation
+	readDenials                []publishViolation
 	notificationInboxes        map[notificationInboxKey]context.CancelCauseFunc
 	bucketGrantMu              sync.Mutex
 	bucketRefusalLogged        map[bucketRequestKey]struct{}
@@ -2370,11 +2371,12 @@ func streamFull(err error) error {
 
 var ErrDuplicateInProcess = errors.New("a publish under the same message id is still in process")
 
-const jsStreamDuplicateMessageConflict = 10158
+// StreamDuplicateInProcess is the server's code for ErrDuplicateInProcess.
+const StreamDuplicateInProcess = 10158
 
 func duplicateInProcess(err error) error {
 	var apiErr *nats.APIError
-	if errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamDuplicateMessageConflict {
+	if errors.As(err, &apiErr) && apiErr.ErrorCode == StreamDuplicateInProcess {
 		return fmt.Errorf("%w: %w", ErrDuplicateInProcess, err)
 	}
 	return err

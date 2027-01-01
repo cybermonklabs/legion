@@ -32,8 +32,8 @@ interface CommonOptions {
   readonly process: string;
   readonly capabilities: () => readonly string[];
   readonly log: (level: "info" | "warn" | "error", text: string) => void;
-  readonly clock?: NativeClock;
-  readonly random?: () => number;
+  readonly clock?: NativeClock | undefined;
+  readonly random?: (() => number) | undefined;
 }
 
 export type NativeMailOptions = CommonOptions &
