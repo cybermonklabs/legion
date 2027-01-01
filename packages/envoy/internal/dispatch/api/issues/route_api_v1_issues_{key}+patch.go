@@ -77,14 +77,11 @@ var RoutePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 		"settlement saves them, moves the request and carries the approval instead. "+issueRankText+issuekit.IssueCloseChecksText,
 		contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers, contracts.MaxIssueAdvances,
 	),
-	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: s}).patchIssue(arg0, arg1)
+	Recovery: func(s *core.Server) core.RecoveryRoute {
+		return core.RecoverableWrite[core.IssueAdmissionRecovery]{Write: (&Server{Server: s}).patchIssue, Replay: (&Server{Server: s}).replayIssueAdmission}.On(s)
 	},
 	Successor:  core.SuccessorIs(http.MethodPatch, "/issues/{key}"),
 	WriteClass: routing.ScopeProject,
-	Replay: func(s *core.Server) core.KeyedReplay {
-		return issueAdmissionReplay((&Server{Server: s}).Server)
-	},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Request: core.UpdateIssueInput{}, Advice: displaymodel.WriteAdvice{},
 		Refusals: []routing.StatusBody{
