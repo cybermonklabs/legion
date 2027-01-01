@@ -263,9 +263,11 @@ func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
 	graphBuildsKey := func(tx pgx.Tx) {
 		exec(t, tx, `select pg_advisory_xact_lock_shared($1)`, store.MeaningGraphBuildsKey)
 	}
-	stepLease := func(tx pgx.Tx) {
-		if took, err := duty.TryTransactionLease(t.Context(), tx, "search-index-compaction"); err != nil || !took {
-			t.Fatalf("take the lease of the compaction steps: %t, %v", took, err)
+	lease := func(name string) func(pgx.Tx) {
+		return func(tx pgx.Tx) {
+			if took, err := duty.TryTransactionLease(t.Context(), tx, name); err != nil || !took {
+				t.Fatalf("take the lease %s: %t, %v", name, took, err)
+			}
 		}
 	}
 	clients := []pgx.Tx{
@@ -274,11 +276,13 @@ func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
 		open(store.EarlierGraphBuildApplication),
 		open("a client with the graph builds' key", graphBuildsKey),
 		open(store.SearchIndexStepApplicationName),
+		open(store.SearchIndexWriteOutApplicationName),
 	}
 	autovacuum := open("an autovacuum worker")
 	open(store.IndexBuildApplication, graphBuildsKey)
 	open(store.EarlierGraphBuildApplication, graphBuildsKey)
-	open(store.SearchIndexStepApplicationName, stepLease)
+	open(store.SearchIndexStepApplicationName, lease("search-index-compaction"))
+	open(store.SearchIndexWriteOutApplicationName, lease("search-index-write-out"))
 	treatAsAutovacuum(t, w, autovacuum)
 
 	activation := async(func() error { return w.Activate(t.Context()) })
@@ -291,7 +295,7 @@ func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
 	for _, client := range clients {
 		must(t, client.Commit(t.Context()))
 	}
-	must(t, testwait.Receive(t, "the activation to finish beside the open transactions of an autovacuum worker, a graph build and a compaction step", activation))
+	must(t, testwait.Receive(t, "the activation to finish beside the open transactions of an autovacuum worker, a graph build, a compaction step and a write-out", activation))
 	waited := testwait.Next(t, "the activation to log its wait's end", output.Stream(), func(line string) bool {
 		return strings.Contains(line, "activation waited for")
 	})

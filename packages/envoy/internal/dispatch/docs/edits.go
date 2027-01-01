@@ -574,28 +574,6 @@ func escapedMarkerExample(with string, width int) string {
 	return "`" + marker[:cut] + `\` + marker[cut:] + with[width:] + "`"
 }
 
-func invalidSchemaOp(field string, err error) error {
-	if errors.Is(err, pmdoc.ErrSchema) {
-		return &ErrInvalidOp{Field: field, Reason: err.Error()}
-	}
-	return err
-}
-
-func invalidBlockPointerOp(err error) error {
-	if errors.Is(err, pmdoc.ErrBlockPointer) {
-		return &ErrInvalidOp{Field: "attributes", Reason: err.Error(), Err: err}
-	}
-	return err
-}
-
-func invalidTableIndexOp(err error) error {
-	var invalidIndex *pmdoc.TableIndexError
-	if errors.As(err, &invalidIndex) {
-		return &ErrInvalidOp{Field: "index", Reason: err.Error()}
-	}
-	return invalidSchemaOp("block", err)
-}
-
 func tableIndex(tree *pmdoc.Node, blockID, axis string, raw json.RawMessage) (int, error) {
 	supplied := strings.TrimSpace(string(raw))
 	if supplied == "" {
@@ -617,17 +595,6 @@ func tableIndex(tree *pmdoc.Node, blockID, axis string, raw json.RawMessage) (in
 		return 0, invalidTableIndex(tree, blockID, axis, supplied, fmt.Sprintf("index %s must be a non-negative integer", supplied))
 	}
 	return index, nil
-}
-
-func invalidTableIndex(tree *pmdoc.Node, blockID, axis, supplied, problem string) error {
-	return invalidTableIndexOp(pmdoc.TableIndexErrorFor(tree, blockID, axis, supplied, problem))
-}
-
-func invalidMarkdownOp(field string, err error) error {
-	if errors.Is(err, ErrInvalidMarkdown) {
-		return &ErrInvalidOp{Field: field, Reason: err.Error(), Err: err}
-	}
-	return err
 }
 
 func quoteInOneTextblock(tree *batchTree, field, quote string, occurrence *int) (r pmdoc.Range, spelled pmdoc.Spelling, byMarker bool, err error) {
@@ -1593,21 +1560,6 @@ func carryReplacedBlockIDs(next *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range
 	if written := blockWithID(next, fragment.Children[0].ID(), "paragraph"); written != nil {
 		written.SetID(held)
 	}
-}
-
-func withWrittenBlockIDs(before, after *pmdoc.Node) *pmdoc.Node {
-	after = after.Clone()
-	first := 0
-	for first < len(before.Children) && first < len(after.Children) &&
-		before.Children[first].EqualWithBlockIDs(after.Children[first]) {
-		first++
-	}
-	last, behind := len(after.Children)-1, len(before.Children)-1
-	for last >= first && behind >= first && before.Children[behind].EqualWithBlockIDs(after.Children[last]) {
-		last, behind = last-1, behind-1
-	}
-	pmdoc.StampMissingBlockIDs(after, after.Children[first:last+1]...)
-	return after
 }
 
 func blockSpliceRefusal(with, written string, err error) error {
