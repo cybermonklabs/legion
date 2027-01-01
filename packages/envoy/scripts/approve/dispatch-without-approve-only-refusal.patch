@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/core/server.go
 +++ b/packages/envoy/internal/dispatch/api/core/server.go
-@@ -1305,7 +1305,7 @@
+@@ -1290,7 +1290,7 @@
  	if !facts.resultsScope && credential.ResultsOnly {
  		return &apicode.Refused{Code: apicode.ResultsOnlyToken, Message: messages.results}
  	}

@@ -36,11 +36,6 @@ func (d Deps) releaseBound() time.Duration {
 func LeaseCallers() []string { return []string{"embedding queue", "embedding queue hold renewal"} }
 
 // Run works off the due items of embedding_queue while it holds the queue.
-//
-// markKeptRowsDead marks dead, in embeddings, the row that holds the vector of each item that a
-// confirmed failure makes dead in embedding_queue, where upkeep.KeptTriggers answers that the kept
-// triggers stand. Until the permanent switch (search_upkeep_switched), the older triggers write a
-// changed text to that row too, for a rollback.
 func Run(ctx context.Context, deps Deps) {
 	if deps.Embedder == nil {
 		return
