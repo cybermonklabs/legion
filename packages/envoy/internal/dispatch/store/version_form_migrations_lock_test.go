@@ -3,19 +3,16 @@ package store
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -311,27 +308,6 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 	watchConn, onWait := store.locking.WatchConn, store.locking.OnWait
 	t.Cleanup(func() { store.locking.WatchConn, store.locking.OnWait = watchConn, onWait })
 	store.locking.WatchConn = preOpenedWatchConns(t, store, 2*threeAttemptCount)
-	var faultAttempt atomic.Int32
-	t.Cleanup(func() {
-		pgmigrate.FaultForTest.DropHolders, pgmigrate.FaultForTest.ObjectSuffix, pgmigrate.FaultForTest.WatchErrWhenNoWait, pgmigrate.FaultForTest.DropWait = nil, "", nil, false
-	})
-	switch *lockFault {
-	case "dequeue":
-		pgmigrate.FaultForTest.DropHolders = func() bool { return faultAttempt.Load() == threeAttemptCount }
-	case "holders":
-		pgmigrate.FaultForTest.DropHolders = func() bool { return true }
-	case "werr":
-		pgmigrate.FaultForTest.WatchErrWhenNoWait = errors.New("FAULT CONTROL: a forced watch error")
-	case "obj":
-		pgmigrate.FaultForTest.ObjectSuffix = "_other"
-	case "drop":
-		pgmigrate.FaultForTest.DropWait = true
-	case "early":
-		store.locking.RetryBudget = time.Second
-	case "extra":
-		store.locking.RetryBudget = 30 * time.Second
-	}
-	t.Logf("FAULT CONTROL: lock fault %q", *lockFault)
 	var readingsMu sync.Mutex
 	var returned []pgmigrate.LockWait
 	store.locking.OnWait = func(wait pgmigrate.LockWait) {
@@ -376,10 +352,6 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 	var began time.Time
 	for attempt := 1; attempt <= threeAttemptCount; attempt++ {
 		pause := fake.Now().Add(retryPause(attempt))
-		faultAttempt.Store(int32(attempt))
-		if attempt == 1 && *lockFault == "observer" {
-			fake.AwaitArmedAt(t, "FAULT CONTROL: attempt 1's pause, armed before the test reads pg_locks", pause)
-		}
 		ended := func(armed []time.Time) bool { return len(migrated) > 0 || slices.ContainsFunc(armed, pause.Equal) }
 		lastFrom = len(readings())
 		waitBegan := testwait.Until(t, fmt.Sprintf("attempt %d of the runner to queue for %s's %s, with the moment its wait began, or to end", attempt, c.table, c.mode), func() (*time.Time, bool) {
@@ -513,9 +485,6 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 func preOpenedWatchConns(t *testing.T, store *Store, n int) func(context.Context) (*pgx.Conn, func(), error) {
 	t.Helper()
 	config := store.Pool.Config().ConnConfig
-	if *lockFault == "late" || *lockFault == "werr" {
-		config.Tracer = lateLastReadingAfter(config.Tracer)
-	}
 	opened := make(chan *pgx.Conn, n)
 	t.Cleanup(func() {
 		for {
@@ -544,29 +513,6 @@ func preOpenedWatchConns(t *testing.T, store *Store, n int) func(context.Context
 		return conn, nil, err
 	}
 }
-
-var lockFault = flag.String("lock_fault", "", "FAULT CONTROL, reverted before merge")
-
-type lateLastReading struct{ started atomic.Int32 }
-
-func lateLastReadingAfter(next pgx.QueryTracer) pgx.QueryTracer {
-	if next == nil {
-		return &lateLastReading{}
-	}
-	return multitracer.New(next, &lateLastReading{})
-}
-
-func (l *lateLastReading) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "where w.pid = $1 and not w.granted") && l.started.Add(1) == threeAttemptCount {
-		select {
-		case <-time.After(1500 * time.Millisecond):
-		case <-ctx.Done():
-		}
-	}
-	return ctx
-}
-
-func (*lateLastReading) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func seedVersionFormForLockTest(t *testing.T, store *Store) string {
 	t.Helper()

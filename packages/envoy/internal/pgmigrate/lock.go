@@ -878,12 +878,6 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	}
 	timedOut := &bound
 	timedOut.Wait, timedOut.Held, timedOut.WatchErr, timedOut.Err = wait, held, watchErr, err
-	if FaultForTest.WatchErrWhenNoWait != nil && wait == nil {
-		timedOut.WatchErr = FaultForTest.WatchErrWhenNoWait
-	}
-	if FaultForTest.DropWait {
-		timedOut.Wait = nil
-	}
 	if deadlineCut {
 		timedOut.RunDeadline, timedOut.RetryBudget = true, l.retryBudget()
 	}
@@ -1382,10 +1376,6 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 		err := conn.QueryRow(queryCtx, query, args...).Scan(columns...)
 		switch {
 		case err == nil:
-			if FaultForTest.DropHolders != nil && FaultForTest.DropHolders() {
-				wait.Holders = nil
-			}
-			wait.Object += FaultForTest.ObjectSuffix
 			pin = &answeredAt
 			w.observe(&wait)
 			if w.onWait != nil {
@@ -1500,12 +1490,4 @@ func (w *watch) stop(err error) (wait *LockWait, cancelled bool, watchErr error)
 	<-w.done
 	w.abandon()
 	return w.wait, w.cancelled, w.err
-}
-
-// FaultForTest is a FAULT CONTROL, reverted before merge.
-var FaultForTest struct {
-	DropHolders        func() bool
-	ObjectSuffix       string
-	WatchErrWhenNoWait error
-	DropWait           bool
 }
