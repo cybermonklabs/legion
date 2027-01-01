@@ -2930,7 +2930,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Once a wait of a request is refused, each later wait of it is refused at once, so the request stores nothing that it did not check.
   Many reads of a request only log their failure and leave out what they could not read, which would hide a part of an answer or say that something is missing.
   So `requestkit.AnswerRefusedWait` sends the refusal in the place of any other answer that a route begins after a refused wait.
-  It stands around all the layers of a route, and again inside the keyed one (`usecases.KeyedWrites`), which would otherwise keep the other answer under the request's key.
+  It stands around all the layers of a route.
+  The keyed layer (`usecases.KeyedWrites`) puts the refusal in the place of the answer that it holds before that, since it would otherwise keep the other answer under the request's key.
+  A write that runs again after a conflict is one request here, so a refused wait in any of its runs ends it.
   Outside the API's routes, each place that answers a client passes the refusal up.
   `connwait.Apart` marks the exceptions: the near-copy check of a create, whose answer says that it was not made, each member of `reference-reads`, which has an answer of its own, the second connection of an Inbox read, which only makes it faster, and the read of the stored display trees, which the request builds itself where it has none.
   `apirefusal.WaitRefusalOf` chooses the answer as it is written: `429 OVERLOADED` says that nothing ran, and `503 DATABASE_BUSY` every other case.
