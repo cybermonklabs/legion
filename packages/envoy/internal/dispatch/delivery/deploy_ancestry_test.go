@@ -678,24 +678,30 @@ func TestAWriteWaitsForAPassHoldingNoRowOfThePullRequest(t *testing.T) {
 	}
 }
 
+type deployWrite struct {
+	attributed []string
+	write      func(rig *attributionRig, pool *store.Pool, deploy int64) error
+}
+
+func deployWritesOf(repo, merge string, merged time.Time) map[string]deployWrite {
+	return map[string]deployWrite{
+		"the deploy that a pass found": {write: func(rig *attributionRig, pool *store.Pool, deploy int64) error {
+			_, err := attributePullRequest(rig.ctx, pool, unattributedPullRequest{repo: repo, number: 1, merge: merge, mergedAt: merged}, deploy)
+			return err
+		}},
+		"the deploy of the other row": {attributed: []string{repo}, write: func(rig *attributionRig, pool *store.Pool, _ int64) error {
+			return takeDeploysOfOtherRows(rig.ctx, pool)
+		}},
+	}
+}
+
 // TestAWriteOfADeployWaitsForAnOpenWriteOfThePullRequest: a write of a head can lock another head of the pull request last,
 // so a write of its deploy that had begun to lock them would deadlock with it.
 func TestAWriteOfADeployWaitsForAnOpenWriteOfThePullRequest(t *testing.T) {
 	t.Parallel()
 	const one, other = "acme/widgets", "Acme/Widgets"
 	merge, merged := commitNumbered(101), time.Now().Add(-48*time.Hour)
-	for name, tc := range map[string]struct {
-		attributed []string
-		write      func(rig *attributionRig, pool *store.Pool, deploy int64) error
-	}{
-		"the deploy that a pass found": {write: func(rig *attributionRig, pool *store.Pool, deploy int64) error {
-			_, err := attributePullRequest(rig.ctx, pool, unattributedPullRequest{repo: one, number: 1, merge: merge, mergedAt: merged}, deploy)
-			return err
-		}},
-		"the deploy of the other row": {attributed: []string{one}, write: func(rig *attributionRig, pool *store.Pool, _ int64) error {
-			return takeDeploysOfOtherRows(rig.ctx, pool)
-		}},
-	} {
+	for name, tc := range deployWritesOf(one, merge, merged) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newAttributionRig(t)
@@ -739,18 +745,7 @@ func TestASettlementAndAWriteOfADeployBothFinish(t *testing.T) {
 	t.Parallel()
 	const one, other = "acme/widgets", "Acme/Widgets"
 	merge, merged := commitNumbered(101), time.Now().Add(-48*time.Hour)
-	for name, tc := range map[string]struct {
-		attributed []string
-		write      func(rig *attributionRig, pool *store.Pool, deploy int64) error
-	}{
-		"the deploy that a pass found": {write: func(rig *attributionRig, pool *store.Pool, deploy int64) error {
-			_, err := attributePullRequest(rig.ctx, pool, unattributedPullRequest{repo: one, number: 1, merge: merge, mergedAt: merged}, deploy)
-			return err
-		}},
-		"the deploy of the other row": {attributed: []string{one}, write: func(rig *attributionRig, pool *store.Pool, _ int64) error {
-			return takeDeploysOfOtherRows(rig.ctx, pool)
-		}},
-	} {
+	for name, tc := range deployWritesOf(one, merge, merged) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newAttributionRig(t)

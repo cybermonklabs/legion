@@ -102,15 +102,21 @@ func writeStoredPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Brok
 	if broker != nil {
 		moved = moveEventsOf(judged)
 	}
-	writes := storedWrites(judged)
-	if err := writeStoredAttribution(ctx, tx, broker, judged, moved, writes); err != nil {
+	written, issues, checked := storedWrites(judged)
+	if err := writeStoredAttribution(ctx, tx, broker, judged, moved, written, issues); err != nil {
 		return 0, nil, err
 	}
 	finalized, err := appendStoredFinalized(ctx, tx, broker, judged, owners)
-	return writes.changed, append(moved, finalized...), err
+	if err != nil {
+		return 0, nil, err
+	}
+	if _, err := tx.Exec(ctx, markStoredRowsChecked, checked.repos, checked.numbers, checked.readAt); err != nil {
+		return 0, nil, fmt.Errorf("mark the unchanged stored rows checked: %w", err)
+	}
+	return int64(len(issues)), append(moved, finalized...), nil
 }
 
-func writeStoredAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement, moved []model.Event, writes storedRowWrites) error {
+func writeStoredAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement, moved []model.Event, written storedRows, issues []*string) error {
 	return store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		for i, event := range moved {
 			if err := broker.QueueAppend(batch, event, func(written model.Event) { moved[i] = written }); err != nil {
@@ -124,10 +130,7 @@ func writeStoredAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broke
 					j.head.repo, j.number, issue, string(source))
 			}
 		}
-		batch.Queue("write the stored rows", writeStoredRows,
-			writes.repos, writes.numbers, writes.issues, writes.write, writes.readAt)
-		batch.Queue("mark unchanged stored rows checked", markStoredRowsChecked,
-			writes.repos, writes.numbers, writes.issues, writes.write, writes.readAt)
+		batch.Queue("write the stored rows", writeStoredRows, written.repos, written.numbers, issues, written.readAt)
 		return nil
 	})
 }
@@ -543,20 +546,17 @@ func (j storedJudgement) moveEvents() []model.Event {
 	return attributionMoveEvents(repo, j.number, j.url, from, to, string(source), reason)
 }
 
-type storedRowWrites struct {
+type storedRows struct {
 	repos   []string
 	numbers []int
-	issues  []*string
-	write   []bool
 	readAt  []time.Time
-	changed int64
 }
 
-func storedWrites(judged []storedJudgement) storedRowWrites {
-	writes := storedRowWrites{
-		repos: make([]string, 0, len(judged)), numbers: make([]int, 0, len(judged)), issues: make([]*string, 0, len(judged)),
-		write: make([]bool, 0, len(judged)), readAt: make([]time.Time, 0, len(judged)),
-	}
+func (r *storedRows) add(j storedJudgement) {
+	r.repos, r.numbers, r.readAt = append(r.repos, j.repo), append(r.numbers, j.number), append(r.readAt, j.readAt)
+}
+
+func storedWrites(judged []storedJudgement) (written storedRows, issues []*string, checked storedRows) {
 	for _, j := range judged {
 		var issue *string
 		switch j.write {
@@ -565,28 +565,33 @@ func storedWrites(judged []storedJudgement) storedRowWrites {
 		case writeFollow:
 			issue = j.followed
 		}
-		write := j.write != writeNothing && !sameText(j.issue, issue)
-		if write {
-			writes.changed++
+		if j.write == writeNothing || sameText(j.issue, issue) {
+			checked.add(j)
+			continue
 		}
-		writes.repos, writes.numbers = append(writes.repos, j.repo), append(writes.numbers, j.number)
-		writes.issues, writes.write = append(writes.issues, issue), append(writes.write, write)
-		writes.readAt = append(writes.readAt, j.readAt)
+		written.add(j)
+		issues = append(issues, issue)
 	}
-	return writes
+	return written, issues, checked
 }
 
 const writeStoredRows = `
 	update delivery_pull_requests pr
 	set issue_key = given.issue, updated_at = now(), attribution_checked_at = now()
-	from unnest($1::text[], $2::int[], $3::text[], $4::boolean[], $5::timestamptz[]) as given(repo, number, issue, write, read_at)
-	where given.write and pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
+	from unnest($1::text[], $2::int[], $3::text[], $4::timestamptz[]) as given(repo, number, issue, read_at)
+	where pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
 
 const markStoredRowsChecked = `
+	with free as materialized (
+		select d.repo, d.number from delivery_pull_requests d
+		join unnest($1::text[], $2::int[], $3::timestamptz[]) as given(repo, number, read_at)
+			on d.repo = given.repo and d.number = given.number and d.updated_at = given.read_at
+		for no key update of d skip locked
+	)
 	update delivery_pull_requests pr
 	set attribution_checked_at = now()
-	from unnest($1::text[], $2::int[], $3::text[], $4::boolean[], $5::timestamptz[]) as given(repo, number, issue, write, read_at)
-	where not given.write and pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
+	from free
+	where pr.repo = free.repo and pr.number = free.number`
 
 func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest, mergeEventAt *time.Time) (bool, error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})

@@ -1674,7 +1674,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - Head writers take the shared repository lock before pull-request and owner locks, so a default-branch correction can take it exclusively before acquiring event owners.
 
 - Every write of a pull request's head, delivery row or item takes the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`store.PullRequestHeadLockOf`).
-  The writes that change only when a delivery row was last tried, or why it cannot be read, take none.
+  The writes that change only when something was read or is read again, or why it cannot be read, take none.
   The item has that name with one trailing `.git` taken off, once.
   The write settles its item in the same transaction only where it holds the lock of the item's own name.
   A write under another spelling, or without the lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
@@ -1688,6 +1688,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Rows of one kind go in the order of their repositories' names by their bytes (`collate "C"`), in the settlement too, since two statements in two orders deadlock over the two spellings of one pull request.
   A transaction that writes several pull requests, as the credit pass and the save of a task plan do, takes the advisory locks of all of them first, and every other writer of stored deliveries holds one pull request alone.
   The event of a deploy is appended before those rows are locked, so its writer takes the lock of the issue's owner first, as a write of a head does: without it, one could hold the issue and the other the head.
+  The credit pass notes its check of a row that it does not change after every other write, when it holds the lock of the change log, so it passes by a row that another transaction holds, and a later pass takes that row.
 
 - The settlement and the insert of an issue or a link take an advisory lock on each key or address that they share (`store/row_security_value_locks.go`), so the later of the two sees the other's row.
   All keys share 1,024 of these locks, and all addresses another 1,024, because one pull request can name any number of them and the locks of every session of the server stand in one table of a fixed size.
@@ -1699,6 +1700,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Every writer takes the locks on issue keys before those on addresses, each kind in the order of `store.ValueLockKey`.
   A transaction that settles more than once takes the locks of all its settlements before its first write (`lock_unfound_item_sources`): the write of a head, the move of a pull request from its fork's name, the save of a task plan and the credit pass.
   It names the words that it is about to store, which no row holds yet, and the keys that the claims leave out while the head counts as read whole, because its write can end that.
+  It also takes the locks on the keys among those words that the item stores already, because the write of a head can take a key away with the title and bring it back with the body, after an address.
   It takes these locks after those of its pull requests and event owners.
   The insert of links takes its locks once every row of the statement is in, so the order in which a server stores them makes no difference.
   The credit pass commits after every 25 stored rows (`attributionMovesTogether`), so that no save waits for a whole pass.

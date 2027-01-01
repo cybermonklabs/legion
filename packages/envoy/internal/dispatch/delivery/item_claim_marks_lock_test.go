@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"testing"
@@ -73,16 +74,18 @@ func sharedValueLocksHeld(t *testing.T, q store.Queryer) (held int) {
 }
 
 // A head stores its title first and its body last, and each settles its item. So the first settlement could take the address
-// that a mark of the item holds before the second asks for what the body names.
+// that a mark of the item holds before the second asks for what the body names. The item can store that key already, for the
+// title that the head has until then.
 func TestAHeadLocksWhatItsWordsNameBeforeItsFirstWrite(t *testing.T) {
 	t.Parallel()
 	const number, unmade = 934, "GDGT-900"
 	address := store.ValueLockKey("issue_external_links", store.GitHubItemNamed("$2::text"))
 	for _, tc := range []struct {
-		name            string
+		name, title     string
 		stored, address bool
 	}{
 		{name: "a new head whose body names a key"},
+		{name: "a stored head whose title named the key that its body names now", title: unmade + ": work", stored: true},
 		{name: "a stored head whose body names a key", stored: true},
 		{name: "a stored head whose body cites an address", stored: true, address: true},
 	} {
@@ -96,7 +99,7 @@ func TestAHeadLocksWhatItsWordsNameBeforeItsFirstWrite(t *testing.T) {
 				select (array_agg(url order by key))[1], (array_agg(url order by key desc))[1] from cited`).Scan(&cited, &marked); err != nil {
 				t.Fatal(err)
 			}
-			pull := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}}
+			pull := firstSourcePull{title: cmp.Or(tc.title, "Work"), branch: "work", commits: []string{"feat: work"}}
 			fake := newFakeGitHub(t)
 			serveFirstSourcePull(t, fake, number, &pull)
 			read := func() error {

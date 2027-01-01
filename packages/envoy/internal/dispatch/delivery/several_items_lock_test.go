@@ -171,7 +171,7 @@ func TestTheLocksTakenFirstHoldTheKeysThatAWholeReadHides(t *testing.T) {
 		"the item":                          `update pull_request_items set own_issue_keys = array[$3::text] where repo = $1 and number = $2`,
 		"a commit of the head":              `update pull_request_heads set commit_keys = array[$3::text] where repo = $1 and number = $2`,
 		"the trailer of a commit":           `update pull_request_heads set commit_trailer_keys = array[$3::text] where repo = $1 and number = $2`,
-		"the title of an unread delivery":   `update delivery_pull_requests set title = $3::text || ': work', attribution_title_keys = null where repo = $1 and number = $2`,
+		"the title of an unread delivery":   `update delivery_pull_requests set title = $3::text || ': work', attribution_head_repo = null where repo = $1 and number = $2`,
 		"the commits of an unread delivery": `update delivery_pull_requests set attribution_commit_keys = array[$3::text], attribution_head_repo = null where repo = $1 and number = $2`,
 	} {
 		t.Run(name, func(t *testing.T) {

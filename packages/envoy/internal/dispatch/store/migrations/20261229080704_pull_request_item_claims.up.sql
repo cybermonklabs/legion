@@ -672,14 +672,16 @@ begin
     ), named(key) as (
         select unnest(claimed.unfound_issue_keys) from claimed
         union
-        select given.key from (select unnest(p_keys) union all select held.key from held) given(key)
-        where not exists (select from public.issues i where i.key = given.key)
+        select held.key from held where not exists (select from public.issues i where i.key = held.key)
     ), cited(address) as (
         select unnest(claimed.cited_addresses) from claimed
         union
         select unnest(p_addresses)
     )
-    select array(select named.key from named where exists (select from pulls where not exists (select from public.pull_request_items i
+    -- A write can take a key away with one word and bring it back with the next, so the item that stores it does not spare the lock.
+    select array(select given.key from unnest(p_keys) given(key) where not exists (select from public.issues i where i.key = given.key)
+            union
+            select named.key from named where exists (select from pulls where not exists (select from public.pull_request_items i
             where i.repo = pulls.repo and i.number = pulls.number and named.key = any(i.unfound_issue_keys)))),
         array(select cited.address from cited where exists (select from pulls where not exists (select from public.pull_request_items i
             where i.repo = pulls.repo and i.number = pulls.number and cited.address = any(i.cited_addresses))))

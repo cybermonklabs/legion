@@ -323,7 +323,7 @@ func TestARefusedReadOfPushedWordsHidesAndAFailedOneDoesNot(t *testing.T) {
 // event alone. A key in the event's body counts from then on, and the keys that a reader found before stay. That also holds
 // where a repository was made again under its name, and its new pull request has the number of the older one. An event whose
 // commits are read shows the pull request again. So does one without a reader where the row holds the keys of every commit of
-// the same head and base, since the words are all known then.
+// the same head and base, and no reader found an issue in the body since, because the words are all known then.
 func TestAnEventWithoutAReaderAddsItsKeysAndTakesNone(t *testing.T) {
 	t.Parallel()
 	const named = "The work follows " + hiddenIssue + "."
@@ -332,22 +332,16 @@ func TestAnEventWithoutAReaderAddsItsKeysAndTakesNone(t *testing.T) {
 		read, stated     string
 		madeAgain, whole bool
 	}{
-		{name: "the event names the issue", stated: named},
+		{name: "the event names the issue after a reader stored the keys of every commit", stated: named, whole: true},
 		{name: "a reader found the issue", read: named},
-		{name: "a reader found the issue and stored the keys of every commit", read: named, whole: true},
 		{name: "the event names the issue in a repository made again", stated: named, madeAgain: true},
 		{name: "a reader found the issue before the repository was made again", read: named, madeAgain: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}})
-			action := "opened"
-			if tc.whole {
-				p.event(t, action)
-				action = "edited"
-			}
-			p.body, p.updated = tc.read, firstSourceMerged.Add(time.Minute).Format(time.RFC3339)
-			p.event(t, action)
+			p.body = tc.read
+			p.event(t, "opened")
 			p.recordRun(t, unreadRemovalNumber)
 			p.requireHidden(t, "once a reader read it", tc.read != "")
 
@@ -370,14 +364,16 @@ func TestAnEventWithoutAReaderAddsItsKeysAndTakesNone(t *testing.T) {
 				}
 				requirePullProviderIDs(t, p.ctx, p.pool, gadgetsRepo, unreadRemovalNumber, repositoryID, pullID)
 			}
-			asked := p.reads.Load()
-			later(newPullIntake(tuningFor(t), nil, IntakeDeps{Pool: p.pool, Attributor: NewAttributor()}), "edited", tc.stated, time.Hour)
+			asked, readerless := p.reads.Load(), newPullIntake(tuningFor(t), nil, IntakeDeps{Pool: p.pool, Attributor: NewAttributor()})
+			later(readerless, "edited", tc.stated, time.Hour)
+			p.requireHidden(t, "after an event without a reader", true)
+			later(readerless, "edited", "", 2*time.Hour)
+			p.requireHidden(t, "after an event without a reader that names no issue", !tc.whole)
 			if reads := p.reads.Load(); reads != asked {
-				t.Errorf("the event without a reader asked GitHub %d times", reads-asked)
+				t.Errorf("the events without a reader asked GitHub %d times", reads-asked)
 			}
-			p.requireHidden(t, "after an event without a reader", !tc.whole)
 
-			later(p.intake, "edited", "", 2*time.Hour)
+			later(p.intake, "edited", "", 3*time.Hour)
 			p.requireHidden(t, "once every word was read without the issue", false)
 		})
 	}
