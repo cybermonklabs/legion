@@ -566,17 +566,13 @@ case $program in
         draft=false prerelease=false
         [ ! -e "$RELEASES/$tag.draft" ] || draft=true
         [ ! -e "$RELEASES/$tag.prerelease" ] || prerelease=true
-        case ${4:-} in
-          .draft) echo "$draft" ;;
-          '.draft == false and .prerelease == false')
-            if $draft || $prerelease; then echo false; else echo true; fi ;;
-          *)
-            if [ "${3:-}" = --jq ]; then
-              if $draft || $prerelease; then echo unpublished; else echo public; fi
-            else
-              printf '{"draft":%s,"prerelease":%s,"assets":[]}\n' "$draft" "$prerelease"
-            fi ;;
-        esac ;;
+        release=$(jq -nc --argjson draft "$draft" --argjson prerelease "$prerelease" \
+          '{draft: $draft, prerelease: $prerelease, published_at: (now | todateiso8601), assets: []}')
+        if [ "${3:-}" = --jq ]; then
+          jq -r "$4" <<< "$release"
+        else
+          echo "$release"
+        fi ;;
       'api graphql')
         query=''
         shift 2
@@ -590,7 +586,7 @@ case $program in
           esac
           shift 2
         done
-        lookup='(r[0-9]+): release\(tagName: "([^"]+)"\) \{ isDraft isPrerelease \}'
+        lookup='(r[0-9]+): release\(tagName: "([^"]+)"\) \{ isDraft isPrerelease publishedAt \}'
         answer=''
         while [[ $query =~ $lookup ]]; do
           tag=${BASH_REMATCH[2]} release=null
@@ -598,7 +594,8 @@ case $program in
             draft=false prerelease=false
             [ ! -e "$RELEASES/$tag.draft" ] || draft=true
             [ ! -e "$RELEASES/$tag.prerelease" ] || prerelease=true
-            release="{\"isDraft\":$draft,\"isPrerelease\":$prerelease}"
+            release=$(jq -nc --argjson draft "$draft" --argjson prerelease "$prerelease" \
+              '{isDraft: $draft, isPrerelease: $prerelease, publishedAt: (now | todateiso8601)}')
           fi
           answer+="${answer:+,}\"${BASH_REMATCH[1]}\":$release"
           query=${query#*"${BASH_REMATCH[0]}"}

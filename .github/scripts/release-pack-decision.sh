@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+published_at=''
 previous_tarball=''
 pre_build_script=''
 
 while [ "$#" -gt 0 ]; do
   case $1 in
+    --published-at) published_at=$2; shift 2 ;;
     --previous-tarball) previous_tarball=${2:?path to previous tarball}; shift 2 ;;
     --pre-build) pre_build_script=${2:?path to pre-build script}; shift 2 ;;
     *) break ;;
@@ -210,15 +212,34 @@ if [ -n "$previous_tarball" ]; then
 else
   downloaded=false
   download_error=""
-  for name in "${npm_names[@]}"; do
-    if output=$(npm pack "$name@$previous" --pack-destination "$prev_dest" 2>&1); then
-      downloaded=true
-      break
-    fi
-    download_error="$output"
+  retries=0
+  if jq -en --arg at "$published_at" '
+    (now - ($at | fromdateiso8601?)) as $age | $age >= 0 and $age < 1800
+  ' >/dev/null; then
+    retries=6
+  fi
+  while true; do
+    missing=true
+    for name in "${npm_names[@]}"; do
+      attempt=$(mktemp -d "$work/download.XXXXXX")
+      if output=$(npm pack "$name@$previous" --pack-destination "$attempt" --prefer-online 2>&1); then
+        prev_dest=$attempt
+        downloaded=true
+        break
+      fi
+      if $missing; then
+        failed_name="$name"
+        download_error="$output"
+        grep -Eq '^npm (error|ERR!) code (E404|ETARGET)$' <<< "$output" || missing=false
+      fi
+    done
+    if $downloaded || ! $missing || (( retries == 0 )); then break; fi
+    printf 'release-pack-decision.sh: npm has no archive yet for %s@%s. Retrying in 30 seconds.\n' "${npm_names[0]}" "$previous" >&2
+    sleep 30
+    retries=$((retries - 1))
   done
   if ! $downloaded; then
-    printf 'release-pack-decision.sh: could not download %s@%s\n%s\n' "${npm_names[0]}" "$previous" "$download_error" >&2
+    printf 'release-pack-decision.sh: could not download %s@%s\n%s\n' "$failed_name" "$previous" "$download_error" >&2
     exit 1
   fi
 fi
