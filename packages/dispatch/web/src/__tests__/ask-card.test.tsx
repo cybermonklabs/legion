@@ -2321,7 +2321,7 @@ test("AskCard reloads a changed question, requires the human to reconfirm, and a
     <AskCard
       ask={input}
       getAskThread={async () => ({
-        ask: current,
+        ask: submitted.length === 0 ? input : current,
         answers: [],
         edits: [],
         claimant: null,
