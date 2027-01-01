@@ -54,7 +54,6 @@ dispatch_release_listener_build: the listener and COMMIT from the same pinned so
 by build-dispatch-build.sh --listener --archive. Each kind has its own action command, so changing one
 leaves the other build cached.
 
-dispatch_release_fetch: downloads the three as one published archive and checks its SHA-256. Its
 dispatch_release_fetch: downloads the three as one published archive and checks its SHA-256
 (release-fetch.sh). It asks its URLs in turn and keeps the first bytes with that SHA-256: where
 --repo_env=LEGION_DOWNLOAD_MIRROR_PREFIX names a mirror (bazel/dispatch_release_sources.bzl), the
