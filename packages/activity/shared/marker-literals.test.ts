@@ -362,6 +362,8 @@ interface Literal {
 interface FileStrings {
   literals: Literal[];
   built: { name: string; line: number }[];
+  /** A whole script's syntax tree, which `stringsIn` counts on rather than parse the file again. */
+  file?: ts.SourceFile;
 }
 
 const scriptKinds: Record<string, ts.ScriptKind> = {
@@ -423,7 +425,7 @@ function scriptStrings(path: string, source: string, firstLine = 1): FileStrings
     ts.forEachChild(node, collectAliases);
   };
   collectAliases(file);
-  const strings: FileStrings = { literals: [], built: [] };
+  const strings: FileStrings = { literals: [], built: [], file };
   const joinedText = (node: ts.Expression): { text: string; substituted: boolean } => {
     if (ts.isParenthesizedExpression(node)) return joinedText(node.expression);
     if (ts.isStringLiteralLike(node)) return { text: node.text, substituted: false };
@@ -653,7 +655,8 @@ function stringsOf(path: string, source: string): FileStrings {
   return scriptStrings(path, source);
 }
 
-function stringsIn(path: string, source: string): number {
+/** The string literals of a file's syntax tree, counted by a walk of its own. */
+function stringsIn(path: string, source: string, file?: ts.SourceFile): number {
   const extension = path.slice(path.lastIndexOf(".") + 1);
   const kind = scriptKinds[extension];
   if (kind === undefined) return /["']/.test(source) ? 1 : 0;
@@ -668,7 +671,7 @@ function stringsIn(path: string, source: string): number {
     if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) count += 1;
     ts.forEachChild(node, visit);
   };
-  visit(ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind));
+  visit(file ?? ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind));
   return count;
 }
 
@@ -699,13 +702,17 @@ function copies(value: string): (literal: Literal) => boolean {
     const innerClassSelector = new RegExp(
       `(?<=[\\s>+~,(\\])]|[\\s>+~,(]${element})\\.${escaped}(?![\\w-])`
     );
+    // Each test below finds the value in the text, so a text that does not hold it is passed over
+    // before any of them runs.
     return ({ text, attribute, classes, afterSubstitution }) =>
-      attributeSelector.test(text) ||
-      (afterSubstitution ? innerClassSelector : classSelector).test(text) ||
-      (attribute === true && text === value) ||
-      (classes === true && /^[\w\s-]*$/.test(text) && token.test(text));
+      text.includes(value) &&
+      (attributeSelector.test(text) ||
+        (afterSubstitution ? innerClassSelector : classSelector).test(text) ||
+        (attribute === true && text === value) ||
+        (classes === true && /^[\w\s-]*$/.test(text) && token.test(text)));
   }
-  return ({ text }) => !prose(text) && token.test(text);
+  // Prose is read only for a text that holds the value as a token.
+  return ({ text }) => text.includes(value) && token.test(text) && !prose(text);
 }
 
 const values = exportedValues();
@@ -797,7 +804,10 @@ test.each(rows)("no code in %s (%i files) copies a marker or route value", (_, c
   expect([read.length, read.length > 0]).toEqual([count, true]);
   expect(
     read
-      .filter(({ path, source, strings }) => strings.literals.length < stringsIn(path, source))
+      .filter(
+        ({ path, source, strings }) =>
+          strings.literals.length < stringsIn(path, source, strings.file)
+      )
       .map(({ path }) => path)
   ).toEqual([]);
   expect(read.flatMap(({ path, strings }) => findingsOf(path, strings))).toEqual([]);
