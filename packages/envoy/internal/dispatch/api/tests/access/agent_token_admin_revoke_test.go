@@ -40,7 +40,7 @@ func (row revokedTokenRow) String() string {
 // Administrator status belongs to the serving process, while request keys belong to the person
 // in the shared database. A saved success must not outlive that process's current authorization.
 // Holding the identity cache's clock still makes a token's next request depend on invalidation.
-func TestAnAdministratorRevokesAnyPersonsToken(t *testing.T) {
+func TestATokenIsRevokedByItsOwnerAndByAnAdministrator(t *testing.T) {
 	t.Parallel()
 	const missing = "00000000-0000-0000-0000-000000000000"
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
@@ -89,12 +89,12 @@ func TestAnAdministratorRevokesAnyPersonsToken(t *testing.T) {
 	type revoke func(t *testing.T, id string) *httptest.ResponseRecorder
 	browser := func(person string) revoke {
 		return func(t *testing.T, id string) *httptest.ResponseRecorder {
-			return f.Send(t, http.MethodDelete, "/api/v2/agent-tokens/"+id, nil, person)
+			return f.Send(t, http.MethodDelete, "/api/v2/tokens/"+id, nil, person)
 		}
 	}
 	bearing := func(token string) revoke {
 		return func(t *testing.T, id string) *httptest.ResponseRecorder {
-			return apitest.AgentRequest(t, f.Handler, http.MethodDelete, "/api/v2/agent-tokens/"+id, nil, token)
+			return apitest.AgentRequest(t, f.Handler, http.MethodDelete, "/api/v2/tokens/"+id, nil, token)
 		}
 	}
 	boxSignIn := func(person string, projects ...string) revoke {
@@ -103,7 +103,7 @@ func TestAnAdministratorRevokesAnyPersonsToken(t *testing.T) {
 		answer.Person, answer.Session, answer.Projects = person, strings.Join(append([]string{"ses_revoke", strings.SplitN(person, "@", 2)[0]}, projects...), "_"), projects
 		rig.Broker.Says(token, answer)
 		return func(t *testing.T, id string) *httptest.ResponseRecorder {
-			return rig.Serve(caller.Presenting(t, http.MethodDelete, "/api/v2/agent-tokens/"+id, token, nil))
+			return rig.Serve(caller.Presenting(t, http.MethodDelete, "/api/v2/tokens/"+id, token, nil))
 		}
 	}
 	approveOnly := func(person string) revoke {
@@ -112,7 +112,7 @@ func TestAnAdministratorRevokesAnyPersonsToken(t *testing.T) {
 		answer.Person, answer.Session = person, "ses_approve_"+strings.SplitN(person, "@", 2)[0]
 		rig.Broker.Says(token, answer)
 		return func(t *testing.T, id string) *httptest.ResponseRecorder {
-			return rig.Serve(caller.Presenting(t, http.MethodDelete, "/api/v2/agent-tokens/"+id, token, nil))
+			return rig.Serve(caller.Presenting(t, http.MethodDelete, "/api/v2/tokens/"+id, token, nil))
 		}
 	}
 	personToken := func(person string, projects []string, scopes ...string) revoke {
@@ -153,11 +153,49 @@ func TestAnAdministratorRevokesAnyPersonsToken(t *testing.T) {
 		}
 	}
 
+	for name, revokes := range map[string]revoke{
+		"at a browser":                          browser(apitest.AccessFull),
+		"with a token that lists no project":    personToken(apitest.AccessFull, nil, model.ScopePerson, model.ScopeApprove),
+		"with a confirmed sign-in of their box": boxSignIn(apitest.AccessFull),
+		"with an approve-only token":            approveOnly(apitest.AccessFull),
+	} {
+		for _, kind := range kinds {
+			t.Run("the owner "+name+" revokes "+kind.name, func(t *testing.T) {
+				token := mint(t, apitest.AccessFull, nil, kind.scopes...)
+				apitest.WantAccess(t, "the token before its revoke", whoami(t, token.Token), http.StatusOK, apicode.Code{})
+				apitest.WantAccess(t, "the revoke", revokes(t, strings.ToUpper(token.ID)), http.StatusNoContent, apicode.Code{})
+				apitest.WantAccess(t, "the token's next request", whoami(t, token.Token), http.StatusUnauthorized, apicode.TokenRevoked)
+				if row := listed(t, token.ID); row.RevokedAt == nil || row.RevokedBy == nil || *row.RevokedBy != apitest.AccessFull {
+					t.Errorf("the owner's list after the revoke: %+v, want it revoked by %s", row, apitest.AccessFull)
+				}
+				apitest.WantAccess(t, "the revoke once more", revokes(t, token.ID), http.StatusNoContent, apicode.Code{})
+			})
+		}
+	}
+	for what, revokes := range map[string]revoke{
+		"a token that lists a project": personToken(apitest.AccessAdmin, []string{"LISTED"}, model.ScopePerson, model.ScopeApprove),
+		"an approve-only token":        approveOnly(apitest.AccessAdmin),
+	} {
+		t.Run("an administrator with "+what+" revokes their own token", func(t *testing.T) {
+			own := mint(t, apitest.AccessAdmin, []string{"LISTED"}, model.ScopePerson)
+			apitest.WantAccess(t, "the revoke", revokes(t, own.ID), http.StatusNoContent, apicode.Code{})
+			apitest.WantAccess(t, "the token's next request", whoami(t, own.Token), http.StatusUnauthorized, apicode.TokenRevoked)
+		})
+	}
+	t.Run("a token that lists a project revokes none of its owner's that lists no project", func(t *testing.T) {
+		for _, person := range []string{apitest.AccessFull, apitest.AccessAdmin} {
+			wider := mint(t, person, nil, model.ScopePerson)
+			apitest.WantAccess(t, person+"'s revoke", personToken(person, []string{"LISTED"}, model.ScopePerson, model.ScopeApprove)(t, wider.ID),
+				http.StatusNotFound, apicode.AgentTokenNotFound)
+			apitest.WantAccess(t, "the wider token after it", whoami(t, wider.Token), http.StatusOK, apicode.Code{})
+		}
+	})
+
 	t.Run("a saved revoke is authorized on each server", func(t *testing.T) {
 		other, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: f.Database, Admins: []string{apitest.AccessOwner}})
 		revokeOn := func(t *testing.T, handler http.Handler, id, key, credential string) *httptest.ResponseRecorder {
 			t.Helper()
-			request := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v2/agent-tokens/"+id, nil, "")
+			request := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v2/tokens/"+id, nil, "")
 			if credential == "" {
 				request.Header.Set("X-Dispatch-User", apitest.AccessAdmin)
 			} else {
@@ -206,6 +244,17 @@ func TestAnAdministratorRevokesAnyPersonsToken(t *testing.T) {
 					apitest.WantAccess(t, "the administrator's repeat after the other server refused it", again, http.StatusNoContent, apicode.Code{})
 					if !apitest.Replayed(again) {
 						t.Fatal("the administrator's same-key repeat did not replay its saved success")
+					}
+				})
+
+				t.Run(name+"/their own "+strings.TrimPrefix(kind.name, "a ")+", repeated where they are no administrator", func(t *testing.T) {
+					token := mint(t, apitest.AccessAdmin, nil, kind.scopes...)
+					key := "own-revoke-" + token.ID
+					apitest.WantAccess(t, "the first keyed revoke", revokeOn(t, f.Handler, token.ID, key, credential), http.StatusNoContent, apicode.Code{})
+					again := revokeOn(t, other, token.ID, key, credential)
+					apitest.WantAccess(t, "the repeat on a server where they are no administrator", again, http.StatusNoContent, apicode.Code{})
+					if !apitest.Replayed(again) {
+						t.Error("the repeat did not replay the saved success of the person's own revoke")
 					}
 				})
 			}
@@ -265,14 +314,13 @@ func TestAnAdministratorRevokesAnyPersonsToken(t *testing.T) {
 		code    apicode.Code
 	}{
 		"another person at a browser":                                   {browser(apitest.AccessOwner), http.StatusNotFound, apicode.AgentTokenNotFound},
-		"the token's own owner at a browser":                            {browser(apitest.AccessFull), http.StatusNotFound, apicode.AgentTokenNotFound},
 		"a restricted member at a browser":                              {browser(apitest.AccessRestricted), http.StatusNotFound, apicode.AgentTokenNotFound},
 		"another person's token":                                        {personToken(apitest.AccessOwner, nil, model.ScopePerson, model.ScopeApprove), http.StatusNotFound, apicode.AgentTokenNotFound},
 		"another person's confirmed box sign-in":                        {boxSignIn(apitest.AccessOwner), http.StatusNotFound, apicode.AgentTokenNotFound},
 		"an administrator's token that lists a project":                 {personToken(apitest.AccessAdmin, []string{"LISTED"}, model.ScopePerson, model.ScopeApprove), http.StatusNotFound, apicode.AgentTokenNotFound},
 		"an administrator's confirmed box sign-in that lists a project": {boxSignIn(apitest.AccessAdmin, "LISTED"), http.StatusNotFound, apicode.AgentTokenNotFound},
 		"an administrator's token without approve":                      {personToken(apitest.AccessAdmin, nil, model.ScopePerson), http.StatusForbidden, apicode.OAuthScopeRequired},
-		"an administrator's approve-only token":                         {approveOnly(apitest.AccessAdmin), http.StatusForbidden, apicode.ApproveOnlyToken},
+		"an administrator's approve-only token":                         {approveOnly(apitest.AccessAdmin), http.StatusNotFound, apicode.AgentTokenNotFound},
 		"an administrator's read-only token":                            {personToken(apitest.AccessAdmin, nil, model.ScopeRead, model.ScopePerson), http.StatusForbidden, apicode.ReadOnlyToken},
 		"the shared token, which acts for nobody":                       {bearing("agent-token"), http.StatusForbidden, apicode.OAuthScopeRequired},
 	} {
@@ -332,7 +380,7 @@ func TestATokenThatListsProjectsNeitherMakesNorWidensATokenWithoutAList(t *testi
 				map[string]any{"name": "as narrow", "scopes": both, "projects": []string{"LISTED"}}, listing.Token), "LISTED")
 			target := atABrowser(t, apitest.AccessFull, map[string]any{"name": "another person's", "scopes": both})
 			apitest.WantAccess(t, "the revoke of another person's token by the token it made",
-				apitest.AgentRequest(t, f.Handler, http.MethodDelete, "/api/v2/agent-tokens/"+target.ID, nil, narrow.Token), http.StatusNotFound, apicode.AgentTokenNotFound)
+				apitest.AgentRequest(t, f.Handler, http.MethodDelete, "/api/v2/tokens/"+target.ID, nil, narrow.Token), http.StatusNotFound, apicode.AgentTokenNotFound)
 			apitest.WantAccess(t, "that person's token after it",
 				apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v1/whoami", nil, target.Token), http.StatusOK, apicode.Code{})
 
@@ -351,7 +399,7 @@ func TestATokenThatListsProjectsNeitherMakesNorWidensATokenWithoutAList(t *testi
 				t.Errorf("after the refused change the token holds %v, want person alone", kept)
 			}
 			apitest.WantAccess(t, "the revoke of another person's token by the token it did not widen",
-				apitest.AgentRequest(t, f.Handler, http.MethodDelete, "/api/v2/agent-tokens/"+target.ID, nil, person.Token), http.StatusForbidden, apicode.OAuthScopeRequired)
+				apitest.AgentRequest(t, f.Handler, http.MethodDelete, "/api/v2/tokens/"+target.ID, nil, person.Token), http.StatusForbidden, apicode.OAuthScopeRequired)
 			for _, step := range []struct {
 				what, id, credential string
 				scopes               []string
