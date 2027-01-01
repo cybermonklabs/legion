@@ -32,9 +32,6 @@ func ApplyLanes(ctx context.Context, conn Requester, stream string, lanes []stri
 	if len(missing) == 0 {
 		return nil, true, nil
 	}
-	if !held.fromSettledLeader() {
-		return nil, true, fmt.Errorf("update %s: %w", named(stream, ""), errUnsettledLeader)
-	}
 	wanted := slices.Concat(subjects, missing)
 	config := maps.Clone(held.Config)
 	var body []byte
