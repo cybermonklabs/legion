@@ -14,16 +14,16 @@ export function endedTopics(
   );
 }
 
-export interface Leaves {
+export interface LastAsks {
   at(topic: string): number | undefined;
   goesAlong(topic: string): boolean;
 }
 
-export const NO_LEAVES: Leaves = { at: () => undefined, goesAlong: () => false };
+export const NO_ASKS: LastAsks = { at: () => undefined, goesAlong: () => false };
 
 export function keptByName(
   asked: Iterable<string>,
-  goesAlong: Leaves["goesAlong"]
+  goesAlong: LastAsks["goesAlong"]
 ): (topic: string) => boolean {
   const names = new Set(asked);
   return (topic) =>

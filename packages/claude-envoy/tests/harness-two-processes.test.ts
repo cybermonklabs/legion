@@ -700,6 +700,23 @@ describe("the saved time of a topic that two live processes of a session follow"
     })
   })
 
+  test("it is that of the follow where a start reads the topic and no process has saved a time for it", async () => {
+    const world = await takenBeforeItsTime()
+    const { scheduler, first, second, start, open, kill, bring, before, askedAt } = world
+    kill(first)
+    await scheduler.settle()
+    kill(second)
+    const third = start("p3", { offset: 3_000 })
+    const next = new FakeNotifier()
+    await open(third, next)
+    await bring(third, before, `${MAIL}-before`)
+    await bring(third, third.process.now(), `${MAIL}-after`)
+    expect({
+      time: savedTime(world),
+      shown: [shownBy(next, "-before"), shownBy(next, "-after")],
+    }).toEqual({ time: askedAt, shown: [0, 1] })
+  })
+
   test("without one, since the process that followed the topic ended first, the topic stays and its new messages are shown, also at the next start", async () => {
     const world = await takenBeforeItsTime()
     const { first, second, notifier, start, open, kill, bring, pass } = world

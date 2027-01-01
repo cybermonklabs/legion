@@ -102,7 +102,7 @@ export interface NativeChannelHost {
   readonly began: NativeRegistryOptions["began"]
   readonly ended: (topics: readonly string[]) => void
   readonly knownTopics: () => readonly string[]
-  readonly leaves: NativeRegistryOptions["leaves"]
+  readonly lastAsks: NativeRegistryOptions["lastAsks"]
   readonly asked: () => readonly string[]
   readonly asks: (names: readonly string[]) => void
   readonly pathMoved: () => void
@@ -251,7 +251,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       clientInstanceID: host.clientInstanceID,
       native: session,
       view: runtime.read,
-      leaves: host.leaves,
+      lastAsks: host.lastAsks,
       directory: host.directory,
       listener: host.listener,
       wasNative: (other) => nativeSessions.has(other),
@@ -425,7 +425,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         await runtime.savesSettled()
         const view = await runtime.read()
         const followed = followedIn(view)
-        const isKept = keptByName(savedFollows(view).asked, host.leaves().goesAlong)
+        const isKept = keptByName(savedFollows(view).asked, host.lastAsks().goesAlong)
         const wishes = [...unsaved.values()].filter(
           (change) => !agrees(followed, change) && !isKept(change.topic),
         )

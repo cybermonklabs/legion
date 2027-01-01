@@ -22,7 +22,12 @@ import {
   roleClaimMayLand,
   type UnsubscribeInput,
 } from "../transport";
-import { endedTopics, type FollowedTopics, type Leaves, noLongerFollowed } from "./followed-topics";
+import {
+  endedTopics,
+  type FollowedTopics,
+  type LastAsks,
+  noLongerFollowed,
+} from "./followed-topics";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
 import {
   type Binding,
@@ -104,7 +109,7 @@ export interface TopicTurns {
   remove(topics: readonly string[], named?: readonly string[]): number;
   removeUnawaited(topics: readonly string[]): void;
   newest(): number;
-  leaves(sessionID?: string): Leaves;
+  lastAsks(sessionID?: string): LastAsks;
   forgetFollowTimes(): void;
   isFollowedAgain(topic: string, turn: number): boolean;
   isLeftSince(topic: string, turn: number): boolean;
@@ -404,12 +409,15 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       remove(topics.filter((topic) => !isAwaited(topic)));
     },
     newest: () => turn,
-    leaves(sessionID) {
+    lastAsks(sessionID) {
       const wishes = new Map((sessionID === undefined ? open : turnsOf(sessionID)).wishes);
-      const leftOf = (topic: string) => wishes.get(interestOf(topic))?.left;
+      const wishOf = (topic: string) => wishes.get(interestOf(topic));
       return {
-        at: (topic) => leftOf(topic)?.at,
-        goesAlong: (topic) => leftOf(topic)?.goesAlong === true,
+        at(topic) {
+          const { left, asks = [] } = wishOf(topic) ?? {};
+          return left?.at ?? asks.find((at) => at > 0);
+        },
+        goesAlong: (topic) => wishOf(topic)?.left?.goesAlong === true,
       };
     },
     forgetFollowTimes() {
@@ -563,7 +571,7 @@ function claimedBefore(records: RecordView, removal: Removal): Removal {
 export interface FollowRecords {
   readonly binding: Binding;
   readonly now: () => number;
-  readonly leaves: () => Leaves;
+  readonly lastAsks: () => LastAsks;
   inOrder<T>(write: () => Promise<T>): Promise<T>;
   saved(known: LedgerState | undefined): Promise<LedgerState | undefined>;
   current(): Promise<SavedFollows>;
@@ -595,10 +603,10 @@ export interface FollowWriter {
 interface AskedList {
   readonly list: LedgerState;
   readonly known: number;
-  readonly leaves: Leaves;
+  readonly lastAsks: LastAsks;
 }
 
-const isNotNamed = (named: readonly string[]): Leaves["goesAlong"] => {
+const isNotNamed = (named: readonly string[]): LastAsks["goesAlong"] => {
   const names = new Set(named.map(normalizeSubscriptionTopic).flatMap(topicForms));
   return (topic) => !names.has(normalizeSubscriptionTopic(topic));
 };
@@ -672,7 +680,7 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
   };
   const append = async (
     change: FollowPayload | undefined,
-    { goesAlong }: Leaves,
+    { goesAlong }: LastAsks,
     askedAt: number
   ): Promise<void> => {
     let written = change;
@@ -682,30 +690,39 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
     }
     if (written !== undefined) await records.append(written, askedAt);
   };
-  const appendLeaves = async (next: LedgerState, leaves: Leaves, before: number): Promise<void> => {
-    const kept = new Set(next.topics);
-    const gone = (follows?.topics ?? []).filter((topic) => !kept.has(topic));
-    const times = new Set(gone.map((topic) => leaves.at(topic) ?? before));
+  const appendEarlier = async (
+    next: LedgerState,
+    lastAsks: LastAsks,
+    before: number
+  ): Promise<void> => {
+    const [known, wanted] = [new Set(follows?.topics), new Set(next.topics)];
+    const changed = new Set([...known, ...wanted].filter((t) => known.has(t) !== wanted.has(t)));
+    const times = new Set([...changed].map((topic) => lastAsks.at(topic) ?? before));
     for (const at of [...times].filter((time) => time < before).sort((a, b) => a - b)) {
-      const change = unfollowChange(
-        gone.filter((topic) => leaves.at(topic) === at),
-        leaves.goesAlong
-      );
-      await append(change, leaves, at);
-      follows = followsAfter(follows, change);
+      const isOfThen = (topic: string): boolean => changed.has(topic) && lastAsks.at(topic) === at;
+      const { topics = [], asked = [], unfollowed = [] } = follows ?? {};
+      const then: LedgerState = {
+        ...follows,
+        topics: [...topics.filter((topic) => !isOfThen(topic)), ...next.topics.filter(isOfThen)],
+        asked: [...asked, ...(next.asked ?? []).filter(isOfThen)],
+        unfollowed: [...unfollowed, ...(next.unfollowed ?? []).filter(isOfThen)],
+      };
+      const change = followChange(follows, then, lastAsks.goesAlong);
+      await append(change, lastAsks, at);
+      if (change !== undefined) follows = followsAfter(follows, change);
     }
   };
   return {
     save(list) {
-      const leaves = records.leaves();
-      const own = { list, known: unfollows.length, leaves };
+      const lastAsks = records.lastAsks();
+      const own = { list, known: unfollows.length, lastAsks };
       const askedAt = records.now();
       asked = own;
       return records.inOrder(async () => {
         const next = withClaims(own);
         follows = await records.saved(follows);
-        await appendLeaves(next, leaves, askedAt);
-        await append(followChange(follows, next, leaves.goesAlong), leaves, askedAt);
+        await appendEarlier(next, lastAsks, askedAt);
+        await append(followChange(follows, next, lastAsks.goesAlong), lastAsks, askedAt);
         follows = next;
         if (asked === own) asked = undefined;
         return next === list ? undefined : next;
@@ -754,7 +771,7 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
     claim: (request, isKept = () => false) =>
       records.inOrder(async () => {
         follows = await records.saved(follows);
-        const unsaved = asked && followChange(follows, withClaims(asked), asked.leaves.goesAlong);
+        const unsaved = asked && followChange(follows, withClaims(asked), asked.lastAsks.goesAlong);
         const removal = await claimIn(records, request, follows, unsaved, isKept);
         const change = unfollowChange(removal.topics, isNotNamed(request.topics));
         unfollows.push(change);

@@ -11,7 +11,7 @@ import { z } from "zod";
 import type { ConsumerDeliverySnapshot } from "../consumer-delivery";
 import type { LedgerState } from "../delivery-ledger";
 import { rememberedTopics } from "../stream-topics";
-import { keptByName, type Leaves, NO_LEAVES } from "./followed-topics";
+import { keptByName, type LastAsks, NO_ASKS } from "./followed-topics";
 import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
 
 const UNBOUND_STREAM = "legacy-unbound";
@@ -27,6 +27,7 @@ export interface SavedFollows {
   readonly asked: readonly string[];
   readonly position: ConsumerDeliverySnapshot | undefined;
   readonly addedAt: ReadonlyMap<string, number>;
+  readonly askedAt: ReadonlyMap<string, number>;
   readonly leftAt: ReadonlyMap<string, number | undefined>;
 }
 
@@ -64,20 +65,23 @@ function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSet
   return next;
 }
 
+const isAsk = (change: FollowPayload): boolean =>
+  change.operation === "change" && change.native === undefined && change.rowTaken !== true;
+
 const namesAlone = (change: FollowPayload): boolean =>
   change.operation === "change" &&
   [change.added, change.removed].every((lists) =>
     LISTS.every((list) => list === "asked" || lists[list] === undefined)
   );
 
-const removedTopics = (topics: readonly string[], goesAlong: Leaves["goesAlong"]) => {
+const removedTopics = (topics: readonly string[], goesAlong: LastAsks["goesAlong"]) => {
   const unlessAsked = topics.filter(goesAlong);
   return { topics, ...(unlessAsked.length === 0 ? {} : { unlessAsked }) };
 };
 
 export function unfollowChange(
   topics: readonly string[],
-  goesAlong = NO_LEAVES.goesAlong
+  goesAlong = NO_ASKS.goesAlong
 ): FollowPayload {
   const unfollowed = new Set(rememberedTopics(topics).map(normalizeSubscriptionTopic));
   return {
@@ -117,6 +121,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   let position: ConsumerDeliverySnapshot | undefined;
   const timesAtEnd = new Map<string, number>();
   const addedAt = new Map<string, number>();
+  const askedAt = new Map<string, number>();
   const leftAt = new Map<string, number | undefined>();
   const takenFrom = new Set<string>();
   for (const { record } of records) {
@@ -130,9 +135,13 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       sets = changed(before, change);
       isListed ||= !namesAlone(change);
       for (const topic of sets.topics) {
-        if (before?.topics.has(topic) !== true) addedAt.set(topic, record.recordedAt);
+        if (before?.topics.has(topic) === true) continue;
+        addedAt.set(topic, record.recordedAt);
+        const isDated = position?.follows[topic] !== undefined && !timesAtEnd.has(topic);
+        if (isAsk(change) && !isDated) askedAt.set(topic, record.recordedAt);
       }
       for (const topic of before?.topics ?? []) {
+        if (!sets.topics.has(topic)) askedAt.delete(topic);
         if (!sets.topics.has(topic)) leftAt.set(topic, leaveTime(change, topic, record.recordedAt));
         const since = timesAtEnd.get(topic) ?? position?.follows[topic];
         if (since !== undefined && !sets.topics.has(topic)) timesAtEnd.set(topic, since);
@@ -162,6 +171,9 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       if (ended !== undefined && (times[topic] ?? 0) > ended) timesAtEnd.delete(topic);
       else times[topic] = since;
     }
+    for (const topic of Object.keys(times)) {
+      if (!timesAtEnd.has(topic)) askedAt.delete(topic);
+    }
     position = {
       resume,
       follows: times,
@@ -174,6 +186,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     asked: [...(sets?.asked ?? [])],
     position,
     addedAt,
+    askedAt,
     leftAt,
   };
 }
@@ -197,7 +210,7 @@ function stateOf({
 export function followChange(
   saved: LedgerState | undefined,
   next: LedgerState,
-  goesAlong = NO_LEAVES.goesAlong
+  goesAlong = NO_ASKS.goesAlong
 ): FollowPayload | undefined {
   const [before, after] = [setsOf(saved), setsOf(next)];
   const missingFrom = (from: FollowSets, sets: FollowSets): FollowLists =>

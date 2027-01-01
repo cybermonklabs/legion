@@ -112,7 +112,7 @@ test("the end of a role topic is still known after a restart, also when the foll
   expect(claudeRecordReplay(await restarted.read()).consumer).toEqual(drained)
 })
 
-test("a follow that another process of the session saved survives the next save, and has only the time that a position gave it", async () => {
+test("a follow that another process of the session saved survives the next save, and has the time of its own line until a position gives it one", async () => {
   const configDir = temporary()
   const transcriptPath = join(configDir, `${sessionId}.jsonl`)
   await writeFile(transcriptPath, "")
@@ -134,7 +134,7 @@ test("a follow that another process of the session saved survives the next save,
     await server.follow({ topics: [X] })
     await hook.follow({ topics: [Y] })
     expect((await saved()).state).toEqual({ topics: [X, Y] })
-    expect((await saved()).consumer?.follows).toEqual({})
+    expect((await saved()).consumer?.follows).toEqual({ [X]: 10, [Y]: 20 })
     await server.writer.consumer({ follows: { [X]: 15 } })
     await hook.writer.consumer({ follows: { [Y]: 25 } })
     expect((await saved()).consumer?.follows).toEqual({ [X]: 15, [Y]: 25 })

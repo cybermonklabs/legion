@@ -7,7 +7,7 @@ import { LoggableError } from "../errors";
 import { machineID } from "../machine";
 import type { NativeClock } from "../native/clock";
 import { type EnvoyClient, listenerRoleKey, type RoleInfo, UNNAMED_HOLDER } from "../transport";
-import { keptByName, type Leaves } from "./followed-topics";
+import { keptByName, type LastAsks } from "./followed-topics";
 import { isOwnSubject } from "./follows";
 import type { RecordView } from "./records";
 import { savedFollows } from "./saved-follows";
@@ -23,7 +23,7 @@ export interface NativeRegistryOptions {
   readonly clientInstanceID: string;
   readonly native: NativeSession;
   readonly view: () => Promise<RecordView>;
-  readonly leaves: () => Leaves;
+  readonly lastAsks: () => LastAsks;
   readonly directory: () => string;
   readonly listener: Pick<
     EnvoyClient,
@@ -141,7 +141,7 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
         }
       }
       const view = await options.view();
-      const isKept = keptByName(savedFollows(view).asked, options.leaves().goesAlong);
+      const isKept = keptByName(savedFollows(view).asked, options.lastAsks().goesAlong);
       const saved = followsIn(view);
       const unwanted = input.topics.filter((topic) => saved.has(topic) && !isKept(topic));
       if (unwanted.length > 0)

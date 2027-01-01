@@ -719,6 +719,50 @@ test("a topic has the time of the line that left it last", () => {
   ]).toEqual([undefined, T0 + 1, T0 + 3, T0 + 1, undefined, T0 + 1, T0 - HOUR, T0 + 1, undefined]);
 });
 
+test("a topic that a follow saved has the time of that line until a position saves its time", () => {
+  const T = "notifications.team.deploys";
+  const follow = { operation: "change", added: { topics: [T] }, removed: {} };
+  const leave = { operation: "change", added: {}, removed: { topics: [T] } };
+  const position = { consumer: "stream", sequence: 1, follows: { [T]: 5 } };
+  const change = { id: "change-1", topic: T, kind: "follow" };
+  const datedBy = (...payloads: readonly object[]) =>
+    savedFollows(
+      found(
+        projectRecords(
+          BINDING,
+          payloads.map((payload, index) =>
+            JSON.stringify({
+              format: 1,
+              required: true,
+              ...BINDING,
+              recordedAt: T0 + index,
+              id: `record-${index}`,
+              kind: "operation" in payload ? "follow-change" : "relay-position",
+              payload,
+            })
+          )
+        )
+      )
+    ).askedAt.get(T);
+  expect({
+    follow: datedBy(follow),
+    dated: datedBy(follow, position),
+    left: datedBy(follow, leave),
+    again: datedBy(follow, position, leave, follow),
+    takeover: datedBy({ operation: "replace", topics: [T] }),
+    fromTheRow: datedBy({ ...follow, rowTaken: true }),
+    native: datedBy({ ...follow, native: { changes: [change] } }),
+  }).toEqual({
+    follow: T0,
+    dated: undefined,
+    left: undefined,
+    again: T0 + 3,
+    takeover: undefined,
+    fromTheRow: undefined,
+    native: undefined,
+  });
+});
+
 describe("the names that the agent asked for", () => {
   const TOPIC = "notifications.team.deploys";
   const WIDE = `${TOPIC}.>`;

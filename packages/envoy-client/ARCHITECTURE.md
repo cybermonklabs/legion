@@ -288,8 +288,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   In memory the delivery ledger keeps the two apart (`relayedSubjects`), so the end of a subagent clears no unfollow that the session still owes.
   Another process of the same session can end a topic that this process still follows, so both hosts save a repeated follow.
   Claude Code saves it with the time of that ask, and only where the saved list no longer holds its topic (`takeChanges`).
-  On the relay path of Claude Code and Codex the saved line of a leave carries the time at which that leave was asked for, and not the time of its writing (`save` in `createFollowWriter`).
-  A save can hold leaves that waited for an older save of the same list, so the topics of each such time have a line of their own.
+  On the relay path of Claude Code and Codex the saved line of a follow or a leave carries the time at which that was asked for, and not the time of its writing (`save` in `createFollowWriter`).
+  A save can hold several that waited for an older save of the same list, so the topics of each such time have a line of their own.
   The line of a person's removal carries the time of the request in Dispatch, or that of its writing where this is earlier or the request has none (`removalClaim`).
   A topic that the other process left stays where this process was itself asked for it at that time or later (`ownAskAt`).
   It then counts as followed from the first such ask, as a topic does that is followed twice.

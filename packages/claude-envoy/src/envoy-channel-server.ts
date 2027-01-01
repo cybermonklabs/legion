@@ -4142,7 +4142,7 @@ function installRecordRestore(
     earlier?: Promise<void>,
   ): ReplayStateWriter => {
     const { sessionId } = active.binding
-    const writer = claudeRecordStateWriter(active, replay, earlier, () => topicTurns.leaves())
+    const writer = claudeRecordStateWriter(active, replay, earlier, () => topicTurns.lastAsks())
     vars.replayWriters.set(sessionId, writer)
     vars.stateWriter = writer
     vars.removals?.end()
@@ -5524,7 +5524,7 @@ function nativeChannelHost(
       scope.endFollows(topics)
     },
     knownTopics: () => vars.stateWriter?.knownTopics?.() ?? [],
-    leaves: () => topicTurns.leaves(),
+    lastAsks: () => topicTurns.lastAsks(),
     asked: () => userTopics.asked(),
     asks: (names) => void userTopics.ask(names),
     pathMoved: scope.requestHeartbeat,

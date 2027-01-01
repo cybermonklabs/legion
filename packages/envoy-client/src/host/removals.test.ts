@@ -10,7 +10,7 @@ import {
   roleClaimMayLand,
   type UnsubscribeInput,
 } from "../transport";
-import { FollowedTopics, NO_LEAVES, removalTopics } from "./followed-topics";
+import { FollowedTopics, NO_ASKS, removalTopics } from "./followed-topics";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
 import {
   type FollowLists,
@@ -75,7 +75,7 @@ const followRecords = (
 ): FollowRecords => ({
   binding: BINDING,
   now: () => T0,
-  leaves: () => NO_LEAVES,
+  lastAsks: () => NO_ASKS,
   inOrder: (write) => write(),
   saved: async () => savedFollows(viewOf(records)).state,
   current: async () => savedFollows(viewOf(records)),
@@ -1302,7 +1302,7 @@ describe("the save of a list beside another process of the session", () => {
     let writes: Promise<unknown> = Promise.resolve();
     const writer = createFollowWriter({
       ...followRecords(saved, (batch) => saved.push(...batch)),
-      leaves: () => turns.leaves(),
+      lastAsks: () => turns.lastAsks(),
       saved: async (known) => known ?? { topics: [...topics] },
       inOrder(write) {
         const written = writes.then(write);

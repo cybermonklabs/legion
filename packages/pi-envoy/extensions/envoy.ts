@@ -9554,7 +9554,7 @@ function installSessionWays(
       manager,
       log: (message, detail) => logger.warn(message, detail),
       outage: outageOf(host),
-      leaves: () => topicTurns.leaves(host),
+      lastAsks: () => topicTurns.lastAsks(host),
     });
     const isFirstStart = (): boolean => !manager.getEntries().some(isConversation);
     let startsFirst: boolean | undefined;
@@ -9680,7 +9680,7 @@ function installSessionWays(
         clientInstanceID: registrationState.clientInstanceID,
         native: session,
         view: records.view,
-        leaves: () => topicTurns.leaves(sessionID),
+        lastAsks: () => topicTurns.lastAsks(sessionID),
         directory: () => vars.sessionDirectory,
         listener: requireEnvoy().client,
         wasNative: (other) => vars.nativeSessions.has(other),

@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from "bun:test"
-import { NO_LEAVES } from "@legion/envoy-client/host/followed-topics"
+import { NO_ASKS } from "@legion/envoy-client/host/followed-topics"
 import { savedFollows } from "@legion/envoy-client/host/saved-follows"
 import type { SessionMailHarness } from "@legion/envoy-client/host/session-mail-host"
 import { unlistedWishes } from "@legion/envoy-client/host/session-mail-news"
@@ -40,7 +40,7 @@ const channelFor = (envoy: StandInEnvoy, parts: Partial<NativeChannelHost> = {})
     began: () => undefined,
     ended: () => undefined,
     knownTopics: () => [],
-    leaves: () => NO_LEAVES,
+    lastAsks: () => NO_ASKS,
     asked: () => [],
     asks: () => undefined,
     pathMoved: () => undefined,
@@ -239,7 +239,7 @@ test("an unsubscribe of the wide form that only the stop saves leaves a topic th
     runtime.record("follow-change", { operation: "change", added, removed: {} }),
   ])
   const channel = channelFor(new StandInEnvoy(), {
-    leaves: () => ({ ...NO_LEAVES, goesAlong: (topic) => topic === TOPIC }),
+    lastAsks: () => ({ ...NO_ASKS, goesAlong: (topic) => topic === TOPIC }),
   })
   channel.open(runtime)
   await until("the native path to open", () => channel.stands())
