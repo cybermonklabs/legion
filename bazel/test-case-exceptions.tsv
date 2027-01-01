@@ -23420,7 +23420,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/telemetry:telemetry_test	go	["TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_test	go	["TestMigrateSendsEveryStatementWhileTheLockIsHeld"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_test	go	["TestRunReturnsWhenItsContextEnds"]	300	-
-//packages/envoy/internal/dispatch/telemetry:telemetry_test	go	["TestRunStoresTheBootSnapshotAfterTheMigrations"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_test	go	["TestRunTriesAgainUntilARunAppliesEveryMigration"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_test	go	["TestStatementsSplitsAtTheSemicolonsBetweenStatements"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_test	go	["TestTheDesignGateCaseIsWhatTheDaemonsStateLanePublishes"]	300	-
