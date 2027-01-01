@@ -1,0 +1,56 @@
+package api
+
+import "github.com/sjawhar/legion/daemon/internal/config"
+
+// 20270101132254 actor-runtime: the daemon runs its roles and its controller in Agent Substrate
+// actors. `runtime: {actors: ...}` no longer refuses to start; it needs `tls_cert_file` and
+// `tls_key_file`, since each actor's launcher dials the worker stream over WSS and the daemon serves
+// that stream on its TLS API listener alone. Two surfaces move.
+//
+// On the actor link, `launcher_drain` carries an `id` (shimwire.LauncherDrain.ID), and the launcher
+// keeps the notice, sending it again on each actor connection whose daemon takes the actor's frames,
+// until the daemon answers with the new `launcher_drain_taken` frame of the same id
+// (shimwire.LauncherDrainTaken). The daemon answers once it has recorded the notice, so a daemon
+// that ends before then does not lose it. A kept notice counts its active turns when it is written.
+// No daemon before this entry takes an actor link: such a daemon refuses `runtime: actors`, so no
+// launcher of this entry meets one that lacks the frame.
+//
+// `controllerLocator.runtime` of `GET /legion/v1/state` gains `actors` (config.RuntimeActors), the
+// runtime name of a daemon whose controller runs in an actor. A reader before this entry parses the
+// field with a `z.enum` of `tmux` and `kubernetes` (packages/contracts' legionControllerLocator) and
+// refuses the whole body for a third word, so a caller that states a contract below this entry is
+// served the state without the controller locator when its runtime is `actors`
+// (withoutUnadmittedControllerRuntime, this entry's value strip). No older word stands for
+// `actors`: `kubernetes` would tell an operator, whom docs/kubernetes/operator-launched-controller.md
+// tells that `runtime` is the daemon's own, or an agent that reads the state, to look for the
+// controller in a Kubernetes pod that does not exist. A locator left out is a state those readers
+// take already, since the daemon leaves it out while no controller is registered, and no reader
+// that states a contract reads the locator: pi-shared's daemon client parses the state, and
+// pi-legion's read_state gives its agent a summary, the settings or issues from it, never the
+// locator. The readers that act on the locator read `controllerLocator.sessionId` to keep the
+// controller's session (scripts/wake-windows.py, agent-infra's transcript-store and its movejob
+// guard); they state no contract, so they are served the daemon's own body, the locator with it.
+// No route, no request and no other key moves, and the floor does not rise.
+const actorRuntimeContract = 20270101132254
+
+func init() {
+	registerEntry(contractEntry{
+		id: actorRuntimeContract, slug: "actor-runtime",
+		valueStrips: []valueStrip{{state: withoutUnadmittedControllerRuntime, dropped: droppedControllerRuntime}},
+		enumeratedValues: []enumeratedValues{
+			{answer: AnswerState, keyPath: "controllerLocator.runtime", values: []EnumeratedValue{
+				{Value: config.RuntimeActors, Since: actorRuntimeContract},
+			}},
+		},
+	})
+}
+
+const droppedControllerRuntime = "the controller locator of a controller whose runtime this caller does not admit"
+
+func withoutUnadmittedControllerRuntime(state State, restore int) (State, bool) {
+	if state.ControllerLocator == nil || !arrivalsAt("controllerLocator.runtime").heldBack(state.ControllerLocator.Runtime, restore) {
+		return state, false
+	}
+	state.ControllerLocator = nil
+	return state, true
+}

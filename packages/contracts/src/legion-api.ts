@@ -929,7 +929,7 @@ const legionAdmission = /* @__PURE__ */ lazySchema("legionAdmission", () =>
 
 const legionControllerLocator = /* @__PURE__ */ lazySchema("legionControllerLocator", () =>
   z.object({
-    runtime: z.enum(["tmux", "kubernetes"]).optional(),
+    runtime: z.enum(["tmux", "kubernetes", "actors"]).optional(),
     external: z.literal(true).optional(),
     sessionId: nonEmptyString.optional(),
     registeredAt: timestamp.optional(),
