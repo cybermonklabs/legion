@@ -1136,7 +1136,8 @@ func releaseOneMemberDiffs(path string, want, got any) []string {
 // definition's question, which no stored post holds), event.issue_key null, no project, only the
 // payload keys the spec lists, the delivery keys attempt, mode, comment_id and target; each carried
 // post's frame carries event.id 0 and event.seq 0, and the copy's its broadcast_id; the issue
-// comment's frame has direct_session_id null.
+// comment's frame has direct_session_id null. The reply quotes a block of the direct post, and its frame
+// gives the quoted words and names the block as a message's, for the listeners of the base's release.
 func TestTheHeadsDirectPostFramesAreTheFixtures(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, false)
@@ -1155,7 +1156,8 @@ func TestTheHeadsDirectPostFramesAreTheFixtures(t *testing.T) {
 	head := roll.startHead(t)
 	awaitReleaseOnePublisher(t, head, "release 1")
 	root := releaseOneDirectPost(t, head, s, "The frames' direct post.", "steer", nil)
-	reply := releaseOneDirectPost(t, head, s, "The frames' reply.", "steer", &root)
+	reply := releaseOneID(t, "alice's reply that quotes the direct post", releaseOneCall(t, head, http.MethodPost, "/api/v2/agents/"+s+"/comments",
+		map[string]any{"body": "The frames' reply.", "delivery": "steer", "reply_to": root, "reply_to_block": "b1"}, asReleaseOneKeyed(uuid.NewString())), http.StatusCreated)
 	_, copies := releaseOneBroadcast(t, head, "The frames' broadcast.", s)
 	ask := releaseOneWriterAsk(t, head, issue, "Should the store keep the drafts for a week?")
 	releaseOneRewrite(t, head, ask)
@@ -1210,6 +1212,12 @@ func TestTheHeadsDirectPostFramesAreTheFixtures(t *testing.T) {
 		}
 		if string(payload["direct_session_id"]) != strconv.Quote(c.session) {
 			t.Errorf("%s %s: payload.direct_session_id is %s, want %q", c.kind, c.post, payload["direct_session_id"], c.session)
+		}
+		if c.post == reply {
+			var quoted model.ReplyBlock
+			if err := json.Unmarshal(payload["reply_block"], &quoted); err != nil || quoted.Node != "message/"+root+"#b1" || quoted.Text != "The frames' direct post." {
+				t.Errorf("%s %s: payload.reply_block is %s, want the words of block b1 of message %s", c.kind, c.post, payload["reply_block"], root)
+			}
 		}
 		var replyWith map[string]string
 		if held, ok := payload["reply_with"]; c.post == definition {

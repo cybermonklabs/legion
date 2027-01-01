@@ -59,7 +59,8 @@ func ruledEventsOf(t *testing.T, f *testserver.SightFixture) []ruledEvent {
 	database, seen := f.Rig.Database, f.Seen
 	session, first, second := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	apitest.SeedSession(t, database, session, seen.Key)
-	message, direct := plantMessage(t, f, "person:alice", "session:"+session), plantDirectComment(t, f, "person:alice", session)
+	head, direct := plantMessage(t, f, "person:alice", "session:"+session), plantDirectComment(t, f, "person:alice", session)
+	message := plantMessageBy(t, f, "", &head, "person:alice", "session:"+session)
 	question := plantDocumentQuestion(t, f, seen.Document)
 	result := testserver.SeedCheckResult(t, f.Rig, seen).Result
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -81,7 +82,7 @@ func ruledEventsOf(t *testing.T, f *testserver.SightFixture) []ruledEvent {
 		{plantedEvent{name: "a check result", kind: model.CheckStateChangedEventType,
 			payload: map[string]any{"issue": seen.Issue, "state": "yes", "results": []string{result}, "roles": []string{"tester"}}}, ruledRow{"check_results", "project_key", result, ""}, result, false},
 		{plantedEvent{name: "the message that an answer repeats", kind: "message.answered", direct: true, payload: map[string]any{
-			"id": plantMessage(t, f, "session:"+session, "person:alice"), "body": "An answer", "target": "person:alice", "thread_target": "session:" + session,
+			"id": plantMessageBy(t, f, "", &message, "session:"+session, "person:alice"), "body": "An answer", "target": "person:alice", "thread_target": "session:" + session,
 			"in_reply_to": message, "reply_body": words,
 		}}, ruledRow{"messages", "project_key", message, ""}, words, false},
 		{plantedEvent{name: "a direct post", kind: "comment.created", direct: true, payload: map[string]any{"id": direct, "direct_session_id": session, "body": "A note"}},
