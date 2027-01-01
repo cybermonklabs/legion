@@ -190,7 +190,7 @@ func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
 			sender := &sentForwards{}
 			before := len(lanes.reads.Reads())
 
-			err := handOverKeptCopy(testwait.Context(t), Deps{KeptLanes: walk, RoleClaims: s.holder, Sessions: s.holder}, sender, &roleForward{keptFor: role}, keptItem(role, "3"), time.Now(), newKeptHandovers())
+			_, err := handOverKeptCopy(testwait.Context(t), Deps{KeptLanes: walk, RoleClaims: s.holder, Sessions: s.holder}, sender, &roleForward{keptFor: role}, keptItem(role, "3"), time.Now(), newKeptHandovers())
 
 			if err != nil || !slices.Equal(sender.sent, row.want) {
 				t.Fatalf("the handover sent %v in %d slices of its walk (%v), want %v", sender.sent, walk.slices, err, row.want)
@@ -231,7 +231,7 @@ func TestAHandoverStillWalkingAtItsBoundIsLeftToTheSweep(t *testing.T) {
 		sender := &sentForwards{}
 		began := time.Now()
 
-		err := handOverKeptCopy(ctx, Deps{KeptLanes: endlessWalk{}, RoleClaims: holder, Sessions: holder}, sender, &roleForward{keptFor: role}, keptItem(role, "1"), began, newKeptHandovers())
+		_, err := handOverKeptCopy(ctx, Deps{KeptLanes: endlessWalk{}, RoleClaims: holder, Sessions: holder}, sender, &roleForward{keptFor: role}, keptItem(role, "1"), began, newKeptHandovers())
 
 		if took := time.Since(began); !errors.Is(err, context.DeadlineExceeded) || took != keptHandoverBound {
 			t.Errorf("a handover whose every slice got further ended after %s (%v), want context.DeadlineExceeded after %s", took, err, keptHandoverBound)
@@ -270,7 +270,8 @@ func TestTheKeepsOfARoleInOneBatchShareOneWalkAndItsBound(t *testing.T) {
 		handed := newKeptHandovers()
 		began := time.Now()
 		keep := func(event string) error {
-			return handOverKeptCopy(ctx, deps, sender, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed)
+			_, err := handOverKeptCopy(ctx, deps, sender, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed)
+			return err
 		}
 
 		if err := keep("1"); !errors.Is(err, context.DeadlineExceeded) || len(walk.from) != walk.stuck {
@@ -325,7 +326,7 @@ func TestAHandoverWhoseSearchNeedsMoreThanOneReadHandsItsCopyOver(t *testing.T) 
 		deps := Deps{KeptLanes: boundedKeptLanes{reader: walk, clock: &wall}, RoleClaims: holder, Sessions: holder}
 		sender := &sentForwards{}
 
-		err := handOverKeptCopy(t.Context(), deps, sender, &roleForward{keptFor: role}, keptItem(role, "1"), time.Now(), newKeptHandovers())
+		_, err := handOverKeptCopy(t.Context(), deps, sender, &roleForward{keptFor: role}, keptItem(role, "1"), time.Now(), newKeptHandovers())
 
 		if want := []string{contracts.LegacyAgentSubject(session) + " 1"}; err != nil || !slices.Equal(sender.sent, want) {
 			t.Errorf("the handover whose search takes 4.5 s sent %v (%v), want %v", sender.sent, err, want)
@@ -346,7 +347,7 @@ func TestEachRoleOfABatchHasItsOwnReadingTime(t *testing.T) {
 			go func() {
 				time.Sleep(time.Duration(i) * probeTimeout / 4)
 				began := time.Now()
-				if err := handOverKeptCopy(t.Context(), deps, &sentForwards{}, &roleForward{keptFor: role}, keptItem(role, "1"), began, handed); !errors.Is(err, context.DeadlineExceeded) {
+				if _, err := handOverKeptCopy(t.Context(), deps, &sentForwards{}, &roleForward{keptFor: role}, keptItem(role, "1"), began, handed); !errors.Is(err, context.DeadlineExceeded) {
 					t.Errorf("role %s's handover, whose search never ends, ended with %v, want context.DeadlineExceeded", role, err)
 				}
 				ended <- time.Since(began)
@@ -384,7 +385,8 @@ func TestAReadThatGetsNoAnswerEndsAtItsBound(t *testing.T) {
 		{name: "the holder of a handover's role", bound: keptHandoverBound, read: func(ctx context.Context) error {
 			holder := stalledClaims{heldRoles{Windows: roleresolution.Windows{Now: time.Now}}}
 			deps := Deps{KeptLanes: stalledCopies{}, RoleClaims: holder, Sessions: holder}
-			return handOverKeptCopy(ctx, deps, &sentForwards{}, &roleForward{keptFor: "kept-stalled"}, keptItem("kept-stalled", "1"), time.Now(), newKeptHandovers())
+			_, err := handOverKeptCopy(ctx, deps, &sentForwards{}, &roleForward{keptFor: "kept-stalled"}, keptItem("kept-stalled", "1"), time.Now(), newKeptHandovers())
+			return err
 		}},
 		{name: "the copy that an expiry notice names", bound: probeTimeout, read: func(ctx context.Context) error {
 			var wall timerClock = clock.Real()
@@ -441,7 +443,7 @@ func TestAKeepPastItsRolesReadingTimeIsLeftToTheSweepWithOneWarningARole(t *test
 		}
 		keep := func(role, event string) {
 			t.Helper()
-			if err := handOverKept(t.Context(), deps, &sentForwards{}, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed); err != nil {
+			if _, err := handOverKept(t.Context(), deps, &sentForwards{}, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed); err != nil {
 				t.Fatalf("the handover behind the keep of %s for role %s failed: %v", event, role, err)
 			}
 		}
@@ -495,7 +497,8 @@ func TestAHandoverThatEndsLastMovesItsRolesRecordNoFurtherBack(t *testing.T) {
 		deps := Deps{KeptLanes: lane, RoleClaims: holder, Sessions: holder}
 		handed, first := newKeptHandovers(), make(chan error, 1)
 		keep := func(event string) error {
-			return handOverKeptCopy(t.Context(), deps, sender, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed)
+			_, err := handOverKeptCopy(t.Context(), deps, sender, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed)
+			return err
 		}
 
 		go func() { first <- keep("1") }()
@@ -527,7 +530,7 @@ func TestAWaitForAnAcknowledgementTakesNoneOfItsRolesReadingTime(t *testing.T) {
 		handed := newKeptHandovers()
 
 		for _, event := range []string{"1", "2"} {
-			if err := handOverKeptCopy(t.Context(), deps, sender, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed); err != nil {
+			if _, err := handOverKeptCopy(t.Context(), deps, sender, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed); err != nil {
 				t.Fatalf("the handover of copy %s failed: %v", event, err)
 			}
 		}

@@ -18,6 +18,7 @@ export interface SessionRolesOptions {
   readonly earlierHere: readonly string[];
   readonly claimRole: (role: RoleName, previous?: string) => void;
   readonly roleAnswered: (role: RoleName, isHeld: boolean) => void;
+  readonly awaitsRole?: ((role: RoleName) => boolean) | undefined;
   readonly takeBack: (role: RoleName) => void;
   readonly note: (text: string) => Promise<boolean>;
   readonly owe: (id: string, text: string) => Promise<void>;
@@ -31,6 +32,7 @@ export function createSessionRoles(options: SessionRolesOptions): SessionRoles {
   const reclaimed = new Set<string>();
   const claimedAgainAt = new Map<string, number>();
   const claimedFrom = new Set<string>();
+  const barred = new Set<string>();
 
   const oweLoss = (key: string, text: string): void => {
     const shown = owe(newId(), text);
@@ -44,6 +46,8 @@ export function createSessionRoles(options: SessionRolesOptions): SessionRoles {
     if (loss === undefined) void options.note(text);
     else void loss.then(() => options.note(text));
   };
+  const isAwaited = (role: RoleName): boolean =>
+    !openClaims.has(roleKey(role)) && options.awaitsRole?.(role) === true;
   const claimsAgain = (role: RoleName, holder: string | undefined, wasHeld: boolean): boolean => {
     const key = roleKey(role);
     if (holder === undefined) {
@@ -65,21 +69,23 @@ export function createSessionRoles(options: SessionRolesOptions): SessionRoles {
       switch (notice.kind) {
         case "silent": {
           const counts = outage.roleSilent(role, notice.since);
-          if (counts && !held.has(key) && !openClaims.has(key)) openClaims.set(key, "unanswered");
+          if (!counts || held.has(key) || openClaims.has(key) || isAwaited(role)) return;
+          openClaims.set(key, "unanswered");
           return;
         }
         case "answers":
           return outage.roleAnswers(role);
         case "held": {
-          const isAwaited = openClaims.delete(key);
-          held.set(key, isAwaited ? "told" : (held.get(key) ?? "not told"));
+          const isAsked = openClaims.delete(key);
+          held.set(key, isAsked ? "told" : (held.get(key) ?? "not told"));
           reclaimed.delete(key);
-          if (isAwaited) note(key, roleWords(role, notice));
+          barred.delete(key);
+          if (isAsked) note(key, roleWords(role, notice));
           outage.roleHeld(role);
           return options.roleAnswered(role, true);
         }
         case "pending":
-          if (openClaims.get(key) === "pending") return;
+          if (openClaims.get(key) === "pending" || isAwaited(role)) return;
           openClaims.set(key, "pending");
           return note(key, roleWords(role, notice));
         case "newer":
@@ -88,6 +94,8 @@ export function createSessionRoles(options: SessionRolesOptions): SessionRoles {
         case "lost":
         case "not-allowed": {
           const wasHeld = held.delete(key);
+          const isSilent = isAwaited(role) && (notice.kind === "lost" || barred.has(key));
+          if (notice.kind === "not-allowed") barred.add(key);
           if (notice.kind === "lost") outage.roleGone(role);
           else outage.roleRefused(role);
           options.takeBack(role);
@@ -105,7 +113,7 @@ export function createSessionRoles(options: SessionRolesOptions): SessionRoles {
           reclaimed.delete(key);
           openClaims.delete(key);
           options.roleAnswered(role, false);
-          if (!isToldAlready) oweLoss(key, roleWords(role, notice));
+          if (!isToldAlready && !isSilent) oweLoss(key, roleWords(role, notice));
           return;
         }
         default:
