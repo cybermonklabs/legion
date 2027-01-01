@@ -214,7 +214,11 @@ test("a run that is done, failed or stopped says which", async () => {
 test("with more than one conversation, the chip names the most urgent and counts the others", async () => {
   open = showPage({
     earlier: [
-      changeRun({ id: "run-2", plan: waitingPlan(), words: "set DEMO-10 to P1" }),
+      changeRun({
+        id: "run-2",
+        plan: changePlan([planRow(0, { issue: "DEMO-10", item: "DEMO-10" })]),
+        words: "set DEMO-10 to P1",
+      }),
       changeRun({ id: "run-3", state: "done", words: "who owns DEMO-12" }),
     ],
     run: changeRun({ words: "set DEMO-15 to P1" }),
@@ -222,10 +226,10 @@ test("with more than one conversation, the chip names the most urgent and counts
   await waitFor(() => {
     expect(screen.getByTestId("going-chip")).toHaveAttribute("data-state", "approval");
   });
-  expect(screen.getByTestId("going-chip-text")).toHaveTextContent("Needs you · set DEMO-10 to P1");
+  expect(screen.getByTestId("going-chip-text")).toHaveTextContent("Needs you · Change DEMO-10");
   expect(screen.getByTestId("going-chip-open")).toHaveTextContent("+2");
   expect(screen.getByTestId("going-chip-open")).toHaveAccessibleName(
-    "Needs you · set DEMO-10 to P1 and 2 more"
+    "Needs you · Change DEMO-10 and 2 more"
   );
   await userEvent.setup().click(screen.getByTestId("going-chip-open"));
   expect(openRunAsked("bar")).toBe("run-2");
@@ -425,7 +429,7 @@ test("a plan that comes to wait while the bar is closed says Needs you, with Rev
   open = showPage({ run: changeRun({}) });
   await chip();
   await open.end(changeRun({ plan: waitingPlan(), state: "waiting" }));
-  expect(screen.getByTestId("going-chip-text").textContent).toBe("Needs you · set this to P1");
+  expect(screen.getByTestId("going-chip-text").textContent).toBe("Needs you · Change DEMO-15");
   await userEvent.setup().click(screen.getByRole("button", { name: "Review" }));
   expect(open.onOpen).toHaveBeenCalled();
 });
