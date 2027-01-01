@@ -2,9 +2,8 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 
 
 import { caretLine } from "../../lib/textarea-edit";
 import {
-  moveTheBox,
+  changeTheBoxRange,
   moveTheScrollToShow,
-  nearestScroll,
   placeInView,
   placingRoom,
   scrollportHeight,
@@ -23,11 +22,13 @@ const PART_UNDER_WHOLE_BOX = 2 / 5;
 export function showInList(option: HTMLElement): void {
   const list = option.closest<HTMLElement>('[role="listbox"]');
   if (list === null) return;
-  const room = list.clientHeight;
+  const at = option.getBoundingClientRect();
   const top = list.getBoundingClientRect().top + list.clientTop;
-  const row = option.getBoundingClientRect();
-  const beginning = { bottom: Math.min(row.bottom, row.top + room), top: row.top };
-  moveTheBox(list, nearestScroll(beginning, { bottom: top + room, top }));
+  const bottom = top + list.clientHeight;
+  changeTheBoxRange(list, () => {
+    if (at.top < top) list.scrollTop -= top - at.top;
+    else if (at.bottom > bottom) list.scrollTop += at.bottom - bottom;
+  });
 }
 
 function isWhole(list: HTMLElement): boolean {
