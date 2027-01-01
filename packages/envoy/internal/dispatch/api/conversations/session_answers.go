@@ -27,7 +27,9 @@ const (
 )
 
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
-	"A session that its recorded projects, the projects it reached, the projects of a credential it used, or the Envoy listener's list of its projects place in a private project the caller may not read " +
+	"An agent gets what a limited member wrote only if its credential names the project in which that stands or, where it stands in no project, one that its writer sees; this holds also while no project is private. " +
+	"The same holds for an answer, a decline or a comment on another session's question that a limited member asked. " +
+	"A session that its recorded projects, the projects it reached or the projects of a credential it used place in a private project the caller may not read " +
 	"answers as a session Dispatch holds nothing for, to every caller but that session. " +
 	"To a limited member every project that they may not read counts as such a private project, unless the session also works in one that they may read. " +
 	"While a project is private, so does a session of which Dispatch has no record, to every caller but that session and a personal token. " +
@@ -36,7 +38,7 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 	"and, while a project is private or the caller is a limited member, a message with no issue is left out where the caller may not read it. " +
 	"The answers carry the session's direct messages, so a credential without the person scope that names a person, a personal token, is refused " +
 	"a session that now acts for another person (403 ACTOR_SESSION_MISMATCH), unless that session answers the caller " +
-	"as one Dispatch holds nothing for; the deployment's shared token and a " +
+	"as one Dispatch holds nothing for, and every Legion daemon's session, known or not; the deployment's shared token and a " +
 	"service-account token name no person and are not judged so."
 
 // sessionAnswersAtACut is what both versions say of a read at a past time; start is the version's name
@@ -55,6 +57,8 @@ const sessionAnswersCursorRecovery = "the cursor is stale or too far behind: rea
 // written to the session, which a credential without the person scope reads only as a session of
 // its own person. A refusal says that the session exists and works for somebody else, so where the
 // session is out of the caller's sight it answers hidden in its place, and the read lists nothing.
+// The refusal of a Legion daemon's session says neither, since every daemon's name gets it
+// (core.NamesDaemonSession): it comes before the sight, and no such session is hidden in its place.
 // A session that reads its own answers is neither refused nor hidden.
 //
 // The owner is read before the sight, because a broker's request commits the place of its session
@@ -70,11 +74,16 @@ func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 	if core.CredentialProvesSession(caller) && caller.ID == session {
 		return false, nil
 	}
+	holdsPerson, personal := caller.Credential.Holds(model.ScopePerson), core.HoldsPersonalToken(caller)
+	if !holdsPerson && core.NamesDaemonSession(session) {
+		if err := s.RefuseNamedConversationSession(ctx, s.Database(), caller, session); err != nil {
+			return false, err
+		}
+	}
 	viewer, err := s.ViewerAt(ctx, caller)
 	if err != nil {
 		return false, err
 	}
-	holdsPerson, personal := caller.Credential.Holds(model.ScopePerson), core.HoldsPersonalToken(caller)
 	var refusal error
 	if !holdsPerson || personal && !access.SeesEveryRow(viewer) {
 		refusal = s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
