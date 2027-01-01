@@ -113,7 +113,7 @@ func (n *taskwayNotices) bringForward(token claim.Token, wait time.Duration, of 
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for _, held := range n.told[token] {
-		if held.done && !wanted || !of(held) {
+		if held.done && !wanted || false && !of(held) {
 			continue
 		}
 		held.gap = taskNoticeFirstRepeat
