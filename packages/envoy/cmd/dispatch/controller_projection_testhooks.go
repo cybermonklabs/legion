@@ -8,6 +8,7 @@ var (
 	controllerProjectionHooks         sync.Mutex
 	afterControllerCensusKeys         = func() {}
 	beforeControllerProjectionReplace = func() {}
+	betweenCutoverVerifyAndRelease    = func() {}
 )
 
 func runAfterControllerCensusKeys() { controllerProjectionHook(&afterControllerCensusKeys)() }
@@ -15,6 +16,8 @@ func runAfterControllerCensusKeys() { controllerProjectionHook(&afterControllerC
 func runBeforeControllerProjectionReplace() {
 	controllerProjectionHook(&beforeControllerProjectionReplace)()
 }
+
+func runBetweenCutoverVerifyAndRelease() { controllerProjectionHook(&betweenCutoverVerifyAndRelease)() }
 
 func controllerProjectionHook(hook *func()) func() {
 	controllerProjectionHooks.Lock()

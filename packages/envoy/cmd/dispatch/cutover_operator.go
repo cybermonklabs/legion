@@ -296,6 +296,7 @@ func (o cutoverOperator) release(ctx context.Context, workers []string) int {
 			return cutoverRefused
 		}
 	}
+	runBetweenCutoverVerifyAndRelease()
 	for _, id := range workers {
 		answer, err := o.ask(ctx, bus.WorkerOutboxReleaseOperationPrefix+id, *witness)
 		var receipt bus.WorkerOutboxReleaseReceipt
