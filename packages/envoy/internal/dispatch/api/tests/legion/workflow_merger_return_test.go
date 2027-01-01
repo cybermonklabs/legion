@@ -26,6 +26,7 @@ const mergerReturnDefect = "forward-stage-health.txt"
 type boundMergerFixture struct {
 	testserver.TaskSettlementFixture
 	work, review, merger, binding string
+	workBinding                   string
 	mergerWorker                  testserver.TourCaller
 	publish                       func(state, reason, conclusion string)
 	publishHead                   func(head, state, reason, conclusion string)
@@ -79,7 +80,8 @@ func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string, tasks ...map
 	}
 	m.work = f.Take(t, "work", f.Team)
 	implementer := f.Worker(t, "session-return-implementer")
-	work := f.ReportFor(t, m.work, f.ConfirmAt(t, m.work, implementer, apitest.TaskWorkflowHead), implementer,
+	m.workBinding = f.ConfirmAt(t, m.work, implementer, apitest.TaskWorkflowHead)
+	work := f.ReportFor(t, m.work, m.workBinding, implementer,
 		report.Facts{Summary: "Print the service name at startup", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	m.review = f.Take(t, "review", f.Team)
 	reviewer := f.Worker(t, "session-return-reviewer")
