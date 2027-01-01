@@ -9,6 +9,7 @@ go_library(
         "dispatch_endpoints.go",
         "dispatch_endpoints_generated.go",
         "envelope_generated.go",
+        "event_wait.go",
         "expects_reply.go",
         "github_repository_cache.go",
         "legion_project_token_generated.go",

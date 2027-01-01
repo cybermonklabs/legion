@@ -230,6 +230,7 @@ go_library(
         "edge_nats.go",
         "edge_repositories.go",
         "event_log_hooks_control.go",
+        "event_wait.go",
         "expiry_access.go",
         "expiry_memory.go",
         "expiry_notice.go",

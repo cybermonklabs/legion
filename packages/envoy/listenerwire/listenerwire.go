@@ -245,6 +245,10 @@ const (
 	// the caller's authorization, establish the current CI attempt, or make, read or keep its check
 	// subscription, so it returned no settlement; the caller waits again.
 	CodeCheckWaitUnavailable = "check_wait_unavailable"
+	// CodeEventWaitUnavailable: GET /v1/github/events/wait could not set its write deadline, check
+	// the caller's authorization, or make, read or keep its subscription, so it returned no
+	// envelope; the caller waits again.
+	CodeEventWaitUnavailable = "event_wait_unavailable"
 )
 
 // IsCode reports whether code is one of the codes above, which are every code a listener writes.
@@ -294,6 +298,7 @@ var codes = map[string]struct{}{
 	CodeRelaySocketsFull:          {},
 	CodeBodyBudgetFull:            {},
 	CodeCheckWaitUnavailable:      {},
+	CodeEventWaitUnavailable:      {},
 }
 
 const (

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    `GET /v1/github/events/wait` returns the first envelope of GitHub's lane on a subject, stored at or after a start time, whose payload matches every named field.
+    It has the authorization of `GET /v1/github/checks/wait` and sends no GitHub request.
+time: 2027-01-01T00:37:37Z
+custom:
+    Issue: INFRA-3663
