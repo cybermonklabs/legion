@@ -809,8 +809,6 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 			}
 			switch {
 			case got == nil || publishRefused:
-			case errors.Is(got.err, errNoDefiniteAnswer):
-				return noAnswer(got.err)
 			case !endedUnanswered(got.err) && repliedOn(nc):
 				return keep(got)
 			}
