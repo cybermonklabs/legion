@@ -302,7 +302,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It replaces only each run's own database names and the duration of a result line that `go test -json` frames for that test, when the test's result event holds the same duration.
   It drops the `=== RUN`, `=== PAUSE` and `=== CONT` lines of that test, the replay's own markers, testdb's migrated-template line, and, in the package output, the final `PASS` and `FAIL` lines and the sqlcheck summaries.
   It keeps `=== ATTR` and every other framing line.
-  The replay overlays the previous daemon's `testdb.RandomName` so that it appends each database name it draws to a file that the replay creates for each package's test process in that run, and no line that a test writes adds a name.
+
+- The replay overlays the previous daemon's `testdb.RandomName` so that it appends each database name it draws to a file that the replay creates for each package's test process in that run, and no line that a test writes adds a name.
   Such a name matches the other run's name with the same prefix only as a whole identifier: at the start or end of a line, next to a space, a tab or one of `'(),.;:=/?[]`, or as the whole of a double-quoted identifier.
   Any other difference, such as a port, a time in a line the test writes, or a blank line, refuses.
   The hook fails, and so does the name's draw, when `LEGION_ROLLBACK_DATABASES` names no file.
