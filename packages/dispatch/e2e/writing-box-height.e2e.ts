@@ -141,7 +141,7 @@ test.describe("in a window 900 px high, after q quotes the selected words", () =
   for (const { box, frame, line } of [
     { box: "ask reply", frame: FRAME, line: LINE },
     { box: "ask answer", frame: FRAME, line: LINE },
-    { box: "message reply", frame: 2, line: 22 },
+    { box: "message reply", frame: FRAME, line: LINE },
   ] as const) {
     // SLOW(>=2s): Seeds a world, opens the box and quotes words of the page into it.
     test(`${box}: the box holds the quote, grows with the next line and shrinks with the text`, async ({
