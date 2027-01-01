@@ -590,8 +590,8 @@ func TestTheFailureOfTheRetroAgentsClaimReleasesItsTask(t *testing.T) {
 // which releases the task in Dispatch, records its launch's end and logs the task as released.
 func TestAStopOfTheRetroAgentReleasesItsTask(t *testing.T) {
 	t.Parallel()
-	requireRetroWorkerEndReleasesItsTask(t, "the controller's stop of the retro's agent", func(worker supervise.Claim) supervise.Event {
-		return supervise.RequestStop{Claim: worker.Token, By: supervise.AskedByController, Asked: true}
+	requireRetroWorkerEndReleasesItsTask(t, "the controller's stop of the retro's agent", func(_ *retroWorkerRig, launched retroWorkerLaunch) supervise.Event {
+		return supervise.RequestStop{Claim: launched.launch.Claim, By: supervise.AskedByController, Asked: true}
 	})
 }
 
@@ -599,8 +599,21 @@ func TestAStopOfTheRetroAgentReleasesItsTask(t *testing.T) {
 // still open. The exit leaves the claim queued and over with no stop mark, and the task is released as after a stop.
 func TestTheRetroAgentsOwnExitReleasesItsTask(t *testing.T) {
 	t.Parallel()
-	requireRetroWorkerEndReleasesItsTask(t, "the retro's agent's own exit", func(worker supervise.Claim) supervise.Event {
+	requireRetroWorkerEndReleasesItsTask(t, "the retro's agent's own exit", func(_ *retroWorkerRig, launched retroWorkerLaunch) supervise.Event {
+		worker := launched.machine.Claim()
 		return supervise.RequestExit{Claim: worker.Token, Generation: worker.Generation, Session: worker.Session, Reason: "the agent is done"}
+	})
+}
+
+// TestTheDeathOfTheRetroAgentsProcessReleasesItsTask: the process of the retro's agent dies while the retro after the
+// close is still open. The death leaves the claim queued with the end of its process recorded, and over on the done
+// issue, and the task is released as after a stop.
+func TestTheDeathOfTheRetroAgentsProcessReleasesItsTask(t *testing.T) {
+	t.Parallel()
+	requireRetroWorkerEndReleasesItsTask(t, "the death of the retro agent's process", func(rig *retroWorkerRig, launched retroWorkerLaunch) supervise.Event {
+		rig.r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+		return supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *launched.launch.ProcessLocator,
+			Kind: runtime.Gone, At: time.Now()}}
 	})
 }
 
@@ -608,7 +621,7 @@ func TestTheRetroAgentsOwnExitReleasesItsTask(t *testing.T) {
 // reports its durable states to the daemon's claimDurableState, as the supervisor wires each machine it holds
 // (supervisor.add). It requires that the end leaves the claim queued and over, that the end's own report wakes the
 // done issue's task reconcile, and that the reconcile releases the task.
-func requireRetroWorkerEndReleasesItsTask(t *testing.T, what string, end func(supervise.Claim) supervise.Event) {
+func requireRetroWorkerEndReleasesItsTask(t *testing.T, what string, end func(*retroWorkerRig, retroWorkerLaunch) supervise.Event) {
 	t.Helper()
 	rig := newRetroWorkerRig(t, nil)
 	launched := rig.launched[workerTask.key]
@@ -627,7 +640,7 @@ func requireRetroWorkerEndReleasesItsTask(t *testing.T, what string, end func(su
 	queue.life = t.Context()
 	rig.w.taskIssues, rig.w.life = queue, t.Context()
 	launched.machine.OnDurableState(rig.w.claimDurableState)
-	if err := launched.machine.Handle(t.Context(), end(worker)); err != nil {
+	if err := launched.machine.Handle(t.Context(), end(rig, launched)); err != nil {
 		t.Fatalf("setup: %s: %v", what, err)
 	}
 	ended, found, err := rig.st.ReadClaim(t.Context(), worker.Token)
