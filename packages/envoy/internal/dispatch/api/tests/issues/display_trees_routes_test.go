@@ -253,7 +253,7 @@ func plainTextProblems(fields []plainTextField) []string {
 		plain[row][entry.field] = entry
 		unreached[row.String()+"."+entry.field] = true
 	}
-	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})) {
 		shape := core.ApiRouteShapeForTest(route)
 		bodies := []any{shape.Response}
 		for _, answer := range shape.Also {

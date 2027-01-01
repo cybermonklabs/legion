@@ -416,7 +416,7 @@ func (r *reasonRows) retry(route, post, session string, reasons reasonsOf, reade
 
 func (r *reasonRows) check(t *testing.T, version2 bool) {
 	t.Helper()
-	for _, route := range api.ServerRoutesForTest(r.Rig.Served) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(r.Rig.Served)) {
 		name := route.Method + " " + route.Pattern
 		if strings.HasPrefix(route.Pattern, "/api/v2/") == version2 && api.AnswersDeliveriesForTest(route) &&
 			!slices.ContainsFunc(r.rows, func(row reasonRow) bool { return row.route == name }) {
