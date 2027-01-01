@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -958,19 +959,19 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 
 const askedQuestions = apitest.AskedQuestions
 
-// TestTheOpenAsksAtACutBuildNoAskOfAnotherScope: the open asks of a project and of an agent at a
-// cut build none of the thousand more asks of another agent that are open at the cut in another
-// project, nor of the thousand more, there and in the project read, that opened after since and
-// closed hours before the cut. Of those the read asks only if there is one. A read that builds an
-// ask reads a row of events for it, so one that builds a group of them reads a thousand more. Nor
-// does either read a row, of any table, of the documents and issues that another project has with
-// no ask on them, or write a temporary file. Thousands of other issues have an ask each: with every
-// ask on a few issues, the planner looks an issue up once and keeps it, whatever the statement
-// says. On a longer log the planner can take the 40 asks of the scope through a few more scans, so
-// a count may rise by less than half a group. The first count is of a database that already holds
-// as many of each.
-func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
-	t.Parallel()
+const openAsksGroup = 1000
+
+type openAsksAtACut struct {
+	database  *store.Store
+	since     time.Time
+	targets   []string
+	read      func(target string, tables ...string) apitest.RowsRead
+	analyze   func(written string)
+	otherAsks func()
+}
+
+func seedOpenAsksAtACut(t *testing.T) openAsksAtACut {
+	t.Helper()
 	recorder := &testserver.EventReads{}
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real()})
 	issues := map[string]string{}
@@ -1013,42 +1014,68 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		}
 		return took
 	}
-	const group = 1000
 	analyze := func(written string) {
 		t.Helper()
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze) `+written); err != nil {
 			t.Fatal(err)
 		}
 	}
-	targets := slices.Sorted(maps.Keys(want))
-	apitest.RequireNoMoreWork(t, targets, group/2, func(target string) apitest.RowsRead { return read(target, "events") }, func() {
-		t.Helper()
-		ask("BUSY", group, since.Add(time.Hour), "another-agent", true)
-		ask("OTHER", group, since.Add(time.Hour), "another-agent", true)
-		ask("OTHER", group, since.Add(time.Hour), "another-agent", false)
-		analyze("asks, events, issues, projects, people")
-	})
+	return openAsksAtACut{
+		database: database, since: since, targets: slices.Sorted(maps.Keys(want)), read: read, analyze: analyze,
+		otherAsks: func() {
+			t.Helper()
+			ask("BUSY", openAsksGroup, since.Add(time.Hour), "another-agent", true)
+			ask("OTHER", openAsksGroup, since.Add(time.Hour), "another-agent", true)
+			ask("OTHER", openAsksGroup, since.Add(time.Hour), "another-agent", false)
+			analyze("asks, events, issues, projects, people")
+		},
+	}
+}
+
+// TestTheOpenAsksAtACutBuildNoAskOfAnotherScope: the open asks of a project and of an agent at a
+// cut build none of the thousand more asks of another agent that are open at the cut in another
+// project, nor of the thousand more, there and in the project read, that opened after since and
+// closed hours before the cut. Of those the read asks only if there is one. A read that builds an
+// ask reads a row of events for it, so one that builds a group of them reads a thousand more. On a
+// longer log the planner can take the 40 asks of the scope through a few more scans, so a count may
+// rise by less than half a group. The first count is of a database that already holds as many of
+// each.
+func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
+	t.Parallel()
+	asks := seedOpenAsksAtACut(t)
+	apitest.RequireNoMoreWork(t, asks.targets, openAsksGroup/2, func(target string) apitest.RowsRead { return asks.read(target, "events") }, asks.otherAsks)
+}
+
+// TestTheOpenAsksAtACutReadNoOwnerWithNoAskOnIt: nor does such a read take a row, of any table, of
+// the documents and issues that another project has with no ask on them, or write a temporary file.
+// Thousands of other issues have an ask each: with every ask on a few issues, the planner looks an
+// issue up once and keeps it, whatever the statement says.
+func TestTheOpenAsksAtACutReadNoOwnerWithNoAskOnIt(t *testing.T) {
+	t.Parallel()
+	asks := seedOpenAsksAtACut(t)
+	asks.otherAsks()
+	asks.otherAsks()
 	newest := 1
 	owners := func() {
 		t.Helper()
-		first, last := newest+1, newest+2*group
+		first, last := newest+1, newest+2*openAsksGroup
 		newest = last
 		keys := fmt.Sprintf(`array(select 'OTHER-' || n from generate_series(%d, %d) n)`, first, last)
-		apitest.RunCutBulk(t, database, fmt.Sprintf("write the issues OTHER-%d to OTHER-%d and a document for each", first, last), slices.Concat(
+		apitest.RunCutBulk(t, asks.database, fmt.Sprintf("write the issues OTHER-%d to OTHER-%d and a document for each", first, last), slices.Concat(
 			[]apitest.CutBulkStatement{{Text: `alter table artifacts disable trigger artifacts_scope_marks`, Arguments: nil}},
-			apitest.CutBulkInsert(apitest.CutBulkStatement{Text: unaskedOwners, Arguments: []any{"OTHER", first, last, since.Add(-time.Hour)}}, keys),
+			apitest.CutBulkInsert(apitest.CutBulkStatement{Text: unaskedOwners, Arguments: []any{"OTHER", first, last, asks.since.Add(-time.Hour)}}, keys),
 			[]apitest.CutBulkStatement{
 				{Text: `alter table artifacts enable trigger artifacts_scope_marks`, Arguments: nil},
 				{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
 			}))
 	}
 	owners()
-	if _, err := database.Pool.Exec(t.Context(), askedOnEachIssue, "OTHER", since.Add(-time.Hour)); err != nil {
+	if _, err := asks.database.Pool.Exec(t.Context(), askedOnEachIssue, "OTHER", asks.since.Add(-time.Hour)); err != nil {
 		t.Fatalf("write an ask on each issue of OTHER: %v", err)
 	}
-	apitest.RequireNoMoreWork(t, targets, group/2, func(target string) apitest.RowsRead {
+	apitest.RequireNoMoreWork(t, asks.targets, openAsksGroup/2, func(target string) apitest.RowsRead {
 		t.Helper()
-		took := read(target)
+		took := asks.read(target)
 		if took.Temporary > 0 {
 			t.Errorf("GET %s as of the cut wrote %.0f blocks to temporary files, want none", target, took.Temporary)
 		}
@@ -1056,7 +1083,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	}, func() {
 		t.Helper()
 		owners()
-		analyze("asks, events, issues, artifacts")
+		asks.analyze("asks, events, issues, artifacts")
 	})
 }
 
