@@ -346,6 +346,16 @@ function placedActs(
   });
 }
 
+function canOutlast(act: Act | Removal, follow: Act, topic: string): boolean {
+  return (
+    act.kind === "removal" &&
+    act.message !== undefined &&
+    follow.taken?.includes(act.message.eventId) !== true &&
+    holds(act.message.topics, topic) &&
+    follow.at <= act.message.storedAt + CLOCK_ALLOWANCE_MS
+  );
+}
+
 function isRemoving(act: Placed): boolean {
   return (
     act.kind === "removal" ||
@@ -384,11 +394,7 @@ function reading({ schedule, log }: Observation) {
   const mayBeEnded = (kept: Placed & Act, topic: string): boolean =>
     acts.some(
       (act) =>
-        act.kind === "removal" &&
-        act.message !== undefined &&
-        kept.taken?.includes(act.message.eventId) !== true &&
-        holds(act.message.topics, topic) &&
-        kept.at <= act.message.storedAt + CLOCK_ALLOWANCE_MS &&
+        canOutlast(act, kept, topic) &&
         log.some(
           (arrival) =>
             appliedRemoval(arrival) && arrival.index >= kept.calls && names(arrival, topic)
@@ -535,16 +541,20 @@ function stepsSucceed({ schedule }: Observation, report: Report): void {
 function followCounts({ schedule }: Observation, report: Report): void {
   schedule.forEach((entry, position) => {
     if (entry.kind !== "follow" || entry.outcome !== "left-out") return;
-    const later = schedule
-      .slice(position + 1)
-      .filter(isAct)
-      .filter(({ session }) => session === entry.session);
+    const own = schedule.flatMap((act, at) =>
+      isAct(act) && act.session === entry.session ? [{ act, isLater: at > position }] : []
+    );
     for (const topic of new Set(entry.topics.map(topicIdentity))) {
-      if (later.some((act) => act.kind !== "follow" && holds(act.topics, topic))) continue;
+      const isEnded = own.some(
+        ({ act, isLater }) =>
+          (isLater && act.kind !== "follow" && holds(act.topics, topic)) ||
+          canOutlast(act, entry, topic)
+      );
+      if (isEnded) continue;
       report({
         invariant: "follow-counts",
         topic,
-        read: `${entry.process}'s follow was left out, though no removal was asked for after it`,
+        read: `${entry.process}'s follow was left out, though no removal can have been asked for after it`,
       });
     }
   });
@@ -634,7 +644,11 @@ function settlesWhatWasSent(observation: Observation, report: Report): void {
     if (!alive(arrival.process)) continue;
     for (const topic of new Set(arrival.topics.map(topicIdentity))) {
       const owedAgain = acts.some(
-        (act) => act.kind !== "follow" && act.calls > arrival.index && holds(act.topics, topic)
+        (act) =>
+          act.kind !== "follow" &&
+          act.calls > arrival.index &&
+          (holds(act.topics, topic) ||
+            (act.kind === "removal" && holds(act.message?.topics, topic)))
       );
       if (!holds(state.unfollowed, topic) || owedAgain) continue;
       if (undoneByOther(arrival.process, topic)) continue;

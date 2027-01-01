@@ -756,6 +756,32 @@ describe("a follow that the host left out without an error", () => {
     }
   });
 
+  test("is allowed where a person's removal from less than two seconds before it can have ended it, and not from longer before or once carried out", () => {
+    const removal: ScheduleEntry = {
+      ...removed,
+      message: { eventId: "removal-1", topics: [T], storedAt: 0 },
+    };
+    const after = (at: number, taken: readonly string[] = []) =>
+      found({
+        schedule: [
+          start("p1"),
+          followed,
+          removal,
+          act("follow", "p1", 2, [T], { outcome: "left-out", at, taken }),
+        ],
+        row,
+      });
+    expect({
+      within: after(2_000),
+      beyond: after(2_001),
+      carriedOut: after(0, ["removal-1"]),
+    }).toEqual({
+      within: [],
+      beyond: [["follow-counts", T]],
+      carriedOut: [["follow-counts", T]],
+    });
+  });
+
   test("is a violation where only another topic was removed after it", () => {
     const other = act("unfollow", "p1", 3, [ALPHA]);
     expect(found({ schedule: [start("p1"), leftOut, other], row })).toEqual([["follow-counts", T]]);
@@ -990,6 +1016,29 @@ describe("settlement covers exactly the keys sent", () => {
 
   test("an answered removal whose key stays owed is a violation", () => {
     expect(settled([ALPHA, BRAVO])).toEqual([["settles-what-was-sent", BRAVO]]);
+  });
+
+  test("a debt that stays after an answer is no violation where a later removal's message names its key, though the session did not follow it then", () => {
+    const stays = (named: readonly string[]) =>
+      found({
+        schedule: [
+          start("p1"),
+          act("unfollow", "p1", 1, [T]),
+          {
+            kind: "removal",
+            process: "p1",
+            topics: [],
+            at: 0,
+            calls: 2,
+            message: { eventId: "removal-1", topics: named, storedAt: 0 },
+          },
+        ],
+        log: [call(0, "p1", "subscribe", [T]), call(1, "p1", "unsubscribe", [T])],
+        row: { topics: [AGENT] },
+        durable: { state: { topics: [], unfollowed: [T] } },
+        drained: false,
+      });
+    expect([stays([T]), stays([ALPHA])]).toEqual([[], [["settles-what-was-sent", T]]]);
   });
 
   test("it is judged only at quiescence", () => {
