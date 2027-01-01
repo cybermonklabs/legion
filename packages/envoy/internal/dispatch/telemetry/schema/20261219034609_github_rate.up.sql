@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS events.github_rate (
     written_at DateTime64(3, 'UTC'),
     INDEX has_malformed notEmpty(malformed) TYPE set(2) GRANULARITY 1
 ) ENGINE = ReplicatedReplacingMergeTree
-ORDER BY message_id
+ORDER BY (message_id, written_at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.github_rate_mv TO events.github_rate
