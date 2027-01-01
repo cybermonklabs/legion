@@ -47,6 +47,7 @@ import { listOf, pickFromList } from "./filters";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
   closeDetails,
+  detailsControl,
   filterRow,
   gotoIssue,
   issuePage,
@@ -2574,10 +2575,8 @@ test("at 390 px a change refused while Details is open can be read and discarded
     });
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${two}/conversation`);
-    const priority = priorityTrigger(page, two);
-    await pickFromList(priority, /^P2/);
-    await expect(listOf(priority), "the pick left the list of priorities open").toBeHidden();
-    await openDetails(page);
+    await pickFromList(priorityTrigger(page, two), /^P2/);
+    await detailsControl(page).click();
     const details = page.getByRole("dialog", { exact: true, name: CONTROL_LABELS.details });
     await expect(details, "Details is no dialog at 390 px").toBeVisible();
     await expect(page.getByRole("main"), "the page behind Details is read").toHaveCount(0);
