@@ -26,6 +26,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: constraintInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: constraintRead{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) {
+			return withholdsStoredConstraint(s, r, stored)
+		},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.ConstraintInputInvalid, Code: apicode.ConstraintInput},
