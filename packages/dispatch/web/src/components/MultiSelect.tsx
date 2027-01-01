@@ -3,7 +3,6 @@ import {
   Listbox,
   type ListboxSearchProps,
   PaletteEnd,
-  PaletteScope,
   PickerTrigger,
   type PickerTriggerLook,
   type PickerTriggerProps,
@@ -35,7 +34,7 @@ import { armHeldControl, armPickFrom, focusLost, keepRepeatsAway } from "./focus
 import { PanelPopover } from "./PanelPopover";
 import type { PanelDismissal } from "./PanelPopoverBody";
 import { TruncatedText } from "./TruncatedText";
-import { useTooltips } from "./tooltips";
+import { PagePalette, useTooltips } from "./tooltips";
 
 function fold(value: string | undefined): string {
   return (value ?? "").trim().toLocaleLowerCase();
@@ -691,111 +690,105 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     );
 
   return (
-    <>
-      {anchorRef !== undefined ? null : tooltips ? (
-        ownTrigger
-      ) : (
-        <PaletteScope name="page">{ownTrigger}</PaletteScope>
-      )}
-      <PaletteScope name={tooltips ? null : "page"}>
-        {open ? (
-          <PanelPopover
-            anchorRef={anchorRef ?? triggerRef}
-            className={`max-h-[min(18rem,var(--available-height))] w-[294px] ${single ? "" : "[overflow-anchor:none]"} ${tooltips ? "" : pageHairBorder}`}
-            childrenAtOnce
-            dialog={anchorRef !== undefined}
-            focusOnOpen={focusOnOpen}
-            giveBack={restoreFocusTo === undefined ? undefined : giveBack}
-            id={panelId}
-            label={anchorRef === undefined ? undefined : label}
-            onOpenChange={onOpenChange}
-            onScroll={({ currentTarget }) => {
-              const { clientHeight, scrollHeight, scrollTop } = currentTarget;
-              if (scrollHeight - clientHeight - scrollTop <= 1) onScrollEnd?.();
-            }}
-            open
-            returnFocusRef={anchorRef === undefined ? triggerRef : openerRef}
-            staysPut={staysPut}
-          >
-            <PaletteEnd>
-              <FieldSearch headRef={setHead} input={searchBox} />
-              <Listbox aria-label={`${label} options`} id={listboxId} multiple={!single}>
-                {visibleDisabledOption === undefined ? null : (
-                  <FieldChoice
-                    active={false}
-                    aria-disabled="true"
-                    held
-                    mark={single ? "check" : "box"}
-                    onMouseDown={(event) => event.preventDefault()}
-                    selected={isPicked(visibleDisabledOption.value)}
-                    words={visibleDisabledOption.label}
-                  />
-                )}
-                {visibleOptions.map((option) => {
-                  const words = labelOf(option);
-                  const detail = optionDetail?.(option);
-                  const spokenDetail = optionDetailLabel?.(option) ?? detail;
-                  return (
-                    <FieldChoice
-                      active={activeRow === option}
-                      {...(spokenDetail === undefined
-                        ? {}
-                        : { "aria-label": `${words}, ${spokenDetail}` })}
-                      detail={detail}
-                      disabled={disabled}
-                      id={optionId(option)}
-                      key={option}
-                      mark={single ? "check" : "box"}
-                      onClick={(event) => choose(option, event.detail > 0)}
-                      onClickCapture={(event) => noteFocusedRow(event, option)}
-                      onMouseDown={(event) => event.preventDefault()}
-                      selected={isPicked(option)}
-                      shortcut={optionShortcut?.(option)}
-                      whole={wholeWords}
-                      words={words}
-                    />
-                  );
-                })}
-                {note === undefined ? null : <FieldEmpty>{note}</FieldEmpty>}
-                {createValue === undefined ? null : (
-                  <FieldChoice
-                    active={activeRow === createValue}
-                    disabled={disabled}
-                    id={optionId(createValue)}
-                    mark="plus"
-                    onClick={() => create(createValue)}
-                    onClickCapture={focusSearchFirst}
-                    onMouseDown={(event) => event.preventDefault()}
-                    selected={false}
-                    whole={wholeWords}
-                    words={createLabel(createValue)}
-                  />
-                )}
-              </Listbox>
-              {props.afterOptions}
-              {error === null ? null : <FieldFailure id={errorId} message={error} />}
-              {props.mode === "single" || !drawsFoot ? null : (
-                <FieldClear
-                  disabled={disabled}
-                  footRef={footRef}
-                  held={selected.length === 0}
-                  onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
-                  onPress={() => {
-                    if (activeRow !== undefined) setActiveValue(activeRow);
-                    awaiting.current = { cleared: true };
-                    props.onChange([]);
-                  }}
-                  words={
-                    selected.length === 0
-                      ? `No ${label.toLocaleLowerCase()} picked`
-                      : `Clear ${label.toLocaleLowerCase()}`
-                  }
+    <PagePalette>
+      {anchorRef === undefined ? ownTrigger : null}
+      {open ? (
+        <PanelPopover
+          anchorRef={anchorRef ?? triggerRef}
+          className={`max-h-[min(18rem,var(--available-height))] w-[294px] ${single ? "" : "[overflow-anchor:none]"} ${tooltips ? "" : pageHairBorder}`}
+          childrenAtOnce
+          dialog={anchorRef !== undefined}
+          focusOnOpen={focusOnOpen}
+          giveBack={restoreFocusTo === undefined ? undefined : giveBack}
+          id={panelId}
+          label={anchorRef === undefined ? undefined : label}
+          onOpenChange={onOpenChange}
+          onScroll={({ currentTarget }) => {
+            const { clientHeight, scrollHeight, scrollTop } = currentTarget;
+            if (scrollHeight - clientHeight - scrollTop <= 1) onScrollEnd?.();
+          }}
+          open
+          returnFocusRef={anchorRef === undefined ? triggerRef : openerRef}
+          staysPut={staysPut}
+        >
+          <PaletteEnd>
+            <FieldSearch headRef={setHead} input={searchBox} />
+            <Listbox aria-label={`${label} options`} id={listboxId} multiple={!single}>
+              {visibleDisabledOption === undefined ? null : (
+                <FieldChoice
+                  active={false}
+                  aria-disabled="true"
+                  held
+                  mark={single ? "check" : "box"}
+                  onMouseDown={(event) => event.preventDefault()}
+                  selected={isPicked(visibleDisabledOption.value)}
+                  words={visibleDisabledOption.label}
                 />
               )}
-            </PaletteEnd>
-          </PanelPopover>
-        ) : null}
-      </PaletteScope>
-    </>
+              {visibleOptions.map((option) => {
+                const words = labelOf(option);
+                const detail = optionDetail?.(option);
+                const spokenDetail = optionDetailLabel?.(option) ?? detail;
+                return (
+                  <FieldChoice
+                    active={activeRow === option}
+                    {...(spokenDetail === undefined
+                      ? {}
+                      : { "aria-label": `${words}, ${spokenDetail}` })}
+                    detail={detail}
+                    disabled={disabled}
+                    id={optionId(option)}
+                    key={option}
+                    mark={single ? "check" : "box"}
+                    onClick={(event) => choose(option, event.detail > 0)}
+                    onClickCapture={(event) => noteFocusedRow(event, option)}
+                    onMouseDown={(event) => event.preventDefault()}
+                    selected={isPicked(option)}
+                    shortcut={optionShortcut?.(option)}
+                    whole={wholeWords}
+                    words={words}
+                  />
+                );
+              })}
+              {note === undefined ? null : <FieldEmpty>{note}</FieldEmpty>}
+              {createValue === undefined ? null : (
+                <FieldChoice
+                  active={activeRow === createValue}
+                  disabled={disabled}
+                  id={optionId(createValue)}
+                  mark="plus"
+                  onClick={() => create(createValue)}
+                  onClickCapture={focusSearchFirst}
+                  onMouseDown={(event) => event.preventDefault()}
+                  selected={false}
+                  whole={wholeWords}
+                  words={createLabel(createValue)}
+                />
+              )}
+            </Listbox>
+            {props.afterOptions}
+            {error === null ? null : <FieldFailure id={errorId} message={error} />}
+            {props.mode === "single" || !drawsFoot ? null : (
+              <FieldClear
+                disabled={disabled}
+                footRef={footRef}
+                held={selected.length === 0}
+                onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
+                onPress={() => {
+                  if (activeRow !== undefined) setActiveValue(activeRow);
+                  awaiting.current = { cleared: true };
+                  props.onChange([]);
+                }}
+                words={
+                  selected.length === 0
+                    ? `No ${label.toLocaleLowerCase()} picked`
+                    : `Clear ${label.toLocaleLowerCase()}`
+                }
+              />
+            )}
+          </PaletteEnd>
+        </PanelPopover>
+      ) : null}
+    </PagePalette>
   );
 }

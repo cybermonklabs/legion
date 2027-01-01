@@ -1,6 +1,6 @@
 import { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { isPictureType, pictureCaption } from "@legion/contracts/dispatch-text-rules";
-import { Button, Field, Input, PaletteScope } from "@legion/design/ui";
+import { Button, Field, Input } from "@legion/design/ui";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   type ChangeEvent,
@@ -32,7 +32,7 @@ import {
 } from "../../components/focus-place";
 import { heldField, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
 import {
@@ -648,9 +648,8 @@ export function useArtifactUpload(
 
 export function ArtifactUploadRow({ upload }: { readonly upload: ArtifactUpload }): ReactNode {
   const ownRefusalId = useId();
-  const tooltips = useTooltips();
   return (
-    <PaletteScope name={tooltips ? null : "page"}>
+    <PagePalette>
       {upload.pendingFile !== null ? (
         <ArtifactUploadStaging upload={upload} />
       ) : (
@@ -673,7 +672,7 @@ export function ArtifactUploadRow({ upload }: { readonly upload: ArtifactUpload 
           <ArtifactUploadStatus upload={upload} />
         </div>
       )}
-    </PaletteScope>
+    </PagePalette>
   );
 }
 

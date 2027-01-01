@@ -1,4 +1,4 @@
-import { CLEARANCE_FOR_32, GrowingTextarea, PaletteScope } from "@legion/design/ui";
+import { CLEARANCE_FOR_32, GrowingTextarea } from "@legion/design/ui";
 import {
   createContext,
   type KeyboardEvent,
@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import { Chip } from "../../components/Chip";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageFailedText, pageHairBorder } from "../../theme/classes";
 import {
@@ -107,7 +107,7 @@ export function RewriteInstructionsBox({
         {REWRITE_INSTRUCTIONS_WORDS.label}
       </label>
       {}
-      <PaletteScope name={tooltips ? null : "page"}>
+      <PagePalette>
         <GrowingTextarea
           aria-describedby={notice === null ? undefined : `${id}-refusal`}
           aria-invalid={(!running && refusal !== null) || undefined}
@@ -122,7 +122,7 @@ export function RewriteInstructionsBox({
           ref={field}
           value={text}
         />
-      </PaletteScope>
+      </PagePalette>
       <div className={`flex flex-wrap items-center gap-2 ${CLEARANCE_FOR_32}`}>
         {REWRITE_INSTRUCTIONS_WORDS.choices.map((choice) => (
           <Chip
