@@ -6,6 +6,8 @@ body: |-
   are gone; untick a value in its row, or clear the row, to take it off. View holds the grouping as
   a row of the same kind. In any Filter panel, a letter typed on a closed row that has a search
   opens that row with the letter in its search; Up and Down still move between the rows.
+  When a chosen value that no row holds is unticked on its own focused row, its row leaves the list
+  and the focus goes to the row's search, not to the Filter panel.
 time: 2027-01-01T09:48:30Z
 custom:
     Issue: INFRA-6758

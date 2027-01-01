@@ -1,5 +1,12 @@
 import { ListboxAction, useListbox } from "@legion/design/ui";
-import { type KeyboardEvent, type ReactNode, useContext, useLayoutEffect, useRef } from "react";
+import {
+  type FocusEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  useContext,
+  useLayoutEffect,
+  useRef,
+} from "react";
 
 import { foldPerson } from "../lib/fold-person";
 import { textMutedOnSurfaceMuted } from "../theme/shell-classes";
@@ -95,9 +102,25 @@ export function FieldChoices({
   });
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const heldRow = useRef<{ readonly at: number; readonly row: Element } | null>(null);
   useLayoutEffect(() => {
     (input.current ?? list.current)?.focus({ preventScroll: true });
   }, []);
+  useLayoutEffect(() => {
+    const held = heldRow.current;
+    if (held === null || held.row.isConnected) return;
+    heldRow.current = null;
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    const rows = list.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? [];
+    (input.current ?? rows[Math.min(held.at, rows.length - 1)] ?? list.current)?.focus({
+      preventScroll: true,
+    });
+  });
+  const noteFocus = ({ target }: FocusEvent<HTMLDivElement>) => {
+    const rows = [...(list.current?.querySelectorAll('[role="option"]') ?? [])];
+    const at = rows.indexOf(target);
+    heldRow.current = at === -1 ? null : { at, row: target };
+  };
   const pick = (value: string) => {
     setActive(value);
     if (field.kind === "one") {
@@ -164,6 +187,7 @@ export function FieldChoices({
           className: "outline-none",
           id: `${listId}-options`,
           multiple: many,
+          onFocus: noteFocus,
           onKeyDown: searchable ? undefined : keys,
           ref: list,
           tabIndex: searchable ? undefined : 0,

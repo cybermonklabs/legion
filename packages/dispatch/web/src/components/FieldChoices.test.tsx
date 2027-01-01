@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
@@ -120,3 +120,51 @@ test("the mark stays on its row when another comes in above it", () => {
   view.rerender(<Projects />);
   expect(marked()).toEqual(["BRAVO"]);
 });
+
+function Machines({ searchable }: { readonly searchable: boolean }): ReactNode {
+  const [client] = useState(() => new QueryClient());
+  const [selected, setSelected] = useState<readonly string[]>(["ghost-box"]);
+  const reported = ["alpha", "bravo", "charlie"];
+  return (
+    <QueryClientProvider client={client}>
+      <FieldChoices
+        close={() => undefined}
+        field={{
+          emptyMessage: "No matching machine.",
+          id: "machine",
+          kind: "many",
+          label: "Machine",
+          onChange: setSelected,
+          options: [...selected.filter((value) => !reported.includes(value)), ...reported],
+          searchLabel: searchable ? "Search machines" : undefined,
+          selected,
+        }}
+        listId="machines"
+      />
+    </QueryClientProvider>
+  );
+}
+
+test.each([
+  [true, "the search box"],
+  [false, "alpha"],
+])(
+  "Enter on the focused row of a picked value that no row reports takes the row away and leaves the focus in the list, with a search box %p on %s",
+  async (searchable, expected) => {
+    const user = userEvent.setup();
+    render(<Machines searchable={searchable} />);
+    const ghost = screen.getByRole("option", { name: "ghost-box" });
+    act(() => ghost.focus());
+    await user.keyboard("{Enter}");
+    const focused = document.activeElement;
+    expect({
+      focus:
+        focused === screen.queryByRole("combobox", { name: "Search machines" })
+          ? "the search box"
+          : focused?.getAttribute("role") === "option"
+            ? focused.textContent
+            : `${focused?.tagName.toLowerCase()} ${focused?.getAttribute("role") ?? ""}`.trim(),
+      rows: screen.getAllByRole("option").map((row) => row.textContent),
+    }).toEqual({ focus: expected, rows: ["alpha", "bravo", "charlie"] });
+  }
+);
