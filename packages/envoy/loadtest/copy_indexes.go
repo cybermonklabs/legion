@@ -24,6 +24,7 @@ type copyIndexSet struct {
 	table, step, kept, where string
 	partitions               bool
 	memoryGiB, workers       int
+	workerPause              time.Duration
 }
 
 func copyIndexSets(opts copyOptions) (tuples, vectors copyIndexSet) {

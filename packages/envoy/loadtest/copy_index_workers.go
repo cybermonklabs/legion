@@ -7,6 +7,7 @@ import (
 	"log"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -14,14 +15,21 @@ import (
 
 const (
 	copyStepIndexWorkers = "index workers"
-	copyIndexWorkersKey  = "loadtest.index_workers"
+
+	copyNoWorkerStarted = "parallel index build: could not launch any workers"
+	copyWorkerStarts    = 5
+	copyWorkerPause     = time.Minute
+
+	copyIndexWorkersKey = "loadtest.index_workers"
 )
 
 // copyIndexWorkers says with how many parallel workers a keyword index was built. Workers is what the
 // server told the build, as "5 of 5" started of the ones it asked for, or "none" where it planned none.
 type copyIndexWorkers struct {
-	Index   string `json:"index"`
-	Workers string `json:"workers"`
+	Index          string `json:"index"`
+	Workers        string `json:"workers"`
+	FailedStarts   int    `json:"failed_starts,omitempty"`
+	WithoutWorkers bool   `json:"without_workers,omitempty"`
 }
 
 var copyWorkersLaunched = regexp.MustCompile(`^parallel index build: launched (\d+ of \d+) requested workers$`)
