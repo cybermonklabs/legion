@@ -74,8 +74,8 @@ func TestAnEditReachesASessionWhoseMentionFailed(t *testing.T) {
 				t.Parallel()
 				listener := newStandInListener(t, map[string]string{failed: answersModeRefused, arrived: answersStored, row.kept: answersStored}, nil)
 				rig := newRelayRig(t, listener)
-				if !reading.unmarked {
-					rig.broker.RecordRecipients()
+				if reading.unmarked {
+					rig.broker.LeaveRecipients()
 				}
 				input, settled := row.seed(t, rig)
 				comment := rig.mention(t, "Which order holds?", input, "session:"+failed, "session:"+arrived, "session:"+row.kept)
@@ -163,8 +163,8 @@ func TestAnEditReadWhileAMentionIsPendingGoesToItsSessionOnlyWhereTheMentionFail
 				edits := subscribe(t, subscriber, contracts.LegacyDispatchIssueSubject(relayIssue, "comment.edited"))
 				listener := newStandInListener(t, map[string]string{left: answersModeRefused, moved: answersStored}, map[string]string{role: left})
 				rig := newRelayRig(t, listener)
-				if recorded {
-					rig.broker.RecordRecipients()
+				if !recorded {
+					rig.broker.LeaveRecipients()
 				}
 				root := seedThreadComment(t, rig.database, relayIssue, "", model.Actor{Kind: "user", ID: "alice"}, nil)
 				seedThreadComment(t, rig.database, relayIssue, "", model.Actor{Kind: "session", ID: left}, &root)
@@ -272,6 +272,7 @@ func TestAnEditGoesUnderTheKeyOfItsOwnMentionThatItsSessionAnsweredWithAnError(t
 	const target = "role:" + role
 	listener := newStandInListener(t, map[string]string{left: answersStored}, map[string]string{role: left})
 	rig := newRelayRig(t, listener)
+	rig.broker.LeaveRecipients()
 	root := seedThreadComment(t, rig.database, relayIssue, "", model.Actor{Kind: "user", ID: "alice"}, nil)
 	seedThreadComment(t, rig.database, relayIssue, "", model.Actor{Kind: "session", ID: left}, &root)
 	chooseThread(t, rig.database, root, left, false)
