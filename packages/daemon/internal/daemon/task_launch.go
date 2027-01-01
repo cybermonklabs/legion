@@ -1142,8 +1142,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: reason.Error()})
 		}
 	}
-	if attachToProcess || awaitingProcessSession {
+	switch {
+	case attachToProcess || awaitingProcessSession:
 		byCommand = processByCommand
+	case running:
+		serving.Locator = nil
+		byCommand = supervise.TaskByCommand(serving, way.program != "", processByCommand)
 	}
 	noDelivery = byCommand
 	branch, err := w.taskLaunchBranch(ctx, snapshot, attempt, launch, *confirmed.Placement)
@@ -1237,12 +1241,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		launch.SandboxWorktree = launchSpec.taskWorktree(issue).Name
 	}
 	launchSpec.ReviewComparison = confirmed.ReviewComparison
-	if !running {
-		if !byCommand {
-			way.program = ""
-		}
-		launchSpec.Way = &way
+	if !byCommand {
+		way.program = ""
 	}
+	launchSpec.Way = &way
 	if replaceSession != "" || restartForPull {
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 			return err
