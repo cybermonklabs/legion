@@ -18,6 +18,7 @@ In the runs `paused` and `sandbox` the daemon must end the pod within 30 seconds
 No agent may start in a new pod before the old one is gone.
 In `paused` the agent then goes on with the same task in the same conversation, and nobody is told.
 In `sandbox` the old pod cannot go, and the project's controller must get one notice that names the node.
+The daemon starts nothing of that issue afterwards.
 In the other runs the pod must stay, and nobody may be told.
 
 The case `hung-call` has one run for each call that never ends and one for each call that only takes long.

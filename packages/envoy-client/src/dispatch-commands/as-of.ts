@@ -1,7 +1,12 @@
 import type { WhoamiResponse } from "@legion/contracts";
 import type { AsOfRead } from "../dispatch-http";
 import { ToolInputError } from "../tool-input-errors";
-import { type DispatchToolResult, optionalString, type SessionContext } from "./context";
+import {
+  type DispatchToolResult,
+  optionalString,
+  type SessionContext,
+  withLineAbove,
+} from "./context";
 
 export const LEFT_OUT = {
   graph: "the reference graph now",
@@ -217,5 +222,5 @@ export function withLeftOut(
   const line = cut.line();
   return wholeJson
     ? { ...result, warnings: [...(result.warnings ?? []), line] }
-    : { ...result, text: `${line}\n${result.text}` };
+    : withLineAbove(line, result);
 }

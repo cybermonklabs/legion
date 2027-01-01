@@ -754,6 +754,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	if w.taskIssues != nil {
 		p.agentRuns.rereads(w.taskIssues.retryTold)
 	}
+	w.taskNotices.Store(notices)
 	go notices.run(ctx)
 	return nil
 }

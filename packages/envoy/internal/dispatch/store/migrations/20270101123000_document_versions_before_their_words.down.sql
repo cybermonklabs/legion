@@ -1,3 +1,5 @@
+-- This file leaves the migration's row in schema_migrations. So the next deploy skips the migration, and each save goes on
+-- making the words of its own version until somebody deletes that row.
 create or replace function public.artifact_versions_search() returns trigger
 language plpgsql as $$
 begin
