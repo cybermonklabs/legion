@@ -144,6 +144,7 @@ func TestWhichBlocksAnEditReadsBack(t *testing.T) {
 		{"a paragraph between empty ones", paragraphs(20), all(empty(7), empty(9)), word(8), []blockSpan{{6, 11}}},
 		{"two paragraphs with only empty ones between them", paragraphs(20), all(empty(7), empty(7)), all(word(6), word(9)), []blockSpan{{5, 11}}},
 		{"front matter", "---\ntitle: a\n---\n\n" + paragraphs(20), nil, word(8), []blockSpan{{7, 10}}},
+		{"a paragraph added before a first one that opens with a byte order mark", "&#xFEFF;First.\n\n" + paragraphs(20), nil, add(0, "Added.\n"), nil},
 		{"a list added after a list, before a paragraph", "- a\n\n" + paragraphs(20), nil, add(1, "- z\n"), []blockSpan{{0, 3}}},
 		{"a list whose marker turns with the list before it", "- a\n\n* b\n\n" + paragraphs(20), nil, remove(0), nil},
 		{"a list added before three lists of its kind", paragraphs(1) + lists + paragraphs(20), nil, add(1, "- z\n"), nil},

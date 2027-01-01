@@ -80,7 +80,7 @@ func compareReads(t *testing.T, name string, start *RenderedDocument, steps []ed
 		t.Errorf("%s: the edit that reads its blocks stores\n%s\nwant\n%s", name, renderedMarkdown(t, edited), renderedMarkdown(t, want))
 	}
 	if read.bytes() > unknowing.bytes() {
-		t.Errorf("%s: the edit read %+v, %d bytes; one that knows nothing reads %+v, %d bytes", name, read, read.bytes(), unknowing, unknowing.bytes())
+		t.Errorf("%s: the edit read %+v, %d bytes; one that knows nothing reads %+v, %d bytes, where it makes\n%s\nto\n%s", name, read, read.bytes(), unknowing, unknowing.bytes(), start.Markdown, renderedMarkdown(t, edited))
 	}
 	return read, unknowing
 }
@@ -155,7 +155,7 @@ func TestAnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 		{"a long text in a short document", paragraphs(10), []editStep{insert(5, paragraphs(90))}, 0, true},
 		{"two long texts side by side", paragraphs(10), []editStep{insert(5, paragraphs(90)), insert(5, paragraphs(90))}, 0, true},
 		{"small changes and a large one", "Before.\n\n" + rows(40) + paragraphs(20), []editStep{insert(22, "Added.\n"), insert(12, "Added.\n"), row(1)}, 1, true},
-		{"small changes that grow past half of the document", paragraphs(40), insertedEach(3), 5, true},
+		{"small changes that grow past half of the document", paragraphs(40), insertedEach(3), 3, true},
 		{"a large change and a small one", "Before.\n\n" + rows(40) + paragraphs(20), []editStep{row(1), insert(12, "Added.\n")}, 2, false},
 		{"a word in a large paragraph, then an item in a large list", "Before.\n\n" + long + paragraphs(5) + items("-", 32) + paragraphs(18), []editStep{word(1), item(7)}, 1, false},
 		{"a word in a paragraph, then an item in a list", paragraphs(40) + items("-", 5) + paragraphs(5), []editStep{word(3), item(40)}, 0, true},
