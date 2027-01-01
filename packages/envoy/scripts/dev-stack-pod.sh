@@ -20,9 +20,14 @@ the addresses and tokens. The addresses are on 127.0.0.1 of this machine, throug
 port-forward that runs until the stack ends. For a stack that already runs, up only connects again:
 to run a new build, run down first.
 
-The stack is one Job, dev-<name>. Kubernetes stops and deletes it <n> minutes after its start (240
-unless given), also when nothing of yours runs any more. down deletes it now. list prints each stack
-of the namespace and when it ends.
+The stack is one Job, dev-<name>. A name has at most 50 lower-case letters, digits and hyphens.
+Kubernetes stops and deletes the stack <n> minutes after its start (240 unless given), also when
+nothing of yours runs any more. down deletes it now. list prints each stack of the namespace, its
+owner and when it ends.
+
+up and down refuse a stack of another owner. The owner is the name of this machine, or
+DEV_STACK_OWNER if that is set. Whoever may read pod logs in the namespace can read the stack's
+tokens, so put nothing private into a stack.
 
 DEV_STACK_NAMESPACE is the namespace of the Jobs. DEV_STACK_CONTEXT, if set, is the kubectl context
 of their cluster. The commands need kubectl, and also bun, go and curl (up) or jq (list).
@@ -42,7 +47,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: $JOB
-  labels: {app.kubernetes.io/part-of: dev-stack}
+  labels: {app.kubernetes.io/part-of: dev-stack, dev-stack-owner: "$OWNER"}
 spec:
   activeDeadlineSeconds: $((MINUTES * 60))
   ttlSecondsAfterFinished: 60
@@ -92,10 +97,30 @@ spec:
 EOF
 }
 
+# find_own sets JOB_UID to the uid of the Job of this name, or to nothing when there is none.
+find_own() {
+  local found owner
+  found="$(kube get job "$JOB" --ignore-not-found -o 'jsonpath={.metadata.uid} {.metadata.labels.dev-stack-owner}')"
+  JOB_UID="${found%% *}"
+  owner="${found#* }"
+  [ -z "$JOB_UID" ] || [ "$owner" = "$OWNER" ] ||
+    refuse "$JOB is a stack of ${owner:-an unknown owner}, not of $OWNER: take another name"
+}
+
+# remove deletes the Job that has JOB_UID, and no other Job that took its name since.
+remove() {
+  kube delete --raw "/apis/batch/v1/namespaces/$DEV_STACK_NAMESPACE/jobs/$JOB" -f - >/dev/null <<EOF
+{"kind": "DeleteOptions", "apiVersion": "v1", "propagationPolicy": "Background", "preconditions": {"uid": "$JOB_UID"}}
+EOF
+  echo "dev-stack-pod: deleted $JOB" >&2
+}
+
 await_pod() {
   local refusal
-  until [ -n "$(kube get pods -l "batch.kubernetes.io/job-name=$JOB" -o name)" ]; do
-    refusal="$(kube get events --field-selector "involvedObject.uid=$1,reason=FailedCreate" -o 'jsonpath={.items[*].message}')"
+  until POD="$(kube get pods -l "batch.kubernetes.io/controller-uid=$JOB_UID" -o name)" && [ -n "$POD" ]; do
+    [ "$(kube get job "$JOB" --ignore-not-found -o 'jsonpath={.metadata.uid}{.status.conditions[*].type}')" = "$JOB_UID" ] ||
+      refuse "$JOB has ended"
+    refusal="$(kube get events --field-selector "involvedObject.uid=$JOB_UID,reason=FailedCreate" -o 'jsonpath={.items[*].message}')"
     case "$refusal" in
       '') sleep 1 ;;
       *'exceeded quota'*) refuse "the quota of namespace $DEV_STACK_NAMESPACE is full, so $JOB cannot start: wait for a stack to end (list), or set DEV_STACK_NAMESPACE to another namespace" ;;
@@ -126,45 +151,56 @@ build_and_copy() {
   GOFLAGS=-ldflags=-w bash "$SCRIPT_DIR/dev-stack.sh" --build-only "$BUILD_DIR/bin" || failed=1
   wait "$web" || failed=1
   [ -z "$failed" ] || refuse "the build failed"
-  kube wait --for=condition=Ready pod -l "batch.kubernetes.io/job-name=$JOB" --timeout=10m >&2
-  tar -c -C "$REPO_ROOT" "${POD_FILES[@]}" -C "$BUILD_DIR" bin | gzip -1 | kube exec -i "job/$JOB" -- tar -xz -C /work
-  kube exec "job/$JOB" -- touch /work/copied
+  kube wait --for=condition=Ready "$POD" --timeout=10m >&2
+  tar -c -C "$REPO_ROOT" "${POD_FILES[@]}" -C "$BUILD_DIR" bin | gzip -1 | kube exec -i "$POD" -- tar -xz -C /work
+  kube exec "$POD" -- touch /work/copied
+}
+
+# answers asks with the stack's own token, so that no other server on the same port passes for it.
+answers() {
+  curl -sf "$@" -H "Authorization: Bearer $TOKEN" "$DISPATCH/api/v2/me" >/dev/null
 }
 
 up() {
-  local uid log failed exports ports
-  if ! kube get job "$JOB" >/dev/null 2>&1; then
-    uid="$(create)"
-    trap 'kube delete job "$JOB" >&2' EXIT
-    await_pod "$uid"
+  local log phase exports ports
+  find_own
+  if [ -z "$JOB_UID" ]; then
+    JOB_UID="$(create)"
+    trap remove EXIT
+    await_pod
     BUILD_DIR="$(mktemp -d)"
-    trap 'rm -rf "$BUILD_DIR"; kube logs --tail=40 "job/$JOB" >&2 || :; kube delete job "$JOB" >&2' EXIT
+    trap 'rm -rf "$BUILD_DIR"; kube logs --tail=40 "$POD" >&2 || :; remove' EXIT
     build_and_copy
   else
+    await_pod
     echo "dev-stack-pod: $JOB already runs; connecting to it. For a new build, run down first." >&2
   fi
-  until log="$(kube logs "job/$JOB")" && grep -q 'Press Ctrl-C' <<<"$log"; do
-    failed="$(kube get job "$JOB" -o 'jsonpath={.status.failed}')"
-    [ -z "$failed" ] || refuse "$JOB stopped before it was ready"
-    sleep 2
+  until log="$(kube logs "$POD")" && grep -q 'Press Ctrl-C' <<<"$log"; do
+    phase="$(kube get "$POD" -o 'jsonpath={.status.phase}')"
+    case "$phase" in
+      Succeeded | Failed) refuse "$JOB stopped before it was ready" ;;
+      *) sleep 2 ;;
+    esac
   done
   exports="$(grep -E '^  export (DISPATCH_URL|DISPATCH_TOKEN|ENVOY_URL|ENVOY_TOKEN|AGENT_SECRETS_URL|DEV_STACK_ISSUER_URL|DISPATCH_DATABASE_URL)=' <<<"$log")"
   exports="${exports/dispatch_preview/$(grep -om1 'dev_stack_dispatch_[a-z0-9]*' <<<"$log")}"
   ports="$(grep -o '127\.0\.0\.1:[0-9]*' <<<"$exports" | cut -d: -f2)"
   DISPATCH="$(sed -n 's/^  export DISPATCH_URL=//p' <<<"$exports")"
-  if ! curl -sf --max-time 5 "$DISPATCH/healthz" >/dev/null; then
+  TOKEN="$(sed -n 's/^  export DISPATCH_TOKEN=//p' <<<"$exports")"
+  if ! answers --max-time 5; then
     # shellcheck disable=SC2016 # the inner bash expands its own words
     setsid bash -c 'for fd in /proc/$$/fd/*; do
       [ "${fd##*/}" -le 2 ] || eval "exec ${fd##*/}>&-"
     done
-    while "${@:2}" get job "$0"; do
-      "${@:2}" port-forward "job/$0" $1 &
-      "${@:2}" wait --for=delete "job/$0" --timeout=-1s &
+    while "${@:2}" get "$0"; do
+      "${@:2}" port-forward "$0" $1 &
+      "${@:2}" wait --for=delete "$0" --timeout=-1s &
       wait -n
       kill $(jobs -p)
       sleep 1
-    done' "$JOB" "${ports//$'\n'/ }" "${KUBE[@]}" >/dev/null 2>&1 </dev/null &
-    curl -sf --retry 30 --retry-delay 1 --retry-all-errors "$DISPATCH/healthz" >/dev/null
+    done' "$POD" "${ports//$'\n'/ }" "${KUBE[@]}" >/dev/null 2>&1 </dev/null &
+    answers --retry 30 --retry-delay 1 --retry-all-errors ||
+      refuse "$DISPATCH does not answer as $JOB: another program of this machine may have that port"
   fi
   trap - EXIT
   [ -z "${BUILD_DIR:-}" ] || rm -rf "$BUILD_DIR"
@@ -182,7 +218,12 @@ esac
 KUBE=(kubectl ${DEV_STACK_CONTEXT:+--context="$DEV_STACK_CONTEXT"} -n "$DEV_STACK_NAMESPACE")
 MINUTES=240
 if [ "$COMMAND" != list ]; then
-  [ -n "${1:-}" ] || refuse "$COMMAND needs the name of the stack"
+  LC_ALL=C
+  [[ "${1:-}" =~ ^[a-z0-9]([-a-z0-9]{0,48}[a-z0-9])?$ ]] ||
+    refuse "$COMMAND needs the name of the stack: at most 50 lower-case letters, digits and hyphens, with no hyphen at an end"
+  OWNER="${DEV_STACK_OWNER:-$(hostname)}"
+  [[ "$OWNER" =~ ^[A-Za-z0-9]([-._A-Za-z0-9]{0,61}[A-Za-z0-9])?$ ]] ||
+    refuse "'$OWNER' cannot be the owner of a stack: set DEV_STACK_OWNER to at most 63 letters, digits, dots, hyphens and underscores"
   JOB="dev-$1"
   shift
 fi
@@ -195,9 +236,13 @@ fi
 
 case "$COMMAND" in
   up) up ;;
-  down) kube delete job "$JOB" ;;
+  down)
+    find_own
+    [ -n "$JOB_UID" ] || refuse "no stack $JOB in namespace $DEV_STACK_NAMESPACE"
+    remove
+    ;;
   list)
     kube get jobs -l app.kubernetes.io/part-of=dev-stack -o json | jq -r '.items[] | select(.status.startTime)
-      | "\(.metadata.name | ltrimstr("dev-"))\tends \((.status.startTime | fromdate) + .spec.activeDeadlineSeconds | todate)"'
+      | "\(.metadata.name | ltrimstr("dev-"))\towner \(.metadata.labels["dev-stack-owner"])\tends \((.status.startTime | fromdate) + .spec.activeDeadlineSeconds | todate)"'
     ;;
 esac
