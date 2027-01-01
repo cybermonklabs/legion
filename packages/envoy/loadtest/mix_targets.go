@@ -87,7 +87,6 @@ var (
 				and (a.issue_key = r.issue_key or a.issue_key in (select unnest(` + refs.IssueAncestorsTerm(`(select parent_key from public.issues where key = r.issue_key)`) + `)))
 			offset 0) checked
 		join public.check_results r on r.issue_key = checked.issue_key and r.check_artifact_id = checked.check_artifact_id
-			and r.check_issue_key is not distinct from checked.check_issue_key
 		where r.session <> ''
 			and exists (select 1 from public.document_blocks d where d.artifact_id = r.check_artifact_id and d.block_id = r.check_block_id and d.type = 'check')
 		group by r.issue_key`
