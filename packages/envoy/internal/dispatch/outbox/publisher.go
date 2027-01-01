@@ -976,9 +976,7 @@ type outcome struct {
 	// unrecorded are those of reached that the record leaves out of published_destinations
 	// (unrecordedCopies).
 	unrecorded []unrecordedCopy
-	// batched are those of reached that a fast batch's answer covered; recordBatch decides which
-	// evidence needs the live take.
-	batched []string
+	batched    []string
 	// attempts and failure are the backed-off event's attempt count and why it failed.
 	attempts int
 	failure  string
@@ -1103,7 +1101,7 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 		switch send.state {
 		case reached:
 			result.reached = append(result.reached, send.dest.subject)
-			if send.batched {
+			if send.batched || send.dest.forward.storedByRoleService() {
 				result.batched = append(result.batched, send.dest.subject)
 			}
 		case refused:
