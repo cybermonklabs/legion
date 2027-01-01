@@ -71,57 +71,73 @@ export function schemaPointer(root: string, route: string, method: string, code:
   );
 }
 
-interface LoadedContract extends RouteTable {
+export interface ContractDocument {
   readonly id: string;
   readonly prefix: string;
   readonly document: OpenApiDocument;
 }
 
-let loaded: { readonly ajv: Ajv2020; readonly contracts: readonly LoadedContract[] } | undefined;
+type OffContract = (
+  method: string,
+  path: string,
+  status: number,
+  body: unknown
+) => string | undefined;
 
-function contracts() {
-  if (loaded !== undefined) return loaded;
+/** The reader of answers against `documents`. A path no document's prefix takes is not checked.
+ *  A path no route takes is a draft: the page needs a route the Go route table does not have
+ *  yet. A declared JSON schema that does not compile is off the contract, not a pass. */
+export function contractReader(documents: readonly ContractDocument[]): OffContract {
   const ajv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
-  const read = [
-    { file: "dispatch-openapi.json", id: "dispatch", prefix: "/api/v1/" },
-    { file: "dispatch-openapi-v2.json", id: "dispatch-v2", prefix: "/api/v2/" },
-  ].map(({ file, id, prefix }) => {
-    const document = readDocument(file);
-    ajv.addSchema({ $id: id, ...document });
-    return { document, id, prefix, routes: routeTable(document) };
+  const contracts = documents.map((given) => {
+    ajv.addSchema({ $id: given.id, ...given.document });
+    return { ...given, routes: routeTable(given.document) };
   });
-  loaded = { ajv, contracts: read };
-  return loaded;
+  return (method, path, status, body) => {
+    const contract = contracts.find(({ prefix }) => path.startsWith(prefix));
+    if (contract === undefined) return undefined;
+    const upper = method.toUpperCase();
+    const where = `${upper} ${path} ${status}`;
+    const route = routeOf(contract, path);
+    if (route === undefined) {
+      return `${where}: no route of the contract takes this path, so it is a draft route until Dispatch serves it`;
+    }
+    const lower = method.toLowerCase();
+    const operation = contract.document.paths[route]?.[lower];
+    if (operation === undefined) return `${where}: the contract declares no ${upper} on ${route}`;
+    const declared = operation.responses ?? {};
+    const code = declared[String(status)] === undefined ? "default" : String(status);
+    if (declared[code] === undefined) {
+      return `${where}: the contract declares no ${status} and no default for ${upper} ${route}`;
+    }
+    if (declared[code]?.content?.["application/json"]?.schema === undefined) return undefined;
+    const pointer = schemaPointer(contract.id, route, lower, code);
+    let validate: ReturnType<Ajv2020["getSchema"]>;
+    try {
+      validate = ajv.getSchema(pointer);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return `${where}: the contract's schema at ${pointer} does not compile - ${reason}`;
+    }
+    if (validate === undefined) return `${where}: the contract holds no schema at ${pointer}`;
+    if (validate(body)) return undefined;
+    return `${where}: the answer fails the contract's schema - ${ajv.errorsText(validate.errors)}`;
+  };
 }
 
-/** Why the contract does not hold this answer, or undefined where it does or does not cover the
- *  path (`/auth`, the live socket). A path no route takes is a draft: the page needs a route the
- *  Go route table does not have yet. */
+let dispatchReader: OffContract | undefined;
+
+/** Why Dispatch's contract does not hold this answer, or undefined where it does or does not
+ *  cover the path (`/auth`, the live socket). */
 export function offContract(
   method: string,
   path: string,
   status: number,
   body: unknown
 ): string | undefined {
-  const { ajv, contracts: all } = contracts();
-  const contract = all.find(({ prefix }) => path.startsWith(prefix));
-  if (contract === undefined) return undefined;
-  const upper = method.toUpperCase();
-  const where = `${upper} ${path} ${status}`;
-  const route = routeOf(contract, path);
-  if (route === undefined) {
-    return `${where}: no route of the contract takes this path, so it is a draft route until Dispatch serves it`;
-  }
-  const lower = method.toLowerCase();
-  const operation = contract.document.paths[route]?.[lower];
-  if (operation === undefined) return `${where}: the contract declares no ${upper} on ${route}`;
-  const declared = operation.responses ?? {};
-  const code = declared[String(status)] === undefined ? "default" : String(status);
-  if (declared[code] === undefined) {
-    return `${where}: the contract declares no ${status} and no default for ${upper} ${route}`;
-  }
-  if (declared[code]?.content?.["application/json"]?.schema === undefined) return undefined;
-  const validate = ajv.getSchema(schemaPointer(contract.id, route, lower, code));
-  if (validate === undefined || validate(body)) return undefined;
-  return `${where}: the answer fails the contract's schema - ${ajv.errorsText(validate.errors)}`;
+  dispatchReader ??= contractReader([
+    { document: readDocument("dispatch-openapi.json"), id: "dispatch", prefix: "/api/v1/" },
+    { document: readDocument("dispatch-openapi-v2.json"), id: "dispatch-v2", prefix: "/api/v2/" },
+  ]);
+  return dispatchReader(method, path, status, body);
 }

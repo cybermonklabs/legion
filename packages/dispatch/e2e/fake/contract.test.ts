@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { offContract } from "./contract";
+import { contractReader, offContract } from "./contract";
 
 const project = {
   created_at: "2026-01-01T00:00:00.000Z",
@@ -49,4 +49,44 @@ test("a path outside the versioned API is not checked", () => {
 
 test("a templated route takes a concrete path", () => {
   expect(offContract("GET", "/api/v1/issues/CORE-1/handoffs", 200, [])).toBeUndefined();
+});
+
+test("a declared schema that does not compile is off the contract, not a pass", () => {
+  const read = contractReader([
+    {
+      document: {
+        paths: {
+          "/api/v9/broken": {
+            get: {
+              responses: {
+                "200": {
+                  content: {
+                    "application/json": { schema: { $ref: "#/components/schemas/Missing" } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      id: "broken",
+      prefix: "/api/v9/",
+    },
+  ]);
+
+  expect(read("GET", "/api/v9/broken", 200, {})).toMatch(
+    /^GET \/api\/v9\/broken 200: the contract's schema at broken#.* does not compile - /u
+  );
+});
+
+test("a declared answer with no JSON body is not checked", () => {
+  const read = contractReader([
+    {
+      document: { paths: { "/api/v9/empty": { delete: { responses: { "204": {} } } } } },
+      id: "empty",
+      prefix: "/api/v9/",
+    },
+  ]);
+
+  expect(read("DELETE", "/api/v9/empty", 204, undefined)).toBeUndefined();
 });

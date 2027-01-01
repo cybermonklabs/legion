@@ -21,13 +21,17 @@ let service: Fake;
 let vite: ViteDevServer;
 let page: string;
 let root: string;
+let written = 0;
 
 beforeAll(async () => {
   service = startFake({
     endpoints: [
       ...shellEndpoints,
       {
-        answer: () => ({ body: { id: "c1" }, status: 201 }),
+        answer: () => {
+          written += 1;
+          return { body: { id: "c1" }, status: 201 };
+        },
         method: "POST",
         path: "/api/v1/issues/{key}/comments",
       },
@@ -82,6 +86,27 @@ test("a write the page sends from the Vite origin reaches the service", async ()
   expect(response.status).toBe(201);
 });
 
+test("a write from another origin through Vite is refused, and the service does nothing", async () => {
+  const before = written;
+
+  const response = await fetch(`${page}/api/v1/issues/CORE-1/comments`, {
+    body: '{"body":"forged"}',
+    headers: { "content-type": "application/json", origin: "http://evil.test" },
+    method: "POST",
+  });
+
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({ code: "ORIGIN_REFUSED" });
+  expect(written).toBe(before);
+});
+
+test("a live socket from another origin through Vite is refused", async () => {
+  const live = openLive(`${page.replace("http", "ws")}/ws/live`, "http://evil.test");
+
+  await expect(live.opened).rejects.toThrow(/live socket/u);
+  expect(live.frames).toEqual([]);
+});
+
 test("dev sign-in through Vite stays on the Vite origin and signs the page in", async () => {
   const signIn = await fetch(`${page}/auth/_dev/signin?login=bob&next=/agents`, {
     redirect: "manual",
@@ -89,6 +114,7 @@ test("dev sign-in through Vite stays on the Vite origin and signs the page in", 
 
   expect(signIn.status).toBe(302);
   expect(signIn.headers.get("location")).toBe("/agents");
+  expect(new URL(signIn.headers.get("location") ?? "", page).origin).toBe(page);
   const cookie = (signIn.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
   const whoami = await fetch(`${page}/auth/whoami`, { headers: { cookie } });
   expect(await whoami.json()).toMatchObject({ login: "bob" });
