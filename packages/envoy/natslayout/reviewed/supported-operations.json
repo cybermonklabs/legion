@@ -2807,6 +2807,30 @@
     "crosses": true
   },
   {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records",
+    "crosses": true
+  },
+  {
     "kind": "proof-frontier",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-PROJ",

@@ -319,6 +319,7 @@ _LAYOUTLIVE_PARTS = {
         "TestAReportNamesWhoMadeTheChange",
         "TestASessionHearsOnlyItsMailAtNative",
         "TestEachProgramReachesItsStoresAtNative",
+        "TestTheReadServiceAnswersTheMoveToolAtNative",
     ],
     "layoutlive_operations_test": ["TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS"],
     "layoutlive_push_test": [

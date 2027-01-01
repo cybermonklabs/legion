@@ -452,7 +452,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The broker mints the scoped credential before it reserves a forward.
   The initial quota check supplies the rate window before the broker can reserve a read.
 
-- `envoy-admin` reports session mail, asks the read service to give handled mail again or to repair a wrong place, and moves a session to the native path.
+- `envoy-admin` reports session mail, asks the read service to give handled mail again or to repair a wrong place, and moves a session to the native path and back.
   For session mail it reaches no store and changes no rights: the read service answers, and the hub's grant for the operator bounds what it may ask.
   `internal/sessionmail` alone says whether a request may have taken effect, since only the code that sends it knows whether it went out.
   Its answer types hold no message text, topic or sender, so an unknown answer field cannot reach output.
@@ -465,8 +465,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The record permits the listener to delete the old consumer only after it holds the place and the topics, and from then on the move goes only forward.
   A record that holds a part of a way back to the old path has a version of its own (`native.Transfer.Version`).
   The read service takes both versions: it goes by where the new path begins, with which topics, and since when that place has been known.
-  The listener takes both versions too: where the record brings a session back, its place and its topics count, and none that the listener holds from before.
-  The command refuses the other version until it acts on those parts: it would take the move over and close it without its place.
+  The listener and the command take both versions too: where the record brings a session back, its place and its topics count, and none that the listener holds from before.
   The command never takes silence for an answer: where the sign-in service has not said which path it stores, the output says so, and the move stays open.
   A run that ends without a result speaks from the stored record, which it reads once more: a later run can have ended the move, and a write without an answer can still go through.
   `internal/sessionmove` holds the steps and every word of the output, and imports no network package, so its tests cut a run at each call; `internal/sessionmove/live` reads the hub and asks the sign-in service.
@@ -485,6 +484,37 @@ The four share one module, which pins their dependency versions, and one image; 
   A dry run finds a missing right to the records by a write that names another stream than its own, which the server refuses before it stores anything.
   It counts and names topics, and prints no message text and no text of a refusal that it did not write itself.
   `deploy/session-move.md` is the operator's page.
+
+- A way back of a session to the old path (`envoy-admin session move --to legacy`) asks the new side for what it needs (`sessionmove.NewSide`).
+  `live.Hub.NewSide` reads the stores with the read service's own code (`internal/catchup/stores`), each at its leader.
+  The log, the records of moves and the old side stand at `--servers`; fan-out's places, the session's record and the read service stand at `--native-servers` where the native path has servers of its own.
+  Those servers may be down when the command starts: it connects to them in the background, and each request fails until they answer.
+  The read service alone writes the end of the session's list, and the tool asks it for that end over the hub (`native.CatchupMoveEndPrefix`).
+  Where fan-out has drawn no value for the log as it stands, or its store does not give one, only the stream's identity is known, and no number counts as proven under it.
+  It goes only forward from the change of the path on, since turning round would lead to a side that cannot deliver.
+  A program that is connected on the native path stays served there until its login ends, and then nobody serves the session until the record closes.
+  The old side begins after the last message that the session has finished, and never after fan-out's second look at the log: a message that the first look missed would otherwise reach nobody.
+  Where fan-out is behind for the session, its mark bounds the place too: a later copy does not prove that each message before it was copied.
+  Two places alone can put it later, since what lies before them is not for this stay: where the stay began, and the session's last sign-in over a handover.
+  Fan-out's place is read first and the session's list last, so no message that is copied between two reads is passed over.
+  The log alone says where the old side may begin, so no way back starts while the log cannot be read, and an open one waits for it without limit.
+  The other stores of the native path hold an open one for 15 minutes, and then the place is unknown and the agent hears of a gap.
+  A session without a list then begins where the stay did, if fan-out's store answers and the log still holds everything that it has stored since the stay began.
+  Else the list can have left the log, and nobody knows which topics the session followed last.
+  The place is then unknown with the reason `no_list`, the topics are those from before the stay, and the operator and the agent are told.
+  While another session gets the session's mail, the old side serves only after the end of the session's list, however long that takes, since its place is the end's own.
+  The log alone says whether that end stands, so a read service that is down holds no session whose end it has written.
+  In every other case an end that the read service does not write within a minute stays owed in the closed record, and the same command asks for it again.
+  Once the old consumer stands, the command compares what fan-out read last with the log: from then on that consumer brings each message, so no later look can find another gap.
+  Of the losses of the log's end only the last one is known, so a number that stands without the log's full name counts only if the log has lost nothing since: else the place is unknown.
+  If fan-out's store does not answer at the close, the message at the place must still have the time of before the last step.
+  When all else is done, and at each later run, the command looks whether the list has still ended: a log that has lost the end would give the session's mail to another session again, beside the old side.
+
+- A session that has gone back can move to the native path again, as often as the operator wants.
+  A move that turns round begins no new stay on the old side: its change names the stay that goes on, and the listener's consumer, its note and its letter to the agent count by that number (`native.TransferChange.Stay`).
+  Where neither the consumer nor the note bears that number, the place is that of the record: no program of the session has been connected since it went back, or the note has expired since.
+  The session's row of topics says by its own number whether the listener has taken the record's topics over, and only until then the record's topics count: a topic that the agent took up on the old side since stands in the row alone.
+  What the listener has not told the agent of the way back goes along as one loss, since nobody on the native path would tell it.
 
 - The native client (`nativeclient`) is a library: a Go program that contains it takes part in Envoy as an agent's session does, holds roles and gets their mail and the session's own.
   Its fault runs are a file of `packages/contracts` (`fixtures/envoy-native/role-mail-runs.json`), so a library in another language can be held to the same rules.
@@ -5180,11 +5210,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `CATCHUP_STORE` imports its key writes, the same two leader reads, and the direct get of the read service's own record.
 
 - The tool that moves a session between message paths sits alone in `MOVETOOL`, an account without JetStream that imports each call of its grant on a store (`natsgrant.SessionMove`) under its own name from the account that holds the store, and `$JS.API.INFO`, which the verifier requires there and the grant does not hold.
-  Its request to the read service, and the answer, cross into no other account yet, so an end by a move needs a hub with one account.
+  Its request to the read service crosses at `native` as a stream into `CLIENTS`, where the read service answers, and the answer comes back as a service that `MOVETOOL` offers, so no answer of the server can be aimed at the tool.
+  At the first hold and at the containment cut neither crosses: the read service answers no session there, so no session is on the native path.
   From the containment cut on it alone writes the records of moves, `KV_envoy_transfers`, since a record says which path serves its session.
   At the first hold and at the containment cut their key writes cross into `MOVETOOL` and into no other account, but at the first hold a client of `CLIENTS` that may configure a stream or create a consumer in `JETSTREAM` can aim its republish or its deliveries at a record's key.
   So can the role service's storage login, with the deliveries of a consumer that it creates on the role leases, which share `JETSTREAM` with the records until the containment cut.
-  `native` has neither this account nor the records.
+  `native` has this account with its reads of fan-out's places and the read service's records, and not the records of moves.
 
 - The records of moves sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports of them only the listeners' and Dispatch's two leader reads (`natsgrant.TransferReads`).
   `Host` holds no subject of them, since a host's sessions share its user, so a grant takes the two reads from `Listener`, `DispatchListener` or `Dispatch` and never from `listenerGrant`.
@@ -5213,11 +5244,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A session that comes back from the native path begins where the record of its move says, with the topics that the record names (`bus.SessionReturn`, `sessionRelays.finishReturnOnce`).
   Its consumer, the note of a deleted one, its row of topics and its known-session record each bear the number of the stay.
-  One with another number, or with none, is of a time before the native path served the session: its place would skip mail or repeat it, and its topics would bring back one that the agent has ended.
+  One with a lower number, or with none, is of a time before the native path served the session: its place would skip mail or repeat it, and its topics would bring back one that the agent has ended.
+  A listener that has missed the latest move leaves a consumer with a higher number alone, since that one serves the session now.
   A topic that only such a consumer lacks is no lost one, since the native path brought that topic's mail.
   The listener takes the record's topics over before it plans the first registration of the stay or ends a topic of the session, and once, since the agent follows and leaves topics from then on.
   A row that had nothing to keep and was deleted since gets none of them again: the known-session record still tells that they were taken over.
   While that record cannot be read, the listener makes no row in place of one that is gone, and tells the program to try again.
+  A record that does not decode counts as none: the registration replaces it only after this step, so a refusal here would come again each time.
   It ends no topic either while its last answer is that another path serves the session and the record of its move cannot be read: the session can have come back since, and the topic would come back with it.
   Once a consumer of the stay stands, the listener tells the session's project that its deliveries reach it again (`listenerwire.DeliveryReady`), and it tells the session in one letter what may be missing.
   The report says since when mail may be missing, which is the earliest time that the record names.
@@ -5240,7 +5273,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   "Running" comes from the presence of the session at the end of its chain of handovers, because fan-out delivers there.
   A wake names that session too, since a Legion daemon finds an agent by its current session alone; where the chain cannot be read, the wake names the session that the sender wrote to.
   Where the entry cannot be read, a session that the listener knows by its record of 30 days still gets its message stored, with no hand-off, and one that it does not know is answered with "try again": "no live session" could be wrong, and the sender would give up.
-  A session that moved can still have its registration from the old path; where that is marked as served elsewhere, the shared consumer asks this reader too and holds no message for the old consumer.
+  A session that moved can still have its registration from the old path; where that is marked as served elsewhere, or the last look at the record of its move says so, the shared consumer asks this reader too and holds no message for the old consumer.
   The shared consumer asks again until the message's last try and then wakes the session, also with no hand-off: a wake is harmless on either path, and a hand-off on the native path brings the message twice.
   Where the presence cannot be read, the message is stored and the session is woken, since a wake for a session that runs starts nothing; a send that asks for a running session alone is answered with "try again".
   The same holds for an old or missing presence while the read service's own record does not show that the service was running (`presence.ServiceRecord.AbsenceKnown`), since every session at work has an old presence once that service has stopped.

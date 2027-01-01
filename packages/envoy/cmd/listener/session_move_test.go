@@ -937,6 +937,8 @@ func TestAnotherListenerServesOnWhileTheSideIsNotKnown(t *testing.T) {
 		serves.noneThroughMarker(t, standIn, session)
 
 		serves.relays.clearOwned(nil)
+		stopped, _ := relayHandOverLines(relayCancelTermEnded)
+		awaitLines(t, serves, stopped, session, 1)
 		starts.relays.setOwned(endlessTerm())
 		starts.noneThroughMarker(t, standIn, session)
 		starts.requireSameConsumer(t, session, created)
