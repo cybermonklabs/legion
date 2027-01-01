@@ -137,6 +137,18 @@ func (s *Server) lacksLogin(ctx context.Context, session string, protected acces
 	return outOfSight[copied], err
 }
 
+func (s *Server) limitedWriterNamesElsewhere(ctx context.Context, route string, state relayAttemptState) (bool, error) {
+	session, direct := strings.CutPrefix(route, "session:")
+	if !direct || !state.byLimited {
+		return false, nil
+	}
+	lacks, err := s.lacksLogin(ctx, session, state.protected.For(session))
+	if err != nil {
+		return false, fmt.Errorf("read whether a login of a session that a limited member named gets the post: %w", err)
+	}
+	return lacks, nil
+}
+
 // judgedHolder is found, the answer of a read for the session of route. Where route is a role and no login of its holder gets
 // a post of protected, found names nobody. The copy for a role says the same whoever holds it, so the holder's own words are
 // no exception here.

@@ -183,8 +183,14 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}
+	elsewhere, err := (&Server{Server: c.S}).limitedWriterNamesElsewhere(ctx, c.Intent.Target, state)
+	if err != nil {
+		return resolvedDelivery{}, nil, err
+	}
 	kept := target
 	switch {
+	case elsewhere:
+		kept, resolveError = target.naming(""), nil
 	case c.throughRoleService:
 		kept, resolveError = target.naming(core.Deref(c.read.SessionID)), nil
 	case target.namesNobody:
