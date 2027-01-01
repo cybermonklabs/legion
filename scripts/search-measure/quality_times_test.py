@@ -6,6 +6,8 @@ import io
 import json
 import os
 import socketserver
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -114,13 +116,15 @@ class PairedTimesTest(unittest.TestCase):
         return run_paired_times(self.set_path, self.url, self.bearer, self.paired, self.out,
                                 **{"gap_s": 0, **options})
 
+    def arguments(self, *options, bearer=True):
+        return ["paired-times", "--set", str(self.set_path), "--url", self.url, "--mode", "full", "--gap", "0",
+                "--paired-header", f"{RERANK}=on", "--out", str(self.out),
+                *(("--bearer-file", str(self.bearer)) if bearer else ()), *options]
+
     def command(self, *options, bearer=True):
         out, err = io.StringIO(), io.StringIO()
-        arguments = ["paired-times", "--set", str(self.set_path), "--url", self.url, "--mode", "full", "--gap", "0",
-                     "--paired-header", f"{RERANK}=on", "--out", str(self.out),
-                     *(("--bearer-file", str(self.bearer)) if bearer else ()), *options]
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = score_set.main(arguments)
+            code = score_set.main(self.arguments(*options, bearer=bearer))
         return code, out.getvalue(), err.getvalue()
 
     def answer_at(self, *numbers, answer):
@@ -373,13 +377,21 @@ class PairedTimesTest(unittest.TestCase):
                 self.assertEqual(again.getvalue(), printed)
                 self.assertTrue(printed.startswith(first), printed[:120])
 
-    def test_a_healthz_that_cannot_be_read_in_five_tries_is_refused_before_the_first_search(self):
+    def test_a_healthz_that_cannot_be_read_in_five_tries_is_refused_as_that_before_the_first_search(self):
         self.write_set(("A001", "parcel one"))
         clock = self.fake_clock()
-        with self.assertRaisesRegex(RunRefused, "/healthz names another commit than --commit"):
-            self.run_times(commit=COMMIT)
+        self.assertEqual(self.command("--commit", COMMIT), (1, "", "paired-times: cannot read /healthz\n"))
         self.assertEqual(self.server.requests, [("direct", "/healthz", {})] * 5)
         self.assertEqual((clock.now, self.out.exists()), (1 + 2 + 3 + 4, False))
+
+    def test_a_healthz_that_names_another_commit_or_none_is_refused_as_that_at_its_first_answer(self):
+        self.write_set(("A001", "parcel one"))
+        for named in (OTHER_COMMIT, None):
+            with self.subTest(named=named):
+                self.server.requests, self.server.commits = [], [named]
+                self.assertEqual(self.command("--commit", COMMIT),
+                                 (1, "", "paired-times: /healthz names another commit than --commit\n"))
+                self.assertEqual(self.server.requests, [("direct", "/healthz", {})])
 
     def test_bad_settings_are_refused_before_any_request(self):
         self.write_set(("A001", "parcel one"))
@@ -486,6 +498,30 @@ class PairedTimesTest(unittest.TestCase):
                 self.assertIn(f"  Arm {failing or 'off'}: requests 2, answered 0,", out)
                 self.assertIsNone(read_times(self.out).end["stopped"])
 
+    def test_the_summary_comes_before_the_faults_when_both_go_to_one_pipe(self):
+        self.write_set(("A001", "parcel one"))
+        self.server.answer = lambda number, text, arm: (401, {}) if arm == "on" else answered(number, text, arm)
+        environment = {name: value for name, value in os.environ.items() if name != "PYTHONUNBUFFERED"}
+        done = subprocess.run([sys.executable, "-B", score_set.__file__, *self.arguments()], env=environment,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60, check=False)
+        progress, first, *_, last = done.stdout.splitlines(keepends=True)
+        self.assertEqual((done.returncode, progress, last),
+                         (1, "Requests: 4 of 4, failures in the last 20: 2\n", NO_ANSWER))
+        self.assertTrue(first.startswith("Paired times: requests 4,"), done.stdout)
+
+    def test_a_run_of_degraded_answers_says_so_in_its_summary_and_exits_0(self):
+        self.write_set(("A001", "parcel one"))
+
+        def answer(number, text, arm):
+            status, body = answered(number, text, arm)
+            return status, body | {"degraded": "embedder_unavailable"}
+
+        self.server.answer = answer
+        code, out, err = self.command("--stop-on-failures")
+        self.assertEqual((code, err), (0, "Requests: 4 of 4, failures in the last 20: 0\n"))
+        self.assertIn("  Degraded answers: arm off 2 of 2 (embedder_unavailable 2), "
+                      "arm on 2 of 2 (embedder_unavailable 2)\n", out)
+
     def test_without_a_bearer_the_searches_go_through_dispatch_proxy_and_its_faults_stop_the_run(self):
         self.write_set(("A001", "parcel one"), ("A002", "parcel two"))
         self.server.commits = [COMMIT, COMMIT]
@@ -518,10 +554,10 @@ class PairedTimesTest(unittest.TestCase):
         self.assertEqual(len(self.server.asked), 8)
 
 
-def line(search, arm, round_, wall_ms, *, chars=20, keys=False, status=200, error=None, fallback=None):
+def line(search, arm, round_, wall_ms, *, chars=20, keys=False, status=200, error=None, fallback=None, degraded=None):
     return {"search": search, "arm": arm, "round": round_, "order": 1, "at": "2027-01-02T00:00:00Z",
             "wall_ms": wall_ms, "took_ms": None, "status": status, "error": error, "rerank_fallback": fallback,
-            "degraded": None, "search_record": None, "chars": chars, "keys_alone": keys, "results": []}
+            "degraded": degraded, "search_record": None, "chars": chars, "keys_alone": keys, "results": []}
 
 
 class SummaryTest(unittest.TestCase):
@@ -551,9 +587,9 @@ class SummaryTest(unittest.TestCase):
         whole = summary["groups"]["all"]
         self.assertEqual(whole["searches"], 6)
         self.assertEqual(whole["arms"]["off"], {"requests": 12, "answered": 12, "median_ms": 105.0, "p95_ms": 110.0,
-                                                "5xx": 0, "503": 0, "timeouts": 0, "other": 0})
+                                                "5xx": 0, "503": 0, "timeouts": 0, "other": 0, "degraded": {}})
         self.assertEqual(whole["arms"]["on"], {"requests": 12, "answered": 10, "median_ms": 170.0, "p95_ms": 200.0,
-                                               "5xx": 1, "503": 1, "timeouts": 1, "other": 0})
+                                               "5xx": 1, "503": 1, "timeouts": 1, "other": 0, "degraded": {}})
         difference = whole["difference"]
         self.assertEqual((difference["searches"], difference["median_ms"], difference["p95_ms"]), (5, 65.0, 85.0))
         for name in ("median", "p95"):
@@ -606,8 +642,22 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(whole["fallbacks"], {"answered": 2, "fell_back": 2, "rate": 1.0, "timed_out": 0, "failed": 1})
         self.assertEqual((whole["difference"]["searches"], whole["difference"]["median_ms"]), (2, 30.0))
 
+    def test_the_degraded_answers_of_each_arm_are_counted_by_reason(self):
+        reasons = ("meaning_partial", "embedder_unavailable", "", None, "a reason of a later server",
+                   "embedder_unavailable")
+        rows = [line(f"S{number}", "off", 1, 1.0, degraded=reason) for number, reason in enumerate(reasons)]
+        rows += [line("S0", "on", 1, 1.0, degraded="indexes_building"), line("S1", "on", 1, 1.0),
+                 line("S2", "on", 1, 1.0, status=503, degraded="meaning_timeout")]
+        summary = summarize(rows, seed=11)
+        self.assertEqual([summary["groups"]["all"]["arms"][arm]["degraded"] for arm in ("off", "on")],
+                         [{"embedder_unavailable": 2, "meaning_partial": 1, "other": 1}, {"indexes_building": 1}])
+        self.assertEqual(summary_lines(summary)[4],
+                         "  Degraded answers: arm off 4 of 6 (embedder_unavailable 2, meaning_partial 1, other 1), "
+                         "arm on 1 of 2 (indexes_building 1)")
+
     def test_the_printed_summary_names_each_number_of_each_group(self):
         rows = self.hundred()
+        rows[0]["degraded"] = "meaning_timeout"
         rows[1]["rerank_fallback"] = "timed_out"
         rows[2] |= {"status": 503}
         rows[4] |= {"status": None, "error": "timeout"}
@@ -620,11 +670,13 @@ class SummaryTest(unittest.TestCase):
                   "other failures 0",
                   "  Arm on: requests 100, answered 99, median 151.0 ms, p95 196.0 ms, 5xx 0, 503 0, client timeouts 0, "
                   "other failures 1",
+                  "  Degraded answers: arm off 1 of 98 (meaning_timeout 1), arm on 0 of 99",
                   f"  On minus off, per search: searches 97, median 52.0 ms (95% interval {low} to {high}), p95 96.0 ms "
                   f"(95% interval {first} to {last})",
                   "  Reranker fell back: 1 of 99 answered on-requests (1.0%), timed out 1, failed 0"]
         empty = [*(f"  Arm {arm}: requests 0, answered 0, median none ms, p95 none ms, 5xx 0, 503 0, client timeouts 0, "
                    "other failures 0" for arm in ("off", "on")),
+                 "  Degraded answers: arm off 0 of 0, arm on 0 of 0",
                  "  On minus off, per search: searches 0, median none ms (95% interval none), p95 none ms "
                  "(95% interval none)",
                  "  Reranker fell back: 0 of 0 answered on-requests (none), timed out 0, failed 0"]

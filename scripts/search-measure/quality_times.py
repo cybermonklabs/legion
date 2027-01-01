@@ -10,15 +10,15 @@ import sys
 import time
 import unicodedata
 import urllib.error
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
 
 from analyze import percentile
 from dispatch_read import SEARCH_QUALITY_VERSION, DispatchRefused, DispatchUnanswered
-from quality_output import PublicOutput, choice, commit as checked_commit, message, phrase
+from quality_output import PublicOutput, choice, commit as checked_commit, join, message, phrase
 from quality_output import token as public_token
-from quality_run import (MODES, RERANK_FALLBACKS, RunRefused, _now, _run_input, _SearchDispatch, bounded_number,
-                         check_search_url, refused, search_parameters, search_token, server_address)
+from quality_run import (DEGRADED_REASONS, MODES, RERANK_FALLBACKS, RunRefused, _now, _run_input, _SearchDispatch,
+                         bounded_number, check_search_url, refused, search_parameters, search_token, server_address)
 from quality_score import BOOTSTRAP_RESAMPLES
 from quality_set import REFERENCE_SET_ISSUE, jsonl_object_lines
 
@@ -115,7 +115,7 @@ def _healthz(dispatch):
     try:
         answer = dispatch.get("/healthz")
     except (DispatchRefused, DispatchUnanswered, OSError, ValueError):
-        return None
+        raise refused(SOURCE, "cannot read /healthz") from None
     commit = answer.get("commit") if isinstance(answer, dict) else None
     return commit.lower() if isinstance(commit, str) and _COMMIT.fullmatch(commit) else None
 
@@ -172,7 +172,8 @@ def run_paired_times(set_path, base_url, bearer_file, paired, out_path, *, mode=
     before it, or after the client gave up on that answer: Dispatch may then still run the request before. A
     request that gets no search answer with status 200 is written as a failure, and the run goes on; with
     stop_on_failures it stops at the first request after which 3 or more of the last 20 failed. With commit,
-    /healthz must name it before the first search, and the end line keeps what /healthz names after the last.
+    /healthz must name it before the first search, and the end line keeps what /healthz names after the last,
+    or null if it cannot be read.
     """
     paired.check()
     if mode not in MODES:
@@ -233,7 +234,10 @@ def run_paired_times(set_path, base_url, bearer_file, paired, out_path, *, mode=
             _progress(len(lines), len(plan), recent)
         end = {"ended_at": _now(), "requests": len(lines), "stopped": stopped}
         if commit is not None:
-            end["healthz_after"] = _healthz(dispatch)
+            try:
+                end["healthz_after"] = _healthz(dispatch)
+            except RunRefused:
+                end["healthz_after"] = None
         _write(stream, {"paired_times_end": end})
     return PairedTimes(header, lines, end)
 
@@ -300,13 +304,19 @@ def _interval(estimates):
     return float(estimates[int(0.025 * len(estimates))]), float(estimates[int(0.975 * len(estimates)) - 1])
 
 
+def _degraded(rows):
+    counts = Counter(row["degraded"] if row["degraded"] in DEGRADED_REASONS else "other"
+                     for row in rows if row["status"] == 200 and row["degraded"])
+    return {reason: counts[reason] for reason in (*DEGRADED_REASONS, "other") if counts[reason]}
+
+
 def _arm(rows):
     times = sorted(row["wall_ms"] for row in rows if row["status"] == 200)
     failed_5xx = sum(_is_5xx(row["status"]) for row in rows)
     timeouts = sum(row["status"] is None and row["error"] == "timeout" for row in rows)
     return {"requests": len(rows), "answered": len(times), "median_ms": _median(times), "p95_ms": _p95(times),
             "5xx": failed_5xx, "503": sum(row["status"] == 503 for row in rows), "timeouts": timeouts,
-            "other": len(rows) - len(times) - failed_5xx - timeouts}
+            "other": len(rows) - len(times) - failed_5xx - timeouts, "degraded": _degraded(rows)}
 
 
 def _differences(rows):
@@ -348,8 +358,8 @@ def _group(rows, seed, resamples):
 
 def summarize(lines, *, seed=7, resamples=BOOTSTRAP_RESAMPLES):
     """Each arm's median and p95, the per-search difference on minus off with seeded bootstrap intervals over
-    searches, the fallbacks among on-requests and the failures: for all searches, for the searches of keys
-    alone apart, and for the others by the length of their text.
+    searches, the fallbacks among on-requests, the failures and the degraded answers: for all searches, for
+    the searches of keys alone apart, and for the others by the length of their text.
 
     Times count answers with status 200 alone. A search's difference is the mean, over the rounds whose two
     requests both answered 200, of on minus off.
@@ -374,6 +384,15 @@ def _percent(rate):
     return phrase("none") if rate is None else message("{}%", round(100 * rate, 1))
 
 
+def _degraded_text(arm, counts):
+    reasons = counts["degraded"]
+    text = message("arm {} {} of {}", choice(arm, ARMS), sum(reasons.values()), counts["answered"])
+    if not reasons:
+        return text
+    return message("{} ({})", text, join(message("{} {}", choice(reason, (*DEGRADED_REASONS, "other")), count)
+                                         for reason, count in reasons.items()))
+
+
 def summary_lines(summary):
     """The summary as lines to print."""
     lines = [message("Paired times: requests {}, bootstrap seed {}, {} resamples",
@@ -386,6 +405,8 @@ def summary_lines(summary):
                                  "client timeouts {}, other failures {}", choice(arm, ARMS), counts["requests"],
                                  counts["answered"], _ms(counts["median_ms"]), _ms(counts["p95_ms"]), counts["5xx"],
                                  counts["503"], counts["timeouts"], counts["other"]))
+        lines.append(message("  Degraded answers: {}",
+                             join(_degraded_text(arm, group["arms"][arm]) for arm in ARMS)))
         difference = group["difference"]
         lines.append(message("  On minus off, per search: searches {}, median {} ms (95% interval {}), "
                              "p95 {} ms (95% interval {})", difference["searches"], _ms(difference["median_ms"]),

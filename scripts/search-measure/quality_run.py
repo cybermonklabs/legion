@@ -28,7 +28,7 @@ from quality_set import (HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, diagnost
 
 MODES = ("full", "keywords_only")
 ITEM_KINDS = ("issue", "document", "comment", "message", "ask")
-DEGRADED_REASONS = ("embedder_unavailable", "meaning_timeout", "indexes_building", "")
+DEGRADED_REASONS = ("embedder_unavailable", "meaning_timeout", "meaning_partial", "indexes_building", "")
 RERANK_FALLBACKS = ("timed_out", "failed")
 SEARCH_FILTERS = {"project": "project", "author": "author", "since": "from"}
 _UUID = r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"

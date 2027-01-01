@@ -502,6 +502,7 @@ def _paired_times(args):
                              client_timeout_s=args.client_timeout, stop_on_failures=args.stop_on_failures,
                              commit=args.commit)
     print_summary(times, seed=args.seed)
+    sys.stdout.flush()
     if faults := run_faults(times):
         raise with_diagnostics(RunRefused("\n".join(faults)), *(Diagnostic("paired-times", fault) for fault in faults))
 

@@ -204,7 +204,7 @@ A request fails when it gets no search answer with status 200: another status su
 The run writes the request it stops at, prints its summary and exits 1.
 It also exits 1 after its summary when an arm has no answer with status 200, with or without `--stop-on-failures`.
 `--query-ids FILE` asks only the queries that FILE names, one id on each line, in the set's order.
-`--commit` refuses the run before its first search when `/healthz` names another commit, and the run exits 1 after its summary when `/healthz` names another commit after the last search or cannot be read.
+`--commit` refuses the run before its first search when `/healthz` names another commit or cannot be read, and the run exits 1 after its summary when that is so after the last search.
 
 With `proxied` and the set file of the run sheet above:
 
@@ -241,6 +241,7 @@ At the end the run prints a summary, and `paired-times-summary --times FILE` pri
 Lines before it say when the run was cut short, when it stopped early, and when the server's commit changed or could not be read after the last request.
 Times count answers with status 200 alone.
 For each arm the summary gives the median and the p95 of the wall time, and the counts of 5xx, of 503, of client timeouts and of other failures.
+It also gives, for each arm, how many of its answers with status 200 were degraded, and how many for each reason: a degraded answer is no failure, and the run may exit 0 with every answer degraded.
 A query's difference is the mean, over the rounds whose two requests both answered 200, of on minus off.
 The summary gives the median and the p95 of these differences, each with a 95% bootstrap interval over queries (2,000 resamples with the seed `--seed`, 7 unless set), and the share of answered on-requests whose reranker fell back.
 It gives all of this for all queries, for the queries written as issue keys alone apart, as a control, and for the other queries by the length of their text: 1 to 12, 13 to 24, 25 to 48, and 49 or more characters.
