@@ -586,7 +586,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			}
 			break
 		}
-		if value.AssigneeDelivery != nil && value.AssigneeDelivery.RootRanOut != "" {
+		if false && value.AssigneeDelivery != nil && value.AssigneeDelivery.RootRanOut != "" {
 			// Dispatch found neither the root's assignee nor the project's default assignee to notify, or the 24-hour
 			// receipt expired: the question is still posted on the root as an ordinary comment, which names no person.
 			comment, err := record.NewOutboxRow(row.Issue, record.MessagePost{Body: value.Body, NoticeFallback: true}, r.now().UTC())
