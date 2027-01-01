@@ -6,14 +6,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -371,7 +369,6 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 func preOpenedWatchConns(t *testing.T, store *Store, n int) func(context.Context) (*pgx.Conn, func(), error) {
 	t.Helper()
 	config := store.Pool.Config().ConnConfig
-	config.Tracer = lateLastReadingAfter(config.Tracer) // FAULT CONTROL, reverted before merge.
 	opened := make(chan *pgx.Conn, n)
 	t.Cleanup(func() {
 		for {
@@ -400,29 +397,6 @@ func preOpenedWatchConns(t *testing.T, store *Store, n int) func(context.Context
 		return conn, nil, err
 	}
 }
-
-// lateLastReading is a FAULT CONTROL, reverted before merge: the lock watch's reading of the last
-// attempt starts 1.5 s late, past the control's 1 s lock_timeout.
-type lateLastReading struct{ started atomic.Int32 }
-
-func lateLastReadingAfter(next pgx.QueryTracer) pgx.QueryTracer {
-	if next == nil {
-		return &lateLastReading{}
-	}
-	return multitracer.New(next, &lateLastReading{})
-}
-
-func (l *lateLastReading) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "where w.pid = $1 and not w.granted") && l.started.Add(1) == threeAttemptCount {
-		select {
-		case <-time.After(1500 * time.Millisecond):
-		case <-ctx.Done():
-		}
-	}
-	return ctx
-}
-
-func (*lateLastReading) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func seedVersionFormForLockTest(t *testing.T, store *Store) string {
 	t.Helper()
