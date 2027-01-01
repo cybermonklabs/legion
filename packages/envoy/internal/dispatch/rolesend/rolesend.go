@@ -344,7 +344,7 @@ func EarlierCause(intent model.DeliveryIntent) string {
 // later try that Envoy keeps for the role's next holder does not take it back: the session that may have
 // the message is not the one that Envoy keeps it for.
 func LastingCause(kept string) string {
-	if SaysPossiblyDelivered(kept) {
+	if mayHaveArrived(kept) {
 		return kept
 	}
 	return ""
@@ -403,7 +403,7 @@ var keptEndWords = map[string]string{
 // end of a post that has it is told on its issue.
 func Tell(kept, last string) Account {
 	told := Account{Failure: last, Arrival: NotDelivered, Why: last, Own: ownSentences[last]}
-	if SaysPossiblyDelivered(kept) {
+	if mayHaveArrived(kept) {
 		told = told.AfterLostTry(kept)
 	}
 	switch {
@@ -411,7 +411,7 @@ func Tell(kept, last string) Account {
 		told.Arrival, told.Why, told.Own = NoReadRecorded, withReason("no session confirmed it in time", expired), true
 	case last == UnconfirmedCause:
 		told.Failure, told.Arrival, told.Why, told.Own = last, MayHaveArrived, Words(MaybeStored), true
-	case SaysPossiblyDelivered(last):
+	case mayHaveArrived(last):
 		told.Arrival, told.Why, told.Own = MayHaveArrived, plainWords[MaybeStored], true
 	}
 	return told
@@ -444,6 +444,12 @@ func SaysPossiblyDeliveredSQL(text string) string {
 		select 1 from unnest(` + possiblyDeliveredCausesSQL + `) possibly_delivered(cause)
 		where ` + text + ` = possibly_delivered.cause
 		   or right(` + text + `, length(possibly_delivered.cause) + 1) = ' ' || possibly_delivered.cause), false)`
+}
+
+func mayHaveArrived(text string) bool {
+	return slices.ContainsFunc(PossiblyDeliveredCauses, func(cause string) bool {
+		return text == cause || strings.HasSuffix(text, " "+cause)
+	})
 }
 
 var possiblyDeliveredCausesSQL = func() string {
