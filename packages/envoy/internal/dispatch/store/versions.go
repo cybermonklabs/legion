@@ -17,6 +17,8 @@ var checkedEmbeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, e
 	return pgmigrate.Load(migrationFiles, "migrations")
 })
 
+var builtEmbeddedMigrations = sync.OnceValues(EmbeddedVersions)
+
 func CheckVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionCheck, error) {
 	migrations, err := checkedEmbeddedMigrations()
 	if err != nil {
@@ -53,7 +55,7 @@ func CheckVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionC
 }
 
 func UnappliedMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
-	migrations, err := checkedEmbeddedMigrations()
+	migrations, err := builtEmbeddedMigrations()
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
 	}
