@@ -262,9 +262,12 @@ func TestReturnedImplementerUsesNewestObservationOfItsBoundPull(t *testing.T) {
 		name                                     string
 		rename, push, takeover, reportOnly, fork bool
 		reportAtRenamedRepository                bool
+		legacyReportAt                           string
 	}{
 		{name: "same name and head"},
 		{name: "rename at the same head", rename: true},
+		{name: "released daemon exact request and report under former name", rename: true, legacyReportAt: apitest.SettlementRepo},
+		{name: "released daemon exact request and report under renamed repository", rename: true, legacyReportAt: "acme/widgets-renamed"},
 		{name: "rename and push", rename: true, push: true},
 		{name: "former name taken over", rename: true, takeover: true},
 		{name: "former name taken over after a verified report", rename: true, takeover: true, reportOnly: true},
@@ -359,7 +362,11 @@ func TestReturnedImplementerUsesNewestObservationOfItsBoundPull(t *testing.T) {
 			binding := report.Binding{TeamRun: f.Team, Session: worker.Token, BindingID: uuid.NewString(),
 				ReadinessRevision: rig.LaunchRevision(t, returned), Repository: original, PullRequest: number, Revision: firstHead}
 			path := "/runs/" + returned + "/launches/1" + apitest.DurableReportBind
-			if tc.rename && !tc.fork {
+			if tc.legacyReportAt != "" {
+				checkOlderDaemonRenameLaunch(t, f, binding, returned, want, tc.legacyReportAt)
+				return
+			}
+			if tc.push || tc.takeover {
 				apitest.WantStatus(t, "refuse an exact request from before the rename",
 					rig.Call(t, http.MethodPut, path, rig.Daemon, binding), http.StatusConflict)
 				if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_launches where issue_key = $1 and run_id = $2`,
@@ -394,6 +401,93 @@ func TestReturnedImplementerUsesNewestObservationOfItsBoundPull(t *testing.T) {
 				t.Fatalf("replaying the exact confirmation returned %+v, want %+v", replay, initial)
 			}
 		})
+	}
+}
+
+func checkOlderDaemonRenameLaunch(t *testing.T, f testserver.TaskSettlementFixture, binding report.Binding, attempt string, renamed report.ResultPullRequest, reportRepository string) {
+	t.Helper()
+	// These are the fields v51.0.0's taskLaunchBinding sends for a ready worker.
+	binding.AgentKey = "work"
+	path := "/runs/" + attempt + "/launches/"
+	want := report.Placement{Workspace: "issue", PlaceKey: f.Issue.Key, Repository: binding.Repository,
+		Revision: binding.Revision, PullRequest: binding.PullRequest, RepositoryID: renamed.RepositoryID, PullID: renamed.PullID}
+	confirm := func(launch int, binding report.Binding) string {
+		t.Helper()
+		response := apitest.WantStatus(t, "accept the released daemon's exact request under the former name",
+			f.Call(t, http.MethodPut, fmt.Sprintf("%s%d%s", path, launch, apitest.DurableReportBind), f.Daemon, binding), http.StatusOK)
+		got := apitest.DecodeBody[report.Confirmation](t, response)
+		if got.Placement == nil || *got.Placement != want || got.ReportWriteRoute != report.DurableWriteRoute {
+			t.Fatalf("confirmation = %+v, want durable placement %+v", got, want)
+		}
+		return response.Body.String()
+	}
+	first := confirm(1, binding)
+	if replay := confirm(1, binding); replay != first {
+		t.Fatalf("the first confirmation replay changed from %s to %s", first, replay)
+	}
+	apitest.WantStatus(t, "retire the first launch of the returned attempt", f.Call(t, http.MethodDelete, path+"1", f.Daemon, nil), http.StatusOK)
+	worker := f.Worker(t, "session-replacement-implementer")
+	binding.Session, binding.BindingID, binding.ReadinessRevision = worker.Token, uuid.NewString(), f.LaunchRevision(t, attempt)
+	next := confirm(2, binding)
+	if replay := confirm(2, binding); replay != next {
+		t.Fatalf("the next confirmation replay changed from %s to %s", next, replay)
+	}
+	result := renamed
+	result.Repository = reportRepository
+	head := binding.Revision
+	if reportRepository == renamed.Repository {
+		foreign := result
+		foreign.Repository = "acme/unobserved"
+		request := f.ReportRequest(t, attempt, worker, report.Submission{Launch: 2, BindingID: binding.BindingID,
+			Facts: report.Facts{Summary: "Unobserved repository", Commit: head, Body: "{}", PullRequest: &foreign}}, uuid.NewString())
+		apitest.WantStatus(t, "refuse a repository name without a matching observation", f.Serve(request), http.StatusBadRequest)
+	}
+	request := f.ReportRequest(t, attempt, worker, report.Submission{Launch: 2, BindingID: binding.BindingID,
+		Facts: report.Facts{Summary: "Second implementation", Commit: head, Body: "{}", PullRequest: &result}}, uuid.NewString())
+	receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept a report on the saved former-name placement",
+		f.Serve(request), http.StatusOK))
+	if !receipt.ForLaunch(f.Issue.Key, attempt, 2, worker.Token) || receipt.Status != report.Accepted {
+		t.Fatalf("receipt = %+v, want the report of the second launch", receipt)
+	}
+	workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pull := workflow.DeliveryPull(workflow.Attempt(attempt)); pull == nil ||
+		pull.Number != renamed.Number || pull.RepositoryID != renamed.RepositoryID || pull.PullID != renamed.PullID || pull.Head != head {
+		t.Fatalf("delivery pull = %+v, want %+v at %s", pull, renamed, head)
+	}
+
+	check, tester := f.Take(t, "test", f.Team), f.Worker(t, "session-second-tester")
+	testBinding := report.Binding{TeamRun: f.Team, Session: tester.Token, BindingID: uuid.NewString(),
+		ReadinessRevision: f.LaunchRevision(t, check), Repository: renamed.Repository, PullRequest: renamed.Number, Revision: head}
+	apitest.WantStatus(t, "confirm the second tester", f.Call(t, http.MethodPut, "/runs/"+check+"/launches/1"+apitest.DurableReportBind,
+		f.Daemon, testBinding), http.StatusOK)
+	failedCheck := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{
+		Check: "a-proof", State: "no", Reason: "fail", Version: 2})
+	checked := *apidelivery.NewHeadStatesForTest(apidelivery.HeadStatesFieldsForTest{
+		Repo: renamed.Repository, Head: head, PullRequests: []int{renamed.Number}, States: []apidelivery.CheckStateAtForTest{failedCheck}})
+	*apidelivery.HeadStatesChecksForTest(&checked) = append(*apidelivery.HeadStatesChecksForTest(&checked), *apidelivery.CheckStateAtCheckForTest(&failedCheck))
+	if _, err := apidelivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
+		*apidelivery.NewCheckStatesComputedForTest(apidelivery.CheckStatesComputedFieldsForTest{
+			Artifact: &f.Issue.Document, PullScopeOwed: f.ScopeMarks(t), Heads: []apidelivery.HeadStatesForTest{checked},
+		})); err != nil {
+		t.Fatal(err)
+	}
+	failed := f.ReportFor(t, check, testBinding.BindingID, tester, report.Facts{Summary: "Return second implementation", FailedTasks: []string{"work"}, Body: "{}"})
+	f.RequireStoredDecision(t, failed.ID, "fail")
+	view := f.Workflow(t)
+	third := apitest.TaskSlotIn(t, view, "work").Attempt
+	if next := apitest.TaskAttemptIn(t, view, third); next.Previous != attempt || next.BoundPull == nil || *next.BoundPull != renamed {
+		t.Fatalf("third implementation = %+v, want the renamed pull after %s", next, attempt)
+	}
+	binding.Session, binding.Revision, binding.BindingID, binding.ReadinessRevision = "", "", uuid.NewString(), f.LaunchRevision(t, third)
+	response := apitest.WantStatus(t, "confirm the third implementation under the renamed repository",
+		f.Call(t, http.MethodPut, "/runs/"+third+"/launches/1"+apitest.DurableReportBind, f.Daemon, binding), http.StatusOK)
+	current := apitest.DecodeBody[report.Confirmation](t, response).Placement
+	want.Repository = renamed.Repository
+	if current == nil || *current != want {
+		t.Fatalf("third implementation placement = %+v, want %+v", current, want)
 	}
 }
 

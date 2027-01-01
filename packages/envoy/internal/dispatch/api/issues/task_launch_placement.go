@@ -277,6 +277,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			currentHead = merge
 		}
 	}
+	placementRepository := strings.ToLower(currentRepository)
 	if assigned != nil {
 		replayRepository := ""
 		if sameLaunchBinding && saved.Placement != nil && assigned.RepositoryID > 0 && assigned.PullID > 0 &&
@@ -286,11 +287,28 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		if !launchRepositoryMatches(requested, assigned.Repository, currentRepository, replayRepository) {
 			return nil, core.ErrReportStale
 		}
-		// An exact start can race with a rename at the same head. Only the request
-		// without a revision can discover a new placement from the old name.
-		if plannedPull && a.BoundPull != nil && mayTakeNewTaskPlace(a, turn) && input.Revision != "" &&
-			requested != "" && !strings.EqualFold(requested, currentRepository) {
-			return nil, core.ErrReportStale
+		// Older daemons require an exact confirmation to keep the requested name.
+		if plannedPull && a.BoundPull != nil && input.Revision != "" &&
+			strings.EqualFold(requested, assigned.Repository) && !strings.EqualFold(requested, currentRepository) {
+			if input.Revision != currentHead || assigned.RepositoryID <= 0 || assigned.PullID <= 0 {
+				return nil, core.ErrReportStale
+			}
+			if err := lockTaskPullHead(ctx, tx, assigned.Repository, assigned.Number); err != nil {
+				return nil, err
+			}
+			var replaced bool
+			err := tx.QueryRow(ctx, `select exists (select from pull_request_heads
+				where lower(repo) = lower($1) and number = $2
+				  and (pull_repository_id > 0 and pull_repository_id <> $3
+				       or pull_request_id > 0 and pull_request_id <> $4))`,
+				assigned.Repository, assigned.Number, assigned.RepositoryID, assigned.PullID).Scan(&replaced)
+			if err != nil {
+				return nil, err
+			}
+			if replaced {
+				return nil, core.ErrReportStale
+			}
+			placementRepository = requested
 		}
 	}
 	reviewInputs := report.IsReviewTaskRole(a.Definition.Role, a.Definition.Type) &&
@@ -346,9 +364,9 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			placement.RepositoryID, placement.PullID = assigned.RepositoryID, assigned.PullID
 			return &placement, nil
 		}
-		if !production && turn.Next && (legacyPlanned || retainedIdentity && !strings.EqualFold(p.Repository, currentRepository)) {
+		if !production && turn.Next && (legacyPlanned || retainedIdentity && !strings.EqualFold(p.Repository, placementRepository)) {
 			placement := *p
-			placement.Repository = strings.ToLower(currentRepository)
+			placement.Repository = placementRepository
 			placement.RepositoryID, placement.PullID = assigned.RepositoryID, assigned.PullID
 			return &placement, nil
 		}
@@ -375,7 +393,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			!commitid.Valid(currentHead) || input.Revision != "" && input.Revision != currentHead {
 			return nil, core.ErrReportStale
 		}
-		place.Repository, place.PullRequest, place.Revision = strings.ToLower(currentRepository), assigned.Number, currentHead
+		place.Repository, place.PullRequest, place.Revision = placementRepository, assigned.Number, currentHead
 		place.RepositoryID, place.PullID = assigned.RepositoryID, assigned.PullID
 	} else if reviewInputs {
 		pull := workflow.ReviewInputPull(a, place)
