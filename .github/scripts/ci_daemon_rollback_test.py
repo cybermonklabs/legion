@@ -1350,6 +1350,9 @@ GO_TREE = {
     "packages/daemon/internal/unrelated/testdata/golden.txt": "golden\n",
 }
 
+# A go.sum line in the form go reads: a module, its version and a hash.
+SUM_LINE = "golang.org/x/text v0.3.0 h1:g61tztE5qeGQ89tm6NTjjM9VPIm088od1l6aSorWRWg=\n"
+
 
 def go_dry_run(module, *args):
     """The files go's dry run (-n) of `go *args` in module compiles or embeds, as absolute paths."""
@@ -1427,6 +1430,16 @@ class ReplayClosureTest(unittest.TestCase):
     def assertSelectsNothing(self, base, files=None, removed=()):
         templates, reasons = self.templates(base, files, removed)
         self.assertFalse(templates, reasons)
+
+    def replay_build(self, commit):
+        """The repository paths that go's dry run of the builds the closure covers compiles or embeds at commit."""
+        self.repo.git("checkout", "-q", "--detach", commit)
+        root = os.path.realpath(self.repo.root)
+        module = os.path.join(root, "packages/daemon")
+        built = go_dry_run(module, "test", "-c", "-n", "-o", "{out}", "./internal/store", "./internal/record",
+                           "./internal/platform/pg", "./internal/store/migrations", "./internal/testpg/...")
+        built |= go_dry_run(module, "build", "-n", "-o", "{out}/checker", "./cmd/migration-rollback-check")
+        return {os.path.relpath(path, root) for path in built if path.startswith(root + os.sep)}
 
     # Gaps found in #18617's lists (StalledPass18617, items 1, 3 and 4); each selected nothing at c860fe19.
 
@@ -1557,6 +1570,34 @@ class ReplayClosureTest(unittest.TestCase):
                            ("go.work", GO_TREE["go.work"] + "\n// edited\n")):
             with self.subTest(path=path):
                 self.assertSelects(self.base, {path: text})
+
+    def test_a_replace_in_another_workspace_module_selects_the_template_replay(self):
+        # go builds a workspace with the replace lines of every module it uses: tools' go.mod chooses the
+        # copy of example.com/dep that the replayed store compiles, though no replayed test imports tools.
+        dep, tools_mod = "example.com/dep", "tools/go.mod"
+        replaced = self.tree_edit({
+            "go.work": "go 1.24\n\nuse (\n\t./packages/daemon\n\t./tools\n)\n",
+            GO_MOD_PATH: f"module {DAEMON_MODULE}\n\ngo 1.24\n\nrequire {dep} v0.0.0\n",
+            tools_mod: f"module example.com/tools\n\ngo 1.24\n\nreplace {dep} => ../packages/dep1\n",
+            "tools/tool.go": "package tools\n",
+            "packages/dep1/go.mod": f"module {dep}\n\ngo 1.24\n",
+            "packages/dep1/lib/lib.go": "package lib\n\nfunc Dep() {}\n",
+            "packages/dep2/go.mod": f"module {dep}\n\ngo 1.24\n",
+            "packages/dep2/lib/lib.go": "package lib\n\nfunc Dep() {}\n",
+            STORE + "dep.go": f'package store\n\nimport "{dep}/lib"\n\nvar _ = lib.Dep\n',
+        })
+        templates, reasons = self.templates(replaced, {tools_mod: f"module example.com/tools\n\ngo 1.24\n\nreplace {dep} => ../packages/dep2\n"})
+        merge = self.repo.git("rev-parse", "HEAD")
+        # go's side: the change moves the replay's build from one copy to the other.
+        self.assertIn("packages/dep1/lib/lib.go", self.replay_build(replaced))
+        self.assertIn("packages/dep2/lib/lib.go", self.replay_build(merge))
+        self.assertNotIn("packages/dep1/lib/lib.go", self.replay_build(merge))
+        self.assertTrue(templates, reasons)
+        self.assertIn(f"changes: {tools_mod}", reasons[-1])
+        reasons = self.assertSelects(replaced, {"tools/go.sum": SUM_LINE})
+        self.assertIn("changes: tools/go.sum", reasons[-1])
+        # Control: tools' own package, which no replayed test imports, is not in the closure.
+        self.assertSelectsNothing(replaced, {"tools/tool.go": "package tools\n\nvar _ = 1\n"})
 
     def test_each_go_file_the_replays_build_compiles_selects_and_no_other_does(self):
         """Perturbation: after each earlier tree edit, a later edit of each Go file and each embedded file

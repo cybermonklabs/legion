@@ -307,6 +307,18 @@ def checker_dependencies(text):
     return sorted(directory for directory in directories if directory != CHECKER.rstrip("/"))
 
 
+def go_values(out, what):
+    """The JSON values go printed one after another in out; raise ClosureError when out is not such a list."""
+    decoder, values, position = json.JSONDecoder(), [], 0
+    try:
+        while (position := JSON_SPACE.match(out, position).end()) < len(out):
+            value, position = decoder.raw_decode(out, position)
+            values.append(value)
+    except json.JSONDecodeError as error:
+        raise ClosureError(f"go list printed {len(out)} characters that are not a list of {what}: {error}") from None
+    return values
+
+
 def go_list(directory, deadline, *args):
     """Run go in directory with the replay runner's build, as the replay's go finds its workspace."""
     env = {name: value for name, value in os.environ.items() if name not in ("GOWORK", *GO_ENV)} | GO_ENV
@@ -332,13 +344,7 @@ def replay_closure(tree, deadline):
         raise ClosureError(f"the checker's source cannot be read: {error}") from None
     module = os.path.join(tree, directory)
     out = go_list(module, deadline, "list", "-e", "-deps", "-test", "-json=" + GO_LIST_FIELDS, *roots)
-    decoder, listed, position = json.JSONDecoder(), [], 0
-    try:
-        while (position := JSON_SPACE.match(out, position).end()) < len(out):
-            package, position = decoder.raw_decode(out, position)
-            listed.append(package)
-    except json.JSONDecodeError as error:
-        raise ClosureError(f"go list printed {len(out)} characters that are not a list of packages: {error}") from None
+    listed = go_values(out, "packages")
     root = os.path.realpath(tree) + os.sep
     directories, files, matched = set(), set(), set()
 
@@ -370,6 +376,13 @@ def replay_closure(tree, deadline):
         if (work := inside(workspace)) is None:
             raise ClosureError(f"go uses the workspace {workspace}, outside the tree")
         files.update((work, work + ".sum"))
+    # Each module of the workspace, or the one main module. In workspace mode go builds with the replace
+    # lines of every workspace module's go.mod (modload/init.go), and checks sums in each one's go.sum.
+    for main in go_values(go_list(module, deadline, "list", "-m", "-json"), "modules"):
+        go_mod = main.get("GoMod") if isinstance(main, dict) else None
+        if not go_mod or (go_mod := inside(go_mod)) is None:
+            raise ClosureError(f"go list -m printed a module without a go.mod in the tree: {main!r:.200}")
+        files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
     return frozenset(directories), frozenset(files)
 
 
