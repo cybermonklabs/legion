@@ -3165,12 +3165,14 @@ function KeyedThreads({
 async function drawKeyedThreads(
   width: number,
   {
+    alone = [],
     anchored = false,
     asks = [],
     record,
     shown = true,
     unread = [],
   }: {
+    readonly alone?: readonly (ReturnType<typeof othersAsk> | ReturnType<typeof decisionAsk>)[];
     readonly anchored?: boolean;
     readonly asks?: readonly (ReturnType<typeof othersAsk> | ReturnType<typeof decisionAsk>)[];
     readonly record?: string;
@@ -3216,6 +3218,30 @@ async function drawKeyedThreads(
     if (ask !== undefined) client.setQueryData(askThreadQuery(id).queryKey, { ...ask.thread, ask });
   };
   for (const ask of asks) if (!unread.includes(ask.id)) readAsk(ask.id);
+  const alonePost = commentBody as unknown as CommentRead;
+  const farRead: CommentRead = {
+    ...alonePost,
+    comment: { ...alonePost.comment, anchor: SPEC_ANCHOR, id: "c-far", issue_key: ISSUE.key },
+  };
+  const aloneRead = (id: string) => {
+    const ask = alone.find((each) => each.id === id);
+    return ask === undefined ? undefined : ({ ...ask.thread, ask } as unknown as AskRead);
+  };
+  for (const ask of alone) client.setQueryData(askQuery(ask.id).queryKey, aloneRead(ask.id));
+  client.setQueryData(commentQuery("c-far").queryKey, farRead);
+  const aloneReads =
+    alone.length === 0
+      ? []
+      : [
+          spyOn(api, "getAsk").mockImplementation(
+            async (id) => aloneRead(id) ?? Promise.reject(absent())
+          ),
+          spyOn(api, "getComment").mockImplementation(async (id) =>
+            id === "c-far" ? farRead : Promise.reject(absent())
+          ),
+          spyOn(api, "getMessage").mockRejectedValue(absent()),
+          spyOn(api, "getHandoff").mockRejectedValue(absent()),
+        ];
   const editLabels = jest.fn();
   const setPriority = jest.fn();
   const { unmount } = render(
@@ -3246,6 +3272,7 @@ async function drawKeyedThreads(
     readThread: (id: string) => act(() => readThread(id)),
     restore: () => {
       if (real !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
+      for (const spy of aloneReads) spy.mockRestore();
     },
     setPriority,
     unmount,
@@ -3756,6 +3783,33 @@ describe("o opens the document an item lives in", () => {
       page.restore();
     }
   });
+
+  test.each(LAYOUTS)(
+    "o in a decision, a question and a comment opened by their address that the list has not loaded follows the same rule as on their rows, $layout",
+    async ({ width }) => {
+      for (const [record, place] of [
+        ["ask-9", `/issues/${ISSUE.key}/spec#b-decide`],
+        ["ask-8", undefined],
+        ["c-far", `/issues/${ISSUE.key}/spec?comment=c-far`],
+      ] as const) {
+        const page = await drawKeyedThreads(width, {
+          alone: [decisionAsk("ask-9", 1, SPEC_DOCUMENT.id), othersAsk("ask-8", 2)],
+          record,
+        });
+        try {
+          const scroller = await screen.findByTestId("inbox-pane-scroller");
+          expect(document.querySelector(`[data-inbox-row$="${record}"]`)).toBeNull();
+          act(() => scroller.focus());
+          const before = page.place();
+          await page.user.keyboard("o");
+          expect(page.place(), `o in ${record}`).toBe(place ?? before);
+        } finally {
+          page.unmount();
+          page.restore();
+        }
+      }
+    }
+  );
 });
 
 test("a digit on another row than the open question's belongs to that row, and leaves the open question's answer", async () => {

@@ -735,20 +735,21 @@ export type IssueThreadOpening =
   | { readonly kind: "held"; readonly thread: string }
   | { readonly kind: "missing" }
   | { readonly kind: "opening" }
-  | { readonly kind: "row"; readonly row: MyReplyRow };
+  | { readonly facts: InboxListRow; readonly kind: "row"; readonly row: MyReplyRow };
 
 function placed(
   issue: IssueOfThreads,
   found: { readonly id: string; readonly issueKey: string | null; readonly thread: string },
-  row: () => MyReplyRow
+  row: () => MyReplyRow,
+  facts?: InboxListRow
 ): IssueThreadOpening {
   if (found.issueKey === null) return { kind: "missing" };
   if (found.issueKey !== issue.key) {
     return { issueKey: found.issueKey, kind: "elsewhere", thread: found.thread };
   }
-  return found.thread === found.id
-    ? { kind: "row", row: row() }
-    : { kind: "held", thread: found.thread };
+  if (found.thread !== found.id) return { kind: "held", thread: found.thread };
+  const opened = row();
+  return { facts: facts ?? { kind: "thread", thread: opened }, kind: "row", row: opened };
 }
 
 export function useIssueThread(
@@ -794,7 +795,7 @@ function threadOpening(
   if (listed !== undefined) {
     return isHandoffEntry(listed)
       ? { handoff: listed.row.handoff, kind: "handoff" }
-      : { kind: "row", row: listed.thread };
+      : { facts: listed.facts ?? listed.row, kind: "row", row: listed.thread };
   }
   if (handoff.data !== undefined) {
     return handoff.data.issue_key === issue.key
@@ -835,15 +836,19 @@ function threadOpening(
   }
   if (ask.data !== undefined) {
     const { ask: root, ...thread } = ask.data;
-    return placed(issue, { id, issueKey: root.issue_key, thread: root.id }, () =>
-      issueThreadRow(issue, {
-        kind: "ask",
-        row: {
-          ...root,
-          last_activity_at: newestAt([root, ...(thread.replies ?? [])]) ?? root.created_at,
-          thread,
-        },
-      })
+    return placed(
+      issue,
+      { id, issueKey: root.issue_key, thread: root.id },
+      () =>
+        issueThreadRow(issue, {
+          kind: "ask",
+          row: {
+            ...root,
+            last_activity_at: newestAt([root, ...(thread.replies ?? [])]) ?? root.created_at,
+            thread,
+          },
+        }),
+      { ask: root, kind: "ask" }
     );
   }
   const reads = [ask, comment, message, handoff];

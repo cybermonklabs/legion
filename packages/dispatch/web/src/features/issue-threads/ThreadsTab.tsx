@@ -968,15 +968,15 @@ export default function ThreadsTab({
     copyControl: COPY_REF_SELECTOR,
     copyOpensRow: () => !reading && rowInFocus()?.kind === "ask",
     documentAddress: () => {
-      const acted = focusedRow()?.dataset.inboxRow ?? (reading ? rowIdOf(record) : undefined);
-      const entry = entryOf.get(acted ?? "");
-      if (entry !== undefined) {
-        return isHandoffEntry(entry)
+      const focused = focusedRow()?.dataset.inboxRow;
+      if (focused !== undefined) {
+        const entry = entryOf.get(focused);
+        return entry === undefined || isHandoffEntry(entry)
           ? undefined
           : rowDocumentAddress(entry.facts ?? entry.row, artifacts);
       }
-      return reading && openedRow !== undefined
-        ? rowDocumentAddress(threadRow(openedRow), artifacts)
+      return reading && opened?.kind === "row"
+        ? rowDocumentAddress(opened.facts, artifacts)
         : undefined;
     },
     focusInList,
