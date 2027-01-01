@@ -1,8 +1,7 @@
+import type { IssueDetails } from "@legion/contracts";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-
-import type { IssueDetails } from "../../api/types";
 import type { ItemRoute } from "../issue/useItemLanding";
 import { commentThreads, type Thread } from "../margin/useMarginItems";
 import { EVENT_FRESH } from "../refs/reference-queries";
