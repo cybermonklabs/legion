@@ -592,7 +592,10 @@ Such a caller is served as when it calls itself, but for these points:
   Nobody hears that such a message ended unread.
   Without a holder that runs it is refused with `no_source_session`, also where the listener has `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION`: that setting has an effect only on a role that a listener serves.
   This refusal names no holder, so the listener then asks who holds the role, and answers `404` with that holder and its state, as for a role of its own.
-  It asks as itself, and hears of public projects alone: a holder whose projects are all private reads as no holder, as it does for a role of the listener.
+  It asks as itself, and hears of public projects alone.
+  A holder whose claim names private projects alone reads as no holder, so the answer is `404`, as it is for a role of the listener.
+  Where this service names the holder and its registration at the listener hides it, the answer is `503`, to try again.
+  So such a sender can learn that a role has a holder whom it may not see, and never who that is or since when.
   A holder that lives by then is named as unresponsive: a repeat under the same id hears the same refusal, and one under a new id reaches the holder.
   The service knows a repeat by the sender, the role and the id, and every `unnamed` caller whom nobody verified is the same sender, behind whichever listener.
   So a second text under the same id is refused with `key_taken`, also if it comes from another of them.

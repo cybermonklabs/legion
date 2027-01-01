@@ -618,6 +618,23 @@ func TestASendThatNamesNoSessionAndIsNotKeptHearsWhoHoldsTheRole(t *testing.T) {
 	}
 }
 
+func TestASendThatNamesNoSessionHearsOfNoHolderWhoClaimedForPrivateProjectsAlone(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	later := rig.serviceOnAClock(t)
+	token := rig.registerAs(t, sidesHolder, sidesPerson, native.TokenMemberFull, "PRIV")
+	rig.makePrivate(t, "PRIV")
+	rig.takes(t, token, sidesHolder, sidesRole)
+	later(6 * time.Minute)
+	answer := rig.sharedSends(t, sidesRole, "hidden-holder", "", false)
+	if refused := roleRefusalOf(t, "the send", answer); refused.Reason != roles.Unclaimed || strings.Contains(answer.Body.String(), sidesHolder) {
+		t.Errorf("the send is refused with %s, want %s and no holder named", answer.Body, roles.Unclaimed)
+	}
+	if t.Failed() {
+		t.Logf("the role service: %s", rig.serviceLogs)
+	}
+}
+
 func TestASendThatIsNotKeptIsAnsweredAsSentOnceTheServiceHasStoredIt(t *testing.T) {
 	t.Parallel()
 	rig := onlyService(t)
