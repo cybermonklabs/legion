@@ -173,7 +173,7 @@ func TestEnvoyCommandReplyAddressWithTheHeadsListener(t *testing.T) {
 	}
 }
 
-// c-writes part (9) of INFRA-3469, at a listener in the house, where a session publishes to any
+// c-writes part (9) and c-reply part (9) of INFRA-3469, at a listener in the house, where a session publishes to any
 // team topic (an edge listener takes only the role subjects of its projects): a publish to an
 // ordinary topic delivers once, and each refused family exits 1 with the listener's reason and
 // delivers nothing.
@@ -194,8 +194,16 @@ func TestEnvoyCommandPublishFamiliesWithTheHeadsListener(t *testing.T) {
 		return env.run(publisher, "", "topic", "publish", topic, "--message-file", "-", "--json")
 	}
 	published := env.receipt("c-writes (9)", publish(team))
-	if got := peerRelay.receive(t, 1)[0].item; got.EventID != published {
-		t.Fatalf("c-writes (9): the peer got %+v; want the publication %s", got, published)
+	if got := peerRelay.receive(t, 1)[0].item; got.EventID != published || got.SourceSession != publisher {
+		t.Fatalf("c-writes (9): the peer got %+v; want the publication %s from %s", got, published, publisher)
+	}
+	// c-reply part (9) at the head's listener: with a reply_address alias on the socket, a topic
+	// publish still names the session, and the listener takes it (it refuses a publish from an
+	// alias with 403).
+	alias := contracts.TaskSubagentPrefix + base64.RawURLEncoding.EncodeToString([]byte(publisher)) + "~task"
+	aliased := env.receipt("c-reply (9)", env.run(publisher, `,"reply_address":"`+alias+`"`, "topic", "publish", team, "--message-file", "-", "--json"))
+	if got := peerRelay.receive(t, 1)[0].item; got.EventID != aliased || got.SourceSession != publisher {
+		t.Fatalf("c-reply (9): the peer got %+v; want the publication %s from %s, not from the alias", got, aliased, publisher)
 	}
 	conn := testnats.Connect(t, rig.url)
 	for _, tc := range []struct{ topic, reason string }{
