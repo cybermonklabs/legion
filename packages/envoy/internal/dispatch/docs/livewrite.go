@@ -85,6 +85,7 @@ type liveWriteOrigin struct {
 
 type publishedRendering struct {
 	forkReadMark
+	tree       *pmdoc.Node
 	rendered   *layoutRendering
 	forkVector crdt.StateVector
 }

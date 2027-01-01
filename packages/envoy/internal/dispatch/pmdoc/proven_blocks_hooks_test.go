@@ -138,6 +138,9 @@ func TestAnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 			doc.Children = slices.Insert(doc.Children, at, &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("line-break")}, Children: []*Node{{Type: "hardbreak"}}})
 		}}
 	}
+	moveDown := func(at int) editStep {
+		return editStep{change: func(doc *Node) { doc.Children[at], doc.Children[at+1] = doc.Children[at+1], doc.Children[at] }}
+	}
 	insertedEach := func(step int) (steps []editStep) {
 		for at := 39; at > 0; at -= step {
 			steps = append(steps, insert(at, "Added.\n"))
@@ -170,6 +173,7 @@ func TestAnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 		{"a word in a paragraph, then an item in a list", paragraphs(40) + items("-", 5) + paragraphs(5), []editStep{word(3), item(40)}, 0, true},
 		{"an item in each of two lists", items("-", 31) + long + items("-", 65) + "End.\n", []editStep{item(0), item(2)}, 1, true},
 		{"an item behind a paragraph of a line break", paragraphs(40) + items("-", 5) + paragraphs(5), []editStep{lineBreak(3), item(41)}, 1, false},
+		{"a paragraph moved behind a list whose marker it turns, and one added at the end", "- a\n\nBetween.\n\n- b\n\n" + paragraphs(20), []editStep{moveDown(1), insert(23, "Added.\n")}, 1, false},
 		{"an item beside one that has lost its second paragraph", "Before.\n\n- One.\n\n  Two.\n- Three.\n- Four.\n\n" + paragraphs(30), []editStep{cutSecondParagraph, item(1)}, 3, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -182,6 +186,44 @@ func TestAnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 
 			if len(read.whole) != test.whole || (len(read.parts) > 0) != test.byBlocks {
 				t.Errorf("the edit read whole documents of %v bytes and parts of %v, want %d documents, and parts: %t", read.whole, read.parts, test.whole, test.byBlocks)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it counts the read-backs of the whole process (CountReadBacksForTest, CountPartReadsForTest).
+func TestAnEditThatGoesOnReadsNoBlockOnceMore(t *testing.T) {
+	added := editStep{change: func(doc *Node) { doc.Children = slices.Insert(doc.Children, 20, parsedDoc(t, "Added.\n").Children...) }, judged: true}
+	deleted := editStep{change: func(doc *Node) { doc.Children = slices.Delete(doc.Children, 20, 21) }, judged: true}
+	looseItem := editStep{change: func(doc *Node) {
+		list := *doc.Children[1]
+		first := *list.Children[0]
+		first.Children = first.Children[:1]
+		list.Children = slices.Replace(slices.Clone(list.Children), 0, 1, &first)
+		doc.Children[1] = &list
+	}}
+	paragraphs := strings.Repeat("A paragraph that no operation names.\n\n", 40)
+	for _, test := range []struct {
+		name, before string
+		first, again []editStep
+	}{
+		{"one paragraph added and deleted over and over", paragraphs, nil, []editStep{added, deleted}},
+		{"paragraphs beside a list that reads back otherwise", "Before.\n\n- One.\n\n  Two.\n- Three.\n- Four.\n\n" + paragraphs, []editStep{looseItem}, []editStep{added}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			start, ok := readWhole(t, test.name, parsedDoc(t, test.before))
+			if !ok || !start.Layout.reading.Known() {
+				t.Fatal("the document does not read back as written")
+			}
+			partsOf := func(times int) int {
+				_, read := readByAnEdit(t, start, slices.Concat(test.first, slices.Repeat(test.again, times)), ReadBacksOf(start.Tree, start))
+				return len(read.parts)
+			}
+
+			once, fiveTimes := partsOf(1), partsOf(5)
+
+			if once == 0 || fiveTimes != once {
+				t.Errorf("the edit reads %d blocks' texts where it goes on once and %d where it goes on five times, want one number, and not 0", once, fiveTimes)
 			}
 		})
 	}
