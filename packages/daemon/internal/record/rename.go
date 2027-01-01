@@ -125,6 +125,9 @@ type RenameCollision struct {
 }
 
 func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to string) (RenameWrite, error) {
+	if err := NewStore().LockPullRequestLinkWrites(ctx, tx, issue, nil); err != nil {
+		return RenameWrite{}, err
+	}
 	written := RenameWrite{Rows: map[RenameTable]int{}}
 	tag, err := tx.Exec(ctx, `update issues set
 		repo = case when lower(repo) = lower($2) then $3 else repo end,
@@ -162,9 +165,11 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		}
 		written.Deleted = collisions
 	}
-	if _, err := tx.Exec(ctx, `delete from pull_request_links mine using pull_request_links other
-		where mine.issue = $1 and lower(mine.repo) = lower($2) and lower(other.repo) = lower($3) and other.number = mine.number`,
-		issue, from, to); err != nil {
+	if _, err := tx.Exec(ctx, `with released as (
+		delete from pull_request_links mine using pull_request_links other
+		where mine.issue = $1 and lower(mine.repo) = lower($2) and lower(other.repo) = lower($3) and other.number = mine.number
+		returning mine.repo, mine.number
+	) `+markReleasedLinks, issue, from, to); err != nil {
 		return RenameWrite{}, fmt.Errorf("delete the links of %s that %s holds twice: %w", issue, to, err)
 	}
 	tag, err = tx.Exec(ctx, "update pull_requests set repo = $3 where issue = $1 and lower(repo) = lower($2)", issue, from, to)
@@ -195,6 +200,16 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	}
 	written.Rows[RenameTableClearedPullRequests] = cleared
 
+	var movedLinks int
+	if err := tx.QueryRow(ctx, `with released as (
+		update pull_request_links set repo = $3 where issue = $1 and lower(repo) = lower($2)
+		returning $2::text as repo, number
+	), marked as (`+markReleasedLinks+`)
+	select count(*) from released`, issue, from, to).Scan(&movedLinks); err != nil {
+		return RenameWrite{}, fmt.Errorf("write %s over %s on the links of %s: %w", to, from, issue, err)
+	}
+	written.Rows[RenameTablePullRequestLinks] = movedLinks
+
 	for _, write := range []struct {
 		table RenameTable
 		sql   string
@@ -205,7 +220,6 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 			merge_repo = case when lower(merge_repo) = lower($2) then $3 else merge_repo end,
 			next_change_follows_repo = case when lower(next_change_follows_repo) = lower($2) then $3 else next_change_follows_repo end
 			where key = $1 and (lower(merge_repo) = lower($2) or lower(next_change_follows_repo) = lower($2))`},
-		{RenameTablePullRequestLinks, "update pull_request_links set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
 		{RenameTableReviewAssignments, "update review_assignments set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
 		{RenameTableFlowRuns, `update flow_runs set
 			delivery_repo=case when lower(delivery_repo)=lower($2) then $3 else delivery_repo end,

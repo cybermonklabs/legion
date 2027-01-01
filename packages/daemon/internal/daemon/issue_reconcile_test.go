@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -306,6 +307,50 @@ func newIssueReconcileRig(t *testing.T) *issueReconcileRig {
 		repositories: repos, defaultBranches: branches, dispatch: client, dispatchProject: "CAPTURE", bootID: "reconcile-boot",
 		log: logger, consumers: consumers, installs: &installations{}, issueReconcileWake: make(chan struct{}, 1),
 	}}
+}
+
+func (r *issueReconcileRig) useTaskIssueWorker(t *testing.T) {
+	t.Helper()
+	w := r.w
+	client := &droppingTaskDispatch{droppingDispatch: r.client}
+	w.dispatch = client
+	w.bootStore = openOutboxStore(t, w.pool)
+	life, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	w.life = life
+	w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+		return w.applyTaskSnapshot(ctx, snapshot, client, nil)
+	})
+	if err != nil {
+		t.Fatalf("open the task issue queue: %v", err)
+	}
+	queue.life, queue.lifecycleHandlers = life, w.handlers
+	w.taskIssues = queue
+	w.linkDebtWake = make(chan struct{}, 1)
+	w.engine.UseNativeLinks(workflow.NativeLinks{Owns: w.nativeLinkIssue, Owed: w.wakeLinkDebt})
+	w.admission.UseTaskReader(w.readAdmittedTask)
+	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)
+	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
+	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
+}
+
+func (r *issueReconcileRig) settleTaskAdmission(t *testing.T) {
+	t.Helper()
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+	for passes := 0; ; passes++ {
+		owed, paid, last := r.w.admission.OwedPasses()
+		if owed <= paid {
+			return
+		}
+		if passes == 3 {
+			t.Fatalf("task admission did not settle: owed %d, paid %d", owed, paid)
+		}
+		id := fmt.Sprintf("issue-reconcile-native:%d", owed)
+		if _, err := r.w.applyOwedAdmissionPass(ctx, id, intake.OwedPass{Since: last.Began}); err != nil {
+			t.Fatalf("settle task admission: %v", err)
+		}
+	}
 }
 
 func (r *issueReconcileRig) refresh(t *testing.T) (stop func()) {
@@ -1231,4 +1276,90 @@ func TestAPassStartsAfterTheKeyTheLastPassStoppedOn(t *testing.T) {
 	if !rig.w.owesIssueReconcile() {
 		t.Fatalf("the reconcile owes nothing after two passes, want %s still owed: its read never answers", reconcileRunning)
 	}
+}
+
+// TestARowsSummaryKeepsEachFieldTheListingCarries: the issue reconcile puts the summary of a row it
+// read (summaryOf) in place of the listing's summary of the issue, so that summary keeps each field
+// the listing carries. A cancelled close lost here closes a cancelled child as done (dispatchIssue's
+// cancelled test) instead of leaving it to its parent.
+func TestARowsSummaryKeepsEachFieldTheListingCarries(t *testing.T) {
+	t.Parallel()
+	var row dispatch.Issue
+	rowValue := reflect.ValueOf(&row).Elem()
+	summaryType := reflect.TypeFor[dispatch.IssueSummary]()
+	var shared []string
+	for i := range summaryType.NumField() {
+		field := summaryType.Field(i)
+		rowField := rowValue.FieldByName(field.Name)
+		if !rowField.IsValid() || rowField.Type() != field.Type {
+			continue
+		}
+		shared = append(shared, field.Name)
+		rowField.Set(nonZeroOf(t, field.Type, i))
+	}
+	if !slices.Contains(shared, "CancelledCloseSeq") || len(shared) < 10 {
+		t.Fatalf("premise: the fields IssueSummary shares with Issue are %v, want CancelledCloseSeq among at least 10 of them", shared)
+	}
+	summary := reflect.ValueOf(summaryOf(row))
+	for _, name := range shared {
+		if got, want := summary.FieldByName(name).Interface(), rowValue.FieldByName(name).Interface(); !reflect.DeepEqual(got, want) {
+			t.Errorf("summaryOf(row).%s = %#v, want the row's %#v", name, got, want)
+		}
+	}
+}
+
+func nonZeroOf(t *testing.T, typ reflect.Type, n int) reflect.Value {
+	t.Helper()
+	value := reflect.New(typ).Elem()
+	switch typ.Kind() {
+	case reflect.String:
+		value.SetString("value-" + strconv.Itoa(n))
+	case reflect.Int, reflect.Int64:
+		value.SetInt(int64(100 + n))
+	case reflect.Bool:
+		value.SetBool(true)
+	case reflect.Pointer:
+		pointed := reflect.New(typ.Elem())
+		if typ.Elem().Kind() != reflect.Struct {
+			pointed.Elem().Set(nonZeroOf(t, typ.Elem(), n))
+		}
+		value.Set(pointed)
+	case reflect.Slice:
+		value.Set(reflect.MakeSlice(typ, 1, 1))
+		value.Index(0).Set(nonZeroOf(t, typ.Elem(), n))
+	case reflect.Struct:
+		if typ != reflect.TypeFor[time.Time]() {
+			t.Fatalf("the test makes no non-zero value of %s", typ)
+		}
+		value.Set(reflect.ValueOf(time.Unix(int64(1_000_000+n), 0).UTC()))
+	default:
+		t.Fatalf("the test makes no non-zero value of %s", typ)
+	}
+	return value
+}
+
+func TestTheListingAdmitsANewRootWithALinkToItsRenamedRepository(t *testing.T) {
+	rig := newIssueReconcileRig(t)
+	const oldRepo, newRepo = "acme/widgets-legacy", "acme/widgets"
+	renames := ghrepo.MustRenames(ghrepo.MustRename(oldRepo, newRepo))
+	w := rig.w
+	w.repositories = newRepositories("CAPTURE", renames)
+	w.repositories.fillRead(ghbranch.Repository{Name: ghrepo.MustParse(newRepo), DefaultBranch: "main"})
+	w.engine = workflow.New(w.records, workflow.Config{Project: "CAPTURE", Repositories: w,
+		Steps: config.DesignGateRootIssues.Steps(), RepositoryRenames: renames}, w.log, workflowtest.Core)
+	w.admission = admit.New(w.records, w.engine, 1, "CAPTURE", w.log)
+	rig.useTaskIssueWorker(t)
+	unrecordedRoot(t, rig)
+	const key = reconcileUnrecorded
+	rig.client.move(t, key, "status", func(issue *dispatch.IssueSummary) {
+		issue.Status, issue.ResolvedRepo = "todo", oldRepo
+	})
+	latest := rig.client.linkPullRequest(t, key, aloneLinkURL)
+	if err := w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
+		t.Fatalf("boot admission: %v", err)
+	}
+	if got := readIssue(t, w.pool, key); got == nil || got.GitHubRepo != newRepo || got.LastDispatchSeq != latest.Seq {
+		t.Fatalf("boot left %s at %+v, want a root on %s at revision %d with its link", key, got, newRepo, latest.Seq)
+	}
+	linked(t, rig, key, "boot admission with a known repository rename", linkedPull{Repo: newRepo, Number: 8})
 }

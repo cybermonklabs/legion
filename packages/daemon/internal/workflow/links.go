@@ -24,21 +24,20 @@ func sameLink(link record.PullRequestLink) func(record.PullRequestLink) bool {
 	}
 }
 
+func (e *Engine) takeLinksAt(ctx context.Context, tx pgx.Tx, issue record.Issue, seq int64, links []intake.PullRequestLink) (bool, error) {
+	claimed, err := e.store.ClaimLinksSeq(ctx, tx, issue.Key, seq)
+	if err != nil || !claimed {
+		return false, err
+	}
+	return e.takeLinks(ctx, tx, issue, links)
+}
+
 func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, links []intake.PullRequestLink) (bool, error) {
 	before, err := e.store.PullRequestLinksOf(ctx, tx, issue.Key)
 	if err != nil {
 		return false, err
 	}
-	given := make([]record.PullRequestLink, 0, len(links))
-	for _, link := range links {
-		written := record.PullRequestLink{Issue: issue.Key, Repo: link.Repo, Number: link.Number}
-		if own := e.issueNameOf(issue, link.Repo); own != "" {
-			written.Repo = own
-		}
-		if !slices.ContainsFunc(given, sameLink(written)) {
-			given = append(given, written)
-		}
-	}
+	given := e.issueLinks(issue, links)
 	var removed, added, moved []record.PullRequestLink
 	for _, link := range before {
 		if !slices.ContainsFunc(given, sameLink(link)) {
@@ -58,13 +57,11 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 			moved = append(moved, *held)
 		}
 	}
-	if len(removed) > 0 || len(added) > 0 {
-		if err := e.store.ReplacePullRequestLinks(ctx, tx, issue.Key, given); err != nil {
-			return false, err
-		}
-	}
 	if len(removed) == 0 && len(added) == 0 {
 		return false, nil
+	}
+	if err := e.store.ReplacePullRequestLinks(ctx, tx, issue.Key, given); err != nil {
+		return false, err
 	}
 	for _, link := range removed {
 		if err := e.linkRemoved(ctx, tx, issue, link); err != nil {
@@ -91,6 +88,20 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 		}
 	}
 	return false, nil
+}
+
+func (e *Engine) issueLinks(issue record.Issue, links []intake.PullRequestLink) []record.PullRequestLink {
+	given := make([]record.PullRequestLink, 0, len(links))
+	for _, link := range links {
+		written := record.PullRequestLink{Issue: issue.Key, Repo: link.Repo, Number: link.Number}
+		if own := e.issueNameOf(issue, link.Repo); own != "" {
+			written.Repo = own
+		}
+		if !slices.ContainsFunc(given, sameLink(written)) {
+			given = append(given, written)
+		}
+	}
+	return given
 }
 
 func linkedRow(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {

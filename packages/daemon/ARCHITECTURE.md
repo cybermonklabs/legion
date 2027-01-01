@@ -236,8 +236,23 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
 
-- When reconciliation records a changed open status for an existing native workflow, the current Dispatch read advances its lifecycle revision only through a complete event range whose changes the read applies.
-  The issue worker applies events with separate workflow effects.
+- The native issue worker writes pull-request associations only from the issue's own current Dispatch row.
+  The workflow engine leaves link-bearing facts to that writer and records the highest revision the writer still needs to read.
+  A link notice records that debt before acknowledgment.
+  An admission pass takes no issue row lock for links.
+  The caller records debt for its detail and listing reads after admission commits.
+  The link writer claims a revision only if it covers both the recorded links and all known debt.
+  A read takes a ticket from the `outbox.id` sequence before the Dispatch call, with no transaction held open.
+  Every association writer takes the pull-request number locks before it changes links, including links stored under the other name of a renamed repository.
+  It records frees in the same transaction, with a value from the same sequence.
+  The link writer leaves links held by another issue in place and rolls back any attempted association whose free is newer than the read's ticket.
+  The free-order guarantee applies to daemons that record frees.
+  During a rolling upgrade, a gap pass repairs stale links left by an older daemon sharing the database.
+
+- When reconciliation records a changed open status for an existing native workflow, it checks every revision between the record and the current Dispatch read.
+  A link event is covered once the issue's own-row link write records its revision.
+  If links are the only effects still owed, the normal status retry advances the revision after that write commits.
+  The issue worker applies events with other workflow effects.
 
 - A write of an issue stores its whole row, so a writer that holds an older copy would undo what another writer committed meanwhile.
   The row counts its writes (`issues.row_version`), and a whole write from a copy that is older than another transaction's write is refused (`treelock.CheckIssueCopy`).
