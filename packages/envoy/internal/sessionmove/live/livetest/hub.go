@@ -142,7 +142,7 @@ const administrator = "admin"
 // Open reaches the server at url as its administrator, for Session.
 func Open(t testing.TB, url string) *Hub {
 	t.Helper()
-	admin, err := nats.Connect(url, nats.UserInfo(administrator, administrator))
+	admin, err := nats.Connect(url, nats.UserInfo(administrator, administrator), nats.Timeout(10*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
