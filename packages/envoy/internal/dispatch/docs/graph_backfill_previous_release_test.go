@@ -135,29 +135,6 @@ func TestAHigherRulesPassListsAndClearsALowerRulesMark(t *testing.T) {
 	}
 }
 
-func restateAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, document string) int {
-	t.Helper()
-	ctx := context.Background()
-	markdown, blocks, err := service.TextWithBlocks(ctx, document)
-	if err != nil {
-		t.Fatalf("read %s: %v", document, err)
-	}
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	version, versionAt, event := settleVersionAsThePreviousRelease(t, tx, document, markdown)
-	indexVersionAsThePreviousRelease(t, tx, document, version, versionAt, event, markdown, blocks, nil, nil)
-	if _, err := tx.Exec(ctx, `delete from refs_grammar_owed where kind = 'artifact' and id = $1::uuid`, document); err != nil {
-		t.Fatalf("settle the re-index queue's row of %s as the previous release's version write does: %v", document, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	return version
-}
-
 func markableDocument(t *testing.T, database *store.Store, slug string) string {
 	t.Helper()
 	ctx := context.Background()
