@@ -613,41 +613,60 @@ func ReleaseUnfinishedEnds(ctx context.Context, q store.Queryer, id string) (boo
 	return ends, err
 }
 
-// ReleaseInstance releases only this instance's leases. A crash while working on
-// one run counts against that run. On its third such crash the run ends instead.
+// ReleaseInstance gives back the runs this instance holds, and answers how many and whether it
+// held one alone. A run whose lease is live goes back to the queue with nothing counted against
+// it, so a deploy costs a run none of its tries. A run whose lease has ended, as a step that gave
+// up its lease leaves it, stays for Claim, which counts that stop of its work as it counts any
+// lease that ran out. A crash while working on one run alone counts against that run. On its
+// third such crash the run ends instead.
 func ReleaseInstance(ctx context.Context, pool *store.Pool, instance string, crashed bool) (int, bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return 0, false, err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `select id::text from going_runs
+	type heldRun struct {
+		id    string
+		ended bool
+	}
+	rows, err := tx.Query(ctx, `select id::text, coalesce(lease_ends_at <= statement_timestamp(), false) from going_runs
 		where lease_owner = $1 and state = 'working' order by id for no key update`, instance)
 	if err != nil {
 		return 0, false, err
 	}
-	runs, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || len(runs) == 0 {
+	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (heldRun, error) {
+		var run heldRun
+		err := row.Scan(&run.id, &run.ended)
+		return run, err
+	})
+	if err != nil || len(held) == 0 {
 		return 0, false, err
 	}
-	alone := len(runs) == 1
+	alone := len(held) == 1
 	if alone && crashed {
 		var kills int
-		if err := tx.QueryRow(ctx, `update going_runs set kills = kills + 1 where id = $1::uuid returning kills`, runs[0]).Scan(&kills); err != nil {
+		if err := tx.QueryRow(ctx, `update going_runs set kills = kills + 1 where id = $1::uuid returning kills`, held[0].id).Scan(&kills); err != nil {
 			return 0, alone, err
 		}
 		if kills >= stopsToEnd {
-			reason, err := withUnmadeChanges(ctx, tx, runs[0], killedAlone)
+			reason, err := withUnmadeChanges(ctx, tx, held[0].id, killedAlone)
 			if err != nil {
 				return 0, alone, err
 			}
-			return 1, alone, commitEnd(ctx, tx, runs[0], End{State: "failed", Reason: reason})
+			return 1, alone, commitEnd(ctx, tx, held[0].id, End{State: "failed", Reason: reason})
+		}
+		held[0].ended = false
+	}
+	var live []string
+	for _, run := range held {
+		if !run.ended {
+			live = append(live, run.id)
 		}
 	}
-	if err := requeueRuns(ctx, tx, runs); err != nil {
+	if err := requeueRuns(ctx, tx, live); err != nil {
 		return 0, alone, err
 	}
-	return len(runs), alone, tx.Commit(ctx)
+	return len(held), alone, tx.Commit(ctx)
 }
 
 func requeueRuns(ctx context.Context, tx pgx.Tx, runs []string) error {
