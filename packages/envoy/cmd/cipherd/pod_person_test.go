@@ -2200,7 +2200,14 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 	keptReplaced := opened(fresh, "/v1/replaced-before-pod-token-expiry")
 	keptDeleting := opened(fresh, "/v1/deleting-before-pod-token-expiry")
 	keptUnrostered := opened(fresh, "/v1/unrostered-before-pod-token-expiry")
-	legacy := opened(ordinaryGrant, "/v1/legacy-before-pod-token-expiry")
+	// The legacy enrollment holds the managed Pod's UID, and the worker protects Pods, so its
+	// delivery without the Pod's token is refused: without the token the broker cannot read that
+	// the Pod is not one only a managed enrollment receives for (Persons.LegacyDeliveryNeedsProof).
+	beforeMints, beforeOrigin = mints(), len(upstream.Requests())
+	refusedCONNECT(ordinaryGrant, "", http.StatusForbidden, "MANAGED_POD_PROOF_REQUIRED")
+	if mints() != beforeMints || len(upstream.Requests()) != beforeOrigin {
+		t.Fatal("the tokenless legacy grant of a protected Pod minted or reached the origin")
+	}
 	outage := proxyClient(fresh, b.expiringToken(replacement.podUID, expires.Add(time.Second)))
 	if !forwarded(outage, "/v1/outage-before-pod-token-expiry", false) {
 		t.FailNow()
@@ -2223,7 +2230,6 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 
 	time.Sleep(time.Until(expires.Add(2 * time.Second)))
 	forwarded(kept, "/v1/kept-after-pod-token-expiry", true)
-	refused(legacy, "/v1/legacy-after-pod-token-expiry", http.StatusProxyAuthRequired, "GRANT_NOT_LIVE")
 	time.Sleep(time.Until(outageJoined.Add(10 * time.Second)))
 	unreadable := replacement
 	unreadable.workspace = unreadableDirectory
