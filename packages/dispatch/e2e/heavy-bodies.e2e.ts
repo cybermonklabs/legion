@@ -93,64 +93,6 @@ function batchesOfTheFill(page: Page): Promise<readonly number[]> {
   return page.evaluate(() => window.__heavyBodiesBatches ?? []);
 }
 
-async function probeThePlace(page: Page): Promise<void> {
-  await page.addInitScript((filling) => {
-    const log: unknown[] = [];
-    (window as unknown as { __placeLog: unknown[] }).__placeLog = log;
-    const turns = () => document.querySelectorAll('[data-turn^="comment:"]');
-    const at = () => turns()[turns().length - 1]?.getBoundingClientRect().top;
-    const items = () => turns()[0]?.querySelectorAll("[data-reply] li").length ?? 0;
-    const t = () => Math.round(performance.now());
-    const real = window.scrollBy.bind(window);
-    window.scrollBy = ((x: number, y: number) => {
-      const before = window.scrollY;
-      const from = at();
-      real(x, y);
-      const stack = (new Error("x").stack ?? "").split("\n").slice(1, 5).map((l) => l.trim().slice(-60));
-      log.push(["by", t(), y, window.scrollY - before, from, at(), items(), log.length < 40 ? stack : ""]);
-    }) as typeof window.scrollBy;
-    window.addEventListener(
-      "scroll",
-      (event) => {
-        log.push(["scroll", t(), event.target === document, window.scrollY, at(), items()]);
-      },
-      true
-    );
-    let last = "";
-    const frame = () => {
-      const now = JSON.stringify([window.scrollY, at(), items()]);
-      if (now !== last) {
-        last = now;
-        const card = turns()[0];
-        const li = card?.querySelectorAll("[data-reply] li");
-        log.push([
-          "frame",
-          t(),
-          ...JSON.parse(now),
-          card?.getBoundingClientRect().height,
-          li !== undefined && li.length > 3
-            ? li[2].getBoundingClientRect().top - li[1].getBoundingClientRect().top
-            : 0,
-          document.querySelector(filling) !== null,
-          getComputedStyle(document.documentElement).overflowAnchor,
-          document.activeElement?.textContent?.slice(0, 20),
-          document.documentElement.scrollHeight,
-        ]);
-      }
-      requestAnimationFrame(frame);
-    };
-    requestAnimationFrame(frame);
-  }, fillingBody);
-}
-
-async function printThePlace(page: Page, name: string): Promise<void> {
-  await page.waitForTimeout(300);
-  const log = await page.evaluate(
-    () => (window as unknown as { __placeLog: unknown[] }).__placeLog
-  );
-  for (const line of log.slice(-220)) console.log(`PLACE ${name} ${JSON.stringify(line)}`);
-}
-
 async function expectTheBodyFilledAcrossTasks(page: Page): Promise<void> {
   const batches = await batchesOfTheFill(page);
   test.info().annotations.push({
@@ -449,7 +391,6 @@ test("a long message arriving above the reader keeps the turn they are reading w
   try {
     const page = await alice.newPage();
     await watchTheFill(page);
-    await probeThePlace(page);
     const { cards, issue, newest } = await aConversationTheReaderHasRead(
       page,
       "A late fill above the reader"
@@ -470,7 +411,6 @@ test("a long message arriving above the reader keeps the turn they are reading w
     await expect(markdownBody(longReply).locator("li")).toHaveCount(8_000);
     await expectSettled(longReply);
     await expectTheBodyFilledAcrossTasks(page);
-    await printThePlace(page, `still ${test.info().project.name} ${before}`);
 
     const after = (await reading.boundingBox())?.y;
     expect(after, "the turn the reader is on is still on screen").not.toBeUndefined();
@@ -517,7 +457,6 @@ test("a reader who scrolls while a long body above them fills keeps where they s
   try {
     const page = await alice.newPage();
     await watchTheFill(page);
-    await probeThePlace(page);
     const { cards, issue, newest } = await aConversationTheReaderHasRead(
       page,
       "A reader scrolling through a late fill"
@@ -539,7 +478,6 @@ test("a reader who scrolls while a long body above them fills keeps where they s
     await expect(markdownBody(longReply).locator("li")).toHaveCount(8_000);
     await expectSettled(longReply);
     await expectTheBodyFilledAcrossTasks(page);
-    await printThePlace(page, `scrolls ${test.info().project.name} ${before}`);
 
     const scrolled = await page.evaluate(() => window.__heavyBodiesReaderScrolled ?? 0);
     expect(
