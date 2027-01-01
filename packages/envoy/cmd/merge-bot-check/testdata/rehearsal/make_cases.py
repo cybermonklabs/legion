@@ -28,6 +28,11 @@ UNTESTED = "dispatch: merge bot: a merge gave an untested tree"
 LEAVES = "dispatch: merge bot: a member leaves its landing"
 STARTING = "dispatch: starting"
 PROFILE = "dispatch: merge bot profile served"
+WINDOW_ON = "dispatch: merge window on"
+SHUTDOWN = "dispatch: shutting down"
+LEASE_RAN = "dispatch duty: leased pass ran"
+LEASE_SKIPPED = "dispatch duty: leased pass skipped"
+LEASE_CUT = "dispatch duty: leased pass cut short by shutdown; its period is left unserved"
 REFUSAL = ('status 405: {"message":"Pull Request is not mergeable","documentation_url":'
            '"https://docs.github.com/rest/pulls/pulls#merge-a-pull-request","status":"405"}')
 REFUSAL_409 = ('status 409: {"message":"Head branch was modified. Review and try the merge again.","documentation_url":'
@@ -60,6 +65,10 @@ def seconds_before(hms, n):
     h, m, sec = (int(x) for x in hms.split(":"))
     t = h * 3600 + m * 60 + sec - n
     return "%02d:%02d:%02d" % (t // 3600, t // 60 % 60, t % 60)
+
+
+def seconds_after(hms, n):
+    return seconds_before(hms, -n)
 
 
 def blob(path, variant=""):
@@ -146,12 +155,21 @@ def render(**v):
     since = v.get("since", SINCE)
     until = v.get("until", UNTIL)
     refusal = REFUSAL
-    # The bot's restart: its new pod starts, and serves the merge bot's profile for the repository.
-    restart_at, served_at = ("10:09:00", "10:09:20") if v.get("restart_after_staging_ended") else (
-        "10:07:00", "10:08:26" if v.get("restart_served_after_merges") else "10:07:20")
+    # The bot's restart, a rolling one: the old pods run the merge window's passes until each shuts
+    # down, and the new pods start, serve the merge bot's profile and start the merge window for the
+    # repository. A container that restarts keeps its pod.
+    shift = 120 if v.get("restart_after_staging_ended") else 0
+
+    def rt(hms):
+        return seconds_after(hms, shift)
+    old_pods = ("dispatch-0", "dispatch-2")
+    new_pods = old_pods if v.get("restart_container_restarted") else ("dispatch-1", "dispatch-3")
+    restart_at = rt("10:07:00")
 
     main0 = w.commit("main0", {"README.md": [FILE, blob("README.md")]}, None, "initial")
     tip = [main0]
+    # Merge commits GitHub made off the default branch.
+    off_main = []
     # Files a member's change holds besides change/<n>.txt: its staging commits and merges hold them.
     # A path set to None is one the change removes.
     extra_of = {}
@@ -199,13 +217,13 @@ def render(**v):
 
     def run(run_id, commit, attempts, head_sha=None):
         # attempts: list of (started, updated, conclusion). Each attempt runs one job, test, which
-        # ends 10 seconds before GitHub's last update of the attempt.
+        # starts 5 seconds after the attempt and ends 10 seconds before GitHub's last update of it.
         rows = []
         for i, (started, updated, conclusion) in enumerate(attempts, 1):
             rows.append({"id": run_id, "run_attempt": i, "head_sha": head_sha or commit, "head_branch": "automation/merge-bot/x/1",
                          "event": "push", "status": "completed", "conclusion": conclusion,
                          "created_at": at(attempts[0][0]), "run_started_at": at(started), "updated_at": at(updated)})
-            jobs[(run_id, i)] = [job(run_id * 10 + i, "test", i, conclusion, started[:6] + "40", seconds_before(updated, 10))]
+            jobs[(run_id, i)] = [job(run_id * 10 + i, "test", i, conclusion, seconds_after(started, 5), seconds_before(updated, 10))]
         runs[run_id] = rows
 
     def job(job_id, name, attempt, conclusion, started, completed):
@@ -226,11 +244,11 @@ def render(**v):
             "refused_at": at(refused_at) if refused_at else None, "failure_posted_at": at(failure_at) if failure_at else None,
         })
 
-    def pull(n, h=None, base="main", merged=None, commit=None):
+    def pull(n, h=None, base="main", merged=None, commit=None, no_commit=False):
         pulls[n] = {"number": n, "state": "closed" if merged else "open", "merged": bool(merged),
                     "head": {"sha": h or head(n), "ref": ref(n)}, "base": {"ref": base},
                     "merged_at": at(merged) if merged else None,
-                    "merge_commit_sha": commit or sha("test merge %d" % n), "user": {"login": "sjawhar-agent[bot]"}}
+                    "merge_commit_sha": None if no_commit else commit or sha("test merge %d" % n), "user": {"login": "sjawhar-agent[bot]"}}
 
     def group(name, base, members, pass_at, day=DAY):
         groups[day].append({"id": uid("group " + name), "pass_at": day + "T" + pass_at + "Z", "judgement": len(groups[day]) + 1, "base_sha": base,
@@ -238,8 +256,8 @@ def render(**v):
                             "size": 3, "left_out": [], "mode": "land", "waits": None})
 
     def line(time, severity, message, container="envoy-dispatch", **fields):
-        # The bot's single pod before the restart, and its new pod after it.
-        pod = fields.pop("pod", "dispatch-1" if time >= restart_at else "dispatch-0")
+        # The bot's first old pod before the restart, and its first new pod after it.
+        pod = fields.pop("pod", new_pods[0] if time >= restart_at else old_pods[0])
         payload = {"message": message}
         payload.update(fields)
         log.append({"logName": "projects/%s/logs/stdout" % PROJECT, "timestamp": at(time), "severity": severity,
@@ -281,7 +299,8 @@ def render(**v):
     s1_left = []
     if v.get("missing_land"):
         s1_left = [departure("s1", 103, head(103), "not_ready", 9001, "the pull request is a draft", "10:06:50")]
-    s1 = staging("s1", "g1", main0, g1, "10:02:00", push(9001, "10:02:05", "10:02:10"), ended="10:08:30", left=s1_left)
+    s1 = staging("s1", "g1", main0, g1, "10:02:00", push(9001, "10:02:05", "10:02:10"),
+                 ended=None if v.get("restart_refusal_after_window") else "10:08:30", left=s1_left)
     run(9001, s1["sha"], [("10:02:20", "10:06:00", "success")])
     m101 = merge(101)
     row(1, s1, 101, head(101), m101, "10:06:30", "10:06:31", "10:06:35", "10:06:34", main_before=main0)
@@ -289,12 +308,41 @@ def render(**v):
         # After the restart the bot finds #101's merge done again: the same merge, confirmed twice.
         row(32, s1, 101, head(101), m101, "10:08:26", "10:08:27", "10:08:29", "10:06:34", action="found_done", main_before=m101)
     pull(101, merged="10:06:34", commit=m101)
-    if not v.get("missing_restart"):
-        line(restart_at, "INFO", STARTING, processor="unknown", pod="dispatch-1",
-             container="dispatch-migrate" if v.get("restart_other_container") else "envoy-dispatch")
-        if not v.get("restart_start_not_completed"):
-            line(served_at, "INFO", PROFILE, repository="cybermonklabs/other-repository" if v.get("restart_profile_other_repo") else REPO,
-                 profile="merge-bot-land", pod="dispatch-1")
+
+    # The merge window's passes of each pod, and the restart.
+    def lease(time, pod, message=LEASE_RAN):
+        line(time, "INFO", message, pod=pod, lease="merge-window")
+    lease("10:05:00", old_pods[0])
+    lease("10:05:30", old_pods[1], LEASE_SKIPPED)
+    lease("10:06:40", old_pods[0])
+    lease("10:06:45", old_pods[1], LEASE_SKIPPED)
+    if v.get("missing_restart"):
+        # No restart: the old pods run on.
+        for pod in old_pods:
+            lease("10:08:40", pod)
+            lease("11:50:00", pod)
+    else:
+        if not v.get("restart_container_restarted"):
+            line(rt("10:06:55"), "INFO", SHUTDOWN, pod=old_pods[0])
+        lease(rt("10:06:56"), old_pods[0], LEASE_CUT)
+        if v.get("restart_replica_ran_on"):
+            # The second old pod never stops, and runs the merge window's passes on.
+            lease("10:08:40", old_pods[1])
+            lease("11:50:00", old_pods[1])
+        elif not (v.get("restart_old_pod_silent") or v.get("restart_container_restarted")):
+            line(rt("10:07:30"), "INFO", SHUTDOWN, pod=old_pods[1])
+        for i, (pod, start) in enumerate(zip(new_pods, (restart_at, rt("10:07:25")))):
+            line(start, "INFO", STARTING, processor="unknown", pod=pod,
+                 container="dispatch-migrate" if v.get("restart_other_container") and i == 0 else "envoy-dispatch")
+            if not v.get("restart_start_not_completed"):
+                served = seconds_after("10:08:26", 2 * i) if v.get("restart_served_after_merges") else seconds_after(start, 20)
+                other = v.get("restart_profile_other_repo")
+                line(served, "INFO", PROFILE, repository="cybermonklabs/other-repository" if other else REPO, profile="merge-bot-land", pod=pod)
+                if not v.get("restart_bot_not_started"):
+                    on = "cybermonklabs/other-repository" if other or v.get("restart_window_on_other_repo") else REPO
+                    line(seconds_after(served, 1), "INFO", WINDOW_ON, repositories=[on], merge_bot_modes={on: "land"}, pod=pod)
+            lease(seconds_after(start, 50), pod)
+            lease("11:50:00", pod)
     before = tip[0]
     m102 = merge(102, extra={"stray.txt": [FILE, blob("stray.txt")]} if v.get("tree_differs") else None)
     row(2, s1, 102, head(102), "" if v.get("tree_empty_commit") else m102, "10:08:00", "10:08:01", "10:08:05", "10:08:04", main_before=before)
@@ -321,11 +369,19 @@ def render(**v):
             # After the restart the bot calls GitHub again for #103, which merged before it: GitHub refuses.
             row(31, s1, 103, head(103), "", "10:08:26", "10:08:27", action="failure_posted", refused_kind="github_refused",
                 refused_reason=REFUSAL_409, refused_at="10:08:28", failure_at="10:08:29", main_before=m103)
+        if v.get("restart_refusal_after_window"):
+            # A call for #103 refused after the window, long after it merged.
+            row(34, s1, 103, head(103), "", "12:05:00", "12:05:01", action="failure_posted", refused_kind="github_refused",
+                refused_reason=REFUSAL_409, refused_at="12:05:02", failure_at="12:05:03", main_before=m103)
         if v.get("restart_github_not_merged"):
             pull(103, h=h103)
         else:
             pull(103, h=h103, merged="10:08:24", commit=m103)
     pull(104)
+    if v.get("staging_unlisted"):
+        # A row of a staging that Dispatch's staging routes do not list in the window: it started
+        # before the day before the window, and has not ended.
+        row(60, {"id": uid("s6")}, 104, head(104), "", "11:40:00", None, action="failure_posted", failure_at="11:40:05")
 
     # Group 4: one member whose first merge call GitHub refuses with 405.
     g4 = [(401, head(401))]
@@ -342,7 +398,7 @@ def render(**v):
         row(4, s4, 401, head(401), "", "10:24:30", "10:25:30", action="failure_posted", refused_kind="github_refused",
             refused_reason=refusal, refused_at=None if v.get("no_refusal_time") else "10:25:31", failure_at="10:25:32", main_before=before)
         line("10:25:31", "WARNING", "dispatch: merge bot: GitHub refused a merge call", repo=REPO, staging=s4["id"], number=401, refusals=1, reason=refusal)
-        m401 = merge(401)
+        m401 = merge(401, extra={"stray.txt": [FILE, blob("stray.txt")]} if v.get("merged_outside_stray") else None)
         if v.get("third_call"):
             row(5, s4, 401, head(401), "", "10:26:31", "10:26:32", action="failure_posted", refused_kind="github_refused",
                 refused_reason=refusal, refused_at="10:26:33", failure_at="10:26:34", main_before=before)
@@ -351,6 +407,10 @@ def render(**v):
         elif v.get("second_call_too_soon"):
             row(5, s4, 401, head(401), m401, "10:25:59", "10:26:00", "10:26:12", "10:26:10", main_before=before)
             pull(401, merged="10:26:10", commit=m401)
+        elif v.get("second_call_intent_only"):
+            # After the 405, an intent that the bot revoked before its status post: it sent no call.
+            row(5, s4, 401, head(401), "", "10:26:31", None, action="failure_posted", failure_at="10:26:40", main_before=before)
+            pull(401)
         elif v.get("second_call_unknown_send"):
             # A post that the bot revoked with no answer: a call with no answer, or no call at all.
             row(5, s4, 401, head(401), "", "10:26:31", "10:26:32", action="failure_posted", failure_at="10:27:00", main_before=before)
@@ -408,13 +468,19 @@ def render(**v):
         attempts.append(("10:48:05", "10:48:25", "failure"))
     s2a = staging("s2a", "g2", base2, g2, "10:40:00", push(9201, "10:40:05", "10:40:10"), verdict="splits", ended="10:48:30")
     run(9201, s2a["sha"], attempts)
+    if v.get("planted_inherited"):
+        # #202's head is stacked on #201's, so it holds the planted file too: its staging commit adds nothing.
+        head_files[head(202)] = apply(head_files[head(202)], {PLANTED: [FILE, blob(PLANTED)]})
     first_test = "success" if v.get("second_run_first_passed") else "failure"
     jobs[(9201, 1)] = [job(92011, "test", 1, first_test, "10:40:30", "10:43:50"), job(92012, "lint", 1, "success", "10:40:30", "10:41:30")]
+    if v.get("second_run_job_names_repeat"):
+        # Two jobs of attempt 1 named test failed.
+        jobs[(9201, 1)].append(job(92014, "test", 1, "failure", "10:40:30", "10:43:55"))
     if len(attempts) > 1:
         started, updated = attempts[1][0], attempts[1][1]
         ended = "10:48:10" if v.get("second_run_updated_after_split") else seconds_before(updated, 10)
-        conclusion = "skipped" if v.get("second_run_job_skipped") else "failure"
-        rerun = [job(92013, "test", 2, conclusion, started[:6] + "40", ended)]
+        conclusion = "skipped" if v.get("second_run_job_skipped") else (None if v.get("second_run_rerun_no_conclusion") else "failure")
+        rerun = [job(92013, "test", 2, conclusion, seconds_after(started, 5), ended)]
         if v.get("second_run_job_not_rerun"):
             rerun = [job(92011, "test", 1, first_test, "10:40:30", "10:43:50")]
         jobs[(9201, 2)] = rerun + [job(92012, "lint", 1, "success", "10:40:30", "10:41:30")]
@@ -424,14 +490,17 @@ def render(**v):
         run(9211, s2r["sha"], [("10:44:50", "10:48:00", "failure")])
         split_of = "s2r"
     h201_left = head(201, "-other") if v.get("planted_other_head") else head(201)
-    on_pull = v.get("planted_reason_on_pull") or v.get("planted_reason_on_pull_and_issue")
+    on_pull = v.get("planted_reason_on_pull") or v.get("planted_reason_on_pull_and_issue") or v.get("planted_pull_comments_repeat")
     left201 = [departure("s2b", 201, h201_left, "failed_alone", 9202, "//tests:planted (fail-on-test-branch is present)", "10:57:31",
-                         tell=not (v.get("planted_no_reason") or v.get("planted_reason_on_pull")),
+                         tell=not (v.get("planted_no_reason") or v.get("planted_reason_on_pull") or v.get("planted_pull_comments_repeat")),
                          reason_text="" if v.get("planted_empty_reason") else None)]
     if on_pull:
         # The departure's reason, in a comment on #201's pull request.
         pull_comments[201] = [{"id": 7001201, "user": {"login": "merge-bot[bot]", "type": "Bot"}, "body": told_body[0],
                                "created_at": at("10:57:32"), "updated_at": at("10:57:32"), "author_association": "NONE"}]
+        if v.get("planted_pull_comments_repeat"):
+            # The pages hold the pull request's comment twice.
+            pull_comments[201] = pull_comments[201] * 2
     if v.get("planted_comment_missing"):
         comments[issue(201)] = [c for c in comments[issue(201)] if c["author"]["kind"] != "system"]
     if v.get("planted_two_comments"):
@@ -449,9 +518,12 @@ def render(**v):
     rerun_early = v.get("others_rerun_before_split")
     s2c = staging("s2c", "g2", base2, others, "10:45:00" if rerun_early else "10:57:40",
                   push(9203, "10:45:05" if rerun_early else "10:57:45", "10:45:10" if rerun_early else "10:57:50"), ended="11:02:40", half_of=split_of)
-    run(9203, s2c["sha"], [("10:45:20", "10:47:40", "success") if rerun_early else
-                           ("10:57:55", "11:03:00" if v.get("survivors_run_updated_after_merge") else "11:01:40", "success")],
-        head_sha=sha("another commit") if v.get("survivors_run_other_commit") else None)
+    attempts203 = [("10:45:20", "10:47:40", "success") if rerun_early else
+                   ("10:57:55", "11:03:00" if v.get("survivors_run_updated_after_merge") else "11:01:40", "success")]
+    if v.get("survivors_rerun_after_merge"):
+        # Someone ran the passed run again after the merges, and it passed again.
+        attempts203.append(("11:10:00", "11:14:00", "success"))
+    run(9203, s2c["sha"], attempts203, head_sha=sha("another commit") if v.get("survivors_run_other_commit") else None)
     if v.get("survivors_run_updated_after_merge"):
         # GitHub updated the run after the merge; its job ended before it.
         jobs[(9203, 1)] = [job(92031, "test", 1, "success", "10:58:00", "11:01:30")]
@@ -463,9 +535,9 @@ def render(**v):
         row(50, s2b, 201, head(201), m201, "10:53:20", "10:53:21", "10:53:25", "10:53:24", main_before=before)
         pull(201, merged="10:53:24", commit=m201)
     else:
-        late = v.get("planted_merged_after_window")
+        late, early = v.get("planted_merged_after_window"), v.get("planted_merged_before_window")
         pull(201, h=head(201, "-moved") if v.get("planted_head_moved") else None,
-             merged="12:30:00" if late else None, commit=sha("late merge 201") if late else None)
+             merged="12:30:00" if late else ("09:50:00" if early else None), commit=sha("late merge 201") if late or early else None)
     stack_row = v.get("stack_row_upper_untimed")
     if v.get("others_not_run_again"):
         pull(202)
@@ -486,6 +558,8 @@ def render(**v):
             pull(202, h=h202)
         elif v.get("survivors_github_other_head"):
             pull(202, h=head(202, "-github"), merged=t202[3], commit=m202)
+        elif v.get("survivors_github_merged_no_commit"):
+            pull(202, h=h202, merged=t202[3], no_commit=True)
         else:
             pull(202, h=h202, merged=t202[3], commit=m202)
     if v.get("others_not_merged"):
@@ -512,6 +586,9 @@ def render(**v):
     if v.get("tree_rename_both_sides"):
         # #303 moves README.md to B.md; main moves it to A.md before #303 merges.
         extra_of[303] = {"README.md": None, "B.md": [FILE, blob("README.md")]}
+    if v.get("tree_file_directory_collision"):
+        # #303 adds docs/x.txt; main adds the file docs before #303 merges, and the merge keeps #303's.
+        extra_of[303] = {"docs/x.txt": [FILE, blob("docs/x.txt")]}
     group("g3", base3, g3, "11:09:00")
     stayed = v.get("silent_stayed")
     leave, told1, told2, ended3 = ("11:34:20", "11:34:21", "11:34:22", "11:35:00") if stayed else ("11:24:20", "11:24:21", "11:24:22", "11:25:00")
@@ -519,6 +596,9 @@ def render(**v):
     left_at = leave
     if v.get("silent_others_merged_before_departure"):
         left_at, told1, told2 = "11:24:50", "11:24:51", "11:24:52"
+    elif v.get("silent_others_merged_during_departure"):
+        # The bot logs that #301 leaves before #303 merges, and writes the comments after it.
+        left_at, told1, told2 = "11:24:40", "11:24:50", "11:24:51"
     upper_alone = v.get("silent_upper_left_alone")
     left3 = [
         departure("s3", 301, head(301), "not_ready", 9301, "no merge for 10 minutes: GitHub does not answer the merge bot's read of #301", told1),
@@ -547,6 +627,15 @@ def render(**v):
     if v.get("silent_others_unanswered"):
         line("11:24:10", "WARNING", STANDSTILL, repo=REPO, staging=s3["id"], group=s3["group_id"],
              reason="GitHub does not answer the merge bot's read of #303", member=303, since=at("11:14:10"), waited="10m0s")
+    if v.get("silent_others_unanswered_earlier"):
+        # GitHub left #303 unanswered before the landing waited for #301.
+        line("11:14:00", "WARNING", STANDSTILL, repo=REPO, staging=s3["id"], group=s3["group_id"],
+             reason="GitHub does not answer the merge bot's read of #303", member=303, since=at("11:04:00"), waited="10m0s")
+    if v.get("silent_page_other_line"):
+        # Another stand-still line of the repository, from the same pod, before the alert opens.
+        line("11:24:30", "WARNING", STANDSTILL, repo=REPO, staging=s3["id"], group=s3["group_id"],
+             reason="a step of the landing fails each time, with an error that the merge bot's log holds", member=0,
+             since=at("11:14:00"), waited="10m30s")
     if v.get("silent_member_merged"):
         before = tip[0]
         m301 = merge(301)
@@ -587,8 +676,18 @@ def render(**v):
         if v.get("tree_rename_both_sides"):
             moved = apply(w.files[tip[0]], {"README.md": None, "A.md": [FILE, blob("README.md")]})
             tip[0] = w.commit("rename README", moved, tip[0], "move README.md to A.md")
+        collision = v.get("tree_file_directory_collision")
+        if collision:
+            tip[0] = w.commit("add docs", apply(w.files[tip[0]], {"docs": [FILE, blob("docs")]}), tip[0], "add docs")
         before = tip[0]
-        m303 = merge(303, files_of=change(303, "100755") if v.get("tree_mode_differs") else None)
+        files303 = change(303, "100755") if v.get("tree_mode_differs") else None
+        if collision:
+            files303 = dict(member_files(303), docs=None)
+        m303 = merge(303, files_of=files303)
+        if v.get("merge_303_off_main"):
+            # GitHub merged #303 off the default branch: main goes on from the commit before it.
+            off_main.append(m303)
+            tip[0] = before
         if stayed:
             t = ("11:34:40", "11:34:41", "11:34:45", "11:34:44")
         elif v.get("silent_others_merged_before"):
@@ -643,6 +742,9 @@ def render(**v):
         put("github tree " + tree(files), tree_answer(files))
     for s in stagings:
         put("github tree " + w.commits[s["base_sha"]]["tree"]["sha"], tree_answer(w.files[s["base_sha"]]))
+        # Each commit of the staging's chain, with its tree: the check finds the planted member there.
+        for link in chain_of(w, s).values():
+            put("github tree " + w.commits[link["commit"]]["tree"]["sha"], tree_answer(w.files[link["commit"]]))
     for run_id, rows in runs.items():
         put("github run %d" % run_id, rows[-1])
         for r in rows:
@@ -664,11 +766,12 @@ def render(**v):
                     continue
                 if c == final:
                     status, ahead = "identical", 0
-                elif v.get("tree_merge_not_on_main") and c == m102:
-                    status, ahead = "diverged", 1
+                elif (v.get("tree_merge_not_on_main") and c == m102) or c in off_main:
+                    # Main went on from the merge's parent (diverged), or stopped there (behind).
+                    status, ahead = ("behind", 0) if final == w.commits[c]["parents"][0]["sha"] else ("diverged", 1)
                 else:
                     status, ahead = "ahead", order.index(final) - order.index(c)
-                put("github compare %s...main" % c, {"status": status, "ahead_by": ahead, "behind_by": 1 if status == "diverged" else 0})
+                put("github compare %s...main" % c, {"status": status, "ahead_by": ahead, "behind_by": 1 if status in ("diverged", "behind") else 0})
                 n = layer["number"]
                 p = w.commits[c]["parents"][0]["sha"]
                 prev = chain[n]["prev"]
@@ -700,7 +803,8 @@ def render(**v):
         {"name": "projects/%s/alertPolicies/1" % PROJECT, "displayName": "Dispatch merge bot: the landing stands still",
          "enabled": not v.get("silent_no_page"), "severity": "WARNING", "notificationChannels": [CHANNEL],
          "conditions": [{"displayName": "the merge bot merged nothing for 10 minutes or more", "conditionMatchedLog": {
-             "filter": policy_filter("WARNING", "WARN", STANDSTILL, "different" if v.get("silent_page_filter_excludes_bot") else "envoy-dispatch"),
+             "filter": policy_filter("WARNING", "WARN", STANDSTILL, "different" if v.get("silent_page_filter_excludes_bot") else "envoy-dispatch") + (
+                 ' AND NOT jsonPayload.member="301"' if v.get("silent_page_filter_extra_clause") else ""),
              "labelExtractors": extractors("repo")}}]},
         {"name": "projects/%s/alertPolicies/2" % PROJECT, "displayName": "Dispatch merge bot: a merge gave an untested tree",
          "enabled": True, "severity": "ERROR", "notificationChannels": [CHANNEL],
@@ -710,23 +814,25 @@ def render(**v):
     put("alert policies", {"alertPolicies": policies})
 
     # The alerts Cloud Monitoring opened in the window, and its log of failed deliveries.
-    def alert(aid, policy, opened, labels, container="envoy-dispatch", closed="11:59:50"):
+    def alert(aid, policy, opened, labels, container="envoy-dispatch", closed="11:59:50", pod=new_pods[0]):
         return {"name": "projects/%s/alerts/%s" % (PROJECT, aid), "state": "CLOSED", "openTime": at(opened), "closeTime": at(closed),
                 "resource": {"type": "k8s_container", "labels": {"project_id": PROJECT, "cluster_name": "dispatch", "namespace_name": "dispatch",
-                                                                 "container_name": container, "pod_name": "dispatch-1"}},
+                                                                 "container_name": container, "pod_name": pod}},
                 "log": {"extractedLabels": labels},
                 "policy": {"name": policy["name"], "displayName": policy["displayName"], "severity": policy["severity"]}}
     alerts = []
     if v.get("tree_differs_logged"):
         alerts.append(alert("0.untested102", policies[1], "10:08:40", {"commit_json": m102}))
     warned = not (v.get("silent_no_warn") or v.get("missing_silent"))
-    if warned and not (v.get("silent_no_page") or v.get("silent_page_no_alert")):
+    if warned and not (v.get("silent_no_page") or v.get("silent_page_no_alert") or v.get("silent_page_read_too_soon")):
         # Cloud Monitoring opens the stand-still alert 30 seconds after the WARN line; before it,
         # where an earlier line of the repository opened it and it stayed open.
         opened = "11:15:00" if v.get("silent_page_alert_before_warn") else ("11:34:50" if stayed else "11:24:50")
         alerts.append(alert("0.standstill301", policies[0], opened, {"repo_json": REPO},
-                            container="other" if v.get("silent_page_other_container") else "envoy-dispatch"))
-    put("alerts", {"alerts": alerts})
+                            container="other" if v.get("silent_page_other_container") else "envoy-dispatch",
+                            pod=new_pods[1] if v.get("silent_page_other_pod") else new_pods[0]))
+    # When the check read the alerts: an alert may still open for a line until pageWait after it.
+    put("alerts", {"alerts": alerts, "read_at": at("11:26:00" if v.get("silent_page_read_too_soon") else "13:00:00")})
     events = []
     if v.get("silent_page_delivery_failed"):
         events.append({"logName": "projects/%s/logs/monitoring.googleapis.com%%2Fnotification_channel_events" % PROJECT,
@@ -753,17 +859,22 @@ def chain_of(w, s):
 
 
 CASES = {
-    "good": ({}, "A good rehearsal (1): every step, as the bot's journal, Dispatch, GitHub, the bot's log and Cloud Monitoring record it. It reads UNKNOWN only where the record is t-second-run's, the fault proxy's log's or the alert sink's log's."),
+    "good": ({}, "A good rehearsal (1): every step, as the bot's journal, Dispatch, GitHub, the bot's log and Cloud Monitoring record it; the bot restarts as a rolling update of its two pods. It reads UNKNOWN only where the record is t-second-run's, the fault proxy's log's or the alert sink's log's."),
     "group-record-previous-day": ({"group_record_previous_day": True}, "As good, and group 1 passed at 23:59 on the day before the window, so Dispatch serves its record on that day."),
     "planted-left-earlier-staging": ({"planted_left_earlier_staging": True}, "As good, and #201 was staged at an older head in an earlier group and left it with a comment, before it pushed its planted head."),
     "second-run-updated-after-split": ({"second_run_updated_after_split": True}, "As good, and GitHub updated attempt 2 of the failed run after the split, though its rerun job ended before it."),
     "planted-merged-after-window": ({"planted_merged_after_window": True}, "As good, and GitHub merged #201 after the window."),
     "restart-merged-before-and-after": ({"restart_merged_before_and_after": True}, "As good, and after the restart the bot finds #101's merge, made before the restart, done: one merge, confirmed twice."),
-    "planted-head-moved": ({"planted_head_moved": True}, "As good, and #201's pull request moved to a new head after its staging: the planted file is read from the staged head's commit."),
+    "planted-head-moved": ({"planted_head_moved": True}, "As good, and #201's pull request moved to a new head after its staging: the planted file is read from the staging's commits."),
     "staging-started-before-window": ({"since": DAY + "T10:03:00Z"}, "As good, and the window starts after group 1's staging started: the staging lands in the window."),
-    "survivors-run-updated-after-merge": ({"survivors_run_updated_after_merge": True}, "As good, and GitHub updated #202's passing run after the merge, though its job ended before it."),
+    "survivors-run-updated-after-merge": ({"survivors_run_updated_after_merge": True}, "GitHub last updated #202's passing run after the merge, and its job ended before it: whether GitHub showed the run as passed when #202 merged is unknown."),
     "merge405-later-call-after-window": ({"merge405_later_call_after_window": True}, "As good, and #401's staging has not ended: a refused call comes after the window."),
-    "planted-reason-on-pull": ({"planted_reason_on_pull": True}, "As good, and #201's departure is told in a comment on its pull request, not on its Dispatch issue."),
+    "planted-reason-on-pull": ({"planted_reason_on_pull": True}, "#201's departure is told only in a GitHub App's comment on its pull request: no merge bot code writes one, so whether the bot told it is unknown."),
+    "restart-container-restarted": ({"restart_container_restarted": True}, "As good, and the bot restarts as a restart of each pod's container: the new processes keep the old pods' names."),
+    "restart-refusal-after-window": ({"restart_refusal_after_window": True}, "As good, and group 1's staging has not ended: a call for #103 that GitHub refused comes after the window."),
+    "planted-inherited-by-upper": ({"planted_inherited": True}, "As good, and #202's head holds fail-on-test-branch, which it inherits from #201: its staging commit adds nothing."),
+    "silent-others-unanswered-earlier": ({"silent_others_unanswered_earlier": True}, "As good, and GitHub left #303 unanswered before the landing waited for #301, not while it did."),
+    "survivors-rerun-after-merge": ({"survivors_rerun_after_merge": True}, "As good, and #202's passed run ran again after the merges: the attempt that passed before the merge governs it."),
     "tree-differs": ({"tree_differs": True}, "#102's merge holds stray.txt, which its staging did not test, and the bot logged no ERROR line."),
     "tree-differs-logged": ({"tree_differs": True, "tree_differs_logged": True}, "#102's merge holds stray.txt; the bot logged ERROR and Cloud Monitoring opened its alert, but the tree still differs."),
     "tree-mode-differs": ({"tree_mode_differs": True}, "#303's merge, on a main the staging did not test, gives change/303.txt mode 100755, where the staging tested 100644."),
@@ -771,6 +882,9 @@ CASES = {
     "tree-empty-commit": ({"tree_empty_commit": True}, "The journal's receipt of #102 names no merge commit."),
     "tree-no-commit-named": ({"no_commit_named": True}, "No receipt in the journal names its merge commit, so no merge can be compared."),
     "tree-both-changed": ({"tree_both_changed": True}, "#301 and #303 both change README.md, and main moves under #303 without #301: the merge's README.md needs a three-way merge."),
+    "tree-both-changed-not-on-main": ({"tree_both_changed": True, "merge_303_off_main": True}, "As tree-both-changed, and #303's merge commit is not on the default branch."),
+    "tree-file-directory-collision": ({"tree_file_directory_collision": True}, "Main adds the file docs and #303 adds docs/x.txt: git reads a file/directory conflict, and the merge keeps #303's."),
+    "tree-merged-outside-landing": ({"second_call_merged_outside_posted": True, "merged_outside_stray": True}, "The merge the bot refused as outside its landing holds stray.txt: it is no merge of the bot's, so the tree step does not judge it."),
     "tree-failure-row-merged-layer": ({"failure_row_merged_layer": True}, "#202's journal row failed, and still records that GitHub merged its layer, whose tree holds stray.txt."),
     "tree-failure-row-untimed-layer": ({"failure_row_untimed_layer": True}, "#202's journal row failed, and names the commit GitHub made of its layer with no merge time."),
     "tree-stack-row-upper-untimed": ({"stack_row_upper_untimed": True}, "One confirmed row records #202's merge, whose tree holds stray.txt, and #203's commit with no merge time."),
@@ -782,8 +896,11 @@ CASES = {
     "planted-empty-reason": ({"planted_empty_reason": True}, "#201's departure comment has a Reason line with no words."),
     "planted-other-head": ({"planted_other_head": True}, "#201's departure and its comment name a head that is not its staged head."),
     "planted-comment-missing": ({"planted_comment_missing": True}, "#201's departure names a Dispatch comment that its issue does not hold."),
+    "planted-comment-missing-reason-on-pull": ({"planted_comment_missing": True, "planted_reason_on_pull_and_issue": True}, "#201's departure names a Dispatch comment its issue does not hold, and a GitHub App's comment on its pull request tells it."),
     "planted-two-comments": ({"planted_two_comments": True}, "#201's issue holds two departure comments for it."),
-    "planted-reason-on-pull-and-issue": ({"planted_reason_on_pull_and_issue": True}, "#201's departure is told on its Dispatch issue and again on its pull request."),
+    "planted-reason-on-pull-and-issue": ({"planted_reason_on_pull_and_issue": True}, "#201's departure is told on its Dispatch issue and again in a GitHub App's comment on its pull request: whether that is the bot's second comment is unknown."),
+    "planted-pull-comments-repeat": ({"planted_pull_comments_repeat": True}, "The record of #201's pull request comments holds one comment twice, with one id."),
+    "planted-merged-before-window": ({"planted_merged_before_window": True}, "GitHub merged #201 before the window."),
     "planted-comment-pages-repeat": ({"planted_comment_pages_repeat": True}, "The record of #201's Dispatch comments holds its departure comment twice, with one id."),
     "planted-nested-file": ({"planted_nested_file": True}, "#201 adds tests/fail-on-test-branch, not the file at the repository root."),
     "others-not-run-again": ({"others_not_run_again": True}, "#202 is not in any later staging of the planted group."),
@@ -795,6 +912,7 @@ CASES = {
     "survivors-run-other-commit": ({"survivors_run_other_commit": True}, "The run that passed for the new staging ran at another commit."),
     "survivors-github-not-merged": ({"survivors_github_not_merged": True}, "The journal has a receipt of #202, and GitHub says #202 is not merged."),
     "survivors-github-other-head": ({"survivors_github_other_head": True}, "GitHub merged #202 at a head other than its staged head."),
+    "survivors-github-merged-no-commit": ({"survivors_github_merged_no_commit": True}, "GitHub says #202 is merged and names no merge commit."),
     "no-second-run": ({"no_second_run": True}, "The planted group's failed run has no second attempt."),
     "second-run-other-commit": ({"second_run_other_commit": True}, "The bot runs the planted group again at another staging commit, not the failed job at the same one."),
     "second-run-started-after-split": ({"second_run_started_after_split": True}, "Attempt 2 started after the group split."),
@@ -804,15 +922,19 @@ CASES = {
     "second-run-first-passed": ({"second_run_first_passed": True}, "Attempt 1 of the planted group's run passed."),
     "second-run-job-not-rerun": ({"second_run_job_not_rerun": True}, "Attempt 2 did not run the failed job again."),
     "second-run-job-skipped": ({"second_run_job_skipped": True}, "Attempt 2 lists the failed job, and GitHub skipped it."),
+    "second-run-job-names-repeat": ({"second_run_job_names_repeat": True}, "Attempt 1 has two failed jobs named test, and attempt 2 reran one job of that name."),
+    "second-run-rerun-no-conclusion": ({"second_run_rerun_no_conclusion": True}, "Attempt 2 lists the failed job as completed, with no conclusion."),
     "merge405-no-refusal-time": ({"no_refusal_time": True}, "The journal's only 405 row names no refusal time."),
+    "merge405-refusal-before-window": ({"since": DAY + "T10:26:00Z"}, "The window starts after the 405: the rehearsal's window holds no 405."),
+    "second-call-intent-only": ({"second_call_intent_only": True}, "After the 405, the bot intends a merge and revokes it before its status post, so it makes no second call."),
     "second-call-too-soon": ({"second_call_too_soon": True}, "The second merge call of #401 is intended and merged less than 1 minute after the 405."),
     "second-call-found-done": ({"second_call_found_done": True}, "After the 405, the bot found #401 merged: the journal does not show that its own call merged it."),
     "second-call-unknown-send": ({"second_call_unknown_send": True}, "After the 405, a post that the bot revoked with no answer, then the merge: the journal cannot tell whether that post sent a call."),
     "second-call-merged-outside-posted": ({"second_call_merged_outside_posted": True}, "After the 405, the bot posted, and refused the merge GitHub returned as outside its landing: the journal cannot tell that a call was sent."),
     "merge405-later-refusal-untimed": ({"merge405_later_refusal_untimed": True}, "After #401 merged, a refused call whose row names no refusal time."),
     "third-call": ({"third_call": True}, "GitHub refuses #401's second call too, and the bot calls a third time."),
-    "silent-stayed": ({"silent_stayed": True}, "#301 leaves 20 minutes after its landing could first wait for it."),
-    "silent-warn-waited-20m": ({"silent_warn_waited_20m": True}, "The WARN line says the landing waited 20 minutes, from 11:04:20, when #301 left."),
+    "silent-stayed": ({"silent_stayed": True}, "#301 leaves 20 minutes after its landing could first wait for it: whether GitHub left it unanswered that long is on a clock the bot does not log."),
+    "silent-warn-waited-20m": ({"silent_warn_waited_20m": True}, "The WARN line says the landing waited 20 minutes, from 11:04:20, when #301 left: whether GitHub left it unanswered that long is unknown."),
     "silent-without-upper": ({"silent_without_upper": True}, "#301 leaves, and #302, the layer above it, stays and merges."),
     "silent-upper-left-alone": ({"silent_upper_left_alone": True}, "#302, the layer above #301, leaves for a reason of its own, not with #301."),
     "silent-upper-head-moved": ({"silent_upper_head_moved": True}, "#302's pull request is at a head other than its staged head, so its base is not the staged stack's."),
@@ -824,20 +946,29 @@ CASES = {
     "silent-page-alert-before-warn": ({"silent_page_alert_before_warn": True}, "The only stand-still alert of the repository opened before #301's WARN line and stayed open, so the line paged nothing."),
     "silent-page-other-container": ({"silent_page_other_container": True}, "The only stand-still alert came from a line of another container."),
     "silent-page-filter-excludes-bot": ({"silent_page_filter_excludes_bot": True}, "The alert opens for the WARN line, and the policy's filter now keeps only another container: whether the alert was the line's is unknown."),
-    "silent-page-delivery-failed": ({"silent_page_delivery_failed": True}, "The stand-still alert opens, and Cloud Monitoring logs that its notification failed."),
+    "silent-page-delivery-failed": ({"silent_page_delivery_failed": True}, "The stand-still alert opens, and Cloud Monitoring logs that its notification failed: whether a retry reached Slack is in the alert sink's log."),
+    "silent-page-filter-extra-clause": ({"silent_page_filter_extra_clause": True}, "The policy's filter adds a clause to the production filter: whether the alert was the line's is unknown."),
+    "silent-page-other-pod": ({"silent_page_other_pod": True}, "The only stand-still alert came from a line of another pod."),
+    "silent-page-other-line": ({"silent_page_other_line": True}, "Another stand-still line of the repository, from the same pod, comes before the alert opens: which line opened it is unknown."),
+    "silent-page-read-too-soon": ({"silent_page_read_too_soon": True}, "The check read the alerts before 5 minutes passed after the WARN line, and none had opened."),
     "silent-others-not-merged": ({"silent_others_not_merged": True}, "#303 does not merge after #301 leaves."),
     "silent-others-new-staging": ({"silent_others_new_staging": True}, "#303 merges only from a new staging."),
     "silent-others-unanswered": ({"silent_others_unanswered": True}, "The bot's log shows that GitHub did not answer #303's read either."),
     "silent-others-merged-before": ({"silent_others_merged_before": True}, "#303 merges before #301 leaves."),
     "silent-others-merged-before-departure": ({"silent_others_merged_before_departure": True}, "#303 merges after the WARN line and before #301 leaves, 30 seconds after the line."),
+    "silent-others-merged-during-departure": ({"silent_others_merged_during_departure": True}, "#303 merges after the bot logs that #301 leaves and before the comments that tell it: whether the departure was written before the merge is unknown."),
     "silent-unreadable-upper": ({"silent_unreadable_upper": True}, "GitHub answers 502 for #302, the layer above #301."),
     "restart-called-after-merge": ({"restart_called_after_merge": True}, "After the restart, the bot calls GitHub again for #103, which merged before the call."),
     "restart-merged-twice": ({"restart_merged_twice": True}, "After the restart, the bot merges #101 again, with a second merge commit."),
     "restart-other-head": ({"restart_other_head": True}, "After the restart, #103 merges at a head other than its tested head."),
-    "restart-other-container": ({"restart_other_container": True}, "The only dispatch: starting line is from another container than the bot's."),
-    "restart-start-not-completed": ({"restart_start_not_completed": True}, "The bot's container logs dispatch: starting and no line that its start completed."),
-    "restart-profile-other-repo": ({"restart_profile_other_repo": True}, "The new pod serves the merge bot's profile only for another repository."),
-    "restart-served-after-merges": ({"restart_served_after_merges": True}, "The new pod serves the merge bot's profile for the repository only after group 1's members merged."),
+    "restart-other-container": ({"restart_other_container": True}, "The first new pod's dispatch: starting line is from another container than the bot's."),
+    "restart-start-not-completed": ({"restart_start_not_completed": True}, "The new pods log dispatch: starting and no line that the merge bot started."),
+    "restart-profile-other-repo": ({"restart_profile_other_repo": True}, "The new pods serve the merge bot's profile and start the merge window only for another repository."),
+    "restart-window-on-other-repo": ({"restart_window_on_other_repo": True}, "The new pods serve the merge bot's profile for the repository, and start the merge window only for another repository."),
+    "restart-bot-not-started": ({"restart_bot_not_started": True}, "The new pods serve the merge bot's profile for the repository and log no line that the merge window started."),
+    "restart-served-after-merges": ({"restart_served_after_merges": True}, "The new pods start the merge bot for the repository only after group 1's members merged."),
+    "restart-replica-ran-on": ({"restart_replica_ran_on": True}, "One old pod shuts down and the other runs the merge window's passes on through the landing: the bot did not restart."),
+    "restart-old-pod-silent": ({"restart_old_pod_silent": True}, "One old pod logs no line after the landing began and no line that it stopped: whether the bot restarted is unknown."),
     "restart-after-staging-ended": ({"restart_after_staging_ended": True}, "The bot restarts after the staging of group 1 ended, so no landing was on."),
     "restart-github-not-merged": ({"restart_github_not_merged": True}, "The journal has a receipt of #103 after the restart, and GitHub says #103 is not merged."),
     "land-group-unstaged-member": ({"land_group_unstaged_member": True}, "Group 1 holds #104, which its staging never held: the staging merged part of the group."),
@@ -847,6 +978,7 @@ CASES = {
     "missing-405": ({"missing_405": True}, "GitHub merges #401 at its first call: no 405."),
     "missing-silent": ({"missing_silent": True}, "Every member of group 3 merges: no member's fact goes unanswered."),
     "missing-restart": ({"missing_restart": True}, "The bot's log holds no restart."),
+    "missing-restart-staging-unlisted": ({"missing_restart": True, "staging_unlisted": True}, "The bot's log holds no restart, and the journal names a staging that Dispatch's staging routes do not list in the window."),
     "unreadable-journal": ({"unreadable_journal": True}, "Dispatch's journal answers 502."),
     "unreadable-log": ({"unreadable_log": True}, "Cloud Logging refuses the log read."),
     "unreadable-commit": ({"unreadable_commit": True}, "GitHub answers 502 for #102's merge commit."),

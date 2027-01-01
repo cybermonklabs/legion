@@ -51,9 +51,14 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"restart-merged-before-and-after", 3, nil},
 		{"planted-head-moved", 3, nil},
 		{"staging-started-before-window", 3, nil},
-		{"survivors-run-updated-after-merge", 3, nil},
 		{"merge405-later-call-after-window", 3, nil},
-		{"planted-reason-on-pull", 3, nil},
+		{"restart-container-restarted", 3, nil},
+		{"restart-refusal-after-window", 3, nil},
+		{"planted-inherited-by-upper", 3, nil},
+		{"silent-others-unanswered-earlier", 3, nil},
+		{"survivors-rerun-after-merge", 3, nil},
+		{"survivors-run-updated-after-merge", 3, []string{"UNKNOWN: planted:", "#202 merged at 2027-01-02T11:02:04Z", "last updated"}},
+		{"planted-reason-on-pull", 3, []string{"UNKNOWN: planted:", "comment 7001201", "merge-bot[bot]"}},
 		{"tree-differs", 1, []string{"FAIL: tree:", "#102", "no ERROR line"}},
 		{"tree-differs-logged", 1, []string{"FAIL: tree:", "#102", "logged ERROR", "alert 0.untested102"}},
 		{"tree-mode-differs", 1, []string{"FAIL: tree:", "#303", "change/303.txt"}},
@@ -61,6 +66,9 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"tree-empty-commit", 3, []string{"UNKNOWN: tree:", "names no merge commit"}},
 		{"tree-no-commit-named", 3, []string{"UNKNOWN: tree:", "names no merge commit"}},
 		{"tree-both-changed", 3, []string{"UNKNOWN: tree:", "#303", "README.md", "three-way"}},
+		{"tree-both-changed-not-on-main", 1, []string{"FAIL: tree:", "#303", "not on main", "\n", "UNKNOWN: tree:", "#303", "three-way"}},
+		{"tree-file-directory-collision", 3, []string{"UNKNOWN: tree:", "#303", "docs", "file and as a directory"}},
+		{"tree-merged-outside-landing", 3, []string{"UNKNOWN: merge-405:", "journal row 5", "outside the landing"}},
 		{"tree-failure-row-merged-layer", 1, []string{"FAIL: tree:", "#202's merge", "tested tree"}},
 		{"tree-failure-row-untimed-layer", 3, []string{"UNKNOWN: tree:", "#202", "no merge time", "\n", "UNKNOWN: planted:", "#202", "no merge time"}},
 		{"tree-stack-row-upper-untimed", 1, []string{"FAIL: tree:", "#202's merge", "tested tree", "\n", "UNKNOWN: tree:", "#203", "no merge time"}},
@@ -72,8 +80,11 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"planted-empty-reason", 1, []string{"FAIL: planted:", "#201", "Reason line holds no words"}},
 		{"planted-other-head", 1, []string{"FAIL: planted:", "#201 left", "not its staged head"}},
 		{"planted-comment-missing", 1, []string{"FAIL: planted:", "#201", "does not hold"}},
+		{"planted-comment-missing-reason-on-pull", 3, []string{"UNKNOWN: planted:", "comment 7001201"}},
 		{"planted-two-comments", 1, []string{"FAIL: planted:", "#201", "in 2 comments"}},
-		{"planted-reason-on-pull-and-issue", 1, []string{"FAIL: planted:", "#201", "in 2 comments", "1 on its pull request"}},
+		{"planted-reason-on-pull-and-issue", 3, []string{"UNKNOWN: planted:", "comment 7001201"}},
+		{"planted-pull-comments-repeat", 3, []string{"UNKNOWN: planted:", "github issue 201 comments", "7001201 twice"}},
+		{"planted-merged-before-window", 3, []string{"UNKNOWN: planted:", "#201", "before the window"}},
 		{"planted-comment-pages-repeat", 3, []string{"UNKNOWN: planted:", "RHR-201", "twice"}},
 		{"planted-nested-file", 1, []string{"FAIL: planted:", "lacks a planted member"}},
 		{"others-not-run-again", 1, []string{"FAIL: planted:", "#202 did not run again"}},
@@ -85,6 +96,7 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"survivors-run-other-commit", 1, []string{"FAIL: planted:", "ran at another commit"}},
 		{"survivors-github-not-merged", 1, []string{"FAIL: planted:", "#202", "merged=false"}},
 		{"survivors-github-other-head", 1, []string{"FAIL: planted:", "#202", "GitHub merged it at head"}},
+		{"survivors-github-merged-no-commit", 3, []string{"UNKNOWN: planted:", "#202", "names no merge commit"}},
 		{"no-second-run", 1, []string{"FAIL: second-run:", "no second run"}},
 		{"second-run-other-commit", 1, []string{"FAIL: second-run:", "another staging commit"}},
 		{"second-run-started-after-split", 1, []string{"FAIL: second-run:", "started", "after the group split"}},
@@ -94,15 +106,19 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"second-run-first-passed", 1, []string{"FAIL: second-run:", "attempt 1", "success"}},
 		{"second-run-job-not-rerun", 1, []string{"FAIL: second-run:", "did not run job test again"}},
 		{"second-run-job-skipped", 1, []string{"FAIL: second-run:", "job test", "skipped"}},
+		{"second-run-job-names-repeat", 3, []string{"UNKNOWN: second-run:", "two failed jobs named test"}},
+		{"second-run-rerun-no-conclusion", 3, []string{"UNKNOWN: second-run:", "job test", "no conclusion"}},
 		{"merge405-no-refusal-time", 3, []string{"UNKNOWN: merge-405:", "names no refusal time"}},
+		{"merge405-refusal-before-window", 1, []string{"FAIL: merge-405:", "lacks a merge call that GitHub refused with 405"}},
+		{"second-call-intent-only", 1, []string{"FAIL: merge-405:", "#401", "made no second call"}},
 		{"second-call-too-soon", 1, []string{"FAIL: merge-405:", "less than 1 minute"}},
 		{"second-call-found-done", 3, []string{"UNKNOWN: merge-405:", "#401", "found"}},
 		{"second-call-unknown-send", 3, []string{"UNKNOWN: merge-405:", "journal row 5", "cannot tell"}},
 		{"second-call-merged-outside-posted", 3, []string{"UNKNOWN: merge-405:", "journal row 5", "outside the landing"}},
 		{"merge405-later-refusal-untimed", 3, []string{"UNKNOWN: merge-405:", "journal row 6", "no refusal time"}},
 		{"third-call", 1, []string{"FAIL: merge-405:", "third merge call"}},
-		{"silent-stayed", 1, []string{"FAIL: silent:", "#301 left after 20m0s"}},
-		{"silent-warn-waited-20m", 1, []string{"FAIL: silent:", "#301 left after 20m0s"}},
+		{"silent-stayed", 3, []string{"UNKNOWN: silent:", "#301", "20m0s"}},
+		{"silent-warn-waited-20m", 3, []string{"UNKNOWN: silent:", "#301", "20m0s"}},
 		{"silent-without-upper", 1, []string{"FAIL: silent:", "without the stack layer above it, #302"}},
 		{"silent-upper-left-alone", 1, []string{"FAIL: silent:", "#302", "not with #301"}},
 		{"silent-upper-head-moved", 3, []string{"UNKNOWN: silent:", "#302", "staged head"}},
@@ -114,19 +130,28 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"silent-page-alert-before-warn", 1, []string{"FAIL: silent:", "no page", "alert 0.standstill301", "before the line"}},
 		{"silent-page-other-container", 1, []string{"FAIL: silent:", "no page", "opened no alert"}},
 		{"silent-page-filter-excludes-bot", 3, []string{"UNKNOWN: silent:", "alert 0.standstill301", "does not match"}},
-		{"silent-page-delivery-failed", 1, []string{"FAIL: silent:", "no page", "Notification delivery throttled"}},
+		{"silent-page-delivery-failed", 3, []string{"UNKNOWN: silent:", "Notification delivery throttled", "alert sink's log"}},
+		{"silent-page-filter-extra-clause", 3, []string{"UNKNOWN: silent:", "alert 0.standstill301", "does not match"}},
+		{"silent-page-other-pod", 1, []string{"FAIL: silent:", "no page", "opened no alert"}},
+		{"silent-page-other-line", 3, []string{"UNKNOWN: silent:", "alert 0.standstill301", "2027-01-02T11:24:30Z", "which line opened it"}},
+		{"silent-page-read-too-soon", 3, []string{"UNKNOWN: silent:", "read at 2027-01-02T11:26:00Z"}},
 		{"silent-others-not-merged", 1, []string{"FAIL: silent:", "#303 did not merge"}},
 		{"silent-others-new-staging", 1, []string{"FAIL: silent:", "#303 merged only after a new staging"}},
 		{"silent-others-unanswered", 1, []string{"FAIL: silent:", "GitHub also left #303's"}},
 		{"silent-others-merged-before", 1, []string{"FAIL: silent:", "#303 merged at", "before #301 left"}},
 		{"silent-others-merged-before-departure", 1, []string{"FAIL: silent:", "#303 merged at 2027-01-02T11:24:44Z", "before #301 left at 2027-01-02T11:24:50Z"}},
+		{"silent-others-merged-during-departure", 3, []string{"UNKNOWN: silent:", "#303 merged at 2027-01-02T11:24:44Z", "between 2027-01-02T11:24:40Z and 2027-01-02T11:24:50Z"}},
 		{"silent-unreadable-upper", 3, []string{"UNKNOWN: silent:", "github pull 302"}},
 		{"restart-called-after-merge", 1, []string{"FAIL: restart:", "#103", "after it merged"}},
 		{"restart-merged-twice", 1, []string{"FAIL: restart:", "#101 merged twice"}},
 		{"restart-other-head", 1, []string{"FAIL: restart:", "#103 merged at another head"}},
 		{"restart-other-container", 1, []string{"FAIL: restart:", "lacks a restart"}},
-		{"restart-start-not-completed", 1, []string{"FAIL: restart:", "lacks a restart", "profile served"}},
-		{"restart-profile-other-repo", 1, []string{"FAIL: restart:", "lacks a restart", "profile served"}},
+		{"restart-start-not-completed", 1, []string{"FAIL: restart:", "lacks a restart", "merge window on"}},
+		{"restart-profile-other-repo", 1, []string{"FAIL: restart:", "lacks a restart", "merge window on"}},
+		{"restart-window-on-other-repo", 1, []string{"FAIL: restart:", "lacks a restart during a landing", "merge window on"}},
+		{"restart-bot-not-started", 1, []string{"FAIL: restart:", "lacks a restart during a landing", "merge window on"}},
+		{"restart-replica-ran-on", 1, []string{"FAIL: restart:", "lacks a restart during a landing", "dispatch-2"}},
+		{"restart-old-pod-silent", 3, []string{"UNKNOWN: restart:", "dispatch-2", "no line that it stopped"}},
 		{"restart-served-after-merges", 1, []string{"FAIL: restart:", "lacks a restart during a landing"}},
 		{"restart-after-staging-ended", 1, []string{"FAIL: restart:", "lacks a restart during a landing"}},
 		{"restart-github-not-merged", 1, []string{"FAIL: restart:", "#103", "merged=false"}},
@@ -137,6 +162,7 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"missing-405", 1, []string{"FAIL: merge-405:", "lacks a merge call that GitHub refused with 405"}},
 		{"missing-silent", 1, []string{"FAIL: silent:", "lacks a member that left"}},
 		{"missing-restart", 1, []string{"FAIL: restart:", "lacks a restart"}},
+		{"missing-restart-staging-unlisted", 3, []string{"UNKNOWN: restart:", "lacks a restart", "019b7d9e-bd7c-7cd4-8c4a-43c385f2cf8d"}},
 		{"unreadable-journal", 3, []string{"UNKNOWN:", "Dispatch merge-bot/journal: HTTP 502"}},
 		{"unreadable-log", 3, []string{"UNKNOWN:", "Cloud Logging entries:list: HTTP 403"}},
 		{"unreadable-commit", 3, []string{"UNKNOWN: tree:", "HTTP 502"}},
@@ -627,6 +653,38 @@ func TestRehearsalGooglePagesRefusesANullList(t *testing.T) {
 	if got, err := googlePages("list", "entries", page(`{"entries":[]}`)); err != nil || string(got) != `{"entries":[]}` {
 		t.Errorf("an empty list reads %s, %v", got, err)
 	}
+	// Cloud Monitoring's lists name their whole size: a list whose pages hold fewer rows is partial.
+	if _, err := googlePages("list", "alerts", page(`{"alerts":[],"totalSize":3}`)); err == nil {
+		t.Error("a list of 3 rows whose pages hold none reads with no error")
+	}
+	if got, err := googlePages("list", "alerts", page(`{"alerts":[{"name":"a"}],"totalSize":1}`)); err != nil || string(got) != `{"alerts":[{"name":"a"}]}` {
+		t.Errorf("a whole list of 1 row reads %s, %v", got, err)
+	}
+}
+
+// A read answers for the object it names, each part once: GitHub's answer for another pull request,
+// a tree that holds one path twice, and a list of comments that holds one comment twice are no
+// answer.
+func TestRehearsalReadsRefuseInconsistentAnswers(t *testing.T) {
+	t.Parallel()
+	const sha = "1111111111111111111111111111111111111111"
+	comment := `{"id":7,"user":{"login":"l","type":"Bot"},"body":"b","created_at":"2027-01-02T10:00:00Z"}`
+	record := &rehearsalRecord{Reads: map[string]rehearsalRead{
+		"github pull 5": {Answer: json.RawMessage(`{"number":6,"merged":false,"merged_at":null,"merge_commit_sha":null,"head":{"sha":"a","ref":"b"},"base":{"ref":"main"}}`)},
+		"github tree " + sha: {Answer: json.RawMessage(`{"sha":"` + sha + `","truncated":false,"tree":[` +
+			`{"path":"a","mode":"100644","type":"blob","sha":"` + sha + `"},{"path":"a","mode":"100755","type":"blob","sha":"` + sha + `"}]}`)},
+		"github issue 5 comments": {Answer: json.RawMessage(`{"source":"/repos/o/r/issues/5/comments","rows":[` + comment + `,` + comment + `],"total_count":null,"pages":1}`)},
+	}}
+	v := &rehearsalView{reads: &rehearsalReads{record: record, asked: map[string]bool{}, cache: map[string]any{}}}
+	if _, err := v.pull(5); err == nil || !strings.Contains(err.Error(), "pull request 6") {
+		t.Errorf("GitHub's answer for pull request 6 reads as #5's: %v", err)
+	}
+	if _, err := v.treeFiles(sha); err == nil || !strings.Contains(err.Error(), "a twice") {
+		t.Errorf("a tree that holds a twice reads: %v", err)
+	}
+	if _, err := v.pullComments(5); err == nil || !strings.Contains(err.Error(), "7 twice") {
+		t.Errorf("a list that holds comment 7 twice reads: %v", err)
+	}
 }
 
 // schemaMismatches lists where a shape the rehearsal reads departs from a published schema: a field
@@ -772,10 +830,10 @@ func TestRehearsalDispatchCommentsRefusesInconsistentPages(t *testing.T) {
 	}
 }
 
-// A policy's log condition matches a line only where it names the line's level and message and each
-// resource label it names is the line's: the production filter of the stand-still policy matches the
-// bot's WARN line, the same filter for another container names the line and does not match it, and
-// a filter for another message does not name it.
+// A policy's log condition matches a line only where it is the production filter of the line's
+// resource, level and message: that filter of the stand-still policy matches the bot's WARN line;
+// the same filter for another container, with another clause, or negated names the line and does
+// not match it; and a filter for another message does not name it.
 func TestRehearsalPolicyMatchesTheLineAndItsResource(t *testing.T) {
 	t.Parallel()
 	filter := func(container, message string) rehearsalPolicy {
@@ -783,6 +841,9 @@ func TestRehearsalPolicyMatchesTheLineAndItsResource(t *testing.T) {
 			`resource.type="k8s_container" AND resource.labels.project_id="theorem-agent-infra" AND resource.labels.cluster_name="dispatch" AND `+
 				`resource.labels.namespace_name="dispatch" AND resource.labels.container_name=%q AND `+
 				`(textPayload=~"^time=[^ ]+ level=WARN msg=\"%s\" " OR (severity="WARNING" AND jsonPayload.message=%q))`, container, message, message)}}}}
+	}
+	extend := func(p rehearsalPolicy, before, after string) rehearsalPolicy {
+		return rehearsalPolicy{Name: p.Name, Conditions: []rehearsalCondition{{MatchedLog: &rehearsalMatchedLog{Filter: before + p.Conditions[0].MatchedLog.Filter + after}}}}
 	}
 	line := rehearsalLine{level: "WARNING", message: rehearsalStandstill, labels: map[string]string{
 		"project_id": "theorem-agent-infra", "cluster_name": "dispatch", "namespace_name": "dispatch", "container_name": "envoy-dispatch", "pod_name": "dispatch-1"}}
@@ -794,6 +855,8 @@ func TestRehearsalPolicyMatchesTheLineAndItsResource(t *testing.T) {
 		{"production", filter("envoy-dispatch", rehearsalStandstill), true, true},
 		{"other container", filter("different", rehearsalStandstill), true, false},
 		{"other message", filter("envoy-dispatch", rehearsalUntested), false, false},
+		{"another clause", extend(filter("envoy-dispatch", rehearsalStandstill), "", ` AND NOT jsonPayload.member="301"`), true, false},
+		{"negated", extend(filter("envoy-dispatch", rehearsalStandstill), "NOT (", ")"), true, false},
 	} {
 		if names, matches := tc.policy.matches(line); names != tc.names || matches != tc.matches {
 			t.Errorf("%s: names %t and matches %t, want %t and %t", tc.name, names, matches, tc.names, tc.matches)
