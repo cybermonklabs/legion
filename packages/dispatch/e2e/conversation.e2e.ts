@@ -1113,7 +1113,7 @@ test("Jump to latest puts the focus on the newest message, in sight, at every wi
       { high: "28px", press: "Enter", size: WIDE },
       { high: "28px", press: "Space", size: WIDE },
       { high: "28px", press: "a click", size: WIDE },
-      { high: "28px", press: "Enter", size: { height: 900, width: 900 } },
+      { high: "44px", press: "Enter", size: { height: 900, width: 900 } },
       { high: "44px", press: "Enter", size: PHONE_SIZE },
       { high: "44px", press: "a tap", size: PHONE_SIZE },
     ] as const) {
