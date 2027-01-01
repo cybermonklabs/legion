@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 	"github.com/sjawhar/envoy/testwait/slotwait"
@@ -61,6 +62,7 @@ func (s *processSlots) take(t testing.TB) (release func()) {
 		if slots.inUse < slots.reserved {
 			slots.inUse++
 			s.mu.Unlock()
+			traceUploadSlot(t, "use-reservation", 1)
 			return s.releaseLater(t, func() { slots.inUse-- }, 0)
 		}
 		running += slots.inUse + slots.held
@@ -68,12 +70,14 @@ func (s *processSlots) take(t testing.TB) (release func()) {
 	own := line[0]
 	own.held++
 	s.mu.Unlock()
+	traceUploadSlot(t, "request-single", 1)
 	if err := s.poolSlot(t, running); err != nil {
 		s.mu.Lock()
 		own.held--
 		s.mu.Unlock()
 		t.Fatalf("%s cannot start a Dispatch process: %v", name, err)
 	}
+	traceUploadSlot(t, "grant-single", 1)
 	return s.releaseLater(t, func() { own.held-- }, 1)
 }
 
@@ -103,6 +107,7 @@ func (s *processSlots) releaseLater(t testing.TB, forget func(), n int) func() {
 			s.mu.Lock()
 			forget()
 			s.mu.Unlock()
+			traceUploadSlot(t, "release-process", n)
 			s.pool.give(n)
 		})
 	}
@@ -124,6 +129,7 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 		t.Fatalf("%s reserves process slots while it, or a test above it, holds %d: reserve them before the "+
 			"first Dispatch start", name, holding)
 	}
+	traceUploadSlot(t, "request-reservation", n)
 	if err := s.pool.take(t, n); err != nil {
 		if n > testlimits.MaxProcessesAtOnce {
 			t.Fatalf("%s cannot reserve %d process slots: %v. These %d are more than "+
@@ -138,10 +144,12 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 	s.mu.Lock()
 	own.reserved += n
 	s.mu.Unlock()
+	traceUploadSlot(t, "grant-reservation", n)
 	t.Cleanup(func() {
 		s.mu.Lock()
 		own.reserved = 0
 		s.mu.Unlock()
+		traceUploadSlot(t, "release-reservation", n)
 		s.pool.give(n)
 	})
 }
@@ -201,4 +209,10 @@ func (p *slotPool) give(n int) {
 		close(p.queue[0].ready)
 		p.queue = p.queue[1:]
 	}
+}
+
+var uploadSlotTraceStart = time.Now()
+
+func traceUploadSlot(t testing.TB, event string, n int) {
+	fmt.Printf("upload slot trace elapsed=%s test=%q event=%s slots=%d\n", time.Since(uploadSlotTraceStart), t.Name(), event, n)
 }

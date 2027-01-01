@@ -2040,6 +2040,8 @@ const cliReadsAtOnce = 4
 
 func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []passBuild, document *passDocument) time.Duration {
 	t.Helper()
+	phase := uploadsPhase(t, "reads")
+	defer phase("read phase exited")
 	var problems []string
 	var cliReads time.Duration
 	type cliRead struct{ subject, number, text string }
@@ -2062,13 +2064,16 @@ func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []p
 			reads = append(reads, cliRead{subject: subject, number: n, text: version.text})
 			calls = append(calls, []string{"doc-read", "--issue", issue, "--artifact", document.id, "--version", n})
 		}
+		phase(fmt.Sprintf("%s JSON and downloads (%d versions)", reader.name, len(calls)))
 		homes := make([]string, cliReadsAtOnce)
 		for index := range homes {
 			homes[index] = t.TempDir()
 		}
 		began := time.Now()
+		phase(fmt.Sprintf("%s CLI batch requested (%d commands)", reader.name, len(calls)))
 		runs := reader.cli.runAll(t, reader.process, homes, calls)
 		cliReads += time.Since(began)
+		phase(fmt.Sprintf("%s CLI completed (%d commands)", reader.name, len(runs)))
 		for index, run := range runs {
 			if read := reads[index]; run.code != 0 || strings.HasPrefix(run.stdout, "File ") || !strings.Contains(run.stdout, read.text) {
 				problems = append(problems, fmt.Sprintf("%s through its CLI (dispatch doc-read --version %s) as\n%s\nwant the text written", read.subject, read.number, run))
@@ -2082,6 +2087,7 @@ func readPassVersions(t *testing.T, builds *twoBuilds, issue string, readers []p
 			problems = append(problems, fmt.Sprintf("%s version %d: artifact_version_text_sha256 gives %q, where its text's SHA-256 is %s", document.name, version.number, found, want))
 		}
 	}
+	phase("SQL digests and comparisons")
 	if len(problems) > 0 {
 		t.Errorf("%d reads differ from the versions written:\n%s", len(problems), strings.Join(problems, "\n"))
 	}
@@ -2151,22 +2157,36 @@ func passTestTook(t *testing.T, began time.Time, cliReads time.Duration) {
 
 func readingBuildWritesAndReads(t *testing.T, key string, document *passDocument) (*twoBuilds, passBuild, time.Time, time.Duration) {
 	t.Helper()
+	phase := uploadsPhase(t, "setup")
+	t.Cleanup(func() { phase("case cleanup") })
+	defer phase("setup and reads returned")
 	builds := newTwoBuilds(t)
+	phase("fixture")
 	dispatchSlots.reserve(t, 2)
+	phase("slot reservation")
 	began := time.Now()
 	reading := passBuild{name: builds.previousName(), process: builds.startPrevious(t, versionPassEvery200ms()), cli: builds.previousCLI()}
+	phase("previous boot")
 	requireReadingBuildReadsDeltas(t, builds)
+	phase("reader registration")
 	current := passBuild{name: builds.currentName(), process: builds.startCurrent(t, versionPassEvery200ms()), cli: builds.currentCLI(t)}
+	phase("current boot")
 
 	project := uniqueProjectKey(t, key)
 	reading.process.createProject(t, project, "Delta rows the reading build reads")
 	issue, _ := createDocument(t, reading.process, project, "The reading build reads every delta row", "# Delta rows\n\nThe spec of the reading build's reads.\n")
 	builders := []passBuild{reading, current}
+	phase("project and issue")
 	writePassVersions(t, issue, builders, document, 1, passDocumentVersions/2)
+	phase("uploads 1 through 20")
 	waitForVersionPass(t, builds.database)
+	phase("version pass after 1 through 20")
 	writePassVersions(t, issue, builders, document, passDocumentVersions/2+1, passDocumentVersions)
+	phase("uploads 21 through 40")
 	waitForVersionPass(t, builds.database)
+	phase("version pass after 21 through 40")
 	assertVersionForms(t, builds.database)
+	phase("version forms")
 	return builds, reading, began, readPassVersions(t, builds, issue, builders, document)
 }
 
@@ -2285,4 +2305,17 @@ func TestARollbackBuildReadsEveryDeltaRowOfUploadsAlone(t *testing.T) {
 func TestARollbackBuildReadsEveryDeltaRowOfInterleavedSaves(t *testing.T) {
 	t.Parallel()
 	rollbackBuildReads(t, "VPD", passSaves())
+}
+
+func uploadsPhase(t *testing.T, group string) func(string) {
+	if t.Name() != "TestTheReadingBuildReadsEveryDeltaRowOfUploadsAlone" {
+		return func(string) {}
+	}
+	start := time.Now()
+	last := start
+	return func(phase string) {
+		now := time.Now()
+		t.Logf("uploads phase group=%s phase=%q elapsed=%s total=%s", group, phase, now.Sub(last), now.Sub(start))
+		last = now
+	}
 }
