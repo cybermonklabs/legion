@@ -188,18 +188,29 @@ func TestAParentPullRequestReadThroughItsForkCreditsOnlyTheForksRecordedID(t *te
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newWriterRig(t, true)
-			seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, forkRepo, tc.projectID)
+			recordedID := func() int64 {
+				t.Helper()
+				var id int64
+				if err := r.pool.QueryRow(r.ctx, `select coalesce((select repository_id from project_repository_ids
+					where project = $1 and repo = lower($2)), 0)`, deliveryProject, forkRepo).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				return id
+			}
+			// Each case clears the pool's id first, so a seed that wrote nothing fails here in every case.
+			for _, id := range []int64{0, tc.projectID} {
+				seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, forkRepo, id)
+				if seeded := recordedID(); seeded != id {
+					t.Fatalf("before the read %s holds ID %d for %s, want the seeded %d", deliveryProject, seeded, forkRepo, id)
+				}
+			}
 			p := r.serve(writerPull{number: 804, headRepo: forkRepo, headID: writerForkID, headRef: "legion/" + r.issue})
 			r.commitPulls[forkRepo+"@"+p.sha()] = []writerPull{p}
 			n, atHead, err := NewAttributor().ReadThroughCommitPulls(r.ctx, r.pool, r.client, events.NewBroker(), forkRepo, p.sha(), time.Now())
 			if err != nil || n != 1 || !atHead {
 				t.Fatalf("read the installed parent's pull request through its fork: wrote %d, at head %v, error %v", n, atHead, err)
 			}
-			var recorded int64
-			if err := r.pool.QueryRow(r.ctx, `select coalesce((select repository_id from project_repository_ids
-				where project = $1 and repo = lower($2)), 0)`, deliveryProject, forkRepo).Scan(&recorded); err != nil {
-				t.Fatal(err)
-			}
+			recorded := recordedID()
 			want := ""
 			if tc.credited {
 				want = r.issue
