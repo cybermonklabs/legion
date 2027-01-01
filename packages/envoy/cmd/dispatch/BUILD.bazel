@@ -723,7 +723,10 @@ _DISPATCH_TEST_PARTS = [
             "TestMergeBotRehearsal1aGroupLandsWhole",
             "TestMergeBotRehearsal1eRestartMidLanding",
         ],
-        rule = dict(name = "dispatch_merge_bot_rehearsal_test") | _MERGE_BOT_RUNTIME | dict(deadline = 300),
+        rule = dict(
+            name = "dispatch_merge_bot_rehearsal_test",
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_rehearsal_test.tsv",
+        ) | _MERGE_BOT_RUNTIME | dict(deadline = 300),
     ),
     dict(
         cases = [
