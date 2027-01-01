@@ -244,22 +244,6 @@ func (s *roleSides) note(key string, next roleKey, err error) {
 	}
 }
 
-func (k roleKey) doubts(err error) bool {
-	if err == nil {
-		return !k.none || errors.Is(k.stores[0].Why, rolestore.ErrGroupsUnwritten)
-	}
-	missing := 0
-	for _, store := range k.stores {
-		switch {
-		case store.Said == roles.GroupUnread && bus.BucketMissing(store.Why):
-			missing++
-		case store.Said != roles.GroupUnread || !rolestore.Silent(store.Why):
-			return true
-		}
-	}
-	return missing == len(k.stores) && !rolestore.Silent(err)
-}
-
 func (k roleKey) follows(before roleKey) bool {
 	if k.why == "" && !k.none && before.answer && !before.none && before.nobody() == "" && k.group.Number != before.group.Number {
 		return k.group.Number > before.group.Number
@@ -388,6 +372,22 @@ func (n roleKeysNow) unfit(key roleKey) roleAway {
 }
 
 func (k roleKey) read() bool { return k.answer && !k.none }
+
+func (k roleKey) doubts(err error) bool {
+	if err == nil {
+		return !k.none || errors.Is(k.stores[0].Why, rolestore.ErrGroupsUnwritten)
+	}
+	missing := 0
+	for _, store := range k.stores {
+		switch {
+		case store.Said == roles.GroupUnread && bus.BucketMissing(store.Why):
+			missing++
+		case store.Said != roles.GroupUnread || !rolestore.Silent(store.Why):
+			return true
+		}
+	}
+	return missing == len(k.stores) && !rolestore.Silent(err)
+}
 
 func (n roleKeysNow) stated(small, rest native.RoleGroupState) bool {
 	same := func(key roleKey, state native.RoleGroupState) bool {
