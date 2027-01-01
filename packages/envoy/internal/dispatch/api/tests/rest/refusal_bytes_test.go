@@ -360,7 +360,7 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 	rows.Record(t, "v1/user-state-stale", "STATE_STALE", 409, apitest.DispatchRequest(t, handler, http.MethodPut, statePath, map[string]any{"seq": 1, "dismissed": []string{"stale"}}, "alice"))
 	markPath := "/api/v2/me/marks/issue/" + parent
 	requireRefusalSetup(t, apitest.DispatchRequest(t, handler, http.MethodPatch, markPath, map[string]any{"seq": 5, "pinned": true}, "alice"), http.StatusOK)
-	rows.Record(t, "v2/mark-stale", "STATE_STALE", 409, apitest.DispatchRequest(t, handler, http.MethodPatch, markPath, map[string]any{"seq": 5, "pinned": false}, "alice"))
+	rows.Record(t, "v2/mark-stale", "PRECONDITION_FAILED", 409, apitest.DispatchRequest(t, handler, http.MethodPatch, markPath, map[string]any{"seq": 5, "pinned": false}, "alice"))
 
 	live := &apitest.LiveRegistry{}
 	live.Set("session-one", "session-two")

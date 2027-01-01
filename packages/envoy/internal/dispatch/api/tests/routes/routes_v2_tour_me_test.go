@@ -51,10 +51,15 @@ func TestV2MarksAnswerWhatEachKindStores(t *testing.T) {
 	if !*pinned.Pinned || *pinned.LastReadSeq != 3 || *pinned.Seq != 5 || len(*pinned.PinnedItems) != 1 || (*pinned.PinnedItems)[0] != "pinned_items:event:7" {
 		t.Fatalf("the issue mark written answered %+v", pinned)
 	}
-	stale := tour.Send(t, patch, testserver.TourRequest{Path: map[string]string{"kind": "issue", "id": issue}, Body: map[string]any{"pinned": false, "seq": 5}, As: alice}, "")
-	refusal := apitest.DecodeBody[inbox.MarkStaleV2ForTest](t, stale)
-	if stale.Code != http.StatusConflict || refusal.Code != "STATE_STALE" || refusal.State.Seq == nil || *refusal.State.Seq != 5 || !*refusal.State.Pinned {
-		t.Fatalf("an issue mark at a seq not above the stored one: %d %s, want 409 STATE_STALE with the stored mark", stale.Code, stale.Body.String())
+	for route, stale := range map[string]*httptest.ResponseRecorder{
+		"one mark": tour.Send(t, patch, testserver.TourRequest{Path: map[string]string{"kind": "issue", "id": issue}, Body: map[string]any{"pinned": false, "seq": 5}, As: alice}, ""),
+		"a list": tour.Send(t, tour.RequireMounted(t, http.MethodPatch, "/me/marks"), testserver.TourRequest{Body: map[string]any{
+			"items": []map[string]any{{"kind": "issue", "id": issue, "pinned": false, "seq": 5}}}, As: alice}, ""),
+	} {
+		refusal := apitest.DecodeBody[inbox.MarkStaleV2ForTest](t, stale)
+		if stale.Code != http.StatusConflict || refusal.Code != "PRECONDITION_FAILED" || refusal.State.Seq == nil || *refusal.State.Seq != 5 || !*refusal.State.Pinned {
+			t.Fatalf("an issue mark at a seq not above the stored one, as %s: %d %s, want 409 PRECONDITION_FAILED with the stored mark", route, stale.Code, stale.Body.String())
+		}
 	}
 
 	document := tour.Document(t)

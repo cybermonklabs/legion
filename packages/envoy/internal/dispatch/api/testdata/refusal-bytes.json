@@ -809,7 +809,7 @@
     "status": 409,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#state_stale\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"user state was updated by another write\",\"code\":\"STATE_STALE\",\"error\":\"user state was updated by another write\",\"state\":{\"kind\":\"issue\",\"id\":\"ACME-1\",\"pinned\":true,\"last_read_seq\":0,\"pinned_items\":[\"kept\"],\"seq\":5}}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"user state was updated by another write\",\"code\":\"PRECONDITION_FAILED\",\"error\":\"user state was updated by another write\",\"state\":{\"kind\":\"issue\",\"id\":\"ACME-1\",\"pinned\":true,\"last_read_seq\":0,\"pinned_items\":[\"kept\"],\"seq\":5}}\n"
   },
   "v2/plain": {
     "status": 404,

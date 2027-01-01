@@ -48,7 +48,8 @@ func markWriteRefusals() []apicode.Refusal {
 	return append(markTargetRefusals(),
 		apicode.Refusal{Condition: apicode.MarkStateInvalid, Code: apicode.InvalidState},
 		apicode.Refusal{Condition: apicode.SnoozeInvalid, Code: apicode.SnoozeInput},
-		apicode.Refusal{Condition: apicode.MarkStateMoved, Code: apicode.StateStale},
+		apicode.Refusal{Condition: apicode.MarkStateMoved, Code: apicode.PreconditionFailed},
+		apicode.Refusal{Condition: apicode.MarkRevisionMissing, Code: apicode.PreconditionRequired},
 		apicode.Refusal{Condition: apicode.MarkSessionUnread, Code: apicode.SessionScope},
 	)
 }
@@ -95,7 +96,7 @@ const hiddenAgentMarkText = "While a project is private, only the person's own s
 
 const markWriteText = "issue: each field replaces the stored " +
 	"one (last_read_seq from 0 to 2147483647, the largest event position the store holds), and a seq not above the " +
-	"stored one is 409 STATE_STALE with the stored mark as " +
+	"stored one is 409 PRECONDITION_FAILED with the stored mark as " +
 	"state; every write appends user_state.updated. agent, " +
 	"at least one: cleared_before replaces, read_through moves forward only, each RFC3339 and no more than a minute " +
 	"ahead of the server, read_replies marks the session's own replies read by id, and pinned pins the session to the " +
@@ -106,7 +107,9 @@ const markWriteText = "issue: each field replaces the stored " +
 	"version is still the thread's, so a dismissal buries no write nobody has read; dismissed false puts it back. " +
 	"message: dismissed true, which takes the newest session reply and the " +
 	"unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; " +
-	"dismissed false puts it back. ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
+	"dismissed false puts it back. A dismissed true without the version, the newest reply or the unread replies that its " +
+	"kind takes is refused PRECONDITION_REQUIRED, and the text names the field that is missing. " +
+	"ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
 	"un-snoozes. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but " +
 	"an issue mark's actor naming a session other than the one the credential proved, or one a " +
 	"secrets-broker token proved last for another person, 403 " +
@@ -553,7 +556,7 @@ func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	updated, events, err := s.writeMarksIn(r.Context(), actor, steps, dismissals)
 	var stale *markStale
 	if errors.As(err, &stale) {
-		core.WriteBody(w, r, apicode.StateStale, 0, func(name string) any {
+		core.WriteBody(w, r, apicode.PreconditionFailed, 0, func(name string) any {
 			return markStaleV2{Code: name, Error: stale.Error(), State: stale.mark}
 		})
 		return markUpdatesV2{}, false
@@ -840,7 +843,11 @@ func (s *Server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 	case !*input.Dismissed:
 		dismissals.restore.threads = append(dismissals.restore.threads, id)
 	case input.Version == nil || *input.Version < 0:
-		core.WriteError(w, r, apicode.InvalidState, "dismissed true takes version, the thread's version as GET "+
+		code := apicode.InvalidState
+		if input.Version == nil {
+			code = apicode.PreconditionRequired
+		}
+		core.WriteError(w, r, code, "dismissed true takes version, the thread's version as GET "+
 			"/api/v2/me/threads answered it, a non-negative integer: a dismissal is written only while the thread still holds it")
 		return nil, false
 	default:
@@ -871,8 +878,16 @@ func planMessageMark(w http.ResponseWriter, r *http.Request, id string, input me
 	case !*input.Dismissed:
 		dismissals.restore.roots = append(dismissals.restore.roots, id)
 		return nil, true
-	case input.NewestReply == nil || input.UnreadReplies == nil:
-		core.WriteError(w, r, apicode.InvalidState, takes)
+	}
+	var missing []string
+	if input.NewestReply == nil {
+		missing = append(missing, "newest_reply")
+	}
+	if input.UnreadReplies == nil {
+		missing = append(missing, "unread_replies")
+	}
+	if len(missing) > 0 {
+		core.WriteError(w, r, apicode.PreconditionRequired, "missing "+strings.Join(missing, " and ")+": "+takes)
 		return nil, false
 	}
 	newest, err := uuid.Parse(*input.NewestReply)

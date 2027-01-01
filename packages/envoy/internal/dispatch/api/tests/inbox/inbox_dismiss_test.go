@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -364,22 +365,22 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 		"unknown priority":      {through(now, map[string]any{"priority": []string{"P9"}}), "INVALID_QUERY"},
 		"unreadable owner":      {through(now, map[string]any{"artifact": "not-a-uuid"}), "INVALID_QUERY"},
 		"a row with no version beside a whole one": {items(item("message", seed.Agent, map[string]any{"newest_reply": drawnReply, "unread_replies": []string{drawnReply}}),
-			item("thread", seed.First, nil)), "INVALID_STATE"},
+			item("thread", seed.First, nil)), "PRECONDITION_REQUIRED"},
 		"a reply version of the wrong type": {items(item("thread", seed.First, map[string]any{"version": "3"})), "INVALID_JSON"},
-		"a reply entry with no version":     {items(item("thread", seed.First, nil)), "INVALID_STATE"},
+		"a reply entry with no version":     {items(item("thread", seed.First, nil)), "PRECONDITION_REQUIRED"},
 		"a reply version below zero":        {items(item("thread", seed.First, map[string]any{"version": -1})), "INVALID_STATE"},
 		"a reply entry that is an agent entry": {items(item("thread", seed.First,
-			map[string]any{"newest_reply": drawnReply, "unread_replies": []string{drawnReply}})), "INVALID_STATE"},
+			map[string]any{"newest_reply": drawnReply, "unread_replies": []string{drawnReply}})), "PRECONDITION_REQUIRED"},
 		"an agent newest_reply of the wrong type": {items(item("message", seed.Agent,
 			map[string]any{"newest_reply": 3, "unread_replies": []string{}})), "INVALID_JSON"},
 		"an agent unread_replies of the wrong type": {items(item("message", seed.Agent,
 			map[string]any{"newest_reply": drawnReply, "unread_replies": drawnReply})), "INVALID_JSON"},
 		"an agent entry with no newest_reply": {items(item("message", seed.Agent,
-			map[string]any{"unread_replies": []string{drawnReply}})), "INVALID_STATE"},
+			map[string]any{"unread_replies": []string{drawnReply}})), "PRECONDITION_REQUIRED"},
 		"an agent entry with no unread_replies": {items(item("message", seed.Agent,
-			map[string]any{"newest_reply": drawnReply})), "INVALID_STATE"},
+			map[string]any{"newest_reply": drawnReply})), "PRECONDITION_REQUIRED"},
 		"an agent entry that is a reply entry": {items(item("message", seed.Agent,
-			map[string]any{"version": 3})), "INVALID_STATE"},
+			map[string]any{"version": 3})), "PRECONDITION_REQUIRED"},
 		"a newest_reply that is not a reply id": {items(item("message", seed.Agent,
 			map[string]any{"newest_reply": "not-a-uuid", "unread_replies": []string{}})), "INVALID_STATE"},
 		"an unread_replies holding what is not a reply id": {items(item("message", seed.Agent,
@@ -387,8 +388,11 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			status := http.StatusBadRequest
-			if refusal.code == "THREAD_NOT_FOUND" {
-				status = http.StatusNotFound
+			switch refusal.code {
+			case apicode.ThreadNotFound.Name():
+				status = apicode.ThreadNotFound.Status()
+			case apicode.PreconditionRequired.Name():
+				status = apicode.PreconditionRequired.Status()
 			}
 			response := apitest.PatchMarksV2(t, handler, "alice", refusal.body)
 			if response.Code != status || !strings.Contains(response.Body.String(), `"code":"`+refusal.code+`"`) {
@@ -402,6 +406,66 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 	bearer := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/me/marks", items(replyRow))
 	if bearer.Code != http.StatusForbidden {
 		t.Fatalf("a session's dismiss: status=%d body=%s, want 403", bearer.Code, bearer.Body.String())
+	}
+}
+
+// TestADismissalNamesTheRevisionThatItLacks leaves out, at the list of marks and at the route of one mark, each part of the
+// revision that the page drew, beside an issue mark that could be written.
+func TestADismissalNamesTheRevisionThatItLacks(t *testing.T) {
+	t.Parallel()
+	seed := testserver.SeedInboxRead(t)
+	takes := map[string]map[string]any{
+		"thread":  {"dismissed": true, "version": 3},
+		"message": {"dismissed": true, "newest_reply": seed.AgentReply, "unread_replies": []string{seed.AgentReply}},
+	}
+	ids := map[string]string{"thread": seed.First, "message": seed.Agent}
+	marks := func() (count int) {
+		t.Helper()
+		if err := seed.Database.Pool.QueryRow(t.Context(), `
+			select (select count(*) from user_issue_state) + (select count(*) from user_threads where dismissed_at is not null)
+			     + (select count(*) from events)`).Scan(&count); err != nil {
+			t.Fatalf("count the marks and the events: %v", err)
+		}
+		return count
+	}
+	before := marks()
+	for _, lacks := range []struct {
+		kind    string
+		members []string
+	}{{"thread", []string{"version"}}, {"message", []string{"newest_reply"}}, {"message", []string{"unread_replies"}}, {"message", []string{"newest_reply", "unread_replies"}}} {
+		fields := maps.Clone(takes[lacks.kind])
+		for _, member := range lacks.members {
+			delete(fields, member)
+		}
+		names := "missing " + strings.Join(lacks.members, " and ")
+		if lacks.kind == "thread" {
+			names = "takes version"
+		}
+		one := apitest.DispatchRequest(t, seed.Handler, http.MethodPatch, "/api/v2/me/marks/"+lacks.kind+"/"+ids[lacks.kind], fields, "alice")
+		item := maps.Clone(fields)
+		item["kind"], item["id"] = lacks.kind, ids[lacks.kind]
+		list := apitest.PatchMarksV2(t, seed.Handler, "alice", map[string]any{"items": []any{map[string]any{"kind": "issue", "id": seed.FirstIssue, "pinned": true}, item}})
+		for route, response := range map[string]*httptest.ResponseRecorder{"one mark": one, "a list": list} {
+			apitest.ExpectRefusal(t, route+" without "+names, response, apicode.PreconditionRequired.Status(), "PRECONDITION_REQUIRED", names)
+		}
+	}
+	if after := marks(); after != before {
+		t.Fatalf("the refused dismissals left %d more marks and events, want none", after-before)
+	}
+}
+
+func TestADismissalUnderAnOldVersionLeavesThatThreadAndPutsTheOthersAway(t *testing.T) {
+	t.Parallel()
+	seed := testserver.SeedInboxRead(t)
+	drawn := testserver.DismissItemsV2(t, seed.Database, "alice", apitest.ThreadV2(seed.First), apitest.MessageV2(seed.Agent))
+	apitest.SessionComment(t, seed.Handler, "/api/v1/issues/"+seed.FirstIssue+"/comments", map[string]any{"body": "One more thing.", "reply_to": seed.First})
+	response := apitest.PatchMarksV2(t, seed.Handler, "alice", map[string]any{"items": drawn})
+	apitest.RequireTaken(t, "dismiss a thread that moved on, beside one that did not", response, http.StatusOK)
+	if updated := apitest.MarksUpdatedV2(t, response); updated != 1 {
+		t.Errorf("updated = %d, want the one thread that holds what the page drew", updated)
+	}
+	if away := apitest.ThreadsInStateV2(t, seed.Handler, "alice", apiMoveInbox.MyRepliesStateDismissedForTest); !slices.Equal(away, []string{seed.Agent}) {
+		t.Errorf("state=dismissed = %v, want %s alone", away, seed.Agent)
 	}
 }
 
