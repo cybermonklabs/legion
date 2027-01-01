@@ -19,7 +19,7 @@ export const FOOT_BOX_ATTRIBUTE = "data-foot-box";
 
 export const FOOT_BOX = `[${FOOT_BOX_ATTRIBUTE}]`;
 
-export const KEEPS_FACTS = `${FOOT_BOX}, [${PAGE_FOOT_ATTRIBUTE}]`;
+export const KEEPS_FACTS = FOOT_BOX;
 
 export const FOOT_BOX_TEST_ID = "issue-composer";
 
