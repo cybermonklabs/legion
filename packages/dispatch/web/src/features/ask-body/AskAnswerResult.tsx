@@ -1,7 +1,7 @@
 import { actorActText } from "@legion/contracts/actor-label";
 import { DisclosureButton, Icon, type IconName, PaletteScope, TextButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useContext, useId, useLayoutEffect, useState } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { AskWithTrees } from "../../api/types";
@@ -13,6 +13,7 @@ import { approvalAnswer } from "../inbox/ask-approval-answer";
 import { askTextSource } from "../refs/text-references";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskOptionList } from "./AskOptionList";
+import { AnswerResultDrawn } from "./answer-result-drawn";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer } from "./ask-text";
 
@@ -70,7 +71,14 @@ export function AskAnswerResult({
   const firstScreen = useTurnFirstScreen();
   const [othersOpen, setOthersOpen] = useState(false);
   const othersId = useId();
+  const drawn = useContext(AnswerResultDrawn);
   const { answer } = ask;
+  const drawnAt = answer?.at ?? null;
+  useLayoutEffect(() => {
+    if (drawn === null || drawnAt === null) return;
+    drawn(ask.id, drawnAt);
+    return () => drawn(ask.id, null);
+  }, [ask.id, drawn, drawnAt]);
   if (answer === null) return null;
   const tones = TONES[palette];
   const source = askTextSource(ask);

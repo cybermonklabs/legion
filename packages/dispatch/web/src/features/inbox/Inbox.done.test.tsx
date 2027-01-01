@@ -552,6 +552,12 @@ test("Change answer opens the seeded form in the column; after Save the row keep
     expect(top.querySelector('[data-done-entry-state="current"]')).not.toBeNull();
     expect(within(older).getByText("Changed since")).toBeTruthy();
     expect(within(older).getByText("Ship")).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        pane.querySelector('[data-answer-card="ask-1"] [data-ask-result="answered"]')?.textContent
+      ).toContain("Hold")
+    );
+    expect(pane.querySelector('[data-done-record="ask-1"]')).not.toBeNull();
   } finally {
     unmount();
     widthWas();
@@ -1059,6 +1065,123 @@ test("Done keeps the record when the card's read shows the ask open again", asyn
     );
     expect(pane.querySelector('[data-answer-card="ask-1"] [data-ask-result]')).toBeNull();
     expect(pane.querySelector('[data-done-record="ask-1"]')).not.toBeNull();
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+async function expectSavedAnswerListed(record: () => HTMLElement | null) {
+  await waitFor(() => expect(record()).not.toBeNull());
+  const list = record() as HTMLElement;
+  expect(within(list).getByText("Go now.")).toBeTruthy();
+  expect(within(list).getByText("Ship")).toBeTruthy();
+}
+
+test("in the drawer, Change answer lists the saved answer and its note beside the form, also after the note changes, and Cancel leaves the list out again", async () => {
+  const user = userEvent.setup();
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  restores.push(
+    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+  );
+  const { unmount } = renderInbox("/?show=done", { pane: false });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    const result = () => row("ask-1").querySelector('[data-ask-result="answered"]');
+    const record = () => row("ask-1").querySelector<HTMLElement>('[data-done-record="ask-1"]');
+    await waitFor(() => expect(result()).not.toBeNull());
+    expect(record()).toBeNull();
+    await user.click(within(row("ask-1")).getByRole("button", { name: "Change answer" }));
+    const box = await within(row("ask-1")).findByLabelText("Your answer");
+    expect(result()).toBeNull();
+    await expectSavedAnswerListed(record);
+    await user.clear(box);
+    await user.type(box, "Wait a day.");
+    await expectSavedAnswerListed(record);
+    await user.click(within(row("ask-1")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(result()).not.toBeNull());
+    expect(record()).toBeNull();
+  } finally {
+    unmount();
+  }
+});
+
+test("Done draws no record that only repeats the result while the card's read is out, nor when the card draws it", async () => {
+  const widthWas = widenToReadingPane();
+  doneReads({
+    answers: () => answersPage([answerEntry({ event_id: 101 })]),
+    dismissed: [
+      dismissedAskThread("ask-1", "2026-10-08T02:00:00Z", { subject: "Which release path?" }),
+    ],
+  });
+  const held = Promise.withResolvers<AskRead>();
+  restores.push(spyOn(api, "getAsk").mockReturnValue(held.promise));
+  let seen = 0;
+  const watch = new MutationObserver(() => {
+    if (document.querySelector('[data-done-record="ask-1"]') !== null) seen += 1;
+  });
+  watch.observe(document.body, { childList: true, subtree: true });
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await waitFor(() => expect(api.getAsk).toHaveBeenCalled());
+    await waitFor(() => expect(pane.querySelector("[data-done-act-line]")).not.toBeNull());
+    held.resolve(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]));
+    await waitFor(() => expect(pane.querySelector("[data-ask-result]")).not.toBeNull());
+    expect(seen).toBe(0);
+  } finally {
+    watch.disconnect();
+    unmount();
+    widthWas();
+  }
+});
+
+test("an ask that left the pane leaves no drawn result behind: back on it, Change answer lists its saved answer", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  doneReads({
+    answers: () =>
+      answersPage([
+        answerEntry({ event_id: 101 }),
+        answerEntry({
+          ask_id: "ask-2",
+          at: "2026-10-08T02:00:00Z",
+          event_id: 102,
+          question: "Freeze billing?",
+          ref: "/issues/CORE-1/asks/ask-2",
+        }),
+      ]),
+  });
+  restores.push(
+    spyOn(api, "getAsk").mockImplementation(async (id) =>
+      askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
+    )
+  );
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1", "ask-2"]));
+    const pane = () => screen.getByTestId("inbox-pane");
+    const shown = async (id: string) => {
+      await user.click(row(id).querySelector("time") as HTMLElement);
+      await waitFor(() => expect(address()).toBe(`/?item=${id}&show=done`));
+      await waitFor(() =>
+        expect(pane().querySelector(`[data-answer-card="${id}"] [data-ask-result]`)).not.toBeNull()
+      );
+      expect(pane().querySelector("[data-done-record]")).toBeNull();
+    };
+    await shown("ask-1");
+    await shown("ask-2");
+    await shown("ask-1");
+    await user.click(
+      within(pane().querySelector('[data-answer-card="ask-1"]') as HTMLElement).getByRole(
+        "button",
+        { name: "Change answer" }
+      )
+    );
+    await within(pane()).findByRole("button", { name: "Save answer" });
+    await expectSavedAnswerListed(() =>
+      pane().querySelector<HTMLElement>('[data-done-record="ask-1"]')
+    );
   } finally {
     unmount();
     widthWas();
@@ -2069,7 +2192,7 @@ function pane(): HTMLElement {
   return screen.getByTestId("inbox-pane");
 }
 
-test("an answered ask whose thread is dismissed opens as its thread, and Change answer draws the form there until it closes", async () => {
+test("an answered ask whose thread is dismissed opens as its thread, and Change answer draws the form there until it closes, the saved answer listed beside it", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
   doneReads({
@@ -2104,7 +2227,12 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
 
     await user.click(change);
     expect(await within(thread()).findByRole("button", { name: "Save answer" })).toBeTruthy();
-    expect(pane().querySelector('[data-done-record="ask-1"]')).toBeNull();
+    const record = () => pane().querySelector<HTMLElement>('[data-done-record="ask-1"]');
+    await expectSavedAnswerListed(record);
+    const box = within(thread()).getByLabelText("Your answer");
+    await user.clear(box);
+    await user.type(box, "Wait a day.");
+    await expectSavedAnswerListed(record);
 
     await user.click(within(thread()).getByRole("button", { name: "Cancel" }));
     await waitFor(() =>
@@ -2112,6 +2240,7 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
     );
     expect(pane().querySelector('[data-inbox-thread="ask-1"]')).not.toBeNull();
     expect(within(pane()).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
+    await waitFor(() => expect(record()).toBeNull());
   } finally {
     unmount();
     widthWas();

@@ -68,6 +68,7 @@
           "^packages/dispatch/web/src/features/ask-body/RewriteInstructionsBox\\.tsx$",
           "^packages/dispatch/web/src/features/ask-body/answer-actions-slot\\.ts$",
           "^packages/dispatch/web/src/features/ask-body/answer-change\\.ts$",
+          "^packages/dispatch/web/src/features/ask-body/answer-result-drawn\\.ts$",
           "^packages/dispatch/web/src/features/ask-body/ask-agent\\.tsx$",
           "^packages/dispatch/web/src/features/ask-body/ask-body-words\\.ts$",
           "^packages/dispatch/web/src/features/ask-body/ask-rewrite-write\\.ts$",
