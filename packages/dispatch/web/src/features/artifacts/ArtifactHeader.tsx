@@ -336,7 +336,7 @@ export function ArtifactHeader({
   return (
     <section className="space-y-4">
       <header
-        className={`flex flex-wrap items-center justify-between gap-x-1 gap-y-3 rounded-lg p-3 ${card} ${
+        className={`flex flex-wrap items-center justify-between gap-x-1 gap-y-3 rounded-lg px-2 py-3 ${card} ${
           highlighted ? highlightRing : ""
         }`}
         data-highlighted={highlighted ? "" : undefined}
