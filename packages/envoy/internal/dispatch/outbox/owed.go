@@ -199,7 +199,7 @@ func owedRowsBy(order string) string {
 	)`
 }
 
-var owedEventsSQL = eventRowsSQL(owedRowsBy("created_at, id"), "$1") + `	order by r.created_at, r.id
+var owedEventsSQL = eventRowsSQL(owedRowsBy("created_at, id"), "$1", protectionUnread) + `	order by r.created_at, r.id
 `
 
 const owedCountColumns = "*, payload #> '{}'::text[] as count_payload"
@@ -210,7 +210,7 @@ const owedCountPayload = `case when jsonb_typeof(e.count_payload) = 'object'
 const owedCountRecordKey = `case when e.issue_key is null and e.artifact_id is null and e.project_key is null
 	then e.count_payload ->> 'issue' end`
 
-var owedCountSQL = eventRowsWithPayloadSQL(owedRowsBy("id"), "$1", owedCountColumns, owedCountPayload, owedCountRecordKey) + `	order by r.id
+var owedCountSQL = eventRowsWithPayloadSQL(owedRowsBy("id"), "$1", owedCountColumns, owedCountPayload, owedCountRecordKey, protectionUnread) + `	order by r.id
 `
 
 func (r *owedReader) open(ctx context.Context) error {

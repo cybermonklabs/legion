@@ -41,6 +41,7 @@ type pendingEvent struct {
 	reachesNobody  bool
 	anyPrivate     bool
 	somebodyMisses bool
+	protected      access.ProtectedProjects
 }
 
 func (e *pendingEvent) project() string {
@@ -64,11 +65,14 @@ type routing struct {
 	claimant string
 }
 
-func eventRowsSQL(from, recordTypes string) string {
-	return eventRowsWithPayloadSQL(from, recordTypes, "*", "e.payload", "e.payload ->> 'issue'")
+// protectionUnread stands for access.ProtectedProjectsSQL's two columns in a read whose events are not sent.
+const protectionUnread = `'{}'::text[], false`
+
+func eventRowsSQL(from, recordTypes, protection string) string {
+	return eventRowsWithPayloadSQL(from, recordTypes, "*", "e.payload", "e.payload ->> 'issue'", protection)
 }
 
-func eventRowsWithPayloadSQL(from, recordTypes, columns, payload, recordKey string) string {
+func eventRowsWithPayloadSQL(from, recordTypes, columns, payload, recordKey, protection string) string {
 	return `
 	select e.id, coalesce(i.last_seq, ar.last_seq, p.last_seq, 0),
 	       e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''),
@@ -77,7 +81,8 @@ func eventRowsWithPayloadSQL(from, recordTypes, columns, payload, recordKey stri
 	       ` + recipients.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
 	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `,
-	       ` + access.AnyPrivateProjectSQL + `, ` + access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)") + `
+	       ` + access.AnyPrivateProjectSQL + `, ` + access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)") + `,
+	       ` + protection + `
 	from ` + from + ` r
 	cross join lateral (select ` + columns + ` from event_delivery where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -144,15 +149,16 @@ var readBatchSQL = `
 		           over (order by id) as sendable,
 		       count(*) over (partition by first) as window_size
 		from chosen
-	)` + eventRowsSQL("ranked", "$3") + `
+	), ` + access.HiddenProjectsCTE + eventRowsSQL("ranked", "$3",
+	access.ProtectedProjectsSQL("item.subject_project", "item.owner", "item.target_project_keys", "item.copied_project_keys")) + `
+	cross join lateral (
+		select subject_project, owner, target_project_keys, copied_project_keys from events where id = r.id limit 1
+	) item
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
 
-// The rows of a marked event are its recipients whoever recorded them: its write at the commit, or
-// a holder of a later build that settles an event at its first read, which this build must obey
-// while it can take the hold beside that one. Catch-up rows describe prior deliveries and decide
-// nothing; including them would add copies.
+// Catch-up rows describe prior deliveries and decide nothing; including them would add copies.
 const eventRecipientsSQL = `exists (select from event_recipients_written w where w.event_id = e.id),
 	       (select jsonb_agg(jsonb_build_object('addressee_kind', r.addressee_kind, 'addressee', r.addressee, 'reason', r.reason,
 	                                            'follows_thread', r.follows_thread, 'undecided', r.place < 0)
@@ -263,6 +269,8 @@ func scanEvent(rows pgx.Rows) (item pendingEvent, scanned bool) {
 		&recorded,
 		&item.anyPrivate,
 		&item.somebodyMisses,
+		&item.protected.Keys,
+		&item.protected.Undecided,
 	); err != nil {
 		item.failure = fmt.Errorf("read event: %w", err)
 		item.failureLog = "dispatch outbox: read event"

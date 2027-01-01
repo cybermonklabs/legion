@@ -14,8 +14,9 @@ body: |-
   asked for once more.
   The repair and the backfill no longer fill `ENVOY_NOTIFICATIONS`, the NATS stream that webhooks come in
   on. The repair stops asking for lost objects at 60% of the stream's byte limit and for incomplete ones
-  at 65%. `ci-backfill` stops at 55%, exits with 1 and records no full backfill. For each App
-  installation, a pass also ends at 6 MB of answers for lost objects and at 4 MB for incomplete ones.
+  at 65%. `ci-backfill` stops at 55% and exits with 1. If heads of open pull requests are still unread
+  then, it records no full backfill. For each App installation, a pass also ends at 6 MB of answers for
+  lost objects and at 4 MB for incomplete ones.
   New metrics: `envoy_dispatch_ci_repair_owed_objects{account,installation}` and
   `envoy_dispatch_ci_repair_drain_seconds_estimate{account,installation}` for the lost objects that wait,
   and `envoy_dispatch_ci_repair_stream_stop{reads}`, 1 where the stream stopped the last pass's `lost` or
