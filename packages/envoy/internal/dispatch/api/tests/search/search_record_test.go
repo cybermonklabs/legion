@@ -1542,7 +1542,19 @@ func (*endsTheConnectionOf) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceB
 // object has none.
 func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	aSearchRecordNamesItsCandidateReadsPath(t, kindLists)
+}
+
+// TestASearchRecordNamesItsCandidateReadsPathOnTheOneKeywordList reads one-wide, one-author and
+// one-narrow with DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestASearchRecordNamesItsCandidateReadsPathOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aSearchRecordNamesItsCandidateReadsPath(t, oneList)
+}
+
+func aSearchRecordNamesItsCandidateReadsPath(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, serverOnLists(lists))
 	apitest.CreateInteractionIssue(t, handler, "PATHS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	testserver.AwaitBackgroundWrites(t, served)
 	for _, row := range []struct {
@@ -1575,8 +1587,8 @@ func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 					t.Errorf("the step %v names the path %v, want only the bm25_read step to name one", step["name"], path)
 				case step["name"] == core.SearchStepBM25ReadForTest:
 					read++
-					if path != row.want {
-						t.Errorf("the bm25_read step is %s, want it to name the path %q", raw, row.want)
+					if want := pathOf(lists, row.want); path != want {
+						t.Errorf("the bm25_read step is %s, want it to name the path %q", raw, want)
 					}
 				}
 			}

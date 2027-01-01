@@ -42,8 +42,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"where its meaning half met several; beside embedder_unavailable, slots_busy where every meaning slot is held, otherwise " +
 			"the fallback_reason no_embedder, embed_timeout, embed_cancelled or embed_failed; null for any other mark and where it carried none. The vector " +
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
-			"back), each step that ran {name, us, outcome}, the bm25_read step with path besides (wide, " +
-			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
+			"back), each step that ran {name, us, outcome}, the bm25_read step with path besides (one-wide, " +
+			"the one keyword list read from the index over every kind, one-narrow, made of each kind's best " +
+			strconv.Itoa(contracts.SearchKindDepth) + " in the kind's own index, or one-author, as one-narrow but from the items of the author the search " +
+			"names for each kind of which at most " + strconv.Itoa(core.SearchKeywordListMatches) + " match, each row of the list by its exact score; where the " +
+			"server keeps a list for each kind, wide, each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
 			strconv.Itoa(core.SearchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
 			"kind is missing, author, read from the items of the author the search names for each kind of which at most " +
@@ -61,7 +64,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"held the process's extended-budget place, holds path besides (document or comment), its us the pass's " +
 			"time, and its outcome ok (a complete count), row_bound (it read past its row bound), timed_out (its " +
 			"time bound ended it) or indexes_missing (one of its indexes was not valid, ready and live). " +
-			"Each search also holds statement_count (its separate capped keyword count at the present), " +
+			"Each search also holds statement_count (its separate capped keyword count at the present, absent where the scan of bm25_read counted the matches), " +
 			"statement_page (the page query and the reads that draw its hits), and, where a meaning search joins a vector queue, " +
 			"statement_round_1 (its remaining wait for the reach read, walks and exact reads until the merge), " +
 			"statement_slowest_walk and statement_slowest_exact (the slowest single read of each, exact reads after a short walk " +
@@ -73,8 +76,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and can overlap the other steps. The two round times start no earlier than conn 0's join after its count and embedding wait; " +
 			"where helpers already merged, round 1 is zero. Count, rounds and page do not overlap; their sum is at most statement, " +
 			"which stays the whole time less bm25_read and embed_wait. Add neither the parts nor the maxima to statement. " +
-			"A count within a page query is not timed separately. A keyword-only or built-in search has the same count and page steps, " +
-			"but no rounds. A keyword fallback's own bm25_read, statement_count and statement_page are stored after the failed statement " +
+			"A count within a page query is not timed separately. A keyword-only or built-in search has the same page step, " +
+			"and the same count step where it sent a count, but no rounds. A keyword fallback's own bm25_read, statement_count and statement_page are stored after the failed statement " +
 			"and before keyword_fallback; these can overlap that wait or a hedged meaning search, so do not sum them into total_us. " +
 			"A meaning search with a vector queue also holds statement_helpers, stored once its helper connections are given back: its " +
 			"helpers {asked, opened} are how many helper connections it asked the pool for and how many opened a transaction, and its us " +
