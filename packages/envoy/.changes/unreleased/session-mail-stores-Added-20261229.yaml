@@ -15,7 +15,6 @@ body: |-
   A renewed list keeps the identity of its first write beside its own write id, and a handover keeps
   the identity of the list that it repeats.
   A read that a server without a leader answers first is asked again for up to a second.
-  Dispatch writes that completion without those headers yet, so the stores refuse the list until its writer changes.
 time: 2026-12-29T09:00:00Z
 custom:
   Issue: INFRA-8632
