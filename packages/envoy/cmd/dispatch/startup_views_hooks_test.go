@@ -117,8 +117,9 @@ func TestAViewReachesAnAgentOnEitherSetOfServers(t *testing.T) {
 	if !slices.Equal(boot.NativeNATSURLs, []string{native.URL()}) {
 		t.Fatalf("the set of native agents is %q, want %q", boot.NativeNATSURLs, native.URL())
 	}
-	streams := []*natsgo.Conn{testnats.Connect(t, first.AdminURL), testnats.Connect(t, native.AdminURL)}
-	dial, closeViews, err := agentViews(boot, []string{first.URL()}, []func() bool{streams[0].IsConnected, streams[1].IsConnected}, env, slog.New(slog.DiscardHandler))
+	plugins := agentstream.NewPair(clock.Real(), agentstream.NewNATS(testnats.Connect(t, first.AdminURL)), agentstream.NewNATS(testnats.Connect(t, native.AdminURL)))
+	testwait.Eventually(t, "the plugins' stream reaches both sets", func() bool { return plugins.Up(0) && plugins.Up(1) })
+	dial, closeViews, err := agentViews(boot, []string{first.URL()}, []func() bool{func() bool { return plugins.Up(0) }, func() bool { return plugins.Up(1) }}, env, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +150,7 @@ func TestAViewReachesAnAgentOnEitherSetOfServers(t *testing.T) {
 		t.Errorf("a view of an agent that neither set serves answered %v, want %v", err, agentstream.ErrNoResponder)
 	}
 	first.Stop(t)
-	testwait.Eventually(t, "the plugins' stream loses the first set", func() bool { return !streams[0].IsConnected() })
+	testwait.Eventually(t, "the plugins' stream loses the first set", func() bool { return !plugins.Up(0) })
 	opens("a view of the agent on the set of native agents opens while the first set is down", onNative)
 	if _, err := views(testnats.Context(t), nowhere); !errors.Is(err, natsgo.ErrDisconnected) {
 		t.Errorf("a view of an agent that the set of native agents does not serve, while the first set is down, answered %v, want %v", err, natsgo.ErrDisconnected)

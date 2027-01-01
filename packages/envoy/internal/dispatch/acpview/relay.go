@@ -85,7 +85,7 @@ func OnEachSet(dials ...Dial) Dial {
 // WhileUp dials with dial while up says that the plugins' stream reaches the servers of the set. While it does
 // not, the set is down: WhileUp answers nats.ErrDisconnected at once, as the plugins' stream does, and does not
 // dial. A dial on a set that is down waits until its time ends, and OnEachSet would wait for it where no other
-// set has the agent.
+// set has the agent. up must answer at once (agentstream.Pair.Up): the dial waits for it.
 func WhileUp(up func() bool, dial Dial) Dial {
 	return func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
 		if !up() {
