@@ -1416,14 +1416,23 @@ test("an approval card offers the same actions at 1280, 1024 and 1023 px", async
     const card = await openCard(page, width, id);
     await expect(card.locator("[data-approval-request-approve]")).toBeVisible();
     await expect(card.getByRole("button", { exact: true, name: "Reaches 1" })).toBeVisible();
+    await expect(
+      heldFoot(card).locator("[data-foot-line]"),
+      `${width} px: the conversation's line`
+    ).toBeVisible();
     named[width] = (
       await card
         .locator("[data-ask-card-head] button, [data-held-foot] button")
         .evaluateAll((all) =>
-          all.map((one) => one.getAttribute("aria-label") ?? one.textContent?.trim() ?? "")
+          all.map((one) =>
+            one.hasAttribute("data-foot-line")
+              ? `the conversation's line: ${/\d+ repl(?:y|ies)/u.exec(one.textContent ?? "")?.[0] ?? ""}`
+              : (one.getAttribute("aria-label") ?? one.textContent?.trim() ?? "")
+          )
         )
     ).sort();
   }
+  expect(named[1280], "1280 px").toContain("the conversation's line: 2 replies");
   expect(named[1024], "1024 px against 1280 px").toEqual(named[1280]);
   expect(named[1023], "1023 px against 1280 px").toEqual(named[1280]);
 });
