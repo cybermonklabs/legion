@@ -788,6 +788,8 @@ fn raw(call: &str, one: &str, two: &str, is_try: bool) {
             "chdir" => syscall(SYS_chdir, a),
             "fchdir" => syscall(SYS_fchdir, open(a, O_RDONLY | O_DIRECTORY)),
             "inotify_add_watch" => syscall(SYS_inotify_add_watch, syscall(SYS_inotify_init1, 0), a, IN_MODIFY),
+            "fanotify_mark" => syscall(SYS_fanotify_mark, -1, FAN_MARK_ADD, FAN_OPEN, here, a),
+            "F_NOTIFY" => syscall(SYS_fcntl, open(a, O_RDONLY | O_DIRECTORY), F_NOTIFY, 1 /* DN_ACCESS */),
             "getdents" => syscall(SYS_getdents, open(a, O_RDONLY | O_DIRECTORY), out, 4096),
             "execveat" => {
                 syscall(SYS_execveat, here, a, [a, std::ptr::null()].as_ptr(), [std::ptr::null::<c_char>()].as_ptr(), 0)
