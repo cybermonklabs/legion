@@ -220,6 +220,40 @@ func TestGitHubRunStartsLandingWithALaterConflictResultUnread(t *testing.T) {
 	}
 }
 
+func TestGitHubRunKeepsItsPassingStagingWhileTestMergeChecksAreUnread(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	g := wireLandingGitHub(r)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	mergebot.SweptForTest(r.b, stagingRepo)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	staged := r.first(t)
+	runs, statuses := passedStagingCommit()
+	g.stagingChecks = map[string][]mergewindow.CheckRun{staged.SHA: runs}
+	g.stagingStatuses = map[string][]mergewindow.CommitStatus{staged.SHA: statuses}
+	w := waitingLandingOn(t, r, g)
+	w.noConflictResult(1)
+	observation := w.pull(1).GitHubReadiness
+	observation.MergeCommit = "test-merge-1"
+	r.g.jobs[100] = greenStagingJobs()
+
+	w.step(t)
+	if got := w.first(t); got.ID != staged.ID || got.Verdict != mergebot.StagingPassed || len(got.Pushes) != 1 || got.Pushes[0].Run != 100 {
+		t.Fatalf("unread checks of the test merge ended GitHub run 100 as %q, want its original staging passed", got.Verdict)
+	}
+	w.stepAfter(t, time.Minute)
+	w.requireMerges(t, "while the test merge's checks are unread")
+	w.requireOpen(t, "while its required checks are unread")
+
+	observation.MergeChecks = &mergewindow.GitHubReadinessChecks{Commit: observation.MergeCommit}
+	w.step(t)
+	w.requireMerges(t, "after the test merge's checks were read", "merge #1 head-1")
+	if got := w.all(t); len(got) != 1 || got[0].ID != staged.ID || len(got[0].Pushes) != 1 {
+		t.Fatalf("the landing discarded the original run or started a new one: %+v", got)
+	}
+}
+
 func TestStagingMovedHeadAtConclusionKeepsItsExistingVerdict(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
