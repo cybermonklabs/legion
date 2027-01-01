@@ -996,9 +996,11 @@ func TestPodUpdateRefusesABusyMemberWhoseTaskArrivedAfterTheRead(t *testing.T) {
 // TestPodUpdateStallNoticeFollowsItsRoutingRow holds a round past its bound for three causes and
 // counts the update-stalled notices each queues for the issue's architect. The routing table of
 // INFRA-9487 makes two of them READ: the claims recording two pods while a replacement is in
-// flight (row I32) and a role's machine that is busy when the replacement tries to hold its
-// process (row I36). The daemon logs each and tries again at the next sweep; no notice is queued.
-// No process to replace the pod through (row I33) needs an act, so it still queues one notice.
+// flight (row I32), whether the walk reads the two pods or the replacement reads them after the
+// walk decided to replace, and a role's machine that is busy when the replacement tries to hold
+// its process (row I36). The daemon logs each and tries again at the next sweep; no notice is
+// queued. No process to replace the pod through (row I33) needs an act, so it still queues one
+// notice.
 func TestPodUpdateStallNoticeFollowsItsRoutingRow(t *testing.T) {
 	t.Parallel()
 	stalled := func(t *testing.T, rig *podUpdateRig) []record.Notice {
@@ -1044,6 +1046,52 @@ func TestPodUpdateStallNoticeFollowsItsRoutingRow(t *testing.T) {
 		}
 		if notices := rig.notices(); len(notices) != 0 {
 			t.Fatalf("two sweeps past the bound queued %d architect notices over two pods, want 0: %+v", len(notices), notices)
+		}
+		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
+			t.Fatalf("the implementer is in round %q, want the round %s still open for the replacement in flight", c.UpdateRound, podUpdateRound)
+		}
+	})
+
+	t.Run("I32 two pods read by the replacement after the walk queue no notice", func(t *testing.T) {
+		t.Parallel()
+		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+		rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
+		rig.reportsNothingRunning(claim.RoleImplementer)
+		rig.reportsNothingRunning(claim.RoleTester)
+		rig.settleAll()
+		group := rig.snapshot()
+
+		// reconcilePodUpdates walks the issues, then runs each replacement the walk decided. The
+		// tester's process moves to the replacement pod between the two, so only the replacement's
+		// own read of the claims finds two pods.
+		rig.clockAt(podUpdateBound)
+		decided := rig.s.walkPodUpdates(rig.ctx, group)
+		if len(decided) != 1 || decided[0].round != podUpdateRound || decided[0].by != viaProcess {
+			t.Fatalf("the walk at the bound decided %+v, want one replacement of round %s through a process", decided, podUpdateRound)
+		}
+		if lines := loggedMessages(t, rig.logs.String(), backgroundTwoPodsLine); len(lines) != 0 {
+			t.Fatalf("the walk logged the two pods %d times, want 0: the claims were in one pod when it read them: %+v", len(lines), lines)
+		}
+		rig.displacedInto(claim.RoleTester, podUpdateReplacementPod)
+		rig.settleAll()
+		rig.s.replacePodForRound(rig.ctx, decided[0])
+
+		const reachedLine = "supervise: the claims of this issue run in two pods now the sweep has reached this update round's replacement; nothing was replaced and the round stays open"
+		reached := loggedMessages(t, rig.logs.String(), reachedLine)
+		if len(reached) != 1 {
+			t.Fatalf("the replacement logged the two pods %d times, want 1: %+v", len(reached), reached)
+		}
+		if reached[0]["round"] != podUpdateRound {
+			t.Errorf("the two-pod line names round %v, want %s: %+v", reached[0]["round"], podUpdateRound, reached[0])
+		}
+		if calls := rig.replacements(); len(calls) != 0 {
+			t.Fatalf("the pod was replaced %d times with the issue's claims in two pods, want 0", len(calls))
+		}
+		if notices := stalled(t, rig); len(notices) != 0 {
+			t.Fatalf("the replacement past the bound queued %d update-stalled notices over two pods, want 0 (row I32 is READ): %+v", len(notices), notices)
+		}
+		if notices := rig.notices(); len(notices) != 0 {
+			t.Fatalf("the replacement past the bound queued %d architect notices over two pods, want 0: %+v", len(notices), notices)
 		}
 		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
 			t.Fatalf("the implementer is in round %q, want the round %s still open for the replacement in flight", c.UpdateRound, podUpdateRound)
