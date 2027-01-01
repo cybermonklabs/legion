@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -68,7 +69,7 @@ func echoed(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, echo{Entry: r.Pattern, Number: r.PathValue("number"), Body: string(body), Query: r.URL.RawQuery})
+	routing.WriteJSON(w, http.StatusOK, echo{Entry: r.Pattern, Number: r.PathValue("number"), Body: string(body), Query: r.URL.RawQuery})
 }
 
 func marksRow() core.RouteRowForTest {
@@ -77,8 +78,8 @@ func marksRow() core.RouteRowForTest {
 	claim.Handler, name.Handler = echoed, echoed
 	numbered := map[string]string{"key": "node", "number": "number"}
 	return core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/made-up-marks/{node}", Versions: core.OnlyV2ForAPI, Shape: claim.Shape,
-		Body: core.RequestBodyForAPI{Kind: core.BodyKindUnionForAPI, Arms: map[string]reflect.Type{
+		Method: http.MethodPost, Pattern: "/made-up-marks/{node}", Versions: routing.OnlyV2, Shape: claim.Shape,
+		Body: routing.RequestBody{Kind: routing.BodyKindUnion, Arms: map[string]reflect.Type{
 			"claim": reflect.TypeFor[markClaimPost](), "name": reflect.TypeFor[markNamePost](),
 		}},
 		By:    core.CaseChoice{Value: "kind"},
@@ -96,8 +97,8 @@ func holdersRow() core.RouteRowForTest {
 	freed := faultEntry(http.MethodPost, "/issues/{key}/made-up-releases", struct{}{})
 	held.Handler, freed.Handler = echoed, echoed
 	return core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/made-up-holders/{key}", Versions: core.OnlyV2ForAPI, Shape: held.Shape,
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: holderPost{}},
+		Method: http.MethodPost, Pattern: "/made-up-holders/{key}", Versions: routing.OnlyV2, Shape: held.Shape,
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: holderPost{}},
 		By: core.CaseChoice{Fields: []string{"claim", "colour"}, Names: []string{"held", "freed"},
 			Pick: func(_ *http.Request, sent *core.CaseFields, _ func() (model.Viewer, error)) (string, error) {
 				switch {
@@ -120,7 +121,7 @@ func noticesRow() core.RouteRowForTest {
 	entry := faultEntry(http.MethodPost, "/issues/{key}/made-up-notices", faultNote{})
 	entry.Handler = echoed
 	return core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/made-up-notices", Versions: core.OnlyV2ForAPI, Shape: entry.Shape, Query: noticeQuery{}, Body: entry.Body,
+		Method: http.MethodPost, Pattern: "/made-up-notices", Versions: routing.OnlyV2, Shape: entry.Shape, Query: noticeQuery{}, Body: entry.Body,
 		Cases: core.Cases{"notice": {Entry: entry, Path: map[string]string{"key": "issue"}}},
 	}
 }
@@ -195,7 +196,7 @@ func TestATryInAWordThatNothingReadsWritesNothing(t *testing.T) {
 	var writes atomic.Int32
 	upload := testserver.ServedRow(t, rig.Served, http.MethodPost, "/issues/{key}/artifacts")
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, triedPosts(&writes), core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/made-up-files", Versions: core.OnlyV2ForAPI, Shape: upload.Shape, Body: upload.Body, List: upload.List,
+		Method: http.MethodPost, Pattern: "/made-up-files", Versions: routing.OnlyV2, Shape: upload.Shape, Body: upload.Body, List: upload.List,
 		Query: testserver.WithParameters(upload.Query, "issue"),
 		Cases: core.Cases{"issue": {Entry: upload, Path: map[string]string{"key": "issue"}}},
 	})
@@ -260,12 +261,12 @@ func TestASwitchLooksAtTheBodyOfARemoval(t *testing.T) {
 	entry := faultEntry(http.MethodDelete, "/issues/{key}/made-up-notes", nil)
 	entry.Handler = func(w http.ResponseWriter, _ *http.Request) {
 		removals.Add(1)
-		core.WriteJSON(w, http.StatusOK, []string{})
+		routing.WriteJSON(w, http.StatusOK, []string{})
 	}
 	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
-		Method: http.MethodDelete, Pattern: "/made-up-notes/{key}", Versions: core.OnlyV2ForAPI, Shape: entry.Shape, Cases: core.Cases{"note": {Entry: entry}},
+		Method: http.MethodDelete, Pattern: "/made-up-notes/{key}", Versions: routing.OnlyV2, Shape: entry.Shape, Cases: core.Cases{"note": {Entry: entry}},
 	}, core.RouteRowForTest{
-		Method: http.MethodDelete, Pattern: "/made-up-notes", Versions: core.OnlyV2ForAPI, Shape: entry.Shape,
+		Method: http.MethodDelete, Pattern: "/made-up-notes", Versions: routing.OnlyV2, Shape: entry.Shape,
 		Query: testserver.WithParameters(testserver.WithKinds(nil, "note"), "issue"), By: core.CaseChoice{Value: "kind"},
 		Cases: core.Cases{"note": {Entry: entry, Path: map[string]string{"key": "issue"}}},
 	})

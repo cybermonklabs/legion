@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -174,7 +175,7 @@ func TestNewIssueSettingsReachTheirRowOnlyUnderTheirOwnerRules(t *testing.T) {
 	database := storetest.Open(t)
 	closeNewIssueSettingsToRequests(t, database)
 	served := testserver.DirectServer(core.Deps{Store: storetest.Request(t, database), IssuesDeps: core.IssuesDeps{NewIssueLabel: "environment", NewIssueSession: "environment-session"}})
-	request := func(method string, set core.NewIssueSettings, rules ...store.OwnerRule) *http.Request {
+	request := func(method string, set core.NewIssueSettings, rules ...ownerrule.Rule) *http.Request {
 		t.Helper()
 		ctx := core.WithHeldViewer(t.Context(), model.Viewer{Person: "alice", Open: true})
 		ctx = store.WithViewer(ctx, store.Viewer{Person: "alice", Open: true})
