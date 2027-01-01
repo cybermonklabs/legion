@@ -167,23 +167,31 @@ func TestAncestryWithAMissingObjectInTheWalkAnswersMissingAndFetchesNothing(t *t
 func TestAncestryFromAShallowStoreAnswersMissing(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
+	g := newAncestryGraph(t, o)
 	gitDir := t.TempDir()
 	url := o.URL() + "/o/r.git"
-	o.Git(t, gitDir, "clone", "--quiet", "--bare", "--", url, filepath.Join(gitDir, "o", "whole"))
-	o.Git(t, gitDir, "clone", "--quiet", "--bare", "--depth", "1", "--", url, filepath.Join(gitDir, "o", "shallow"))
-	shallow := filepath.Join(gitDir, "o", "shallow")
-	if got := o.Git(t, shallow, "rev-parse", "--is-shallow-repository"); got != "true" {
-		t.Fatalf("the depth-1 clone is shallow %q, want true", got)
+	store := func(name string, depth ...string) string {
+		t.Helper()
+		dir := filepath.Join(gitDir, "o", name)
+		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		o.Git(t, gitDir, "init", "--quiet", "--bare", dir)
+		o.Git(t, dir, append(append([]string{"fetch", "--quiet"}, depth...), url, g.later)...)
+		return dir
 	}
-	tip := o.Git(t, shallow, "rev-parse", "HEAD")
+	store("whole")
+	if got := o.Git(t, store("shallow", "--depth", "1"), "rev-parse", "--is-shallow-repository"); got != "true" {
+		t.Fatalf("the depth-1 fetch left a store that is shallow %q, want true", got)
+	}
 	server := httptest.NewServer(conflicts.NewHandler(gitDir, url, 1))
 	t.Cleanup(server.Close)
 	client := conflicts.NewClient(server.URL, server.Client())
-	if got := askAncestry(t, client, "o/whole", tip, tip); got != conflicts.AncestryHolds {
-		t.Fatalf("the whole store answered %q for its tip holding itself, want %q", got, conflicts.AncestryHolds)
+	if got := askAncestry(t, client, "o/whole", g.merge, g.later); got != conflicts.AncestryHolds {
+		t.Fatalf("the whole store answered %q, want %q", got, conflicts.AncestryHolds)
 	}
-	if got := askAncestry(t, client, "o/shallow", tip, tip); got != conflicts.AncestryMissing {
-		t.Errorf("the shallow store answered %q, want %q", got, conflicts.AncestryMissing)
+	if got := askAncestry(t, client, "o/shallow", g.later, g.later); got != conflicts.AncestryMissing {
+		t.Errorf("the shallow store answered %q for its tip holding itself, want %q", got, conflicts.AncestryMissing)
 	}
 }
 
