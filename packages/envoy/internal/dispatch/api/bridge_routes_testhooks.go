@@ -8,13 +8,16 @@ import (
 	"io"
 	"net/http"
 	apiMoveHttp "net/http"
+	"time"
 
 	"github.com/swaggest/openapi-go/openapi31"
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
@@ -44,6 +47,8 @@ var CallerRuleAlternativeForTest = callerRuleAlternative
 var CallerRuleRefusalsForTest = callerRuleRefusals
 
 var ComposedRoutesForTest = composedRoutes
+
+const ContextEndLineForTest = contextEndLine
 
 const DocumentOwnerNoneForTest = core.DocumentOwnerNone
 
@@ -165,15 +170,33 @@ func ServerQuestionMapSealForTest(v *server) *core.QuestionMapETagSeal { return 
 
 var ServerReadEventsForTest = (*server).ReadEvents
 
+var ServerReadPressTimeForTest = func(apiMoveServer *server, arg0 context.Context, arg1 time.Time) (*conversations.PressTime, bool) {
+	return (&conversations.Server{Server: apiMoveServer.Server}).ReadPressTime(arg0, arg1)
+}
+
 var ServerReadV2BodyForTest = (*server).readV2Body
 
 var ServerRenewRequestKeyForTest = (*server).renewRequestKey
+
+var ServerRenewRequestKeyLeaseForTest = (*server).renewRequestKeyLease
+
+var ServerReportsContextEndForTest = (*server).reportsContextEnd
 
 func ServerRouteStatusBeforeSummariesForTest(v *server) *func() {
 	return &v.Hooks.RouteStatusBeforeSummaries
 }
 
+var ServerRunSubscriptionForTest = func(apiMoveServer *server, arg0 context.Context, arg1 *duty.Work, arg2 func(ctx context.Context)) *apiaccess.RunningSubscription {
+	return (&apiaccess.Server{Server: apiMoveServer.Server}).RunSubscription(arg0, arg1, arg2)
+}
+
+var ServerServeLiveSocketForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request) {
+	(&apiaccess.Server{Server: apiMoveServer.Server}).ServeLiveSocket(arg0, arg1)
+}
+
 var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
+
+var ServerStartBoundedCheckForTest = (*server).startBoundedCheck
 
 var ServerThroughLayersForTest = (*server).throughLayers
 
@@ -202,6 +225,8 @@ const SocketsGaugeForTest = socketsGauge
 var StartTestHookFanoutForTest = startTestHookFanout
 
 var SweepRequestInvocationsForTest = sweepRequestInvocations
+
+var TagAnswersForTest = tagAnswers
 
 var TakeFilePickerUploadForTest = takeFilePickerUpload
 
