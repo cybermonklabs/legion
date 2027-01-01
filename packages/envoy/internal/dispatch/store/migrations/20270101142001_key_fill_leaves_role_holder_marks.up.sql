@@ -5,6 +5,4 @@
 --
 -- The row of key_fills stays, as ended: a server of an earlier release adds a missing one again at each start, and the fill
 -- would then never count as done.
-insert into public.key_fills (table_name, done_at)
-  values ('project_role_holder_marks', now())
-  on conflict (table_name) do update set done_at = excluded.done_at where key_fills.done_at is null;
+select 1;
