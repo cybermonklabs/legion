@@ -231,7 +231,6 @@ type callerMountAnswers struct {
 	Hooks            string            `json:"hooks"`
 	IssueCreateScope string            `json:"issue_create_scope,omitempty"`
 	Projects         string            `json:"projects,omitempty"`
-	CapturedAtCommit string            `json:"captured_at_commit,omitempty"`
 	Answers          map[string]string `json:"answers"`
 }
 
@@ -513,8 +512,8 @@ func callerTableOf(rows []callerAnswer) callerAnswers {
 }
 
 func callerEntries() []callerEntry {
-	entries := make([]callerEntry, len(capturedCallers))
-	for at, kind := range capturedCallers {
+	entries := make([]callerEntry, len(capturedCallers()))
+	for at, kind := range capturedCallers() {
 		entries[at] = callerEntry{ID: kind.id, What: kind.what}
 	}
 	return entries

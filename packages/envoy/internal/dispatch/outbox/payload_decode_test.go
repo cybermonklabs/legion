@@ -194,7 +194,7 @@ func TestPayloadDecodeFailurePublishesAndAdvancesItsOwner(t *testing.T) {
 	}
 	var done bool
 	var attempts int
-	if err := database.Pool.QueryRow(t.Context(), `select published_at is not null, attempt_count from events where id = $1`, first.ID).Scan(&done, &attempts); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select published_at is not null, attempt_count from event_delivery where id = $1`, first.ID).Scan(&done, &attempts); err != nil {
 		t.Fatal(err)
 	}
 	if !done || attempts != 0 {
