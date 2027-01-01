@@ -126,7 +126,7 @@ func Wait(err error) (after time.Duration, gapsFull bool) {
 		return between(SignInRetryMin, SignInRetryMax), again.GapsFull
 	}
 	if errors.Is(err, lists.ErrBeingWritten) {
-		return between(rowRetryMin, rowRetryMax), again.GapsFull
+		return between(shortRetryMin, shortRetryMax), again.GapsFull
 	}
 	return between(RetryMin, RetryMax), again.GapsFull
 }

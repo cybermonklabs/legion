@@ -3,6 +3,7 @@
 package lists
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -180,6 +181,62 @@ func TestACallFinishesTheWritingInItsHandAfterTheRecordChanged(t *testing.T) {
 		finishes(t, before, func(s service) (State, error) {
 			return s.Settle(ctx, s.store, "ses_b", Ask{AllSlices: true})
 		})
+	})
+}
+
+func TestASlowCallLeavesARecordThatIsNewerThanItsCopy(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	given := fmt.Sprintf(`{"mailbox_id":%q,"next":1,"to":2,"since":1,"given_at":2}`, r.mailID())
+	goesOn := func(t *testing.T, session string, meanwhile func(State) State) error {
+		t.Helper()
+		before, err := r.HandOver(r.ctx(), r.store, r.stores(session, "one"), "ses_z")
+		require.NoError(t, err)
+		network := testnats.StartProxy(t, r.cluster.URLs()[0])
+		slow, ctx := r.replica(network.URL()), r.ctx()
+		last := network.Withhold(recordsSubject+"session."+session, "")
+		answered := make(chan error, 1)
+		go func() {
+			_, err := slow.Write(ctx, slow.store, before, Next{List: list("two"), Kind: "list", Why: Change})
+			answered <- err
+		}()
+		testwait.Receive(t, "the call to come to its last step", last.Held())
+		_, err = r.Note(r.ctx(), r.store, before, movesTo(3))
+		require.NoError(t, err)
+		copied := network.Withhold("", recordsSubject+"list."+session)
+		last.Release()
+		testwait.Receive(t, "the call to read the copy again", copied.Held())
+		recorded := network.Withhold("", recordsSubject+"session."+session)
+		copied.Release()
+		testwait.Receive(t, "the call to read the record after it", recorded.Held())
+
+		r.clock.Advance(WriterHas)
+		at, err := r.Settle(r.ctx(), r.store, session, Ask{AllSlices: true})
+		require.NoError(t, err)
+		require.Equal(t, []string{"two"}, at.NewestList.Topics)
+		_, err = r.Note(r.ctx(), r.store, meanwhile(at), func(record *stores.Session) error {
+			record.GivenAgain = json.RawMessage(given)
+			return nil
+		})
+		require.NoError(t, err)
+		recorded.Release()
+
+		err = testwait.Receive(t, "the call", answered)
+		cases, _, _ := slow.heard.take()
+		require.Empty(t, cases)
+		_, record, _ := r.recordOf(session)
+		require.Equal(t, given, string(record.GivenAgain))
+		return err
+	}
+	t.Run("somebody else has finished its list", func(t *testing.T) {
+		require.NoError(t, goesOn(t, "ses_a", func(at State) State { return at }))
+	})
+	t.Run("a newer list stands over it", func(t *testing.T) {
+		require.ErrorIs(t, goesOn(t, "ses_b", func(at State) State {
+			at, err := r.Write(r.ctx(), r.store, at, Next{List: list("three"), Kind: "list", Why: Change})
+			require.NoError(t, err)
+			return at
+		}), ErrChanged)
 	})
 }
 

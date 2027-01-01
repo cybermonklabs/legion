@@ -70,7 +70,11 @@ func (k *Keeper) write(ctx context.Context, c *call, at State, next Next) (State
 		}
 	}
 	if err == nil && r.Copy.Writing != nil && r.Copy.Writing.Write == id {
-		err = &TryAgain{Why: "somebody else finishes the list", Err: ErrBeingWritten}
+		why := "somebody else finishes the list"
+		if c.holds(r) {
+			why = "the call did not finish its own list"
+		}
+		err = &TryAgain{Why: why, Err: ErrBeingWritten}
 	}
 	if err != nil {
 		return State{}, err
@@ -139,7 +143,7 @@ func sameMark(a, b *mailrules.WholeWanted) bool {
 }
 
 func (k *Keeper) finish(ctx context.Context, c *call, r *reading, again bool) error {
-	if again && !c.holds(r) {
+	if again {
 		if err := k.takeUp(ctx, c, r); err != nil {
 			return err
 		}
@@ -167,7 +171,7 @@ func (k *Keeper) finish(ctx context.Context, c *call, r *reading, again bool) er
 func (k *Keeper) takeUp(ctx context.Context, c *call, r *reading) error {
 	next, writing := r.Copy, *r.Copy.Writing
 	if Why(writing.Why) != Lost || writing.Noted {
-		send, err := k.sending(c, r, true)
+		send, err := k.sending(c, r, !c.holds(r))
 		if err != nil {
 			return err
 		}
