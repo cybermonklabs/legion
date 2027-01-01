@@ -839,20 +839,6 @@ func (s *Service) drainOwedDocument(ctx context.Context, source refs.Owed) (bool
 
 var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b", "$2::integer")
 
-func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node) (model.Event, error) {
-	eventID, err := versionEventID(ctx, tx, owner.IssueKey, artifactID, version)
-	if err != nil {
-		return model.Event{}, err
-	}
-	pass := &preparedPass{
-		artifactID: artifactID, version: version, versionAt: versionAt, issueKey: owner.IssueKey, eventID: eventID,
-		markdown: markdown, blocks: blocks, tree: versionTree(s.logger, artifactID, markdown, blocks, tree),
-	}
-	publicationSeq := graphstore.LatestEvent
-	published, _, err := s.indexPreparedPass(ctx, tx, pass, pass.rendered(&publicationSeq), true)
-	return published, err
-}
-
 // indexPreparedPass writes all that is left of the pass, and answers its event and the number of
 // its writes. The event publishes the new links of the pass. Where each link has a position, the
 // pass has an event only if completes says that the index stood behind the text: an open page

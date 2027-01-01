@@ -1,9 +1,22 @@
 package accesslog
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"time"
 )
+
+// ErrReadDeadline is the cause with which the answer boundary ends a GET's or HEAD's request
+// context when the read's bound passes before its answer's header goes to net/http. The row of
+// such a request names cut=read_deadline and never StatusClientClosed.
+var ErrReadDeadline = errors.New("the read ran past its bound")
+
+// EndedByReadDeadline reports whether the read deadline ended a request's context (ErrReadDeadline).
+// The client of such a request gets the boundary's 503, whatever the handler writes.
+func EndedByReadDeadline(ctx context.Context) bool {
+	return errors.Is(context.Cause(ctx), ErrReadDeadline)
+}
 
 // Outcome is how an answer under the answer boundary ended, as its request's row reads it. Each
 // outcome outranks the ones declared before it (Record).
@@ -18,6 +31,10 @@ const (
 	// ClientClosed is a request its client closed (MarkClosedByClient, MarkClientEnded): the row
 	// reads StatusClientClosed and no aborted.
 	ClientClosed
+	// ReadDeadline is a read that the read deadline ended before its header, answered with the
+	// boundary's 503: the row reads cut=read_deadline in place of a past-time read's source, and
+	// no aborted.
+	ReadDeadline
 	// PanicAborted is an unexpected panic after commitment, whose connection the boundary
 	// aborts: the row keeps the status sent and reads aborted=true.
 	PanicAborted
