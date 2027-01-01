@@ -21,7 +21,7 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
-import type { Project, SearchResult } from "../../api/types";
+import type { Project, SearchOperator, SearchResult } from "../../api/types";
 import type { FilterTriggerProps } from "../../components/list/ControlRow";
 import { StatusBadge, StatusGlyph } from "../../components/list/status";
 import { statusTone } from "../../components/list/status-glyph";
@@ -56,6 +56,7 @@ import { askInPanel, keepAtSide } from "../going/panel/panel-store";
 import { StepWords } from "../going/plan-card/DoRow";
 import { NewReply } from "../going/plan-card/NewReply";
 import { Spinner } from "../going/plan-card/plan-parts";
+import { QueuedWords } from "../going/plan-card/QueuedWords";
 import { RunHead } from "../going/plan-card/RunHead";
 import { loadRunView, useRunView } from "../going/plan-card/run-view-store";
 import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
@@ -134,7 +135,6 @@ const SECOND_ROW_NAMES: Readonly<Record<string, string>> = {
   [ASK_OPTION_ID]: "Ask",
   [NEW_ISSUE_OPTION_ID]: "New issue",
 };
-const OPERATOR_WORDS = /"|(?:^|\s)-\S|\sOR\s/u;
 const ISSUE_KEY_LEAD = /^([A-Z][A-Z0-9]*-[1-9][0-9]*) (.+)$/u;
 const BAND = `flex min-w-0 items-center border-y px-3 py-1 text-xs font-semibold first:border-t-0 ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`;
 
@@ -566,10 +566,12 @@ type FilterListName = "author" | "project" | "status";
 function useSearchNarrowing({
   filters,
   onFilters,
+  operators,
   projects,
 }: {
   filters: SearchBarFilters;
   onFilters: (filters: SearchBarFilters) => void;
+  operators: readonly SearchOperator[];
   projects: UseQueryResult<Project[]>;
 }): FilterTriggerProps {
   const projectList = projects.data ?? emptyProjects;
@@ -637,6 +639,7 @@ function useSearchNarrowing({
             />
           </label>
         ) : null}
+        <SearchOperators inUse={operators} />
       </>
     ),
   };
@@ -738,10 +741,10 @@ function PaletteDialog({
     waiting: waitingForQuery,
   } = useTieredSearch({ enabled: queryEnabled, request: narrowed, words: searchText });
   const projects = useQuery(projectsQuery());
-  const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
   const results = search.data?.results ?? emptyResults;
   const broadened = search.data?.query?.broadened === true;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
+  const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, operators, projects });
   const degraded = search.data?.degraded;
   const lifted = exactHits(results, searchText);
   const groups = groupResults([...lifted, ...results.filter((result) => !lifted.includes(result))]);
@@ -1107,6 +1110,18 @@ function PaletteDialog({
     if (!opensRow && changeBar.onKeyDown(event)) {
       return;
     }
+    if (
+      event.key === "/" &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      searchText === "" &&
+      changeBar.box === undefined
+    ) {
+      event.preventDefault();
+      narrowing.onOpenChange?.(true);
+      return;
+    }
     if (event.key === "Escape" && stopAnswer.current?.()) {
       event.preventDefault();
       event.stopPropagation();
@@ -1196,8 +1211,6 @@ function PaletteDialog({
   const restRows = rows.length - leadRows.length;
   const runOpen = changeBar.box !== undefined;
   const listShown = listed && (rows.length > 0 || answer !== null);
-  const showOperators =
-    listed && !leadMarked && (operators.length > 0 || OPERATOR_WORDS.test(searchText));
   const hitsHead = hitGroups.every((group) => group.head.status !== undefined)
     ? "Issues"
     : "Issues and documents";
@@ -1316,15 +1329,11 @@ function PaletteDialog({
               <NewReply onClick={changeBar.newReply} />
             </div>
           )}
+          {changeBar.view === undefined ? null : <QueuedWords queued={changeBar.queued} />}
           {runOpen ? boxBlock : null}
           {changeBar.kept === undefined || runView === undefined ? null : (
             <runView.KeptRunLine {...changeBar.kept} />
           )}
-          {showOperators ? (
-            <div className="shrink-0">
-              <SearchOperators inUse={operators} />
-            </div>
-          ) : null}
           {answerAllowed && configured === false ? (
             <p className={barNoteClassName} data-testid="going-cannot-answer" role="status">
               {NO_MODEL_WORDS}

@@ -1,0 +1,5 @@
+kind: Changed
+body: "When the command bar splits an issue, it leaves out each new issue whose title the parent already has under it, says which issue has that title, and keeps the later rows' references right. When every part already exists, it names them and asks what else should change. One new issue whose title its parent already has stays in the plan with a note that names the existing issue, so the person decides."
+time: 2027-01-01T00:22:41Z
+custom:
+  Issue: INFRA-1588

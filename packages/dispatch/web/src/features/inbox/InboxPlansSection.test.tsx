@@ -13,6 +13,7 @@ import { whoAmIQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
 import { changePlan, changeRun, planRow } from "../going/plan-card/plan-fixture";
+import { planTitle } from "../going/plan-card/plan-rows";
 import { resultWords } from "../going/plan-card/result-words";
 import type { ChangePlan, ChangeRun } from "../going/plan-card/run-api";
 import { LANDING_READ_MS, PLAN_READ_MS } from "../going/plan-card/useRun";
@@ -250,7 +251,11 @@ function reviews(page: Page, run: string): readonly unknown[] {
     .map((one) => one.body);
 }
 
-test("a waiting plan is listed by its person's own words and the size of its plan", async () => {
+function lineOf(run: string): string {
+  return item(run).querySelector("h3")?.textContent ?? "";
+}
+
+test("a waiting plan reads Plan, the plan's title, the conversation it came from and its time, with Review", async () => {
   const page = openSection([
     waitingPlan("run-1"),
     waitingPlan("run-2", {
@@ -263,18 +268,29 @@ test("a waiting plan is listed by its person's own words and the size of its pla
   ]);
   try {
     await flush();
-    const first = within(item("run-1"));
-    expect(
-      first.getByRole("heading", {
-        name: "The command bar waits for your approval: set DEMO-15 to P1 and assign it to me",
-      })
-    ).toBeTruthy();
-    expect(item("run-1").textContent).toContain(
-      "A plan of 2 changes on 1 issue, from your conversation on DEMO-15"
+    const title = planTitle(twoRows);
+    expect(lineOf("run-1")).toStartWith(
+      `Plan · ${title} · from set DEMO-15 to P1 and assign it to me · `
     );
-    expect(item("run-2").textContent).toContain("A plan of 1 change, from your conversation");
-    expect(item("run-2").textContent).not.toContain("on 0 issues");
+    expect(lineOf("run-2")).toStartWith(
+      `Plan · ${title} · from make an issue for the footnotes · `
+    );
+    expect(within(item("run-1")).getByRole("button", { name: "Review" })).toBeTruthy();
+    expect(item("run-1").textContent).not.toContain("waits for your approval");
     expect(screen.queryByTestId("plan-run")).toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+
+test("a waiting plan whose run is not read yet names the size of its plan in the place of its title", async () => {
+  const page = openSection([waitingPlan("run-1")]);
+  page.runs.delete("run-1");
+  try {
+    await flush();
+    expect(lineOf("run-1")).toStartWith(
+      "Plan · 2 changes on 1 issue · from set DEMO-15 to P1 and assign it to me · "
+    );
   } finally {
     page.restore();
   }
@@ -285,7 +301,7 @@ test("opening a waiting plan shows its plan card, and approving it sends the ver
   const user = userOnFakeClock();
   try {
     await flush();
-    await user.click(within(item("run-1")).getByRole("button", { name: "Open the plan" }));
+    await user.click(within(item("run-1")).getByRole("button", { name: "Review" }));
     await flush();
     const card = within(item("run-1")).getByTestId("plan-run");
     expect(within(card).getByRole("region", { name: "Plan" })).toBeTruthy();
@@ -331,12 +347,12 @@ test("a plan rejected in the Inbox sends a rejection, and a closed answered plan
   const user = userOnFakeClock();
   try {
     await flush();
-    await user.click(within(item("run-1")).getByRole("button", { name: "Open the plan" }));
+    await user.click(within(item("run-1")).getByRole("button", { name: "Review" }));
     await flush();
     await planSeen();
     await user.click(
       within(within(item("run-1")).getByTestId("plan-run")).getByRole("button", {
-        name: /^Reject/u,
+        name: /^Discard/u,
       })
     );
     await flush();
@@ -344,7 +360,7 @@ test("a plan rejected in the Inbox sends a rejection, and a closed answered plan
       expect.objectContaining({ decision: "reject", plan: 1, version: "v1" }),
     ]);
     expect(item("run-1").textContent).toContain("Nothing changed");
-    expect(item("run-1").textContent).toContain("Command bar · answered");
+    expect(lineOf("run-1")).toContain(" · answered · ");
     expect(
       within(item("run-1")).getByRole("heading", { name: "set DEMO-15 to P1 and assign it to me" })
     ).toBeTruthy();

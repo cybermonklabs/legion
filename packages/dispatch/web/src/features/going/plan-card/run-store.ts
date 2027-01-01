@@ -116,11 +116,22 @@ export function seeEnd(id: string): void {
   for (const listener of listeners) listener();
 }
 
+const runsReplaced = new Set<string>();
+
+export function runReplaced(id: string): boolean {
+  return runsReplaced.has(id);
+}
+
+export function markReplaced(id: string): void {
+  runsReplaced.add(id);
+}
+
 export function resetKeptRun(): void {
   choices = new Map();
   stopsOwed.clear();
   barDraft = undefined;
   runsGone.clear();
   endsSeen.clear();
+  runsReplaced.clear();
   told(NONE);
 }

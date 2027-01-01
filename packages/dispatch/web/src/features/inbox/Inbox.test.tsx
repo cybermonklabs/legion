@@ -747,14 +747,16 @@ test("a command-bar plan that waits is listed above the list and counted by the 
   const getPlans = spyOn(api, "get").mockImplementation(((pattern: string, ...rest: unknown[]) =>
     pattern === "/api/v2/going-conversations"
       ? Promise.resolve({ items: [conversation], limit: 200, offset: 0, total: 1 })
-      : realGet(pattern, ...rest)) as typeof api.get);
+      : pattern === "/api/v2/going-runs/{id}"
+        ? Promise.reject(new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" }))
+        : realGet(pattern, ...rest)) as typeof api.get);
   const { unmount } = renderInbox();
   try {
     const item = await screen.findByRole("article", {
-      name: "The command bar waits for your approval: close the duplicates of DEMO-4",
+      name: "Plan · 3 changes on 2 issues · from close the duplicates of DEMO-4",
     });
     expect(item).toHaveTextContent(
-      "A plan of 3 changes on 2 issues, from your conversation on DEMO"
+      "Plan · 3 changes on 2 issues · from close the duplicates of DEMO-4"
     );
     expect(screen.getByRole("button", { name: "Blocked on you: 1 item, oldest 2h" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Inbox empty state" })).not.toBeInTheDocument();

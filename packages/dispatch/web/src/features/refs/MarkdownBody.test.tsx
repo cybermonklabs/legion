@@ -18,6 +18,7 @@ import type {
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
 } from "../../api/types";
+import { relativeTimeLabel } from "../../components/list/relative-time";
 import { TextAskBlockCard } from "../doc/AskBlockCard";
 import { selectionMarkdown } from "../threads/selection-markdown";
 import { MarkdownBody } from "./MarkdownBody";
@@ -41,6 +42,7 @@ import {
   htmlValues,
   withoutFormComments,
 } from "./task-form-drawing-fixture";
+import { zonedTimeTitle } from "./time-link";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -3606,10 +3608,36 @@ test("a time link draws as a time showing its words with the full date on hover,
     const time = view.container.querySelector("time");
     expect(time?.textContent).toBe("5 days ago");
     expect(time?.getAttribute("datetime")).toBe("2026-11-18T11:35:00Z");
-    expect(time?.getAttribute("title")).toBe(new Date("2026-11-18T11:35:00Z").toLocaleString());
+    expect(time?.getAttribute("title")).toBe(zonedTimeTitle(new Date("2026-11-18T11:35:00Z")));
     expect(view.container.querySelectorAll("time")).toHaveLength(1);
     expect(view.container.querySelector("a")).toBeNull();
     expect(view.container.textContent).toBe("Bob wrote 5 days ago, then later.");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a time link that asks for how long ago draws that, counted from now, with the full date and its zone on hover", async () => {
+  await warmMarkdownRenderer();
+  const instant = new Date(Math.floor((Date.now() - 3 * 24 * 3_600_000) / 60_000) * 60_000)
+    .toISOString()
+    .replace(".000Z", "Z");
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown={`It moved to review [28 December, 08:30 UTC](dispatch-time:${instant}?ago).`}
+      referenceText=""
+      softBreaks="line"
+    />
+  );
+  try {
+    const ago = relativeTimeLabel(new Date(instant), Date.now());
+    await waitFor(() => expect(view.container.querySelector("time")?.textContent).toBe(ago));
+    const time = view.container.querySelector("time");
+    expect(time?.getAttribute("datetime")).toBe(instant);
+    expect(time?.getAttribute("title")).toBe(zonedTimeTitle(new Date(instant)));
+    expect(view.container.textContent).toBe(`It moved to review ${ago}.`);
   } finally {
     view.unmount();
   }
@@ -3632,7 +3660,7 @@ test("a time link draws the words the model wrote, not words made from its insta
     const time = view.container.querySelector("time");
     expect(time?.textContent).toBe("last spring");
     expect(time?.getAttribute("datetime")).toBe(instant);
-    expect(time?.getAttribute("title")).toBe(new Date(instant).toLocaleString());
+    expect(time?.getAttribute("title")).toBe(zonedTimeTitle(new Date(instant)));
     expect(view.container.textContent).toBe("The export broke last spring.");
   } finally {
     view.unmount();
@@ -3669,7 +3697,7 @@ test("a time link whose words are an issue's key draws that issue's chip, with t
         });
         expect(chip).toHaveAttribute(
           "title",
-          `PDF export: fonts missing on mobile · ${new Date(instant).toLocaleString()}`
+          `PDF export: fonts missing on mobile · ${zonedTimeTitle(new Date(instant))}`
         );
         expect(chip.closest("a")).toHaveAttribute("href", "/issues/DEMO-17");
         expect(chip.closest("time")).toHaveAttribute("datetime", instant);

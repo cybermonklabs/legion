@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ApiError, isRefusal } from "../../../api/client";
 import type { GoingBlockData } from "../../../api/types";
 import { useWrites } from "../../writes/write-store";
-import { type EndWords, endWords, failureWords, reasonCode } from "../run-states";
+import { type EndWords, endWords, failureWords, reasonCode, signInEnded } from "../run-states";
 import type { ValueEdits } from "./call-values";
 import type { RunBusy, RunPhase } from "./PlanCard";
 import {
@@ -20,6 +20,7 @@ import {
   type Ticks,
 } from "./plan-review";
 import type { RowEdits } from "./plan-rows";
+import { resultWords } from "./result-words";
 import {
   type ChangePlan,
   type ChangeRun,
@@ -63,6 +64,7 @@ export interface RunLocal {
   readonly busy: RunBusy | undefined;
   readonly id: string | undefined;
   readonly note: string | undefined;
+  readonly reconnecting: boolean;
   readonly reply: string | undefined;
   readonly running: readonly RunningStep[];
   readonly steps: readonly RunStep[];
@@ -84,6 +86,7 @@ function freshLocal(id: string | undefined): RunLocal {
     busy: undefined,
     id,
     note: undefined,
+    reconnecting: false,
     reply: undefined,
     running: [],
     steps: [],
@@ -107,6 +110,7 @@ export const BOUND_CODES: Readonly<Record<string, true>> = {
   MODEL_CALL_TIME: true,
   MODEL_CONTENT_FILTER: true,
   OUTPUT_TOKEN_BUDGET: true,
+  TIME_BUDGET: true,
 };
 
 const NOTHING_CHANGED: ReadonlySet<number> = new Set();
@@ -129,6 +133,10 @@ export function errorWords(error: unknown, whenSilent: string): string {
 }
 
 const LOST_WORDS = "Lost the connection to Dispatch. Trying again…";
+
+export const RECONNECTING_WORDS = "Reconnecting…";
+
+const RECONNECT_SAID_MS = 2000;
 
 const BUSY_STATUSES: ReadonlySet<number> = new Set([429, 503]);
 
@@ -165,10 +173,10 @@ const REJECTION: Refusal = {
   signIn: {
     way: "leave",
     words:
-      "This plan can no longer be rejected with your present sign-in. Leave this run and nothing changes.",
+      "This plan can no longer be discarded with your present sign-in. Leave this run and nothing changes.",
   },
-  silent: "The rejection did not reach Dispatch.",
-  unanswered: "Dispatch did not answer the rejection. Reject again.",
+  silent: "The discard did not reach Dispatch.",
+  unanswered: "Dispatch did not answer the discard. Discard again.",
 };
 
 const UNDO: Refusal = {
@@ -233,7 +241,7 @@ export function phaseOf(run: ChangeRun | undefined): Phase {
             BOUND_CODES[code] === true ? "stopped_bound" : "stopped_person",
             reason,
             run.level,
-            ""
+            plan !== undefined && signInEnded(reason) ? resultWords(plan) : ""
           );
   const failure =
     own && !made && ending !== undefined
@@ -287,6 +295,7 @@ export function undoShown(
 }
 
 export interface Ended {
+  readonly replaced: boolean;
   readonly undoable: boolean;
 }
 
@@ -417,6 +426,12 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     };
     const update = (change: (current: RunLocal) => Partial<RunLocal>) =>
       setLocal((current) => (current.id === id ? { ...current, ...change(current) } : current));
+    let slow: ReturnType<typeof setTimeout> | undefined;
+    let said = false;
+    const sayReconnecting = (now: boolean) => {
+      said = now;
+      update(() => ({ reconnecting: now }));
+    };
     void followChangeRun(
       id,
       (event) => {
@@ -486,9 +501,18 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
         } catch (error) {
           return runGone(error);
         }
+      },
+      (away) => {
+        clearTimeout(slow);
+        if (away) slow = setTimeout(() => sayReconnecting(true), RECONNECT_SAID_MS);
+        else if (said) sayReconnecting(false);
       }
     ).catch(() => undefined);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      clearTimeout(slow);
+      if (said) sayReconnecting(false);
+    };
   }, [id, queryClient, following]);
 
   const endedReply = run !== undefined && runEnded(run.state) ? (run.reply ?? "") : undefined;
@@ -680,15 +704,16 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   };
 
   const endBeforeNext = (): Promise<Ended | undefined> => {
-    if (id === undefined) return Promise.resolve({ undoable: false });
+    if (id === undefined) return Promise.resolve({ replaced: false, undoable: false });
     const forId = id;
     patchOf(forId, () => ({ busy: "follow", note: undefined }));
-    if (gone) return Promise.resolve({ undoable: false });
-    if (phase.ended) return Promise.resolve({ undoable: run?.undoable === true });
+    if (gone) return Promise.resolve({ replaced: false, undoable: false });
+    if (phase.ended) return Promise.resolve({ replaced: false, undoable: run?.undoable === true });
     const readEnded = (ended: ChangeRun | undefined): Ended => ({
+      replaced: ended?.state === "stopped" && ended.undoable !== true,
       undoable: ended?.undoable === true,
     });
-    return stopChangeRun(forId, login).then(readEnded, (error: unknown) => {
+    return stopChangeRun(forId, login, "superseded").then(readEnded, (error: unknown) => {
       patchOf(forId, () => ({
         busy: undefined,
         note: errorWords(error, "Dispatch could not end the change before the next one."),

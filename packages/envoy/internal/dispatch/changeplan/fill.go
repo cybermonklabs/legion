@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -188,7 +189,33 @@ func (f *filler) fill() error {
 			return err
 		}
 	}
-	return f.write(prose)
+	if err := f.write(prose); err != nil {
+		return err
+	}
+	return f.changesSomething(fields)
+}
+
+func (f *filler) changesSomething(fields []field) error {
+	if f.operation.Method != http.MethodPatch {
+		return nil
+	}
+	var members []string
+	for _, field := range fields {
+		if !field.query {
+			members = append(members, cmp.Or(f.operation.Word(field.name), strings.ReplaceAll(field.name, "_", " ")))
+		}
+	}
+	for name := range f.body {
+		_, picked := f.operation.Picks[name]
+		_, copied := f.operation.Copied.Members[name]
+		if !picked && !copied {
+			return nil
+		}
+	}
+	if len(members) == 0 {
+		return nil
+	}
+	return ask("I found nothing to change in %s. What should be different: its %s?", f.shownOr(lastPlaceholder(f.operation.Pattern), "it"), either(members))
 }
 
 func (f *filler) note(label string) error {
@@ -766,14 +793,30 @@ func (f *filler) settle(s slot, found answers) {
 	if _, offered := s.options[answer.Choice]; !offered {
 		return
 	}
+	f.take(s, answer.Choice)
+}
+
+func (f *filler) take(s slot, value string) {
 	switch {
 	case s.query:
-		f.query[s.name] = goingapi.QueryValues{answer.Choice}
+		f.query[s.name] = goingapi.QueryValues{value}
 	case s.member:
-		f.body[s.name] = f.operation.Prefix[s.name] + answer.Choice
+		f.body[s.name] = f.operation.Prefix[s.name] + value
 	default:
-		f.path[s.name] = answer.Choice
+		f.path[s.name] = value
 	}
+}
+
+func (f *filler) onlyRecord(options map[string]string, open []string) (string, bool) {
+	if len(options) == 1 {
+		for value := range options {
+			return value, true
+		}
+	}
+	if len(open) == 1 {
+		return open[0], true
+	}
+	return "", false
 }
 
 func (f *filler) settled(s slot) bool {
@@ -840,6 +883,7 @@ func (f *filler) readRecords(slots []slot) error {
 func (f *filler) listRecords(slots []slot, members bool) error {
 	questions := map[string]agentloop.Question{}
 	listed := map[string]slot{}
+	opens := map[string][]string{}
 	for _, s := range slots {
 		if s.member != members || !s.wanted || f.settled(s) || s.list == "" || len(s.unfound) != 0 {
 			continue
@@ -857,16 +901,21 @@ func (f *filler) listRecords(slots []slot, members bool) error {
 			listed[s.id] = s
 			continue
 		}
-		options, err := f.records(s)
+		options, open, err := f.records(s)
 		if err != nil {
 			return err
 		}
 		if len(options) == 0 {
 			continue
 		}
+		if value, only := f.onlyRecord(options, nil); only {
+			f.take(s, value)
+			continue
+		}
 		s.options = options
 		questions[s.id] = f.slotQuestion(s)
 		listed[s.id] = s
+		opens[s.id] = open
 	}
 	found, err := f.decide(questions)
 	if err != nil {
@@ -874,6 +923,9 @@ func (f *filler) listRecords(slots []slot, members bool) error {
 	}
 	for _, s := range listed {
 		f.settle(s, found)
+		if value, only := f.onlyRecord(s.options, opens[s.id]); only && !f.settled(s) {
+			f.take(s, value)
+		}
 		if chosen, held := f.found[s.id].entryOf(f.path[s.name]); held && !s.member {
 			f.showAs(s.name, chosen.shown())
 		}
@@ -881,16 +933,16 @@ func (f *filler) listRecords(slots []slot, members bool) error {
 	return nil
 }
 
-func (f *filler) records(s slot) (map[string]string, error) {
+func (f *filler) records(s slot) (map[string]string, []string, error) {
 	path, err := goingapi.Path(s.list, f.escapedPath())
 	if err != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	at := slices.IndexFunc(f.catalogue.Operations(), func(operation goingapi.Operation) bool {
 		return !operation.Writes() && operation.Pattern == s.list
 	})
 	if at < 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	list := f.catalogue.Operations()[at]
 	var query url.Values
@@ -899,7 +951,7 @@ func (f *filler) records(s slot) (map[string]string, error) {
 	}
 	raw, found, err := f.source.Read(f.ctx, path, query)
 	if err != nil || !found {
-		return nil, err
+		return nil, nil, err
 	}
 	record := f.itemSchema(list.Answer)
 	keys := []string{s.item, f.requiredText(record, func(name string, _ map[string]any) bool { return idMember(name) })}
@@ -914,6 +966,7 @@ func (f *filler) records(s slot) (map[string]string, error) {
 		labels = append(labels, "title", "name", "label", "slug", "question", "body")
 	}
 	options := map[string]string{}
+	var open []string
 	for _, item := range recordsOf(raw) {
 		value := firstText(item, keys)
 		if value == "" && f.read {
@@ -922,16 +975,16 @@ func (f *filler) records(s slot) (map[string]string, error) {
 		if value == "" {
 			continue
 		}
-		label := firstText(item, labels)
-		if runes := []rune(label); len(runes) > recordRunes {
-			label = string(runes[:recordRunes]) + "…"
-		}
+		label := goingapi.Cut(firstText(item, labels), recordRunes)
 		options[value] = strings.TrimSuffix(value+": "+label, ": ")
+		if state, _ := item["state"].(string); state == "open" {
+			open = append(open, value)
+		}
 		if len(options) == recordsRead {
 			break
 		}
 	}
-	return options, f.note("Read " + path)
+	return options, open, f.note("Read " + path)
 }
 
 func (f *filler) escapedPath() map[string]string {

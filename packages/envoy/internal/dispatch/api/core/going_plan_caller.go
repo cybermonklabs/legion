@@ -503,6 +503,55 @@ var GoingPassingCodes = map[apicode.Code]bool{
 	apicode.RouteChanged:    true,
 }
 
+// goingRetryCodes are the refusals of a written change that the same change may pass when asked
+// again: the ones of a value, version or holder that moved under it, or of a route too busy now.
+var goingRetryCodes = map[apicode.Code]bool{
+	apicode.BrokerTokenRateLimited:       true,
+	apicode.EditQueueFull:                true,
+	apicode.AskAnswerChanged:             true,
+	apicode.AskEdited:                    true,
+	apicode.DecisionChanged:              true,
+	apicode.PriorityChanged:              true,
+	apicode.StateStale:                   true,
+	apicode.PreconditionFailed:           true,
+	apicode.IssueChanged:                 true,
+	apicode.AdvancesRevision:             true,
+	apicode.CloseRevisionStale:           true,
+	apicode.PrivacyRevisionStale:         true,
+	apicode.DocumentVersionMoved:         true,
+	apicode.ReviewVersionMoved:           true,
+	apicode.DocumentDeletedSinceRead:     true,
+	apicode.EditLostToConcurrentChange:   true,
+	apicode.DocNewerContent:              true,
+	apicode.BlockIndexOwed:               true,
+	apicode.NodeChanged:                  true,
+	apicode.CheckContended:               true,
+	apicode.ClaimContended:               true,
+	apicode.ParentContended:              true,
+	apicode.RankContended:                true,
+	apicode.DeleteContended:              true,
+	apicode.GrantMoving:                  true,
+	apicode.MachineLoginApprovalInFlight: true,
+	apicode.MessageTargetChanged:         true,
+	apicode.RouteChanged:                 true,
+	apicode.IssueCloseBasisChanged:       true,
+	apicode.ResultSupersessionConflict:   true,
+	apicode.GoingPlanChanged:             true,
+	apicode.AgentNoAnswer:                true,
+	apicode.AgentHistoryNoAnswer:         true,
+}
+
+// goingRowRetries reports whether a change refused with status and the code named in its kept
+// body may pass when the person asks for it again: any fault of the server, or a goingRetryCodes
+// refusal.
+func goingRowRetries(status int, name string) bool {
+	if status >= http.StatusInternalServerError {
+		return true
+	}
+	code, known := apicode.ByName(name)
+	return known && goingRetryCodes[code]
+}
+
 func GoingAnswerMessage(answer agentwire.CallAnswer) string {
 	var told struct{ Error string }
 	if json.Unmarshal(answer.Body, &told) != nil || told.Error == "" {
@@ -534,6 +583,7 @@ func goingUnchangedAnswer(status int) agentwire.CallAnswer {
 }
 
 type goingUnchanged struct {
+	Code      string `json:"code,omitempty"`
 	Message   string `json:"message"`
 	Unchanged bool   `json:"unchanged"`
 }

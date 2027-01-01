@@ -227,3 +227,21 @@ func TestAWordTheInputsDoNotGiveIsFoundAndARestatementIsNot(t *testing.T) {
 		}
 	}
 }
+
+func TestAFiledIssueWhoseTitleItsParentAlreadyHasIsPlannedWithANote(t *testing.T) {
+	t.Parallel()
+	var notes []string
+	source := scripted{issues: board(demo("DEMO-24", nil)), notes: &notes, titles: `{"title":"Write down the rota","spec":""}`,
+		under:   map[string][]Issue{"DEMO-24": {{Key: "DEMO-30", Project: "DEMO", Title: "Write down the rota"}}},
+		choices: map[string]string{"parent:$0": "DEMO-24"}, leans: map[string]bool{"parent:$0": true}}
+	outcome, err := File(t.Context(), source, Request{Words: "Write down the rota", Issue: "DEMO-24", Project: "DEMO"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := filedOrAsked(t, outcome), `{"parent":"DEMO-24","project":"DEMO","title":"Write down the rota"}`; got != want {
+		t.Errorf("filed or asked %s, want %s", got, want)
+	}
+	if note := "DEMO-30 under DEMO-24 has the same title"; !slices.Contains(notes, note) {
+		t.Errorf("the notes are %q; want %q", notes, note)
+	}
+}

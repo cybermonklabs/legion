@@ -222,7 +222,7 @@ func TestASessionsItemSaysItsStateWhatItHoldsWhatRoutesToItAndItsNewestWords(t *
 	ask(t, run, "what is on-call doing right now")
 	lines := strings.Split(run.inputs[0], "\n")
 	at := slices.IndexFunc(lines, func(line string) bool {
-		return strings.HasPrefix(line, "[") && strings.Contains(line, `agent session "On-call agent of FERRY" (s-oncall)`)
+		return strings.HasPrefix(line, "[") && strings.Contains(line, `] agent session "On-call agent of FERRY" (s-oncall)`)
 	})
 	if at < 0 {
 		t.Fatalf("no item gives the session:\n%.3000s", run.inputs[0])

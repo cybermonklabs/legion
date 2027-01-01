@@ -159,6 +159,7 @@ func Review(ctx context.Context, plan Plan, ticks []Tick, backend Backend) (Plan
 			}
 		}
 		edited.State, edited.Observation = "approved", shown
+		edited.Was = row.Was
 		next.Rows[i] = edited
 	}
 	if changed {

@@ -116,12 +116,23 @@ func (a artifactRead) about() string {
 }
 
 type commentRead struct {
-	ID        string    `json:"id"`
-	IssueKey  *string   `json:"issue_key"`
-	Author    actorRead `json:"author"`
-	Body      string    `json:"body"`
-	CreatedAt string    `json:"created_at"`
-	DeletedAt *string   `json:"deleted_at"`
+	ID         string          `json:"id"`
+	IssueKey   *string         `json:"issue_key"`
+	Author     actorRead       `json:"author"`
+	Body       string          `json:"body"`
+	CreatedAt  string          `json:"created_at"`
+	DeletedAt  *string         `json:"deleted_at"`
+	Anchor     *anchorRead     `json:"anchor"`
+	Suggestion *suggestionRead `json:"suggestion"`
+}
+
+type anchorRead struct {
+	Quote string `json:"quote"`
+}
+
+type suggestionRead struct {
+	ReplaceWith string `json:"replace_with"`
+	Accepted    *bool  `json:"accepted"`
 }
 
 type askRead struct {
@@ -239,19 +250,40 @@ func statusWords(status string) string {
 	return status
 }
 
-func (c commentRead) whole(issue string, now time.Time) string {
-	return fmt.Sprintf("comment on %s by %s at %s:\n%s\n", issue, c.Author.named(), when(c.CreatedAt, now), c.Body)
+func (c commentRead) whole(issue, by string, now time.Time) string {
+	return fmt.Sprintf("comment on %s by %s at %s%s:\n%s\n", issue, by, when(c.CreatedAt, now), c.suggested(), c.Body)
 }
 
-func (m messageRead) whole(issue string, now time.Time) string {
-	return fmt.Sprintf("message on %s from %s at %s:\n%s\n", issue, m.Author.named(), when(m.CreatedAt, now), m.Body)
+// suggested says what a comment that suggests an edit of a document suggests, and whether the
+// edit was accepted, was rejected or waits for an answer: only the last is an open suggestion.
+func (c commentRead) suggested() string {
+	if c.Suggestion == nil {
+		return ""
+	}
+	replaced := ""
+	if c.Anchor != nil && c.Anchor.Quote != "" {
+		replaced = fmt.Sprintf(" %q", cut(c.Anchor.Quote, suggestedChars))
+	}
+	state := "open: nobody has accepted or rejected it yet"
+	switch {
+	case c.Suggestion.Accepted == nil:
+	case *c.Suggestion.Accepted:
+		state = "accepted, so the document took it and it is not open"
+	default:
+		state = "rejected, so the document did not take it and it is not open"
+	}
+	return fmt.Sprintf(", a suggestion to replace%s with %q, %s", replaced, cut(c.Suggestion.ReplaceWith, suggestedChars), state)
 }
 
-func (k askRead) whole(issue string, now time.Time) string {
+func (m messageRead) whole(issue, by string, now time.Time) string {
+	return fmt.Sprintf("message on %s from %s at %s:\n%s\n", issue, by, when(m.CreatedAt, now), m.Body)
+}
+
+func (k askRead) whole(issue, by string, now time.Time) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "ask on %s by %s at %s, %s", issue, k.Author.named(), when(k.CreatedAt, now), k.State)
+	fmt.Fprintf(&b, "ask on %s by %s at %s, %s", issue, by, when(k.CreatedAt, now), k.State)
 	if k.WaitingOnPerson != nil && k.State == "open" {
-		fmt.Fprintf(&b, ", waiting on %s", *k.WaitingOnPerson)
+		fmt.Fprintf(&b, ", addressed to %s, though Dispatch takes an answer from other people too", *k.WaitingOnPerson)
 	}
 	fmt.Fprintf(&b, ":\n%s\n", k.Question)
 	if len(k.Options) > 0 {

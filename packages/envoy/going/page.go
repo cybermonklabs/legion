@@ -45,3 +45,21 @@ func (p Page) Words() string {
 	}
 	return said
 }
+
+// ShowsDocument says that the page is one document's own page: the spec, a document or a handoff
+// of an issue, or a document of a project. A query or a fragment of the path, such as the version
+// or the block it points at, does not change that.
+func (p Page) ShowsDocument() bool {
+	path, _, _ := strings.Cut(p.Path, "?")
+	path, _, _ = strings.Cut(path, "#")
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	switch {
+	case len(parts) == 3 && parts[0] == "issues" && parts[2] == "spec":
+		return true
+	case len(parts) == 4 && parts[0] == "issues" && (parts[2] == "artifacts" || parts[2] == "artifact" || parts[2] == "handoffs"):
+		return true
+	case len(parts) == 4 && parts[0] == "projects" && parts[2] == "documents":
+		return true
+	}
+	return false
+}
