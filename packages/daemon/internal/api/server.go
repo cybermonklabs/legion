@@ -60,7 +60,6 @@ type Options struct {
 	Controller           ControllerStore
 	Steps                []record.DesignStep
 	Deployment           plan.Deployment
-	ProductionCheckRole  *string
 	RepositoryRoles      func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	ControllerRepository func(ctx context.Context) (ControllerRepository, error)
 	ControllerSkills     func() []RepositorySkillFile
@@ -106,7 +105,6 @@ type Options struct {
 	CapabilityReported   func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	RoleHoldersChanged   func(ctx context.Context, c supervise.Claim) error
 	ClaimActivity        ClaimActivityStore
-	GateRegistrationRead func(ctx context.Context, issue string)
 	WakeTaskIssue        func(ctx context.Context, issue string) error
 	TaskRetryIssues      func(ctx context.Context, token claim.Token) ([]string, error)
 	ReconcilesTaskIssue  func(issue string) bool
@@ -157,7 +155,6 @@ type server struct {
 	controller           ControllerStore
 	steps                []record.DesignStep
 	deployment           plan.Deployment
-	productionCheckRole  *string
 	repositoryRoles      func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	controllerRepository func(ctx context.Context) (ControllerRepository, error)
 	controllerSkills     func() []RepositorySkillFile
@@ -197,7 +194,6 @@ type server struct {
 	capabilityReported   func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	roleHoldersChanged   func(ctx context.Context, c supervise.Claim) error
 	claimActivity        ClaimActivityStore
-	gateRead             func(ctx context.Context, issue string)
 	wakeTaskIssue        func(ctx context.Context, issue string) error
 	taskRetryIssues      func(ctx context.Context, token claim.Token) ([]string, error)
 	reconcilesTaskIssue  func(issue string) bool
@@ -264,7 +260,6 @@ func newServer(opts Options) *server {
 		controller:           opts.Controller,
 		steps:                opts.Steps,
 		deployment:           opts.Deployment,
-		productionCheckRole:  opts.ProductionCheckRole,
 		repositoryRoles:      opts.RepositoryRoles,
 		controllerRepository: opts.ControllerRepository,
 		controllerSkills:     opts.ControllerSkills,
@@ -303,7 +298,6 @@ func newServer(opts Options) *server {
 		capabilityReported:   opts.CapabilityReported,
 		roleHoldersChanged:   opts.RoleHoldersChanged,
 		claimActivity:        opts.ClaimActivity,
-		gateRead:             opts.GateRegistrationRead,
 		wakeTaskIssue:        opts.WakeTaskIssue,
 		taskRetryIssues:      opts.TaskRetryIssues,
 		reconcilesTaskIssue:  opts.ReconcilesTaskIssue,
@@ -400,7 +394,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/agents/retry", s.retryAgent},
 		{"POST /legion/v1/agents/suspend", s.removedSuspensionRoute},
 		{"POST /legion/v1/agents/resume", s.removedSuspensionRoute},
-		{"POST /legion/v1/gates/register", s.gateRegister},
+		{"POST /legion/v1/gates/register", s.removedGateRoute},
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST " + taskTakePath, s.takeTask},
 		{"POST /legion/v1/tasks/stop", s.removedTaskStopRoute},

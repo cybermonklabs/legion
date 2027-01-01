@@ -18,6 +18,7 @@ var RoutePostV1ProjectsKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 		"An upload creates or versions an artifact owned by the project, with no issue. Dispatch determines " +
 		fmt.Sprintf("the kind as for an issue upload. A new artifact's name has at most %d bytes, and its reference "+
 			"key <owner>/<slug> at most %d.\n\n", core.MaxNewArtifactNameBytes, documentkit.MaxNewArtifactKeyBytes) +
+		artifactUploadVersionDescription +
 		"An ask block must have one or more paragraphs followed by at most one final bullet list. A new " +
 		"version checks the asks it creates or changes. An invalid ask block gives 400 INVALID_ASK_BLOCK. A " +
 		"check block that breaks a ci_check or ci_repo rule gives 400 INVALID_CI_CHECK.\n\n" +
@@ -30,8 +31,8 @@ var RoutePostV1ProjectsKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 		"process answered is not covered. Edits a room accepts before its replacement closes do not reach storage.\n\n" +
 		"If the configured bucket rejects the file, Dispatch gives 502 FILE_STORE_UNAVAILABLE and writes no " +
 		"version.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).uploadProjectArtifact(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).uploadProjectArtifact(arg0, arg1)
 	},
 	Replay:        UploadReplayV1,
 	BodyLimit:     core.UploadBodyLimit,

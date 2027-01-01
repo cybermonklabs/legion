@@ -44,9 +44,8 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
      A `/tar` that then fails fails the provision after the `source=/tar` line, and no summary line
      is written.
 
-   The tester's production check reads these lines: the `source=` line of each new issue pod, and
-   one pod's `bucket object=` lines, each of whose name and size it compares with the bucket's own
-   listing of the repository's prefix.
+   To verify which source a pod used, read its `source=` line.
+   For a pod that used the bucket, compare the name and size on each `bucket object=` line with the bucket's listing of the repository's prefix.
    No line names a signed address, its query, a token, or a ref's contents.
    Once the fill may start — at once, or once the cache is ready — the bucket attempt has 15
    minutes (`workspace.BucketFetchTimeout`), `/tar`'s verification 30 (`workspace.FetchTimeout`),
@@ -241,7 +240,7 @@ On such a volume a provision is not always the issue's first: `workspace-init` k
 The clone is under `/legion/repos/github.com/<owner>/<repo>`, and every container mounts the issue
 volume at `/legion`.
 Each role's Secret, `<sandbox>-<role>-boot`, holds that role's launcher token and its gh bundle:
-for every directory of the bundle, `github-hosts-<dir>`, gh's `hosts.yml` carrying a GitHub App installation token under user `x-access-token`, and `github-config-<dir>`, a `config.yml` of `version: "1"`, then `github-renames`, the configured renames the bundle's root holds as `renames.txt`, `prepush-repositories`, the deployment's trusted list the root holds as `prepush-repositories.txt`, and `github-default`, the directory the issue's repository routes to.
+for every directory of the bundle, `github-hosts-<dir>`, gh's `hosts.yml` carrying a GitHub App installation token under user `x-access-token`, and `github-config-<dir>`, a `config.yml` of `version: "1"`, then `github-renames`, the configured renames the bundle's root holds as `renames.txt`, `github-default`, the directory the issue's repository routes to, and `prepush-repositories`, always empty, which only pods made before the trusted list was retired project.
 A directory names a GitHub owner, and the bundle holds no repository directory.
 The bundle holds one directory per owner the role's App is installed on, plus configured rename aliases and the issue's recorded owner.
 An owner whose mint GitHub definitively refuses is left out, unless it is the issue's default owner, whose refusal holds the launch: the claim stays launching, charged no launch failure, with GitHub's refusal as its `lastStartFailure`, and the launch is tried again each minute until that owner mints.
@@ -460,7 +459,7 @@ Whatever the bearer, the acting session is the one the request body names (`Bear
 Dispatch takes any other bearer as a service token or a personal token (`OptionalActor`, `server.go`), and every role's session then carries that token's service or owner as well.
 `dispatch whoami` in a role tells the two apart:
 for a shared agent token it answers `Session <id> runs under the shared token: no owner, …` (`packages/envoy-client/src/dispatch-commands/session.ts`).
-A personal token in `dispatch_token_file` names no session that a broker token proved last for another person: Dispatch answers `403 ACTOR_SESSION_MISMATCH` (`refuseSessionOfAnotherPerson`, `server.go`), so the roles' sessions must be proved last for the token's owner or for no person.
+A personal token in `dispatch_token_file` names no session that now acts for another person, as Dispatch records it from the broker tokens of the session: Dispatch answers `403 ACTOR_SESSION_MISMATCH` (`refuseSessionOfAnotherPerson`, `server.go`), so the roles' sessions must act for the token's owner or for no person.
 
 Under `dispatch_token_broker: true` the daemon's token proves the session of the daemon's own project, `legion-daemon:<PROJECT>`, and Dispatch refuses a write whose actor names another session (`403 ACTOR_SESSION_MISMATCH`).
 So every write of the daemon's names that session, on an issue of another project too (`daemonDispatchClient`, `packages/daemon/internal/daemon/daemon_credentials.go`).
@@ -485,25 +484,13 @@ What the broker can already issue is [The Dispatch identity the broker can issue
 `dispatch://INFRA-267` is where Legion's pods and its daemon get tokens of their own, and Dispatch already accepts one, as that section says.
 
 Every role is told `LEGION_GH_OWNERS_DIR=/var/run/legion/gh`, the bundle's root (its own, bound there in its namespaces), `GH_CONFIG_DIR` at the issue's repository's owner's directory under it (the table above), and `LEGION_GH_PATH=/usr/local/bin/gh`, the image's real gh.
-The root holds at most one directory per owner account the role's App is installed on, since an owner other than the one the issue's repository routes to whose lease GitHub definitively refuses (its installation suspended, granted none of the role's permissions, or the permissions refused) gets none, while a refusal of that owner's lease fails the whole bundle (`mintBundle` and `leaveOutReason`, `internal/appauth/credential.go`), and two files of its own: `renames.txt`, the configured renames the project's pairs resolve to, which both wrappers route a moved repository by and read from there and from nowhere else (`ghconfig.PairsFile`; the role Secret's `github-renames` key, projected like the gh files), and `prepush-repositories.txt`, the deployment's trusted list (below).
+The root holds at most one directory per owner account the role's App is installed on, since an owner other than the one the issue's repository routes to whose lease GitHub definitively refuses (its installation suspended, granted none of the role's permissions, or the permissions refused) gets none, while a refusal of that owner's lease fails the whole bundle (`mintBundle` and `leaveOutReason`, `internal/appauth/credential.go`), and one file of its own: `renames.txt`, the configured renames the project's pairs resolve to, which both wrappers route a moved repository by and read from there and from nowhere else (`ghconfig.PairsFile`; the role Secret's `github-renames` key, projected like the gh files).
 
-`prepush-repositories.txt` is `prepush_repositories` of the daemon's `legion.yaml`: the repositories a push from the pod runs the push step for, one URL a line (`ghconfig.PrepushRepositoriesFile`; the role Secret's `prepush-repositories` key, projected like the gh files).
-With no key the list is empty, as `prepush_repositories: []` is, so no repository is trusted and no push runs the push step.
-The loader refuses an entry that is no repository URL, at the daemon's boot and in `legion config check`, naming the key and the entry's index and never the entry: a github.com URL `leakguard.RepoFromURL` reads an owner and a name from, or another host's `<scheme>://<host>/<path>` of any scheme but `file` or `<host>:<path>`, with no space or control character.
-It refuses the same way an entry that holds a credential, which would otherwise reach every role's Secret and gh bundle: a password after its user (`<user>:<password>@`), and any user of an `http` or `https` URL, which a token can stand in for; the user of an ssh URL or of git's `<user>@<host>:<path>`, GitHub's `git@`, stays.
-A github.com URL a push names is trusted when the list holds the same owner and name, compared without case, in any spelling `leakguard.RepoFromURL` reads, and any other URL only when the list holds that exact URL (`prepushTrusted` and `prepushSameRepository`, `cmd/legion/prepush_list.go`).
-Each launch writes the list into every role's Secret, even when the list is empty.
-The credential refresh updates the Secret and delivers the list the same way as the other GitHub files.
-Role-init binds the slot's GitHub directory read-only at `/var/run/legion/gh`.
-A role cannot write, replace, or remove the list through that bind.
-Files copied by the launcher can be owned by the user that the role maps.
-In gVisor, the read-only bind does not by itself refuse that owner's `chmod`; it still refuses changes to the file's contents.
-`legion` reads the list at that fixed path alone, `/var/run/legion/gh/prepush-repositories.txt`, which only a build moves, at link time (`-ldflags "-X main.prepushRepositoriesFile=<path>"`), and no environment variable, configuration home, git setting or remote name names it (`ghconfig.ReadPrepushRepositories`); a missing or empty file trusts no repository.
-A pod made before the key existed projects no list, so it trusts no repository until its next pod, and that is no drift: the gh projection's reading reads no such item (`ghProjectionOf`), so the release that brings the list replaces no pod.
-The pod's projection of the key is not optional: a Secret volume takes `optional` for the whole volume alone, never for one item, and a whole optional volume would hide a missing `hosts.yml` as well.
-So a daemon downgraded past the release that brought the list, which rewrites a role's Secret whole and without the key, leaves the kubelet failing every refresh of the gh volume of each pod that projects it, `hosts.yml` included, and those pods' tokens go stale: a downgrade past that release must replace the pods it made.
+A pod made before the trusted list was retired (`prepush_repositories`, which a `legion.yaml` may still set and the daemon reads nothing from) projects the role Secret's `prepush-repositories` key as `prepush-repositories.txt`, and no pod made now projects it.
+Every write of a role Secret keeps that key, empty: a Secret volume takes `optional` for the whole volume alone, never for one item, so a Secret without the key would leave the kubelet failing every refresh of such a pod's gh volume, `hosts.yml` included, and its tokens would go stale.
+A pod that still projects the key is no drift, since the gh projection's reading compares only the gh files and the renames (`ghProjectionOf`), so the release that retires the list replaces no pod.
 `github-renames` has the same shape for a downgrade past the release that brought the renames.
-A launch with no owner directory, the controller's of a project with no GitHub owner, has an empty gh directory and so no list.
+A launch with no owner directory, the controller's of a project with no GitHub owner, has an empty gh directory.
 
 The `gh` first on a role's PATH is `/opt/legion/bin/gh`, which runs `legion gh`:
 it reads the real gh's own help to route every repository the command targets to one credential directory (see docs/deployment.md, "What a pane's gh, git and jj are"): the owner's, or the directory of the owner a configured rename moved a repository to, each repository routed on its own, and the issue owner's when no repository is named.
@@ -523,7 +510,7 @@ The same includes reach the task-branch fetch when a role's shim creates its wor
 When curl reports that git could not connect to a host, or could not resolve its name, and such an include sends a URL to that host, Legion runs that `git fetch`, `git clone` or `git ls-remote`, or `jj git fetch` or `jj git clone`, once more at once and within the command's own time limit, without the `include.path` pairs whose files rewrite a URL to that host (`git config --show-origin` names them), so it reads the original URL, GitHub, with the same credential helpers (`execRunner.Run`, and `workspace.RunPastUnreachedRoutes` for `legion working-copy`).
 Other includes stay, and the pod's network egress rules still decide whether that run connects; this covers the issue clone too, whose init container names no includes of its own.
 The fetch's retries then wait only on a failure of that direct attempt.
-For pushes, the worker's Git wrapper omits the container's includes so the pre-push checks see the original destination.
+For pushes, the worker's Git wrapper omits the container's includes, so a push goes to the original destination and not where an include routes it.
 This preserves both a repository's own push rewrites and an explicit `remote.<name>.pushurl`.
 `legion gh` still ignores that include: it uses the GitHub remote to select an owner and starts its own Git with restricted configuration.
 Ordinary Git and jj commands use Git's maintenance defaults unless Git configuration overrides them.

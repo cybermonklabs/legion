@@ -35,8 +35,8 @@ var RoutePostV1AgentsSessionIdArtifacts = core.DeclareRoute(core.RouteDecl{
 		"does not see every row gets the 404 of a conversation it may not read first, whatever the " +
 		"session_id's shape; every read of a conversation's files answers a restricted member 403 " +
 		"RESTRICTED_MEMBER.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).uploadAgentArtifact(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).uploadAgentArtifact(arg0, arg1)
 	},
 	Replay:     UploadReplayV1,
 	BodyLimit:  core.UploadBodyLimit,

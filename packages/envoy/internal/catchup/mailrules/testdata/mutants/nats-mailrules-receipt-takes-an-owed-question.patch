@@ -1,0 +1,15 @@
+# nats-mailrules-receipt-takes-an-owed-question: a receipt takes out a number that the session was told is missing, so its copy never comes once the server with it is back.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAQuestionGoesOnceAPlaceHasPassedItsNumber
+# must fail: TestANotedRangeStaysWhileOneOfItsNumbersIsAskedFor
+--- a/packages/envoy/internal/catchup/mailrules/unseen.go
++++ b/packages/envoy/internal/catchup/mailrules/unseen.go
+@@ -73,7 +73,7 @@
+ 	}
+ 	*moved = place
+ 	record.Refused = slices.DeleteFunc(slices.Clone(record.Refused), func(refused RefusalReservation) bool { return refused.Seq <= place.Seq })
+-	record.MustAsk = slices.DeleteFunc(slices.Clone(record.MustAsk), func(asked CopyQuestion) bool { return asked.Seq <= place.Seq && !record.Noted(asked.Seq) })
++	record.MustAsk = slices.DeleteFunc(slices.Clone(record.MustAsk), func(asked CopyQuestion) bool { return asked.Seq <= place.Seq })
+ 	return record
+ }
+ 

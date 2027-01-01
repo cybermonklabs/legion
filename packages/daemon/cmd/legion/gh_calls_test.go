@@ -40,8 +40,6 @@ if [ -n "$LEGION_TEST_SHIM_QUOTA_OTHER_ROOT" ]; then
 fi
 if [ "$LEGION_TEST_SHIM_CREDENTIAL" = 1 ]; then
   set -- git-credential "$@"
-elif [ "$LEGION_TEST_SHIM_PRE_PUSH" = 1 ]; then
-  set -- leak-check pre-push "$@"
 else
   set -- gh "$@"
 fi
