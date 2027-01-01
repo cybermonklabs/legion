@@ -50,23 +50,17 @@ import { useKeepTreePlace } from "./keep-tree-place";
 import { rowLineKey } from "./kept-lines";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { useNodesWithSentAnswers } from "./sent-answers";
-import type { BulletAct, BulletItem } from "./TreeBulletMenu";
-
-interface MovePlaces {
-  readonly address: string;
-  readonly to: NodePlace;
-  readonly back: NodePlace;
-}
-
 import { keptRows, sameLists, servedRowsOf, useSameItems, useSteadyHands } from "./steady-rows";
 import { IN_ANSWER } from "./TreeAnswer";
 import { TreeBlankLine } from "./TreeBlankLine";
+import type { BulletAct, BulletItem } from "./TreeBulletMenu";
 import { TreeCrumbs } from "./TreeCrumbs";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
 import { withAnswered } from "./tree-answered";
+import { withoutRows } from "./tree-cut";
 import { useReaderFirst, useTreeAfterAsks } from "./tree-first-paint";
 import {
   drawnItems,
@@ -91,10 +85,10 @@ import {
   siblingPlaces,
   storedAddress,
   storedRowId,
-  underAddress,
   unsaved,
   wordsOf,
 } from "./tree-lines";
+import { movePlaces as placesOfMove } from "./tree-move-places";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { useTreePoint } from "./tree-point";
 import { askAgain, commentAgain } from "./tree-remake";
@@ -103,9 +97,10 @@ import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
 import { useClosedIssueLines } from "./useClosedIssueLines";
 import { treeReadError } from "./useConversationTree";
-import { type NodePlace, type Opening, openingBefore, useNodeActs } from "./useNodeActs";
+import { type Opening, openingBefore, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
+import { useWordsCut } from "./useWordsCut";
 
 const TAP_TWICE = "(max-width: 79.99rem)";
 const TOUCH_FIRST = "(pointer: coarse)";
@@ -168,6 +163,7 @@ function ReadersTree({
   });
   const lines = useClosedIssueLines(issueKey, keptLines, isClosed, read);
   const { drop, holdDatePicker, leave: leaveLine, reopen: reopenLine, write: writeLine } = lines;
+  const cut = useWordsCut({ issueKey, lines, readAgain, readAt: read.readAt, reader, treeNow });
   const forget = useCallback((key: string) => drop([key]), [drop]);
   const [cameBack, setCameBack] = useState<string | null>(null);
   const wroteBack = useRef<(row: string, text: string) => boolean>(() => false);
@@ -184,6 +180,7 @@ function ReadersTree({
     writeBack,
   });
   created.current = (key, stored) =>
+    cut.made(key) ||
     acts.remember({
       addresses: [storedAddress(issueKey, stored)],
       created: { ...stored, line: key },
@@ -196,6 +193,7 @@ function ReadersTree({
   edited.current = (line, edit, answer) => {
     const { stored } = line;
     if (stored === undefined || editedRow(line) === undefined) return;
+    if (cut.quiet(line.key)) openings.current.set(line.key, []);
     const held = openings.current.get(line.key);
     const of = held === undefined ? [openingBefore(edit)] : held;
     if (held === undefined) openings.current.set(line.key, of);
@@ -216,7 +214,10 @@ function ReadersTree({
   standing.current = nodes;
   const readTree = useMemo(() => assembleTree(nodes), [nodes]);
   treeNow.current = readTree;
-  const tree = useMemo(() => withAnswered(readTree, lines.answered), [lines.answered, readTree]);
+  const tree = useMemo(
+    () => withoutRows(withAnswered(readTree, lines.answered), cut.gone),
+    [cut.gone, lines.answered, readTree]
+  );
   const [selected, setSelected] = useState<string | null>(null);
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const [answering, setAnswering] = useState<string | null>(null);
@@ -690,62 +691,8 @@ function ReadersTree({
   );
 
   const movePlaces = useCallback(
-    (row: TreeRow, way: "indent" | "outdent"): MovePlaces | string => {
-      const kind = row.kind;
-      const writes = kind === "requirement" || kind === "check";
-      if (!writes && kind !== "post" && kind !== "question") {
-        return TREE_WORDS.reports.writeMoveHeld;
-      }
-      const address = underAddress(issueKey, row.id, tree);
-      if (!mayWrite || isRemoved(row.state) || address === undefined) {
-        return TREE_WORDS.reports.notYours;
-      }
-      if (!writes && !wroteBy(row, reader)) return TREE_WORDS.reports.notYours;
-      const nodeAbove = (id: string | null): string | null => {
-        const found = id === null ? null : tree.rows.get(id);
-        return found?.kind === "answer" ? found.parent : id;
-      };
-      const takes = (parent: TreeRow | undefined): boolean => {
-        if (kind !== "post") return kindsUnder(parent).includes(kind);
-        if (parent === undefined) return true;
-        const held = parent.node.kind;
-        if (held !== "ask" && held !== "comment" && held !== "requirement" && held !== "check") {
-          return false;
-        }
-        return parent.state !== "deleted";
-      };
-      const siblingsOf = (parent: string | null): readonly string[] =>
-        parent === null ? tree.roots : (tree.rows.get(parent)?.children ?? []);
-      const placeIn = (parent: string | null, above: string | null): NodePlace | undefined =>
-        placeAmong(issueKey, tree, parent, above);
-      const standing = nodeAbove(row.parent);
-      if (!takes(standing === null ? undefined : tree.rows.get(standing))) {
-        return TREE_WORDS.reports.standsNowhere;
-      }
-      const siblings = siblingsOf(row.parent);
-      const at = siblings.indexOf(row.id);
-      const above = at > 0 ? (siblings[at - 1] ?? null) : null;
-      const back = placeIn(row.parent, above);
-      if (back === undefined) return TREE_WORDS.reports.standsNowhere;
-      if (way === "indent") {
-        if (above === null) return TREE_WORDS.reports.firstUnderIt;
-        const target = tree.rows.get(above);
-        if (target === undefined || !takes(target)) return TREE_WORDS.reports.standsNowhere;
-        const last = target.children.at(-1) ?? null;
-        const to = placeIn(above, last);
-        return to === undefined ? TREE_WORDS.reports.standsNowhere : { address, back, to };
-      }
-      const held = standing;
-      if (held === null || held === nodeAbove(zoom)) return TREE_WORDS.reports.topLevel;
-      const parent = tree.rows.get(held);
-      if (parent === undefined) return TREE_WORDS.reports.standsNowhere;
-      const out = nodeAbove(parent.parent);
-      const over = out === null ? undefined : tree.rows.get(out);
-      if (out !== null && over === undefined) return TREE_WORDS.reports.standsNowhere;
-      if (!takes(over)) return TREE_WORDS.reports.standsNowhere;
-      const to = placeIn(out, parent.id);
-      return to === undefined ? TREE_WORDS.reports.standsNowhere : { address, back, to };
-    },
+    (row: TreeRow, way: "indent" | "outdent") =>
+      placesOfMove({ issueKey, mayWrite, reader, tree, zoom }, row, way),
     [issueKey, mayWrite, reader, tree, zoom]
   );
 
@@ -1048,6 +995,17 @@ function ReadersTree({
   );
   const hands = useSteadyHands(handsNow);
 
+  cut.page.current = {
+    acts,
+    cameBack: setCameBack,
+    items,
+    kindsAt,
+    leaveRow,
+    mayDelete,
+    mayEdit,
+    select: setSelected,
+    startEdit,
+  };
   const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown, zoom });
   linesNow.current = { itemOf, kindsAt, lineOf, lines, shown, zoom };
 
@@ -1084,6 +1042,7 @@ function ReadersTree({
           pick(key, typed[0], "");
           return;
         }
+        if (cut.keyDown(event)) return;
         if (event.key === "Enter" && !event.shiftKey) {
           event.preventDefault();
           if (line.text.trim() === "") return;
@@ -1164,10 +1123,11 @@ function ReadersTree({
         else held.type(key, text.replace(/^\s+/u, ""));
       },
     };
-  }, [focusRowSoon]);
+  }, [cut, focusRowSoon]);
 
   useTreeKeys({
     acts,
+    cut: cut.keyDown,
     moveRow,
     zoom,
     zoomTo,
