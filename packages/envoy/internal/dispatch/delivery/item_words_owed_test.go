@@ -343,6 +343,12 @@ func TestAnEventWithoutAReaderAddsItsKeysAndTakesNone(t *testing.T) {
 			p.body = tc.read
 			p.event(t, "opened")
 			p.recordRun(t, unreadRemovalNumber)
+			if tc.whole {
+				claimMarkExec(t, p.pool, `update pull_request_heads set commit_keys_head = head_sha, commit_keys_base = base_ref,
+					commit_keys = '{}', commit_trailer_keys = '{}', commit_keys_version = $3 where repo = $1 and number = $2`,
+					gadgetsRepo, unreadRemovalNumber, attributiontext.Version)
+				p.drain(t)
+			}
 			p.requireHidden(t, "once a reader read it", tc.read != "")
 
 			repositoryID, pullID := testRepositoryID(gadgetsRepo), testPullRequestID(gadgetsRepo, unreadRemovalNumber)
