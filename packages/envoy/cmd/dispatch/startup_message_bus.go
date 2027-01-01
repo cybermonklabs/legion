@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
@@ -152,13 +152,12 @@ type outboxDial struct {
 }
 
 func (state *startupState) startOutboxDial() <-chan outboxDial {
-	sends := state.met.NewHistogram("envoy_dispatch_outbox_publish_round_trip_seconds",
-		"Seconds from each acknowledged send's hand-off to NATS to its answer, a fast batch's first message and its commit each one send", outboxSendBuckets)
+	state.outboxRoundTrips = outbox.NewRoundTrips(state.met, outboxSendBuckets)
 	inbox, laneWindow := outboxReplies(state.boot.MachineID, state.boot.OutboxLaneWindow)
 	state.outboxLaneWindow = laneWindow
 	dialed := make(chan outboxDial, 1)
 	go func() {
-		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, inbox, func(d time.Duration) { sends.Observe(d.Seconds()) }, state.natsTries.First())
+		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, inbox, state.outboxRoundTrips.Observe, state.natsTries.First())
 		dialed <- outboxDial{path, err}
 	}()
 	return dialed
@@ -172,12 +171,17 @@ func outboxReplies(machineID string, laneWindow int) (inbox string, window int) 
 	return bus.SharedInbox(), 1
 }
 
-func dialOutbox(urls []string, lookup func(string) (string, bool), credential natscred.Credential, inbox string, observe func(time.Duration), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
+func dialOutbox(urls []string, lookup func(string) (string, bool), credential natscred.Credential, inbox string, observe func(bus.AcknowledgedSend), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
 	options, err := serverClient("dispatch-outbox", lookup, credential, extra...)
 	if err != nil {
 		return nil, err
 	}
-	return bus.DialReplyPath(urls, inbox, observe, options...)
+	path, err := bus.DialReplyPath(urls, inbox, nil, options...)
+	if err != nil {
+		return nil, err
+	}
+	path.ObserveSends(observe)
+	return path, nil
 }
 
 func dialAgentStream(urls []string, lookup func(string) (string, bool), credential natscred.Credential, extra ...bus.DialOption) (*natsgo.Conn, error) {
