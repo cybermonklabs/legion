@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { legacyAgentSubject, legacyDispatchIssueSubject } from "@legion/contracts";
 import { decode } from "@toon-format/toon";
 import { renderInbound } from "../delivery";
-import { subscriptionRemovedTopics } from "../dispatch-subscribe";
+import { subscriptionRemoval } from "../dispatch-subscribe";
 
 const reader = "01a01111-2222-7333-4444-555555555555";
 const otherSession = "01a02222-3333-7444-8555-666666666666";
@@ -64,7 +64,7 @@ describe("an inbound frame's fields are read from its own keys only", () => {
       `{"source":"dispatch","__proto__":{"topic":"${otherTopic}"}}`
     );
 
-    expect(envelope.topic).toBeUndefined();
+    expect(envelope["topic"]).toBeUndefined();
     expect(Object.getPrototypeOf(envelope)).toBe(Object.prototype);
   });
 
@@ -73,7 +73,7 @@ describe("an inbound frame's fields are read from its own keys only", () => {
       `{"source":"dispatch","\\u005f_proto__":{"topic":"${otherTopic}"}}`
     );
 
-    expect(envelope.topic).toBeUndefined();
+    expect(envelope["topic"]).toBeUndefined();
   });
 
   test("renderInbound: no field of the envelope is read through the key", () => {
@@ -122,7 +122,7 @@ describe("an inbound frame's fields are read from its own keys only", () => {
       `{"source":"dispatch","topic":"notifications.dispatch.issue.PRIV.PRIV-1.comment.created","__proto__":{"topic":"${otherTopic}"}}`
     );
 
-    expect(envelope.topic).toBe("notifications.dispatch.issue.PRIV.PRIV-1.comment.created");
+    expect(envelope["topic"]).toBe("notifications.dispatch.issue.PRIV.PRIV-1.comment.created");
   });
 
   test("renderInbound: keys spelled `constructor` and `prototype` reach no field", () => {
@@ -130,7 +130,7 @@ describe("an inbound frame's fields are read from its own keys only", () => {
       `{"source":"dispatch","constructor":{"topic":"${otherTopic}"},"prototype":{"topic":"${otherTopic}"}}`
     );
 
-    expect(envelope.topic).toBeUndefined();
+    expect(envelope["topic"]).toBeUndefined();
     expect(Object.getPrototypeOf(envelope)).toBe(Object.prototype);
   });
 
@@ -139,7 +139,7 @@ describe("an inbound frame's fields are read from its own keys only", () => {
       `{"source":"dispatch","issued_at":"not a time","__proto__":{"topic":"${otherTopic}"}}`
     );
 
-    expect(envelope.topic).toBeUndefined();
+    expect(envelope["topic"]).toBeUndefined();
   });
 
   test("renderInbound (DispatchEventSchema's actor): an actor names this session only by its own id", () => {
@@ -187,7 +187,7 @@ describe("an inbound frame's fields are read from its own keys only", () => {
     expect(rendered.rejectedDelivery?.body).toBe("");
   });
 
-  test("subscriptionRemovedTopics (DispatchEventSchema's payload): the session and topics are the ones the payload names", () => {
+  test("subscriptionRemoval (DispatchEventSchema's payload): the session and topics are the ones the payload names", () => {
     const raw = dispatchFrame({
       issue_key: "DSP-1",
       type: "subscription.removed",
@@ -198,7 +198,7 @@ describe("an inbound frame's fields are read from its own keys only", () => {
       ),
     });
 
-    expect(subscriptionRemovedTopics(raw, "ses_target")).toBeUndefined();
+    expect(subscriptionRemoval(raw, "ses_target")).toBeUndefined();
   });
 });
 

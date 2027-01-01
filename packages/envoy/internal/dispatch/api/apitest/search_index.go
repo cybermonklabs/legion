@@ -13,10 +13,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -127,7 +128,7 @@ func NewSearchPlanTree(t testing.TB, plan json.RawMessage) SearchPlanTree {
 func (tree SearchPlanTree) RelationOf(t *testing.T, at int, catalog *PlanIndexCatalog) string {
 	t.Helper()
 	node := tree.Nodes[at]
-	if node.FunctionName == SearchTextsNearest {
+	if ComparesTexts(node) {
 		return "embeddings"
 	}
 	if node.Relation == "" && node.Index != "" {
@@ -176,9 +177,18 @@ func (tree SearchPlanTree) kindsArms() ([]int, bool) {
 	return nil, false
 }
 
-const SearchTextsNearest = "search_texts_nearest"
+const (
+	SearchTextsNearest = "search_texts_nearest"
+	SearchTextsCopied  = "search_texts_copied"
+)
 
-var embeddingsKind = regexp.MustCompile(`(?:kind = |^(?:public\.)?` + SearchTextsNearest + `\(.*?)'([a-z_]+)'`)
+// ComparesTexts tells whether node calls a function that compares the texts of a kind with the query, by their
+// full vectors or by their copies.
+func ComparesTexts(node explaintest.Node) bool {
+	return node.FunctionName == SearchTextsNearest || node.FunctionName == SearchTextsCopied
+}
+
+var embeddingsKind = regexp.MustCompile(`(?:kind = |^(?:public\.)?(?:` + SearchTextsNearest + `|` + SearchTextsCopied + `)\(.*?)'([a-z_]+)'`)
 
 func (tree SearchPlanTree) MeaningArms(t *testing.T, catalog *PlanIndexCatalog) (map[string][]int, bool) {
 	t.Helper()
@@ -244,6 +254,10 @@ func nearCopyPlanWordSQL(k string) string {
 	return "('wq' || chr(97 + (" + k + ") % 26) || chr(97 + (" + k + ") / 26) || 'x')"
 }
 
+// SeedNearCopyPlanCorpus leaves empty what the triggers it turns off fill: the embeddings, the search
+// coverage and the question revisions among them. A plan test that reads one of those tables has to
+// fill it itself. Five of the triggers go with store/kepttriggers/drop.sql; the migration that drops
+// them takes them out of the list here.
 func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, issues int) {
 	t.Helper()
 	for _, table := range []string{"projects", "issues", "artifacts", "artifact_versions", "search_items"} {
@@ -293,20 +307,27 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, issues int) {
 	DrainThenAnalyze(t, context.Background(), database, "analyze")
 }
 
+// ReportedPlans keeps the plans that auto_explain reports for the statement Sent, or for every
+// statement where Sent is nil.
 type ReportedPlans struct {
-	Sent   SentText
-	mu     sync.Mutex
-	plans  []json.RawMessage
-	faults []string
+	Sent       SentText
+	mu         sync.Mutex
+	statements []ReportedStatement
+	faults     []string
 }
 
-var statementParameter = regexp.MustCompile(`\$[0-9]+`)
+type ReportedStatement struct {
+	Text string          `json:"Query Text"`
+	Plan json.RawMessage `json:"Plan"`
+}
+
+var StatementParameter = regexp.MustCompile(`\$[0-9]+`)
 
 // SentText is a statement's text between its parameters: the simple protocol sends each value in
 // its parameter's place.
 type SentText []string
 
-func SentAs(statement string) SentText { return statementParameter.Split(statement, -1) }
+func SentAs(statement string) SentText { return StatementParameter.Split(statement, -1) }
 
 // Is reports whether text is the statement, with each parameter's value in its place.
 func (s SentText) Is(text string) bool {
@@ -327,57 +348,92 @@ func (p *ReportedPlans) Notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
 	if !strings.HasPrefix(notice.Message, "duration: ") || !found {
 		return
 	}
-	var explained struct {
-		Text string          `json:"Query Text"`
-		Plan json.RawMessage `json:"Plan"`
-	}
+	var explained ReportedStatement
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := json.Unmarshal([]byte(plan), &explained); err != nil {
 		p.faults = append(p.faults, fmt.Sprintf("read the plan of a notice (%v): %.200s", err, notice.Message))
 		return
 	}
-	if p.Sent.Is(explained.Text) {
-		p.plans = append(p.plans, explained.Plan)
+	if p.Sent == nil || p.Sent.Is(explained.Text) {
+		p.statements = append(p.statements, explained)
 	}
 }
 
 func (p *ReportedPlans) Take(t *testing.T) []json.RawMessage {
+	t.Helper()
+	var plans []json.RawMessage
+	for _, statement := range p.TakeStatements(t) {
+		plans = append(plans, statement.Plan)
+	}
+	return plans
+}
+
+func (p *ReportedPlans) TakeStatements(t *testing.T) []ReportedStatement {
 	t.Helper()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if len(p.faults) > 0 {
 		t.Fatalf("auto_explain sent plans the test could not read: %q", p.faults)
 	}
-	plans := p.plans
-	p.plans = nil
-	return plans
+	statements := p.statements
+	p.statements = nil
+	return statements
+}
+
+var autoExplainSettings = []string{
+	"auto_explain.log_min_duration = 0",
+	"auto_explain.log_analyze = on",
+	"auto_explain.log_timing = off",
+	"auto_explain.log_format = json",
+	"auto_explain.log_level = notice",
+}
+
+// ExplainedSessions opens a second pool on database's database whose every session sends notice the
+// plan of each statement that it runs, those of its triggers and functions included.
+func ExplainedSessions(t *testing.T, database *store.Store, notice pgconn.NoticeHandler) *store.Store {
+	t.Helper()
+	name := pgx.Identifier{database.Pool.Config().ConnConfig.Database}.Sanitize()
+	for _, setting := range append([]string{
+		"session_preload_libraries = 'auto_explain'",
+		"auto_explain.log_nested_statements = on",
+	}, autoExplainSettings...) {
+		SeedExec(t, database, setting, "alter database "+name+" set "+setting)
+	}
+	return storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.OnNotice = notice })
 }
 
 func ExplainedStore(t *testing.T, ctx context.Context, database *store.Store, notice pgconn.NoticeHandler, settings ...string) *store.Store {
 	t.Helper()
-	explaining := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+	return ExplainedStoreOf(t, database, 1, notice, settings...)
+}
+
+// ExplainedStoreOf is database on a pool of at most connections connections, which send notice the plan of
+// each statement that they run.
+func ExplainedStoreOf(t *testing.T, database *store.Store, connections int32, notice pgconn.NoticeHandler, settings ...string) *store.Store {
+	t.Helper()
+	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = connections, 0, 0
 		config.ConnConfig.OnNotice = notice
-	})
-	conn, err := explaining.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the connection the plans are read on: %v", err)
-	}
-	defer conn.Release()
-	for _, statement := range append([]string{
-		"load 'auto_explain'",
-		"set auto_explain.log_min_duration = 0",
-		"set auto_explain.log_analyze = on",
-		"set auto_explain.log_timing = off",
-		"set auto_explain.log_format = json",
-		"set auto_explain.log_level = notice",
-	}, settings...) {
-		if _, err := conn.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s on the connection the plans are read on: %v", statement, err)
+		afterConnect := config.AfterConnect
+		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			if afterConnect != nil {
+				if err := afterConnect(ctx, conn); err != nil {
+					return err
+				}
+			}
+			statements := []string{"load 'auto_explain'"}
+			for _, setting := range autoExplainSettings {
+				statements = append(statements, "set "+setting)
+			}
+			for _, statement := range append(statements, settings...) {
+				if _, err := conn.Exec(ctx, statement); err != nil {
+					return fmt.Errorf("%s on the connection the plans are read on: %w", statement, err)
+				}
+			}
+			return nil
 		}
-	}
-	return explaining
+	})
 }
 
 func RequireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.RawMessage) {
@@ -388,7 +444,7 @@ func RequireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.Raw
 		if read.Relation != "search_items" || read.Node.Type == "Bitmap Heap Scan" {
 			continue
 		}
-		if read.Node.Type == "Bitmap Index Scan" && read.Node.Index == core.SearchBM25CountIndexForTest {
+		if read.Node.Type == "Bitmap Index Scan" && read.Node.Index == searchkit.SearchBM25CountIndexForTest {
 			probes++
 			continue
 		}
@@ -399,7 +455,7 @@ func RequireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.Raw
 	}
 	if probes == 0 || len(others) > 0 {
 		t.Errorf("%s reads search_items by %d probes of %s and %d other reads %v, want its rows read by those probes alone:\n%s",
-			what, probes, core.SearchBM25CountIndexForTest, len(others), others, explaintest.Outline(t, plan))
+			what, probes, searchkit.SearchBM25CountIndexForTest, len(others), others, explaintest.Outline(t, plan))
 	}
 }
 

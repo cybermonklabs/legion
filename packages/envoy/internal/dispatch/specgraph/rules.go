@@ -6,7 +6,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type Options struct {
@@ -285,12 +286,8 @@ const sentenceSpace = `\s\v\x{1c}-\x{1f}\x{85}\p{Z}`
 
 var sentenceEnd = regexp.MustCompile(`[.!?][` + sentenceSpace + `]+[^` + sentenceSpace + `]`)
 
-func hasWord(s string) bool {
-	return strings.IndexFunc(s, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) >= 0
-}
-
 func missing(s string) bool {
-	return s != "" && !hasWord(s)
+	return s != "" && !text.HasWordRune(s)
 }
 
 func isIDShape(id string) bool {

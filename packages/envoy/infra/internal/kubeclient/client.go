@@ -10,6 +10,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
@@ -32,13 +33,34 @@ func Config(kubeconfig string) (*rest.Config, error) {
 	return config, nil
 }
 
-// WithoutAddress is err without the address of its request, which can hold a credential.
+type unanswered struct{ error }
+
+func (u unanswered) Unwrap() error { return u.error }
+
+// WithoutAddress is err, which a request to the Kubernetes API gave, without the address of that request,
+// which can hold a credential.
 func WithoutAddress(err error) error {
+	if err == nil || errors.As(err, new(apierrors.APIStatus)) {
+		return err
+	}
 	var request *url.Error
 	if errors.As(err, &request) {
-		return request.Err
+		err = request.Err
 	}
-	return err
+	return unanswered{err}
+}
+
+// Unanswered is whether err holds one of WithoutAddress whose request got no whole answer, as where its
+// connection failed or the kubeconfig's command gave no credential.
+func Unanswered(err error) bool { return errors.As(err, new(unanswered)) }
+
+// StatefulSet is the StatefulSet namespace/name. An error names it.
+func StatefulSet(ctx context.Context, client kubernetes.Interface, namespace, name string) (*appsv1.StatefulSet, error) {
+	held, err := client.AppsV1().StatefulSets(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("the StatefulSet %s/%s: %w", namespace, name, WithoutAddress(err))
+	}
+	return held, nil
 }
 
 // DeclaredRange is the range of ordinals that a StatefulSet declares: count servers, from first on. It

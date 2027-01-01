@@ -425,6 +425,9 @@ func TestADaemonDownForThreeIntervalsSendsOneGoalCheck(t *testing.T) {
 	}
 	stop := r.runOutbox()
 	r.awaitPublications(1)
+	testwait.Eventually(t, "the catch-up notice row to clear", func() bool {
+		return len(r.rows(goalRootA, record.OutboxKindNotice)) == 0
+	})
 	testwait.Eventually(t, "the restarted documents lane to wait for the next goal check", func() bool {
 		return r.waitingOnDocumentsTimer(goalRootA, next)
 	})
@@ -786,7 +789,7 @@ func (r *goalTimerRig) closeVerified(key string) {
 		checks := &snapshot.Checks[0]
 		checks.Repository, checks.Head, checks.Checks[0].ID = pull.Repository, pull.Merge, "c-after"
 	})
-	w := workflowRuntime{pool: r.pool, engine: r.engine}
+	w := workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
 	if err := w.closeDelivered(r.ctx, snapshot); err != nil {
 		r.t.Fatalf("request the verified close of %s: %v", key, err)
 	}
@@ -944,8 +947,8 @@ func (r *goalTimerRig) timerArmed(at time.Time) bool {
 func (r *goalTimerRig) waitingOnDocumentsTimer(issue string, at time.Time) bool {
 	r.runner.mu.Lock()
 	defer r.runner.mu.Unlock()
-	lane := r.runner.lanes[record.LaneKey{Issue: issue, Lane: record.LaneDocuments}]
-	return lane != nil && lane.waiting && r.timerArmed(at)
+	return laneWaitingLocked(r.runner, record.LaneKey{Issue: issue, Lane: record.LaneDocuments}) &&
+		r.timerArmed(at)
 }
 
 func (r *goalTimerRig) awaitPublications(n int) {

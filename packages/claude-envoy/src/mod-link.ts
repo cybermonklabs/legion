@@ -6,8 +6,10 @@ import { hasErrnoCode, messageFor, reachedNothing } from "@legion/envoy-client/e
 import { z } from "zod"
 import {
   MOD_APPEND_DOORS,
+  MOD_EVENT_BUFFER,
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
+  MOD_NUMBER_HEADER,
   MOD_POLL_HOLD_MS,
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_HEALTH,
@@ -53,8 +55,6 @@ export const MOD_APART_READ_MS = 250
 const TURN_END_MS = 1_000
 const TURN_END_HOLD_MS = 50
 
-const MOD_EVENT_BUFFER = 4_096
-
 const CLOSED = { error: "the mod link is closed" } as const
 
 export const MOD_POLL_HOLD_VARIABLE = "CLAUDE_ENVOY_MOD_POLL_HOLD_MS"
@@ -75,6 +75,7 @@ export class ModRequestNotSentError extends Error {
 
 interface ModRequestOptions {
   readonly timeoutMs?: number
+  readonly isStillAtWork?: () => Promise<boolean>
   readonly taken?: (olderEnds: number) => void
   readonly takenBy?: (holder: ModHolder) => void
 }
@@ -314,6 +315,10 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     for (const listener of givenUpListeners) listener()
   })
   const refusedMods = new Set<string>()
+  const takenBatches = new Map<string, number>()
+  let handedOut:
+    | { readonly mod: string; readonly poll: number; readonly requests: readonly ModRequest[] }
+    | undefined
   let turnEndedAt = Number.NEGATIVE_INFINITY
   let closed = false
 
@@ -562,6 +567,11 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       return
     }
     const events = route === MOD_ROUTE_EVENTS ? readEvents(body) : undefined
+    const number = Number(incoming.headers[MOD_NUMBER_HEADER])
+    if (mod !== undefined && events !== undefined && number <= (takenBatches.get(mod) ?? 0)) {
+      answerJson(response, 200, { ok: true } satisfies ModAckBody)
+      return
+    }
     const isFree = route === MOD_ROUTE_ROW_ATTRIBUTION && seat.holder.name === undefined
     if (mod !== undefined && route !== MOD_ROUTE_RESULTS && !isFree) {
       const namesSession = events?.some(({ kind }) => kind === "hello" || kind === "session-id")
@@ -589,6 +599,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
         answerJson(response, 400, { error: "the body carries no events" })
         return
       }
+      if (mod !== undefined && Number.isSafeInteger(number)) takenBatches.set(mod, number)
       for (const event of events) {
         if (event.kind === "session-id" && event.sessionId === seat.holder.session) continue
         if (event.kind === "hello" || event.kind === "session-id") reportSessionId(event.sessionId)
@@ -616,11 +627,19 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       return
     }
     heard()
-    const answer = (requests: readonly ModRequest[]): void =>
+    seat.answersPolls()
+    const again = (): readonly ModRequest[] =>
+      handedOut?.mod === mod && handedOut?.poll === number
+        ? handedOut.requests.filter(({ id }) => pending.has(id))
+        : []
+    const answer = (taken: readonly ModRequest[]): void => {
+      const requests = [...again(), ...taken]
+      if (mod !== undefined) handedOut = { mod, poll: number, requests }
       answerJson(response, 200, {
         requests,
         ...(present === undefined || path === present.path ? {} : { socketPath: present.path }),
       } satisfies ModRequestsBody)
+    }
     if (path !== present?.path) {
       answer([])
       return
@@ -629,6 +648,10 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     const { apartSince, polls } = seat.holder
     if (queued.length > 0 && apartSince === undefined) {
       answer(takeQueued())
+      return
+    }
+    if (again().length > 0) {
+      answer([])
       return
     }
     const afterTurn = Date.now() - turnEndedAt < TURN_END_MS
@@ -644,6 +667,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     }
     poll.timer.unref()
     polls.add(poll)
+    readsSoon()
     response.on("close", () => {
       if (polls.delete(poll)) clearTimeout(poll.timer)
     })
@@ -717,18 +741,24 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       const id = randomUUID()
       const settle = Promise.withResolvers<ModResultValue>()
       const request = { id, call, args } as ModRequest
-      const timer = setTimeout(() => {
-        pending.delete(id)
+      const reachesLimit = async (): Promise<void> => {
         const waiting = queued.indexOf(request)
-        if (waiting !== -1) queued.splice(waiting, 1)
+        if (waiting !== -1) {
+          queued.splice(waiting, 1)
+          pending.delete(id)
+          settle.reject(
+            new ModRequestNotSentError(
+              `the mod request ${call} was not sent before its ${timeoutMs} ms timeout`,
+            ),
+          )
+          return
+        }
+        if ((await requestOptions.isStillAtWork?.()) === true || !pending.delete(id)) return
         settle.reject(
-          waiting !== -1
-            ? new ModRequestNotSentError(
-                `the mod request ${call} was not sent before its ${timeoutMs} ms timeout`,
-              )
-            : new ModRequestLateError(`the mod did not answer ${call} within ${timeoutMs} ms`),
+          new ModRequestLateError(`the mod did not answer ${call} within ${timeoutMs} ms`),
         )
-      }, timeoutMs)
+      }
+      const timer = setTimeout(() => void reachesLimit(), timeoutMs)
       timer.unref()
       pending.set(id, { call, settle, options: requestOptions, timer })
       queued.push(request)

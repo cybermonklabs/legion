@@ -40,7 +40,7 @@ The run writes its reusable evidence to `packages/envoy/out/e2e/`:
 - `bus-down-send-response.json`, `bus-down-send-headers.txt`,
   `bus-down-send-result.txt` — the bus-down 503 body, its headers, and its
   status and `time_total`
-- `bus-down-client-error.json` — the `EnvoySendUnconfirmedError` the real client raised for it
+- `bus-down-client-error.json` — the `EnvoyApiError` the real client raised for it, which says that the message was not sent
 
 ## database-skips.sh
 
@@ -61,12 +61,12 @@ It exits 0 only when tests ran, none skipped but the expected ones and none fail
 
 ## revocation-check.sh
 
-Runs token, airlock and tenfold scenarios against isolated `cmd/cipherd` processes on a test
+Runs token, airlock, tenfold and loss scenarios against isolated `cmd/cipherd` processes on a test
 Postgres. The `production` mode is client-only; `production-proof` proves that command against
 the isolated airlock stack.
 Run it from `packages/envoy` on CI or an authorized build machine or Job, never in a shared issue
 pod: it builds Go, and tenfold mode offers 2,712.5 validations a second for over two minutes, or
-about 3,616.7 with `REVOCATION_CHECK_SCALAR_SECONDS=6`.
+about 3,616.7 with `REVOCATION_CHECK_SCALAR_SECONDS=6` and in loss mode.
 In every mode, before it builds the probe, it runs the probe's own unit tests from `packages/envoy`:
 `go test -tags testhooks -count=1 ./scripts/testdata/revocation-probe`, which starts no broker and opens no database.
 A failure ends the run with exit 1 and a line that names each failed test.
@@ -82,7 +82,14 @@ CIPHER_BINARY="$CIPHER_BINARY" CIPHER_COMMIT="$(git rev-parse HEAD)" \
 CIPHER_BINARY="$CIPHER_BINARY" CIPHER_COMMIT="$(git rev-parse HEAD)" \
   BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" REVOCATION_CHECK_SUMMARY="$TMPDIR/tenfold.jsonl" \
   bash scripts/revocation-check.sh tenfold
+CIPHER_BINARY="$CIPHER_BINARY" CIPHER_COMMIT="$(git rev-parse HEAD)" REVOCATION_CHECK_TOKENS=200 \
+  BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" REVOCATION_CHECK_SUMMARY="$TMPDIR/loss.jsonl" \
+  bash scripts/revocation-check.sh loss
 ```
+
+Loss mode is tenfold's load beside the real `dispatch` and `listener`, which the script builds from this checkout.
+In each phase three people lose access: one is taken off a private project, one project turns private, and one person becomes a restricted member.
+Both servers must refuse each of their tokens at most 10 s after the loss.
 
 ### Inputs
 
@@ -98,7 +105,8 @@ creates anything.
 | `REVOCATION_CHECK_SUMMARY` | Where the JSON-lines summary is written: a path that does not exist yet, or an empty file. |
 | `REVOCATION_CHECK_CONTROL` | Optional: the negative control to run instead of the check (below). |
 | `REVOCATION_CHECK_SCALAR_SECONDS` | Optional, tenfold mode alone: the seconds from one single validation of a token to its next, 8 or 6. The default is 8. Six is how often programs ask, since they use an answer for at most six seconds. |
-| `REVOCATION_CHECK_RUN_SECONDS` | Optional: the bound on the probe's run. The defaults are 2400 for tokens, 1500 for airlock, 3600 for tenfold, 900 for production and 1200 for production-proof. |
+| `REVOCATION_CHECK_TOKENS` | Optional, loss mode alone: how many tokens the load has. The default is 21,700. With 200 the same check takes minutes. |
+| `REVOCATION_CHECK_RUN_SECONDS` | Optional: the bound on the probe's run. The defaults are 2400 for tokens, 1500 for airlock, 3600 for tenfold and loss, 900 for production and 1200 for production-proof. |
 | `TMPDIR` | Where the work directory is made. |
 
 Candidate command identity comes from this checkout's Go module metadata.
@@ -163,7 +171,7 @@ A failed probe test, or a build, setup or transport failure (`<mode>.probe-tests
 | tokens | `bucket-moves-back` | The candidate's broker, and the `cipherd` the probe runs `issuer-keys` with, are built as for `json-jws`, with `controls/bucket-moves-back.patch` applied to `internal/ratelimit`. A take or a change of rate stamped before a bucket's last update then moves that update back to its own stamp, so the next take refills the time between the two a second time, and concurrent senders from one address can be answered 200 faster than the bucket's 2,800 a second. | `tokens.bucket.bounded`. |
 | airlock | `baseline` | `CIPHER_BASELINE_BINARY` runs in the candidate's place. | One or more of `airlock.mint.*`, `airlock.evict.*` and `airlock.etag.grant-isolation`. |
 | airlock | `header-shim` | The probe adds `Cipher-Proxy-Values-Removed` to every 407 that has none, and deletes nothing. | `airlock.evict.http1` and `airlock.evict.http2`: the call after the eviction then carries a removal header that the `broker_airlock_value_entries` gauge did not fall by. `airlock.evict.unknown-placeholder`: its 407 then carries a removal header, where the row requires none (`airlock.go`, `unknownPlaceholderRow`). |
-| airlock | `watch-16s` | The candidate's broker is built from this checkout with `controls/watch-16s.patch`, applied to `internal/cipher/proxy` through `go build -overlay`, so its watch reads each carried grant every 16 s. The probe phases on that interval the same way, so the read after the revocation begins more than 15 s after its send. | `airlock.ws.revoked-closes`. |
+| airlock | `watch-16s` | The candidate's broker is built from this checkout with `controls/watch-16s.patch`, applied to `internal/cipher/proxy` through `go build -overlay`, so its watch reads each carried grant every 16 s. The probe phases on that interval the same way, so the read after the revocation begins more than 10 s after its send. | `airlock.ws.revoked-closes`. |
 | tenfold | `shared-bucket` | Both brokers are built from this checkout with `controls/shared-bucket.patch`, so token reads spend the shared 50/s account bucket. | `tenfold.*.scalar.completed` and `tenfold.*.no-capacity-429`. |
 | tenfold | `undercounted-peak` | The probe is built with `controls/undercounted-peak.patch`, applied to `internal/ciphertoken` through `go build -overlay`. Each verifier's `LivePeak` then counts half the tokens it holds live at once, which is below the probe's floor. | `tenfold.capacity`. |
 | tenfold | `short-steady` | The probe is built with `controls/short-steady.patch`, applied to its own `tenfold.go` through `go build -overlay`. Each steady phase is then scheduled for 56 s, not 64. The offered, completed and renewals rows count against figures from the same constant, so they need not fail. | `tenfold.report`. |

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  An edit of a document looks up the stored parent only of the blocks that it adds or moves, and of
+  the document's readings. Before, each edit looked up the parent of every block of the document.
+time: 2027-01-01T12:20:00Z
+custom:
+  Issue: INFRA-7364

@@ -3,10 +3,10 @@
 # must fail: TestRestoredRecordsNoteTheCopiesThatOthersMayHaveHandled
 --- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
 +++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
-@@ -74,9 +74,6 @@
+@@ -80,9 +80,6 @@
  	out := record
  	out.MaybeUpTo = MailboxSeq{MailboxID: f.MailboxID, Seq: f.Newest}
- 	out.Gaps = gap.Gaps
+ 	out.Gaps = AddLoss(record.Gaps, f.Gap, f.JoinedID)
 -	if record.MailboxID == f.MailboxID {
 -		return MailboxRecoveryDecision{Record: out, Write: true}
 -	}

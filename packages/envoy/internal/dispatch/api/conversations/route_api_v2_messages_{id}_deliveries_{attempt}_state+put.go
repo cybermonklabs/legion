@@ -6,12 +6,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.AcceptForbidden}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI, SendsOnLaterPost: true,
+		Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.AcceptForbidden}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath, SendsOnLaterPost: true,
 		Description: "The attempt's session records that it took the message as its user's own turn, " +
 			"under a bearer credential, the session naming itself in actor: a cookie caller and another " +
 			"session's attempt are 403 ACCEPT_FORBIDDEN. One compare-and-set: only a direct message to " +
@@ -24,7 +26,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ACCEPT_NOT_REQUESTED_BY_AUTHOR), which did not fail (409 ACCEPT_FAILED; a pending, sent or queued attempt is " +
 			"taken). Dispatch accepts a qualifying attempt within one minute of the delivery request. For an older attempt, " +
 			"first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this " +
-			"session. Dispatch must verify that handoff occurred within the past minute. Connected-only deliveries " +
+			"session. Dispatch must verify that handoff occurred within the past minute. " + acceptWaitDescription +
+			"Connected-only deliveries " +
 			"(connected_only) and model or thinking switches expire one minute after the delivery request. Dispatch refuses " +
 			"an older attempt without eligible proof (409 ACCEPT_STALE). Answers the attempt with accepted_at and accepted_as " +
 			"and the message's stored body; leaves the attempt's state to the send, and appends message.accepted. The " +
@@ -37,15 +40,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and so for one that is not a whole number from 1 to 2147483647 (the largest attempt the store holds). " +
 			laterPostDescription,
 		Handler:  (&Server{Server: s}).putDeliveryStateV2,
-		Resource: "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
+		Resource: "state", Kind: routing.KindState,
+		Body: routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{
 			"accepted": reflect.TypeFor[AcceptDeliveryStateInput](),
 		}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: AcceptedMessageDeliveryV2{}},
-		Scope: core.ScopeSessionForAPI,
+		Scope: routing.ScopeSession,
 		IDs:   v2MessageIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.MessageMissingRefusal, laterPostRefusal, deliveryMissingRefusal,
+			core.UndeclaredKeyRefusal, conversationkit.MessageMissingRefusal, laterPostRefusal, deliveryMissingRefusal,
 			{Condition: apicode.AcceptNotTheRecipient, Code: apicode.AcceptForbidden},
 			{Condition: apicode.AcceptOfIndirectMessage, Code: apicode.AcceptNotDirect},
 			{Condition: apicode.AcceptOfMessageNoPersonWrote, Code: apicode.AcceptNotWrittenByPerson},

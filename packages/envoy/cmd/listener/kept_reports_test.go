@@ -141,27 +141,35 @@ func newKeptRig(t *testing.T, client *bus.Client) *keptRig {
 			t.Logf("listener log:\n%s", logs.String())
 		}
 	})
-	attempts := dedupe.New[bus.MsgKey](attemptCacheTTL)
-	t.Cleanup(attempts.Stop)
 	return &keptRig{
 		client: client,
 		clock:  fake,
 		keeper: keeper,
-		cfg:    listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug)), reports: keeper, attemptCache: attempts},
+		cfg:    listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug)), reports: keeper, ledger: dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)},
 		deps:   &listenerDeps{client: client, wakes: newWakeReporter(keeper, client)},
 		logs:   logs,
 	}
 }
 
-func (r *keptRig) refuseFanout(item contracts.Envelope, sessionID string) {
-	applyDeliveryOutcome(r.cfg, item, deliveryOutcome{
-		sessionID: sessionID, exceptionReason: "delivery_failed", fanoutRefusal: true,
-		recordAttempt: true,
+func (r *keptRig) refuseFanout(item contracts.Envelope, sessionID string) dedupe.Attempt {
+	attempt, err := r.cfg.ledger.Attempt(bus.MsgIDKey(item).String(), sessionID)
+	if err != nil || attempt.Verdict != dedupe.Proceed {
+		panic(fmt.Sprintf("the rig's delivery ledger answered %s (error %v) for %s to %s, want an attempt of the refusal's own", attempt.Verdict, err, item.EventID, sessionID))
+	}
+	refuseFanoutUnder(r.cfg, item, sessionID, attempt)
+	return attempt
+}
+
+func refuseFanoutUnder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) {
+	applyDeliveryOutcome(cfg, item, deliveryOutcome{
+		sessionID: sessionID, attempt: attempt, exceptionReason: "delivery_failed", fanoutRefusal: true,
+		settle: settleKeep,
 	})
 }
 
-func (r *keptRig) attempted(item contracts.Envelope, sessionID string) bool {
-	return r.cfg.attemptCache.Seen(bus.MsgIDKey(item), sessionID)
+func (r *keptRig) attempted(t *testing.T, item contracts.Envelope, sessionID string) bool {
+	t.Helper()
+	return ledgerAttempted(t, r.cfg, bus.MsgIDKey(item).String(), sessionID)
 }
 
 func (r *keptRig) runClockUntil(t testing.TB, what string, done func() bool) {
@@ -317,7 +325,7 @@ func TestTheListenersReportsOutlastAStopOfNATS(t *testing.T) {
 	if kept := len(keptReports(rig.keeper)); kept != reportsRaisedAtOnce+1 {
 		t.Errorf("%d reports are kept after a stop of %s, want the %d made during it and one listener_ready", kept, longStop, reportsRaisedAtOnce)
 	}
-	if !rig.attempted(during.team, "ses_a") {
+	if !rig.attempted(t, during.team, "ses_a") {
 		t.Error("the attempt of a report that is kept was cleared")
 	}
 	server.Start(t)
@@ -534,7 +542,7 @@ func TestAReportNATSRefusesIsDroppedWithALineThatNamesIt(t *testing.T) {
 				hold.Cut()
 				go rig.refuseFanout(item, "ses_a")
 				rig.awaitKept(t, 1)
-				if !rig.attempted(item, "ses_a") {
+				if !rig.attempted(t, item, "ses_a") {
 					t.Error("the attempt of a report that is kept was cleared")
 				}
 				hold.Restore()
@@ -551,7 +559,7 @@ func TestAReportNATSRefusesIsDroppedWithALineThatNamesIt(t *testing.T) {
 				line["event_id"] != item.EventID || !strings.HasPrefix(fmt.Sprint(line["dedupe_key"]), "envoy.exception.") {
 				t.Errorf("the refused report's line is %v, want an ERROR that names %s and its key, refused after %v attempts", line, lane, row.attempts)
 			}
-			if rig.attempted(item, "ses_a") {
+			if rig.attempted(t, item, "ses_a") {
 				t.Error("the attempt of the dropped report was not cleared")
 			}
 			if stored := storedExceptions(t, owner, item.Topic); len(stored) != 0 {
@@ -617,8 +625,8 @@ func TestAFullKeeperNamesWhatItDropsAndClearsItsAttempt(t *testing.T) {
 			if line := linesIn(rig.logs.String(), exceptionPublishFailedLine, nil)[0]; line["event_id"] != second.EventID || line["report_topic"] != bus.ExceptionTopicPrefix+second.Topic {
 				t.Errorf("the line of the dropped report is %v, want one that names the second, of event %s", line, second.EventID)
 			}
-			testwait.Until(t, "the dropped report's attempt to be cleared", func() (bool, bool) { seen := rig.attempted(second, "ses_a"); return seen, !seen })
-			if !rig.attempted(first, "ses_a") {
+			testwait.Until(t, "the dropped report's attempt to be cleared", func() (bool, bool) { seen := rig.attempted(t, second, "ses_a"); return seen, !seen })
+			if !rig.attempted(t, first, "ses_a") {
 				t.Error("the attempt of the report that is kept was cleared")
 			}
 			requireDropped(t, rig.keeper, map[string]int64{reportKindDelivery + "/" + reportDroppedFull: 1})
@@ -666,6 +674,11 @@ func TestTheKeepersBytesHoldTheKeysOfItsWakes(t *testing.T) {
 	requireDropped(t, rig.keeper, map[string]int64{wakeKindAgent + "/" + reportDroppedFull: int64(lost())})
 }
 
+// A report that NATS refuses at a later try clears the delivery-ledger attempt it kept, and no other:
+// clearLedgerAttempt clears at the revision that attempt wrote. Here a second pod of the machine,
+// past the takeover age of the first pod's kept attempt, takes the pair over for a later message of
+// the same key and keeps an attempt of its own for that message's refusal; the drop of the first
+// pod's report leaves the second pod's attempt standing.
 func TestADropClearsTheAttemptOfItsOwnReportAlone(t *testing.T) {
 	t.Parallel()
 	first, second := listenerTestEnvelope("notifications.team.refused", "clears-first"), listenerTestEnvelope("notifications.team.taken", "clears-second")
@@ -680,20 +693,38 @@ func TestADropClearsTheAttemptOfItsOwnReportAlone(t *testing.T) {
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	rig := newKeptRig(t, client)
+	state, err := openListenerState(t.Context(), owner.Conn, 1, listenerStateRequestWait)
+	if err != nil {
+		t.Fatalf("open the listener state bucket: %v", err)
+	}
+	pod := func(boot string, takeoverAfter time.Duration) *dedupe.KV {
+		return dedupe.NewKV(func() bus.KeyValue { return state }, dedupe.KVConfig{Durable: bus.ListenerDurable("kept-drop"), Boot: boot, TakeoverAfter: takeoverAfter})
+	}
+	rig.cfg.ledger = pod("boot-pod-a", deliveryHandlingLimit+ledgerTakeoverMargin)
+	taker := rig.cfg
+	taker.ledger = pod("boot-pod-b", time.Millisecond)
 	hold.Cut()
 	go rig.refuseFanout(first, "ses_a")
 	rig.awaitKept(t, 1)
 	hold.Restore()
 	testwait.Until(t, "the client to be connected again", func() (bool, bool) { return client.Connected(), client.Connected() })
-	testwait.Returns(t, "the later report's try to end", func() { rig.refuseFanout(second, "ses_a") })
+	key := bus.MsgIDKey(second).String()
+	taken := testwait.Until(t, "the second pod to take the first pod's kept attempt over", func() (dedupe.Attempt, bool) {
+		attempt, err := taker.ledger.Attempt(key, "ses_a")
+		if err != nil {
+			t.Fatalf("the second pod's attempt of the pair: %v", err)
+		}
+		return attempt, attempt.Verdict == dedupe.Proceed
+	})
+	testwait.Returns(t, "the later report's try to end", func() { refuseFanoutUnder(taker, second, "ses_a", taken) })
 	if stored := storedExceptions(t, owner, second.Topic); len(stored) != 1 || len(rig.unsent()) != 1 {
 		t.Fatalf("%d later reports are stored and %d reports wait, want the later one stored and the first one waiting", len(stored), len(rig.unsent()))
 	}
 	rig.nextPass(t)
 	awaitNothingUnsent(t, rig.keeper)
 	requireDropped(t, rig.keeper, map[string]int64{reportKindDelivery + "/" + reportDroppedRefused: 1})
-	if !rig.attempted(second, "ses_a") {
-		t.Error("the drop of a report cleared the attempt that a later message of the same key had recorded")
+	if !ledgerAttempted(t, taker, key, "ses_a") {
+		t.Error("the drop of a report cleared the attempt that another pod had taken the pair over with for a later message of the same key")
 	}
 }
 
@@ -1264,7 +1295,7 @@ func TestAReportOfAnEndedKeeperIsNamedAndNotTried(t *testing.T) {
 		}
 	}
 	requireDropped(t, rig.keeper, map[string]int64{wakeKindRole + "/" + reportDroppedStopped: 2, reportKindDelivery + "/" + reportDroppedStopped: 1})
-	if !rig.keeper.unsent.none() || rig.attempted(item, "ses_a") {
+	if !rig.keeper.unsent.none() || rig.attempted(t, item, "ses_a") {
 		t.Error("the ended keeper counts a report as unsent, or the attempt of its lost exception still stands")
 	}
 	if stored := storedWakeCopies(t, rig.client, wakeKindRole, role)[bus.LegionWakeTopic]; len(stored) != 0 {
@@ -1277,7 +1308,7 @@ func TestAListenerThatEndsItselfNamesTheReportsItKeeps(t *testing.T) {
 	_, url := testnats.Start(t)
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bustest.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 		t.Fatalf("create the selection bucket of a store that is not converted: %v", err)
 	}
 	hold := testnats.StartReplyHold(t, url)
@@ -1602,8 +1633,7 @@ func TestTheKeepersBytesCoverWhatItsReportsHold(t *testing.T) {
 	}{
 		{"a failed fan-out", func(rig *keptRig) {
 			item, sessionID := raised(), padded(strings.Repeat("s", session))
-			rig.refuseFanout(item, sessionID)
-			rig.cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
+			_ = rig.cfg.ledger.Clear(rig.refuseFanout(item, sessionID))
 		}},
 		{"a refused send to a role", func(rig *keptRig) {
 			publishRefusalException(rig.cfg, raised(), roles.Resolution{State: roles.Unclaimed, Holder: padded(strings.Repeat("s", session))})
@@ -1673,7 +1703,7 @@ func TestTheListenersEndNamesTheReportsItHasNotSent(t *testing.T) {
 			t.Errorf("%s has %d lines that name it at the end, want 1", row.name, len(lines))
 		}
 	}
-	if rig.attempted(kept, "ses_a") {
+	if rig.attempted(t, kept, "ses_a") {
 		t.Error("the attempt of a report left at the end was not cleared")
 	}
 

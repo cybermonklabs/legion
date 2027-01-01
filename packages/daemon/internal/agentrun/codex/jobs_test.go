@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
 )
 
-// The rows in testdata are the session updates that codex-acp 2.18.0 sent on ACP version 1 in two runs
-// on 2026-12-30, without the model's own text and reasoning: background-command.jsonl a foreground
-// command, then `sleep 20; echo BGW$((6*7))7FEECE` that the model left running in the background as a
-// terminal (run S4); background-jobs.jsonl a foreground command, two commands that the model detached
-// with `& disown`, which kept their terminals open past the turn, and a subagent started in the
-// background (run S2). The agent's prompts in both runs said to end the turn at once.
 func rows(t *testing.T, name string) []acpclient.Update {
 	t.Helper()
 	file, err := os.Open(filepath.Join("testdata", name))
@@ -79,8 +73,6 @@ type want struct {
 	holds []string
 }
 
-// check compares the jobs, and what the runner says of each when the program did not tell the model. An ID
-// that ends with # can go on.
 func check(t *testing.T, got []agentrun.Job, wanted []want, never ...string) {
 	t.Helper()
 	if len(got) != len(wanted) {
@@ -175,8 +167,6 @@ func exit(id, code, signal string) string {
 	return `{"sessionId":"` + root + `","update":{"sessionUpdate":"tool_call_update","toolCallId":"` + id + `","status":"completed","_meta":{"terminal_exit":{"exit_code":` + code + `,"signal":` + signal + `,"terminal_id":"` + id + `"}}}}`
 }
 
-// keepEnds writes the ends of the commands into the conversation, as Codex does before it says that one ended. The
-// model waited for each command that ended in the turn that started it, so its call has the end for an answer.
 func keepEnds(t *testing.T, settings codex.Settings, sent []acpclient.Update) {
 	t.Helper()
 	var session acp.SessionId
@@ -261,7 +251,6 @@ func TestACommandThatEndsInALaterTurnGivesItsResult(t *testing.T) {
 func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t *testing.T) {
 	t.Parallel()
 	const (
-		// The command began at 22:30:36 and ended at 22:30:40.639.
 		end    = `{"timestamp":"2026-12-30T22:30:40.639Z","ordinal":46,"type":"event_msg","payload":{"type":"item_completed","thread_id":"` + root + `","item":{"type":"CommandExecution","id":"call_1","process_id":"45447","source":"unified_exec_startup","status":"completed","aggregated_output":"MARK42e1\n","exit_code":0},"started_at_ms":1798669836000,"completed_at_ms":1798669840639}}`
 		runsOn = `{"45447":{"session_id":45447,"status":"Running","in_use":false}}`
 		exited = `{"45447":{"status":"Exited"}}`
@@ -492,8 +481,6 @@ const (
 	cancelled = `{"state":"idle","stopReason":"cancelled"}`
 )
 
-// kept are the rows that Codex 0.180.0 writes about a subagent, with this time: the first row of the
-// subagent's own file, the row with a result of it for the agent, and what comes after each answer of the model.
 func kept(at time.Time) (child, result, answered, aborted string) {
 	row := func(kind, payload string) string {
 		return `{"timestamp":"` + at.UTC().Format("2006-01-02T15:04:05.000Z") + `","type":"` + kind + `","payload":` + payload + `}`
@@ -775,4 +762,33 @@ func TestTheEndOfAFailedSubagentNamesItsError(t *testing.T) {
 	got := ended(program, updates(t, status("active"), subagent(helper, runs), status("idle"),
 		subagent(helper, `{"state":"idle","stopReason":"refusal","error":{"message":"no credits"}}`)))
 	check(t, got, []want{{"job:" + helper + "#", []string{"(refusal: no credits)"}}})
+}
+
+func TestCallSaysWhatCodexTellsOfATool(t *testing.T) {
+	t.Parallel()
+	program, _ := prepare(t)
+	var got []agentrun.ToolCall
+	for _, u := range rows(t, "background-jobs.jsonl") {
+		if u.Kind == "tool_call" && !program.Nested(u) {
+			got = append(got, program.Call(u))
+		}
+	}
+	command := agentrun.ToolCall{Name: "exec_command", Beside: true}
+	if want := []agentrun.ToolCall{command, command, command, command, {Name: "subagent", Waits: true}}; !slices.Equal(got, want) {
+		t.Errorf("the recorded calls say %+v, want %+v", got, want)
+	}
+	for name, tc := range map[string]struct {
+		update string
+		want   agentrun.ToolCall
+	}{
+		"a tool of a server":  {`{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"db: query","rawInput":{"server":"db","tool":"query","arguments":{}}}`, agentrun.ToolCall{Name: "db.query"}},
+		"a shown subagent":    {`{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"Start subagent child","rawInput":{"agentThreadId":"t-1","activityKind":"started"}}`, agentrun.ToolCall{Name: "subagent", Waits: true}},
+		"an older command":    {`{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"make","_meta":{"terminal_info":{"terminal_id":"call_1"}}}`, agentrun.ToolCall{Beside: true}},
+		"a change of a file":  {`{"sessionUpdate":"tool_call","toolCallId":"call_1","kind":"edit","title":"Edit a.go"}`, agentrun.ToolCall{}},
+		"the end of any call": {`{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed"}`, agentrun.ToolCall{}},
+	} {
+		if got := program.Call(update(t, `{"sessionId":"c-1","update":`+tc.update+`}`)); got != tc.want {
+			t.Errorf("%s says %+v, want %+v", name, got, tc.want)
+		}
+	}
 }

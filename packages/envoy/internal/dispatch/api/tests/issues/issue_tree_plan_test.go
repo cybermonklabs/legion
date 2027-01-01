@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -437,11 +438,60 @@ func TestTreePlanRefusesUnindexedDocuments(t *testing.T) {
 		t.Fatalf("reconcile Plan blocks: %v", err)
 	}
 	apitest.RequireIndexedAt(t, database, plan.ID, 1)
-	answer, _ := readAsAlice[displaymodel.IssueTreeRead](t, handler, path)
+	answer, _ := issuestest.ReadAsAlice[displaymodel.IssueTreeRead](t, handler, path)
 	if !slices.ContainsFunc(answer.Nodes, func(node displaymodel.IssueTreeNode) bool {
 		return node.BlockID == "fresh-task" && node.PlanPosition != nil && node.Document != nil &&
 			node.Document.ArtifactID == plan.ID && node.Document.Version == 1
 	}) {
 		t.Fatalf("Plan after reconciliation did not schedule the indexed task: %+v", answer.Nodes)
+	}
+}
+
+func TestATreeBranchAtABlockOfAnOwedVersionAsksForARetry(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateTestProject(t, handler, "TPLB")
+	issue := apitest.CreateAtCutIssue(t, handler, "TPLB", "Notes waiting for their index", nil)
+	other := apitest.CreateAtCutIssue(t, handler, "TPLB", "Another issue", nil)
+	owing := func(issue, name string) (id, refKey string) {
+		document := testserver.CreateIssueDocument(t, handler, issue, name,
+			":::decision{#fresh}\nThe newest version decides.\n:::\n\n"+apitest.DeferralList(apitest.ItemsOverTheBlockBound, "note"))
+		if indexed := apitest.BlockIndexVersion(t, database, document.ID); indexed != nil {
+			t.Fatalf("the fixture indexed version %d of %s before reconciliation", *indexed, name)
+		}
+		return document.ID, document.RefKey
+	}
+	_, notes := owing(issue, "notes.md")
+	retired, retiredKey := owing(issue, "retired.md")
+	apitest.RetireTestDocument(t, database, retired)
+	_, foreign := owing(other, "foreign.md")
+	read := func(branch, login string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/tree?branch="+url.QueryEscape(branch), nil, login)
+	}
+	for _, block := range []string{"#fresh", "#absent"} {
+		if response := read(notes+block, "alice"); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"BLOCK_INDEX_OWED"`) ||
+			response.Header().Get("Retry-After") == "" {
+			t.Errorf("the branch at %s before reconciliation: status=%d, Retry-After=%q, body=%s; want retryable BLOCK_INDEX_OWED",
+				block, response.Code, response.Header().Get("Retry-After"), response.Body)
+		}
+	}
+	for what, branch := range map[string]string{
+		"a block of a retired document":                      retiredKey + "#fresh",
+		"a block of another issue's document owed its index": foreign + "#fresh",
+	} {
+		if response := read(branch, "alice"); response.Code != http.StatusNotFound {
+			t.Errorf("the branch at %s: status=%d body=%s, want 404", what, response.Code, response.Body)
+		}
+	}
+	apitest.WithHiddenDocument(t, database, notes, func() {
+		if response := read(notes+"#fresh", "bob"); response.Code != http.StatusNotFound {
+			t.Errorf("the branch at a block that bob may not see: status=%d body=%s, want 404", response.Code, response.Body)
+		}
+	})
+	testserver.ReconcileBlockIndexPass(t, deps)
+	for block, want := range map[string]int{"#fresh": http.StatusOK, "#absent": http.StatusNotFound} {
+		if response := read(notes+block, "alice"); response.Code != want {
+			t.Errorf("the branch at %s after reconciliation: status=%d body=%s, want %d", block, response.Code, response.Body, want)
+		}
 	}
 }

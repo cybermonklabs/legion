@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
-	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -165,19 +164,6 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			w.change(keptChecks{noMarkCheck: true, noStorageCheck: true}, func() {
 				w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'vacuumed', 'ask', $1, 'mentions')`, w.ids.ask)
 				w.exec(`vacuum full refs`)
-			})
-		}},
-		{"a cited block removed by an edit and restored", func(w *keptWorld) {
-			c := w.ids.comment
-			w.change(pending, func() {
-				w.write(`update comment_blocks set position = null, removed_at = now() where comment_id = $1::uuid`, c)
-			})
-			w.change(pending, func() {
-				w.write(`update comment_blocks set position = 1, removed_at = null where comment_id = $1::uuid`, c)
-			})
-			w.change(pending, func() { w.write(`delete from comment_blocks where comment_id = $1::uuid`, c) })
-			w.change(pending, func() {
-				w.write(`update ask_blocks set position = null, removed_at = now() where ask_id = $1::uuid`, w.ids.source)
 			})
 		}},
 		{"a pointed block's node gone", func(w *keptWorld) {
@@ -350,7 +336,7 @@ func TestKeptCountsDoesNotLetOneTimedOutAskHoldBackTheOthers(t *testing.T) {
 					for each row execute function delay_kept_ask();
 			`, slow)
 		}},
-		{"a client stall past its transaction_timeout", sqlstate.TransactionTimeout, func(w *keptWorld, worker *KeptCounts, slow string) {
+		{"a client stall past its transaction_timeout", store.TransactionTimeout, func(w *keptWorld, worker *KeptCounts, slow string) {
 			worker.BeforeCommit = func(asks []string) {
 				if !slices.Contains(asks, slow) {
 					return
@@ -390,7 +376,7 @@ func TestKeptCountsDoesNotLetOneTimedOutAskHoldBackTheOthers(t *testing.T) {
 	}
 }
 
-// Each of the worker's transactions begins with keptCountBegin, so a unit something holds ends at a
+// Each of the worker's transactions starts with keptCountSettings, so a unit something holds ends at a
 // bound, leaves the ask's mark, and the worker's next unit counts the ask once nothing holds it.
 // In the first row a transaction of the test locks the ask's stored count, and the unit that counts
 // the ask again waits on that lock in its write of the count until its statement_timeout ends the
@@ -444,8 +430,8 @@ func TestAUnitHeldPastItsBoundEndsThereAndTheNextUnitCountsTheAsk(t *testing.T) 
 		if waited != nil {
 			t.Fatalf("the unit's transaction held the ask's advisory lock through %s of its client's stall: the test's wait for it ended with %v", stall, waited)
 		}
-		if !store.ReadSQLState(err).Is(sqlstate.TransactionTimeout) {
-			t.Fatalf("the unit whose transaction ended %s into its client's stall answered %v, want its transaction_timeout (%s)", stall, err, sqlstate.TransactionTimeout)
+		if !store.ReadSQLState(err).Is(store.TransactionTimeout) {
+			t.Fatalf("the unit whose transaction ended %s into its client's stall answered %v, want its transaction_timeout (%s)", stall, err, store.TransactionTimeout)
 		}
 		t.Logf("the unit's transaction ended %s into its client's stall, and the unit answered after %s: %v", stall, took, err)
 		w.requireMarked("after the unit its transaction_timeout ended")

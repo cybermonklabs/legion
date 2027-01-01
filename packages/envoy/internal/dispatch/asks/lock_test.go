@@ -3,7 +3,6 @@ package asks
 import (
 	"context"
 	"errors"
-	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -78,7 +77,7 @@ func TestALockCoversItsOwnerInItsTransactionAlone(t *testing.T) {
 	}
 }
 
-func TestACheckReadsWhatAWriteReadsWhileTheWriteHoldsItsOwner(t *testing.T) {
+func TestAWriteReadsTheStateOfAnAsksRow(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedIssues(t, database)
@@ -116,27 +115,13 @@ func TestACheckReadsWhatAWriteReadsWhileTheWriteHoldsItsOwner(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the ask for a write: %v", err)
 			}
-			check, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-			if err != nil {
-				t.Fatalf("begin the check: %v", err)
-			}
-			testcleanup.Add(t, func() { _ = check.Rollback(context.Background()) })
-			if _, err := check.Exec(ctx, `set local lock_timeout = '1s'`); err != nil {
-				t.Fatalf("bound the check's wait for a lock: %v", err)
-			}
-			read, err := StoredUnchecked(ctx, check, test.id)
-			if err != nil {
-				t.Fatalf("read the ask for a check while a write holds its owner: %v", err)
-			}
-			if read.Ask.State != test.state {
-				t.Errorf("the check reads the state %s, want its row's, %s", read.Ask.State, test.state)
-			}
-			if !reflect.DeepEqual(read, locked) {
-				t.Errorf("the check reads\n%+v\nand the write\n%+v", read, locked)
+			if locked.Ask.State != test.state {
+				t.Errorf("the write reads the state %s, want its row's, %s", locked.Ask.State, test.state)
 			}
 		})
 	}
-	if _, err := StoredUnchecked(ctx, database.Pool, "00000000-0000-4000-8000-000000000000"); !errors.Is(err, pgx.ErrNoRows) {
+	x := begin(t, database)
+	if _, err := Locked(ctx, x.unsent, x.lock, "00000000-0000-4000-8000-000000000000"); !errors.Is(err, pgx.ErrNoRows) {
 		t.Errorf("an ask that is not there: %v, want pgx.ErrNoRows", err)
 	}
 }

@@ -9,6 +9,7 @@
    layers are plain custom properties. */
 :root {
   --layer-rail-overlap: 1;
+  --layer-document-line: 14;
   --layer-page-bar: 15;
   --layer-notice-under-list: 290;
   --layer-popup: 400;
@@ -86,9 +87,6 @@
   --color-badge-info: var(--color-sky-100);
   --color-badge-info-ink: var(--color-sky-800);
   --color-badge-info-raised: var(--color-sky-100);
-  --color-badge-info-hover: var(--color-sky-200);
-  --color-badge-info-outline: var(--color-sky-300);
-  --color-badge-info-edge: var(--color-sky-200);
   --color-danger: var(--color-rose-700);
   --color-danger-hover: var(--color-rose-900);
   --color-danger-hover-line: var(--color-rose-300);
@@ -97,7 +95,6 @@
   --color-badge-danger: var(--color-rose-100);
   --color-badge-danger-ink: var(--color-rose-800);
   --color-badge-danger-raised: var(--color-rose-100);
-  --color-badge-danger-hover: var(--color-rose-200);
   --color-diff-removed-ink: var(--color-rose-950);
   --color-dot-danger: var(--color-rose-500);
   --color-code-error: var(--color-white);
@@ -238,9 +235,6 @@
     --color-badge-info: var(--color-sky-950);
     --color-badge-info-ink: var(--color-sky-300);
     --color-badge-info-raised: var(--color-sky-900);
-    --color-badge-info-hover: var(--color-sky-900);
-    --color-badge-info-outline: var(--color-sky-800);
-    --color-badge-info-edge: var(--color-sky-800);
     --color-danger: var(--color-rose-400);
     --color-danger-hover: var(--color-rose-300);
     --color-danger-hover-line: var(--color-rose-800);
@@ -250,7 +244,6 @@
     --color-badge-danger: var(--color-rose-950);
     --color-badge-danger-ink: var(--color-rose-300);
     --color-badge-danger-raised: var(--color-rose-900);
-    --color-badge-danger-hover: var(--color-rose-900);
     --color-diff-removed-ink: var(--color-rose-100);
     --color-dot-danger: var(--color-rose-400);
     --color-code-error: var(--color-rose-950);
@@ -399,11 +392,11 @@
 
 /* An app's touch floor can give every button a minimum size. A checkbox, switch or radio drawn as a
    button keeps its own box, as a native checkbox does, where its label is the target: the label
-   carries the 44 px target. The rule is unlayered and more specific than a `button` floor, so it
-   takes the floor's minimum back wherever the floor is; outside such a label the button keeps the
-   floor. */
+   carries the 44 px target. A checkbox with a hidden label has the press area that its place gives
+   it. The rule is unlayered and more specific than a `button` floor, so it takes the floor's minimum
+   back wherever the floor is; outside such a label the button keeps the floor. */
 label > button[data-design-checkbox],
-label:has(input[type="checkbox"]) button:is([role="checkbox"], [role="switch"]),
+label:has(input[type="checkbox"]) button[role="switch"],
 label:has(input[type="radio"]) button[role="radio"],
 button[role="checkbox"][data-checkbox-alone] {
   min-width: revert-layer;

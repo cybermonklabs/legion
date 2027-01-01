@@ -1,1 +1,0 @@
-drop table repository_default_branch_read_retries;

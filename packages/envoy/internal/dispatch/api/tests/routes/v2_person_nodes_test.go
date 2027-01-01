@@ -13,7 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -31,10 +32,10 @@ func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
 		}
 	}
 	type pageV2 struct {
-		Items  []core.PersonNodeForTest `json:"items"`
-		Total  int                      `json:"total"`
-		Limit  int                      `json:"limit"`
-		Offset int                      `json:"offset"`
+		Items  []graph.PersonNodeForTest `json:"items"`
+		Total  int                       `json:"total"`
+		Limit  int                       `json:"limit"`
+		Offset int                       `json:"offset"`
 	}
 	read := func(target string) pageV2 {
 		t.Helper()
@@ -99,7 +100,7 @@ func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
 	if v1.Code != http.StatusOK || !strings.Contains(v1.Body.String(), `"rows"`) || strings.Contains(v1.Body.String(), `"items"`) {
 		t.Fatalf("bob's page on /api/v1: status=%d body=%s, want main's answer under rows", v1.Code, v1.Body.String())
 	}
-	if answer := apitest.DecodeBody[core.PersonNodesForTest](t, v1); answer.Person != "bob" || answer.Total != 2 || len(answer.Rows) != 2 {
+	if answer := apitest.DecodeBody[graph.PersonNodesForTest](t, v1); answer.Person != "bob" || answer.Total != 2 || len(answer.Rows) != 2 {
 		t.Fatalf("bob's page on /api/v1 = %+v, want his two comments", answer)
 	}
 
@@ -143,6 +144,8 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 		values ($1, $2, $3, $4, 'check', 1, 'sha', 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}')`,
 		result, hidden.Key, issue, spec)
 
+	apitest.SeedExec(t, database, "the owner of dave's sessions", `
+		insert into session_owners (session_id, login) select session, 'dave' from unnest(array['dave-now', 'dave-too', 'dave-former']) session`)
 	type tie struct {
 		fromKind, from, relation, toKind, to string
 		asserted                             bool
@@ -230,8 +233,8 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 				t.Fatalf("GET %s as %s: status=%d body=%s, want 200", target, page.reader, response.Code, response.Body.String())
 			}
 			answer := apitest.DecodeBody[struct {
-				core.PersonNodesForTest
-				Items []core.PersonNodeForTest `json:"items"`
+				graph.PersonNodesForTest
+				Items []graph.PersonNodeForTest `json:"items"`
 			}](t, response)
 			var got []row
 			for _, item := range slices.Concat(answer.Rows, answer.Items) {

@@ -86,6 +86,32 @@ func TestAnEdgeSocketOfANarrowerTokenJudgesTheEventAsItIsStored(t *testing.T) {
 	}
 }
 
+func TestNoSessionGetsACopyWhoseListOfProtectingProjectsCannotBeRead(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	subject := contracts.DispatchIssueSubject("INFRA", "INFRA-1", "comment.created")
+	readable := dispatchEventFrame(t, "INFRA", "comment.created", map[string]any{"body": "readable"}, subject, "")
+	for list, want := range map[string]frameVerdict{`["INFRA"]`: framePasses(), `{"projects":["INFRA"]}`: frameDrops(withheldFrameUnread)} {
+		msg := bus.SessionMessage{Subject: subject, Data: protectedBy(t, readable, list)}
+		for name, relays := range map[string]*sessionRelays{
+			"no project is private":              {sessions: rig.deps.sessions, private: listedCopy()},
+			"a listener that reads no such list": {sessions: rig.deps.sessions},
+		} {
+			live := lastFrameStep(relays.privateWithholds(payloadSession, msg), msg.Data, true, payloadSession, rig.harness.config.logger)
+			if live.action != want.action || live.reason != want.reason {
+				t.Errorf("%s: the copy with the list %s is judged {action %d, reason %q}, want {action %d, reason %q}", name, list, live.action, live.reason, want.action, want.reason)
+			}
+			facts := relays.expiryCheckedAccessFacts(payloadSession, subject, checkedStoredFrame(t, subject, msg.Data))
+			if recorded := relays.expiryVerdict(payloadSession, facts); recorded.action != want.action || recorded.reason != want.reason {
+				t.Errorf("%s: the record of the copy with the list %s is judged {action %d, reason %q}, want {action %d, reason %q}", name, list, recorded.action, recorded.reason, want.action, want.reason)
+			}
+		}
+		if handed := listedCopy().handOffVerdict(messageScope(payloadSession, msg)); handed.action != want.action || handed.reason != want.reason {
+			t.Errorf("a daemon gets the copy with the list %s {action %d, reason %q}, want {action %d, reason %q}", list, handed.action, handed.reason, want.action, want.reason)
+		}
+	}
+}
+
 func TestACutThatFailsCostsThatEventAlone(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)

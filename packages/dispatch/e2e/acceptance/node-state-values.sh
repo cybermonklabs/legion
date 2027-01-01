@@ -34,7 +34,6 @@ readonly misspelled=propsed
 readonly finding_words="The cache answers a read past its minute." risk_words="A stale read reaches a writer"
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
 cleanup() {
@@ -170,7 +169,7 @@ send GET "/api/v1/issues/$key/artifacts/spec/blocks"
 want_status 200 setup "read the spec's blocks"
 expect setup "the spec's block r1 is a requirement" '["requirement"]' '[.[] | select(.id == "r1") | .type]'
 
-person_send POST "/api/v1/issues/$key/lenses" \
+person_send POST "/api/v2/issues/$key/lenses" \
   "$(jq -cn --arg on "$spec" --arg f "$finding_words" '{on: $on, kind: "pre-mortem", findings: [$f]}')"
 want_status 201 setup "invoke a pre-mortem on the spec, holding a finding"
 lens_id="$(jq -er '.id' "$work/body")" || fail setup "invoke a pre-mortem on the spec" "no id: $(body)"

@@ -1,7 +1,4 @@
-import {
-  DASHBOARD_ENTRY_CHUNK_PATTERN,
-  DISPATCH_WEB_BUILD_HEADER,
-} from "@legion/contracts/dispatch-api-limits";
+import { DASHBOARD_ENTRY_CHUNK_PATTERN } from "@legion/contracts/dispatch-api-limits";
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 import { Button, innermostModal, NOTICE_LAYER } from "@legion/design/ui";
@@ -10,6 +7,8 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { subscribeEndedRoute, subscribeReload } from "../../api/event-compatibility";
+import { backgroundRead, waitForStart } from "../../api/read-purpose";
+import { webRequestHeaders } from "../../api/request-context";
 import { focusOwnStop } from "../../components/focus-place";
 import { useFootInset } from "../../hooks/useFootInset";
 import { beginRead, endRead } from "../../lib/read-observation";
@@ -35,14 +34,30 @@ interface Navigation {
   removeEventListener(type: "navigate", listener: (event: NavigateEvent) => void): void;
 }
 
-export async function readDeployment(): Promise<"changed" | "rolling" | "same" | "unknown"> {
+type Deployment = "changed" | "rolling" | "same" | "unknown";
+
+let deploymentWaits: Promise<Deployment> | undefined;
+
+export function readDeployment(): Promise<Deployment> {
+  if (deploymentWaits !== undefined) return deploymentWaits;
+  const start = waitForStart(backgroundRead());
+  if (start === undefined) return askDeployment();
+  deploymentWaits = start
+    .finally(() => {
+      deploymentWaits = undefined;
+    })
+    .then(askDeployment);
+  return deploymentWaits;
+}
+
+async function askDeployment(): Promise<Deployment> {
   const running = runningBuild();
   const read = beginRead(DASHBOARD_BUILDS_PATH);
   let body = "";
   try {
     const response = await fetch(DASHBOARD_BUILDS_PATH, {
       cache: "no-store",
-      ...(running === "" ? {} : { headers: { [DISPATCH_WEB_BUILD_HEADER]: running } }),
+      headers: webRequestHeaders("background"),
       signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
     });
     if (response.status !== 200) {
@@ -256,7 +271,7 @@ const TEXT_INPUT_TYPES: Readonly<Record<string, true>> = {
 
 const EDITABLE_REGION = '[contenteditable]:not([contenteditable="false"])';
 
-const OPEN_DIALOG = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+const OPEN_DIALOG = '[role="dialog"], [role="alertdialog"], [aria-modal="true"]';
 
 function holdsUnkeptInput(): boolean {
   if (document.querySelector(OPEN_DIALOG) !== null) {

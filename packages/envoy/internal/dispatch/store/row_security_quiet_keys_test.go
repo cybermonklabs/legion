@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -36,9 +38,11 @@ var propagatedKeyRuns = map[string]string{
 	"comments_watermark":                    comparesItsColumns,
 	"meaning_vectors_embedding_clear_stmt":  comparesItsColumns,
 	"messages_scope_marks":                  comparesItsColumns,
+	"note_search_items_unwritten":           "asks PostgreSQL whether the change gave an index an entry, finds that it gave none, and writes nothing",
 	"search_coverage_count_embeddings":      comparesItsColumns,
 	"search_items_word_counts_after_update": comparesItsColumns,
 	"search_upkeep_embedding_rows":          comparesItsColumns,
+	"search_upkeep_has_switched":            "reads for search_coverage_count_embeddings whether search upkeep has switched, and writes nothing",
 	"search_word_counts_add":                getsNoRow,
 }
 
@@ -57,10 +61,10 @@ func TestAPropagatedKeyDoesNoOtherWork(t *testing.T) {
 	seedContentCatalog(t, database, slices.Sorted(maps.Keys(columns)))
 	contentExec(t, database, `update document_edit_notices set due_at = now()`)
 	changeRow(t, database, `do $$
-declare parent regclass;
+declare passes record;
 begin
-  for parent in select tgrelid::regclass from pg_trigger where tgname = 'zz_row_security_propagate' loop
-    execute format('alter table %s disable trigger zz_row_security_propagate', parent);
+  for passes in select tgrelid::regclass parent, tgname from pg_trigger where tgname like 'zz\_row\_security\_propagate%' loop
+    execute format('alter table %s disable trigger %I', passes.parent, passes.tgname);
   end loop;
 end $$`)
 

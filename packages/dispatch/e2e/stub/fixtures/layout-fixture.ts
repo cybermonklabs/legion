@@ -16,10 +16,10 @@ import {
   getEndpoint,
   UnmodelledQuery,
   UnmodelledRequest,
-} from "./endpoint";
-import { shellEndpoints } from "./endpoints/shell";
+} from "../../fake/endpoint";
+import { shellEndpoints } from "../../fake/endpoints/shell";
+import type { Project, World } from "../../fake/world";
 import { fixtured } from "./fixtured";
-import type { Project, World } from "./world";
 
 interface LayoutInput {
   readonly project: Project;
@@ -322,10 +322,16 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
     },
     fixedRead(`${issuePath}/handoffs`, [] satisfies Result<"/api/v1/issues/{key}/handoffs", "get">),
     fixedRead(`${issuePath}/messages`, [] satisfies Result<"/api/v1/issues/{key}/messages", "get">),
-    fixedRead(
-      `${issuePath}/subscribers`,
-      [] satisfies Result<"/api/v1/issues/{key}/subscribers", "get">
-    ),
+    {
+      answer: () =>
+        answers({ items: [], limit: 200, offset: 0, total: 0 } satisfies Result<
+          "/api/v2/issues/{key}/subscribers",
+          "get"
+        >),
+      method: "GET",
+      path: `/api/v2/issues/${encodeURIComponent(issueKey)}/subscribers`,
+      queries: ["limit", "offset", "sort"],
+    },
     fixedRead(
       `/api/v1/projects/${encodeURIComponent(given.project.key)}/architecture-sources`,
       [] satisfies Result<"/api/v1/projects/{key}/architecture-sources", "get">

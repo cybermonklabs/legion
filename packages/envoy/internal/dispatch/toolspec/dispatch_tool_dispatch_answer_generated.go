@@ -11,7 +11,7 @@ var _ = declareTool(900, DispatchTool{
 	Arguments: []ToolField{
 		{Name: "ask", Kind: ToolFieldString, Required: true, Description: "Full ask ID or a dispatch://KEY/ask/<id> or dispatch://PROJECT/artifact/<slug>/ask/<id> link with the full ID."},
 		{Name: "options", Kind: ToolFieldArray, Description: "Copy each selected label from Options in dispatch read, without its description. Give at most one label for a single-choice ask.", Max: new(float64(8)), Item: &ToolField{Kind: ToolFieldString, Required: true, Min: new(float64(1))}},
-		{Name: "text", Kind: ToolFieldString, Description: "Pass the person's words, with or instead of selected options. Limit: 32000 UTF-16 code units. Valid dispatch://agent/<id> and dispatch://role/<name> links outside code notify those targets. Links in option labels do not.", Max: new(float64(32000))},
+		{Name: "text", Kind: ToolFieldString, Description: "Pass the person's words, with or instead of selected options. Limit: 32000 UTF-16 code units. Valid dispatch://agent/<id> and dispatch://role/<name> links in authored prose notify those targets. Links in quotes, code, footnote definitions and option labels remain citations.", Max: new(float64(32000))},
 		{Name: "edited_at", Kind: ToolFieldString, Required: true, Description: "In dispatch read, copy the Edited: time between State: and Ask id:. Use the literal null if that line is absent there. ASK_EDITED means Dispatch recorded nothing. Read the new question and get the person's answer to it before retrying.", Min: new(float64(1))},
 	},
 	Example: json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\",\"options\":[\"Ship\"],\"edited_at\":\"null\"}"),

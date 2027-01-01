@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -24,9 +26,11 @@ type RowSecurityMetadata struct {
 	Placement    RowSecurityPlacement
 	Source       bool
 	CopyColumns  []string
+	Policies     []RowSecurityPolicy
 }
 
-// RowSecurityMetadataFor returns the canonical stored-key, completeness, expected-key and provenance metadata for table.
+// RowSecurityMetadataFor returns the canonical stored-key, completeness, expected-key, provenance and policy metadata for
+// table.
 func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityMetadata, error) {
 	entry, found := classes[table]
 	if !found {
@@ -47,9 +51,14 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	if len(entry.CustomKeyColumns) != 0 {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: %s lacks specialized metadata", table)
 	}
+	policies, err := rowSecurityPolicies(classes, table)
+	if err != nil {
+		return RowSecurityMetadata{}, err
+	}
 	metadata := RowSecurityMetadata{
-		Columns: RowSecurityColumns(classes, table),
-		Source:  entry.Source,
+		Columns:  RowSecurityColumns(classes, table),
+		Policies: policies,
+		Source:   entry.Source,
 	}
 	if entry.HasTargets() {
 		metadata.CopyColumns = []string{"copied_project_keys", "copied_owner_required", "copied_parties"}
@@ -109,7 +118,8 @@ func (l RowSecurityList) placementOfRow(name string) RowSecurityPlacement {
 
 func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMetadata {
 	metadata := RowSecurityMetadata{
-		Columns: RowSecurityColumns(classes, table),
+		Columns:  RowSecurityColumns(classes, table),
+		Policies: searchRecordPolicies(table),
 		Complete: `filter_project_keys is not null and array_position(filter_project_keys, null) is null` +
 			` and not ('' = any(filter_project_keys)) and filter_projects_truncated is not null and names_project is not null` +
 			` and maker_key is not null and maker_key <> '' and (maker_project_key is null or maker_project_key <> '')`,
@@ -146,4 +156,25 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 		` then (select s.project_key from public.agent_sessions s where s.id = t.caller_id)` +
 		` else '` + EveryProjectTarget + `' end end as key_maker_project_key`
 	return metadata
+}
+
+// KeysOwedSQL is the condition on a row t of the table under which the key fill, comparing every row, would write other
+// keys into it. It reads and locks nothing. A table without keys of this list, and one whose keys its own columns state
+// (CustomKeyColumns), gives an error.
+//
+// A row that keeps a key on purpose is not owed, so a count of 0 says nothing of these:
+//   - A row that its writer places keeps the placement that it stored: what an agent wrote before its session had a
+//     project stays the agent's own, though the session has one now.
+//   - Copied text keeps the projects of the text at the time of the copy, and of the agent that wrote it.
+//   - A row whose source is missing keeps its mark, and so does a row of the command bar that nobody can place.
+func (l RowSecurityList) KeysOwedSQL(name string) (string, error) {
+	table, found := l[name]
+	if !found || !table.installed() || len(table.CustomKeyColumns) != 0 {
+		return "", fmt.Errorf("row security: %s has no keys that the list gives", name)
+	}
+	keys, stale, err := l.staleKeys(name)
+	if err != nil {
+		return "", err
+	}
+	return "exists (select from (" + keys + ") k where " + stale + ")", nil
 }

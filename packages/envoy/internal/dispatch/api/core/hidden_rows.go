@@ -5,15 +5,14 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func MissingRowV1(string) error { return pgx.ErrNoRows }
-
-func (s *Server) RequireCallerReads(w http.ResponseWriter, r *http.Request, missing error, of ProjectPathForAPI) bool {
+func (s *Server) RequireCallerReads(w http.ResponseWriter, r *http.Request, missing error, of routing.ProjectPath) bool {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return false
@@ -21,7 +20,7 @@ func (s *Server) RequireCallerReads(w http.ResponseWriter, r *http.Request, miss
 	readable, err := s.CallerReadsRow(r, caller, of)
 	if err == nil && !readable {
 		if replay, keyed := w.(*ReplayedRefusal); keyed {
-			replay.hidden = true
+			replay.Hidden = true
 		}
 		err = s.hiddenRowRefusal(r, missing)
 	}
@@ -29,11 +28,11 @@ func (s *Server) RequireCallerReads(w http.ResponseWriter, r *http.Request, miss
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	markReadCheckPassed(r.Context())
+	MarkReadCheckPassed(r.Context())
 	return true
 }
 
-func (s *Server) RequireReadV2(w http.ResponseWriter, r *http.Request, id string, missing error, of ProjectPathForAPI) bool {
+func (s *Server) RequireReadV2(w http.ResponseWriter, r *http.Request, id string, missing error, of routing.ProjectPath) bool {
 	if !s.RequireCallerReads(w, r, missing, of) {
 		return false
 	}
@@ -44,7 +43,7 @@ func (s *Server) RequireReadV2(w http.ResponseWriter, r *http.Request, id string
 	return true
 }
 
-func (s *Server) CallerReadsRow(r *http.Request, caller model.Actor, of ProjectPathForAPI) (bool, error) {
+func (s *Server) CallerReadsRow(r *http.Request, caller model.Actor, of routing.ProjectPath) (bool, error) {
 	viewer, err := s.RequestViewer(RequestWithViewer(r, caller).Context())
 	if err != nil {
 		return false, err
@@ -53,7 +52,7 @@ func (s *Server) CallerReadsRow(r *http.Request, caller model.Actor, of ProjectP
 	return found && sees, err
 }
 
-func ReadCallerRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
+func ReadCallerRow(ctx context.Context, q store.Queryer, of routing.ProjectPath, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
 	if access.SeesEveryRow(viewer) {
 		viewer = *model.ServerViewer
 	}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
@@ -117,7 +118,9 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // IndexBuildTimeout (IndexBuildLockTimeout says why), which it sets for the session once the
 // session is pinned (PinSession).
 // Its caller must hold the runner's session-level advisory lock until the version is recorded,
-// then close the connection: the statement and that record cannot be one transaction. A build that
+// since the statement and that record cannot be one transaction, then free the lock and reset the
+// session (ResetSession) or close the connection, so that nothing the statement's stored code left
+// on the session goes back to a pool. A build that
 // failed, or one still running, leaves an INVALID index of the migration's own name on the
 // migration's own table; the next attempt drops that leftover with DROP INDEX CONCURRENTLY and
 // builds the index again, so a timed-out or killed build does not stop every later boot. A unique
@@ -223,7 +226,7 @@ func StatementCanceledBeforeBound(err error) bool {
 
 func statementCancellation(err error, beforeBound bool) error {
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled {
+	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled {
 		return err
 	}
 	return &statementCanceledError{err: err, beforeBound: beforeBound}
@@ -281,7 +284,7 @@ func (b IndexBuild) migration() (Migration, concurrentStatement) {
 // own Settings where it has them, the same drop of the build's own INVALID leftover, the same lock
 // watch, and a statement that outlives ctx's end once it is sent. It calls no parser (IndexBuild). Settings it
 // does not take it refuses first, before it touches the session (settingsRefusal).
-func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Conn, build IndexBuild, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
+func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Conn, build IndexBuild, sent func()) error {
 	migration, statement := build.migration()
 	if err := build.settingsRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
@@ -292,7 +295,7 @@ func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Co
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	return l.execConcurrent(ctx, conn, migration, statement, signIn, ExecOptions{Sent: sent, Before: build.Before, settings: build.Settings})
+	return l.execConcurrent(ctx, conn, migration, statement, nil, ExecOptions{Sent: sent, Before: build.Before, settings: build.Settings})
 }
 
 type IndexDrop struct {
@@ -310,7 +313,7 @@ func (d IndexDrop) migration() (Migration, concurrentStatement) {
 	return Migration{Name: d.Name, SQL: sql, NonTransactional: true}, concurrentStatement{Drop: true}
 }
 
-func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDrop, signIn func(context.Context, *pgx.ConnConfig) error) error {
+func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDrop) error {
 	migration, statement := drop.migration()
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
@@ -318,7 +321,7 @@ func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDr
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	err := l.execConcurrent(ctx, conn, migration, statement, signIn, ExecOptions{Before: drop.Before})
+	err := l.execConcurrent(ctx, conn, migration, statement, nil, ExecOptions{Before: drop.Before})
 	var timedOut *LockTimeoutError
 	if errors.As(err, &timedOut) {
 		timedOut.CallerRetries = true
@@ -435,14 +438,12 @@ func (m Migration) buildStatementTimeout(override time.Duration) time.Duration {
 	return cmp.Or(m.StatementTimeout, override, IndexBuildStatementTimeout)
 }
 
-const uniqueViolation = "23505"
-
 // UniqueBuildError adds the duplicate key's detail and repair to a unique build's failure.
 // Other errors are returned unchanged. Where callerDrops, the caller and no next attempt of the
 // runner drops the INVALID index.
 func UniqueBuildError(err error, index string, callerDrops bool) error {
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != uniqueViolation {
+	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.UniqueViolation {
 		return err
 	}
 	detail := pgErr.Detail

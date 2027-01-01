@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A rebuild looks again for a browser that has the document open in another Dispatch process once it has taken the document, and answers `409 DOCUMENT_LIVE` where it finds one. Before, a page that opened the document while the rebuild read the stored history or waited went unseen.
+  Where the browser's storage fails, the list of unsent edits shows all the text of a kept copy of the document. Before, it showed only the part that the page lacked when it opened.
+  A window focus no longer cuts off an edit that is still on its way over a slow connection. Before, the page replaced the connection, and the edit started from the beginning.
+time: 2027-01-01T00:40:00Z
+custom:
+  Issue: INFRA-7364

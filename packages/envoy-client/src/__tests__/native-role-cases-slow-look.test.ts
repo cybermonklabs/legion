@@ -8,11 +8,18 @@ import {
   rightsTo,
   SESSION,
 } from "../../test/native/role-bench";
-import { free, held, newBench, runTo, THIRD_SESSION } from "../../test/native/role-cases";
+import {
+  free,
+  held,
+  holdOf,
+  newBench,
+  runTo,
+  THIRD_SESSION,
+  told,
+} from "../../test/native/role-cases";
 
 const HOUR = 60 * MINUTE;
 const BEAT = 90;
-const holdOf = (bench: Bench) => bench.service.role("reviewer").hold;
 const isOurs = (bench: Bench) => {
   const hold = holdOf(bench);
   return hold?.session === SESSION && !hold.handedBack;
@@ -20,9 +27,6 @@ const isOurs = (bench: Bench) => {
 const about = (seconds: readonly number[]) => seconds.map((at) => expect.closeTo(at, 0));
 const after = (from: number, step: number, count: number) =>
   Array.from({ length: count }, (_, i) => from + step * (i + 1));
-const told = (seconds: number) => ({
-  answer: { raw: `{"protocol":1,"result":"unavailable","retry_after_ms":${seconds * 1_000}}` },
-});
 
 const GIVEN_UP = {
   "has released": (bench: Bench) => void bench.program.mail.release(REVIEWER, "release"),
@@ -77,6 +81,27 @@ describe("a role that the host has given up, after the 12 minutes of looks", () 
         expect([bench.hears(), bench.logged]).toEqual([[], []]);
       });
     }
+  }
+
+  for (const mode of ["release", "hand_back"] as const) {
+    test(`K24, seventh run: each connection lasts 80 seconds, and a role that the host gave up by ${mode} is given up again within seven minutes`, async () => {
+      const bench = await held();
+      const before = holdOf(bench);
+      if (before === undefined) throw new Error("the role is not held");
+      const connections = async (count: number) => {
+        for (let nth = 0; nth < count; nth += 1) {
+          await bench.run(80);
+          bench.program.loseConnection();
+        }
+      };
+      void bench.program.mail.release(REVIEWER, mode);
+      await connections(56);
+      bench.forgetAsked().service.role("reviewer").restore(before);
+      await connections(5);
+      expect(isOurs(bench)).toBe(false);
+      expect(bench.asked("claim", "release")).toEqual([`release reviewer ${mode} ${before.epoch}`]);
+      expect(bench.hears()).toEqual([]);
+    });
   }
 
   test("K24, 4: a look crosses the release and says nobody late, the lease goes back just after it, and the role is given up within seven minutes", async () => {
@@ -178,6 +203,20 @@ describe("a role that the host has given up, after the 12 minutes of looks", () 
     await bench.run(2 * MINUTE);
     expect(isOurs(bench)).toBe(true);
     expect(bench.hears()).toEqual(["reviewer held"]);
+  });
+
+  test("rule 11: no release is answered, a new connection sends it twice around the heartbeat that a look is due with, and the look follows within 10 seconds", async () => {
+    const bench = await held();
+    await runTo(bench, 14 * BEAT);
+    bench.service.isSilentTo = (text) => text.startsWith("release");
+    void bench.program.mail.release(REVIEWER, "release");
+    const beat = 18 * BEAT;
+    await runTo(bench, beat - 4);
+    bench.forgetAsked().program.break();
+    bench.program.comeBack();
+    await runTo(bench, beat + 10);
+    expect(bench.askedAt("release")).toEqual(about([beat - 4, beat + 1]));
+    expect(bench.askedAt("read")).toEqual(about([beat + 6]));
   });
 
   test("rule 11: a role that the host has only asked about gets no look of its own", async () => {

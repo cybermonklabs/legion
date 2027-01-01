@@ -6,9 +6,7 @@
       "kind": "user",
       "id": "alice"
     },
-    "topics": [
-      "notifications.dispatch.issue.ACME-1.>"
-    ],
+    "topics": ["notifications.dispatch.issue.ACME-1.>"],
     "pending": true
   }
 }

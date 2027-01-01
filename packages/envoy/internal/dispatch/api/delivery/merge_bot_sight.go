@@ -107,6 +107,12 @@ func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
 		for i := range staging.Cancels {
 			staging.Cancels[i].Work = ""
 		}
+		for i := range staging.Pushes {
+			blankMergeBotBuildRun(staging.Pushes[i].Build)
+		}
+		for i := range staging.MainRuns {
+			blankMergeBotBuildRun(&staging.MainRuns[i].Build)
+		}
 	}
 	for i := range staging.Left {
 		left := &staging.Left[i]
@@ -119,11 +125,42 @@ func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
 	}
 }
 
+// blankMergeBotBuildRun empties what can name a test in a build run of a batch that holds a hidden
+// pull request: its result's reason, its Jobs' lost reasons, its stored objects' names and its
+// containers' end messages, which can hold the end of a container's log. The outcome, the run ids,
+// the container names, their exit codes and the states stay.
+func blankMergeBotBuildRun(run *mergeBotBuildRunV2) {
+	if run == nil {
+		return
+	}
+	if run.Result != nil {
+		result := *run.Result
+		result.Reason = ""
+		run.Result = &result
+	}
+	for i := range run.Jobs {
+		job := &run.Jobs[i]
+		job.LostReason = ""
+		job.Objects = slices.Clone(job.Objects)
+		for j := range job.Objects {
+			job.Objects[j].Name = ""
+		}
+		for p := range job.Pods {
+			pod := &job.Pods[p]
+			pod.Ended = slices.Clone(pod.Ended)
+			for e := range pod.Ended {
+				pod.Ended[e].Message = ""
+			}
+		}
+	}
+}
+
 func (s mergeBotSight) hidesDeparture(reason string, batchHidden bool) bool {
 	switch reason {
 	case mergebot.LeftOwnFailure, mergebot.LeftConflict, mergebot.LeftLayerBelow:
 		return false
-	case mergebot.LeftNotReady:
+	case mergebot.LeftNotReady, mergebot.LeftCheckNotProven:
+		// A readiness fact and an issue's check ID come from project issues.
 		return s.missesProject
 	}
 	return batchHidden

@@ -42,12 +42,17 @@ func (r *ciRig) awaitGaps(n int) []ciGap {
 		gaps := r.gapRows()
 		return gaps, len(gaps) == n
 	})
-	want := r.watches.Load() + 1
-	testwait.Until(r.t, fmt.Sprintf("%d completed watches after gap rows", want), func() (int64, bool) {
+	r.awaitWatches(1)
+	return gaps
+}
+
+func (r *ciRig) awaitWatches(n int64) {
+	r.t.Helper()
+	want := r.watches.Load() + n
+	testwait.Until(r.t, fmt.Sprintf("%d completed watches", want), func() (int64, bool) {
 		got := r.watches.Load()
 		return got, got >= want
 	})
-	return gaps
 }
 
 func (r *ciRig) awaitStreamFirst(first uint64) {
@@ -117,8 +122,7 @@ func TestTwoGapChecksOnAnUnchangedStreamRecordNoGap(t *testing.T) {
 	}
 	r.start()
 	r.awaitApplied(last)
-	watched := r.watches.Load()
-	testwait.Until(t, "two more watches", func() (int64, bool) { return r.watches.Load(), r.watches.Load() >= watched+2 })
+	r.awaitWatches(2)
 	position, _ := r.position()
 	if gaps := r.gapRows(); len(gaps) != 0 || len(r.logged(ciGapsLost)) != 0 {
 		t.Errorf("watches of an unchanged stream recorded gaps %+v and %d ERROR lines, want none", gaps, len(r.logged(ciGapsLost)))
@@ -187,14 +191,16 @@ func TestSequencesFromARecreatedStreamCompareByEpoch(t *testing.T) {
 func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 	t.Parallel()
 	t.Run("messages expire", func(t *testing.T) {
-		r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: 2 * time.Second})
+		r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Hour})
 		r.start()
 		r.awaitBound()
 		release, reached := r.blockCommits(nil)
 		t.Cleanup(release)
 		r.publishDelivery(ciTestKind, "blocked", `{}`)
 		testwait.Until(t, "blocked commit", func() (int64, bool) { return reached(), reached() > 0 })
-		r.awaitExpired(r.publishDelivery(ciTestKind, "waiting", `{}`))
+		waiting := r.publishDelivery(ciTestKind, "waiting", `{}`)
+		r.setMaxAge(2 * time.Second)
+		r.awaitExpired(waiting)
 		release()
 		r.awaitGaps(1)
 		if r.gapCounter() != 1 || len(r.logged(ciGapsLost)) != 1 {
@@ -289,7 +295,7 @@ func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 	}
 	recorded := make(chan error, 1)
 	read := func(context.Context, ciPosition) (ciStreamReading, error) {
-		reading := ciStreamReading{firstSeq: 1, lastSeq: 12, firstTime: at, lastTime: at, epoch: epoch, delivered: 12}
+		reading := ciStreamReading{firstSeq: 1, lastSeq: 12, epoch: epoch, delivered: 12}
 		go func() { recorded <- recordCIFetch(context.Background(), pool, durable, epoch, 15, at, at) }()
 		testwait.Until(t, "the fetch's record to wait for the row the watch holds, or to end", func() (int, bool) {
 			waiting, err := storetest.CountLockWaits(t.Context(), database, "%update ci_event_positions set%")
@@ -390,8 +396,7 @@ func TestTheFirstBindOfAnOldDurableRecordsItsExpiredCopiesAsOneGap(t *testing.T)
 	r.publishDelivery(ciTestKind, "delivery-handed-back", `{}`)
 	r.start()
 	r.awaitBound()
-	watched := r.watches.Load()
-	testwait.Until(t, "five checks after the bind", func() (int64, bool) { return r.watches.Load(), r.watches.Load() >= watched+5 })
+	r.awaitWatches(5)
 	if gaps := r.gapRows(); len(gaps) != 1 || gaps[0].firstSeq != 1 || gaps[0].lastSeq != 5 || r.gapCounter() != 1 || len(r.logged(ciGapsLost)) != 1 {
 		t.Errorf("the first bind of the old durable wrote gaps %+v, counted %d, with %d ERROR lines; want one gap from 1 to 5", gaps,
 			r.gapCounter(), len(r.logged(ciGapsLost)))

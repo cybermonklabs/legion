@@ -114,6 +114,8 @@ func (p ImageProbe) startupBudgetDuration() time.Duration {
 	return probeStartupBudget
 }
 
+// ProbeImage: the daemon retries if it cannot finish reading the returned stream within 1 MiB. It
+// keeps a separate, redacted tail for diagnostics.
 func (r *Runtime) ProbeImage(ctx context.Context, p ImageProbe) (bootprobe.ImageReport, error) {
 	if p.Contract < 1 || p.Budget <= 0 || p.Retry.Initial <= 0 || p.Retry.Max < p.Retry.Initial {
 		return bootprobe.ImageReport{}, errors.New("image probe: a contract, a positive budget, and a positive retry wait are required")
@@ -1102,6 +1104,10 @@ func (r *Runtime) probeChecksVirtualWorkspace(p ImageProbe) bool {
 	return r.sandboxConfig.Virtual != nil && (!p.blockWork || p.image == r.image)
 }
 
+func (r *Runtime) probeOperatorEnv() []corev1.EnvVar {
+	return composeEntry(r.operatorEnv(), settingsOverlays, func(operator string) string { return cmp.Or(operator, runtime.NoSettingsFile) })
+}
+
 func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) probeSandbox {
 	labels := map[string]string{labelProject: r.project, labelProbe: "image"}
 	providers, providersMounts := r.providers()
@@ -1131,7 +1137,7 @@ func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) p
 		Name:            probeContainer,
 		Image:           cmp.Or(p.image, r.image),
 		Command:         command,
-		Env:             slices.Concat(r.operatorEnv(), r.providersPointers(), r.sessionDSNPointer(), []corev1.EnvVar{{Name: bootprobe.ImageProbeRunVariable, Value: bootprobe.ImageProbeRunBoot}}),
+		Env:             slices.Concat(r.probeOperatorEnv(), r.providersPointers(), r.sessionDSNPointer(), []corev1.EnvVar{{Name: bootprobe.ImageProbeRunVariable, Value: bootprobe.ImageProbeRunBoot}}),
 		VolumeMounts:    slices.Concat([]corev1.VolumeMount{{Name: roleProbeVolume, MountPath: RoleProbeDir}}, providersMounts, r.pod.VolumeMounts),
 		Resources:       p.Resources,
 		SecurityContext: restrictedContainer(),

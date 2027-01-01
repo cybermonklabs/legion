@@ -26,7 +26,7 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 	if !strings.Contains(firstKey, first) || !strings.Contains(secondKey, second) ||
 		item.MentionDedupeKeys[first] != firstKey || item.MentionDedupeKeys[second] != secondKey {
 		t.Fatalf("%s holds a copy with the mention keys %v beside the keys %q and %q, want %s's and %s's own keys",
-			dispatchKeptCopiesFile, item.MentionDedupeKeys, firstKey, secondKey, first, second)
+			dispatchKeptCopiesFile(t), item.MentionDedupeKeys, firstKey, secondKey, first, second)
 	}
 	takenForwards(t, harness, first)
 	secondsFrames := takenForwards(t, harness, second)

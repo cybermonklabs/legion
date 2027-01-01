@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 )
 
 type WriteBatch struct {
@@ -15,26 +17,32 @@ type WriteBatch struct {
 	last   []*lastStatement
 	run    string
 	locks  queuedLocks
+	owners []Owner
+	rows   []*pgx.QueuedQuery
 
-	ownerRules []OwnerRule
+	ownerRules []ownerrule.Rule
 	switches   []ownerSwitches
 	asOwner    bool
 }
 
 type lastStatement struct {
-	key    string
-	values []any
-	build  func(values []any) (what, sql string, args []any)
+	key     string
+	values  []any
+	build   func(values []any) (what, sql string, args []any)
+	asOwner bool
 }
 
+// QueueLast groups values by key and execution role, then builds one statement per group after
+// the batch's ordinary statements. An owner scope must survive deferral so private maintenance
+// cannot run after its authorization's role switches have already closed.
 func (b *WriteBatch) QueueLast(key string, value any, build func(values []any) (what, sql string, args []any)) {
 	for _, last := range b.last {
-		if last.key == key {
+		if last.key == key && last.asOwner == b.asOwner {
 			last.values = append(last.values, value)
 			return
 		}
 	}
-	b.last = append(b.last, &lastStatement{key: key, values: []any{value}, build: build})
+	b.last = append(b.last, &lastStatement{key: key, values: []any{value}, build: build, asOwner: b.asOwner})
 }
 
 type runContextKey struct{}
@@ -74,6 +82,14 @@ func (b *WriteBatch) Queue(what, sql string, args ...any) Queued {
 	queued := Queued{query: b.batch.Queue(sql, args...), what: what}
 	b.builds = append(b.builds, nil)
 	queued.Exec(nil)
+	return queued
+}
+
+// QueueLockRows queues sql, a statement that ends with the clause of its row lock (for update, for
+// share). Sent while BeginInTurn opens its transaction, the statement only tries, as LockRows does.
+func (b *WriteBatch) QueueLockRows(what, sql string, args ...any) Queued {
+	queued := b.Queue(what, sql, args...)
+	b.rows = append(b.rows, queued.query)
 	return queued
 }
 
@@ -149,12 +165,35 @@ func (r batchRow) Scan(dest ...any) error {
 }
 
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
+	owners, rows := b.owners, b.rows
+	b.owners, b.rows = nil, nil
+	turn := openingTurn(tx)
+	if turn == nil {
+		return b.send(ctx, tx)
+	}
+	if err := LockOwners(ctx, tx, owners...); err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return b.send(ctx, tx)
+	}
+	for _, row := range rows {
+		row.SQL += onlyTried
+	}
+	return turn.tryRows(func() error { return b.send(ctx, tx) })
+}
+
+func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx) error {
 	b.locks.sent(tx)
 	last := b.last
 	b.last = nil
 	for _, statement := range last {
 		what, sql, args := statement.build(statement.values)
-		b.Queue(what, sql, args...)
+		if statement.asOwner {
+			queueAsOwner(b, func(b *WriteBatch) { b.Queue(what, sql, args...) })
+		} else {
+			b.Queue(what, sql, args...)
+		}
 	}
 	queued, builds, rules, switches := b.batch.QueuedQueries, b.builds, b.ownerRules, b.switches
 	b.batch, b.builds, b.ownerRules, b.switches = pgx.Batch{}, nil, nil, nil

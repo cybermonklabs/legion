@@ -1,5 +1,5 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { Button } from "@legion/design/ui";
+import { Button, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 
@@ -8,7 +8,9 @@ import {
   api,
   apiErrorCodeIn,
   apiErrorMessage,
+  claimReleaseRequest,
   issuePatchRequest,
+  subscribersIn,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
@@ -25,6 +27,7 @@ import { CappedGroup } from "../../components/CappedGroup";
 import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
 import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
 import { armHeldClick } from "../../components/held-press";
+import { useKeptWords } from "../../components/kept-room";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
 import { StatusSelectPill } from "../../components/list/status";
@@ -61,8 +64,8 @@ import { useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { doubtedNote, writeFailure } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
 import { DueDateControl } from "./DueDateControl";
@@ -114,6 +117,8 @@ function issueUpdateLabel(key: string, input: IssueUpdateInput): string {
 
 const SM_VIEWPORT_QUERY = "(min-width: 40rem)";
 const headerGroup = "flex min-w-0 max-w-full flex-wrap items-center gap-2";
+const TURN_PILL =
+  "inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold";
 
 export function IssueHeader({
   documentArtifact,
@@ -148,11 +153,12 @@ export function IssueHeader({
     queryKey: ["subscribers", issue.key],
     queryFn: () => api.getIssueSubscribers(issue.key),
   });
-  const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
+  const subscriberList = subscribers.isError ? [] : subscribersIn(subscribers.data);
   const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
   const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberList);
   const releaseClaim = useKeyedWrite({
-    method: "DELETE",
+    request: () => claimReleaseRequest(issue.key),
+    target: () => undefined,
     write: (_variables, bounds) => api.releaseIssueClaim(issue.key, bounds),
     inline: true,
     label: () => `Claim on ${issue.key} released`,
@@ -271,6 +277,7 @@ export function IssueHeader({
       : waitingForHuman.length > 0
         ? `Waiting on you (${waitingForHuman.length})`
         : `Waiting on agents (${waitingOnAgents})`;
+  const keptTurn = useKeptWords(whoseTurn === null ? {} : { turn: whoseTurn }, issue.key).turn;
   const approvalRequestOpen = openAsks.some((ask) => ask.kind === "approval");
   const entries = gatedStepEntries(issue);
   const stepHoldsPrimaryDocument = entries.some(
@@ -325,13 +332,26 @@ export function IssueHeader({
     drafts.discardParent();
     setParentEditing(false);
   };
+  const pinFailure = writeFailure(
+    updateState,
+    "the pin status",
+    "saved",
+    "Could not save pin status."
+  );
+  const releaseFailure = writeFailure(
+    releaseClaim,
+    "the release of this claim",
+    "made",
+    "Could not release this claim."
+  );
   const parentSaveFailed = updateIssue.isError && updateIssue.variables?.parent !== undefined;
   const parentError =
-    updateIssue.error instanceof SendStoppedError
-      ? stoppedWriteNote("the new parent", "saved", {
-          anew: "Saving it again sends it as a new write.",
-        })
-      : apiErrorMessage(updateIssue.error, "Could not save parent.");
+    doubtedNote(
+      updateIssue.error,
+      "the new parent",
+      "saved",
+      "Saving it again sends it as a new write."
+    ) ?? apiErrorMessage(updateIssue.error, "Could not save parent.");
   const titleRefusal =
     updateIssue.isError &&
     updateIssue.variables?.title !== undefined &&
@@ -464,7 +484,7 @@ export function IssueHeader({
           className="flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2 md:w-auto"
           data-testid="issue-state-actions"
         >
-          <div className={headerGroup} data-testid="issue-state">
+          <div className={`${headerGroup} ${XL_CLEARANCE_FOR_28}`} data-testid="issue-state">
             {}
             <StatusSelectPill status={shownStatus}>
               {(label) => (
@@ -531,13 +551,22 @@ export function IssueHeader({
             onFocus={noteAttentionFocus}
             ref={attention}
           >
-            {whoseTurn === null ? null : (
+            {whoseTurn !== null ? (
               <span
-                className={`inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold ${waitingForHuman.length > 0 ? pageWaitingChip : `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}`}
+                className={`${TURN_PILL} ${waitingForHuman.length > 0 ? pageWaitingChip : `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}`}
                 data-testid="issue-whose-turn"
               >
                 {whoseTurn}
               </span>
+            ) : keptTurn === undefined ? null : (
+              // The pill shown on this visit keeps its room when the last question is answered,
+              // so the header keeps its lines and nothing under it moves. CSS draws its words,
+              // so no one reads them.
+              <span
+                aria-hidden="true"
+                className={`${TURN_PILL} invisible before:content-[attr(data-kept)]`}
+                data-kept={keptTurn}
+              />
             )}
             {!routeSaving && !routeAwaitsRead ? (
               <>
@@ -748,10 +777,8 @@ export function IssueHeader({
       ) : null}
       {updateState.isError ? (
         <QueryError
-          message={
-            stoppedNote(updateState, "the pin status", "saved") ?? "Could not save pin status."
-          }
-          onRetry={() => pinGuard.retryLast(updateState)}
+          message={pinFailure.message}
+          onRetry={pinFailure.retryable ? () => pinGuard.retryLast(updateState) : undefined}
           retrying={updateState.isPending}
         />
       ) : null}
@@ -764,11 +791,8 @@ export function IssueHeader({
       ) : null}
       {releaseClaim.isError ? (
         <QueryError
-          message={
-            stoppedNote(releaseClaim, "the release of this claim", "made") ??
-            "Could not release this claim."
-          }
-          onRetry={releaseClaim.retry}
+          message={releaseFailure.message}
+          onRetry={releaseFailure.retryable ? releaseClaim.retry : undefined}
           retrying={releaseClaim.isPending}
         />
       ) : null}
@@ -784,11 +808,12 @@ export function IssueHeader({
         ) : (
           <QueryError
             message={
-              updateIssue.error instanceof SendStoppedError
-                ? stoppedWriteNote("this change to the issue", "saved", {
-                    anew: "Retry sends what the field holds now as a new write.",
-                  })
-                : "Could not update this issue."
+              doubtedNote(
+                updateIssue.error,
+                "this change to the issue",
+                "saved",
+                "Retry sends what the field holds now as a new write."
+              ) ?? "Could not update this issue."
             }
             onRetry={drafts.retry}
             retrying={updateIssue.isPending}

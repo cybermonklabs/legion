@@ -54,7 +54,7 @@ test("the machine logins section shows a person's pod login as that person's own
     await setLauncherCredentials([alicePod, daemon]);
 
     await page.goto("/credentials/machine");
-    const section = page.getByRole("region", { name: "Machine logins" });
+    const section = page.getByRole("region", { name: "Live logins" });
     const podRow = section.getByRole("row").filter({ hasText: alicePod.credential_id });
     const daemonRow = section.getByRole("row").filter({ hasText: daemon.credential_id });
     await expect(podRow).toHaveCount(1);

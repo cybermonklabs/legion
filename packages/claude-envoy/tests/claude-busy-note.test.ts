@@ -35,7 +35,7 @@ import { personIdentity, takeOverClaudeRecords } from "../src/claude-record-take
 import { claudeRowText } from "../src/claude-rows"
 import { createClaudeStop } from "../src/claude-stop"
 import { terminalNotifier } from "../src/envoy-channel-server"
-import { type ModLink, ModRequestUnansweredError } from "../src/mod-link"
+import { type ModLink, ModRequestLateError, ModRequestUnansweredError } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import { createUserTurnRouter } from "../src/user-turn-router"
@@ -44,7 +44,7 @@ import { openDelivery, settled } from "./channel-session-harness"
 import { type StoredVersion, storedRow } from "./claude-stored-rows"
 import { personSendFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
-import { comesWithinAMinute, heldClock, holdsRequest, startMod } from "./started-mod"
+import { heldClock, holdsRequest, startMod, untilItComes } from "./started-mod"
 
 type SubmitResult = Awaited<ReturnType<WriterHost["submit"]>>
 
@@ -170,6 +170,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
   let appends = 0
   const prompts: WaitingPrompt[] = []
   const sleeping: (() => void)[] = []
+  const limits = new Set<() => Promise<void>>()
   const engine: WriterHost = {
     async append({ message }) {
       appends += 1
@@ -283,6 +284,10 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
             return {
               armed: writer.withdraw(args as ModCallArguments["session.withdraw"]),
             } as never
+          case "session.take-back":
+            return {
+              end: writer.takeBack(args as ModCallArguments["session.take-back"]),
+            } as never
           case "session.message":
             break
           default:
@@ -295,13 +300,16 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
             ? writer.writeMessage(engine, input)
             : writer.writeOnce(engine, name, input)
         const late = Promise.withResolvers<never>()
-        const timer = setTimeout(
-          () => late.reject(new ModRequestUnansweredError("the mod did not answer in time")),
-          requestOptions?.timeoutMs,
-        )
-        return (await Promise.race([answer, late.promise]).finally(() =>
-          clearTimeout(timer),
-        )) as never
+        const reach = async (): Promise<void> => {
+          if ((await requestOptions?.isStillAtWork?.()) === true) return
+          late.reject(new ModRequestLateError("the mod did not answer in time"))
+        }
+        const timer = setTimeout(() => void reach(), requestOptions?.timeoutMs)
+        limits.add(reach)
+        return (await Promise.race([answer, late.promise]).finally(() => {
+          clearTimeout(timer)
+          limits.delete(reach)
+        })) as never
       },
     },
     warn: () => undefined,
@@ -398,18 +406,26 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     pass() {
       for (const wake of sleeping.splice(0)) wake()
     },
+    reachLimit() {
+      for (const reach of limits) void reach()
+    },
     told,
     delivery,
     session,
     writer,
     runtime,
-    send(messageId: string, words = WORDS) {
+    send(
+      messageId: string,
+      words = WORDS,
+      sent: Partial<Parameters<typeof personSendFrame>[0]> = {},
+    ) {
       bodies.set(messageId, words)
       const raw = personSendFrame({
         session: sessionId,
         eventId: `event-${messageId}`,
         messageId,
         body: words,
+        ...sent,
       })
       const what = `message ${messageId} to end`
       return tracked(what, delivery.enqueue({ subject, raw }, openDelivery))
@@ -879,6 +895,29 @@ test("an append that never answers is settled by its row", async () => {
   expect(await running.outcomes()).toEqual(["conversation"])
 })
 
+test("a message whose append answers only after the limit holds back no later card, and shows once", async () => {
+  const at = await conversation()
+  const late = Promise.withResolvers<void>()
+  const running = busyProcess(at, {
+    async append(store) {
+      if (running.appends() === 1) await late.promise
+      return await store()
+    },
+  })
+  const sent = running.send(FIRST)
+  await until("Claude Code to get the message", () => running.appends() === 1)
+  running.reachLimit()
+  await waitSettled("the later card to end", running.card(CARD_WORDS))
+  expect(await at.showing(CARD_WORDS)).toHaveLength(1)
+  expect(await at.showing(WORDS)).toEqual([])
+
+  late.resolve()
+  await sent.settled
+  expect(sent.state.failed).toBe(false)
+  expect((await at.showing(WORDS)).map(saysRepeat)).toEqual([false])
+  expect(await running.outcomes()).toEqual(["conversation", "conversation"])
+})
+
 test("a card to a busy terminal is saved as handed over before its write, and is found by its mark", async () => {
   const at = await conversation()
   const handedOver: (string | undefined)[] = []
@@ -1232,6 +1271,32 @@ test("a message that waits for the running turn is not handled before its row, a
   expect(await running.outcomes()).toEqual(["conversation", "conversation"])
 })
 
+test("a retry in the other mode that shows as a card while the first send waits for the running turn is handled by the card's row, and the first send by its own", async () => {
+  const at = await conversation()
+  const running = busyProcess(at, ENTERS)
+  const completed = async () =>
+    (await running.runtime.read()).completions.map(({ identity }) => identity.person?.attempt)
+  const first = running.send(FIRST, WORDS, { mode: "aside" })
+  await until("the message to wait for the turn", () => running.prompts.length === 1)
+  const retry = running.send(FIRST, WORDS, { eventId: "retry", attempt: 2, mode: "steer" })
+  await retry.settled
+  expect(retry.state.done).toBe(true)
+  expect(first.state).toEqual({ done: false, failed: false })
+  expect(await completed()).toEqual([2])
+  const [card] = await at.showing(WORDS)
+  expect(card?.text).toContain("\n  mark: ")
+
+  await running.prompts[0]?.enter()
+  await first.settled
+  expect(first.state.done).toBe(true)
+  expect(await completed()).toEqual([2, 1])
+  expect(await running.outcomes()).toEqual(["conversation", "conversation"])
+  const rows = await at.showing(WORDS)
+  expect(rows).toHaveLength(2)
+  expect(rows[0]).toEqual(card)
+  expect(await running.named(FIRST)).toBe(rows[1]?.uuid)
+})
+
 test("a process that ends while the message waits shows it once after the restart, as the person's own words", async () => {
   const at = await conversation()
   const first = busyProcess(at, ENTERS)
@@ -1459,12 +1524,7 @@ async function overARestart(terminal: Pick<ProcessOptions, "isOutsideTmux"> = {}
     async starts(): Promise<void> {
       server = await restarted(at, options)
       link = await mod.startServer()
-      let left = A_LONG_WAIT_MS
-      await until("the mod's time to find the new server", () => {
-        passes(RECONNECT_MS)
-        left -= RECONNECT_MS
-        return link.connected() || left <= 0
-      })
+      await untilItComes(passes, () => link.connected())
     },
     async ends(turnId: string): Promise<void> {
       const how = { answer: "", durationMs: 1, isAborted: false, reason: "answer" }
@@ -1789,12 +1849,12 @@ test.each([
     const sent = running.send(FIRST)
     await until("the end of the first terminal", () => killed.signal.aborted)
     const isOver = ({ state }: typeof sent): boolean => state.done || state.failed
-    await comesWithinAMinute(passes, () => isOver(sent))
+    await untilItComes(passes, () => isOver(sent))
     const last = sent.state.failed ? running.send(FIRST) : sent
-    await comesWithinAMinute(passes, () => isShown || isOver(last))
+    await untilItComes(passes, () => isShown || isOver(last))
     await second.run("turn.start", { text: "next", turnId: "next" })
     await second.request("next")
-    await comesWithinAMinute(passes, () => isOver(last))
+    await untilItComes(passes, () => isOver(last))
     const rows = await at.showing(WORDS)
     expect({ isDone: last.state.done, repeats: rows.map(saysRepeat) }).toEqual({
       isDone: true,

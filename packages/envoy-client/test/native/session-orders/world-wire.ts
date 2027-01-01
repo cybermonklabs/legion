@@ -3,13 +3,13 @@ import type {
   SessionListResult,
   SessionMailPage,
 } from "@legion/contracts/envoy-native";
-import { heartbeatFence, heartbeatMail, type SessionRequest } from "../../../src/native/session";
+import { heartbeatFence, heartbeatMail } from "../../../src/native/session";
 import { SESSION, sees } from "../session-judge/context";
 import { UNNAMED } from "../session-judge/dropped";
 import { withOne } from "../session-judge/host";
 import type { Copy } from "../session-judge/judge";
 import { isOfNoUse } from "../session-judge/page-place";
-import type { SessionAnswer } from "../session-judge/types";
+import type { SessionAnswer, SessionRequest } from "../session-judge/types";
 import type { Delivery } from "../session-mail/types";
 import { observesLists } from "./list-stores";
 import { kindOf } from "./open";

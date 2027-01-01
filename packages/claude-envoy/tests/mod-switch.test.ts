@@ -33,9 +33,11 @@ import {
   comesWithinAMinute,
   heldClock,
   holdsRequest,
+  isAnswerLimit,
   losesOnePost,
   STARTED_SESSION,
   startMod,
+  untilItComes,
 } from "./started-mod"
 
 const WORDS = "Not that file."
@@ -551,7 +553,8 @@ test.each([
   async (_, isInteractive) => {
     const { passes, startServer } = await afterAnAbsence(isInteractive)
     const server = await startServer()
-    expect(await comesWithinAMinute(passes, server.connected)).toBe(isInteractive)
+    if (isInteractive) await untilItComes(passes, server.connected)
+    else expect(await comesWithinAMinute(passes, server.connected)).toBe(false)
   },
 )
 
@@ -612,7 +615,7 @@ async function startWatched(rig: TerminalRig = {}) {
   const acts = { looks: 0, refusals: 0, waits: 0 }
   const polled: string[] = []
   clock.sleep = (ms, options) => {
-    acts.waits += 1
+    if (!isAnswerLimit(ms)) acts.waits += 1
     return sleep(ms, options)
   }
   engine.http.fetch = async (url, init) => {
@@ -896,7 +899,7 @@ test.each([
     if (when === "during") await switches("clear")
     await timeWithoutServer(ms / 2)
     const next = await startServer()
-    expect(await comesWithinAMinute(passes, next.connected)).toBe(true)
+    await untilItComes(passes, next.connected)
     await run("turn.start", { text: "go", turnId: "turn" })
     expect(await next.request("session.message", PERSON)).toEqual({ as: "prompt", waits: true })
     expect(submits.map(({ text }) => text)).toEqual([WORDS])
@@ -911,7 +914,7 @@ test("a mod that loses one post after a /clear goes on with the server that it h
   await until("the lost post", isLost)
   await run("turn.start", { text: "go", turnId: "heard" })
   const isHeard = () => events.some((e) => e.kind === "turn-start" && e.turnId === "heard")
-  expect(await comesWithinAMinute(passes, isHeard)).toBe(true)
+  await untilItComes(passes, isHeard)
 })
 
 test.each([
@@ -958,24 +961,20 @@ test("a mod takes a server at the socket of its present session that names no se
   await minuteWithoutServer()
   await switches("clear")
   const unnamed = await anotherServer(NEXT_SESSION, false)
-  expect(await comesWithinAMinute(passes, unnamed.connected)).toBe(true)
+  await untilItComes(passes, unnamed.connected)
 })
 
 test("a mod finds each server that was started again after another /clear", async () => {
   const { passes, server, starts, startServer, switches } = await startWatched()
   await starts()
   let last = server
-  const found: boolean[] = []
   for (const session of ["the-second", "the-third"]) {
     await switches("clear", session)
     await until("the /clear at the server", () => last.sessionId() === session)
     await last.close()
     last = await startServer()
-    const isFound = await comesWithinAMinute(passes, last.connected)
-    found.push(isFound)
-    if (!isFound) break
+    await untilItComes(passes, last.connected)
   }
-  expect(found).toEqual([true, true])
 })
 
 test("a mod finds the server that was started before the /clear in which it is now", async () => {
@@ -985,7 +984,7 @@ test("a mod finds the server that was started before the /clear in which it is n
   await switches("clear", "between")
   const next = await startServer()
   await switches("clear")
-  expect(await comesWithinAMinute(passes, next.connected)).toBe(true)
+  await untilItComes(passes, next.connected)
 })
 
 const ELSEWHERE = "the-session-of-another-terminal"
@@ -999,8 +998,8 @@ test("a mod that resumed a session of another terminal and left it again finds i
   await switches("resume", ELSEWHERE)
   await switches("clear")
   const own = await startServer()
-  const isFound = await comesWithinAMinute(passes, own.connected)
-  expect({ isFound, other: another.sessionId() }).toEqual({ isFound: true, other: undefined })
+  await untilItComes(passes, own.connected)
+  expect(another.sessionId()).toBeUndefined()
 })
 
 const ABSENCES = [
@@ -1019,12 +1018,12 @@ test.each(ABSENCES)(
     const another = await anotherServer(ELSEWHERE)
     const { goesOn, isHeld } = holdsRequest(engine, MOD_ROUTE_EVENTS, another.socketPath)
     await switches("resume", ELSEWHERE)
-    expect(await comesWithinAMinute(passes, isHeld)).toBe(true)
+    await untilItComes(passes, isHeld)
     await switches("clear")
     goesOn()
     const own = await startServer()
-    const isFound = await comesWithinAMinute(passes, own.connected)
-    expect({ isFound, told: another.sessionId() }).toEqual({ isFound: true, told: STARTED_SESSION })
+    await untilItComes(passes, own.connected)
+    await until("the held request at the other server", () => another.sessionId() === STARTED_SESSION)
   },
 )
 
@@ -1038,14 +1037,13 @@ test("a mod whose session changes between two sockets of one look posts nothing 
   const second = sessionModSocket(NEXT_SESSION, { XDG_RUNTIME_DIR: directory })
   const { goesOn, isHeld } = holdsRequest(engine, MOD_ROUTE_HEALTH, second)
   await switches("resume", STARTED_SESSION)
-  expect(await comesWithinAMinute(passes, isHeld)).toBe(true)
+  await untilItComes(passes, isHeld)
   await switches("clear", "the-third")
   goesOn()
   await until("the end of the look", () => waiting() > 0)
   const own = await startServer()
-  const isFound = await comesWithinAMinute(passes, own.connected)
-  const status = await postOfAnotherMod(engine, another)
-  expect({ isFound, status }).toEqual({ isFound: true, status: 200 })
+  await untilItComes(passes, own.connected)
+  expect(await postOfAnotherMod(engine, another)).toBe(200)
 })
 
 test.each(ABSENCES)(
@@ -1058,12 +1056,12 @@ test.each(ABSENCES)(
     await mod.timeWithoutServer(ms)
     const own = await startServer()
     const { goesOn, isHeld } = holdsRequest(engine, MOD_ROUTE_EVENTS, own.socketPath)
-    expect(await comesWithinAMinute(passes, isHeld)).toBe(true)
+    await untilItComes(passes, isHeld)
     await switches("clear")
     const { looks } = acts
     goesOn()
-    const isTaken = await comesWithinAMinute(passes, () => own.sessionId() === NEXT_SESSION)
-    expect({ isTaken, looks: acts.looks - looks }).toEqual({ isTaken: true, looks: 1 })
+    await untilItComes(passes, () => own.sessionId() === NEXT_SESSION)
+    expect(acts.looks - looks).toBe(1)
   },
 )
 
@@ -1081,13 +1079,13 @@ test.each([
     const another = await anotherServer(session)
     await anotherModPolls(engine, another, session)
     if (session !== STARTED_SESSION) await switches("resume", session)
-    expect(await comesWithinAMinute(passes, () => acts.refusals > 0)).toBe(true)
+    await untilItComes(passes, () => acts.refusals > 0)
     await loopTurns()
     expect(waiting() > 0).toBe(true)
     await switches("clear")
     const own = await startServer()
-    const isFound = await comesWithinAMinute(passes, own.connected)
-    expect({ isFound, refusals: acts.refusals }).toEqual({ isFound: true, refusals: 1 })
+    await untilItComes(passes, own.connected)
+    expect(acts.refusals).toBe(1)
   },
 )
 
@@ -1241,7 +1239,7 @@ async function modTakesServerOf(
   const { goesOn, isHeld } = holdsRequest(other.engine, MOD_ROUTE_EVENTS, path)
   const server = await (terminal === "first" ? first : second).startServer()
   const isTaken = () => isHeld() && server.connected()
-  expect(await comesWithinAMinute(first.passes, isTaken)).toBe(true)
+  await untilItComes(first.passes, isTaken)
   const refused = mod === "first" ? refusals : () => first.acts.refusals
   const before = refused()
   goesOn()
@@ -1258,17 +1256,15 @@ test("a second terminal whose mod was refused gets the older session's socket af
   const next = socketOf(NEXT_SESSION)
   first.passes(LOOK_MS)
   await until("the first terminal's poll at its next socket", () => first.polled.includes(next))
-  const isFound = await comesWithinAMinute(first.passes, server.connected)
+  await untilItComes(first.passes, server.connected)
   await second.run("turn.start", { text: "go", turnId: "second" })
-  if (isFound) await mailTo(server, WORDS)
+  await mailTo(server, WORDS)
   expect({
     hasSocket: server.socketPath !== "",
-    isFound,
     refusals: refusals(),
     shown: { first: textsOf(first.submits), second: textsOf(second.submits) },
   }).toEqual({
     hasSocket: true,
-    isFound: true,
     refusals: 1,
     shown: { first: [], second: [WORDS] },
   })
@@ -1296,7 +1292,7 @@ test("a terminal that is alone with its session keeps its socket through a /clea
     await roundTrips(engine, socketPath)
   }
   sends(server, "after")
-  await comesWithinAMinute(passes, () => submits.length > 1)
+  await untilItComes(passes, () => submits.length > 1)
   expect({ inode: await inodeOf(socketPath), shown: textsOf(submits) }).toEqual({
     inode,
     shown: ["before", "after"],
@@ -1340,7 +1336,7 @@ test.each([
     runsOn({ ...engine, http: { fetch } })
     await starts()
     sends(server, WORDS)
-    await comesWithinAMinute(passes, () => submits.length > 0)
+    await untilItComes(passes, () => submits.length > 0)
     expect(textsOf(submits)).toEqual([WORDS])
   },
 )
@@ -1350,59 +1346,56 @@ const IN_ORDER: ReadonlySet<string> = new Set(["session-end", "session-id", "tur
 test.each([
   ["the mod of a headless session posts to a server that has given it up", false],
   ["the mod of a terminal posts to a server that has another mod by then", true],
-] as const)(
-  "the events that %s arrive once and in their order",
-  async (_, isTaken) => {
-    useRowGuard(30_000)
-    const mod = await startWatched()
-    const { acts, directory, engine, events, handoffFile, passes, run, server } = mod
-    await run("session.start", { cwd: directory, isInteractive: isTaken })
-    await until("the start of the session", () => server.sessionId() === STARTED_SESSION)
-    const { fetch } = engine.http
-    const awake = Promise.withResolvers<void>()
-    let isAsleep = false
-    engine.http.fetch = async (url, init) => {
-      const isLast = init?.body?.includes("turn-complete") === true
-      if (isLast) isAsleep = true
-      if (isAsleep && url.endsWith(MOD_ROUTE_REQUESTS)) await awake.promise
-      const response = await fetch(url, init)
-      if (isLast) await awake.promise
-      return response
-    }
-    await run("turn.start", { text: "go", turnId: "last" })
-    await run("turn.complete", { ...ANSWERED, turnId: "last" })
-    await until("the last post before the sleep", () => isAsleep)
-    await run("turn.start", { text: "go", turnId: "after" })
-    if (isTaken) {
-      engine.session.id = async () => NEXT_SESSION
-      await run("session.end", { reason: "clear" })
-    }
-    const isGivenUp = await comesWithinAMinute(passes, () => server.sessionId() === undefined)
-    if (isTaken) expect(await postOfAnotherMod(engine, server)).toBe(200)
-    await roundTrips(engine, server.socketPath)
-    const first = events.length
-    awake.resolve()
-    if (isTaken) {
-      await until("the refusal of the poll and the events", () => acts.refusals > 1)
-      await server.close()
-      await writeSessionHandoff(handoffFile, NEXT_SESSION)
-      await mod.startServer(NEXT_SESSION)
-    }
-    const heard = () => events.slice(first).filter(({ kind }) => IN_ORDER.has(kind))
-    const awaited: ModEvent[] = [
-      { kind: "session-id", sessionId: STARTED_SESSION },
-      { kind: "turn-start", turnId: "after" },
-    ]
-    if (isTaken) {
-      awaited.push(
-        { kind: "session-end", reason: "clear" },
-        { kind: "session-id", sessionId: NEXT_SESSION },
-      )
-    }
-    await comesWithinAMinute(passes, () => heard().length >= awaited.length)
-    expect({ isGivenUp, heard: heard() }).toEqual({ isGivenUp: true, heard: awaited })
-  },
-)
+] as const)("the events that %s arrive once and in their order", async (_, isTaken) => {
+  useRowGuard(30_000)
+  const mod = await startWatched()
+  const { acts, directory, engine, events, handoffFile, passes, run, server } = mod
+  await run("session.start", { cwd: directory, isInteractive: isTaken })
+  await until("the start of the session", () => server.sessionId() === STARTED_SESSION)
+  const { fetch } = engine.http
+  const awake = Promise.withResolvers<void>()
+  let isAsleep = false
+  engine.http.fetch = async (url, init) => {
+    const isLast = init?.body?.includes("turn-complete") === true
+    if (isLast) isAsleep = true
+    if (isAsleep && url.endsWith(MOD_ROUTE_REQUESTS)) await awake.promise
+    const response = await fetch(url, init)
+    if (isLast) await awake.promise
+    return response
+  }
+  await run("turn.start", { text: "go", turnId: "last" })
+  await run("turn.complete", { ...ANSWERED, turnId: "last" })
+  await until("the last post before the sleep", () => isAsleep)
+  await run("turn.start", { text: "go", turnId: "after" })
+  if (isTaken) {
+    engine.session.id = async () => NEXT_SESSION
+    await run("session.end", { reason: "clear" })
+  }
+  await untilItComes(passes, () => server.sessionId() === undefined)
+  if (isTaken) expect(await postOfAnotherMod(engine, server)).toBe(200)
+  await roundTrips(engine, server.socketPath)
+  const first = events.length
+  awake.resolve()
+  if (isTaken) {
+    await until("the refusal of the poll and the events", () => acts.refusals > 1)
+    await server.close()
+    await writeSessionHandoff(handoffFile, NEXT_SESSION)
+    await mod.startServer(NEXT_SESSION)
+  }
+  const heard = () => events.slice(first).filter(({ kind }) => IN_ORDER.has(kind))
+  const awaited: ModEvent[] = [
+    { kind: "session-id", sessionId: STARTED_SESSION },
+    { kind: "turn-start", turnId: "after" },
+  ]
+  if (isTaken) {
+    awaited.push(
+      { kind: "session-end", reason: "clear" },
+      { kind: "session-id", sessionId: NEXT_SESSION },
+    )
+  }
+  await untilItComes(passes, () => heard().length >= awaited.length)
+  expect(heard()).toEqual(awaited)
+})
 
 const SHOWN = { first: ["to the first"], second: ["to the second"] }
 
@@ -1416,9 +1409,9 @@ test("where the second terminal's mod has the first one's server, each session's
   await first.run("turn.start", { text: "go", turnId: "first" })
   await second.run("turn.start", { text: "go", turnId: "second" })
   sends(own, "to the first")
-  await comesWithinAMinute(first.passes, () => first.submits.length > 0 && other.connected())
+  await untilItComes(first.passes, () => first.submits.length > 0 && other.connected())
   sends(other, "to the second")
-  await comesWithinAMinute(first.passes, () => second.submits.length > 0)
+  await untilItComes(first.passes, () => second.submits.length > 0)
   expect({ first: textsOf(first.submits), second: textsOf(second.submits) }).toEqual(SHOWN)
 })
 
@@ -1433,10 +1426,10 @@ test("where the first terminal's mod has the second one's server, each session's
   await second.run("turn.start", { text: "go", turnId: "second" })
   await until("the /clear at the other server", () => other.sessionId() === NEXT_SESSION)
   sends(other, "to the second")
-  await comesWithinAMinute(first.passes, own.connected)
+  await untilItComes(first.passes, own.connected)
   sends(own, "to the first")
   const isShown = () => first.submits.length > 0 && second.submits.length > 0
-  await comesWithinAMinute(first.passes, isShown)
+  await untilItComes(first.passes, isShown)
   expect({ first: textsOf(first.submits), second: textsOf(second.submits) }).toEqual(SHOWN)
 })
 
@@ -1465,14 +1458,13 @@ test("a mod that loses another terminal's server to the mod of that terminal get
   await second.run("turn.start", { text: "go", turnId: "second" })
   sends(other, WORDS)
   const isShown = () => first.submits.length + second.submits.length > 0
-  await comesWithinAMinute(first.passes, isShown)
-  const isBack = await comesWithinAMinute(first.passes, own.connected)
+  await untilItComes(first.passes, isShown)
+  await untilItComes(first.passes, own.connected)
   model.resolve("a late answer")
   await roundTrips(first.engine, other.socketPath)
   const shown = { first: textsOf(first.submits), second: textsOf(second.submits) }
-  expect({ answer, isBack, shown }).toEqual({
+  expect({ answer, shown }).toEqual({
     answer: "a late answer",
-    isBack: true,
     shown: { first: [], second: [WORDS] },
   })
 })
@@ -1498,8 +1490,8 @@ test("a mod that loses another terminal's server to the mod of that terminal sti
   )
   await until("the request at the second terminal's mod", () => isAsked)
   await first.switches("clear")
-  await comesWithinAMinute(first.passes, () => own.sessionId() === NEXT_SESSION)
-  await comesWithinAMinute(first.passes, other.connected)
+  await untilItComes(first.passes, () => own.sessionId() === NEXT_SESSION)
+  await untilItComes(first.passes, other.connected)
   model.resolve("a late answer")
   await roundTrips(first.engine, own.socketPath)
   expect({ answer, isMoved: own.socketPath === terminals.socketOf(NEXT_SESSION) }).toEqual({
@@ -1522,7 +1514,7 @@ test.each([
     await first.switches("clear")
     await first.run("turn.start", { text: "go", turnId: "first" })
     sends(own, WORDS)
-    await comesWithinAMinute(first.passes, () => first.submits.length > 0)
+    await untilItComes(first.passes, () => first.submits.length > 0)
     expect({ first: textsOf(first.submits), second: textsOf(second.submits) }).toEqual({
       first: [WORDS],
       second: [],
@@ -1540,17 +1532,17 @@ test("a first terminal that sleeps after a /clear finds its own server once it i
   await until("the /clear at the first server", () => server.sessionId() === NEXT_SESSION)
   const wakes = await sleeps(first)
   const named = holdsRequest(second.engine, MOD_ROUTE_EVENTS, older)
-  await comesWithinAMinute(passes, () => other.socketPath === older)
+  await untilItComes(passes, () => other.socketPath === older)
   wakes()
   await roundTrips(engine, older)
   await first.run("turn.start", { text: "go", turnId: "first" })
   await second.run("turn.start", { text: "go", turnId: "second" })
   sends(server, "to the first")
-  await comesWithinAMinute(passes, () => submits.length > 0)
+  await untilItComes(passes, () => submits.length > 0)
   named.goesOn()
-  await comesWithinAMinute(passes, other.connected)
+  await untilItComes(passes, other.connected)
   sends(other, "to the second")
-  await comesWithinAMinute(passes, () => second.submits.length > 0)
+  await untilItComes(passes, () => second.submits.length > 0)
   expect({ first: textsOf(submits), second: textsOf(second.submits) }).toEqual(SHOWN)
 })
 
@@ -1576,7 +1568,7 @@ test.each([
     sends(server, WORDS, NEXT_SESSION)
     await asksToLeave(engine, older)
     await until("the first refusal by the server", () => acts.refusals > 0)
-    await comesWithinAMinute(passes, () => submits.length > 0)
+    await untilItComes(passes, () => submits.length > 0)
     const isMoved = server.socketPath !== older
     expect({ isMoved, shown: textsOf(submits) }).toEqual({ isMoved: true, shown: [WORDS] })
   },
@@ -1594,13 +1586,13 @@ test("a first terminal that goes on to a third one's session, before it knew the
   engine.session.id = async () => STARTED_SESSION
   await writeSessionHandoff(handoffFile, NEXT_SESSION)
   await run("session.end", { reason: "clear" })
-  const isMoved = await comesWithinAMinute(passes, () => server.socketPath !== older)
+  await untilItComes(passes, () => server.socketPath !== older)
   engine.session.id = id
   await switches("resume", ELSEWHERE, { sessionId: NEXT_SESSION })
   await run("turn.start", { text: "go", turnId: "third" })
   sends(server, WORDS)
-  await comesWithinAMinute(passes, () => submits.length > 0)
-  expect({ isMoved, shown: textsOf(submits) }).toEqual({ isMoved: true, shown: [WORDS] })
+  await untilItComes(passes, () => submits.length > 0)
+  expect(textsOf(submits)).toEqual([WORDS])
 })
 
 test("a server whose next socket a third terminal has keeps its own, says so once, shows its mail, and leaves once that socket is free", async () => {
@@ -1620,13 +1612,13 @@ test("a server whose next socket a third terminal has keeps its own, says so onc
   }
   const told = warned.filter((text) => text.includes(`stays at ${older}`)).length
   sends(server, "one")
-  await comesWithinAMinute(passes, () => submits.length > 0)
+  await untilItComes(passes, () => submits.length > 0)
   sends(server, "two")
-  await comesWithinAMinute(passes, () => submits.length > 1)
+  await untilItComes(passes, () => submits.length > 1)
   const shown = textsOf(submits)
   await third.close()
-  const isFree = await comesWithinAMinute(passes, other.connected)
-  expect({ told, shown, isFree }).toEqual({ told: 1, shown: ["one", "two"], isFree: true })
+  await untilItComes(passes, other.connected)
+  expect({ told, shown }).toEqual({ told: 1, shown: ["one", "two"] })
 })
 
 test("a second terminal that closes while its mod has the first one's server leaves that server to the first one's mod, and a message shows there", async () => {
@@ -1637,7 +1629,7 @@ test("a second terminal that closes while its mod has the first one's server lea
   await closes(second)
   await first.run("turn.start", { text: "go", turnId: "first" })
   sends(own, WORDS)
-  await comesWithinAMinute(first.passes, () => first.submits.length > 0)
+  await untilItComes(first.passes, () => first.submits.length > 0)
   expect(textsOf(first.submits)).toEqual([WORDS])
 })
 
@@ -1733,7 +1725,7 @@ test("a first terminal that resumes the older session while the second one has i
   const { engine, passes, run, server, submits, switches } = first
   const next = await second.startServer()
   await switches("clear")
-  expect(await comesWithinAMinute(passes, next.connected)).toBe(true)
+  await untilItComes(passes, next.connected)
   const kept = server.socketPath
   await switches("resume", STARTED_SESSION)
   await run("turn.start", { text: "go", turnId: "back" })
@@ -1741,20 +1733,15 @@ test("a first terminal that resumes the older session while the second one has i
     passes(LOOK_MS)
     await roundTrips(engine, kept)
   }
-  const shows = async (text: string): Promise<boolean> => {
+  const shows = async (text: string): Promise<void> => {
     sends(server, text)
-    return await comesWithinAMinute(passes, () => textsOf(submits).includes(text))
+    await untilItComes(passes, () => textsOf(submits).includes(text))
   }
-  const isShown = await shows("beside the second terminal")
+  await shows("beside the second terminal")
   const told = warned.filter((text) => text.includes(`stays at ${kept}`)).length
   await next.close()
-  const isShownAfter = await shows("alone")
-  expect({ isShown, told, isShownAfter, path: server.socketPath }).toEqual({
-    isShown: true,
-    told: 0,
-    isShownAfter: true,
-    path: kept,
-  })
+  await shows("alone")
+  expect({ told, path: server.socketPath }).toEqual({ told: 0, path: kept })
 })
 
 test("a mod finds its own server again beside a server in the same session that has refused it", async () => {
@@ -1766,17 +1753,16 @@ test("a mod finds its own server again beside a server in the same session that 
   engine.session.id = async () => NEXT_SESSION
   await writeSessionHandoff(handoffFile, NEXT_SESSION)
   await run("session.end", { reason: "clear", sessionId: STARTED_SESSION })
-  expect(await comesWithinAMinute(passes, server.connected)).toBe(true)
+  await untilItComes(passes, server.connected)
   await switches("resume", NEXT_SESSION)
   await until("the resume at the first server", () => first.server.sessionId() === NEXT_SESSION)
   await server.close()
   const again = await startServer(NEXT_SESSION)
-  const isFound = await comesWithinAMinute(passes, again.connected)
-  if (isFound) sends(again, WORDS, NEXT_SESSION)
-  await comesWithinAMinute(passes, () => submits.length > 0)
-  expect({ first: first.server.socketPath, isFound, shown: textsOf(submits) }).toEqual({
+  await untilItComes(passes, again.connected)
+  sends(again, WORDS, NEXT_SESSION)
+  await untilItComes(passes, () => submits.length > 0)
+  expect({ first: first.server.socketPath, shown: textsOf(submits) }).toEqual({
     first: socketOf(STARTED_SESSION),
-    isFound: true,
     shown: [WORDS],
   })
 })
@@ -1798,11 +1784,10 @@ test("a mod back in an older session ends on its own server, though the server o
   await run("turn.start", { text: "go", turnId: "lost" })
   await until("the lost post", isLost)
   await run("turn.start", { text: "go", turnId: "heard" })
-  const isHeard = await comesWithinAMinute(passes, () =>
+  await untilItComes(passes, () =>
     events.some((event) => event.kind === "turn-start" && event.turnId === "heard"),
   )
-  const status = await postOfAnotherMod(engine, another)
-  expect({ isHeard, status }).toEqual({ isHeard: true, status: 200 })
+  expect(await postOfAnotherMod(engine, another)).toBe(200)
 })
 
 test("a server whose mod is gone gives the older session's socket up 10 seconds after it moved", async () => {
@@ -1848,7 +1833,7 @@ test("a mod that a server refused leaves the next server there to another mod at
   await minuteWithoutServer()
   const another = await anotherServer(STARTED_SESSION)
   await anotherModPolls(engine, another)
-  expect(await comesWithinAMinute(passes, () => acts.refusals > 0)).toBe(true)
+  await untilItComes(passes, () => acts.refusals > 0)
   await another.close()
   const next = await anotherServer(STARTED_SESSION)
   const { looks } = acts
@@ -2165,12 +2150,13 @@ test("a message is handed back only while its session is the one that Claude Cod
   let reads = 0
   let arrives: { readonly id: string; readonly atRead: number } | undefined
   let file = ""
+  const handoffs: Promise<void>[] = []
   const { directory, events, handoffFile, run, server, submits } = await startMod({
     sessionId: () => {
       reads += 1
       if (arrives !== undefined && reads >= arrives.atRead && session !== arrives.id) {
         session = arrives.id
-        void writeSessionHandoff(file, session)
+        handoffs.push(writeSessionHandoff(file, session))
       }
       return session
     },
@@ -2201,6 +2187,7 @@ test("a message is handed back only while its session is the one that Claude Cod
   expect(submits).toEqual([])
   await leaveFor(STARTED_SESSION)
   expect(await send(STARTED_SESSION)).toBe("written")
+  await Promise.all(handoffs)
 })
 
 async function goesOnLate(
@@ -2243,7 +2230,7 @@ test.each([
     await until("the session before at the server", () => server.sessionId() === left)
     await goesOnLate(mod, reason, [left, next], lateMs)
     sends(server, WORDS, next)
-    await comesWithinAMinute(passes, () => submits.length > 0 && server.sessionId() === next)
+    await untilItComes(passes, () => submits.length > 0 && server.sessionId() === next)
     expect({ session: server.sessionId(), shown: textsOf(submits) }).toEqual({
       session: next,
       shown: [WORDS],
@@ -2289,7 +2276,7 @@ test("a message for the session that a /resume opens again shows, where the mod 
   await run("session.end", { reason: "resume", sessionId: NEXT_SESSION })
   open = NEXT_SESSION
   sends(server, WORDS, NEXT_SESSION)
-  await comesWithinAMinute(passes, () => submits.length > 0 && server.sessionId() === NEXT_SESSION)
+  await untilItComes(passes, () => submits.length > 0 && server.sessionId() === NEXT_SESSION)
   expect({ session: server.sessionId(), shown: textsOf(submits) }).toEqual({
     session: NEXT_SESSION,
     shown: [WORDS],
@@ -2331,7 +2318,7 @@ test.each([
       )
     const first = comes()
     await until("the first copy at the mod", () => isTaken)
-    await comesWithinAMinute(passes, () => server.sessionId() === STARTED_SESSION)
+    await untilItComes(passes, () => server.sessionId() === STARTED_SESSION)
     await until("the line of the first copy", () => appends + submits.length > 0)
     const second = comes()
     await roundTrips(engine, server.socketPath)
@@ -2371,7 +2358,7 @@ test("a card that a session has from an earlier visit is not written again where
   const again = comes().finally(() => {
     isAnswered = true
   })
-  await comesWithinAMinute(passes, () => isAnswered)
+  await untilItComes(passes, () => isAnswered)
   expect({ again: await again, appends }).toEqual({
     again: { as: "row", uuid: "row-1" },
     appends: 1,
@@ -2438,6 +2425,6 @@ test("a mod whose session changes twice before it could read the first new id en
   await run("session.end", { reason: "clear", sessionId: NEXT_SESSION })
   await until("a question for the id", () => isAsked)
   open = last
-  await comesWithinAMinute(passes, () => server.sessionId() === last)
+  await untilItComes(passes, () => server.sessionId() === last)
   expect(server.sessionId()).toBe(last)
 })

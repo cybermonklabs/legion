@@ -24,6 +24,8 @@ type Querier interface {
 
 var ErrCorruptVersion = errors.New("corrupt stored document version")
 
+var ErrLostVersion = errors.New("stored document version holds neither text nor a file")
+
 var ErrInvalidSchemaVersion = errors.New("document version schema_version must be at least 1")
 
 func CheckSchemaVersion(schemaVersion int) error {
@@ -100,10 +102,7 @@ func readVersionTableWrites(ctx context.Context, tx pgx.Tx) (versionTableWrites,
 	return versionTableWrites{forms, versions}, nil
 }
 
-type Form struct {
-	schema        formSchema
-	taskRunStarts bool
-}
+type Form struct{ schema formSchema }
 
 type formSchema uint8
 
@@ -113,9 +112,9 @@ const (
 	headSchema
 )
 
-var errUnsetForm = errors.New("versions: the zero Form names no schema. Use HeadForm, BaseForm or the Form ReadForm answers")
+var errUnsetForm = errors.New("versions: the zero Form names no schema. Use HeadForm or BaseForm")
 
-var HeadForm = Form{schema: headSchema, taskRunStarts: true}
+var HeadForm = Form{schema: headSchema}
 
 var BaseForm = Form{schema: baseSchema}
 
@@ -130,29 +129,6 @@ func (f Form) head() bool {
 }
 
 func (f Form) HasTextForm() bool { return f.head() }
-
-func ReadForm(ctx context.Context, q Querier) (Form, error) {
-	var has, taskRunStarts bool
-	err := q.QueryRow(ctx, `
-		select exists (
-			select 1
-			  from pg_class
-			 where oid = to_regclass($1)
-			   and relkind in ('r', 'p')
-		), exists (
-			select 1
-			  from pg_attribute
-			 where attrelid = to_regclass($1)
-			   and attname = 'task_run_starts' and attnum > 0 and not attisdropped
-		)`, "artifact_version_forms").Scan(&has, &taskRunStarts)
-	if err != nil {
-		return Form{}, fmt.Errorf("read artifact_version_forms from catalog: %w", err)
-	}
-	if has {
-		return Form{schema: headSchema, taskRunStarts: taskRunStarts}, nil
-	}
-	return BaseForm, nil
-}
 
 func colPrefix(alias string) string {
 	if alias == "" {
@@ -205,6 +181,13 @@ func IsWhole(alias string) string {
 
 func SchemaVersionOf(alias string) string {
 	return "(select version_form.schema_version " + formRowOf(alias) + ")"
+}
+
+// SchemaDigestOf reads the digest of the block schema under which a stored version's text was made.
+// It is empty for a version that a release before the column stored, for a copied version, and for
+// one that has no render stamp.
+func SchemaDigestOf(alias string) string {
+	return "coalesce((select version_form.schema_digest " + formRowOf(alias) + "), '')"
 }
 
 func (f Form) TextOf(alias string) string {
@@ -317,10 +300,22 @@ func wrapReadError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if sqlstate.Read(err).Is(pgerrcode.DataCorrupted) {
+	if sqlstate.Read(err).Is(pgerrcode.DataCorrupted, pgerrcode.CharacterNotInRepertoire) {
 		return fmt.Errorf("%w: %w", ErrCorruptVersion, err)
 	}
 	return err
+}
+
+// IsLost is whether a version that has no text is no file either. IsFile alone does not tell the two apart.
+func IsLost(alias string) string {
+	p := colPrefix(alias)
+	return IsFile(alias) + " and " + p + "content is null and " + p + "sha256 is null"
+}
+
+func Lost(ctx context.Context, q Querier, artifactID string, number int) (lost bool, err error) {
+	err = q.QueryRow(ctx, `select `+IsLost("v")+` from artifact_versions v where v.artifact_id = $1::uuid and v.number = $2`,
+		artifactID, number).Scan(&lost)
+	return lost, wrapReadError(err)
 }
 
 func Text(ctx context.Context, q Querier, artifactID string, number int) (Stored, error) {
@@ -394,6 +389,14 @@ func (f Form) Texts(ctx context.Context, q Querier, artifactID string, numbers [
 	return out, nil
 }
 
+// NewestNumber answers the highest version number of a document, and 0 where it has no version.
+func NewestNumber(ctx context.Context, q Querier, artifactID string) (number int, err error) {
+	if err = q.QueryRow(ctx, `select coalesce(max(number), 0) from artifact_versions where artifact_id = $1::uuid`, artifactID).Scan(&number); err != nil {
+		return 0, fmt.Errorf("read the newest version of document %s: %w", artifactID, err)
+	}
+	return number, nil
+}
+
 func Newest(ctx context.Context, q Querier, artifactID string) (metadata Metadata, stored Stored, docUpdateVersion int64, err error) {
 	var size *int
 	metadata, stored, err = scanVersion(q.QueryRow(ctx, `
@@ -427,30 +430,27 @@ type InsertParams struct {
 	With          string
 	Columns       string
 	Values        string
-	From          string
-	Returning     string
 	Args          []any
 	Markdown      string
 	SchemaVersion int
+	SchemaDigest  string
 	TaskRunStarts map[string]int
 }
 
-const (
-	insertedVersion     = "inserted_version"
-	insertedVersionForm = "inserted_version_form"
-)
+const insertedVersion = "inserted_version"
 
 func Insert(p InsertParams) (string, []any, error) {
 	if err := CheckSchemaVersion(p.SchemaVersion); err != nil {
 		return "", nil, err
 	}
-	args := slices.Concat(p.Args, []any{p.Markdown, p.SchemaVersion, nil})
+	args := slices.Concat(p.Args, []any{p.Markdown, p.SchemaVersion, nil, p.SchemaDigest})
 	if p.TaskRunStarts != nil {
-		args[len(args)-1] = p.TaskRunStarts
+		args[len(args)-2] = p.TaskRunStarts
 	}
 	markdown := ", $" + strconv.Itoa(len(p.Args)+1)
 	schemaVersion := "$" + strconv.Itoa(len(p.Args)+2)
 	taskRunStarts := "$" + strconv.Itoa(len(p.Args)+3)
+	schemaDigest := "$" + strconv.Itoa(len(p.Args)+4)
 
 	var statement strings.Builder
 	if p.With != "" {
@@ -461,30 +461,11 @@ func Insert(p InsertParams) (string, []any, error) {
 	}
 	statement.WriteString(insertedVersion + " as (\ninsert into artifact_versions (")
 	statement.WriteString(p.Columns)
-	statement.WriteString(", markdown)\n")
-	if p.From == "" {
-		statement.WriteString("values (")
-		statement.WriteString(p.Values)
-		statement.WriteString(markdown)
-		statement.WriteString(")")
-	} else {
-		statement.WriteString("select ")
-		statement.WriteString(p.Values)
-		statement.WriteString(markdown)
-		statement.WriteString(" from ")
-		statement.WriteString(p.From)
-	}
-	form := "insert into public.artifact_version_forms (version_id, schema_version, task_run_starts)\nselect id, " +
-		schemaVersion + ", " + taskRunStarts + "::jsonb from " + insertedVersion
-	if p.Returning == "" {
-		statement.WriteString("\nreturning id\n)\n")
-		statement.WriteString(form)
-		return statement.String(), args, nil
-	}
-	statement.WriteString("\nreturning *\n), " + insertedVersionForm + " as (\n")
-	statement.WriteString(form)
-	statement.WriteString("\n)\nselect ")
-	statement.WriteString(p.Returning)
-	statement.WriteString(" from " + insertedVersion)
+	statement.WriteString(", markdown)\nvalues (")
+	statement.WriteString(p.Values)
+	statement.WriteString(markdown)
+	statement.WriteString(")\nreturning id\n)\n")
+	statement.WriteString("insert into public.artifact_version_forms (version_id, schema_version, task_run_starts, schema_digest)\nselect id, " +
+		schemaVersion + ", " + taskRunStarts + "::jsonb, " + schemaDigest + " from " + insertedVersion)
 	return statement.String(), args, nil
 }

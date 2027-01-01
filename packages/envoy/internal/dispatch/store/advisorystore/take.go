@@ -3,6 +3,7 @@ package advisorystore
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,11 +49,13 @@ type Querier interface {
 // that needs the text, such as a tracked batch or a test's wait in pg_stat_activity, reads the
 // statement the take sends from the take (SQL), and an embed reads the row's statement (Fragment).
 type Take struct {
+	takeSpelling
 	row           *Row
 	statement     Statement
 	args          []any
 	key           string
 	keys          []string
+	modes         []Mode
 	owners        bool
 	firstRefused  bool
 	answersGrants bool
@@ -66,6 +69,53 @@ func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
 		}
 	}
 	panic("advisorystore: unsupported take of " + row.Name)
+}
+
+// TakeOf is the take of row's statement of mode and scope for the row's key inputs, given in the
+// order of its key form's parts: for a taker outside the registry, such as storetest, and for the
+// registry's own constructors whose statements bind their key inputs alone. It builds the key from
+// the key form. It panics where the row lists no statement of that mode and scope, where inputs
+// are not one for each input part of the key form, where a part folds its input in Postgres, and
+// where the statement binds anything but those inputs.
+func TakeOf(row *Row, mode Mode, scope Scope, inputs ...string) Take {
+	t := take(row, mode, scope, strings.Join(inputs, ":"))
+	parts := []KeyPart{row.Key.First, row.Key.Second}
+	for _, part := range parts {
+		if part.Transform != 0 {
+			panic("advisorystore: a take of " + row.Name + " folds its input in Postgres; build it by its own constructor")
+		}
+		switch part.Form {
+		case HashInput, ExtendedHashInput:
+			if len(t.args) == len(inputs) {
+				panic("advisorystore: a take of " + row.Name + " has more input parts than inputs")
+			}
+			t.args = append(t.args, inputs[len(t.args)])
+		case InputNumber:
+			if len(t.args) == len(inputs) {
+				panic("advisorystore: a take of " + row.Name + " has more input parts than inputs")
+			}
+			number, err := strconv.ParseInt(inputs[len(t.args)], 10, 64)
+			if err != nil {
+				panic("advisorystore: a take of " + row.Name + " has a number input that is no number: " + inputs[len(t.args)])
+			}
+			t.args = append(t.args, number)
+		}
+	}
+	if len(t.args) != len(inputs) || placeholders(t.statement.sql) != len(inputs) {
+		panic("advisorystore: a take of " + row.Name + " binds other arguments than its key inputs; build it by its own constructor")
+	}
+	return t
+}
+
+var placeholder = regexp.MustCompile(`\$([0-9]+)`)
+
+func placeholders(sql string) int {
+	highest := 0
+	for _, match := range placeholder.FindAllStringSubmatch(sql, -1) {
+		n, _ := strconv.Atoi(match[1])
+		highest = max(highest, n)
+	}
+	return highest
 }
 
 // Embed times a statement that uses the take's statement (Fragment) as a fragment. Bind the full
@@ -123,16 +173,6 @@ func timedStatement(sql string) string {
 	return `select clock_timestamp(), * from (` + sql + ` offset 0) as taken`
 }
 
-func OwnerLocks(mode Mode, keys []string) Take {
-	t := take(&OwnerIssue, mode, Transaction, "", OwnerLockNamespace, keys)
-	t.keys, t.owners = keys, true
-	return t
-}
-
-func OwnerWrite(key string) Take {
-	return Take{row: ownerOf(key), key: key, statement: Statement{Exclusive, Transaction, ownerWriteLock}, args: []any{OwnerLockNamespace, key}}
-}
-
 func ownerOf(key string) *Row {
 	kind, _, _ := strings.Cut(key, ":")
 	switch kind {
@@ -157,33 +197,15 @@ func LockSessionOwners(logins []string) Take {
 }
 
 func LockSessionOwnerShared(login string) Take {
-	return take(&SessionOwner, Shared, Transaction, login, login)
+	return TakeOf(&SessionOwner, Shared, Transaction, login)
 }
 
 func LockSessionTie(session string) Take {
-	return take(&SessionTie, Exclusive, Transaction, session, session)
-}
-
-func LockMachineLoginApprovals(email string, mode Mode) Take {
-	return take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
+	return TakeOf(&SessionTie, Exclusive, Transaction, session)
 }
 
 func LockAccessGroupName(name string) Take {
-	return take(&AccessGroupName, Exclusive, Transaction, name, name)
-}
-
-func LockSlackChannels() Take { return take(&SlackChannels, Exclusive, Transaction, "") }
-
-func LockGroupOwner(owner string) Take {
-	return take(&GroupOwner, Exclusive, Transaction, owner, owner)
-}
-
-func LockAgentArtifacts(session string) Take {
-	return take(&AgentArtifacts, Exclusive, Transaction, session, session)
-}
-
-func LockProjectIssueDependencies(project string) Take {
-	return take(&ProjectIssueDependencies, Exclusive, Transaction, project, project)
+	return TakeOf(&AccessGroupName, Exclusive, Transaction, name)
 }
 
 func LockDeploymentIssueDependencies(mode Mode) Take {
@@ -197,7 +219,7 @@ func LockDependencyTree(root string, mode Mode) Take {
 }
 
 func LockIssueRank(project string) Take {
-	return take(&IssueRank, Exclusive, Transaction, project, project)
+	return TakeOf(&IssueRank, Exclusive, Transaction, project)
 }
 
 // TryIssueRanks tries the issue rank key of each of projects once, in ascending key order, and
@@ -216,38 +238,9 @@ func TryIssueRanks(projects []string) Take {
 	return t
 }
 
-func LockSpecTerms(root string) Take { return take(&SpecTerms, Exclusive, Transaction, root, root) }
-
 // LockLensKind takes the lock of lens kind id, as the catalogue's add does before it reads
 // whether it holds that id (graphstore.AddLensKind).
-func LockLensKind(id string) Take { return take(&LensKind, Exclusive, Transaction, id, id) }
-
-func LockPersonMarks(login string, mode Mode) Take {
-	return take(&PersonMarks, mode, Transaction, login, PersonMarksNamespace, login)
-}
-
-func LockTestHook(conn *pgx.Conn) Take {
-	return take(&TestHook, Tried, Session, "", TestHookNamespace, int32(conn.PgConn().PID()))
-}
-
-// LockStoretestTemplateBuild takes the build lock of class, a storetest template scheme's, on a
-// connection to the server's postgres database.
-func LockStoretestTemplateBuild(class string) Take {
-	return take(&StoretestTemplateBuild, Exclusive, Session, class, class)
-}
-
-// LockStoretestTemplateHold takes the hold key of template under class, shared (a test process's
-// hold) or tried (a sweep's), on a connection to the server's postgres database.
-func LockStoretestTemplateHold(class, template string, mode Mode) Take {
-	return take(&StoretestTemplateHold, mode, Session, class+":"+template, class, template)
-}
-
-// LockStoretestRun takes the key of a storetest run, key being the run's 64 bits (storetest's
-// runKey), tried, on a connection to the server's postgres database: by the binary that claims the
-// run, on its owner connection, and by a sweep before it drops the run's databases.
-func LockStoretestRun(key int64) Take {
-	return take(&StoretestRun, Tried, Session, strconv.FormatInt(key, 10), key)
-}
+func LockLensKind(id string) Take { return TakeOf(&LensKind, Exclusive, Transaction, id) }
 
 func LockDashboardAssets(mode Mode) Take {
 	return take(&DashboardAssets, mode, Transaction, "", DashboardAssetsName)
@@ -263,20 +256,10 @@ func LockDeployProgram(repo, program string, mode Mode) Take {
 // write, before its program's lock (LockDeployProgram), and exclusive for a close whose check of
 // the live deploy names no program.
 func LockDeployProgramSet(repo string, mode Mode) Take {
-	return take(&DeployProgramSet, mode, Transaction, repo, repo)
-}
-
-func LockDeliverySessionGroups() Take {
-	return take(&DeliverySessionGroups, Exclusive, Transaction, "")
+	return TakeOf(&DeployProgramSet, mode, Transaction, repo)
 }
 
 func LockDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Exclusive, Transaction, "") }
-
-// TryDeliveryChangeLog is the try of the change log's key as an SQL expression, which the statement
-// that moves the waiting changes reads through Fragment (delivery.ChangeMover). That statement
-// tries the key only while a change waits, and its answer does not say whether it tried, so the
-// registry does not time it.
-func TryDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Tried, Transaction, "") }
 
 // DeliveryChangeLogCall is a call of delivery_change_log, which takes the change log's lock in SQL,
 // untimed, and logs one delivery change. Each argument is an SQL expression for the function's
@@ -288,20 +271,6 @@ func DeliveryChangeLogCall(kind, runKind, repo, ref, before, after string) strin
 
 func LockLegionObservations() Take {
 	return take(&LegionObservations, Exclusive, Transaction, "", ObservationsLockKey)
-}
-
-func LockSearchItems() Take { return take(&SearchItems, Exclusive, Transaction, "") }
-
-func LockSearchIndexBuild() Take {
-	return take(&SearchIndexBuild, Tried, Session, "", SearchIndexLockKey)
-}
-
-func LockIndexRetirement() Take {
-	return take(&IndexRetirement, Tried, Session, "", IndexRetirementKey)
-}
-
-func LockOwedIndexBuild() Take {
-	return take(&OwedIndexBuild, Tried, Session, "", OwedIndexLockKey)
 }
 
 func LockProjectCopies(project string) Take {
@@ -316,20 +285,8 @@ func TryProjectCopies(project string) Take {
 	return take(&ProjectCopies, Tried, Transaction, project, ProjectCopiesNamespace, project)
 }
 
-func LockDecisionStep(mode Mode) Take {
-	return take(&DecisionStep, mode, Session, "", DecisionStepKey)
-}
-
-func LockDecisionRestore(mode Mode) Take {
-	return take(&DecisionRestore, mode, Session, "", DecisionRestoreKey)
-}
-
-func LockProjectArtifacts(project string) Take {
-	return take(&ProjectArtifacts, Exclusive, Transaction, project, project)
-}
-
 func LockDocumentRoom(room string, mode Mode, scope Scope) Take {
-	return take(&DocumentRoom, mode, scope, room, room)
+	return TakeOf(&DocumentRoom, mode, scope, room)
 }
 
 func LockDutyLease(lease string) Take {
@@ -359,30 +316,6 @@ func TryBuildAnnounceSession() Take {
 	return take(&BuildAnnounce, Tried, Session, "", BuildAnnounceKey)
 }
 
-func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
-
-func LockWorkflowTaskAttemptKeysFill() Take {
-	return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
-}
-
-func LockClickHouseMigration() Take {
-	return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
-}
-
-func LockDeferredIndexBuild() Take {
-	return take(&DeferredIndexBuild, Tried, Session, "", DeferredIndexKey)
-}
-
-func LockMigrationRun() Take {
-	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
-}
-
-// LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
-// write does before it reads the head's row.
-func LockPullRequestLinkRead(repo string, number int) Take {
-	return take(&PullRequestLinkRead, Exclusive, Transaction, linkReadIdentity(repo, int64(number)), repo, number)
-}
-
 func linkReadIdentity(repo string, number int64) string {
 	return strings.ToLower(repo) + "#" + strconv.FormatInt(number, 10)
 }
@@ -406,8 +339,8 @@ func LockPullRequestLinkReads(repo string, numbers []int64) Take {
 }
 
 // LockPullRequestLinkReadPairs takes the link-read locks of the pull requests numbers[i] of
-// repos[i] in one statement, each key once and in the order of the keys, as the walk of stored
-// merged pull requests does before it locks their head rows.
+// repos[i] in one statement, each key once and in the order of the keys, as a plan that binds its
+// tasks to pull requests does before it reads them.
 func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
 	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[2], args: []any{repos, numbers}}
 	t.keys = make([]string, 0, len(numbers))
@@ -418,123 +351,32 @@ func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
 	return t
 }
 
-// LockRepositoryDefaultBranch takes the default-branch lock of repo exclusive, as a write of the
-// repository's default branch does before it records the branch.
-func LockRepositoryDefaultBranch(repo string) Take {
-	return take(&RepositoryDefaultBranch, Exclusive, Transaction, strings.ToLower(repo), repo)
-}
-
-// LockRepositoryHeadWrites takes the default-branch lock of each of repos shared, in one
-// statement that takes each repository's key once, its name in lower case, as a pull request's
-// head write does for its repository and the walk of stored merged pull requests does for the
-// repositories it writes, before their link-read locks.
-func LockRepositoryHeadWrites(repos []string) Take {
-	t := take(&RepositoryDefaultBranch, Shared, Transaction, "", repos)
-	t.keys = make([]string, 0, len(repos))
-	for _, repo := range repos {
-		t.keys = append(t.keys, strings.ToLower(repo))
-	}
-	t.keys = distinctKeys(t.keys)
-	return t
-}
-
-// LockPriorityMembers takes the lock every writer of priority_members and issue_resolved takes
-// before it reads a source row, through the function that spells its key.
-func LockPriorityMembers() Take { return take(&PriorityMembers, Exclusive, Transaction, "") }
-
 // LockMergeWindowPostBudget takes the lock of installation's rolling post budget.
 func LockMergeWindowPostBudget(installation string) Take {
 	return take(&MergeWindowPostBudget, Exclusive, Transaction, installation, MergeWindowPostBudgetNamespace, installation)
 }
 
-// LockGitHubGraphQLSlot takes installation's key of the GraphQL lane bulk names, for the session
-// of that lane's connection it is taken on.
-func LockGitHubGraphQLSlot(installation int64, bulk bool) Take {
-	return take(&GitHubGraphQLSlot, Exclusive, Session, strconv.FormatInt(installation, 10)+":"+strconv.FormatBool(bulk), installation, bulk)
-}
-
 // LockGoingAgent takes the lock of instance's working command-bar runs.
 func LockGoingAgent(instance string) Take {
-	return take(&GoingAgent, Exclusive, Transaction, instance, instance)
+	return TakeOf(&GoingAgent, Exclusive, Transaction, instance)
 }
 
 // LockGoingRuns takes the lock of login's command-bar runs.
 func LockGoingRuns(login string) Take {
-	return take(&GoingRuns, Exclusive, Transaction, login, login)
+	return TakeOf(&GoingRuns, Exclusive, Transaction, login)
 }
 
 // TryGoingRuns tries the lock of login's command-bar runs.
 func TryGoingRuns(login string) Take {
-	return take(&GoingRuns, Tried, Transaction, login, login)
-}
-
-// LockGoingPlanWrites takes the lock of run's reviewed command calls and reversals.
-func LockGoingPlanWrites(run string) Take {
-	return take(&GoingPlanWrites, Exclusive, Transaction, run, run)
-}
-
-// LockExternalLink takes the link lock of one GitHub issue, named by link: its repository in
-// lower case, then '#' and its number.
-func LockExternalLink(link string) Take {
-	return take(&ExternalLink, Exclusive, Transaction, link, link)
-}
-
-// LockProvenSessions takes the lock of project's proven-sessions setting in mode, exclusive for a
-// write of the setting and shared for a write that reads it.
-func LockProvenSessions(project string, mode Mode) Take {
-	return take(&ProvenSessions, mode, Transaction, project, project)
+	return TakeOf(&GoingRuns, Tried, Transaction, login)
 }
 
 // TryEventIDsRaise tries the lock of the event id raise until the transaction it is sent in ends.
 func TryEventIDsRaise() Take { return take(&EventIDsRaise, Tried, Transaction, "") }
 
-// LockMeaningVectorIndexBuild tries the session key of the meaning vector index build.
-func LockMeaningVectorIndexBuild() Take {
-	return take(&MeaningVectorIndexBuild, Tried, Session, "", MeaningVectorsIndexLockKey)
-}
-
-// TryMeaningVectorPartition tries the key of a step that moves a project's vectors into or out of
-// its meaning vector partition, for its transaction.
-func TryMeaningVectorPartition() Take {
-	return take(&MeaningVectorPartition, Tried, Transaction, "", MeaningVectorsPartitionKey)
-}
-
-// LockTextTreePartition takes the display tree partition key for its transaction, waiting, as an
-// ensure of a version's partition does before it reads the partitions.
-func LockTextTreePartition() Take {
-	return take(&TextTreePartition, Exclusive, Transaction, "", TextTreePartitionLockKey)
-}
-
-// TryTextTreePartition tries the display tree partition key for its session, as a repair of a
-// detach-pending partition does, on a connection it keeps until the key's unlock (Unlock).
-func TryTextTreePartition() Take {
-	return take(&TextTreePartition, Tried, Session, "", TextTreePartitionLockKey)
-}
-
-// FillMeaningVectorsBatch calls meaning_vectors_fill_batch(limit), which tries the owner key of
-// each owner of its batch in SQL, untimed, and answers how many copies it wrote and whether the
-// fill is done or paused.
-func FillMeaningVectorsBatch(ctx context.Context, q RowQuerier, limit int) (written int64, done, paused bool, err error) {
-	err = q.QueryRow(ctx, meaningVectorsFillBatchSQL, limit).Scan(&written, &done, &paused)
-	return written, done, paused, err
-}
-
-// LockGitHubSnippetCache takes the lock of the snippet cache's publication and prune.
-func LockGitHubSnippetCache() Take { return take(&GitHubSnippetCache, Exclusive, Transaction, "") }
-
 // LockMergeBotStagingStart takes the lock of the start of repo's merge bot staging.
 func LockMergeBotStagingStart(repo string) Take {
-	return take(&MergeBotStagingStart, Exclusive, Transaction, repo, repo)
-}
-
-// LockCIMergedHead takes the lock of the CI runs kept of repo's merged head at sha.
-func LockCIMergedHead(repo, sha string) Take {
-	return take(&CIMergedHead, Exclusive, Transaction, strings.ToLower(repo)+":"+sha, repo, sha)
-}
-
-// LockSessionMoves takes the lock of the moves of session, a session id.
-func LockSessionMoves(session string) Take {
-	return take(&SessionMoves, Exclusive, Transaction, session, session)
+	return TakeOf(&MergeBotStagingStart, Exclusive, Transaction, repo)
 }
 
 // LockCILaneControls takes the lock of the CI lane's controls.
@@ -545,18 +387,26 @@ func LockCILaneControls() Take {
 // LockCILoss takes the lock of one receipt debt, receipt being its copy stream, its stream epoch
 // and the receipted object's key, joined by colons.
 func LockCILoss(receipt string) Take {
-	return take(&CILoss, Exclusive, Transaction, receipt, receipt)
+	return TakeOf(&CILoss, Exclusive, Transaction, receipt)
+}
+
+// LockCILosses takes the locks of receipts in one statement, each key once and in the order of the
+// keys.
+func LockCILosses(receipts []string) Take {
+	return Take{row: &CILoss, statement: CILoss.Statements[1], args: []any{receipts},
+		keys: distinctKeys(append([]string{}, receipts...))}
+}
+
+// TryCILosses tries the lock of each of receipts once. Its rows name the receipts whose key it was
+// granted, one for each place of receipts. Read them through Query; it goes out alone, never in a
+// batch.
+func TryCILosses(receipts []string) Take {
+	return answeringGrants(&CILoss, CILoss.Statements[2], receipts)
 }
 
 // LockMergeWindowBase takes the lock of repo's merge-window base.
 func LockMergeWindowBase(repo string) Take {
-	return take(&MergeWindowBase, Exclusive, Transaction, repo, repo)
-}
-
-// LockMergeWindowReadinessPolicy takes the lock of repo's GitHub readiness policy in mode,
-// exclusive for a policy write and shared for a readiness write.
-func LockMergeWindowReadinessPolicy(repo string, mode Mode) Take {
-	return take(&MergeWindowReadinessPolicy, mode, Transaction, repo, repo)
+	return TakeOf(&MergeWindowBase, Exclusive, Transaction, repo)
 }
 
 // LockMergeWindowReadinessCheck takes the lock of the recorded GitHub readiness check runs of
@@ -588,12 +438,16 @@ func TryBacklinkCountsExpansion() Take {
 // it was granted, and read the select through Query: it goes out alone, never in a batch. The
 // registry times, holds and records only the keys of the asks the select answers, and a select
 // that answers no row observes no wait.
-func TryBacklinkCountsMarkedAsks() Take { return answeringGrants(BacklinkCountsAsk.Statements[0]) }
+func TryBacklinkCountsMarkedAsks() Take {
+	return answeringGrants(&BacklinkCountsAsk, BacklinkCountsAsk.Statements[0])
+}
 
-func TryBacklinkCountsAsksToFill() Take { return answeringGrants(BacklinkCountsAsk.Statements[1]) }
+func TryBacklinkCountsAsksToFill() Take {
+	return answeringGrants(&BacklinkCountsAsk, BacklinkCountsAsk.Statements[1])
+}
 
-func answeringGrants(statement Statement) Take {
-	return Take{row: &BacklinkCountsAsk, statement: statement, keys: []string{}, answersGrants: true}
+func answeringGrants(row *Row, statement Statement, args ...any) Take {
+	return Take{row: row, statement: statement, args: args, keys: []string{}, answersGrants: true}
 }
 
 // Exec runs the take. One that waits goes out in a batch of its own, between the statements

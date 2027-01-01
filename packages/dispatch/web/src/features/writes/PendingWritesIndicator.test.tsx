@@ -15,17 +15,26 @@ import {
 } from "../../__tests__/kept-sends-harness";
 import { watchMoves } from "../../__tests__/laid-out-rows";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import { keptWriteOf } from "../../__tests__/reloaded-write";
 import { answerSends } from "../../__tests__/send-answers";
 import { sentRequest } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, type WriteBounds, type WriteMethod } from "../../api/client";
+import {
+  ApiError,
+  api,
+  askHandOnRequest,
+  claimReleaseRequest,
+  type WriteBounds,
+  type WriteMethod,
+} from "../../api/client";
 import { composerSend, heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
+import { writesOf } from "./useWrites";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
-import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
+import { defineWriteKind, plainWrite, type Writes } from "./write-store";
 import { expiredRetryNote, sameKeyRetryNote } from "./write-words";
 
 pressEachControlAtItsOwnPlace();
@@ -1307,6 +1316,69 @@ test("a stopped write that goes under its key says its Retry asks again under th
     realClock();
   }
 });
+
+test.each([
+  {
+    label: "Ask handed to bob",
+    made: "made",
+    request: askHandOnRequest("ask-1", "bob"),
+    unsure: "Not confirmed: Ask handed to bob — it may have been made.",
+  },
+  {
+    label: "Claim on CORE-1 released",
+    made: "saved",
+    request: claimReleaseRequest("CORE-1"),
+    unsure: "Not confirmed: Claim on CORE-1 released — it may have been saved.",
+  },
+])(
+  "a stopped $label does not say that a Retry makes no difference, now or after a reload",
+  async ({ label, made, request, unsure }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const first = mountIndicator();
+    const said = () =>
+      within(screen.getByTestId("pending-writes")).getByText(/^Not confirmed/).textContent;
+    let unmount = first.unmount;
+    try {
+      act(() => {
+        void writesOf(first.client)
+          .run({
+            detail: null,
+            kind: plainWrite,
+            label,
+            made,
+            method: request.method,
+            presentation: "indicator",
+            write: (bounds) => {
+              bounds.sent?.(request);
+              return Promise.reject(refusal);
+            },
+          })
+          .catch(() => undefined);
+      });
+      await settle();
+      await jump(SEND_DEADLINE_MS);
+      await user.click(screen.getByRole("button", { name: "Stop trying" }));
+      await jump(30 * 60_000);
+      expect(said()).toBe(unsure);
+      expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+
+      const key = writesOf(first.client).rows()[0]?.key ?? "";
+      const kept = keptWriteOf(key);
+      first.unmount();
+      const second = mountIndicator();
+      unmount = second.unmount;
+      window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
+      act(() => writesOf(second.client).resume("alice"));
+      await settle();
+      expect(said()).toBe(unsure);
+    } finally {
+      unmount();
+      realClock();
+      window.sessionStorage.clear();
+    }
+  }
+);
 
 test("a stopped PUT that went under its key says how long its Retry is the same change, and what to check after that", async () => {
   const path = "/api/v2/members/member%40example.com";

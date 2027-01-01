@@ -95,12 +95,18 @@ interface RouteV2 extends Route {
   cross_project: boolean;
 }
 
-interface RouteDeclaration {
+const DECLARATIONS = [
+  "no_request_key",
+  "caller_introspection",
+  "answers_as_of",
+  "releases_refusals",
+] as const;
+
+type Declaration = (typeof DECLARATIONS)[number];
+
+interface RouteDeclaration extends Record<Declaration, boolean> {
   method: string;
   path: string;
-  no_request_key: boolean;
-  caller_introspection: boolean;
-  answers_as_of: boolean;
 }
 
 function checkCaller(route: Record<string, unknown>, scopes: unknown): void {
@@ -178,7 +184,7 @@ function readRoutesV2(): RouteV2[] {
 function readRouteDeclarations(): RouteDeclaration[] {
   return readTable("envoy-dispatch", ["route-declarations"], "routes", ["method", "path"]).map(
     (route) => {
-      for (const field of ["no_request_key", "caller_introspection", "answers_as_of"]) {
+      for (const field of DECLARATIONS) {
         if (typeof route[field] !== "boolean") {
           throw new Error(
             `route ${route.method} ${route.path} has a ${field} that is not true or false`
@@ -195,10 +201,7 @@ function codeList(names: readonly string[]): string {
   return spans.length === 1 ? spans[0] : `${spans.slice(0, -1).join(", ")} and ${spans.at(-1)}`;
 }
 
-function declaring(
-  routes: readonly RouteDeclaration[],
-  declaration: "no_request_key" | "caller_introspection" | "answers_as_of"
-): string {
+function declaring(routes: readonly RouteDeclaration[], declaration: Declaration): string {
   const names = routes
     .filter((route) => route[declaration])
     .map((route) => `${route.method} ${route.path}`);
@@ -321,12 +324,12 @@ function renderV2(routes: RouteV2[], declarations: readonly RouteDeclaration[]):
     "",
     "- A list answers `{items, total, limit, offset}`. A `limit` outside the route's bounds is refused `400 INVALID_LIMIT`, and an `offset` that is not a whole number of 0 or more `400 INVALID_OFFSET`. A list whose description names an `include` that renders each listed row takes at most 20 items, whatever its own bounds, when the request names that `include`. The global event log (`GET /api/v2/events`) and the caller's dismissed threads (`GET /api/v2/me/threads?state=dismissed`) answer `total: null`, since counting either costs more than its page.",
     "- A log reads `after` and `before` in its one position field. An `after` past the log's last position, and a value not written as that field is, are refused `400 POSITION_INVALID`, naming the parameter and the field. `GET /api/v2/me/threads` reads them only with `state=dismissed`, and refuses them `400 INVALID_QUERY` in every other state.",
-    `- A refusal is a problem (RFC 9457), served as \`application/problem+json\`: \`type\`, \`title\`, \`status\` and \`detail\`, then its \`code\`, its \`error\` and the members some codes add beside them, such as the \`candidates\` of \`409 TARGET_AMBIGUOUS\`. \`detail\` equals \`error\`, and \`type\` names the code's entry in [Problem types](/legion/dispatch/reference/problems/). Some refusals keep \`{code, error}\` and those members under \`application/json\`: ${unboundRefusals}each refusal of a test hook under \`/api/v2/_test/\` and each refusal outside \`/api/v2\`. Each code is one of one list the server declares, and one condition takes one code on every route.`,
+    `- A refusal is a problem (RFC 9457), served as \`application/problem+json\`: \`type\`, \`title\`, \`status\` and \`detail\`, then its \`code\`, its \`error\` and the members some codes add beside them, such as the \`candidates\` of \`409 TARGET_AMBIGUOUS\`. \`detail\` equals \`error\`, and \`type\` names the code's entry in [Problem types](/legion/dispatch/reference/problems/). Some refusals keep \`{code, error}\` and those members under \`application/json\`: ${unboundRefusals}each refusal that a test hook under \`/api/v2/_test/\` writes itself, and each refusal outside \`/api/v2\` and \`/api/internal\`. Each code is one of one list the server declares, and one condition takes one code on every route.`,
     "- A query key the route does not declare is refused `400 QUERY_KEY_UNKNOWN`, whose body also names the `key` and every key the route `declared`. A body member the route does not declare is ignored.",
-    `- Every \`POST\`, \`PATCH\`, \`PUT\` and \`DELETE\` takes an \`Idempotency-Key\` header, except the routes declared without request keys: ${declaring(declarations, "no_request_key")}; a key sent to one of them keeps no keyed answer. Once a request runs under its key, the key keeps a \`2xx\` answer, a \`503 CHECK_STATES_UNSETTLED\`, and each \`4xx\` but \`401\`, \`403 ISSUE_CREATE_SCOPE_REQUIRED\`, \`408\`, \`429\`, and a \`409\` with the code \`STALE_EPOCH\`, \`PARENT_CONTENDED\` or \`KEY_IN_FLIGHT\`. A repeat of a request whose answer the key keeps is marked \`Idempotency-Replayed: ?1\`. A refusal made before the request runs, such as \`409 EPOCH_NOT_RAISED\`, takes no key, and no other \`5xx\` is kept. The mint of a personal agent token keeps no answer however it is answered, since its answer holds the token: a repeat of a mint that made one answers \`409 KEY_COMMITTED\`, and of one that made none runs again.`,
+    `- Every \`POST\`, \`PATCH\`, \`PUT\` and \`DELETE\` takes an \`Idempotency-Key\` header, except the routes declared without request keys: ${declaring(declarations, "no_request_key")}; a key sent to one of them keeps no keyed answer. Once a request runs under its key, the key keeps a \`2xx\` answer, a \`503 CHECK_STATES_UNSETTLED\`, and each \`4xx\` but \`401\`, \`403 ISSUE_CREATE_SCOPE_REQUIRED\`, \`408\`, \`429\`, the \`403 THREAD_FORBIDDEN\` of a comment that has neither an issue nor a document, and a \`409\` with the code \`STALE_EPOCH\`, \`PARENT_CONTENDED\` or \`KEY_IN_FLIGHT\`. The key of ${declaring(declarations, "releases_refusals")} keeps no \`4xx\` at all, since such a refusal can name a node of the graph that another sender of the key may not read: a repeat after a refusal runs again, so it may succeed, and a request with a different body under the same key runs too. A repeat of a request whose answer the key keeps is marked \`Idempotency-Replayed: ?1\`. A refusal made before the request runs, such as \`409 EPOCH_NOT_RAISED\`, takes no key, and no other \`5xx\` is kept. The mint of a personal agent token keeps no answer however it is answered, since its answer holds the token: a repeat of a mint that made one answers \`409 KEY_COMMITTED\`, and of one that made none runs again.`,
     "- A `PUT` whose whole body equals the object's present state and fields, sent by whoever set them, answers `200` with the object and writes nothing.",
     "- A path that names an object Dispatch stores, which does not exist, answers `404` with that object's code, such as `ISSUE_NOT_FOUND`. A `{session_id}` and a repository's app installation keep the answer `/api/v1` gives: Dispatch cannot tell a session that never existed from one that has gone, and GitHub answers alike for a missing repository and one the App cannot see.",
-    "- A path no route serves answers `404 NO_ROUTE`.",
+    "- A path no route serves answers `404 NO_ROUTE`. A route that `/api/v2` had and has no longer answers `410 API_ROUTE_ENDED`, whose `error` names the route that took its place, or says that none did.",
     "",
     ...(unbound === ""
       ? []

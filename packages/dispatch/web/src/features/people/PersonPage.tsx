@@ -39,7 +39,8 @@ export function PersonPage(): ReactNode {
   useDocumentTitle(`${login} · Dispatch`);
   const nodes = useInfiniteQuery({
     queryKey: ["people", login, "nodes"],
-    queryFn: ({ pageParam }) => api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }),
+    queryFn: ({ pageParam, signal }) =>
+      api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }, signal),
     initialPageParam: 0,
     getNextPageParam: ({ items, offset, total }) => nextOffsetPage({ offset, rows: items, total }),
   });

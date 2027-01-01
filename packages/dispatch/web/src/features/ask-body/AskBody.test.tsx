@@ -399,6 +399,19 @@ test("an approval request draws its mark, its document, Approve and Request chan
   }
 });
 
+test.each([
+  ["main", null],
+  ["page", "page"],
+] as const)("Show diff in the %s palette is marked with %p", (palette, mark) => {
+  const view = draw(<DashboardAskBody ask={approvalAsk() as AskWithTrees} palette={palette} />);
+  try {
+    const show = within(view.container).getByRole("button", { name: "Show diff" });
+    expect(show.getAttribute("data-palette")).toBe(mark);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an anchored ask draws its quote and its document, and a block ask its Open in document link", async () => {
   const anchored = draw(
     <Body
@@ -860,8 +873,9 @@ test("a Rewrite failed badge on an answered ask offers no retry and no Try again
   const view = draw(<AskCard ask={answered} initialThread={thread(answered)} mode="change" />);
   try {
     const badge = await within(view.container).findByRole("button", { name: "Rewrite failed" });
-    expect(badge).toHaveAttribute("title", "Model timed out.");
-    expect(badge.getAttribute("title")).not.toContain("Try again (r)");
+    expect(within(badge).getByTitle("Model timed out.")).toBeTruthy();
+    expect(badge).toHaveAccessibleDescription("Model timed out.");
+    expect(badge, "a badge with nothing to press").toHaveAttribute("aria-disabled", "true");
     await user.click(badge);
     expect(rewriteAsk).not.toHaveBeenCalled();
   } finally {
@@ -892,7 +906,7 @@ test("after a failed rewrite press, an ask read with a later rewrite shows that 
     await user.click(within(document.body).getByRole("menuitem", { name: "Rewrite" }));
 
     const failed = await within(body).findByRole("button", { name: "Rewrite failed" });
-    expect(failed.getAttribute("title")).toContain("Quota exceeded");
+    expect(within(failed).getByTitle(/Quota exceeded/)).toBeTruthy();
     expect(rewrite).toHaveBeenCalledTimes(1);
 
     const updated = openAsk({
@@ -907,6 +921,25 @@ test("after a failed rewrite press, an ask read with a later rewrite shows that 
     rerender(<Body ask={updated} rewrite={rewrite} />);
     expect(await within(body).findByRole("button", { name: "Rewritten" })).toBeTruthy();
     expect(within(body).queryByRole("button", { name: "Rewrite failed" })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a Rewrite on a Dispatch with no model for it ends after one request, and its badge says why", async () => {
+  const user = userEvent.setup();
+  const reason = "this deployment sets no model group for Rewrite and Define";
+  const rewrite = mock(() =>
+    Promise.reject(new ApiError(503, { code: "REWRITE_NO_MODEL", error: reason }))
+  );
+  const view = draw(<Body ask={openAsk()} rewrite={rewrite} />);
+  try {
+    const body = bodyOf(view.container);
+    await user.click(within(body).getByRole("button", { name: "More actions" }));
+    await user.click(within(document.body).getByRole("menuitem", { name: "Rewrite" }));
+    const failed = await within(body).findByRole("button", { name: "Rewrite failed" });
+    expect(within(failed).getByTitle(new RegExp(reason))).toBeTruthy();
+    expect(rewrite).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
   }

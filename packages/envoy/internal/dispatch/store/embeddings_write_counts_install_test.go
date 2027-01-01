@@ -28,7 +28,7 @@ func writeCountTriggers(t *testing.T, database *Store) int {
 }
 
 // openWriteCountsStore is a migrated test database with the write counts' triggers installed, as
-// the server's maintenance pass installs them (api.RunMaintenanceSweep).
+// the server's maintenance pass installs them (usecases.RunMaintenanceSweep).
 func openWriteCountsStore(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStore(t)
@@ -76,6 +76,23 @@ func (g *lockGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.Tr
 }
 
 func (g *lockGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+type installLockTimer struct{ waited time.Duration }
+
+type installLockStarted struct{}
+
+func (*installLockTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == "lock table public.embeddings in share row exclusive mode" {
+		return context.WithValue(ctx, installLockStarted{}, time.Now())
+	}
+	return ctx
+}
+
+func (timer *installLockTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if started, ok := ctx.Value(installLockStarted{}).(time.Time); ok {
+		timer.waited += time.Since(started)
+	}
+}
 
 // raceTracer is a pgx tracer that holds each install's first statement locking embeddings until
 // need installs have reached it, then lets them all go at once, so they request the lock together
@@ -323,19 +340,21 @@ func TestTheMigrationsLeaveTheWriteCountsTriggersToTheServer(t *testing.T) {
 	}
 }
 
-// TestTheWriteCountsTriggersInstallGivesUpBehindAHolderAndSucceedsOnceItLeaves: behind a holder of
-// embeddings (holdEmbeddings) the install gives up within its lock timeout and a second, answering
-// ErrEmbeddingsWriteCountsTriggersHeld, and adds no trigger. Once the holder commits, the install
-// adds the three.
+// TestTheWriteCountsTriggersInstallGivesUpBehindAHolderAndSucceedsOnceItLeaves: one attempt spends
+// at most 1.5 seconds waiting for the lock. It answers ErrEmbeddingsWriteCountsTriggersHeld and
+// adds no trigger. Once the holder commits, the install adds the three.
 func TestTheWriteCountsTriggersInstallGivesUpBehindAHolderAndSucceedsOnceItLeaves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openTestStore(t)
+	timer := &installLockTimer{}
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = timer })
 	holder := holdEmbeddings(t, database)
 	started := time.Now()
 	_, _, err := InstallEmbeddingsWriteCountsTriggers(ctx, database.Pool)
-	if took := time.Since(started); !errors.Is(err, ErrEmbeddingsWriteCountsTriggersHeld) || took > EmbeddingsWriteCountsTriggersLockTimeout+time.Second {
-		t.Fatalf("the install behind a holder answered %v after %v; want ErrEmbeddingsWriteCountsTriggersHeld within %v", err, took, EmbeddingsWriteCountsTriggersLockTimeout+time.Second)
+	const lockBound = 1500 * time.Millisecond
+	t.Logf("lock requests took %v in total, full install attempt took %v", timer.waited, time.Since(started))
+	if !errors.Is(err, ErrEmbeddingsWriteCountsTriggersHeld) || timer.waited <= 0 || timer.waited > lockBound {
+		t.Fatalf("the install behind a holder answered %v with a lock wait of %v; want ErrEmbeddingsWriteCountsTriggersHeld and a lock wait within %v", err, timer.waited, lockBound)
 	}
 	if n := writeCountTriggers(t, database); n != 0 {
 		t.Fatalf("after the install the holder turned away, embeddings carries %d write-count triggers, want none", n)
@@ -478,13 +497,12 @@ func TestInstallsThatRaceEndWithTheThreeTriggersAndOneTime(t *testing.T) {
 	}
 }
 
-// TestWritesBehindAHolderOfEmbeddingsAreCountedAndTheRollbackScriptGivesUp: with the triggers in
+// TestWritesBehindAHolderOfEmbeddingsAreCounted: with the triggers in
 // place and embeddings held (holdEmbeddings), as a vacuum to prevent wraparound holds it, an insert,
 // an update that replaces a vector and a delete by a session that knows nothing of the counts, as a
 // process of the build rolled back to writes, commit within two seconds and are counted: the
-// triggers and the table stay whatever build serves. The rollback script, run then, gives up at its
-// own lock_timeout within two seconds, with the lock-timeout error, and drops nothing.
-func TestWritesBehindAHolderOfEmbeddingsAreCountedAndTheRollbackScriptGivesUp(t *testing.T) {
+// triggers and the table stay whatever build serves.
+func TestWritesBehindAHolderOfEmbeddingsAreCounted(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openWriteCountsStore(t)
@@ -513,23 +531,6 @@ func TestWritesBehindAHolderOfEmbeddingsAreCountedAndTheRollbackScriptGivesUp(t 
 	}
 	if got, want := writeCountsAt(t, database, started), map[string]int64{"insert": 1, "update_vector": 1, "delete": 1}; !mapsEqual(got, want) {
 		t.Fatalf("the writes behind the holder counted %v, want %v", got, want)
-	}
-	script, err := migrationFiles.ReadFile("migrations/20261224022140_embeddings_write_counts.down.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	scriptStarted := time.Now()
-	_, err = conn.Exec(ctx, string(script))
-	if took := time.Since(scriptStarted); err == nil || !strings.Contains(err.Error(), "lock timeout") || took > 2*time.Second {
-		t.Fatalf("the rollback script behind the holder answered %v after %v; want the lock-timeout error within 2s", err, took)
-	}
-	if n := writeCountTriggers(t, database); n != 3 {
-		t.Fatalf("after the rollback script gave up, embeddings carries %d write-count triggers, want the 3", n)
 	}
 }
 

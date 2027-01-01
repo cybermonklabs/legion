@@ -1,14 +1,18 @@
 package agentrun_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,19 +29,12 @@ import (
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"golang.org/x/sys/unix"
 )
-
-// The live tests run a real agent program behind its real ACP adapter, with a real model. Each one
-// skips without the variables that name them:
-//
-//	LEGION_TEST_CODEX_ACP          the directory of an install of @agentclientprotocol/codex-acp
-//	LEGION_TEST_CODEX              the program of Codex, the one of that install when it is empty
-//	LEGION_TEST_MODEL_URL          the model gateway, which speaks OpenAI's responses API under /v1
-//	LEGION_TEST_MODEL_TOKEN_FILE   the file of the gateway's bearer token
-//	LEGION_TEST_MODEL_ROUTE        what the gateway puts before the name of a model, openai when it is empty
-//
-// scripts/e2e/agent-view.sh --case own-turns runs them.
 
 // TestOwnTurnsOnCodex shows that the end of a background job of Codex reaches the agent once, and starts at
 // most one turn: the end of a command and of a subagent, while the agent is idle and in a later turn, of a
@@ -52,16 +49,7 @@ import (
 // A case says "the model did not" when the model did other things than it was asked. Such a run says
 // nothing about the launcher.
 func TestOwnTurnsOnCodex(t *testing.T) {
-	install := os.Getenv("LEGION_TEST_CODEX_ACP")
-	gateway := os.Getenv("LEGION_TEST_MODEL_URL")
-	tokenFile := os.Getenv("LEGION_TEST_MODEL_TOKEN_FILE")
-	if install == "" || gateway == "" || tokenFile == "" {
-		t.Skip("LEGION_TEST_CODEX_ACP, LEGION_TEST_MODEL_URL and LEGION_TEST_MODEL_TOKEN_FILE name no codex-acp and no model")
-	}
-	token, err := os.ReadFile(tokenFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	install, gateway, token := liveSettings(t, "LEGION_TEST_CODEX_ACP")
 	const task = "with exactly the message \"Run the shell command `%s`, wait until it ends, and answer with its output only.\" "
 	command := liveJob{"a command", "Call your tool exec_command once, with exactly the cmd `%s` and with yield_time_ms 1000. " +
 		"Add nothing to the cmd: no `&`, no nohup, no disown and no redirection. The call returns while the command still " +
@@ -71,12 +59,11 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 	commands := []liveCase{{command, whileIdle}, {command, inLastAnswer}, {command, inLaterTurn}, {command, afterStop}}
 	for model, cases := range map[string][]liveCase{
 		"gpt-5.4-nano": commands,
-		// It calls its tools from a script.
 		"gpt-6-luna":   slices.Concat(commands, []liveCase{{subagent, whileIdle}, {subagent, inLaterTurn}, {secondTask, inLaterTurn}, {subagent, byStop}}),
-		"gpt-5.6-luna": {{subagent, whileIdle}}, // Codex's list of models gives it the first version.
+		"gpt-5.6-luna": {{subagent, whileIdle}},
 	} {
 		t.Run(model, func(t *testing.T) {
-			r := liveCodex(t, install, gateway, strings.TrimSpace(string(token)), cmp.Or(os.Getenv("LEGION_TEST_MODEL_ROUTE"), "openai")+"/"+model)
+			r := liveCodex(t, install, gateway, token, cmp.Or(os.Getenv("LEGION_TEST_MODEL_ROUTE"), "openai")+"/"+model)
 			for _, tc := range cases {
 				t.Run(tc.job.name+" that ends "+tc.ends, func(t *testing.T) { tc.run(t, r.rig, r.seen) })
 			}
@@ -115,7 +102,6 @@ func (r *liveRun) diesAlone(t *testing.T) {
 	r.tellsOfTheDeath(t, before+2, "These background jobs of yours had ended before", "subagent ", "command `sleep 24`")
 }
 
-// tellsOfTheDeath waits for this many ends of turns, and looks for the one message about the death.
 func (r *liveRun) tellsOfTheDeath(t *testing.T, ends int, parts ...string) {
 	t.Helper()
 	eventually(t, 3*time.Minute, "the turn after the death did not end", func() bool { return len(r.daemon.ends()) >= ends })
@@ -154,9 +140,7 @@ func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 	free := func() bool { return r.daemon.last().Turn == "" }
 	eventually(t, 2*time.Minute, "the turn of the case before did not end", free)
 	before := len(r.daemon.ends())
-	// Nobody can know the job's output before it ends: the kernel makes it then.
 	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
-	// The subagent can wait 30 seconds with one call, and answers with nothing when its command takes longer.
 	seconds, then := "25", "Now end your turn at once."
 	if tc.ends == inLastAnswer {
 		seconds, then = "6", "Now, after that one call, call no other tool. Answer this message at once with a text: all the numbers from 1 to 600, each spelled out in English words on a line of its own. Leave none out, and say nothing about the command."
@@ -183,7 +167,7 @@ func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 		}
 		eventually(t, 3*time.Minute, "the turn did not end", over)
 	}
-	turns, copies, quiet := 1, 0, 40*time.Second // The job would have ended by then.
+	turns, copies, quiet := 1, 0, 40*time.Second
 	if tc.ends != byStop {
 		turns, copies, quiet = 2, 1, 15*time.Second
 		if tc.ends != inLastAnswer && !runs() {
@@ -242,7 +226,6 @@ func (tc liveCase) run(t *testing.T, r *rig, seen *recorder) {
 	}
 }
 
-// codexRow is a row of a conversation, as Codex keeps it.
 type codexRow struct {
 	Type    string `json:"type"`
 	Payload struct {
@@ -279,9 +262,6 @@ func rowsOf(t *testing.T, r *rig, thread string) []codexRow {
 	return rows
 }
 
-// given are the rows that brought this output of a job to the model: a message of the launcher or of Codex,
-// and what the tools gave back with which the model can wait for a job. Other calls hold what the model
-// wrote itself.
 func given(rows []codexRow, output string) []codexRow {
 	if output == "" {
 		return nil
@@ -301,6 +281,29 @@ func given(rows []codexRow, output string) []codexRow {
 	return got
 }
 
+func liveSettings(t *testing.T, adapter string) (install, gateway, token string) {
+	t.Helper()
+	install, gateway = os.Getenv(adapter), strings.TrimSuffix(os.Getenv("LEGION_TEST_MODEL_URL"), "/")
+	file := os.Getenv("LEGION_TEST_MODEL_TOKEN_FILE")
+	if install == "" || gateway == "" || file == "" {
+		t.Skipf("%s, LEGION_TEST_MODEL_URL and LEGION_TEST_MODEL_TOKEN_FILE name no adapter and no model", adapter)
+	}
+	text, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return install, gateway, strings.TrimSpace(string(text))
+}
+
+func liveAdapter(t *testing.T, install, name string) []string {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []string{node, filepath.Join(install, "node_modules/@agentclientprotocol", name, "dist/index.js")}
+}
+
 func eventually(t *testing.T, wait time.Duration, not string, holds func() bool) {
 	t.Helper()
 	for deadline := time.Now().Add(wait); !holds(); time.Sleep(200 * time.Millisecond) {
@@ -310,54 +313,91 @@ func eventually(t *testing.T, wait time.Duration, not string, holds func() bool)
 	}
 }
 
-// liveRun is a runner with a real Codex, which can die and start again.
 type liveRun struct {
 	*rig
-	codex codex.Settings
-	seen  *recorder
-	host  *liveHost
+	prepare func() (agentrun.Program, error)
+	seen    *recorder
+	host    *liveHost
+	said    *timeline
 }
 
 func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "own-turns-")
-	if err != nil {
-		t.Fatal(err)
-	}
 	program := cmp.Or(os.Getenv("LEGION_TEST_CODEX"), filepath.Join(install, "node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"))
 	version, err := exec.Command(program, "--version").Output()
 	if err != nil {
 		t.Fatalf("ask %s for its version: %v", program, err)
 	}
-	t.Logf("the run's directory: %s, and the program: %s", dir, strings.TrimSpace(string(version)))
-	for _, name := range []string{"work", "home", "codex"} {
-		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
+	t.Logf("the program: %s", strings.TrimSpace(string(version)))
 	config := strings.Join([]string{
 		`model_provider = "gateway"`,
 		`model_reasoning_effort = "low"`,
 		`check_for_update_on_startup = false`,
 		`[model_providers.gateway]`,
 		`name = "gateway"`,
-		`base_url = "` + strings.TrimSuffix(gateway, "/") + `/v1"`,
+		`base_url = "` + gateway + `/v1"`,
 		`wire_api = "responses"`,
 		`env_key = "LEGION_TEST_MODEL_KEY"`,
 	}, "\n")
-	files := map[string]string{"role.md": "You are the implementer.", "codex/config.toml": config}
+	r := liveRig(t, map[string]string{"codex/config.toml": config}, "LEGION_TEST_MODEL_KEY="+token)
+	settings := codex.Settings{
+		Adapter:     liveAdapter(t, install, "codex-acp"),
+		Codex:       program,
+		Environment: r.settings.Environment,
+		Directory:   r.settings.Directory,
+		Home:        filepath.Join(r.dir, "codex"),
+		Socket:      r.settings.Socket,
+		RoleText:    filepath.Join(r.dir, "role.md"),
+		Model:       model,
+	}
+	return r.live(t, func() (agentrun.Program, error) { return codex.Prepare(settings) })
+}
+
+// liveClaude starts the launcher's runner with Claude Code behind its adapter. With a timeline, the run writes into it
+// each message of the program and what the gate said before it, and the adapter passes on more of Claude Code's own
+// messages for that record.
+func liveClaude(t *testing.T, install, gateway, token, model string, said ...*timeline) *liveRun {
+	t.Helper()
+	environment := []string{"ANTHROPIC_BASE_URL=" + gateway, "ANTHROPIC_API_KEY=" + token, "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1",
+		"DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"}
+	for _, name := range []string{"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"} {
+		environment = append(environment, name+"="+model)
+	}
+	r := liveRig(t, map[string]string{"claude/settings.json": "{}", "tmp/empty": ""}, environment...)
+	settings := claudecode.Settings{
+		Adapter:     liveAdapter(t, install, "claude-agent-acp"),
+		Claude:      cmp.Or(os.Getenv("LEGION_TEST_CLAUDE"), filepath.Join(install, "node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude")),
+		Environment: r.settings.Environment,
+		Directory:   r.settings.Directory,
+		ConfigDir:   filepath.Join(r.dir, "claude"),
+		Temporary:   filepath.Join(r.dir, "tmp"),
+		Socket:      r.settings.Socket,
+		RoleText:    filepath.Join(r.dir, "role.md"),
+		Model:       model,
+	}
+	return r.live(t, func() (agentrun.Program, error) { return claudecode.Prepare(settings) }, said...)
+}
+
+func liveRig(t *testing.T, files map[string]string, environment ...string) *rig {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "own-turns-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the run's directory: %s", dir)
+	files["role.md"], files["work/.keep"], files["home/.keep"] = "You are the implementer.", "", ""
 	for name, text := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+		path := filepath.Join(dir, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(text), 0o600)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	environment := []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "HOME=" + filepath.Join(dir, "home"),
-		"LEGION_TEST_MODEL_KEY=" + token}
-	r := &liveRun{rig: &rig{t: t, dir: dir, daemon: &daemon{}, settings: agentrun.Settings{
+	return &rig{t: t, dir: dir, daemon: &daemon{}, settings: agentrun.Settings{
 		Agent:          agentrun.Agent{Issue: "LEG-7", Role: "leg-7-implementer"},
 		Run:            "live",
 		Directory:      filepath.Join(dir, "work"),
-		Environment:    environment,
+		Environment:    append(environment, "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "HOME="+filepath.Join(dir, "home")),
 		SkillInstaller: "/bin/true",
 		RoleType:       "implementer",
 		NewTries:       1,
@@ -366,31 +406,28 @@ func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 		Journal:        filepath.Join(dir, "journal"),
 		Saved:          filepath.Join(dir, "saved"),
 		Log:            slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelInfo})),
-	}}}
-	r.codex = codex.Settings{
-		Adapter:     []string{"/usr/local/bin/node", filepath.Join(install, "node_modules/@agentclientprotocol/codex-acp/dist/index.js")},
-		Codex:       program,
-		Environment: environment,
-		Directory:   r.settings.Directory,
-		Home:        filepath.Join(dir, "codex"),
-		Socket:      r.settings.Socket,
-		RoleText:    filepath.Join(dir, "role.md"),
-		Model:       model,
-	}
-	r.open(t)
-	t.Cleanup(func() {
-		r.close(t)
-		if err := clearRun(dir); err != nil {
-			t.Errorf("the run's directory %s is not cleared: %v", dir, err)
-		}
-	})
-	return r
+	}}
 }
 
-// open starts the runner, in the conversation of the run before.
+func (r *rig) live(t *testing.T, prepare func() (agentrun.Program, error), said ...*timeline) *liveRun {
+	t.Helper()
+	run := &liveRun{rig: r, prepare: prepare}
+	if len(said) > 0 {
+		run.said = said[0]
+	}
+	run.open(t)
+	t.Cleanup(func() {
+		run.close(t)
+		if err := clearRun(r.dir); err != nil {
+			t.Errorf("the run's directory %s is not cleared: %v", r.dir, err)
+		}
+	})
+	return run
+}
+
 func (r *liveRun) open(t *testing.T) {
 	t.Helper()
-	program, err := codex.Prepare(r.codex)
+	program, err := r.prepare()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,16 +435,30 @@ func (r *liveRun) open(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.seen = &recorder{Program: program, updates: updates, commands: make(map[acp.ToolCallId]string), subagents: make(map[acp.SessionId]bool)}
+	r.seen = &recorder{Program: program, updates: updates, commands: make(map[acp.ToolCallId]string), subagents: make(map[acp.SessionId]bool),
+		said: r.said, orders: r.daemon.orders}
 	r.host = &liveHost{errors: r.settings.Log}
+	if r.said != nil {
+		r.host.rewrite = r.said.rewrite
+	}
 	r.settings.Conversation = r.opened
 	ctx, stop := context.WithCancel(context.Background())
 	listener, clients := &pipes{open: make(chan net.Conn), closed: make(chan struct{})}, &pipes{open: make(chan net.Conn), closed: make(chan struct{})}
 	ended := make(chan error, 1)
 	r.listener, r.clients, r.ended, r.stop = listener, clients, ended, stop
 	settings, seen, host, known := r.settings, r.seen, r.host, len(r.daemon.all())
-	go func() { ended <- agentrun.RunOn(ctx, settings, seen, host, r.daemon, listener, clients, time.Now) }()
-	eventually(t, 2*time.Minute, "the conversation did not open", func() bool { return len(r.daemon.all()) > known && r.daemon.last().Conversation != "" })
+	go func() {
+		ended <- agentrun.RunOn(ctx, settings, seen, host, r.daemon, r.daemon, listener, clients, time.Now)
+	}()
+	eventually(t, 2*time.Minute, "the conversation did not open", func() bool {
+		select {
+		case err := <-ended:
+			ended <- err
+			t.Fatalf("the runner ended before the conversation opened: %v", err)
+		default:
+		}
+		return len(r.daemon.all()) > known && r.daemon.last().Conversation != ""
+	})
 	r.opened = r.daemon.last().Conversation
 }
 
@@ -423,8 +474,9 @@ func (r *liveRun) close(t *testing.T) {
 	}
 }
 
-// dies ends the launcher and Codex at once, and starts them again on the journal as it stood then.
-func (r *liveRun) dies(t *testing.T) {
+// dies kills the program and starts it again, as after a death of the launcher. Each of whileDead runs after the
+// kill, when the host has ended all that the program left, and before the new start.
+func (r *liveRun) dies(t *testing.T, whileDead ...func()) {
 	t.Helper()
 	died := r.settings.Journal + ".died"
 	if err := os.CopyFS(died, os.DirFS(r.settings.Journal)); err != nil {
@@ -432,6 +484,9 @@ func (r *liveRun) dies(t *testing.T) {
 	}
 	told := r.daemon.ends()
 	r.close(t)
+	for _, look := range whileDead {
+		look()
+	}
 	r.daemon.set(func(d *daemon) { d.got = told })
 	if err := errors.Join(os.RemoveAll(r.settings.Journal), os.Rename(died, r.settings.Journal)); err != nil {
 		t.Fatal(err)
@@ -439,12 +494,10 @@ func (r *liveRun) dies(t *testing.T) {
 	r.open(t)
 }
 
-// clearRun leaves what a reader needs of a run: the updates, the conversations, the journal and the role's
-// text. Codex adds 140 MB to them in each run.
 func clearRun(dir string) error {
-	stays := []string{"codex", "codex/sessions", "journal", "role.md", "updates.jsonl"}
+	stays := []string{"claude", "claude/projects", "codex", "codex/sessions", "journal", "role.md", "updates.jsonl"}
 	var failed []error
-	for _, pattern := range []string{"*", "codex/*"} {
+	for _, pattern := range []string{"*", "claude/*", "codex/*"} {
 		found, _ := filepath.Glob(filepath.Join(dir, pattern))
 		for _, path := range found {
 			if name, err := filepath.Rel(dir, path); err != nil || !slices.Contains(stays, name) {
@@ -455,7 +508,6 @@ func clearRun(dir string) error {
 	return errors.Join(failed...)
 }
 
-// liveTurn starts a turn and returns its ID.
 func (r *rig) liveTurn(t *testing.T, text string) string {
 	t.Helper()
 	answer := send(r, launcherwire.TurnRequest{ID: uuid.NewString(), Conversation: r.opened, Message: uuid.NewString(),
@@ -467,18 +519,28 @@ func (r *rig) liveTurn(t *testing.T, text string) string {
 	return started.Turn
 }
 
-// recorder writes each update of the program into the run's directory, with the job's end that the
-// launcher read in it, and knows which jobs run.
 type recorder struct {
 	agentrun.Program
 	updates *os.File
+	said    *timeline
+	orders  func() agentrun.Orders
 
 	mu        sync.Mutex
 	commands  map[acp.ToolCallId]string
 	subagents map[acp.SessionId]bool
 }
 
+func (p *recorder) Extension(method string, params json.RawMessage) agentrun.Signal {
+	if p.said != nil {
+		p.said.heard(p.orders(), method, params)
+	}
+	return p.Program.Extension(method, params)
+}
+
 func (p *recorder) Update(update acpclient.Update) agentrun.Signal {
+	if p.said != nil {
+		p.said.updated(p.orders(), update)
+	}
 	signal := p.Program.Update(update)
 	var ended []string
 	for _, job := range signal.Ended {
@@ -519,7 +581,6 @@ func (p *recorder) Update(update acpclient.Update) agentrun.Signal {
 	return signal
 }
 
-// command says whether this command of the agent runs, and subagent whether any subagent does.
 func (p *recorder) command(title string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -532,7 +593,6 @@ func (p *recorder) subagent() bool {
 	return slices.Contains(slices.Collect(maps.Values(p.subagents)), true)
 }
 
-// threads are the threads of Codex in which the agent's subagents ran.
 func (p *recorder) threads() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -543,17 +603,24 @@ func (p *recorder) threads() []string {
 	return all
 }
 
-// liveHost starts each command as a process of this machine, in a process group of its own.
 type liveHost struct {
 	errors    *slog.Logger
 	processes []*liveProcess
+	rewrite   func(line []byte) []byte
 }
 
+// Start starts the adapter in a group of its own. The test is the child subreaper of what it starts, as the
+// launcher is (launcher.adoptOrphans), so a process that the program leaves, also in a session of its own, comes
+// to the test when its parent dies, and End can end it. Wait waits at most waitDelay for the adapter's stderr once
+// the adapter has exited, since a process that it left can hold that pipe open.
 func (h *liveHost) Start(_ context.Context, command agentrun.Command) (agentrun.Process, error) {
+	if err := subreaper(); err != nil {
+		return nil, fmt.Errorf("make the test the child subreaper of what it starts: %w", err)
+	}
 	cmd := exec.Command(command.Argv[0], command.Argv[1:]...)
 	cmd.Env, cmd.Dir = command.Environment, command.Directory
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Stderr = logWriter{h.errors}
+	cmd.Stderr, cmd.WaitDelay = logWriter{h.errors}, waitDelay
 	inRead, inWrite, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -563,11 +630,19 @@ func (h *liveHost) Start(_ context.Context, command agentrun.Command) (agentrun.
 		return nil, err
 	}
 	cmd.Stdin, cmd.Stdout = inRead, outWrite
+	var known []int
+	for _, c := range children() {
+		known = append(known, c.pid)
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
 	_, _ = inRead.Close(), outWrite.Close()
-	p := &liveProcess{cmd: cmd, in: inWrite, out: outRead, exited: make(chan struct{})}
+	leader, _, _ := statOf(cmd.Process.Pid)
+	p := &liveProcess{cmd: cmd, in: inWrite, to: inWrite, out: outRead, exited: make(chan struct{}), leader: leader.start, known: known}
+	if h.rewrite != nil {
+		p.to = &lineWriter{to: inWrite, rewrite: h.rewrite}
+	}
 	go func() {
 		p.err = cmd.Wait()
 		close(p.exited)
@@ -576,23 +651,82 @@ func (h *liveHost) Start(_ context.Context, command agentrun.Command) (agentrun.
 	return p, nil
 }
 
+// waitDelay is how long Wait waits for the adapter's stderr after the adapter has exited.
+const waitDelay = 5 * time.Second
+
+// child is a child of the test: its process ID, its process group, its state (Z when it has died and nobody has taken
+// it away yet), and its start in clock ticks since the boot.
+type child struct {
+	pid, group   int
+	state, start string
+}
+
+// children gives the processes whose parent is the test, as the kernel names each one's parent in its stat. The
+// kernel has no other list of them; the launcher reads its own processes in the same way (roleDescendants).
+func children() (found []child) {
+	self := os.Getpid()
+	entries, _ := os.ReadDir("/proc")
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		if c, parent, ok := statOf(pid); ok && parent == self {
+			found = append(found, c)
+		}
+	}
+	return found
+}
+
+// statOf reads the process group, the state, the start and the parent of a process from its stat.
+func statOf(pid int) (c child, parent int, ok bool) {
+	stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return child{}, 0, false
+	}
+	// The name of the command comes in parentheses and can hold any byte, so the fields begin after the last one:
+	// the state, the parent, the group, and the start as the 20th.
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(fields) < 20 {
+		return child{}, 0, false
+	}
+	parent, err1 := strconv.Atoi(fields[1])
+	group, err2 := strconv.Atoi(fields[2])
+	if err1 != nil || err2 != nil {
+		return child{}, 0, false
+	}
+	return child{pid: pid, group: group, state: fields[0], start: fields[19]}, parent, true
+}
+
 func (*liveHost) Run(context.Context, agentrun.Command) error { return nil }
 
+// end ends each program of the host, and gives up after a minute, so that a test that ends the host goes on to its
+// own checks.
 func (h *liveHost) end() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
 	for _, p := range h.processes {
-		_ = p.End(context.Background())
+		_ = p.End(ctx)
 	}
 }
 
 type liveProcess struct {
 	cmd     *exec.Cmd
 	in, out *os.File
+	to      io.Writer
 	exited  chan struct{}
 	err     error
+	// leader is the start of the program, which tells it from a process that takes its number later.
+	leader string
+	// known are the children that the test had before the program started.
+	known []int
+	// sweep holds one end of what the program left at a time, and swept says that one found nothing left.
+	sweep sync.Mutex
+	swept bool
 }
 
 func (p *liveProcess) Read(b []byte) (int, error)  { return p.out.Read(b) }
-func (p *liveProcess) Write(b []byte) (int, error) { return p.in.Write(b) }
+func (p *liveProcess) Write(b []byte) (int, error) { return p.to.Write(b) }
 func (p *liveProcess) Close() error                { return errors.Join(p.in.Close(), p.out.Close()) }
 
 func (p *liveProcess) Wait() error {
@@ -600,13 +734,100 @@ func (p *liveProcess) Wait() error {
 	return p.err
 }
 
+// End ends the program's group, and then all that the program left, as the launcher ends every process of a run
+// before the next start (agentProcess.End). It signals the group only while the program is still the test's child,
+// alive or dead and not yet taken away, since the number of a group whose leader is gone can go to another one. Go
+// takes the program away before it has read the last of the program's output (cmd.WaitDelay), so exited does not
+// tell that. A second End, as the runner and the test can both give, waits for the first, and it looks again only
+// when the first did not finish: after the program has ended, a new child of the test is a new program's, not a
+// leftover of this one.
 func (p *liveProcess) End(ctx context.Context) error {
-	_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+	pid := p.cmd.Process.Pid
+	if now, parent, ok := statOf(pid); ok && parent == os.Getpid() && now.start == p.leader {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
 	select {
 	case <-p.exited:
-		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+	p.sweep.Lock()
+	defer p.sweep.Unlock()
+	if p.swept {
+		return nil
+	}
+	err := p.endLeft(ctx)
+	p.swept = err == nil
+	return err
+}
+
+// endLeft kills what the program left, which the kernel gave to the test as the child subreaper: each child of the
+// test outside the test's own process group, which keeps each command that the test starts itself (the program has
+// a group of its own), that is not the program and that the test did not have before the program started. A process
+// that it kills can leave children of its own, which come to the test too, so it goes on until a look finds none. It
+// reads each process again just before the signal, and signals it and takes it away only when it is the same one.
+// Only the test can take a child of its own away, so no number of one can go to another process meanwhile.
+func (p *liveProcess) endLeft(ctx context.Context) error {
+	own := syscall.Getpgrp()
+	for {
+		left := slices.DeleteFunc(children(), func(c child) bool {
+			return c.pid == p.cmd.Process.Pid || c.group == own || slices.Contains(p.known, c.pid)
+		})
+		if len(left) == 0 {
+			return nil
+		}
+		for _, c := range left {
+			if now, parent, ok := statOf(c.pid); !ok || parent != os.Getpid() || now.start != c.start {
+				continue
+			}
+			_ = syscall.Kill(c.pid, syscall.SIGKILL)
+			if err := reap(ctx, c.pid); err != nil {
+				return err
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+}
+
+// reap takes away a child that the test has killed. It gives up at the end of ctx, since a child can stay in the
+// kernel for a long time after the signal, as in a read of a disk that does not answer.
+func reap(ctx context.Context, pid int) error {
+	for {
+		var status unix.WaitStatus
+		if got, err := unix.Wait4(pid, &status, unix.WNOHANG, nil); got == pid || err != nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+// lineWriter gives the program each line that the runner writes after rewrite changed it.
+type lineWriter struct {
+	mu      sync.Mutex
+	to      io.Writer
+	rewrite func(line []byte) []byte
+	held    []byte
+}
+
+func (w *lineWriter) Write(b []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.held = append(w.held, b...)
+	for {
+		end := bytes.IndexByte(w.held, '\n')
+		if end < 0 {
+			return len(b), nil
+		}
+		if _, err := w.to.Write(w.rewrite(w.held[:end+1])); err != nil {
+			return 0, err
+		}
+		w.held = w.held[end+1:]
 	}
 }
 
@@ -615,4 +836,205 @@ type logWriter struct{ log *slog.Logger }
 func (w logWriter) Write(b []byte) (int, error) {
 	w.log.Info("the program wrote", "text", strings.TrimSpace(string(b)))
 	return len(b), nil
+}
+
+// TestAClaudeCodeConversationGoesFromTheAdapterToTheWorkerShimAndBack runs the pinned Claude Code behind its
+// adapter, then as the worker shim starts it, then behind the adapter again, on one conversation, against a
+// stand-in for the model. `claude --resume` finds the conversation that the adapter wrote at the path that
+// claudelaunch.TranscriptPath names, with its last turn; with that file put aside, the model gets no copy of the
+// turn. The adapter opens again the conversation that the worker shim went on with. Each launch sends the model
+// the role text that it was given. As a control, a conversation that the worker shim starts without
+// `--system-prompt-snapshot off` keeps the role text of its first launch. The test runs where
+// LEGION_TEST_CLAUDE_ACP names an install of the adapter and LEGION_TEST_CLAUDE the pinned Claude Code.
+func TestAClaudeCodeConversationGoesFromTheAdapterToTheWorkerShimAndBack(t *testing.T) {
+	install, claude := os.Getenv("LEGION_TEST_CLAUDE_ACP"), os.Getenv("LEGION_TEST_CLAUDE")
+	if install == "" || claude == "" {
+		t.Skip("LEGION_TEST_CLAUDE_ACP and LEGION_TEST_CLAUDE name no adapter and no Claude Code")
+	}
+	wantPinned(t, "LEGION_TEST_CLAUDE", ".claude-code-pin")
+	model := newStandInModel(t)
+	r := liveClaude(t, install, model.URL, "synthetic-model-credential", "claude-sonnet-4-6")
+	const first, shim, later = "You are the implementer.", "ROLE TEXT OF THE WORKER SHIM'S LAUNCH", "ROLE TEXT OF THE LAUNCHER'S LATER LAUNCH"
+	wants := func(when string, from int, text string, others []string, turns ...string) {
+		t.Helper()
+		asked := model.turnsSince(from)
+		if len(asked) == 0 {
+			t.Fatalf("%s: Claude Code asked the model nothing with its tools", when)
+		}
+		for _, request := range asked {
+			if !strings.Contains(request.system, text) {
+				t.Errorf("%s: the system prompt lacks the launch's role text %q", when, text)
+			}
+			for _, other := range others {
+				if strings.Contains(request.system, other) {
+					t.Errorf("%s: the system prompt holds the role text %q of another launch", when, other)
+				}
+			}
+			for _, turn := range turns {
+				if !strings.Contains(request.messages, turn) {
+					t.Errorf("%s: the messages lack the earlier turn %q", when, turn)
+				}
+			}
+		}
+	}
+
+	from := model.count()
+	r.join(t).asks(acp.AgentMethodSessionPrompt, "the launcher's turn", []acp.ContentBlock{acp.TextBlock("MARK ONE, the launcher's turn.")})()
+	r.quiet(t)
+	wants("the launcher's first launch", from, first, []string{shim, later})
+	conversation, configDir := r.opened, filepath.Join(r.dir, "claude")
+	r.close(t)
+	transcript := claudelaunch.TranscriptPath(configDir, claudelaunch.Resolved(r.settings.Directory), conversation)
+	if text, err := os.ReadFile(transcript); err != nil || !strings.Contains(string(text), "MARK ONE") {
+		t.Fatalf("the adapter's conversation is not at %s with its turn: %v", transcript, err)
+	}
+
+	worker := newWorkerShimClaude(t, r, claude)
+	aside := filepath.Join(r.dir, "aside.jsonl")
+	if err := os.Rename(transcript, aside); err != nil {
+		t.Fatal(err)
+	}
+	from = model.count()
+	out, err := worker.turn(t, r.settings.Directory, conversation, true, true, shim, "MARK TWO, without its transcript.")
+	t.Logf("the worker shim's resume of %s without the file at %s = %v: %s", conversation, transcript, err, out)
+	if model.heardSince(from, "MARK ONE") {
+		t.Errorf("the worker shim's resume of %s without the file at %s sent the model the adapter's turn", conversation, transcript)
+	}
+	if err := os.Rename(aside, transcript); err != nil {
+		t.Fatal(err)
+	}
+	from = model.count()
+	if out, err := worker.turn(t, r.settings.Directory, conversation, true, true, shim, "MARK TWO, the worker shim's turn."); err != nil {
+		t.Fatalf("the worker shim's resume of %s = %v: %s", conversation, err, out)
+	}
+	wants("the worker shim's launch", from, shim, []string{first, later}, "MARK ONE")
+
+	if err := os.WriteFile(filepath.Join(r.dir, "role.md"), []byte(later), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.open(t)
+	if r.opened != conversation {
+		t.Fatalf("the launcher opened the conversation %s, want %s", r.opened, conversation)
+	}
+	from = model.count()
+	r.join(t).asks(acp.AgentMethodSessionPrompt, "the launcher's later turn", []acp.ContentBlock{acp.TextBlock("MARK THREE, the launcher's later turn.")})()
+	r.quiet(t)
+	wants("the launcher's later launch", from, later, []string{first, shim}, "MARK ONE", "MARK TWO")
+
+	const kept, dropped = "FIRST ROLE TEXT OF A SNAPSHOT", "SECOND ROLE TEXT OF A SNAPSHOT"
+	control, elsewhere := claudelaunch.NewSessionID(), t.TempDir()
+	if out, err := worker.turn(t, elsewhere, control, false, false, kept, "MARK FOUR."); err != nil {
+		t.Fatalf("the control's first launch = %v: %s", err, out)
+	}
+	from = model.count()
+	if out, err := worker.turn(t, elsewhere, control, true, false, dropped, "MARK FIVE."); err != nil {
+		t.Fatalf("the control's resume = %v: %s", err, out)
+	}
+	wants("the control's resume with a snapshot", from, kept, []string{dropped}, "MARK FOUR")
+}
+
+type standInModel struct {
+	*httptest.Server
+	mu    sync.Mutex
+	asked []modelRequest
+}
+
+type modelRequest struct {
+	system, messages string
+	tools            int
+}
+
+func newStandInModel(t *testing.T) *standInModel {
+	t.Helper()
+	m := &standInModel{}
+	m.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !strings.HasSuffix(req.URL.Path, "/messages") {
+			return
+		}
+		var body struct {
+			System, Messages json.RawMessage
+			Tools            []json.RawMessage
+		}
+		_ = json.NewDecoder(req.Body).Decode(&body)
+		m.mu.Lock()
+		m.asked = append(m.asked, modelRequest{system: string(body.System), messages: string(body.Messages), tools: len(body.Tools)})
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, event := range []struct{ name, body string }{
+			{"message_start", `{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"stand-in","content":[],"stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}`},
+			{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"done"}}`},
+			{"content_block_stop", `{"type":"content_block_stop","index":0}`},
+			{"message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`},
+			{"message_stop", `{"type":"message_stop"}`},
+		} {
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event.name, event.body)
+		}
+	}))
+	t.Cleanup(m.Close)
+	return m
+}
+
+func (m *standInModel) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.asked)
+}
+
+func (m *standInModel) turnsSince(from int) []modelRequest {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(m.asked[from:]), func(request modelRequest) bool { return request.tools == 0 })
+}
+
+func (m *standInModel) heardSince(from int, text string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.ContainsFunc(m.asked[from:], func(request modelRequest) bool { return strings.Contains(request.messages, text) })
+}
+
+type workerShimClaude struct {
+	claude, plugins, servers, roleText string
+	env                                []string
+}
+
+func newWorkerShimClaude(t *testing.T, r *liveRun, claude string) *workerShimClaude {
+	t.Helper()
+	dir := t.TempDir()
+	w := &workerShimClaude{claude: claude, plugins: filepath.Join(dir, "plugins"), servers: filepath.Join(dir, "mcp.json"), roleText: filepath.Join(dir, "role.md"),
+		env: append(slices.Clone(r.settings.Environment), claudelaunch.Environment(filepath.Join(r.dir, "claude"))...)}
+	for _, plugin := range append(claudelaunch.RolePluginDirs(w.plugins, claim.RoleImplementer), w.plugins) {
+		manifest := filepath.Join(plugin, ".claude-plugin", "plugin.json")
+		if err := errors.Join(os.MkdirAll(filepath.Dir(manifest), 0o700),
+			os.WriteFile(manifest, []byte(`{"name":"`+filepath.Base(plugin)+`","version":"1.0.0"}`), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(w.servers, []byte(`{"mcpServers":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func (w *workerShimClaude) turn(t *testing.T, dir, session string, resume, snapshotOff bool, roleText, message string) (string, error) {
+	t.Helper()
+	if err := os.WriteFile(w.roleText, []byte(roleText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	argv := claudelaunch.Argv(claudelaunch.Paths{Legion: "legion", Claude: w.claude, PluginDir: w.plugins}, claudelaunch.Args{
+		Role: claim.RoleImplementer, MCPConfig: w.servers, Session: session, Resume: resume, PromptFile: w.roleText, Model: "claude-sonnet-4-6"})
+	argv = argv[slices.Index(argv, "--")+1:]
+	if !snapshotOff {
+		at := slices.Index(argv, "--system-prompt-snapshot")
+		argv = slices.Delete(argv, at, at+2)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	line, err := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": []map[string]any{{"type": "text", "text": message}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Dir, cmd.Env, cmd.Stdin = dir, w.env, strings.NewReader(string(line)+"\n")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }

@@ -1,6 +1,7 @@
 package conversations
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,15 +19,22 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -55,11 +64,11 @@ func (s *Server) createDelivery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, delivery string) {
-	if !core.ValidDelivery(delivery) {
+	if !listenerwire.IsDeliveryMode(delivery) {
 		core.WriteError(w, r, apicode.MessageInput, "delivery must be one of btw, aside, steer")
 		return
 	}
-	message, err := s.LoadMessage(r.Context(), s.Deps.Store.Pool, "", r.PathValue("id"))
+	message, err := conversationkit.Of(s.Server).LoadMessage(r.Context(), s.Deps.Store.Pool, "", r.PathValue("id"))
 	if err != nil && !core.Unaddressed(err) {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -92,26 +101,30 @@ func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 	awaited := intentsOfRetry(committed)
 	if withheld {
 		core.WithholdWriteRecipients(r.Context())
-		attempt, awaited = core.AttemptsAsCommitted([]model.MessageDelivery{attempt})[0], nil
+		awaited = nil
+		if attempt, err = conversationkit.LoadReadersAttempt(r.Context(), s.Deps.Store.Pool, message.ID, 1); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
-	s.AwaitRelayOutcome(r.Context(), committed.write, awaited, func(ctx context.Context) (bool, error) {
-		settled, err := core.LoadReadersAttempt(ctx, s.Deps.Store.Pool, message.ID, attempt.Attempt)
+	conversationkit.Of(s.Server).AwaitRelayOutcome(r.Context(), committed.write, awaited, func(ctx context.Context) (bool, error) {
+		settled, err := conversationkit.LoadReadersAttempt(ctx, s.Deps.Store.Pool, message.ID, attempt.Attempt)
 		if err != nil {
 			return false, err
 		}
 		attempt = settled
 		return settled.State != model.DeliveryStatePending, nil
 	})
-	core.WriteJSON(w, http.StatusCreated, attempt)
+	routing.WriteJSON(w, http.StatusCreated, attempt)
 }
 
 func (s *Server) commitMessageRetryIntent(
 	ctx context.Context, tx pgx.Tx, message model.Message, pending PendingMessageDelivery, superseded *model.MessageDelivery,
 ) (model.MessageDelivery, retriedIntent, error) {
-	target := core.MessageTarget(message.Target)
-	postKind, reason := model.IntentPostMessage, model.IntentReasonDirect
-	if message.BroadcastID != nil {
-		postKind, reason = model.IntentPostBroadcast, model.IntentReasonBroadcast
+	target := conversationkit.MessageTarget(message.Target)
+	postKind, reason := messageIntentPostKind(message), model.IntentReasonDirect
+	if postKind == model.IntentPostBroadcast {
+		reason = model.IntentReasonBroadcast
 	}
 	if superseded != nil {
 		if _, err := tx.Exec(ctx, `
@@ -122,7 +135,7 @@ func (s *Server) commitMessageRetryIntent(
 			return model.MessageDelivery{}, retriedIntent{}, err
 		}
 	}
-	attempt, err := core.LoadMessageDeliveryAttempt(ctx, tx, message.ID, pending.attempt)
+	attempt, err := conversationkit.LoadMessageDeliveryAttempt(ctx, tx, message.ID, pending.attempt)
 	if err != nil {
 		return model.MessageDelivery{}, retriedIntent{}, err
 	}
@@ -130,13 +143,13 @@ func (s *Server) commitMessageRetryIntent(
 	if err != nil {
 		return model.MessageDelivery{}, retriedIntent{}, err
 	}
-	committed, err := s.commitRetryIntent(ctx, tx, core.DeliveryIntentInsert{
+	committed, err := s.commitRetryIntent(ctx, tx, conversationkit.DeliveryIntentInsert{
 		PostKind:      postKind,
 		PostID:        message.ID,
 		Target:        target,
 		Attempt:       attempt.Attempt,
-		EventOwner:    core.MessageEventOwnerKey(message, target),
-		Addressee:     core.IntentAddressee(target),
+		EventOwner:    conversationkit.MessageEventOwnerKey(message, target),
+		Addressee:     conversationkit.IntentAddressee(target),
 		Reason:        reason,
 		Delivery:      attempt.Delivery,
 		ConnectedOnly: pending.connectedOnly,
@@ -156,7 +169,7 @@ func messageRetryProvenance(ctx context.Context, tx pgx.Tx, message model.Messag
 		err := tx.QueryRow(ctx, `select dedupe_id, event_id, coalesce(event_seq, 0)
 			from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1
 				and (starts_with(dedupe_id, $2) or starts_with(dedupe_id, $3))`,
-			message.ID, core.TaskFixFindingIntentPrefix, core.CheckDefectNoticeKeyPrefix).Scan(&key, &event, &seq)
+			message.ID, legionkit.TaskFixFindingIntentPrefix, core.CheckDefectNoticeKeyPrefix).Scan(&key, &event, &seq)
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return key, event, seq, err
 		}
@@ -229,13 +242,9 @@ func (s *Server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 }
 
 func messageIntentNamesSession(ctx context.Context, q core.Queryer, message model.Message, attempt int, session string) (bool, error) {
-	target := core.MessageTarget(message.Target)
+	target := conversationkit.MessageTarget(message.Target)
 	if named, ok := strings.CutPrefix(target, "session:"); !ok || named != session {
 		return false, nil
-	}
-	kind := model.IntentPostMessage
-	if message.BroadcastID != nil {
-		kind = model.IntentPostBroadcast
 	}
 	var named bool
 	err := q.QueryRow(ctx, `
@@ -244,8 +253,15 @@ func messageIntentNamesSession(ctx context.Context, q core.Queryer, message mode
 			where post_kind in ($1, 'comment') and post_id = $2 and target = $3
 			  and attempt = $4 and addressee = $5
 		)
-	`, kind, message.ID, target, attempt, session).Scan(&named)
+	`, messageIntentPostKind(message), message.ID, target, attempt, session).Scan(&named)
 	return named, err
+}
+
+func messageIntentPostKind(message model.Message) string {
+	if message.BroadcastID != nil {
+		return model.IntentPostBroadcast
+	}
+	return model.IntentPostMessage
 }
 
 func PendingIntentNamesSession(ctx context.Context, q core.Queryer, message model.Message, attempt model.MessageDelivery, number int, session string) (bool, error) {
@@ -256,9 +272,37 @@ func PendingIntentNamesSession(ctx context.Context, q core.Queryer, message mode
 }
 
 // DirectSendReceiptWait is how long the accept of a direct Send older than a minute waits for the
-// listener's records of it. It is exported because a test whose server runs on a held clock moves
-// that clock past the wait to make an accept find no record.
+// listener's records of it, where the session does not say how long it waits for the answer
+// (receiptEnd). It is exported because a test whose server runs on a held clock moves that clock
+// past the wait to make an accept find no record.
 const DirectSendReceiptWait = 750 * time.Millisecond
+
+const receiptAnswerMargin = time.Second
+
+const acceptWaitDescription = "The header Prefer: wait=N says that the session still waits N whole seconds for the answer. " +
+	"Dispatch then waits for that record until one second before that time ends, counted from the request's arrival, " +
+	"and accepts nothing by the record after it. "
+
+func receiptEnd(r *http.Request) (end time.Time, said bool) {
+	arrived, known := accesslog.Arrived(r.Context())
+	if !known {
+		return time.Time{}, false
+	}
+	for _, value := range r.Header.Values("Prefer") {
+		for _, preference := range strings.Split(value, ",") {
+			name, seconds, _ := strings.Cut(strings.TrimSpace(preference), "=")
+			if !strings.EqualFold(strings.TrimSpace(name), "wait") {
+				continue
+			}
+			wait, err := strconv.ParseUint(strings.TrimSpace(seconds), 10, 31)
+			if err != nil {
+				return time.Time{}, false
+			}
+			return arrived.Add(min(time.Duration(wait)*time.Second, contracts.UserTurnAcceptLongest) - receiptAnswerMargin), true
+		}
+	}
+	return time.Time{}, false
+}
 
 type directSendReceiptReader interface {
 	DirectSendReceivedAt(context.Context, string, string, int, string, string) (time.Time, string, error)
@@ -268,6 +312,7 @@ type acceptReceipt struct {
 	token      string
 	receivedAt time.Time
 	eventID    string
+	acceptBy   time.Time
 }
 
 type repeatedAcceptAnswer func(w http.ResponseWriter, r *http.Request, tx pgx.Tx, message model.Message, number int)
@@ -279,14 +324,14 @@ func (s *Server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	ctx := r.Context()
-	message, err := s.LoadMessage(ctx, s.Deps.Store.Pool, "", r.PathValue("id"))
+	message, err := conversationkit.Of(s.Server).LoadMessage(ctx, s.Deps.Store.Pool, "", r.PathValue("id"))
 	if errors.Is(err, pgx.ErrNoRows) {
-		s.RefuseMissingMessage(w, r, s.Deps.Store.Pool, core.ErrMessageMissing)
+		s.RefuseMissingMessage(w, r, s.Deps.Store.Pool, conversationkit.ErrMessageMissing)
 		return
 	}
 	if err != nil {
 		if core.Unaddressed(err) {
-			s.WriteHandlerError(w, r, core.ErrMessageMissing)
+			s.WriteHandlerError(w, r, conversationkit.ErrMessageMissing)
 			return
 		}
 		s.WriteHandlerError(w, r, err)
@@ -348,7 +393,15 @@ func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 	}
 	switch {
 	case !ownsAttempt:
-		core.WriteError(w, r, apicode.AcceptForbidden, "session may accept only its own delivery")
+		shown, err := showsAttempt(ctx, tx, message.ID, number)
+		switch {
+		case err != nil:
+			s.WriteHandlerError(w, r, err)
+		case !shown:
+			core.WriteError(w, r, apicode.MessageNotFound, "message delivery not found")
+		default:
+			core.WriteError(w, r, apicode.AcceptForbidden, "session may accept only its own delivery")
+		}
 		return
 	case repeated != nil && taken != nil && *taken == number:
 		repeated(w, r, tx, message, number)
@@ -409,17 +462,25 @@ func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			proofCtx, cancel := s.Clock().WithTimeout(ctx, DirectSendReceiptWait)
+			end, said := receiptEnd(r)
+			var proofCtx context.Context
+			var cancel context.CancelFunc
+			if said {
+				proofCtx, cancel = s.Clock().WithDeadline(ctx, end)
+			} else {
+				proofCtx, cancel = s.Clock().WithTimeout(ctx, DirectSendReceiptWait)
+			}
 			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, message.ID, number, claim.Logical, receipt.token)
 			cancel()
 			if err != nil || at.IsZero() || eventID == "" {
 				stale()
 				return
 			}
-			s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{receivedAt: at, eventID: eventID}, repeated)
+			s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{receivedAt: at, eventID: eventID, acceptBy: end}, repeated)
 			return
 		}
-		if envelopeID != nil && *envelopeID != receipt.eventID {
+		if envelopeID != nil && *envelopeID != receipt.eventID ||
+			!receipt.acceptBy.IsZero() && !s.Clock().Now().Before(receipt.acceptBy) {
 			stale()
 			return
 		}
@@ -428,11 +489,11 @@ func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 	if !fresh {
 		receivedAt = &receipt.receivedAt
 	}
-	accepted, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
+	accepted, err := conversationkit.ScanMessageDelivery(tx.QueryRow(ctx, `
 		update message_deliveries set accepted_at = now(), accepted_as = $3, session_id = $4
 		where message_id = $1 and attempt = $2
 		  and ($5::timestamptz is null or $5::timestamptz between clock_timestamp() - interval '1 minute' and clock_timestamp())
-		returning `+core.MessageDeliveryColumns,
+		returning `+conversationkit.MessageDeliveryColumns,
 		message.ID, number, AcceptedAsUserTurn, actor.ID, receivedAt,
 	))
 	if !fresh && errors.Is(err, pgx.ErrNoRows) {
@@ -443,9 +504,9 @@ func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event := core.MessageEvent(message, model.MessageAccepted, actor, model.MessageAcceptedEventPayload{
+	event := conversationkit.MessageEvent(message, model.MessageAccepted, actor, model.MessageAcceptedEventPayload{
 		MessageID: message.ID, Attempt: number, SessionID: actor.ID,
-		AcceptedAs: AcceptedAsUserTurn, Target: core.MessageTarget(message.Target),
+		AcceptedAs: AcceptedAsUserTurn, Target: conversationkit.MessageTarget(message.Target),
 	})
 	appended, err := s.AppendEvent(ctx, tx, event)
 	if err != nil {
@@ -456,14 +517,15 @@ func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	committed := s.Deps.Events.CommitReturned()
 	accesslog.NoteDeliveryAccept(ctx, message.ID, storedAt, elapsedMs)
 	if s.DeliveryAcceptLatency != nil && accepted.AcceptedAt != nil {
 		if elapsed := accepted.AcceptedAt.Sub(accepted.CreatedAt); elapsed >= 0 {
 			s.DeliveryAcceptLatency.Observe(elapsed.Seconds())
 		}
 	}
-	s.Publish(ctx, appended)
-	core.WriteJSON(w, http.StatusOK, core.AcceptedDelivery{MessageDelivery: accepted, Body: message.Body})
+	s.PublishAt(ctx, committed, appended)
+	routing.WriteJSON(w, http.StatusOK, AcceptedDelivery{MessageDelivery: accepted, Body: message.Body})
 }
 
 func lockDeliveredMessage(ctx context.Context, tx pgx.Tx, id string) error {
@@ -483,6 +545,7 @@ type PendingMessageDelivery struct {
 	project       string
 	message       model.Message
 	anyPrivate    bool
+	protected     access.ProtectedProjects
 }
 
 func (s *Server) recordPendingMessageDelivery(
@@ -548,7 +611,7 @@ func (s *Server) recordPendingMessageDelivery(
 		pending.resolved = resolved
 		if stranded.Delivery != resolved.Delivery {
 			stranded.MessageID, stranded.State = message.ID, "failed"
-			failure := replacedInAnotherModeText(untried)
+			failure := sessionanswers.MessageReplacedError(untried)
 			stranded.Error = &failure
 			if err := tx.QueryRow(ctx, `
 				update message_deliveries set state = 'failed', error = $3, claimed_at = now()
@@ -613,9 +676,16 @@ func finishPendingMessageDelivery(
 	if err != nil {
 		return err
 	}
+	written := message
+	if message.IssueKey != nil && message.EditedAt != nil {
+		written.Author, err = editor(ctx, tx, message.Author, model.MessageEdited.Type(), "issue_key", *message.IssueKey, message.ID, *message.EditedAt)
+		if err != nil {
+			return err
+		}
+	}
 	frame, err := json.Marshal(model.DeliveryFrame{
-		Event: core.MessageEvent(
-			message, model.MessageCreated, message.Author, thread.Payload(message, model.ReferenceChanges{}),
+		Event: conversationkit.MessageEvent(
+			written, model.MessageCreated, written.Author, thread.Payload(written, model.ReferenceChanges{}),
 		),
 		Delivery: model.FrameDelivery{Attempt: pending.attempt, Mode: pending.resolved.Delivery},
 	})
@@ -627,18 +697,6 @@ func finishPendingMessageDelivery(
 	}
 	pending.frame, pending.message = frame, message
 	return tx.Commit(ctx)
-}
-
-const (
-	untriedReplacedText      = "not sent: replaced by a retry in another mode"
-	possiblySentReplacedText = "superseded by a retry in another mode; it may already have been delivered"
-)
-
-func replacedInAnotherModeText(untried bool) string {
-	if untried {
-		return untriedReplacedText
-	}
-	return possiblySentReplacedText
 }
 
 func (s *Server) insertMessageDeliveryAttempt(
@@ -666,10 +724,10 @@ func (s *Server) insertMessageDeliveryAttempt(
 func messageDeliveryReceipt(
 	message model.Message, actor model.Actor, attempt model.MessageDelivery, title string,
 ) model.Event {
-	return core.MessageEvent(message, model.MessageDeliveryEvent, actor,
+	return conversationkit.MessageEvent(message, model.MessageDeliveryEvent, actor,
 		model.MessageDeliveryEventPayload{
 			MessageID: attempt.MessageID, Attempt: attempt.Attempt, Delivery: attempt.Delivery,
-			SessionID: attempt.SessionID, Target: core.MessageTarget(message.Target), Title: title,
+			SessionID: attempt.SessionID, Target: conversationkit.MessageTarget(message.Target), Title: title,
 			State: attempt.State, Duplicate: attempt.Duplicate, Error: receiptError(attempt.Error),
 		})
 }
@@ -693,7 +751,7 @@ type MessageReplyInput struct {
 
 type messageReplyPlan struct {
 	replyRowPlan
-	block *core.NamedBlock
+	block *conversationkit.NamedBlock
 	body  string
 	node  graphstore.Uncaused
 }
@@ -706,7 +764,7 @@ func (s *Server) planMessageReply(
 		return plan, nil
 	}
 	if inReplyToBlock != nil {
-		repair, block, err := s.PlanReplyBlock(ctx, tx, who, core.AnsweredMessage(message.ID), *inReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, quote, occurrence)
+		repair, block, err := conversationkit.Of(s.Server).PlanReplyBlock(ctx, tx, who, conversationkit.AnsweredMessage(message.ID), *inReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, quote, occurrence)
 		if err != nil {
 			plan.refusal, err = DeferredRefusal(err)
 			return plan, err
@@ -718,7 +776,7 @@ func (s *Server) planMessageReply(
 		return plan, err
 	}
 	var err error
-	if plan.node, err = core.PlanMessageNode(ctx, tx, plan.id, message.IssueKey, &message.ID, who, message.Target, plan.createdAt); err != nil {
+	if plan.node, err = conversationkit.PlanMessageNode(ctx, tx, plan.id, message.IssueKey, &message.ID, who, message.Target, plan.createdAt); err != nil {
 		return plan, err
 	}
 	plan.changes, plan.write, err = s.PlanPendingItem(
@@ -739,10 +797,9 @@ func (s *Server) replyMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, input MessageReplyInput, followUp bool, followUpErr error) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.answerMessageDelivery(w, r, input, followUp, followUpErr)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.answerMessageDelivery(w, r, input, followUp, followUpErr)
+	}) {
 		return
 	}
 	actor, ok := s.RequireActor(w, r, input.Actor)
@@ -754,7 +811,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Body != nil {
-		body, err := core.MessageBody(*input.Body, apicode.MessageInput)
+		body, err := conversationkit.MessageBody(*input.Body, apicode.MessageInput)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -801,11 +858,11 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		if _, err = s.LockIssue(ctx, tx, *message.IssueKey); err != nil {
 			return err
 		}
-		message, err = s.LoadMessage(ctx, tx, "", message.ID)
+		message, err = conversationkit.Of(s.Server).LoadMessage(ctx, tx, "", message.ID)
 		return err
 	})
-	if errors.Is(err, core.ErrMessageMissing) {
-		s.RefuseMissingMessage(w, r, s.Deps.Store.Pool, core.ErrMessageMissing)
+	if errors.Is(err, conversationkit.ErrMessageMissing) {
+		s.RefuseMissingMessage(w, r, s.Deps.Store.Pool, conversationkit.ErrMessageMissing)
 		return
 	}
 	if err != nil {
@@ -813,7 +870,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if err := DeletedMessageReplyRefusal(r.Context(), tx, message, input); err != nil {
+	if err := DeletedMessageReplyRefusal(r.Context(), tx, message, input, actor, roleReply); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -835,11 +892,12 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if kept.Takes(core.MessageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID) {
-		pinned, err := core.ScanMessageDelivery(tx.QueryRow(r.Context(), `
+	pinnedKept := false
+	if kept.Takes(conversationkit.MessageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID) {
+		pinned, err := conversationkit.ScanMessageDelivery(tx.QueryRow(r.Context(), `
 			update message_deliveries set session_id = $3
 			where message_id = $1 and attempt = $2 and coalesce(session_id, '') = '' and state = 'queued'
-			returning `+core.MessageDeliveryColumns,
+			returning `+conversationkit.MessageDeliveryColumns,
 			message.ID, input.Attempt, actor.ID,
 		))
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -847,7 +905,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		if err == nil {
-			attempt = pinned
+			attempt, pinnedKept = pinned, true
 		}
 	}
 	intentNamesActor, err := PendingIntentNamesSession(r.Context(), tx, message, attempt, input.Attempt, actor.ID)
@@ -855,39 +913,38 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := ReplierRefusal(attempt, actor, roleReply, core.MessageTarget(message.Target), intentNamesActor); err != nil {
-		s.WriteHandlerError(w, r, err)
+	if refusal := ReplierRefusal(attempt, actor, roleReply, conversationkit.MessageTarget(message.Target), intentNamesActor); refusal != nil {
+		shown, err := showsAttempt(r.Context(), tx, message.ID, input.Attempt)
+		if err == nil && !shown {
+			refusal = errAttemptMissing
+		}
+		s.WriteHandlerError(w, r, cmp.Or(err, refusal))
 		return
 	}
 	if intentNamesActor {
-		if _, err := tx.Exec(r.Context(), `
-			update message_deliveries set session_id = $3 where message_id = $1 and attempt = $2
-		`, message.ID, input.Attempt, actor.ID); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 		attempt.SessionID = actor.ID
 	}
+	session := s.answeredBy(conversationkit.MessageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID)
 	if err := CommandOutcomeRefusal(input.CommandOutcome != nil, message, attempt, actor); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var response any
 	status := http.StatusOK
-	var events []model.Event
+	var events, receipts []model.Event
 	switch {
 	case attempt.ReplyID != nil:
 		if err := FollowUpBlockRefusal(followUp, input.InReplyToBlock, message.ID); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		answer, err := s.LoadMessage(r.Context(), tx, MessageIssueKey(message), *attempt.ReplyID)
+		answer, err := conversationkit.Of(s.Server).LoadMessage(r.Context(), tx, MessageIssueKey(message), *attempt.ReplyID)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if answer.IssueKey == nil {
-			if err := core.RefuseUnreadDirectMessage(r.Context(), tx, answer.ID, core.ErrMessageMissing); err != nil {
+			if err := core.RefuseUnreadDirectMessage(r.Context(), tx, answer.ID, conversationkit.ErrMessageMissing); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
@@ -902,7 +959,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		if posted == nil {
-			if err := core.HydrateMessageReplyBlocks(r.Context(), tx, actor, &read.Message); err != nil {
+			if err := HydrateMessageReplyBlocks(r.Context(), tx, actor, &read.Message); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
@@ -914,22 +971,22 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			status = http.StatusCreated
 		}
 	case input.Error != nil && attempt.State == "failed":
-		timed, err := core.TimedMessageAttempt(r.Context(), tx, attempt)
+		failed, err := conversationkit.LoadReadersAttempt(r.Context(), tx, message.ID, input.Attempt)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		response = timed
+		response = failed
 	case input.Error != nil:
 		errorAuthor, err := json.Marshal(actor)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		updated, err := core.ScanMessageDelivery(tx.QueryRow(r.Context(), `
-			update message_deliveries set state = 'failed', error = $3, error_author = $4 where message_id = $1 and attempt = $2
-			returning `+core.MessageDeliveryColumns,
-			message.ID, input.Attempt, *input.Error, errorAuthor,
+		updated, err := conversationkit.ScanMessageDelivery(tx.QueryRow(r.Context(), `
+			update message_deliveries set state = 'failed', error = $3, error_author = $4, session_id = $5 where message_id = $1 and attempt = $2
+			returning `+conversationkit.MessageDeliveryColumns,
+			message.ID, input.Attempt, *input.Error, errorAuthor, session,
 		))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -955,19 +1012,46 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+		receipted := replyOwesReceipt(attempt.State, pinnedKept)
+		title := ""
+		if receipted {
+			if actor.Origin != nil && actor.ID == session {
+				title = actor.Origin.SessionTitle
+			}
+			if title == "" && session != "" {
+				titles, err := delivery.ResolveSessionTitles(r.Context(), tx, []string{session})
+				if err != nil {
+					s.WriteHandlerError(w, r, err)
+					return
+				}
+				title = titles[session]
+			}
+		}
+		events = append(events, answered)
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
-				update message_deliveries set reply_id = $3, state = 'sent', error = null
+				update message_deliveries set reply_id = $3, state = 'sent', error = null, session_id = $4,
+				    claimed_at = case when $5 then null else claimed_at end
 				where message_id = $1 and attempt = $2
-			`, message.ID, input.Attempt, reply.ID)
-			return queueAnsweredDelivery(b, answeredDelivery{
-				session: attempt.SessionID, was: attempt.State,
-			}, actor, answered.CreatedAt, answered.ID)
+			`, message.ID, input.Attempt, reply.ID, session, receipted)
+			if err := queueAnsweredDelivery(b, answeredDelivery{
+				session: session, was: attempt.State,
+			}, actor, answered.CreatedAt, answered.ID); err != nil {
+				return err
+			}
+			if !receipted {
+				return nil
+			}
+			sent := attempt
+			sent.SessionID, sent.State, sent.Error = session, model.DeliveryStateSent, nil
+			receipt := messageDeliveryReceipt(message, replyReceiptActor(attempt.RequestedBy, message.Author), sent, title)
+			return s.queueReplyReceipt(b, receipt, messageIntentPostKind(message), message.ID, conversationkit.MessageTarget(message.Target), attempt.Attempt,
+				func(written model.Event) { receipts = append(receipts, written) })
 		}); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		response, events, status = core.ReplyRead{ShapedMessage: core.NewShapedMessage(reply, texttrees.Wanted(r))}, append(events, answered), http.StatusCreated
+		response, status = ReplyRead{ShapedMessage: NewShapedMessage(reply, texttrees.Wanted(r))}, http.StatusCreated
 	}
 	if input.CommandOutcome != nil && len(events) != 0 {
 		if _, err := tx.Exec(r.Context(), `
@@ -983,14 +1067,18 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	s.Publish(r.Context(), events...)
-	core.WriteJSON(w, status, response)
+	s.PublishUnnamed(r.Context(), receipts...)
+	routing.WriteJSON(w, status, response)
 }
 
 func ReplyInputRefusal(input MessageReplyInput, body bool) error {
+	if input.Error != nil && slices.Contains(sessionanswers.MessageReplacedErrors, *input.Error) {
+		return core.Errorf(apicode.InvalidMessage, "error holds the words Dispatch writes for an attempt that a Retry in another mode replaced; say in other words why this attempt failed")
+	}
 	if input.InReplyToBlock != nil && !body {
 		return core.Errorf(apicode.InvalidMessage, "in_reply_to_block names the block a reply's body answers; an error report has none")
 	}
-	if err := core.ReplyQuoteRefusal(apicode.InvalidMessage, "in_reply_to_block", input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
+	if err := conversationkit.ReplyQuoteRefusal(apicode.InvalidMessage, "in_reply_to_block", input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
 		return err
 	}
 	if input.CommandOutcome != nil && !model.SessionAnswerCommandOutcome(*input.CommandOutcome).Terminal() {
@@ -999,7 +1087,11 @@ func ReplyInputRefusal(input MessageReplyInput, body bool) error {
 	return nil
 }
 
-func DeletedMessageReplyRefusal(ctx context.Context, q core.Queryer, message model.Message, input MessageReplyInput) error {
+// DeletedMessageReplyRefusal refuses each reply to a deleted message but one that repeats what its attempt holds, by a session that may
+// answer the attempt. Another session gets the same refusal whatever the attempt holds.
+func DeletedMessageReplyRefusal(
+	ctx context.Context, q core.Queryer, message model.Message, input MessageReplyInput, actor model.Actor, roleReply RoleHolderReply,
+) error {
 	if message.DeletedAt == nil {
 		return nil
 	}
@@ -1008,11 +1100,12 @@ func DeletedMessageReplyRefusal(ctx context.Context, q core.Queryer, message mod
 		select exists (
 			select from message_deliveries
 			where message_id = $1 and attempt = $2::bigint and (reply_id is not null or state = 'failed' and error = $3)
+			  and ($5 or session_id = $4)
 		)
-	`, message.ID, input.Attempt, input.Error).Scan(&stored); err != nil {
+	`, message.ID, input.Attempt, input.Error, actor.ID, roleReply.Allows(conversationkit.MessageTarget(message.Target))).Scan(&stored); err != nil {
 		return err
 	}
-	return core.WithdrawnMessageRefusal(!stored)
+	return conversationkit.WithdrawnMessageRefusal(!stored)
 }
 
 func DeliveryReplyRefusal(actor model.Actor, attempt int, body, failure bool) error {
@@ -1026,9 +1119,9 @@ func DeliveryReplyRefusal(actor model.Actor, attempt int, body, failure bool) er
 }
 
 func (s *Server) DeliveredMessage(ctx context.Context, q core.Queryer, id string) (model.Message, error) {
-	message, err := s.LoadMessage(ctx, q, "", id)
+	message, err := conversationkit.Of(s.Server).LoadMessage(ctx, q, "", id)
 	if core.Unaddressed(err) {
-		return model.Message{}, core.ErrMessageMissing
+		return model.Message{}, conversationkit.ErrMessageMissing
 	}
 	if err != nil {
 		return model.Message{}, err
@@ -1036,16 +1129,25 @@ func (s *Server) DeliveredMessage(ctx context.Context, q core.Queryer, id string
 	return message, nil
 }
 
-const DeliveryAttemptSelect = `select ` + core.MessageDeliveryColumns + ` from message_deliveries where message_id = $1 and attempt = $2`
+const DeliveryAttemptSelect = `select ` + conversationkit.MessageDeliveryColumns + ` from message_deliveries where message_id = $1 and attempt = $2`
+
+var errAttemptMissing = core.Errorf(apicode.MessageNotFound, "message delivery not found")
+
+func showsAttempt(ctx context.Context, q core.Queryer, messageID string, attempt int) (bool, error) {
+	_, err := conversationkit.LoadReadersAttempt(ctx, q, messageID, attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
 
 func DeliveryAttemptOf(ctx context.Context, q core.Queryer, statement, messageID string, attempt int) (model.MessageDelivery, error) {
-	missing := core.Errorf(apicode.MessageNotFound, "message delivery not found")
 	if !core.FitsIntegerColumn(attempt) {
-		return model.MessageDelivery{}, missing
+		return model.MessageDelivery{}, errAttemptMissing
 	}
-	read, err := core.ScanMessageDelivery(q.QueryRow(ctx, statement, messageID, attempt))
+	read, err := conversationkit.ScanMessageDelivery(q.QueryRow(ctx, statement, messageID, attempt))
 	if core.Unaddressed(err) {
-		return model.MessageDelivery{}, missing
+		return model.MessageDelivery{}, errAttemptMissing
 	}
 	if err != nil {
 		return model.MessageDelivery{}, err
@@ -1098,15 +1200,15 @@ func (s *Server) KeptMessageReplier(ctx context.Context, messageID string, attem
 	if err != nil {
 		return KeptRoleReplier{}, err
 	}
-	if !keptRoleAttempt(core.MessageTarget(target), sessionID, state) {
+	if !keptRoleAttempt(conversationkit.MessageTarget(target), sessionID, state) {
 		return KeptRoleReplier{}, nil
 	}
-	return s.KeptRoleHolder(ctx, core.MessageTarget(target))
+	return s.KeptRoleHolder(ctx, conversationkit.MessageTarget(target))
 }
 
 func PostedUnderAnswer(ctx context.Context, q core.Queryer, answer model.Message, actor model.Actor, body string) (model.Message, error) {
-	return core.ScanMessage(q.QueryRow(ctx, `
-		select `+core.MessageColumns+`
+	return conversationkit.ScanMessage(q.QueryRow(ctx, `
+		select `+conversationkit.MessageColumns+`
 		from messages
 		where (id = $1 or in_reply_to = $1) and body = $2
 		  and author->>'kind' = 'session' and author->>'id' = $3
@@ -1117,25 +1219,25 @@ func PostedUnderAnswer(ctx context.Context, q core.Queryer, answer model.Message
 func (s *Server) replyAfterAnswer(
 	ctx context.Context, tx pgx.Tx, message, answer model.Message, actor model.Actor, post bool,
 	plan messageReplyPlan, trees bool,
-) (core.ReplyRead, *model.Event, error) {
+) (ReplyRead, *model.Event, error) {
 	if !post {
-		return core.ReplyRead{ShapedMessage: core.NewShapedMessage(answer, trees), Duplicate: true}, nil, nil
+		return ReplyRead{ShapedMessage: NewShapedMessage(answer, trees), Duplicate: true}, nil, nil
 	}
 	posted, err := PostedUnderAnswer(ctx, tx, answer, actor, plan.body)
 	if err == nil {
-		return core.ReplyRead{ShapedMessage: core.NewShapedMessage(posted, trees), Duplicate: true}, nil, nil
+		return ReplyRead{ShapedMessage: NewShapedMessage(posted, trees), Duplicate: true}, nil, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return core.ReplyRead{}, nil, err
+		return ReplyRead{}, nil, err
 	}
-	if err := core.WithdrawnMessageRefusal(message.DeletedAt != nil || answer.DeletedAt != nil); err != nil {
-		return core.ReplyRead{}, nil, err
+	if err := conversationkit.WithdrawnMessageRefusal(message.DeletedAt != nil || answer.DeletedAt != nil); err != nil {
+		return ReplyRead{}, nil, err
 	}
 	followUpReply, event, err := s.insertSessionReply(ctx, tx, answer, actor, plan)
 	if err != nil {
-		return core.ReplyRead{}, nil, err
+		return ReplyRead{}, nil, err
 	}
-	return core.ReplyRead{ShapedMessage: core.NewShapedMessage(followUpReply, trees)}, &event, nil
+	return ReplyRead{ShapedMessage: NewShapedMessage(followUpReply, trees)}, &event, nil
 }
 
 func followUpRequested(r *http.Request) (bool, error) {
@@ -1161,17 +1263,17 @@ func (s *Server) insertSessionReply(
 	if err != nil {
 		return model.Message{}, model.Event{}, err
 	}
-	quote, occurrence := core.ReplyQuote(plan.replyBlock)
+	quote, occurrence := conversationkit.ReplyQuote(plan.replyBlock)
 	var reply model.Message
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, plan.node)
 		b.Queue("", `
 			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-			returning `+core.MessageColumns+`
+			returning `+conversationkit.MessageColumns+`
 		`, plan.id, parent.IssueKey, author, plan.body, parent.Target, parent.ID, plan.block.NodeID(), quote, occurrence, plan.createdAt).QueryRow(func(row pgx.Row) error {
 			var err error
-			reply, err = core.ScanMessage(row)
+			reply, err = conversationkit.ScanMessage(row)
 			return err
 		})
 		return nil
@@ -1181,7 +1283,7 @@ func (s *Server) insertSessionReply(
 	reply.ReplyBlock = plan.replyBlock
 	replyParent := messageReplyParentOf(parent)
 	if plan.block != nil {
-		replyParent.ReplyBody = core.MessageReplyPreview(plan.block.Excerpt)
+		replyParent.ReplyBody = conversationkit.MessageReplyPreview(plan.block.Excerpt)
 	}
 	if err := store.RunWrite(ctx, tx, plan.write); err != nil {
 		return model.Message{}, model.Event{}, err
@@ -1191,11 +1293,11 @@ func (s *Server) insertSessionReply(
 		return model.Message{}, model.Event{}, err
 	}
 	payload := thread.Payload(reply, plan.changes)
-	payload.ThreadLogins, err = core.MessageThreadLogins(ctx, tx, reply)
+	payload.ThreadLogins, err = MessageThreadLogins(ctx, tx, reply)
 	if err != nil {
 		return model.Message{}, model.Event{}, err
 	}
-	event, err := s.AppendCausingEvent(ctx, tx, core.MessageEvent(reply, model.MessageAnswered, actor, payload), plan.node)
+	event, err := s.AppendCausingEvent(ctx, tx, conversationkit.MessageEvent(reply, model.MessageAnswered, actor, payload), plan.node)
 	if err != nil {
 		return model.Message{}, model.Event{}, err
 	}
@@ -1205,4 +1307,103 @@ func (s *Server) insertSessionReply(
 		}
 	}
 	return reply, event, nil
+}
+
+type AcceptedDelivery struct {
+	model.MessageDelivery
+	Body string `json:"body"`
+}
+
+type ReplyRead struct {
+	core.ShapedMessage `dispatch:"private"`
+	Duplicate          bool `json:"duplicate,omitempty"`
+}
+
+// ProjectKeptAttempt is the kept answer of one more attempt. A caller who may not read what became of it (AttemptsWithheld) gets
+// what their first answer would be now: the message's first attempt as it was committed, with no recipient. An agent goes on reading
+// the message that it wrote once the one that it wrote to is hidden, so its repeat reaches the answer that was kept before. What an
+// attempt leaves out for its caller (conversationkit.AttemptSight), its kept answer leaves out too.
+func ProjectKeptAttempt(ctx context.Context, q core.Queryer, stored []byte) ([]byte, error) {
+	var attempt model.MessageDelivery
+	if err := json.Unmarshal(stored, &attempt); err != nil {
+		return nil, fmt.Errorf("decode a kept attempt: %w", err)
+	}
+	sight, err := conversationkit.SightOfAttempt(ctx, q, attempt.MessageID, attempt.Attempt)
+	if err != nil {
+		return nil, err
+	}
+	if !sight.Withheld {
+		return sight.Kept(stored)
+	}
+	first, err := conversationkit.LoadReadersAttempt(ctx, q, attempt.MessageID, 1)
+	if err != nil {
+		return nil, err
+	}
+	committed, err := json.Marshal(first)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(core.RecipientJSON{Body: committed, Recipients: &model.WriteRecipients{Items: []model.WriteRecipient{}, EventIDs: []int64{}}})
+}
+
+// LoadMessageDeliveries reads the attempts of each message as the caller may read them (conversationkit.AttemptSight). At a past time an attempt has
+// its mode and its requester only from the moment when something became of it, so a caller who may not read what became of it gets neither.
+func (s *Server) LoadMessageDeliveries(ctx context.Context, q core.Queryer, messageIDs []string) (map[string][]model.MessageDelivery, error) {
+	deliveries := make(map[string][]model.MessageDelivery, len(messageIDs))
+	for _, id := range messageIDs {
+		deliveries[id] = []model.MessageDelivery{}
+	}
+	if len(messageIDs) == 0 {
+		return deliveries, nil
+	}
+	credential, err := core.CredentialArgumentIn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.Query(ctx, conversationkit.MessageDeliveriesQuery, messageIDs, credential)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	_, past := asof.CutFrom(ctx)
+	var sight conversationkit.AttemptSight
+	for rows.Next() {
+		sight = conversationkit.AttemptSight{}
+		read, err := conversationkit.ScanMessageDelivery(rows, sight.Columns()...)
+		if err != nil {
+			return nil, err
+		}
+		delivery, held := sight.Shown(read)
+		if !held {
+			continue
+		}
+		if sight.Withheld && past {
+			delivery.Delivery, delivery.RequestedBy = "", nil
+		}
+		deliveries[delivery.MessageID] = append(deliveries[delivery.MessageID], delivery)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := sight.KeepReader(ctx); err != nil {
+		return nil, err
+	}
+	var failed []conversationkit.FailedAttempt
+	for _, attempts := range deliveries {
+		failed = conversationkit.AppendFailedMessageAttempts(failed, attempts)
+	}
+	if err := conversationkit.LoadMessageAttemptTimes(ctx, q, failed); err != nil {
+		return nil, err
+	}
+	return deliveries, nil
+}
+
+func (s *Server) HydrateWrittenMessage(ctx context.Context, q core.Queryer, message *model.Message) error {
+	deliveries, err := s.LoadMessageDeliveries(ctx, q, []string{message.ID})
+	if err != nil {
+		return err
+	}
+	message.Deliveries = deliveries[message.ID]
+	return nil
 }

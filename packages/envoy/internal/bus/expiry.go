@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -32,6 +33,7 @@ type ExpiryStreamState struct {
 type streamInfoAnswer struct {
 	nats.StreamInfo
 	At    time.Time      `json:"ts"`
+	Total int            `json:"total"`
 	Error *nats.APIError `json:"error"`
 }
 
@@ -48,7 +50,31 @@ func (c *Client) streamInfo(ctx context.Context, request []byte) (*streamInfoAns
 		eventline.APIErrorCode("Client.streamInfo", "STREAM.INFO", int(info.Error.ErrorCode))
 		return nil, fmt.Errorf("bus: read the settings of %s: %w", Stream, info.Error)
 	}
+	if err := RefuseOtherStream(Stream, info.Config.Name); err != nil {
+		return nil, fmt.Errorf("bus: read the settings of %s: %w", Stream, err)
+	}
 	return &info, nil
+}
+
+func (c *Client) subjectsHeld(ctx context.Context, filter string) (*nats.StreamInfo, error) {
+	request := nats.StreamInfoRequest{SubjectsFilter: filter}
+	held := map[string]uint64{}
+	for {
+		body, err := json.Marshal(request)
+		if err != nil {
+			return nil, err
+		}
+		page, err := c.streamInfo(ctx, body)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(held, page.State.Subjects)
+		request.Offset += len(page.State.Subjects)
+		if len(page.State.Subjects) == 0 || request.Offset >= page.Total {
+			page.State.Subjects = held
+			return &page.StreamInfo, nil
+		}
+	}
 }
 
 // DeletedSequences lists, in order, the sequences that the stream records as deleted behind its first one, with

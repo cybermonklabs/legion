@@ -95,10 +95,16 @@ func (s *Template) clone(t testing.TB, prefix, borrowed string) string {
 				s.spares.Go(s.makeSpares)
 			}
 		})
+		began := time.Now()
+		wait := testwait.Context(t)
 		select {
 		case made = <-s.spare:
-		case <-testwait.Context(t).Done():
-			t.Fatalf("testdb: no spare maker had made a clone of %s by the end of the wait (testwait.Context)", s.prefix)
+		case <-wait.Done():
+			waited := time.Since(began).Round(time.Millisecond)
+			if margin, atDeadline := testwait.AtDeadline(wait); atDeadline {
+				t.Fatalf("testdb: the wait for a clone of %s ended after %s, at the test binary's deadline less %s (testwait.Margin)", s.prefix, waited, margin)
+			}
+			t.Fatalf("testdb: no spare maker had made a clone of %s after %s, the end of the wait's own span (testwait.Context)", s.prefix, waited)
 		}
 	} else {
 		made.name, made.err = s.newClone(prefix)

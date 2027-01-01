@@ -16,7 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -333,16 +334,17 @@ func TestATriggerPointsOnlyAtALensInvokedBefore(t *testing.T) {
 			response  *httptest.ResponseRecorder
 			near, far string
 		}{
-			{"a trigger of B by A", pointer(a, map[string]any{"action": core.PointerAppendForTest, "to": b.Address}), a.Address, b.Address},
-			{"a retarget of B's trigger from A to C", pointer(b, map[string]any{"action": core.PointerRetargetForTest, "from": a.Address, "to": c.Address}),
+			{"a trigger of B by A", pointer(a, map[string]any{"action": issuekit.PointerAppendForTest, "to": b.Address}), a.Address, b.Address},
+			{"a retarget of B's trigger from A to C", pointer(b, map[string]any{"action": issuekit.PointerRetargetForTest, "from": a.Address, "to": c.Address}),
 				b.Address, c.Address},
-			{"a trigger of B by itself", pointer(b, map[string]any{"action": core.PointerAppendForTest, "to": b.Address}), b.Address, b.Address},
+			{"a trigger of B by itself", pointer(b, map[string]any{"action": issuekit.PointerAppendForTest, "to": b.Address}), b.Address, b.Address},
 		} {
-			answer := apitest.RequireRefusedNaming(t, refused.name+" "+when, refused.response, http.StatusBadRequest, "INVALID_POINTER",
-				graphstore.TupleTriggeredBy)
-			if !graphstoretest.NamesInOrder(answer.Error, refused.near, refused.far) {
-				t.Errorf("%s %s is refused %q, want it to name %s and then %s", refused.name, when, answer.Error, refused.near, refused.far)
-			}
+			t.Run(refused.name+" "+when, func(t *testing.T) {
+				answer := apitest.RequireRefused(t, refused.response, http.StatusBadRequest, "INVALID_POINTER", graphstore.TupleTriggeredBy)
+				if !graphstoretest.NamesInOrder(answer.Error, refused.near, refused.far) {
+					t.Errorf("%s %s is refused %q, want it to name %s and then %s", refused.name, when, answer.Error, refused.near, refused.far)
+				}
+			})
 		}
 		if _, after := rig.Counts(graphstore.KindLens, graphstore.TupleTriggeredBy); after != triggers {
 			t.Errorf("the store holds %d triggered_by tuples %s, and held %d before", after, when, triggers)
@@ -380,7 +382,7 @@ func TestATriggerPointsOnlyAtALensInvokedBefore(t *testing.T) {
 	}
 	refusals("after A moved to the requirement and back")
 
-	if taken := pointer(c, map[string]any{"action": core.PointerAppendForTest, "to": b.Address}); taken.Code != http.StatusOK {
+	if taken := pointer(c, map[string]any{"action": issuekit.PointerAppendForTest, "to": b.Address}); taken.Code != http.StatusOK {
 		t.Fatalf("a trigger of C by B: status=%d body=%s", taken.Code, taken.Body.String())
 	}
 	read = rig.Lenses(rig.Spec, "alice")
@@ -531,7 +533,9 @@ func TestALensReadOfANodeNobodyMaySeeAnswersNotFound(t *testing.T) {
 		"dispatch://NOPE-404/spec", "no address at all",
 	} {
 		response := rig.LensesResponse(address, "bob")
-		apitest.RequireRefusedNaming(t, "bob's read on "+address, response, http.StatusNotFound, "NOT_FOUND", address)
+		t.Run("bob's read on "+address, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusNotFound, "NOT_FOUND", address)
+		})
 		bodies[address] = strings.ReplaceAll(response.Body.String(), address, "<on>")
 	}
 	for address, body := range bodies {
@@ -548,7 +552,7 @@ func TestALensReadOfANodeNobodyMaySeeAnswersNotFound(t *testing.T) {
 	if bobs := rig.Lenses(rig.Spec, "bob"); len(bobs.Lenses) != 0 || len(bobs.Chains) != 0 || bobs.Lenses == nil || bobs.Chains == nil {
 		t.Errorf("bob reads the spec's lenses %v and chains %v, want two empty lists", testserver.ReadAddresses(bobs.Lenses), bobs.Chains)
 	}
-	apitest.RequireRefusedNaming(t, "a read on nothing", rig.LensesResponse("", "bob"), http.StatusBadRequest, "INVALID_QUERY", "on")
+	apitest.RequireRefused(t, rig.LensesResponse("", "bob"), http.StatusBadRequest, "INVALID_QUERY", "on")
 }
 
 func TestAPrivateProjectsLensesAnswerAsOnAMissingNode(t *testing.T) {

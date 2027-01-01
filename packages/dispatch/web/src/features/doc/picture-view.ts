@@ -8,8 +8,10 @@ import {
 } from "@legion/proof-editor";
 
 import { artifactVersionPath } from "../../api/client";
+import { isPlainClick } from "../../lib/plain-click";
 import { pictureClassName } from "../refs/DispatchPicture";
-import { isPlainClick, openPictureLightbox } from "../refs/picture-lightbox";
+import { withDrawnAddress } from "../refs/file-address";
+import { openPictureLightbox, type PictureLightbox } from "../refs/PictureViewer";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -40,6 +42,7 @@ function fallbackLink(
 
 function fallbackWords(route: DispatchReferenceRoute, document: Document): HTMLSpanElement {
   const words = document.createElement("span");
+  words.style.userSelect = "text";
   words.textContent = shortForm(route);
   return words;
 }
@@ -56,16 +59,17 @@ export type WatchPicture = (
 ) => () => void;
 
 export function pictureView(
-  node: ProseMirrorNode,
+  stored: ProseMirrorNode,
   document: Document,
   placeCaretAfter: () => void,
   watchPicture: WatchPicture
 ): NodeView {
+  const node = withDrawnAddress(stored);
   const pending = pendingPictureSpec(node.attrs);
   if (pending !== undefined) {
     const dom = DOMSerializer.renderSpec(document, pending).dom as HTMLSpanElement;
     dom.style.backgroundColor = "color-mix(in oklab, currentColor 8%, transparent)";
-    dom.style.borderRadius = "0.25rem";
+    dom.style.borderRadius = "var(--radius-md)";
     dom.style.padding = "0 0.25rem";
     return { dom };
   }
@@ -84,7 +88,7 @@ export function pictureView(
   const linked = pictureLinkAnchor(node, document);
   linked?.append(wrapper);
   let link: HTMLAnchorElement | undefined;
-  let lightbox: HTMLDialogElement | undefined;
+  let lightbox: PictureLightbox | undefined;
   let shown: string | undefined;
   const showLink = () => {
     shown = undefined;

@@ -54,7 +54,7 @@ func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin BRAVO's write: %v", err)
 	}
-	bravoPID := bravo.Conn().PgConn().PID()
+	bravoPID := storetest.ConnOf(bravo).PgConn().PID()
 	bravoDone := make(chan error, 1)
 	go func() {
 		bravoDone <- func() error {

@@ -1,5 +1,7 @@
+load("@rules_go//go:def.bzl", "go_test_binary")  # keep
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:test_pipeline.bzl", "part_of")  # keep
 
 # gazelle:build_tags natslive
 
@@ -27,6 +29,9 @@ go_library(
         "fillplan.go",
         "fixtures.go",
         "harness.go",
+        "hold.go",
+        "hold_linux.go",
+        "hold_other.go",
         "leads.go",
         "lines.go",
         "load.go",
@@ -34,6 +39,7 @@ go_library(
         "member.go",
         "members.go",
         "rig.go",
+        "sets.go",
         "stage.go",
         "stored.go",
     ],
@@ -56,10 +62,52 @@ go_library(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ] + select({
-        "@rules_go//go/platform:android": [
+        "@rules_go//go/platform:android_386": [
             "@org_golang_x_sys//unix",
         ],
-        "@rules_go//go/platform:linux": [
+        "@rules_go//go/platform:android_amd64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:android_arm": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:android_arm64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_386": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_amd64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_arm": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_arm64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mips": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mips64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mips64le": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_mipsle": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_ppc64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_ppc64le": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_riscv64": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux_s390x": [
             "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],
@@ -76,6 +124,8 @@ go_test(
         "entries_test.go",
         "fill_live_test.go",
         "fillplan_test.go",
+        "hold_live_test.go",
+        "hold_test.go",
         "leader_live_test.go",
         "leads_test.go",
         "load_test.go",
@@ -83,14 +133,14 @@ go_test(
         "member_test.go",
         "members_test.go",
         "pace_live_test.go",
-        "renewal_test.go",
-        "row_test.go",
+        "sets_test.go",
         "stage_test.go",
         "standing_live_test.go",
     ],
     data = ["//bazel/tools:nats_server_2_15_4"],  # keep
     embed = [":fanouttest"],
     env = _NATS_SERVER_ENV,  # keep
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
@@ -101,8 +151,10 @@ go_test(
         "//packages/envoy/internal/fanout/state",
         "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/testexec",
         "//packages/envoy/topology",
         "@com_github_klauspost_compress//zstd",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -112,61 +164,37 @@ go_test(
 )
 
 # keep
+_FILLS_DISKS = anchored([
+    "TestAFillingGivesTheStoresThatItPlanned",
+    "TestAFillingIsVoidOnceALeadLeftItsServer",
+])
+
+# keep
 go_tagged_test(
     name = "fanouttest_natslive_test",
     size = "small",
     of = "fanouttest_test",
+    args = ["-test.skip=" + _FILLS_DISKS],
     deadline = 60,
-    shards = 3,
+    shards = 7,
     tag = "natslive",
     target_compatible_with = ["@platforms//os:linux"],
 )
 
 # keep
-go_control_run_test(
-    name = "control_gap_result_as_copy",
+go_test_part(
+    name = "fanouttest_filling_test",
     size = "small",
     timeout = "short",
-    deadline = 60,
-    env = _NATS_SERVER_ENV,
-    filter = "TestCoveredCopyMakesAStandingGapRow",
-    library = ":fanouttest",
-    message = "covered copy made a copy row instead of the standing gap:",
-    patch = "faults/gap-result-as-copy.patch",
-    services = [],
-    test = ":fanouttest_test",
-)
-
-# keep
-go_test(
-    name = "fanouttest_control_test",
-    size = "small",
-    timeout = "short",
-    srcs = [
-        "arrangement_test.go",
-        "claim_live_test.go",
-        "disks_test.go",
-        "pace_live_test.go",
-        "stage_test.go",
+    of = "fanouttest_test",
+    args = [
+        "-test.run=" + _FILLS_DISKS,
+        "-test.parallel=1",
     ],
     deadline = 60,
-    embed = [":fanouttest"],
     gotags = ["natslive"],
-    tags = ["manual"],
+    tags = part_of("fanouttest_natslive_test"),
     target_compatible_with = ["@platforms//os:linux"],
-    deps = [
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/fanout/logread",
-        "//packages/envoy/internal/fanout/route",
-        "//packages/envoy/internal/fanout/state",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/listenerwire/native",
-        "//packages/envoy/topology",
-        "@com_github_klauspost_compress//zstd",
-        "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
-    ],
 )
 
 # keep
@@ -175,12 +203,13 @@ go_control_run_test(
     size = "small",
     timeout = "short",
     deadline = 60,
+    env = _NATS_SERVER_ENV,
     filter = "TestTheDayKeepsItsOrderInALogThatTakesTheListsLate",
     library = ":fanouttest",
     message = "Load: the log failed the load: it refused notifications.envoy.list.",
     patch = "faults/day-before-the-lists-are-taken.patch",
     services = [],
-    test = ":fanouttest_control_test",
+    test = ":fanouttest_filling_test",
 )
 
 # keep
@@ -191,32 +220,12 @@ go_control_run_test(
         timeout = "short",
         deadline = 60,
         env = _NATS_SERVER_ENV,
-        filter = "TestRenewedListRowKeepsOwnFirstWritingAndWriter",
-        library = ":fanouttest",
-        message = "renewal row lost own number, first-writing number or writer id:",
-        patch = "faults/" + fault + ".patch",
-        services = [],
-        test = ":fanouttest_test",
-    )
-    for fault in [
-        "renewal-first-number",
-        "renewal-writer-id",
-    ]
-]
-
-# keep
-[
-    go_control_run_test(
-        name = "control_" + fault.replace("-", "_"),
-        size = "small",
-        timeout = "short",
-        deadline = 60,
         filter = "TestASliceReadsPastASessionThatHoldsItsPlaceAndLosesNoneOfItsCopies",
         library = ":fanouttest",
         message = message,
         patch = "faults/" + fault + ".patch",
         services = [],
-        test = ":fanouttest_control_test",
+        test = ":fanouttest_filling_test",
     )
     for fault, message in {
         "marked-session-loses-a-copy": "copies after the held one is let go:",
@@ -231,19 +240,21 @@ go_control_run_test(
         size = "small",
         timeout = "short",
         deadline = 60,
+        env = _NATS_SERVER_ENV,
         filter = case,
         library = ":fanouttest",
         message = message,
         patch = "faults/" + fault + ".patch",
         services = [],
-        test = ":fanouttest_control_test",
+        test = ":fanouttest_filling_test",
     )
     for fault, case, message in [
         ("last-place-error-not-told", "TestASliceWhoseLastPlaceIsNotStoredIsNotDone", "want done and no error only where the last place stands"),
         ("place-judged-by-the-entries-passed", "TestASliceIsJudgedByThePlaceThatItStored", "want a slice that passes its end during the write of its last place not done"),
         ("claim-not-looked-at", "TestAnOldOwnerWritesNoRowOverTheNewOwners", "the row that stands is \"own\"'s"),
-        ("mark-under-the-old-claim", "TestALateWriteCannotUndoANewerOne", "the end of long ago is stored over the newer write"),
+        ("mark-under-the-old-claim", "TestALateWriteCannotUndoANewerOne", "the place of long ago is stored over the newer write"),
         ("missing-answer-counts", "TestAWriteIsSentAgainForAsLongAsNoServerAnswers", "that no server answered 22 times:"),
+        ("slice-asked-for-once", "TestAReplicaTakesASliceAndOpensItsLogOnceTheServersAnswer", "the slice does not begin after one request without an answer:"),
     ]
 ]
 
@@ -260,16 +271,18 @@ go_control_run_test(
         message = message,
         patch = "faults/" + fault + ".patch",
         services = [],
-        test = ":fanouttest_test",
+        test = ":fanouttest_test_shard_1",
     )
     for fault, case, message in [
         ("clocks-far-apart-count-in-full", "TestOnlyALateTimeThatTheClocksCannotHaveMadeIsLate", "0 copies excused by the clocks; want a miss false and copies excused true"),
         ("copy-under-another-context-passes", "TestJudgeNamesWhatEachRunMissed/a_copy_under_the_rights_of_another_session", "failures [], want one that starts \"1 of 400 copies were stored under another session's rights\""),
         ("direct-mail-ends-early", "TestStageNamesASessionForItsDirectMailUntil72HoursAfterItsOwnEnd", "Copies:18 CopiesUnion:17"),
+        ("failed-hold-is-not-told", "TestAWriteThatCannotBeLetRunEndsTheHoldWithItsReason", "a member whose server's writes can't be let run reports"),
         ("filling-counts-mail-after-an-own-end", "TestDirectMailAfterAnOwnEndChangesNeitherTheFillingNorWhatTheReplicaKnows", "the filling differs where the day names an ended session for its direct mail"),
         ("filling-forgets-its-seed", "TestTheSameSeedGivesTheSameFilling", "two fillings of one seed differ"),
         ("disorder-in-the-window-is-the-leads", "TestALeadCopyStoredBehindOneOfTheWindowIsTheWindowsFault", "failures [], want that 1 of 360 copies were stored out of order"),
         ("held-up-loader-is-late-by-no-rule", "TestATimeInWhichAServerHeldUpTheLoaderIsLateStoring", "messages count as stored late"),
+        ("interrupted-answer-is-dropped", "TestAHeldWriteRunsOnceItWaitedAsLongAsItsServerIsSlowedBy", "the held writes ran after map[1:0s 2:100ms 4:50ms]"),
         ("last-copy-with-another-behind-it", "TestEachQuietSessionsLastCopyIsItsNewestAndLiesInItsPart", "behind its last one"),
         ("late-storing-before-a-stop-is-not-counted", "TestAStoppedRunsLogIsLateOnlyWithTheMessagesDueASecondBeforeTheStop", "; want 20 of 100"),
         ("mail-without-an-own-end-left-out", "TestReadWindowOwesDirectMailToEachSessionButOneWhoseOwnEndCameBeforeTheLoad/no_entry_of_it_at_all", "the load owes the message to [], with 0 and 0 signs of rest, want [0]"),
@@ -280,8 +293,10 @@ go_control_run_test(
         ("own-end-in-the-window-leaves-mail-out", "TestReadWindowOwesDirectMailToEachSessionButOneWhoseOwnEndCameBeforeTheLoad/its_own_end_in_the_window", "the load owes the message to [], with 0 and 0 signs of rest, want [0]"),
         ("play-after-a-restart", "TestNoPlayStartsOnceAServerRestarted", "a play whose third server restarted is let go:"),
         ("play-with-clocks-apart", "TestNoPlayStartsWithClocksTooFarApart", "a play with clocks a second apart is let go:"),
+        ("play-without-any-leader", "TestNoPlayStartsWithoutItsLeads", "has a stream that nobody leads, is let go: <nil>"),
         ("play-without-its-leads", "TestNoPlayStartsWithoutItsLeads", "a play whose server lacks the lead of"),
         ("quiet-from-left-out", "TestAQuietCopyKeepsItsNameWhereTheRunJudgesIt", "quiet copies judged true: the record names []"),
+        ("slowed-servers-do-not-wait", "TestAHeldWriteRunsOnceItWaitedAsLongAsItsServerIsSlowedBy", "the held writes ran after map[1:0s 2:0s 3:50ms 4:50ms]"),
         ("stop-by-hand-counts-every-message", "TestJudgeOfARunStoppedByHandTakesTheMessagesWhoseTimeWasOverByThen", "want \"stored 2 of 50 judged copies\""),
         ("text-above-the-limit-counts-as-it-is", "TestTheKindOfACopyIsThatOfItsTextsLength/one_byte_above_the_limit_stored_as_it_is", "failures [], want [\"2 of 400 copies were not stored\" \"2 of 400 stored copies are owed to nobody\"]"),
         ("text-within-the-limit-counts-as-too-large", "TestTheKindOfACopyIsThatOfItsTextsLength/at_the_limit_stored_as_too_large", "failures [], want [\"2 of 400 copies were not stored\" \"2 of 400 stored copies are owed to nobody\"]"),
@@ -293,42 +308,6 @@ go_control_run_test(
 ]
 
 # keep
-go_test(
-    name = "fanouttest_filling_control_test",
-    size = "small",
-    timeout = "short",
-    srcs = [
-        "arrangement_test.go",
-        "fill_live_test.go",
-        "fillplan_test.go",
-        "leader_live_test.go",
-        "pace_live_test.go",
-        "stage_test.go",
-    ],
-    data = ["//bazel/tools:nats_server_2_15_4"],
-    deadline = 60,
-    embed = [":fanouttest"],
-    env = _NATS_SERVER_ENV,
-    gotags = ["natslive"],
-    tags = ["manual"],
-    target_compatible_with = ["@platforms//os:linux"],
-    deps = [
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/fanout/logread",
-        "//packages/envoy/internal/fanout/state",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/listenerwire/native",
-        "//packages/envoy/topology",
-        "@com_github_klauspost_compress//zstd",
-        "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
-        "@com_github_nats_io_nats_server_v2//server",
-    ],
-)
-
-# keep
 [
     go_control_run_test(
         name = "control_" + fault.replace("-", "_"),
@@ -341,7 +320,7 @@ go_test(
         message = message,
         patch = "faults/" + fault + ".patch",
         services = [],
-        test = ":fanouttest_filling_control_test",
+        test = ":fanouttest_filling_test",
     )
     for fault, case, message in [
         ("filling-without-its-comparison", "TestAFillingGivesTheStoresThatItPlanned", "mailboxes with one copy more than the filling planned: <nil>"),
@@ -363,7 +342,7 @@ go_control_run_test(
     message = "the member does not sync each write, as the hub's servers do:",
     patch = "faults/server-without-sync.patch",
     services = [],
-    test = ":fanouttest_test",
+    test = ":fanouttest_test_shard_1",
 )
 
 # keep
@@ -372,12 +351,13 @@ go_control_run_test(
     size = "small",
     timeout = "short",
     deadline = 60,
+    env = _NATS_SERVER_ENV,
     filter = "TestRigRefusesServersWhoseLeadersDoNotWait",
     library = ":fanouttest",
     message = "servers that do not sync each write, and so do not wait:",
     patch = "faults/server-without-wait.patch",
     services = [],
-    test = ":fanouttest_control_test",
+    test = ":fanouttest_filling_test",
 )
 
 # keep
@@ -394,11 +374,12 @@ control_run_inventory_test(
         ":control_day_before_the_lists_are_taken",
         ":control_direct_mail_ends_early",
         ":control_disorder_in_the_window_is_the_leads",
+        ":control_failed_hold_is_not_told",
         ":control_filling_counts_mail_after_an_own_end",
         ":control_filling_forgets_its_seed",
         ":control_filling_without_its_comparison",
-        ":control_gap_result_as_copy",
         ":control_held_up_loader_is_late_by_no_rule",
+        ":control_interrupted_answer_is_dropped",
         ":control_last_copy_with_another_behind_it",
         ":control_last_place_error_not_told",
         ":control_late_storing_before_a_stop_is_not_counted",
@@ -416,13 +397,14 @@ control_run_inventory_test(
         ":control_place_judged_by_the_entries_passed",
         ":control_play_after_a_restart",
         ":control_play_with_clocks_apart",
+        ":control_play_without_any_leader",
         ":control_play_without_its_leads",
         ":control_quiet_from_left_out",
-        ":control_renewal_first_number",
-        ":control_renewal_writer_id",
         ":control_server_without_sync",
         ":control_server_without_wait",
+        ":control_slice_asked_for_once",
         ":control_slice_waits_for_one_session",
+        ":control_slowed_servers_do_not_wait",
         ":control_stop_by_hand_counts_every_message",
         ":control_text_above_the_limit_counts_as_it_is",
         ":control_text_within_the_limit_counts_as_too_large",

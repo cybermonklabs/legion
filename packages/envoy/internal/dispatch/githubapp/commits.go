@@ -131,44 +131,58 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	return c.commitOnBranch(ctx, token, owner, repo, branch, sha, false)
 }
 
+// BranchComparison is GitHub's status of the three-dot compare branch...sha in owner/repo, read as
+// CommitOnBranch reads it: "behind" or "identical" where branch contains sha, "ahead" where sha
+// descends from branch, and "diverged" where neither holds. The answers CommitOnBranch takes for false
+// with no error, `not_available` and unrelated histories, are "diverged" too. It fails as
+// CommitOnBranch fails.
+func (c *Client) BranchComparison(ctx context.Context, token, owner, repo, branch, sha string) (string, error) {
+	return c.branchComparison(ctx, token, owner, repo, branch, sha, false)
+}
+
 func (c *Client) commitOnBranch(ctx context.Context, token, owner, repo, branch, sha string, requireMergeBase bool) (bool, error) {
+	status, err := c.branchComparison(ctx, token, owner, repo, branch, sha, requireMergeBase)
+	return status == "behind" || status == "identical", err
+}
+
+func (c *Client) branchComparison(ctx context.Context, token, owner, repo, branch, sha string, requireMergeBase bool) (string, error) {
 	if c == nil {
-		return false, ErrNoAppKey
+		return "", ErrNoAppKey
 	}
 	path := RepoPath(owner, repo) +
 		"/compare/" + url.PathEscape(branch) + "..." + url.PathEscape(sha) + "?per_page=1&page=2"
 	body, status, header, err := c.Read(ctx, token, path)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if err := checkRepositoryResponseAt(status, header, body, owner+"/"+repo, c.base+path, c.limitNow()); err != nil {
 		if status == http.StatusNotFound && strings.HasPrefix(responseMessage(body), "No common ancestor between ") {
-			return false, nil
+			return "diverged", nil
 		}
 		if status == http.StatusNotFound && errors.Is(err, ErrRepositoryUnreadable) ||
 			status == http.StatusUnprocessableEntity && strings.HasPrefix(responseMessage(body), "No commit found") {
-			return false, fmt.Errorf("%w: %w", ErrCompareNotFound, err)
+			return "", fmt.Errorf("%w: %w", ErrCompareNotFound, err)
 		}
 		if status == http.StatusUnprocessableEntity && compareNotAvailable(body) {
-			return false, nil
+			return "diverged", nil
 		}
-		return false, err
+		return "", err
 	}
 	var comparison struct {
 		Status string `json:"status"`
 	}
 	if err := json.Unmarshal(body, &comparison); err != nil {
-		return false, fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, ShownErr(err))
+		return "", fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, ShownErr(err))
 	}
 	switch comparison.Status {
 	case "behind", "identical", "ahead", "diverged":
 	default:
-		return false, fmt.Errorf("compare %s/%s %s...%s: GitHub named no recognized comparison status", owner, repo, branch, sha)
+		return "", fmt.Errorf("compare %s/%s %s...%s: GitHub named no recognized comparison status", owner, repo, branch, sha)
 	}
 	holds := comparison.Status == "behind" || comparison.Status == "identical"
 	if requireMergeBase {
 		if _, err := comparisonMergeBase(body, owner, repo, branch, sha, true); err != nil {
-			return false, err
+			return "", err
 		}
 	}
 	if c.repositoryTokens != nil {
@@ -177,7 +191,7 @@ func (c *Client) commitOnBranch(ctx context.Context, token, owner, repo, branch,
 				"log_id", id, "repository", owner+"/"+repo, "base", branch, "head", sha, "holds", holds)
 		}
 	}
-	return holds, nil
+	return comparison.Status, nil
 }
 
 // MergeBase is the merge base of base and head in owner/repo, as GitHub's three-dot compare of
@@ -540,15 +554,18 @@ type HeadWorkflowRun struct {
 	ID           int64  `json:"id"`
 	CheckSuiteID int64  `json:"check_suite_id"`
 	Event        string `json:"event"`
+	Name         string `json:"name"`
 	Path         string `json:"path"`
 	RunAttempt   int    `json:"run_attempt"`
 	RunStartedAt string `json:"run_started_at"`
+	Status       string `json:"status"`
+	UpdatedAt    string `json:"updated_at"`
 }
 
 // HeadWorkflowRuns lists GET /repos/{owner}/{repo}/actions/runs?head_sha={sha} within
 // PollResponseLimit, since each run carries its repository and its head repository whole, which
 // puts a full page past responseLimit. It takes of each run its id, its check suite's id, its
-// event, its workflow file and its attempt with that attempt's start. A check run and a check suite
+// event, its workflow file and its attempt with that attempt's start, status and last update. A check run and a check suite
 // name no workflow event; this listing is where GitHub pairs a suite with the event that started
 // its workflow. It gives each run's newest attempt alone. A token without Actions read is answered
 // 403, which is ErrRepositoryUnreadable as every 403 here is.

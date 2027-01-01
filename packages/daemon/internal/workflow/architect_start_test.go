@@ -112,25 +112,25 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 		{
 			name:  "a tree nobody has architected, under a deployment that gates the spec",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}},
-			want:  freshLead + " request approval of its primary document and register that step of its design gate." + freshClosing,
+			want:  freshLead + " request approval of its primary document in Dispatch. Dispatch reads that approval itself, so there is nothing to register." + freshClosing,
 		},
 		{
 			name:  "a tree nobody has architected, under a deployment that gates two steps",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: two}},
-			want: freshLead + " request approval of each document this deployment gates and register each of their steps of its design gate: " +
-				"its Verification document and its primary document." + freshClosing,
+			want: freshLead + " request approval of each document this deployment gates in Dispatch: " +
+				"its Verification document and its primary document. Dispatch reads those approvals itself, so there is nothing to register." + freshClosing,
 		},
 		{
 			name:  "a tree nobody has architected, under a deployment that gates no step",
 			start: ArchitectStart{Root: admittedRoot()},
-			want:  freshLead + " register that spec at its current version, which opens the design gate with no approval." + freshClosing,
+			want:  freshLead + " carry on as your role says: the design gate is off, so the spec needs no approval, and there is nothing to register." + freshClosing,
 		},
 		{
 			name:  "a tree nobody has architected at generation 1, a member of which runs",
 			start: ArchitectStart{Root: firstGenerationRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
 			want: "LEGION-208 is yours and its tree is open at generation 1, holding an admission slot. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and the work divided into tasks or necessary independent children, then" +
-				" request approval of its primary document and register that step of its design gate." + gateStandingClosing,
+				" request approval of its primary document in Dispatch. Dispatch reads that approval itself, so there is nothing to register." + gateStandingClosing,
 		},
 		{
 			name: "a root a hand-over carried in",
@@ -229,23 +229,23 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 		{
 			name:  "a tree that ran at an earlier generation, under a deployment that gates the spec",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, Served: 1},
-			want:  readmittedLead + " request approval of its primary document and register that step of its design gate again. Decompose nothing anew." + readmittedClosing,
+			want:  readmittedLead + " request approval of its primary document in Dispatch again. Dispatch reads that approval itself, so there is nothing to register. Decompose nothing anew." + readmittedClosing,
 		},
 		{
 			name:  "a tree that ran at an earlier generation, under a deployment that gates two steps",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: two}, Served: 1},
-			want: readmittedLead + " request approval of each document this deployment gates and register each of their steps of its design gate again: " +
-				"its Verification document and its primary document. Decompose nothing anew." + readmittedClosing,
+			want: readmittedLead + " request approval of each document this deployment gates in Dispatch again: " +
+				"its Verification document and its primary document. Dispatch reads those approvals itself, so there is nothing to register. Decompose nothing anew." + readmittedClosing,
 		},
 		{
 			name:  "a tree that ran at an earlier generation, under a deployment that gates no step",
 			start: ArchitectStart{Root: admittedRoot(), Served: 1},
-			want:  readmittedLead + " register that spec again at its current version, which opens the design gate with no approval. Decompose nothing anew." + readmittedClosing,
+			want:  readmittedLead + " carry on as your role says: the design gate is off, so the spec needs no approval, and there is nothing to register. Decompose nothing anew." + readmittedClosing,
 		},
 		{
 			name:  "a tree re-admitted while a member of it runs, whose architect claim served nothing",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
-			want:  readmittedLead + " request approval of its primary document and register that step of its design gate again. Decompose nothing anew." + readmittedClosing,
+			want:  readmittedLead + " request approval of its primary document in Dispatch again. Dispatch reads that approval itself, so there is nothing to register. Decompose nothing anew." + readmittedClosing,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

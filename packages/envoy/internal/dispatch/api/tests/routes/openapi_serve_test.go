@@ -23,10 +23,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -157,7 +160,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 		mounted := &mounts[i]
 		mounted.mux = http.NewServeMux()
 		server := api.RegisterForTest(mounted.mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: mounted.hooks}})
-		mounted.rows = api.ServerServedOpenAPIRoutesForTest(server, api.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(server)))
+		mounted.rows = api.ServerServedOpenAPIRoutesForTest(server, requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(server)))
 	}
 	hooked := mounts[1].mux
 
@@ -168,7 +171,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 			return parameter.In == "header" && parameter.Name == contracts.IdempotencyKeyHeader && parameter.Required
 		})
 		if !mounted || !requiredKey {
-			t.Fatalf("%s must be mounted with a required Idempotency-Key header", reportWriteRow)
+			t.Fatalf("%s must be mounted with a required Idempotency-Key header", callerfixture.ReportWriteRow)
 		}
 		oldPath := strings.TrimPrefix(apitest.LatestReportReadRow, "GET ")
 		if _, mounted := operations[oldPath]["put"]; mounted {
@@ -220,7 +223,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 			for _, tags := range [][]string{nil, {plain.Header().Get("ETag")}} {
 				response := testserver.RequestServedOpenAPI(t, hooked, query, "", tags)
 				if refusal := apitest.GateRefusalOf(response); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" {
-					t.Errorf("GET %s%s with If-None-Match %q answered %d %s, want 400 QUERY_KEY_UNKNOWN", api.OpenAPIV2Path, query, tags, response.Code, refusal.Code)
+					t.Errorf("GET %s%s with If-None-Match %q answered %d %s, want 400 QUERY_KEY_UNKNOWN", requestkit.OpenAPIV2Path, query, tags, response.Code, refusal.Code)
 				}
 			}
 		}
@@ -465,7 +468,7 @@ func TestPrivateHTTPCachesKeepEachRequestsCallerOnFilesAndOpenAPI(t *testing.T) 
 			}
 			for _, path := range []string{
 				"/api/v1/artifacts/" + artifact.ID + "/versions/1",
-				"/api/v2/artifacts/" + artifact.ID + "/versions/1", api.OpenAPIV2Path,
+				"/api/v2/artifacts/" + artifact.ID + "/versions/1", requestkit.OpenAPIV2Path,
 			} {
 				t.Run(path, func(t *testing.T) {
 					var held []privateHTTPAnswer
@@ -477,14 +480,14 @@ func TestPrivateHTTPCachesKeepEachRequestsCallerOnFilesAndOpenAPI(t *testing.T) 
 						request.Header = credential.header.Clone()
 						response, _ := readThroughPrivateCache(handler, &held, request)
 						wantStatus := http.StatusOK
-						if index == 0 && path != api.OpenAPIV2Path {
+						if index == 0 && path != requestkit.OpenAPIV2Path {
 							wantStatus = http.StatusUnauthorized
 						}
 						if response.Code != wantStatus {
 							t.Fatalf("%s answered %d %s, want %d", credential.name, response.Code, response.Body.String(), wantStatus)
 						}
 						want := credential.want
-						if path == api.OpenAPIV2Path && index < 3 {
+						if path == requestkit.OpenAPIV2Path && index < 3 {
 							want = nil
 						}
 						if want == nil {
@@ -506,7 +509,7 @@ func TestPrivateHTTPCachesKeepEachRequestsCallerOnFilesAndOpenAPI(t *testing.T) 
 						if !bytes.Equal(body, response.Body.Bytes()) || response.Header().Get("ETag") != tag || tag == "" {
 							t.Errorf("%s changed the file or OpenAPI bytes or their validator", credential.name)
 						}
-						if path != api.OpenAPIV2Path && !bytes.Equal(response.Body.Bytes(), content) {
+						if path != requestkit.OpenAPIV2Path && !bytes.Equal(response.Body.Bytes(), content) {
 							t.Errorf("%s did not receive the uploaded bytes", credential.name)
 						}
 						for _, field := range []string{"Authorization", "Cookie", "Accept-Encoding", texttrees.Header} {
@@ -573,7 +576,7 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 			}
 			var reads []cachedPublicRead
 			for _, route := range api.ServerRoutesForTest(served) {
-				if route.Method != http.MethodGet || route.Caller.Kind != core.CallerNoneForTest {
+				if route.Method != http.MethodGet || route.Caller.Kind != routing.CallerNone {
 					continue
 				}
 				t.Run(route.Pattern+" anonymous", func(t *testing.T) {

@@ -29,7 +29,7 @@ type HeaderLine struct {
 }
 
 // ParseStoredHeaderBlock reads block, a header block as a stream stores it, into its lines. An empty
-// block, which bus.Client.StoredHeaderBlock answers for a message with no header, has no lines. Any
+// block, which is that of a message with no header, has no lines. Any
 // other block is refused unless it is a NATS/1.0 line and then "Key: value" lines up to its first
 // empty line, with no byte after that empty line: each line ends in CRLF and holds no other CR or
 // LF, each key is printable ASCII but a colon, and one space follows its colon, before a value that

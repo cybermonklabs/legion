@@ -1,8 +1,10 @@
 import { elsewhereUntil, noListUntil } from "./elsewhere";
 import {
   hasReceiptLeft,
+  hasUnconfirmed,
   heldUntil,
   isAskedAgain,
+  isListForRightsOut,
   isShownLive,
   LAST_CALLS_MS,
   owesReceipt,
@@ -113,6 +115,10 @@ export function endingFaults(
     faults.push("end: the end names another list than the newest that an answer has named");
   if (isEarly(ending, now) && isSigningIn(facts, ending.heard))
     faults.push("end: the end goes out before the answer to a sign-in that is out");
+  if (isEarly(ending, now) && isListForRightsOut(facts, ending.heard) && hasUnconfirmed(facts))
+    faults.push(
+      "end: the end goes out before the answer to a list for new rights that a receipt waits for"
+    );
   faults.push(...leftFaults(facts, ending, host, now));
   return { ending: { ...ending, isOut: true }, faults };
 }

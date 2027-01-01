@@ -556,7 +556,7 @@ func TestTwoEndsOfAStartedRunAtOneTimeKeepTheFirst(t *testing.T) {
 			return
 		}
 		defer second.Rollback(ctx)
-		backend <- second.Conn().PgConn().PID()
+		backend <- storetest.ConnOf(second).PgConn().PID()
 		if _, _, err := PutStep(ctx, second, end(ResultPassed, minute(2)), daemon, minute(2)); err != nil {
 			answered <- err
 			return
@@ -628,7 +628,14 @@ func TestAttemptCountsWithinTaskStepAndKind(t *testing.T) {
 
 	attempts := map[string][]int{}
 	var order []string
-	for _, step := range issueSteps(t, pool, "LEG-1") {
+	steps := issueSteps(t, pool, "LEG-1")
+	for _, step := range steps {
+		if seen := AttemptSeen(steps, step.ID, func(model.Actor) bool { return true }); seen != step.Attempt {
+			t.Errorf("a reader who sees every run reads the attempt %d of %s, want %d", seen, step.ID, step.Attempt)
+		}
+		if seen := AttemptSeen(steps, step.ID, func(model.Actor) bool { return false }); seen != 1 {
+			t.Errorf("a reader who sees no other run reads the attempt %d of %s, want 1", seen, step.ID)
+		}
 		key := step.Task + "/" + step.Kind + "/" + strconv.Itoa(step.Place)
 		attempts[key] = append(attempts[key], step.Attempt)
 		order = append(order, step.ID)
@@ -652,30 +659,18 @@ func TestAttemptCountsWithinTaskStepAndKind(t *testing.T) {
 		t.Errorf("the read answers the records in the order %v, want generation then start: %v", order, wantOrder)
 	}
 
-	runs, err := IssuesSteps(context.Background(), pool, []string{"LEG-1", "LEG-2", "LEG-3"})
+	runs, err := IssuesStepReads(context.Background(), pool, []string{"LEG-1", "LEG-2", "LEG-3"})
 	if err != nil {
 		t.Fatalf("read the steps of three issues: %v", err)
 	}
-	batched := make([]string, 0, len(runs["LEG-1"].Steps))
-	for _, step := range runs["LEG-1"].Steps {
+	batched := make([]string, 0, len(runs["LEG-1"]))
+	for _, step := range runs["LEG-1"] {
 		batched = append(batched, step.ID)
 	}
-	other, never := runs["LEG-2"].Steps, runs["LEG-3"].Steps
+	other, never := runs["LEG-2"], runs["LEG-3"]
 	if !slices.Equal(batched, wantOrder) || len(other) != 1 || other[0].ID != elsewhere.ID || len(never) != 0 {
 		t.Errorf("the read of three issues answers LEG-1 %v, LEG-2 %+v and LEG-3 %+v; want %v, the one run %s, and none",
 			batched, other, never, wantOrder, elsewhere.ID)
-	}
-	for _, issue := range []string{"LEG-1", "LEG-2", "LEG-3"} {
-		revision, err := IssueRunsRevision(context.Background(), pool, issue)
-		if err != nil {
-			t.Fatalf("read the runs' revision of %s: %v", issue, err)
-		}
-		if runs[issue].Tuples != revision {
-			t.Errorf("the read of three issues counts %d tuples of %s's runs, and their revision is %d", runs[issue].Tuples, issue, revision)
-		}
-	}
-	if runs["LEG-1"].Tuples == 0 || runs["LEG-3"].Tuples != 0 {
-		t.Errorf("the read of three issues counts %d tuples of LEG-1's runs and %d of LEG-3's, want some and none", runs["LEG-1"].Tuples, runs["LEG-3"].Tuples)
 	}
 }
 
@@ -739,36 +734,14 @@ func TestTheFirstRunOrdersFractionalStartsInYearZero(t *testing.T) {
 }
 
 func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testing.T) {
-	const orderVersion = 20261228222140
-	const aggregateViewsVersion = 20261229230807
 	ctx := t.Context()
-	versions, err := store.EmbeddedVersions()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var previous int
-	for _, migration := range versions {
-		if migration.Version < orderVersion {
-			previous = max(previous, migration.Version)
-		}
-	}
-	if previous == 0 {
-		t.Fatal("no migration precedes workflow step order")
-	}
-	db := storetest.OpenFrom(t, "before workflow step order", func(dsn string) error {
-		old, err := store.Open(ctx, dsn)
-		if err != nil {
-			return err
-		}
-		defer old.Pool.Close()
-		return storetest.MigrateThrough(ctx, old, previous)
-	})
+	db := storetest.Open(t)
 	pool := db.Pool
 	late := implementer("00000000-0000-4000-8000-000000000002")
 	first := implementer("00000000-0000-4000-8000-000000000001")
 	first.Task = new("other")
 	put(t, pool, endOf(late, ResultPassed, minute(5)), minute(0))
-	if err := storetest.MigrateThrough(ctx, db, orderVersion); err != nil {
+	if _, err := pool.Exec(ctx, `truncate workflow_step_order; update workflow_step_fill set after_id = '', done = false`); err != nil {
 		t.Fatal(err)
 	}
 	put(t, pool, startOf(first, minute(1)), minute(1))
@@ -787,10 +760,6 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 		}
 	}
 	want(2, late.ID)
-	if err := storetest.MigrateThrough(ctx, db, aggregateViewsVersion); err != nil {
-		t.Fatal(err)
-	}
-	want(2, late.ID)
 	put(t, pool, startOf(late, minute(2)), minute(4))
 	put(t, pool, startOf(late, minute(2)), minute(4))
 	want(2, first.ID)
@@ -807,17 +776,9 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 }
 
 func TestFirstStepReadFiltersOldWritersBeforeAndAfterBackfill(t *testing.T) {
-	const previous = 20261229230807
 	const writerProjects = 20261231110022
 	ctx := t.Context()
-	db := storetest.OpenFrom(t, "before workflow step writer projects", func(dsn string) error {
-		old, err := store.Open(ctx, dsn)
-		if err != nil {
-			return err
-		}
-		defer old.Pool.Close()
-		return storetest.MigrateThrough(ctx, old, previous)
-	})
+	db := storetest.OpenThroughMigration(t, storetest.MigrationBefore(t, writerProjects))
 	private, public := implementer(uuid.NewString()), implementer(uuid.NewString())
 	seedIssues(t, db.Pool, "LEG", seededIssue{key: private.Issue, status: "triage"})
 	put(t, db.Pool, startOf(private, minute(1)), minute(1))

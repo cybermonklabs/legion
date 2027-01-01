@@ -9,11 +9,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -21,13 +24,13 @@ var (
 	handoffInputRefusal = apicode.Refusal{Condition: apicode.HandoffInputInvalid, Code: apicode.HandoffInput}
 )
 
-var v2HandoffList = core.ListBoundsForAPI{}
+var v2HandoffList = routing.ListBounds{}
 
 type issueHandoffsV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Phase          string         `query:"phase"`
-	Include        []string       `query:"include,comma" enum:"body" renders:"body"`
-	Sort           core.QuerySort `query:"sort" enum:"created_at,version" default:"-created_at"`
+	Phase          string            `query:"phase"`
+	Include        []string          `query:"include,comma" enum:"body" renders:"body"`
+	Sort           routing.QuerySort `query:"sort" enum:"created_at,version" default:"-created_at"`
 }
 
 type handoffV2 struct {
@@ -43,7 +46,7 @@ type CreateHandoffV2Input struct {
 	StepSession *string      `json:"step_session"`
 }
 
-func handoffListOrder(sort core.QuerySort) string {
+func handoffListOrder(sort routing.QuerySort) string {
 	switch {
 	case sort.Field == "version" && sort.Descending:
 		return "version desc, created_at desc, phase"
@@ -74,21 +77,21 @@ func (s *Server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 	if withBody && texttrees.Wanted(r) {
 		texttrees.ShapeBuilt(true, func(reader *texttrees.Reader) {
 			for index := range handoffs {
-				core.ShapeHandoffBody(reader, *handoffs[index].Body, &handoffs[index].FieldTrees)
+				documentkit.ShapeHandoffBody(reader, *handoffs[index].Body, &handoffs[index].FieldTrees)
 			}
 		})
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(handoffs, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(handoffs, total, query.PageQuery))
 }
 
 func (s *Server) readHandoffPage(ctx context.Context, key string, query issueHandoffsV2Query, withBody bool) ([]handoffV2, int, error) {
 	var total int
 	var handoffs []handoffV2
-	columns := core.HandoffColumns
+	columns := legionkit.HandoffColumns
 	if withBody {
 		columns += ", body"
 	}
-	err := s.InReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
@@ -110,11 +113,11 @@ func (s *Server) readHandoffPage(ctx context.Context, key string, query issueHan
 		}
 		handoffs, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (handoffV2, error) {
 			if !withBody {
-				summary, err := core.ScanHandoff(row)
+				summary, err := legionkit.ScanHandoff(row)
 				return handoffV2{HandoffSummary: summary}, err
 			}
 			var body string
-			summary, err := core.ScanHandoff(row, &body)
+			summary, err := legionkit.ScanHandoff(row, &body)
 			return handoffV2{HandoffSummary: summary, Body: &body}, err
 		})
 		if err != nil {

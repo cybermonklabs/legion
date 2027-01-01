@@ -24,9 +24,11 @@ const (
 )
 
 const (
+	waitsForClient = `(wait_event_type is not distinct from 'Client'
+		or wait_event_type is null and coalesce(state, '') in ('idle in transaction', 'idle in transaction (aborted)'))`
 	endSessionsStatement = `
-		select coalesce(array_agg(pid) filter (where case wait_event_type when 'Client' then pg_terminate_backend(pid) end), '{}'),
-			count(*) filter (where wait_event_type is distinct from 'Client')
+		select coalesce(array_agg(pid) filter (where case when ` + waitsForClient + ` then pg_terminate_backend(pid) end), '{}'),
+			count(*) filter (where not ` + waitsForClient + `)
 		from pg_stat_activity
 		where datname = current_database() and usename = session_user and pid <> pg_backend_pid()
 		  and right(application_name, 36) = $1 and xact_start < $5
@@ -96,25 +98,16 @@ func (o *Outbox) endSessions(ctx context.Context, pool *store.Pool, hold *duty.H
 		}
 		total += len(ended)
 		for open := len(ended); open > 0; {
-			o.pause(bounded, endedSessionsCheck)
+			_ = o.clock.Sleep(bounded, endedSessionsCheck)
 			if err := pool.QueryRow(bounded, openSessionsStatement, ended, identity).Scan(&open); err != nil {
 				return fmt.Errorf("wait for %d of %d ended sessions to leave: %w", open, total, err)
 			}
 		}
-		o.pause(bounded, nextEndingPause)
+		_ = o.clock.Sleep(bounded, nextEndingPause)
 	}
 	if total > 0 {
 		slog.Info("dispatch outbox: ended the replaced holder's database sessions",
 			"instance", o.instance, "replaced", replaced.Holder, "sessions", total, "at_work", atWork)
 	}
 	return nil
-}
-
-func (o *Outbox) pause(ctx context.Context, d time.Duration) {
-	timer := o.clock.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C():
-	case <-ctx.Done():
-	}
 }
