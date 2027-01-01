@@ -161,7 +161,8 @@ BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/p
 SCHEMAS_AT_IMPORT = {'bun_test_schemas_at_import'}
 API_DOCUMENT = re.compile(r'packages/contracts/(schemas/dispatch-openapi(-v2|-internal|-test-hooks)?/.+|'
                           r'scripts/(gen-api|openapi-files)\.ts)')
-API_LABELS = '//packages/contracts:api_(documents|generated)'
+API_TARGETS = ('//packages/contracts:api_documents', '//packages/contracts:api_generated')
+API_LABELS = f'({"|".join(API_TARGETS)})'
 API_ROUTES = ':(glob)packages/contracts/schemas/dispatch-openapi*/paths/*'
 API_DOCUMENT_READERS = {
     ENVOY + '/cmd/dispatch': {'openapi_check', 'openapi_hooks_check'},
@@ -628,12 +629,20 @@ def names_bound(text, uses):
                 yield from names_in(statement)
 
 
+def build_files_naming(pattern, commit):
+    grep = subprocess.run(['git', 'grep', '-lzwE', pattern, commit, '--', '*BUILD', '*BUILD.bazel', '*.bzl'],
+                          stdout=subprocess.PIPE)
+    if grep.returncode > 1:
+        grep.check_returncode()
+    return grep.stdout.decode('utf-8', 'surrogateescape').split('\0')[:-1]
+
+
 def document_packages(commit, definitions):
     names, known = {API_LABELS}, set()
     while names != known:
         known = set(names)
         uses = '|'.join(sorted(names))
-        files = git('grep', '-lzwE', uses, commit, '--', '*BUILD', '*BUILD.bazel', '*.bzl').split('\0')[:-1]
+        files = build_files_naming(uses, commit)
         for file in files:
             if file.endswith('.bzl'):
                 names.update(names_bound(git('show', file), re.compile(rf'(?<!\w)({uses})(?!\w)')))
@@ -643,6 +652,9 @@ def document_packages(commit, definitions):
 
 
 def route_tests(commit, definitions):
+    if unnamed := [target for target in API_TARGETS if not build_files_naming(target, commit)]:
+        sys.exit(f'No BUILD or .bzl file names {" or ".join(unnamed)}, so the tests that check a removed route are not '
+                 'found through it: give API_TARGETS the name that it has now.')
     packages = ' '.join(f'//{package}:*' for package in sorted(document_packages(commit, definitions)))
     held = ' union '.join(rf'attr({name}, "{API_LABELS}[,\]]", $all)' for name in ('data', 'generated', 'srcs'))
     rows = query_rows(rf'let all = set({packages}) in let held = {held} in attr(size, "^small$", '

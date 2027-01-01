@@ -78,11 +78,11 @@ func TestAKeptCarryOrDryRunOfAHiddenCheckIsNotRepeated(t *testing.T) {
 	var writes []write
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		of := version + "/issues/" + child
-		writes = append(writes,
-			write{path: of + "/results/dry-run", body: result, status: http.StatusOK},
-			write{path: of + "/result-carries/dry-run", body: carry, status: http.StatusOK},
-			write{path: of + "/result-carries", body: carry, status: http.StatusCreated})
+		writes = append(writes, write{path: of + "/results/dry-run", body: result, status: http.StatusOK})
 	}
+	writes = append(writes,
+		write{path: "/api/v2/issues/" + child + "/result-carries/dry-run", body: carry, status: http.StatusOK},
+		write{path: "/api/v2/issues/" + child + "/result-carries", body: carry, status: http.StatusCreated})
 	keeps := func(sender repeatSender, write write) {
 		t.Helper()
 		if again := sender.send(t, write.path, write.body, write.key); !isKeptAnswer(again, write.status) || again.Body.String() != write.first {

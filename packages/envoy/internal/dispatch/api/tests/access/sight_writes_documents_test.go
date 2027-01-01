@@ -233,9 +233,11 @@ func (w *sightWalk) documents(writer sightCaller) {
 		ask("a dry run of a result", post, v+"/issues/{key}/results/dry-run", on+"/results/dry-run", result("A dry run."+cite))
 		recorded := sightMadeAt(ask("a result of a check that a hidden child also answered", post, v+"/issues/{key}/results", on+"/results", result("It ran.")), "result", "id")
 		later := sightMadeAt(ask("a later result of that check", post, v+"/issues/{key}/results", on+"/results", result("It ran again.")), "result", "id")
-		carry := map[string]any{"check": "vk", "commit": apitest.FormerB, "carried_from": apitest.HeadCommit, "reason": "The pass still holds." + cite}
-		ask("a dry run of a carried result", post, v+"/issues/{key}/result-carries/dry-run", on+"/result-carries/dry-run", carry)
-		ask("a carried result", post, v+"/issues/{key}/result-carries", on+"/result-carries", carry)
+		if !first {
+			carry := map[string]any{"check": "vk", "commit": apitest.FormerB, "carried_from": apitest.HeadCommit, "reason": "The pass still holds." + cite}
+			ask("a dry run of a carried result", post, v+"/issues/{key}/result-carries/dry-run", on+"/result-carries/dry-run", carry)
+			ask("a carried result", post, v+"/issues/{key}/result-carries", on+"/result-carries", carry)
+		}
 		if recorded != "" && later != "" {
 			if first {
 				ask("the later result retracted", post, v+"/results/{id}/retract", v+"/results/"+later+"/retract", map[string]any{"reason": "The wrong commit." + cite})

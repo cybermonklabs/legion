@@ -10,7 +10,7 @@ import (
 
 var RoutePostIssuesKeyResultCarries = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/result-carries", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Method: http.MethodPost, Pattern: "/issues/{key}/result-carries", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:       core.SightPathForAPI,
 		Description: resultCarryDescription + " Answers 201 with the stored result and its line. A closed issue only takes a carry of an after_merge or default_branch check (409 ISSUE_CLOSED). A check reworded at each attempt gives 409 CHECK_CONTENDED, with nothing recorded.",
 		Handler:     (&Server{Server: s}).recordResultCarry,

@@ -184,10 +184,10 @@ func TestALimitedMemberWhileNoProjectIsPrivate(t *testing.T) {
 	t.Run("carry of an unseen pass", func(t *testing.T) {
 		apitest.WriteHeadOf(t, rig.Database, limitedRepo, 7, work, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 		carry := map[string]any{"check": "unseen", "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": "The push changes a comment alone."}
-		if body := send(t, limited, http.MethodPost, "/api/v1/issues/"+work+"/result-carries", carry, http.StatusConflict); !strings.Contains(body, "CARRY_SOURCE_HAS_NO_PASS") {
+		if body := send(t, limited, http.MethodPost, "/api/v2/issues/"+work+"/result-carries", carry, http.StatusConflict); !strings.Contains(body, "CARRY_SOURCE_HAS_NO_PASS") {
 			t.Errorf("the refusal: %s", body)
 		}
-		send(t, full, http.MethodPost, "/api/v1/issues/"+work+"/result-carries", carry, http.StatusCreated)
+		send(t, full, http.MethodPost, "/api/v2/issues/"+work+"/result-carries", carry, http.StatusCreated)
 	})
 	t.Run("a question by a token that lists the unseen project", func(t *testing.T) {
 		token := rig.NamingTokenOf(limited)

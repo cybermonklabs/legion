@@ -1973,7 +1973,7 @@ func recordJoinedVerification(t *testing.T, f testserver.TaskSettlementFixture, 
 func carryJoinedVerification(t *testing.T, f testserver.TaskSettlementFixture, check, from, head string) string {
 	t.Helper()
 	response := apitest.WantStatus(t, "record the carry of the Verification pass", apitest.DispatchRequest(t, f.Handler, http.MethodPost,
-		"/api/v1/issues/"+f.Issue.Key+"/result-carries", map[string]any{
+		"/api/v2/issues/"+f.Issue.Key+"/result-carries", map[string]any{
 			"check": check, "commit": head, "carried_from": from,
 			"reason": "The merge of main changed nothing that the check exercises.",
 		}, "alice"), http.StatusCreated)
