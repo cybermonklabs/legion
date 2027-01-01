@@ -351,7 +351,7 @@ export function AskBody({
     otherSelected,
     questionBackOut,
     questionLabel,
-    reasonFieldShownBefore,
+    reasonFieldShownBefore: reasonFieldShownBeforeRef,
     reasonRequired: changesPicked,
     requiresReason,
     refusing,
@@ -395,11 +395,11 @@ export function AskBody({
       : answerPlaceholder;
   const outline = frame === "outline";
   const inBlock = frame === "block" || outline;
-  const retriedNote = useRef<typeof mutation.kept>(undefined);
-  useLayoutEffect(() => {
-    if (mutation.kept !== undefined || !mutation.keptPending) retriedNote.current = undefined;
-  });
-  const keptAnswer = mutation.kept ?? (mutation.keptPending ? retriedNote.current : undefined);
+  const [retriedNote, setRetriedNote] = useState<typeof mutation.kept>(undefined);
+  if (retriedNote !== undefined && (mutation.kept !== undefined || !mutation.keptPending)) {
+    setRetriedNote(undefined);
+  }
+  const keptAnswer = mutation.kept ?? (mutation.keptPending ? retriedNote : undefined);
   const retryAnswer = keptAnswer?.retry;
   const source = askTextSource(displayedAsk);
   const askOwner = ask.document ?? owner;
@@ -416,8 +416,8 @@ export function AskBody({
     if (otherSelected) focusAnswerField(answerFieldRef.current?.textarea());
   });
   useEffect(() => {
-    if (reasonRequired === reasonFieldShownBefore.current) return;
-    reasonFieldShownBefore.current = reasonRequired;
+    if (reasonRequired === reasonFieldShownBeforeRef.current) return;
+    reasonFieldShownBeforeRef.current = reasonRequired;
     if (reasonRequired && focusReasonOnShow.current) {
       answerFieldRef.current?.textarea()?.focus();
     }
@@ -429,7 +429,7 @@ export function AskBody({
         .querySelector<HTMLElement>("[data-ask-request-changes]")
         ?.focus({ preventScroll: true });
     }
-  }, [answerFieldRef, reasonRequired, reasonFieldShownBefore]);
+  }, [answerFieldRef, reasonRequired, reasonFieldShownBeforeRef]);
   const formId = useId();
   const [formRef, trackForm] = useAnswerFormFocus({
     closedByReader,
@@ -1102,7 +1102,7 @@ export function AskBody({
           onRetry={
             retryAnswer &&
             (() => {
-              retriedNote.current = keptAnswer;
+              setRetriedNote(keptAnswer);
               retryAnswer();
             })
           }
