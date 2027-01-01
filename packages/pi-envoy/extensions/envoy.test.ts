@@ -3882,7 +3882,7 @@ describe("envoy OMP extension", () => {
     expect(held?.at).toBeLessThan(times.saved);
     expect(free?.at).toBeGreaterThan(times.saved);
     expect(delivery.sends).toEqual([DIRECT_MESSAGE_BODY]);
-    expect(delivery.accepts).toEqual([`/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`]);
+    expect(delivery.accepts).toEqual([`/api/v2/comments/${DIRECT_MESSAGE_ID}/deliveries/1/state`]);
     expect(delivery.answers).toEqual(["received"]);
   });
 
@@ -3896,7 +3896,7 @@ describe("envoy OMP extension", () => {
     expect(after.map(({ count }) => count).at(-1)).toBe(0);
     expect(after.every(({ at, count }) => at > times.saved && Number(count) < 3)).toBe(true);
     expect(delivery.accepts.toSorted()).toEqual(
-      messages.map((id) => `/api/v1/messages/${id}/deliveries/1/accept`)
+      messages.map((id) => `/api/v2/comments/${id}/deliveries/1/state`)
     );
     expect(delivery.answers).toEqual(["received", "received", "received"]);
   });
@@ -3947,7 +3947,7 @@ describe("envoy OMP extension", () => {
       }
     };
     const accepted = (index: number) =>
-      accepts.filter(({ path }) => path === `/api/v1/messages/${id(index)}/deliveries/1/accept`)
+      accepts.filter(({ path }) => path === `/api/v2/comments/${id(index)}/deliveries/1/state`)
         .length;
     const push = fixture.entries.push;
     const unsaved = Promise.withResolvers<void>();
