@@ -3,7 +3,6 @@ package core
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/receiverconfig"
 )
@@ -31,9 +30,9 @@ const (
 	// IntakeReceiverReadyPath is the receiver's HTTP readiness endpoint.
 	IntakeReceiverReadyPath = receiverconfig.ReadyPath
 
-	IntakeCIBacklog          = backlog.CIPageThreshold
-	IntakeOtherBacklog       = backlog.OtherPageThreshold
-	IntakeSustainedMinutes   = backlog.PageHoldMinutes
+	IntakeCIBacklog          = 1000
+	IntakeOtherBacklog       = 20
+	IntakeSustainedMinutes   = 5
 	IntakeCrashCount         = 3
 	IntakeCrashWindowMinutes = 60
 	IntakeFailureWarning     = "intake delivery failing for an hour"

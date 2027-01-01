@@ -97,16 +97,16 @@ func TestADeliveryNotStoredWithinTheBoundGets503EvenWithTransportDelay(t *testin
 				status := answer.Code
 				time.Sleep(ingressDelay / 2)
 				elapsed := time.Since(before)
-				bound := 8 * time.Second
+				wireLimit, workBudget := 8*time.Second, 6500*time.Millisecond
 				if route.Route == delivery.Slack {
-					bound = 2500 * time.Millisecond
+					wireLimit, workBudget = 2500*time.Millisecond, time.Second
 				}
 				time.Sleep(9 * time.Second)
 				synctest.Wait()
 				require.True(t, confirmed.Load(), "the delayed publish must confirm after the reply")
 				require.Equal(t, http.StatusServiceUnavailable, status)
-				require.Less(t, elapsed, bound)
-				require.GreaterOrEqual(t, elapsed, bound-250*time.Millisecond)
+				require.Less(t, elapsed, wireLimit)
+				require.Equal(t, ingressDelay+workBudget, elapsed)
 				require.Equal(t, http.StatusServiceUnavailable, answer.Code, "a late acknowledgement changed the answer")
 				require.Empty(t, intaketest.LinesOf(t, served.logs, "intake stored"), "a late acknowledgement produced a stored observation")
 			})

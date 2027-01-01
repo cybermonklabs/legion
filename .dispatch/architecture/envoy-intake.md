@@ -7,9 +7,7 @@ depends_on:
   envoy-eventline: build
 paths:
   - .dispatch/architecture/envoy-intake.md
-  - packages/envoy/cmd/intake-backlog
   - packages/envoy/cmd/intake-receiver
-  - packages/envoy/docker/intake-backlog.Dockerfile
   - packages/envoy/docker/intake-receiver.Dockerfile
   - packages/envoy/internal/intake
 ---

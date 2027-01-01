@@ -17,9 +17,6 @@ type WebhookIntakeArgs struct {
 	Project                     string                               `pulumi:"project"`
 	Location                    string                               `pulumi:"location"`
 	ReceiverImage               pulumi.StringInput                   `pulumi:"receiverImage,optional"`
-	BacklogImage                pulumi.StringInput                   `pulumi:"backlogImage"`
-	BacklogServiceAccount       pulumi.StringInput                   `pulumi:"backlogServiceAccount,optional"`
-	BacklogRelayServiceAccount  pulumi.StringInput                   `pulumi:"backlogRelayServiceAccount,optional"`
 	ReceiverServiceAccount      pulumi.StringInput                   `pulumi:"receiverServiceAccount,optional"`
 	KubernetesReceiver          *WebhookIntakeKubernetesReceiverArgs `pulumi:"kubernetesReceiver,optional"`
 	GitHubSecret                pulumi.StringInput                   `pulumi:"githubSecret,optional"`
@@ -46,17 +43,14 @@ type WebhookIntakeKubernetesReceiverArgs struct {
 func (r *WebhookIntakeKubernetesReceiverArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "WebhookIntakeKubernetesReceiver")
 	a.Describe(&r.Member, "Single GKE service account principal in the component project's Workload Identity pool. Use the same principal form for the listener and resend identities in that pool. A name-based principal can act from any cluster in the pool with the same namespace and service account name.")
-	a.Describe(&r.Container, "Receiver container name in the listener's GKE cluster, location and namespace. It writes backlog counts to stdout and application refusals to stderr.")
+	a.Describe(&r.Container, "Receiver container name in the listener's GKE cluster, location and namespace. It writes application refusals to stderr.")
 }
 
 // Annotate describes the resource references and alert routing in the Pulumi schema.
 func (a *WebhookIntakeArgs) Annotate(an infer.Annotator) {
 	an.Describe(&a.Project, "Google Cloud project ID for Pub/Sub, Cloud Run and Monitoring.")
-	an.Describe(&a.Location, "Google Cloud region for the Cloud Run services.")
+	an.Describe(&a.Location, "Google Cloud region for the Cloud Run receiver.")
 	an.Describe(&a.ReceiverImage, "Cloud Run receiver container image pinned to a SHA-256 digest. Required in Cloud Run mode.")
-	an.Describe(&a.BacklogImage, "Backlog evaluator and count relay container image pinned to a SHA-256 digest.")
-	an.Describe(&a.BacklogServiceAccount, "Email of an existing dedicated service account with monitoring.timeSeries.list in this project. If omitted, the component creates the account and grants that permission.")
-	an.Describe(&a.BacklogRelayServiceAccount, "Email of an existing dedicated service account for the count relay. If omitted, the component creates the account.")
 	an.Describe(&a.ReceiverServiceAccount, "Email of an existing Google Cloud service account for the Cloud Run receiver. If omitted in Cloud Run mode, the component creates an account.")
 	an.Describe(&a.KubernetesReceiver, "Caller-owned GKE receiver. Omit to deploy the Cloud Run receiver. The caller supplies the receiver's webhook secrets.")
 	an.Describe(&a.GitHubSecret, "Secret Manager resource path projects/<project>/secrets/<secret> for the GitHub webhook secret. Required in Cloud Run mode.")
@@ -65,10 +59,10 @@ func (a *WebhookIntakeArgs) Annotate(an infer.Annotator) {
 		"principal://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<project>.svc.id.goog/kubernetes.serviceaccount.uid/<uid>."
 	sameForm := "must use the same principal form as kubernetesReceiver.member, either service account UID or a name in listenerNamespace."
 	an.Describe(&a.ListenerMember, "Identity that reads the work queues and publishes failed deliveries. "+member+" With kubernetesReceiver, the listener must belong to the component project's GKE workload identity pool and "+sameForm)
-	an.Describe(&a.ResendMember, "Identity that reads failed deliveries, publishes to the work queues, and publishes count records to the backlog topic. "+member+" With kubernetesReceiver, a resend account in the receiver's GKE workload identity pool "+sameForm)
+	an.Describe(&a.ResendMember, "Identity that reads failed deliveries and publishes to the work queues. "+member+" With kubernetesReceiver, a resend account in the receiver's GKE workload identity pool "+sameForm)
 	an.Describe(&a.PageNotificationChannels, "Cloud Monitoring notification channels for receiver refusals, work backlog, missing backlog measurement and listener restarts.")
 	an.Describe(&a.PageUserLabels, "User labels to attach to CRITICAL Cloud Monitoring policies that page.")
-	an.Describe(&a.WarningNotificationChannels, "Nonpaging Cloud Monitoring notification channels for repeated delivery failures, native backlog and unreconciled measurements.")
+	an.Describe(&a.WarningNotificationChannels, "Nonpaging Cloud Monitoring notification channels for repeated delivery failures.")
 	an.Describe(&a.FailedNotificationChannels, "Nonpaging Cloud Monitoring notification channels for the failed subscription.")
 	an.Describe(&a.ListenerCluster, "GKE cluster name for listener logs and restart metrics.")
 	an.Describe(&a.ListenerLocation, "GKE region or zone for listener logs and restart metrics.")
@@ -143,7 +137,6 @@ func validateWebhookIntakeArgs(name string, args *WebhookIntakeArgs) error {
 		path  string
 		value pulumi.Input
 	}{
-		{"backlogImage", args.BacklogImage},
 		{"listenerMember", args.ListenerMember}, {"resendMember", args.ResendMember},
 		{"pageNotificationChannels", args.PageNotificationChannels}, {"warningNotificationChannels", args.WarningNotificationChannels},
 		{"failedNotificationChannels", args.FailedNotificationChannels},

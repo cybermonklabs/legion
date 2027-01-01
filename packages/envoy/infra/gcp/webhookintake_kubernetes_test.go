@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	backlogconfig "github.com/sjawhar/envoy/internal/intake/backlog/config"
 )
 
 const (
@@ -55,9 +54,7 @@ func checkRigGrants(registrations []pulumitest.Registration, endpoints []rigQueu
 	actors := []string{rigReceiverMember, rigListenerMember, rigResendMember, rigSession}
 	queues := make(map[string]bool)
 	for _, endpoint := range endpoints {
-		if endpoint.lane != "raw-counts" {
-			queues[endpoint.id] = true
-		}
+		queues[endpoint.id] = true
 	}
 	observed := make(map[rigGrant]int)
 	for _, reg := range registrations {
@@ -105,7 +102,7 @@ func checkRigGrants(registrations []pulumitest.Registration, endpoints []rigQueu
 			case rigListenerMember:
 				allowed = (work && endpoint.action == rigConsume) || (endpoint.lane == "failed" && endpoint.action == rigPublish)
 			case rigResendMember:
-				allowed = ((work || endpoint.lane == "raw-counts") && endpoint.action == rigPublish) ||
+				allowed = (work && endpoint.action == rigPublish) ||
 					(endpoint.lane == "failed" && endpoint.action == rigConsume)
 			}
 			key := rigGrant{endpoint.id, endpoint.action, actor}
@@ -138,10 +135,6 @@ func TestWebhookIntakeKubernetesGrants(t *testing.T) {
 			rigQueueEndpoint{lane, rigPublish, webhookIntakeTestID(topic)},
 			rigQueueEndpoint{lane, rigConsume, webhookIntakeTestID(subscription)})
 	}
-	rawTopic := m.Named(t, webhookIntakeTestTopic, "example-backlog-counts")
-	rawTopicID := webhookIntakeTestID(rawTopic)
-	require.Equal(t, rawTopicID, response.State.Get("backlogTopic").AsString())
-	endpoints = append(endpoints, rigQueueEndpoint{"raw-counts", rigPublish, rawTopicID})
 	grant := m.Named(t, webhookIntakeTestTopicGrant, "example-ci-receiver")
 	withoutReceiver := slices.DeleteFunc(slices.Clone(render), func(reg pulumitest.Registration) bool {
 		return reg.Type == grant.Type && reg.Name == grant.Name
@@ -307,7 +300,7 @@ func TestWebhookIntakeKubernetesAcceptsDistinctPrincipalsByUID(t *testing.T) {
 	require.Equal(t, resend, resendGrant.Inputs["member"].StringValue())
 }
 
-func TestWebhookIntakeKubernetesRefusalsAndCounts(t *testing.T) {
+func TestWebhookIntakeKubernetesRefusals(t *testing.T) {
 	t.Parallel()
 	m, _, err := constructWebhookIntakeWithInputs(t, webhookIntakeKubernetesInputs())
 	require.NoError(t, err)
@@ -339,47 +332,6 @@ func TestWebhookIntakeKubernetesRefusalsAndCounts(t *testing.T) {
 		require.False(t, refusals(row), "absent reason is not a transient refusal (%s)", route)
 	}
 	require.NotContains(t, metric.Inputs["description"].StringValue(), "HTTP")
-	sink := m.One(t, webhookIntakeTestSink)
-	forwards := intakeLogPredicate(t, sink.Inputs["filter"].StringValue())
-	for _, producer := range []struct {
-		name, container string
-		operations      []string
-		wrongOperation  string
-	}{
-		{"receiver", receiver, []string{"store_started", "not_stored"}, "acknowledged"},
-		{"listener", listener, []string{"acknowledged"}, "store_started"},
-	} {
-		t.Run(producer.name+"_counts", func(t *testing.T) {
-			row := rigLogRow(inputs, producer.container, "stdout")
-			row["jsonPayload.msg"] = "intake backlog count"
-			row["jsonPayload.producer"] = producer.name
-			for _, lane := range []string{"ci", "other"} {
-				laneRow := intakeRowWith(row, "jsonPayload.lane", lane)
-				for _, operation := range producer.operations {
-					require.True(t, forwards(intakeRowWith(laneRow, "jsonPayload.operation", operation)), "%s %s", lane, operation)
-				}
-			}
-			row["jsonPayload.lane"], row["jsonPayload.operation"] = "ci", producer.operations[0]
-			for field, foreign := range rigForeignScope {
-				require.False(t, forwards(intakeRowWith(row, field, foreign)), "count from foreign %s", field)
-			}
-			for field, foreign := range map[string]string{
-				"logName":               "projects/example-intake/logs/stderr",
-				"jsonPayload.msg":       "intake backlog count diagnostic",
-				"jsonPayload.lane":      "oci",
-				"jsonPayload.producer":  producer.name + "-copy",
-				"jsonPayload.operation": producer.wrongOperation,
-			} {
-				require.False(t, forwards(intakeRowWith(row, field, foreign)), "count lookalike %s=%q", field, foreign)
-			}
-			require.False(t, forwards(intakeRowWith(row, "jsonPayload.operation", producer.operations[0]+"_retry")))
-			otherContainer := receiver
-			if producer.container == receiver {
-				otherContainer = listener
-			}
-			require.False(t, forwards(intakeRowWith(row, "resource.labels.container_name", otherContainer)), "count emitted by the other workload")
-		})
-	}
 	alarm := m.Named(t, webhookIntakeTestAlertPolicy, "example-receiver-refusals")
 	condition := webhookIntakeRoutedCondition(t, alarm, "CRITICAL", "pageNotificationChannels")["conditionPrometheusQueryLanguage"].ObjectValue()
 	require.True(t, condition["disableMetricValidation"].BoolValue())
@@ -391,10 +343,10 @@ func TestWebhookIntakeKubernetesRefusalsAndCounts(t *testing.T) {
 			series[label] = value
 		}
 	}
-	selectors := webhookIntakePromQLSelectors(condition["query"].StringValue())
+	selectors := intakePromQLSeries.FindAllString(condition["query"].StringValue(), -1)
 	require.NotEmpty(t, selectors, "refusal page must select monitored time series")
 	for _, selector := range selectors {
-		matches := intakePromQLSelector(t, selector.selector)
+		matches := intakePromQLSelector(t, selector)
 		require.True(t, matches(series), "receiver refusal series is watched")
 		for field, foreign := range rigForeignScope {
 			label := strings.TrimPrefix(field, "resource.labels.")
@@ -405,20 +357,6 @@ func TestWebhookIntakeKubernetesRefusalsAndCounts(t *testing.T) {
 		}
 		require.False(t, matches(intakeRowWith(series, "container_name", listener)), "listener is not the refusing workload")
 		require.False(t, matches(intakeRowWith(series, "__name__", "logging.googleapis.com/user/another-metric")))
-	}
-	for _, service := range []struct {
-		name  string
-		relay bool
-	}{{"example-backlog", false}, {"example-backlog-relay", true}} {
-		container := webhookIntakeContainer(t, m.Named(t, webhookIntakeTestService, service.name))
-		cfg := webhookIntakeCountConfig(t, container, service.relay)
-		require.Equal(t, backlogconfig.PodScope{
-			Cluster:   "trial-cluster",
-			Location:  "us-west1",
-			Namespace: "trial-space",
-			Receiver:  "trial-receiver",
-			Listener:  "trial-listener",
-		}, cfg.Pods, service.name)
 	}
 }
 

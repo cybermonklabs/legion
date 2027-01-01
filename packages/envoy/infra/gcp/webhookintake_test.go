@@ -1,7 +1,6 @@
 package gcp_test
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 
@@ -20,9 +19,7 @@ const (
 	webhookIntakeTestProject           = "example-intake"
 	webhookIntakeTestListenerEmail     = "serviceAccount:listener@example-intake.iam.gserviceaccount.com"
 	webhookIntakeTestReceiverImage     = "us-central1-docker.pkg.dev/example-intake/images/receiver@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	webhookIntakeTestBacklogImage      = "us-central1-docker.pkg.dev/example-intake/images/backlog@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 	webhookIntakeTestReceiverEmail     = "receiver@example-intake.iam.gserviceaccount.com"
-	webhookIntakeTestEvaluatorEmail    = "evaluator@example-intake.iam.gserviceaccount.com"
 	webhookIntakeTestListener          = "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-intake.svc.id.goog/kubernetes.serviceaccount.uid/f9d901a4-aa6c-450c-9a98-482c00947d54"
 	webhookIntakeTestResend            = "serviceAccount:resend@example-intake.iam.gserviceaccount.com"
 	webhookIntakeTestComponent         = "envoy-infra:gcp:WebhookIntake"
@@ -33,8 +30,7 @@ const (
 	webhookIntakeTestAccount           = "gcp:serviceaccount/account:Account"
 	webhookIntakeTestService           = "gcp:cloudrunv2/service:Service"
 	webhookIntakeTestAlertPolicy       = "gcp:monitoring/alertPolicy:AlertPolicy"
-	webhookIntakeTestServiceCreated    = "2026-01-01T00:00:00Z"
-	webhookIntakeTestRelayCreated      = "2026-01-01T00:02:00.250Z"
+	webhookIntakeTestMetric            = "gcp:logging/metric:Metric"
 )
 
 func constructWebhookIntake(t *testing.T, inputs map[string]property.Value) (*pulumitest.Mocks, p.ConstructResponse, error) {
@@ -58,33 +54,14 @@ func constructWebhookIntakeWithInputs(t *testing.T, request map[string]property.
 			collection = "topics"
 		case webhookIntakeTestSubscription:
 			collection = "subscriptions"
-		case "gcp:logging/metric:Metric":
-			if args.Name == "example-receiver-refusals" {
-				return "", resource.PropertyMap{"name": resource.NewProperty("example-observed-refusal-metric")}
-			}
-			return "", resource.PropertyMap{"name": resource.NewProperty(args.Name + "-physical")}
-		case webhookIntakeTestService:
-			created := webhookIntakeTestServiceCreated
-			if args.Name == "example-backlog-relay" {
-				created = webhookIntakeTestRelayCreated
-			}
-			return "", resource.PropertyMap{"createTime": resource.NewProperty(created)}
+		case webhookIntakeTestMetric:
+			return "", resource.PropertyMap{"name": resource.NewProperty("example-observed-refusal-metric")}
 		case webhookIntakeTestAccount:
 			email := webhookIntakeTestReceiverEmail
-			switch args.Name {
-			case "example-backlog":
-				email = webhookIntakeTestEvaluatorEmail
-			case "example-backlog-relay":
-				email = "relay@example-intake.iam.gserviceaccount.com"
-			}
 			return "", resource.PropertyMap{
 				"email":  resource.NewProperty(email),
 				"member": resource.NewProperty("serviceAccount:" + email),
 			}
-		case "gcp:logging/projectSink:ProjectSink":
-			return "", resource.PropertyMap{"writerIdentity": resource.NewProperty(webhookIntakeTestSinkWriter)}
-		case "gcp:projects/iAMCustomRole:IAMCustomRole":
-			return "", resource.PropertyMap{"name": resource.NewProperty("projects/" + webhookIntakeTestProject + "/roles/" + args.Inputs["roleId"].StringValue())}
 		default:
 			return "", nil
 		}
@@ -100,7 +77,6 @@ func webhookIntakeTestInputs() map[string]property.Value {
 		"project":                     property.New(webhookIntakeTestProject),
 		"location":                    property.New("us-central1"),
 		"receiverImage":               property.New(webhookIntakeTestReceiverImage),
-		"backlogImage":                property.New(webhookIntakeTestBacklogImage),
 		"githubSecret":                property.New("projects/example-intake/secrets/github"),
 		"slackSecret":                 property.New("projects/example-intake/secrets/slack"),
 		"listenerMember":              property.New(webhookIntakeTestListener),
@@ -119,6 +95,22 @@ func webhookIntakePhysicalName(name, collection string) string {
 	return name + "-" + collection + "-physical"
 }
 
+func webhookIntakeChildURN(t *testing.T, reg pulumitest.Registration) string {
+	t.Helper()
+	parent := resource.URN(reg.RPC.GetParent())
+	require.True(t, parent.IsValid(), "%s has no component parent", reg.Name)
+	require.Equal(t, webhookIntakeTestComponent, string(parent.Type()), reg.Name)
+	return string(resource.NewURN(parent.Stack(), parent.Project(), parent.QualifiedType(), tokens.Type(reg.Type), reg.Name))
+}
+
+func webhookIntakeTestID(reg pulumitest.Registration) string {
+	collection := "subscriptions"
+	if reg.Type == webhookIntakeTestTopic {
+		collection = "topics"
+	}
+	return "projects/" + webhookIntakeTestProject + "/" + collection + "/" + webhookIntakePhysicalName(reg.Name, collection)
+}
+
 func webhookIntakeDeclaredQueueGrants(t *testing.T, m *pulumitest.Mocks) map[string]map[string]pulumitest.Registration {
 	t.Helper()
 	grants := make(map[string]map[string]pulumitest.Registration)
@@ -130,8 +122,6 @@ func webhookIntakeDeclaredQueueGrants(t *testing.T, m *pulumitest.Mocks) map[str
 			attribute, collection, role = "topic", "topics", "roles/pubsub.publisher"
 		case webhookIntakeTestSubscriptionGrant:
 			attribute, collection, role = "subscription", "subscriptions", "roles/pubsub.subscriber"
-		case webhookIntakeTestCustomRole, webhookIntakeTestProjectIAM:
-			continue
 		default:
 			require.False(t, strings.HasPrefix(reg.Type, "gcp:pubsub/") && strings.Contains(reg.Type, "IAM"), "%s registers %s", reg.Name, reg.Type)
 			require.False(t, strings.HasPrefix(reg.Type, "gcp:projects/iAM"), "%s registers %s", reg.Name, reg.Type)
@@ -162,16 +152,18 @@ func TestWebhookIntakeCloudRunKeepsReceiverCapacityWarm(t *testing.T) {
 	require.True(t, receiver.Inputs["scaling"].IsObject(), "the receiver needs a warm instance floor")
 	scaling := receiver.Inputs["scaling"].ObjectValue()
 	require.Equal(t, "AUTOMATIC", scaling["scalingMode"].StringValue())
+	require.Equal(t, float64(84), scaling["minInstanceCount"].NumberValue())
+	require.Equal(t, float64(100), scaling["maxInstanceCount"].NumberValue())
 	template := receiver.Inputs["template"].ObjectValue()
-	require.True(t, template["maxInstanceRequestConcurrency"].IsNumber(), "the component must set the concurrency that its warm capacity requires")
+	require.True(t, template["scaling"].IsNull(), "the receiver uses Cloud Run's default utilization")
 	slotsPerInstance := template["maxInstanceRequestConcurrency"].NumberValue()
-	const githubWorkSeconds, slackWorkSeconds = 6.5, 1.5
+	require.Equal(t, float64(100), slotsPerInstance)
+	const githubWorkSeconds, slackWorkSeconds = 6.5, 1.0
 	const designOfferRate, warmAdmissionReserveSeconds = 1080, 1
 	warmSlots := scaling["minInstanceCount"].NumberValue() * slotsPerInstance
 	require.GreaterOrEqual(t, warmSlots, float64(designOfferRate*(githubWorkSeconds+warmAdmissionReserveSeconds)),
 		"the warm fleet must admit a full design-rate work window with one second of arrival headroom")
 
-	require.True(t, scaling["maxInstanceCount"].IsNumber(), "the component must set its receiver's scale-out limit")
 	const designOfferSlots = designOfferRate * max(githubWorkSeconds, slackWorkSeconds)
 	require.GreaterOrEqual(t, scaling["maxInstanceCount"].NumberValue()*slotsPerInstance, float64(designOfferSlots),
 		"the receiver must be able to admit 1,080 requests per second through its work budgets")
@@ -179,6 +171,11 @@ func TestWebhookIntakeCloudRunKeepsReceiverCapacityWarm(t *testing.T) {
 		"the receiver must be able to scale out during a refusal surge")
 
 	container := template["containers"].ArrayValue()[0].ObjectValue()
+	resources := container["resources"].ObjectValue()
+	require.True(t, resources["cpuIdle"].BoolValue())
+	limits := resources["limits"].ObjectValue()
+	require.Equal(t, "1000m", limits["cpu"].StringValue())
+	require.Equal(t, "1Gi", limits["memory"].StringValue())
 	probe := container["startupProbe"].ObjectValue()
 	require.Equal(t, "/readyz", probe["httpGet"].ObjectValue()["path"].StringValue())
 	require.Equal(t, float64(1), probe["periodSeconds"].NumberValue(),
@@ -203,15 +200,8 @@ func TestWebhookIntakeConstructLinksEachLaneToItsOwnTopicAndSubscription(t *test
 	require.Equal(t, webhookIntakeTestReceiverEmail, template["serviceAccount"].StringValue())
 	require.Equal(t, template["serviceAccount"].StringValue(), response.State.Get("receiverServiceAccountEmail").AsString())
 	receiverMember := "serviceAccount:" + template["serviceAccount"].StringValue()
-	evaluatorMember := "serviceAccount:" + webhookIntakeTestEvaluatorEmail
 	grants := webhookIntakeDeclaredQueueGrants(t, m)
-	countPath := webhookIntakeBacklogPipelineOf(t, m, response.State.Get("backlogTopic").AsString())
-	knownTargets := map[string]bool{
-		countPath.rawSubscriptionID:                   true,
-		countPath.batchSubscriptionID:                 true,
-		response.State.Get("backlogTopic").AsString(): true,
-		countPath.batchTopicID:                        true,
-	}
+	knownTargets := make(map[string]bool)
 	lanes := []struct {
 		name, read, write string
 		failed            bool
@@ -243,7 +233,7 @@ func TestWebhookIntakeConstructLinksEachLaneToItsOwnTopicAndSubscription(t *test
 		require.Equal(t, "pubsub://example-intake/"+topicName, response.State.Get(lane.write).AsString(), lane.write)
 		actors := map[string]bool{
 			receiverMember: true, webhookIntakeTestListener: true, webhookIntakeTestResend: true,
-			evaluatorMember: true, "serviceAccount:session@example-intake.iam.gserviceaccount.com": true,
+			"serviceAccount:session@example-intake.iam.gserviceaccount.com": true,
 		}
 		for member := range grants[topicID] {
 			actors[member] = true
@@ -275,15 +265,20 @@ func TestWebhookIntakeConstructLinksEachLaneToItsOwnTopicAndSubscription(t *test
 	}
 	var topics, subscriptions int
 	for _, reg := range m.Registrations() {
-		if reg.Type == webhookIntakeTestTopic {
+		switch reg.Type {
+		case webhookIntakeTestTopic:
 			topics++
-		}
-		if reg.Type == webhookIntakeTestSubscription {
+		case webhookIntakeTestSubscription:
 			subscriptions++
 		}
+		require.NotContains(t, reg.Type, "gcp:storage/")
+		require.NotContains(t, reg.Type, "gcp:logging/projectSink:")
 	}
-	require.Equal(t, len(lanes)+2, topics)
-	require.Equal(t, len(lanes)+2, subscriptions)
+	require.Equal(t, len(lanes), topics)
+	require.Equal(t, len(lanes), subscriptions)
+	require.Equal(t, "example-receiver", m.One(t, webhookIntakeTestService).Name)
+	require.Equal(t, "example-receiver", m.One(t, webhookIntakeTestAccount).Name)
+	require.Equal(t, "example-receiver-refusals", m.One(t, webhookIntakeTestMetric).Name)
 
 	require.Contains(t, service.RPC.GetPropertyDependencies()["template"].GetUrns(), string(image))
 	containers := template["containers"].ArrayValue()
@@ -436,7 +431,7 @@ func TestWebhookIntakeConstructUsesReceiverAccountAndPageLabels(t *testing.T) {
 		}
 		var topics, secrets []string
 		for _, reg := range m.Registrations() {
-			if reg.Type == webhookIntakeTestSubscription && !strings.HasPrefix(reg.Name, "example-backlog-") {
+			if reg.Type == webhookIntakeTestSubscription {
 				require.Contains(t, deps, webhookIntakeChildURN(t, reg))
 			}
 			if member := reg.Inputs["member"]; !member.IsString() || member.StringValue() != "serviceAccount:"+email {
@@ -466,14 +461,11 @@ func TestWebhookIntakeConstructUsesReceiverAccountAndPageLabels(t *testing.T) {
 		routes := map[string]string{
 			"receiver refusals":            "pageNotificationChannels",
 			"listener restarts":            "pageNotificationChannels",
-			"count path blind":             "pageNotificationChannels",
+			"backlog metric absence":       "pageNotificationChannels",
 			"delivery failing for an hour": "warningNotificationChannels",
-			"unreconciled backlog":         "warningNotificationChannels",
 			"failed native backlog":        "failedNotificationChannels",
-			"ci evaluator backlog":         "pageNotificationChannels",
-			"other evaluator backlog":      "pageNotificationChannels",
-			"ci native backlog":            "warningNotificationChannels",
-			"other native backlog":         "warningNotificationChannels",
+			"ci native backlog":            "pageNotificationChannels",
+			"other native backlog":         "pageNotificationChannels",
 		}
 		for _, reg := range m.Registrations() {
 			if reg.Type != webhookIntakeTestAlertPolicy {
@@ -485,7 +477,7 @@ func TestWebhookIntakeConstructUsesReceiverAccountAndPageLabels(t *testing.T) {
 			delete(routes, signal)
 			labels := reg.Inputs["userLabels"]
 			if route == "pageNotificationChannels" {
-				webhookIntakeRoutedCondition(t, reg, "CRITICAL", route)
+				webhookIntakeRoutedConditions(t, reg, "CRITICAL", route)
 				require.True(t, labels.IsObject(), reg.Name)
 				require.Equal(t, map[string]any{"routing": "urgent", "team": "ops"}, labels.ObjectValue().Mappable(), reg.Name)
 				require.Contains(t, reg.RPC.GetPropertyDependencies()["userLabels"].GetUrns(), string(routing), reg.Name)
@@ -502,6 +494,13 @@ func TestWebhookIntakeConstructUsesReceiverAccountAndPageLabels(t *testing.T) {
 func webhookIntakeWatchedSignal(t *testing.T, m *pulumitest.Mocks, alarm pulumitest.Registration) string {
 	t.Helper()
 	conditions := alarm.Inputs["conditions"].ArrayValue()
+	if len(conditions) == 2 {
+		for _, condition := range conditions {
+			require.True(t, condition.IsObject(), alarm.Name)
+			require.True(t, condition.ObjectValue()["conditionAbsent"].IsObject(), alarm.Name)
+		}
+		return "backlog metric absence"
+	}
 	require.Len(t, conditions, 1, alarm.Name)
 	condition := conditions[0].ObjectValue()
 	inputs := webhookIntakeTestInputs()
@@ -513,12 +512,15 @@ func webhookIntakeWatchedSignal(t *testing.T, m *pulumitest.Mocks, alarm pulumit
 			return "listener restarts"
 		}
 		row := map[string]string{
-			"metric.type":                "pubsub.googleapis.com/subscription/num_undelivered_messages",
+			"metric.type":                "pubsub.googleapis.com/subscription/num_unacked_messages_by_region",
 			"resource.type":              "pubsub_subscription",
 			"resource.labels.project_id": webhookIntakeTestProject,
 		}
 		var signal string
 		for _, lane := range []string{"ci", "other", "failed"} {
+			if lane == "failed" {
+				row["metric.type"] = "pubsub.googleapis.com/subscription/num_undelivered_messages"
+			}
 			subscription := m.Named(t, webhookIntakeTestSubscription, "example-"+lane)
 			name := webhookIntakePhysicalName(subscription.Name, "subscriptions")
 			if matches(intakeRowWith(row, "resource.labels.subscription_id", name)) {
@@ -532,28 +534,11 @@ func webhookIntakeWatchedSignal(t *testing.T, m *pulumitest.Mocks, alarm pulumit
 		if matches(intakeRowWith(listener, "jsonPayload.msg", "intake delivery failing for an hour")) {
 			return "delivery failing for an hour"
 		}
-	case condition["conditionMonitoringQueryLanguage"].IsObject():
-		query := condition["conditionMonitoringQueryLanguage"].ObjectValue()["query"].StringValue()
-		state := m.Named(t, webhookIntakeTestMetric, "example-backlog-state")
-		if strings.Contains(query, "| metric 'logging.googleapis.com/user/"+state.Name+"-physical'") {
-			for _, lane := range []string{"ci", "other"} {
-				if strings.Contains(query, fmt.Sprintf("metric.lane == '%s'", lane)) {
-					return lane + " evaluator backlog"
-				}
-			}
-		}
 	case condition["conditionPrometheusQueryLanguage"].IsObject():
 		query := condition["conditionPrometheusQueryLanguage"].ObjectValue()["query"].StringValue()
-		state := m.Named(t, webhookIntakeTestMetric, "example-backlog-state")
-		stateSelector := fmt.Sprintf(`__name__=%q`, "logging.googleapis.com/user/"+state.Name+"-physical")
-		for _, term := range webhookIntakePromQLSelectors(query) {
-			switch {
-			case strings.Contains(term.selector, `__name__="logging.googleapis.com/user/example-observed-refusal-metric"`):
+		for _, selector := range intakePromQLSeries.FindAllString(query, -1) {
+			if strings.Contains(selector, `__name__="logging.googleapis.com/user/example-observed-refusal-metric"`) {
 				return "receiver refusals"
-			case strings.Contains(term.selector, stateSelector) && term.absent:
-				return "count path blind"
-			case strings.Contains(term.selector, stateSelector) && strings.Contains(term.selector, `measurement="unreconciled"`):
-				return "unreconciled backlog"
 			}
 		}
 	}

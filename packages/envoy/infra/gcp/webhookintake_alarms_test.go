@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-func webhookIntakeRoutedCondition(t *testing.T, alarm pulumitest.Registration, severity, route string) resource.PropertyMap {
+func webhookIntakeRoutedConditions(t *testing.T, alarm pulumitest.Registration, severity, route string) []resource.PropertyValue {
 	t.Helper()
 	require.True(t, alarm.Inputs["enabled"].BoolValue(), alarm.Name)
 	require.Equal(t, severity, alarm.Inputs["severity"].StringValue(), alarm.Name)
@@ -26,8 +27,16 @@ func webhookIntakeRoutedCondition(t *testing.T, alarm pulumitest.Registration, s
 	for i, channel := range input {
 		require.Equal(t, channel.AsString(), channels[i].StringValue(), alarm.Name)
 	}
-	conditions := alarm.Inputs["conditions"].ArrayValue()
+	conditions := alarm.Inputs["conditions"]
+	require.True(t, conditions.IsArray(), alarm.Name)
+	return conditions.ArrayValue()
+}
+
+func webhookIntakeRoutedCondition(t *testing.T, alarm pulumitest.Registration, severity, route string) resource.PropertyMap {
+	t.Helper()
+	conditions := webhookIntakeRoutedConditions(t, alarm, severity, route)
 	require.Len(t, conditions, 1, alarm.Name)
+	require.True(t, conditions[0].IsObject(), alarm.Name)
 	return conditions[0].ObjectValue()
 }
 
@@ -103,146 +112,138 @@ func requireIntakeRefusalWindow(t *testing.T, query string) {
 	require.True(t, pages([]int{0, 1, 1, 1, 1, 1}), "five contiguous refusal minutes")
 }
 
-func TestWebhookIntakeBacklogAlarmsUseTheEvaluatorAndSeparateMissingState(t *testing.T) {
+func TestWebhookIntakeBacklogPagesUseNativePubSubMetrics(t *testing.T) {
 	t.Parallel()
 	m, _, err := constructWebhookIntake(t, nil)
 	require.NoError(t, err)
 
-	evaluator := m.Named(t, webhookIntakeTestService, "example-backlog")
-	service := evaluator.Inputs["name"].StringValue()
-	project := evaluator.Inputs["project"].StringValue()
-	location := evaluator.Inputs["location"].StringValue()
-	metricType := "gcp:logging/metric:Metric"
-	state := m.Named(t, metricType, "example-backlog-state")
-	count := m.Named(t, metricType, "example-backlog-count")
-	filter := state.Inputs["filter"].StringValue()
-	require.Equal(t, filter, count.Inputs["filter"].StringValue(), "state and count come from the same reports")
-	require.True(t, count.Inputs["valueExtractor"].IsString(), "the count metric reads a value from each report")
-	require.Contains(t, filter, fmt.Sprintf(`resource.labels.project_id = %q`, project))
-	require.Contains(t, filter, fmt.Sprintf(`resource.labels.service_name = %q`, service))
-	require.Contains(t, filter, fmt.Sprintf(`resource.labels.location = %q`, location))
-	for _, metric := range []pulumitest.Registration{state, count} {
-		require.Contains(t, evaluator.RPC.GetDependencies(), webhookIntakeChildURN(t, metric))
+	const metric = "pubsub.googleapis.com/subscription/num_unacked_messages_by_region"
+	project := webhookIntakeTestInputs()["project"].AsString()
+	lanes := []struct {
+		name      string
+		threshold float64
+	}{
+		{"ci", 1000},
+		{"other", 20},
 	}
+	for _, lane := range lanes {
+		t.Run(lane.name, func(t *testing.T) {
+			name := "example-" + lane.name
+			alarm := m.Named(t, webhookIntakeTestAlertPolicy, name+"-backlog")
+			require.Equal(t, resource.NewProperty("Webhook intake "+lane.name+" backlog"), alarm.Inputs["displayName"])
+			native := webhookIntakeRoutedCondition(t, alarm, "CRITICAL", "pageNotificationChannels")["conditionThreshold"]
+			require.True(t, native.IsObject(), "%s must page on a native metric threshold", alarm.Name)
+			threshold := native.ObjectValue()
 
-	stateMetric := `__name__="logging.googleapis.com/user/` + state.Name + `-physical"`
-	promql := func(policy, severity, route string) string {
-		t.Helper()
-		alarm := m.Named(t, webhookIntakeTestAlertPolicy, policy)
-		condition := webhookIntakeRoutedCondition(t, alarm, severity, route)["conditionPrometheusQueryLanguage"].ObjectValue()
-		require.True(t, condition["disableMetricValidation"].BoolValue())
-		require.Contains(t, alarm.RPC.GetPropertyDependencies()["conditions"].GetUrns(), webhookIntakeChildURN(t, state))
-		query := condition["query"].StringValue()
-		for _, term := range []string{
-			stateMetric, `monitored_resource="cloud_run_revision"`,
-			fmt.Sprintf(`project_id=%q`, project), fmt.Sprintf(`service_name=%q`, service), fmt.Sprintf(`location=%q`, location),
-		} {
-			require.Contains(t, query, term)
-		}
-		return query
-	}
-	for _, lane := range []string{"ci", "other"} {
-		alarm := m.Named(t, webhookIntakeTestAlertPolicy, "example-"+lane+"-backlog")
-		routed := webhookIntakeRoutedCondition(t, alarm, "CRITICAL", "pageNotificationChannels")
-		require.True(t, routed["conditionMonitoringQueryLanguage"].IsObject(),
-			"the lane condition must support holding an open incident when data stops")
-		condition := routed["conditionMonitoringQueryLanguage"].ObjectValue()
-		require.Equal(t, "EVALUATION_MISSING_DATA_NO_OP", condition["evaluationMissingData"].StringValue())
-		require.Equal(t, "60s", condition["duration"].StringValue(), "Monitoring applies missing-data handling at a retest of at least 60 seconds")
-		strategy := alarm.Inputs["alertStrategy"].ObjectValue()
-		require.Equal(t, "604800s", strategy["autoClose"].StringValue())
-		require.Equal(t, resource.NewProperty([]resource.PropertyValue{resource.NewProperty("OPENED"), resource.NewProperty("CLOSED")}), strategy["notificationPrompts"])
-		require.Contains(t, alarm.RPC.GetPropertyDependencies()["conditions"].GetUrns(), webhookIntakeChildURN(t, state))
-		require.Contains(t, alarm.RPC.GetPropertyDependencies()["conditions"].GetUrns(), webhookIntakeChildURN(t, evaluator))
-		relay := m.Named(t, webhookIntakeTestService, "example-backlog-relay")
-		require.Contains(t, alarm.RPC.GetDependencies(), webhookIntakeChildURN(t, relay),
-			"the lane policy needs the state metric to propagate while the evaluator and relay start")
-		requireIntakeLaneDecisions(t, condition["query"].StringValue(), state, map[string]string{
-			"resource.type":                "cloud_run_revision",
-			"resource.labels.project_id":   project,
-			"resource.labels.service_name": service,
-			"resource.labels.location":     location,
-			"logName":                      "projects/" + project + "/logs/run.googleapis.com%2Fstdout",
-			"jsonPayload.msg":              "intake backlog state",
-			"jsonPayload.lane":             lane,
-			"jsonPayload.state":            "open",
-			"jsonPayload.measurement":      "current",
-			"jsonPayload.count":            "1200",
+			subscription := m.Named(t, webhookIntakeTestSubscription, name)
+			physicalName := webhookIntakePhysicalName(subscription.Name, "subscriptions")
+			require.Equal(t, resource.NewProperty(project), alarm.Inputs["project"])
+			filter := threshold["filter"]
+			require.True(t, filter.IsString())
+			require.ElementsMatch(t, intakeSubscriptionFilterTerms(metric, project, physicalName), strings.Split(filter.StringValue(), " AND "))
+			require.Contains(t, alarm.RPC.GetPropertyDependencies()["conditions"].GetUrns(), webhookIntakeChildURN(t, subscription))
+			require.Equal(t, resource.NewProperty("COMPARISON_GT"), threshold["comparison"])
+			require.Equal(t, resource.NewProperty(lane.threshold), threshold["thresholdValue"])
+			require.Equal(t, resource.NewProperty("120s"), threshold["duration"])
+			require.Equal(t, resource.NewProperty("EVALUATION_MISSING_DATA_NO_OP"), threshold["evaluationMissingData"])
+			require.True(t, alarm.Inputs["alertStrategy"].IsNull(), "the lane uses the provider's default alert strategy")
+
+			requireIntakeRegionalTotal(t, threshold["aggregations"])
 		})
 	}
-	blind := promql("example-backlog-blind", "CRITICAL", "pageNotificationChannels")
-	require.Contains(t, blind, `lane="ci"`)
-	require.Contains(t, blind, `lane="other"`)
-	alarm := m.Named(t, webhookIntakeTestAlertPolicy, "example-backlog-blind")
-	require.Contains(t, alarm.RPC.GetPropertyDependencies()["conditions"].GetUrns(), webhookIntakeChildURN(t, evaluator))
-	requireIntakeTransportLossDecision(t, blind, state, project, service, location)
 
-	warning := promql("example-backlog-unreconciled", "WARNING", "warningNotificationChannels")
-	laneWarnings := strings.Split(warning, ") or (")
-	require.Len(t, laneWarnings, 2, "one unreconciled lane must suffice for a warning")
-	firstLane, secondLane := `lane="ci"`, `lane="other"`
-	if strings.Contains(laneWarnings[0], secondLane) {
-		firstLane, secondLane = secondLane, firstLane
-	}
-	require.Contains(t, laneWarnings[0], firstLane)
-	require.NotContains(t, laneWarnings[0], secondLane)
-	require.Contains(t, laneWarnings[1], secondLane)
-	require.NotContains(t, laneWarnings[1], firstLane)
-
-	for _, route := range []struct{ subscription, policy, channel string }{
-		{"example-ci", "example-ci-native-backlog", "warningNotificationChannels"},
-		{"example-other", "example-other-native-backlog", "warningNotificationChannels"},
-		{"example-failed", "example-failed-backlog", "failedNotificationChannels"},
-	} {
-		subscription := m.Named(t, webhookIntakeTestSubscription, route.subscription)
-		alarm := m.Named(t, webhookIntakeTestAlertPolicy, route.policy)
-		condition := webhookIntakeRoutedCondition(t, alarm, "WARNING", route.channel)["conditionThreshold"].ObjectValue()
-		require.Contains(t, condition["filter"].StringValue(), `metric.type = "pubsub.googleapis.com/subscription/num_undelivered_messages"`)
-		require.Contains(t, condition["filter"].StringValue(),
-			fmt.Sprintf(`resource.labels.subscription_id = %q`, webhookIntakePhysicalName(subscription.Name, "subscriptions")))
-		require.Contains(t, alarm.RPC.GetPropertyDependencies()["conditions"].GetUrns(), webhookIntakeChildURN(t, subscription))
-		if route.channel == "failedNotificationChannels" {
-			require.Equal(t, "COMPARISON_GT", condition["comparison"].StringValue())
-			require.Equal(t, "0s", condition["duration"].StringValue())
-			threshold := condition["thresholdValue"]
-			if threshold.IsNull() {
-				threshold = resource.NewNumberProperty(0)
-			}
-			require.False(t, 0 > threshold.NumberValue(), "an empty failed subscription stays quiet")
-			require.True(t, 1 > threshold.NumberValue(), "the first failed copy sends a notice")
+	t.Run("missing_metric", func(t *testing.T) {
+		blind := m.Named(t, webhookIntakeTestAlertPolicy, "example-backlog-blind")
+		require.Equal(t, resource.NewProperty("Webhook intake backlog measurement unavailable"), blind.Inputs["displayName"])
+		require.Equal(t, resource.NewProperty(project), blind.Inputs["project"])
+		require.Equal(t, resource.NewProperty("OR"), blind.Inputs["combiner"])
+		conditions := webhookIntakeRoutedConditions(t, blind, "CRITICAL", "pageNotificationChannels")
+		var observed [][]string
+		for _, condition := range conditions {
+			require.True(t, condition.IsObject(), blind.Name)
+			absence := condition.ObjectValue()["conditionAbsent"]
+			require.True(t, absence.IsObject(), "%s must page on native metric absence", blind.Name)
+			absent := absence.ObjectValue()
+			require.Equal(t, resource.NewProperty("300s"), absent["duration"])
+			requireIntakeRegionalTotal(t, absent["aggregations"])
+			filter := absent["filter"]
+			require.True(t, filter.IsString())
+			terms := strings.Split(filter.StringValue(), " AND ")
+			slices.Sort(terms)
+			observed = append(observed, terms)
 		}
+		require.Len(t, conditions, len(lanes))
+		var expected [][]string
+		for _, lane := range lanes {
+			subscription := m.Named(t, webhookIntakeTestSubscription, "example-"+lane.name)
+			require.Contains(t, blind.RPC.GetPropertyDependencies()["conditions"].GetUrns(), webhookIntakeChildURN(t, subscription))
+			physicalName := webhookIntakePhysicalName(subscription.Name, "subscriptions")
+			terms := intakeSubscriptionFilterTerms(metric, project, physicalName)
+			slices.Sort(terms)
+			expected = append(expected, terms)
+		}
+		require.ElementsMatch(t, expected, observed)
+	})
+}
+
+func intakeSubscriptionFilterTerms(metric, project, subscription string) []string {
+	return []string{
+		fmt.Sprintf(`metric.type = %q`, metric),
+		`resource.type = "pubsub_subscription"`,
+		fmt.Sprintf(`resource.labels.project_id = %q`, project),
+		fmt.Sprintf(`resource.labels.subscription_id = %q`, subscription),
 	}
 }
 
-func requireIntakeTransportLossDecision(t *testing.T, blind string, state pulumitest.Registration, project, service, location string) {
+func requireIntakeRegionalTotal(t *testing.T, aggregations resource.PropertyValue) {
 	t.Helper()
-	arm := regexp.MustCompile(`max\(max_over_time\((\{[^{}]*, transport="untrusted"\})\[6m\]\)\) > 0`)
-	selector := arm.FindStringSubmatch(blind)
-	require.Len(t, selector, 2, "the blind page needs a positive checkpointed transport-loss report")
-	pages := intakePromQLSelector(t, selector[1])
-	transport := state.Inputs["labelExtractors"].ObjectValue()["transport"]
-	require.True(t, transport.IsString(), "the state metric must populate the transport label")
-	field := strings.TrimSuffix(strings.TrimPrefix(transport.StringValue(), "EXTRACT("), ")")
-	log := map[string]string{"jsonPayload.transport": "untrusted"}
-	series := map[string]string{
-		"__name__":           "logging.googleapis.com/user/" + state.Name + "-physical",
-		"monitored_resource": "cloud_run_revision",
-		"project_id":         project,
-		"service_name":       service,
-		"location":           location,
-		"lane":               "other",
-		"state":              "closed",
-		"measurement":        "unreconciled",
-		"transport":          log[field],
+	require.True(t, aggregations.IsArray())
+	stages := aggregations.ArrayValue()
+	require.Len(t, stages, 1)
+	require.True(t, stages[0].IsObject())
+	regions := stages[0].ObjectValue()
+	require.Equal(t, resource.NewProperty("60s"), regions["alignmentPeriod"])
+	require.Equal(t, resource.NewProperty("ALIGN_MIN"), regions["perSeriesAligner"])
+	require.Equal(t, resource.NewProperty("REDUCE_SUM"), regions["crossSeriesReducer"])
+	groups := regions["groupByFields"]
+	require.True(t, groups.IsNull() || (groups.IsArray() && len(groups.ArrayValue()) == 0),
+		"all regions contribute to one subscription total")
+}
+
+func TestWebhookIntakeFailedSubscriptionNotifiesOnFirstMessage(t *testing.T) {
+	t.Parallel()
+	m, _, err := constructWebhookIntake(t, nil)
+	require.NoError(t, err)
+
+	subscription := m.Named(t, webhookIntakeTestSubscription, "example-failed")
+	alarm := m.Named(t, webhookIntakeTestAlertPolicy, "example-failed-backlog")
+	native := webhookIntakeRoutedCondition(t, alarm, "WARNING", "failedNotificationChannels")["conditionThreshold"]
+	require.True(t, native.IsObject())
+	condition := native.ObjectValue()
+	filter := condition["filter"]
+	require.True(t, filter.IsString())
+	require.ElementsMatch(t, intakeSubscriptionFilterTerms(
+		"pubsub.googleapis.com/subscription/num_undelivered_messages",
+		webhookIntakeTestInputs()["project"].AsString(),
+		webhookIntakePhysicalName(subscription.Name, "subscriptions"),
+	), strings.Split(filter.StringValue(), " AND "))
+	require.Contains(t, alarm.RPC.GetPropertyDependencies()["conditions"].GetUrns(), webhookIntakeChildURN(t, subscription))
+	require.Equal(t, "COMPARISON_GT", condition["comparison"].StringValue())
+	require.Equal(t, "0s", condition["duration"].StringValue())
+	threshold := condition["thresholdValue"]
+	if threshold.IsNull() {
+		threshold = resource.NewNumberProperty(0)
 	}
-	require.True(t, pages(series), "a report of an actual loss opens a blind incident while the evaluator is still reporting")
-	require.False(t, pages(intakeRowWith(series, "transport", "")), "healthy unreconciled reports do not page")
-	require.False(t, pages(intakeRowWith(series, "service_name", "foreign-evaluator")))
+	require.False(t, 0 > threshold.NumberValue(), "an empty failed subscription stays quiet")
+	require.True(t, 1 > threshold.NumberValue(), "the first failed copy sends a notice")
+	aggregations := condition["aggregations"].ArrayValue()
+	require.Len(t, aggregations, 1)
+	require.Equal(t, resource.NewProperty("ALIGN_MAX"), aggregations[0].ObjectValue()["perSeriesAligner"])
 }
 
 type intakePredicate func(map[string]string) bool
 
-var intakeToken = regexp.MustCompile(`^\s*(==|>=|<=|=~|&&|\|\||val\(\)|"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z_][A-Za-z0-9_.]*|[0-9]+|[=><(),])`)
+var intakeToken = regexp.MustCompile(`^\s*(==|>=|<=|=~|"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z_][A-Za-z0-9_.]*|[0-9]+|[=><(),])`)
 
 type intakeClause struct {
 	t      *testing.T
@@ -299,14 +300,9 @@ func (p *intakeClause) value() string {
 	}
 }
 
-func (p *intakeClause) expression(logging bool) intakePredicate {
-	if logging {
-		return p.join("AND", true, func() intakePredicate {
-			return p.join("OR", false, func() intakePredicate { return p.term(true) })
-		})
-	}
-	return p.join("||", false, func() intakePredicate {
-		return p.join("&&", true, func() intakePredicate { return p.term(false) })
+func (p *intakeClause) expression() intakePredicate {
+	return p.join("AND", true, func() intakePredicate {
+		return p.join("OR", false, p.term)
 	})
 }
 
@@ -324,14 +320,14 @@ func (p *intakeClause) join(operator string, all bool, parse func() intakePredic
 	return first
 }
 
-func (p *intakeClause) term(logging bool) intakePredicate {
+func (p *intakeClause) term() intakePredicate {
 	if p.accept("(") {
-		matches := p.expression(logging)
+		matches := p.expression()
 		p.expect(")")
 		return matches
 	}
 	field := p.take()
-	if logging && field == "log_id" {
+	if field == "log_id" {
 		p.expect("(")
 		id := p.value()
 		p.expect(")")
@@ -342,12 +338,8 @@ func (p *intakeClause) term(logging bool) intakePredicate {
 		}
 	}
 	operator := p.take()
-	if logging {
-		require.NotEqual(p.t, "==", operator, "Cloud Logging uses = for equality")
-	} else {
-		require.NotEqual(p.t, "=", operator, "Monitoring Query Language uses == for equality")
-	}
-	if logging && operator == "=" && p.accept("(") {
+	require.NotEqual(p.t, "==", operator, "Cloud Logging uses = for equality")
+	if operator == "=" && p.accept("(") {
 		values := []string{p.value()}
 		for p.accept("OR") {
 			values = append(values, p.value())
@@ -363,13 +355,13 @@ func (p *intakeClause) term(logging bool) intakePredicate {
 			return false
 		}
 	}
-	return p.comparison(field, operator, p.value(), logging)
+	return p.comparison(field, operator, p.value(), true)
 }
 
 func (p *intakeClause) comparison(field, operator, value string, logging bool) intakePredicate {
 	p.t.Helper()
 	switch operator {
-	case "=", "==":
+	case "=":
 		return func(row map[string]string) bool {
 			actual, found := row[field]
 			if logging {
@@ -412,7 +404,7 @@ func (p *intakeClause) comparison(field, operator, value string, logging bool) i
 func intakeLogPredicate(t *testing.T, text string) intakePredicate {
 	t.Helper()
 	p := intakeParse(t, text)
-	matches := p.expression(true)
+	matches := p.expression()
 	require.Empty(t, p.tokens, "unconsumed log filter tokens")
 	return matches
 }
@@ -422,6 +414,8 @@ func intakeRowWith(row map[string]string, field, value string) map[string]string
 	clone[field] = value
 	return clone
 }
+
+var intakePromQLSeries = regexp.MustCompile(`\{[^{}]*\}`)
 
 func intakePromQLSelector(t *testing.T, selector string) intakePredicate {
 	t.Helper()
@@ -448,131 +442,5 @@ func intakePromQLSelector(t *testing.T, selector string) intakePredicate {
 			}
 		}
 		return true
-	}
-}
-
-var (
-	intakeMQLPipe     = regexp.MustCompile(`\s+\|\s+`)
-	intakeMQLValue    = regexp.MustCompile(`^value\s*\[\w+\s*:\s*if\((.+),\s*(\d+)\s*,\s*(\d+)\s*\)\s*\]$`)
-	intakeMQLGrouping = regexp.MustCompile(`^group_by\s*\[\s*([\w.]+)\s*\]\s*,\s*\[\w+\s*:\s*max\(\s*val\(\)\s*\)\s*\]$`)
-)
-
-func requireIntakeLaneDecisions(t *testing.T, query string, state pulumitest.Registration, open map[string]string) {
-	t.Helper()
-	stages := intakeMQLPipe.Split(strings.TrimSpace(query), -1)
-	require.Len(t, stages, 10, "expected the lane condition's fetch, alignment and report-decision stages")
-	parseStage := func(stage, keyword string) *intakeClause {
-		p := intakeParse(t, stage)
-		if keyword != "" {
-			p.expect(keyword)
-		}
-		return p
-	}
-	fetch := parseStage(stages[0], "fetch")
-	resourceType := fetch.take()
-	require.Empty(t, fetch.tokens)
-	metric := parseStage(stages[1], "metric")
-	metricType := metric.value()
-	require.Empty(t, metric.tokens)
-	predicate := func(stage, keyword string) intakePredicate {
-		p := parseStage(stage, keyword)
-		match := p.expression(false)
-		require.Empty(t, p.tokens)
-		return match
-	}
-	inScope := predicate(stages[2], "filter")
-	hasState := predicate(stages[3], "filter")
-	require.Regexp(t, `^group_by 1m,\s*\[\w+:\s*sum\(val\(\)\)\]$`, stages[4])
-	require.Equal(t, "every 1m", stages[5], "the page reads one-minute report intervals")
-	hasReports := predicate(stages[6], "filter")
-	value := intakeMQLValue.FindStringSubmatch(stages[7])
-	require.NotEmpty(t, value, "expected an open-state value projection")
-	isOpen := predicate(value[1], "")
-	group := intakeMQLGrouping.FindStringSubmatch(stages[8])
-	require.NotEmpty(t, group, "expected a maximum across reports in each group")
-	whenOpen, err := strconv.Atoi(value[2])
-	require.NoError(t, err)
-	whenClosed, err := strconv.Atoi(value[3])
-	require.NoError(t, err)
-	pages := predicate(stages[9], "condition")
-
-	filterLogs := intakeLogPredicate(t, state.Inputs["filter"].StringValue())
-	extractors := make(map[string]string)
-	for label, expression := range state.Inputs["labelExtractors"].ObjectValue() {
-		field, prefix := strings.CutPrefix(expression.StringValue(), "EXTRACT(")
-		field, suffix := strings.CutSuffix(field, ")")
-		require.True(t, prefix && suffix && field != "", "unsupported log extractor %q", expression.StringValue())
-		extractors["metric."+string(label)] = field
-	}
-	decideMinute := func(logs ...map[string]string) map[string]bool {
-		groups := make(map[string]int)
-		for _, record := range logs {
-			if !filterLogs(record) {
-				continue
-			}
-			report := map[string]string{
-				"metric.type":   "logging.googleapis.com/user/" + state.Name + "-physical",
-				"resource.type": record["resource.type"],
-				"val()":         "1",
-			}
-			for key, value := range record {
-				if label, ok := strings.CutPrefix(key, "resource.labels."); ok {
-					report["resource."+label] = value
-				}
-			}
-			for key, field := range extractors {
-				report[key] = record[field]
-			}
-			if report["resource.type"] != resourceType || report["metric.type"] != metricType ||
-				!inScope(report) || !hasState(report) || !hasReports(report) {
-				continue
-			}
-			result := whenClosed
-			if isOpen(report) {
-				result = whenOpen
-			}
-			key := report[group[1]]
-			if previous, ok := groups[key]; !ok || previous < result {
-				groups[key] = result
-			}
-		}
-		decisions := make(map[string]bool)
-		for key, result := range groups {
-			decisions[key] = pages(map[string]string{"val()": strconv.Itoa(result)})
-		}
-		return decisions
-	}
-
-	lane := open["jsonPayload.lane"]
-	openUnreconciled := intakeRowWith(open, "jsonPayload.measurement", "unreconciled")
-	closed := intakeRowWith(open, "jsonPayload.state", "closed")
-	closed["jsonPayload.count"] = "0"
-	closedUnreconciled := intakeRowWith(closed, "jsonPayload.measurement", "unreconciled")
-	require.Equal(t, map[string]bool{lane: true}, decideMinute(open), "a committed open report pages")
-	require.Equal(t, map[string]bool{lane: true}, decideMinute(openUnreconciled), "unavailable reconciliation does not clear an open incident")
-	require.Equal(t, map[string]bool{lane: true}, decideMinute(intakeRowWith(openUnreconciled, "jsonPayload.transport", "untrusted")),
-		"a rejected record does not suppress an already-open lane report")
-	require.Equal(t, map[string]bool{lane: false}, decideMinute(closed), "a credible close emits a clear decision")
-	require.Equal(t, map[string]bool{lane: true}, decideMinute(
-		intakeRowWith(openUnreconciled, "resource.labels.revision_name", "revision-one"),
-		intakeRowWith(closed, "resource.labels.revision_name", "revision-two")),
-		"two revisions still produce one decision, with open taking precedence")
-	require.Empty(t, decideMinute(), "silence emits no decision")
-	require.Empty(t, decideMinute(closedUnreconciled), "a close without reconciliation emits no decision")
-	require.Empty(t, decideMinute(intakeRowWith(open, "jsonPayload.state", "unknown")), "unknown state emits no decision")
-	require.Empty(t, decideMinute(intakeRowWith(open, "jsonPayload.count", "-1")), "invalid counts do not produce state reports")
-	foreignLane := "ci"
-	if lane == "ci" {
-		foreignLane = "other"
-	}
-	for field, foreign := range map[string]string{
-		"resource.type":                "k8s_container",
-		"logName":                      "projects/example-intake/logs/run.googleapis.com%2Fstderr",
-		"resource.labels.project_id":   "other-intake",
-		"resource.labels.service_name": "other-evaluator",
-		"resource.labels.location":     "europe-west1",
-		"jsonPayload.lane":             foreignLane,
-	} {
-		require.Empty(t, decideMinute(intakeRowWith(open, field, foreign)), "foreign %s", field)
 	}
 }

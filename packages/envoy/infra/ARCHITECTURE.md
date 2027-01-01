@@ -9,10 +9,11 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   `core` holds shared validation and rendering, and the component packages turn that configuration into cloud or host resources.
 
 - `core` defines the three webhook queues and which program can publish or consume each one.
-  It uses the backlog limits that the evaluator reads.
+  It defines the backlog thresholds for the two work queues.
   The AWS and Google Cloud components translate those roles into queue or topic permissions.
   The Amazon page counts visible and in-flight messages.
-  On Google, a relay moves count records to an evaluator that reconciles its checkpoint with Pub/Sub gauges and operation counts.
+  On Google, Cloud Monitoring evaluates the sum of each work subscription's regional Pub/Sub backlog and pages separately when a subscription stops reporting.
+  [Webhook intake](README.md#webhook-intake) lists the policy settings.
   The public receiver gets its own identity and can read only the signing secrets.
   The listener and operator command use separate identities to take pending and failed events, respectively.
 

@@ -41,9 +41,9 @@ The public port accepts HTTP/1.1 and cleartext HTTP/2 with prior knowledge.
 
 The stored message contains the compressed raw body, selected headers, and the time the request arrived.
 The queue must confirm the write before the receiver replies 2xx.
-The receiver allows 6.5 seconds for GitHub and 1.5 seconds for Slack to read, verify, and store a request.
+The receiver allows 6.5 seconds for GitHub and 1 second for Slack to read, verify, and store a request.
 The receiver starts its clock at the first request byte it reads for HTTP/1.1, and when the request reaches the handler for HTTP/2.
-Envoy's end-to-end answer limits of 8 seconds for GitHub and 2.5 seconds for Slack include transport.
+The end-to-end answer goals are under 8 seconds for GitHub and under 2.5 seconds for Slack, including transport.
 It can retry a refused write, including a slow definite refusal, when the work budget leaves enough time for another attempt and answer.
 A delivery without a confirmed write at the end of that work gets 503.
 The compressed limits are 9,500,000 bytes for Pub/Sub and 750,000 bytes for SQS. The receiver answers 413 for an oversize delivery before sending it to the provider.
@@ -62,7 +62,6 @@ The observations port also serves `GET /metrics` in Prometheus text format.
 | `envoy_intake_answer_seconds` | `route` |
 
 The receiver queues an `intake refused` entry with `sender_id`, `route`, `hook`, `reason` and `time`.
-A Pub/Sub refusal includes `start_id` when a publish attempt's start was recorded. It identifies the most recent recorded attempt for that request.
 For GitHub, a refusal before signature verification contains at most the first 128 bytes of `X-GitHub-Delivery` in `sender_id`.
 It queues `intake stored` with the sender ID, outcome and time after a confirmed store.
 GitHub's entry also carries the hook ID and the hook installation target type and ID.
@@ -75,12 +74,8 @@ An HTTP/1.1 `headers_too_large` or `malformed` refusal written by the HTTP serve
 Native HTTP/2 refusals before the handler appear in the platform's request metrics when the platform records them.
 On Cloud Run, use `run.googleapis.com/requests` and `run.googleapis.com/request_count` to see which responses came from the frontend and which reached the container.
 
-For Pub/Sub work queues, the receiver writes an `intake backlog count` JSON line to standard output before each publish attempt, including each retry.
-It writes `store_started` before sending and `not_stored` if the answer confirms that the attempt stored no copy.
-Both records carry that attempt's start time, so a late refusal corrects the minute when it began. An attempt with an unknown outcome stays counted because Pub/Sub may have stored a copy.
-The line contains only `msg`, `operation`, `lane`, `producer`, and the UTC `time`.
-If the `store_started` line cannot be written, the receiver stops that attempt before it calls Pub/Sub.
-The receiver logs the `intake Pub/Sub publish unconfirmed` and `intake Pub/Sub count correction failed` diagnostics to standard output after the HTTP handler returns. Each includes the `start_id` of the attempt.
+If a Pub/Sub publish attempt has an unknown outcome, the receiver logs `intake Pub/Sub publish unconfirmed` to standard output as the handler returns.
+The entry includes the `delivery_id`, `lane`, diagnostic `error`, and `grpc_status` when available.
 
 Each valid signature produces an `envoy.webhook` event line with the route, event, action, hook, body size and result (`stored`, `refused`, or `ignored` for Slack's challenge).
 Logs and event lines are JSON and omit raw request bodies.

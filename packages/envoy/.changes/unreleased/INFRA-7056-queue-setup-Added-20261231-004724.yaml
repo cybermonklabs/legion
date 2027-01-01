@@ -10,23 +10,24 @@ body: |-
   for the two exactly-once Pub/Sub work subscriptions. Set
   `kubernetesReceiver.member` and `kubernetesReceiver.container` to use a
   receiver you run on Google Kubernetes Engine.
-  The managed Cloud Run receiver keeps at least 12 instances warm, each
-  with up to 80 concurrent requests, and checks readiness every second
-  during startup.
+  The managed Cloud Run receiver keeps at least 84 instances warm, can scale to
+  100 instances, and accepts up to 100 concurrent requests per instance.
+  It checks readiness every second during startup.
 
-  The release publishes `envoy-intake-backlog` for `linux/amd64` and `linux/arm64`.
-  Set the required `gcp:WebhookIntake` input `backlogImage` to that image
-  pinned by digest. Its count relay preserves Kubernetes operation times and
-  Cloud Logging entry identities separately. The evaluator can open a backlog
-  page when counts arrive late, and a loss of count coverage can open the
-  blind page. A refreshed preview preserves the evaluator’s live checkpoint
-  contents. Amazon uses visible and in-flight queue counts from CloudWatch
-  and denies use of the intake queues as dead-letter targets.
+  Google Cloud Monitoring uses the lane sum of
+  `pubsub.googleapis.com/subscription/num_unacked_messages_by_region` after
+  60-second minimum alignment. It pages above 1,000 for CI or above 20 for
+  other events for 120 seconds. Missing data leaves the threshold condition
+  in its current state. A separate policy pages if either lane's metric is
+  absent for 300 seconds.
+  Amazon uses visible and in-flight queue counts from CloudWatch, with the same
+  thresholds held for five consecutive minutes, and denies use of the intake
+  queues as dead-letter targets.
 
-  The receiver allows 6.5 seconds for GitHub and 1.5 seconds for Slack to
-  read, verify, and store a request. Envoy's end-to-end answer limits of
-  8 seconds and 2.5 seconds include transport. The receiver retries a slow
-  definite refusal when there is time for another attempt and reply.
+  The receiver allows 6.5 seconds for GitHub and 1 second for Slack to read,
+  verify, and store a request. The end-to-end answer goals are under 8 seconds
+  for GitHub and under 2.5 seconds for Slack, including transport. The receiver
+  retries a slow definite refusal when there is time for another attempt and reply.
   The public receiver keeps idle HTTP connections open for 90 seconds,
   beyond the Amazon Application Load Balancer's default of 60 seconds.
   To use these receiver changes, update `image` on Amazon, `receiverImage`
@@ -36,14 +37,8 @@ body: |-
   error cannot delay the HTTP reply. The listener queues its Pub/Sub
   diagnostics through the same event log. The receiver counts each refusal.
 
-  A Pub/Sub publish attempt stops before sending if its `store_started` count
-  cannot be written. If recording keeps failing, the receiver returns HTTP
-  503 without a publish. `envoy-infra intake resend` reports the write failure
-  and leaves the delivery in the failed queue when its start record cannot be
-  written. Receiver refusals include the most recent recorded Pub/Sub
-  attempt's `start_id` when available. The receiver writes
-  `intake Pub/Sub publish unconfirmed` and `intake Pub/Sub count correction failed`
-  diagnostics to standard output.
+  The receiver logs `intake Pub/Sub publish unconfirmed` with the delivery ID
+  when a Pub/Sub publish attempt has an unknown outcome.
 
   Pulumi protects these resources from deletion.
 
@@ -51,11 +46,6 @@ body: |-
     and `<name>-failed`.
   - Google Pub/Sub delivery subscriptions `<name>-ci`, `<name>-other`,
     and `<name>-failed`.
-  - Google Pub/Sub raw count subscription `<name>-backlog-counts` and
-    batch count subscription `<name>-backlog-batches`.
-  - Google Cloud Storage checkpoint bucket and its `checkpoint.json`
-    object. Both have the logical name `<name>-backlog-checkpoint` and
-    each has its own Pulumi uniform resource name (URN).
 
   For a planned trial destroy, save the stack inventory and run
   `pulumi state unprotect '<urn>'` for each listed resource in that stack

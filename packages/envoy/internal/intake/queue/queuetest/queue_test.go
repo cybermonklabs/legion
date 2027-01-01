@@ -209,6 +209,27 @@ func TestQueueLimitRefusesBeforeSending(t *testing.T) {
 	}
 }
 
+func TestPubSubDoesNotPublishAfterItsDeadline(t *testing.T) {
+	var publishes atomic.Int32
+	fixture := NewPubSub(t, func(_ context.Context, operation, _ string) error {
+		if operation == "Publish" {
+			publishes.Add(1)
+		}
+		return nil
+	})
+	writer, _ := fixture.Queue(t, "work")
+	message := delivery.Message{Data: []byte("work"), Attributes: map[string]string{"id": "expired"}}
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	err := writer.Put(ctx, message)
+	if !errors.Is(err, context.DeadlineExceeded) || !queue.DefinitelyNotStored(err) || publishes.Load() != 0 {
+		t.Fatalf("expired publish: %v after %d wire attempts", err, publishes.Load())
+	}
+	if err := writer.Put(t.Context(), message); err != nil || publishes.Load() != 1 {
+		t.Fatalf("live control: %v after %d wire attempts, want one", err, publishes.Load())
+	}
+}
+
 func TestSQSSizeCountsBase64AndAttributesAtTheWireLimit(t *testing.T) {
 	fixture := NewSQS(t, nil, nil)
 	writer, _ := fixture.Queue(t, "work")

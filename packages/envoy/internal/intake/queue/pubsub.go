@@ -12,7 +12,6 @@ import (
 	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
 	"github.com/googleapis/gax-go/v2"
 	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
@@ -85,27 +84,17 @@ func (q *pubSubQueue) Close() error {
 	return errors.Join(q.publisher.Close(), q.subscriber.Close(), q.puller.Close())
 }
 
-// WorkPublishFailure describes an unconfirmed publish or a failed count correction.
-type WorkPublishFailure struct {
-	StartedAt  time.Time
-	PublishErr error
-	CountErr   error
+// UnconfirmedPubSubPublish reports that a Pub/Sub attempt returned without proof of storage.
+type UnconfirmedPubSubPublish struct {
+	cause      error
+	Diagnostic error
 	GRPCStatus string
 }
 
-// PutWork publishes a work delivery and counts the attempt when it uses Pub/Sub.
-func PutWork(ctx context.Context, q Queue, m delivery.Message, lane delivery.Lane, counts backlog.Report, observe func(WorkPublishFailure)) error {
-	if publisher, ok := q.(*pubSubQueue); ok {
-		return publisher.put(ctx, m, lane, counts, observe)
-	}
-	return q.Put(ctx, m)
-}
+func (e *UnconfirmedPubSubPublish) Error() string { return e.cause.Error() }
+func (e *UnconfirmedPubSubPublish) Unwrap() error { return e.cause }
 
 func (q *pubSubQueue) Put(ctx context.Context, m delivery.Message) error {
-	return q.put(ctx, m, "", nil, nil)
-}
-
-func (q *pubSubQueue) put(ctx context.Context, m delivery.Message, lane delivery.Lane, counts backlog.Report, observe func(WorkPublishFailure)) (err error) {
 	if len(m.Data) > maxPubSubData || len(m.Attributes) > maxPubSubAttributes {
 		return ErrTooLarge
 	}
@@ -130,52 +119,26 @@ func (q *pubSubQueue) put(ctx context.Context, m delivery.Message, lane delivery
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%w: %w", errNotStored, err)
 	}
-	var publishErr error
-	if counts != nil {
-		started := time.Now()
-		if err := counts.Record(backlog.StoreStarted, lane, started); err != nil {
-			return fmt.Errorf("%w: record Pub/Sub work publish start: %w", errNotStored, err)
-		}
-		defer func() {
-			switch {
-			case DefinitelyNotStored(err):
-				if countErr := counts.Record(backlog.NotStored, lane, started); countErr != nil {
-					if observe != nil {
-						observe(WorkPublishFailure{StartedAt: started, CountErr: countErr})
-					}
-					err = errors.Join(err, fmt.Errorf("record Pub/Sub work publish correction: %w", countErr))
-				}
-			case err != nil && observe != nil:
-				failure := WorkPublishFailure{StartedAt: started, PublishErr: publishErr}
-				if publishErr == nil {
-					failure.PublishErr = err
-				}
-				if outcome, ok := status.FromError(publishErr); ok && publishErr != nil {
-					failure.GRPCStatus = outcome.Code().String()
-				}
-				observe(failure)
-			}
-		}()
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("%w: %w", errNotStored, err)
-		}
-	}
-	// Keep retries in the caller so each attempt gets its own start and result.
 	resp, err := q.publisher.Publish(ctx, req, gax.WithRetry(nil))
-	publishErr = err
 	if err != nil {
-		switch status.Code(err) {
+		outcome, hasStatus := status.FromError(err)
+		switch outcome.Code() {
 		case codes.PermissionDenied, codes.Unauthenticated, codes.InvalidArgument, codes.NotFound, codes.FailedPrecondition:
 			return fmt.Errorf("%w: publish Pub/Sub message: %w", errNotStored, err)
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
+		failure := &UnconfirmedPubSubPublish{cause: ctx.Err(), Diagnostic: err}
+		if failure.cause == nil {
+			failure.cause = fmt.Errorf("publish Pub/Sub message: %w", err)
 		}
-		return fmt.Errorf("publish Pub/Sub message: %w", err)
+		if hasStatus {
+			failure.GRPCStatus = outcome.Code().String()
+		}
+		return failure
 	}
 	ids := resp.GetMessageIds()
 	if len(ids) != 1 || ids[0] == "" {
-		return errors.New("Pub/Sub publish response did not confirm the message")
+		err := errors.New("Pub/Sub publish response did not confirm the message")
+		return &UnconfirmedPubSubPublish{cause: err, Diagnostic: err}
 	}
 	logPubSub(ctx, pubSubLogger(ctx), "intake Pub/Sub published", slog.String("topic", q.topic),
 		slog.String("message_id", ids[0]), slog.String("delivery_id", delivery.LogID(m.Attributes[delivery.AttrID])))

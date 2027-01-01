@@ -12,7 +12,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/eventline",
-        "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/intake/delivery",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2_config//:config",
