@@ -15,7 +15,6 @@ import {
   issueCoverageQuery,
   issueResultsQuery,
   issueStepsQuery,
-  userStateQuery,
   whoAmIQuery,
 } from "../../../api/queries";
 import { refreshQueries } from "../../../api/query-refresh";
@@ -1056,7 +1055,6 @@ function slotClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
-  client.setQueryData(userStateQuery().queryKey, {});
   client.setQueryData(issueCoverageQuery(KEY).queryKey, {
     gaps: [],
     has_plan: true,

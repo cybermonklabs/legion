@@ -23,7 +23,7 @@ import {
 import { countOf, waitingOf } from "./dashboard-support";
 import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
-import { gotoIssue, issuePage, openDetails, phase } from "./issue-page";
+import { closeDetails, gotoIssue, issuePage, openDetails, phase } from "./issue-page";
 import { detailsRow } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import {
@@ -1117,7 +1117,7 @@ async function seedManyLabels(): Promise<HeaderSeed> {
 }
 
 // SLOW(>=2s): a load of the head with 20 labels and Details open, a control put in and taken out, and two moves of the focus
-test("with Details open at 1440 px each field has one editor on the page, and l and the labels' +N reach the drawer's labels editor", async ({
+test("with Details open at 1440 px each field has one editor on the page, l reaches the drawer's labels editor, and the labels' +N opens Details at it", async ({
   browser,
 }) => {
   await phase(browser, seedManyLabels, async (page, seeded) => {
@@ -1160,6 +1160,7 @@ test("with Details open at 1440 px each field has one editor on the page, and l 
     await page.keyboard.press("Escape");
 
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await closeDetails(page);
     const more = issueHeader(page).getByTestId("issue-labels-left").getByRole("button");
     await expect(more, "the head draws no +N over its labels").toBeVisible();
     await more.click();

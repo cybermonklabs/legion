@@ -13,7 +13,6 @@ import {
 } from "react-router-dom";
 
 import { ApiError, api } from "../../../api/client";
-import { userStateQuery } from "../../../api/queries";
 import type { IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { MarginProvider } from "../../margin/margin-context";
@@ -159,8 +158,6 @@ export function drawStage(
     preset?: Preset;
   } = {}
 ): RenderResult {
-  const userState = userStateQuery().queryKey;
-  if (client.getQueryData(userState) === undefined) client.setQueryData(userState, {});
   return render(
     <MemoryRouter initialEntries={[`${presetPath(KEY, preset)}${after}`]}>
       <ProvidedStage client={client} held={held} issue={issue} />
@@ -286,7 +283,6 @@ export function stubReads({ results = true } = {}): { mockRestore(): void }[] {
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
     spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
   ];
