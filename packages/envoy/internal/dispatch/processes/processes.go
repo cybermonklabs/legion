@@ -399,14 +399,7 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 	return nil, tx.Commit(ctx)
 }
 
-func lockInstanceRow(ctx context.Context, tx pgx.Tx, id string) error {
-	return store.ExecLockWait(ctx, tx, `select 1 from server_processes where instance = $1 for update`, id)
-}
-
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
-	if err := lockInstanceRow(ctx, tx, id); err != nil {
-		return nil, err
-	}
 	live, err := Live(ctx, tx)
 	if err != nil {
 		return nil, err

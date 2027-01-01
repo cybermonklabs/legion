@@ -140,7 +140,7 @@ type excerptBuild struct {
 	record      func(context.Context, BatchQueryer, string, int, map[Target]model.GraphExcerpt) ([]Target, error)
 	queueRecord func(*store.WriteBatch, string, int, map[Target]model.GraphExcerpt)
 	moved       func(context.Context, store.Queryer, string, int, []Target, map[Target]model.GraphExcerpt) ([]Target, error)
-	clear       func(*store.WriteBatch, string)
+	olderClear  func(*store.WriteBatch, string)
 	stored      func(context.Context, store.Queryer, model.Actor, string, string) (map[string]model.GraphExcerpt, error)
 	drifted     func(context.Context, store.Queryer, int, *time.Time) ([]ExcerptDrift, error)
 	mark        func(context.Context, Pool) (int64, error)
@@ -165,16 +165,16 @@ var (
 			moved, _, err := ExcerptsMoved(ctx, q, fromID, version, held, excerpts)
 			return moved, err
 		},
-		clear: olderBuildClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
+		olderClear: olderBuildClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
 	}
 	mainBuild = excerptBuild{
 		previous: true, record: mainRecordExcerpts, queueRecord: mainQueueRecordExcerpts,
-		moved: mainExcerptsMoved, clear: mainClearExcerpts, stored: mainStoredExcerpts, drifted: mainDriftedExcerptsAt,
+		moved: mainExcerptsMoved, olderClear: mainClearExcerpts, stored: mainStoredExcerpts, drifted: mainDriftedExcerptsAt,
 		mark: func(ctx context.Context, pool Pool) (int64, error) { return mainMarkStaleExcerpts(ctx, pool) },
 	}
 	wholeBuild = excerptBuild{
 		frozen: true, record: RecordExcerpts, queueRecord: wholeQueueRecordExcerpts, moved: wholeExcerptsMoved,
-		clear: olderBuildClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
+		olderClear: olderBuildClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
 	}
 )
 
@@ -182,6 +182,13 @@ type excerptSide struct {
 	name     string
 	build    excerptBuild
 	database *store.Store
+}
+
+func (s excerptSide) uncutWriter() string {
+	if s.build.previous {
+		return s.name
+	}
+	return "an older build beside " + s.name
 }
 
 const excerptPassBatch = 20
@@ -383,7 +390,11 @@ func (o *excerptOracle) version(s excerptSide, document string, number int, txt 
 	o.t.Helper()
 	ctx := context.Background()
 	read := o.cut(s.database, document, txt)
-	step := fmt.Sprintf("%s's version %d of %s", s.name, number, o.name(document))
+	writer := s.name
+	if !cut {
+		writer = s.uncutWriter()
+	}
+	step := fmt.Sprintf("%s's version %d of %s", writer, number, o.name(document))
 	var moved []Target
 	writeInTx(o.t, ctx, s.database.Pool, func(tx pgx.Tx) {
 		if _, err := tx.Exec(ctx, `
@@ -400,7 +411,7 @@ func (o *excerptOracle) version(s excerptSide, document string, number int, txt 
 		}
 		write := func(b *store.WriteBatch) {
 			replacement.Queue(b)
-			s.build.clear(b, document)
+			s.build.olderClear(b, document)
 		}
 		if cut {
 			if moved, write, err = s.build.plan(ctx, tx, replacement, document, number, read.excerpts, false); err != nil {
@@ -1158,7 +1169,7 @@ func (s *invariantSequence) rendered(side excerptSide, number int, txt oracleTex
 func (s *invariantSequence) uncut(side excerptSide, number int, txt oracleText) {
 	s.o.t.Helper()
 	s.o.version(side, s.document, number, txt, false)
-	s.check(fmt.Sprintf("%s's version %d, which it cannot cut", side.name, number))
+	s.check(fmt.Sprintf("%s's version %d, which it cannot cut", side.uncutWriter(), number))
 }
 
 func (s *invariantSequence) pass() {
@@ -1222,7 +1233,7 @@ func TestEachStampedRowHoldsTheCutOfEveryVersionSinceItsStamp(t *testing.T) {
 			s.rendered(s.ours, 4, edited)
 			s.rendered(s.ours, 5, third)
 		}},
-		{"this build's uploads, drained by its reconciliation and its block-index pass, then both builds' markings", func(s *invariantSequence) {
+		{"an older build's uploads, drained by this build's reconciliation and its block-index pass, then both builds' markings", func(s *invariantSequence) {
 			s.rendered(s.ours, 1, first)
 			s.uncut(s.ours, 2, second.large())
 			s.record(s.read(s.ours))
@@ -1668,9 +1679,9 @@ func TestMainsOwnRaceAnswersAsMainAloneAndTheBlockIndexPassRepairsIt(t *testing.
 		name                   string
 		passFirst, mainUploads bool
 	}{
-		{"main records before the block-index pass, this build uploading version 2", false, false},
+		{"main records before the block-index pass, an older build uploading version 2", false, false},
 		{"main records before the block-index pass, main uploading version 2", false, true},
-		{"the block-index pass before main's record, this build uploading version 2", true, false},
+		{"the block-index pass before main's record, an older build uploading version 2", true, false},
 		{"the block-index pass before main's record, main uploading version 2", true, true},
 	} {
 		t.Run(run.name, func(t *testing.T) {

@@ -628,7 +628,7 @@ func TestADeferralOfThePreviousBuildLeavesABackoffRowTheNextRecordDeletes(t *tes
 			atRetry: [2][]string{{owesMention, owesSibling, listedAtTwo}, {}},
 		},
 		{
-			name:  "this build's version 3, too large to cut",
+			name:  "an older build's version 3, too large to cut",
 			third: func(ours, _ excerptSide) excerptSide { return ours },
 		},
 		{
@@ -707,7 +707,7 @@ func TestADeferralOfThePreviousBuildLeavesABackoffRowTheNextRecordDeletes(t *tes
 			writer := run.third(ours, mains)
 			o.version(writer, document, 3, large, false)
 			o.version(twin, document, 3, large, false)
-			step := writer.name + "'s version 3, too large to cut"
+			step := writer.uncutWriter() + "'s version 3, too large to cut"
 			requireOwedSets(step, [2][]string{{owesMention, "deferred: listed at version 3"}, {owesMention, "deferred: listed at version 3"}})
 			o.requireDifference(step, ours, twin, []string{"deferred: listed at version 3, backed off true"}, []string{"deferred: listed at version 3, backed off false"})
 			if got := o.pass(writer); !maps.Equal(got, map[string]string{"deferred": fmt.Sprint([]Target{mention})}) {

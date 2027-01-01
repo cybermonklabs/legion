@@ -674,6 +674,106 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	}
 }
 
+// A process whose heartbeat is past PruneAge is admitted again while a prune runs, and keeps every row
+// that its admission writes, whichever of the two comes first to the process's row. Each order queues
+// both behind a transaction that holds that row, and then lets them go.
+//
+// Negative control: an admission that writes its rows of server_process_session_recording and
+// server_process_search_upkeep in a statement before its server_processes row finds both there and
+// writes neither, and with the prune first the process is then live without them.
+func TestAReadmissionBesideAPruneKeepsTheRowsOfTheProcess(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	registration := mustRegisterHolding(t, database, "c1", "K0", clocktest.New(time.Now()))
+	type pruneAnswer struct {
+		count int64
+		err   error
+	}
+	for _, order := range []struct {
+		name       string
+		pruneFirst bool
+		pruned     int64
+	}{
+		{"the admission first", false, 0},
+		{"the prune first", true, 1},
+	} {
+		processestest.AgeHeartbeat(t, database, registration.ID, PruneAge+time.Second)
+		gate, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("%s: open the transaction that holds the row: %v", order.name, err)
+		}
+		t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
+		if _, err := gate.Exec(ctx, `select from server_processes where instance = $1 for update`, registration.ID); err != nil {
+			t.Fatalf("%s: hold the process's row: %v", order.name, err)
+		}
+		pruned, admitted := make(chan pruneAnswer, 1), make(chan error, 1)
+		startPrune := func() uint32 {
+			conn, err := database.Pool.Acquire(ctx)
+			if err != nil {
+				t.Fatalf("%s: take the prune's connection: %v", order.name, err)
+			}
+			go func() {
+				defer conn.Release()
+				count, err := prune(ctx, conn)
+				pruned <- pruneAnswer{count, err}
+			}()
+			return conn.Conn().PgConn().PID()
+		}
+		startAdmission := func() (pid uint32) {
+			if err := registration.pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+				t.Fatalf("%s: read the admission's backend: %v", order.name, err)
+			}
+			go func() {
+				refusal, err := registration.renew(ctx)
+				admitted <- errors.Join(refusal, err)
+			}()
+			return pid
+		}
+		requireQueued := func(what string, early bool) {
+			t.Helper()
+			if early {
+				t.Fatalf("%s: %s answered before it queued for the process's row", order.name, what)
+			}
+		}
+		if order.pruneFirst {
+			prunePID := startPrune()
+			_, early := storetest.WaitForQueuedBehind(t, gate, prunePID, pruned)
+			requireQueued("the prune", early)
+			_, early = storetest.WaitForQueuedBehindBackend(t, database, prunePID, startAdmission(), admitted)
+			requireQueued("the admission", early)
+		} else {
+			admissionPID := startAdmission()
+			_, early := storetest.WaitForQueuedBehind(t, gate, admissionPID, admitted)
+			requireQueued("the admission", early)
+			_, early = storetest.WaitForQueuedBehindBackend(t, database, admissionPID, startPrune(), pruned)
+			requireQueued("the prune", early)
+		}
+		if err := gate.Rollback(ctx); err != nil {
+			t.Fatalf("%s: let the row go: %v", order.name, err)
+		}
+
+		if answer := testwait.Receive(t, order.name+": the prune", pruned); answer.err != nil || answer.count != order.pruned {
+			t.Errorf("%s: the prune deletes %d processes, %v; want %d", order.name, answer.count, answer.err, order.pruned)
+		}
+		if err := testwait.Receive(t, order.name+": the admission", admitted); err != nil {
+			t.Fatalf("%s: admit the process again: %v", order.name, err)
+		}
+		requireFactTables(t, database.Pool, registration.ID, order.name, true, nil)
+		if !searchUpkeepRowExists(t, database, registration.ID) {
+			t.Errorf("%s: the live process has no row in server_process_search_upkeep", order.name)
+		}
+		var recording bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select from server_process_session_recording
+			where instance = $1 and session_recording = $2)`, registration.ID, SessionRecording).Scan(&recording); err != nil {
+			t.Fatalf("%s: read the process's session recording: %v", order.name, err)
+		}
+		if !recording {
+			t.Errorf("%s: the live process has no row in server_process_session_recording", order.name)
+		}
+	}
+}
+
 func fleetReading(t *testing.T, database *store.Store) (map[string]bool, bool) {
 	t.Helper()
 	live, err := Live(context.Background(), database.Pool)
