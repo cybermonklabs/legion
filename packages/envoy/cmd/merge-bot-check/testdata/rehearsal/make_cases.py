@@ -37,6 +37,7 @@ SHUTDOWN = "dispatch: shutting down"
 LEASE_RAN = "dispatch duty: leased pass ran"
 LEASE_SKIPPED = "dispatch duty: leased pass skipped"
 LEASE_CUT = "dispatch duty: leased pass cut short by shutdown; its period is left unserved"
+LEASE_TAKE_FAILED = "dispatch duty: take the lease"
 REFUSAL = ('status 405: {"message":"Pull Request is not mergeable","documentation_url":'
            '"https://docs.github.com/rest/pulls/pulls#merge-a-pull-request","status":"405"}')
 REFUSAL_409 = ('status 409: {"message":"Head branch was modified. Review and try the merge again.","documentation_url":'
@@ -318,6 +319,9 @@ def render(**v):
     pull(101, merged=merged101[1], commit=m101)
 
     def lease(time, pod, message=LEASE_RAN):
+        if v.get("restart_replica_lease_errors") and pod == old_pods[1]:
+            line(time, "ERROR", LEASE_TAKE_FAILED, pod=pod, lease="merge-window", error="failed to connect to the database: connection refused")
+            return
         line(time, "INFO", message, pod=pod, lease="merge-window")
     lease("10:05:00", old_pods[0])
     if not v.get("restart_old_pod_shutdown_only"):
@@ -339,7 +343,7 @@ def render(**v):
                 line(rt("10:06:55"), "INFO", SHUTDOWN, pod=old_pods[0])
             if not v.get("restart_first_old_pod_no_stop"):
                 lease(rt("10:06:56"), old_pods[0], LEASE_CUT)
-            if v.get("restart_replica_ran_on"):
+            if v.get("restart_replica_ran_on") or v.get("restart_replica_lease_errors"):
                 lease("10:08:40", old_pods[1])
                 lease("11:50:00", old_pods[1])
             elif not (v.get("restart_old_pod_silent") or v.get("restart_old_pod_no_stop") or v.get("restart_container_restarted")):
@@ -408,7 +412,8 @@ def render(**v):
                 refused_reason=REFUSAL_409, refused_at="12:05:02", failure_at="12:05:03", main_before=m103)
         if v.get("restart_call_answered_after_window"):
             row(34, s1, 103, head(103), "", "11:59:58", "11:59:59", action="failure_posted", refused_kind="github_refused",
-                refused_reason=REFUSAL_409, refused_at="12:00:01", failure_at="12:00:02", main_before=m103)
+                refused_reason=REFUSAL_409, refused_at=None if v.get("restart_call_refusal_untimed") else "12:00:01",
+                failure_at=None if v.get("restart_call_refusal_untimed") else "12:00:02", main_before=m103)
         if v.get("restart_github_not_merged"):
             pull(103, h=h103)
         else:
@@ -471,7 +476,7 @@ def render(**v):
                     refused_reason=refusal, refused_at="12:05:02", failure_at="12:05:03", main_before=m401)
             if v.get("merge405_call_answered_after_window"):
                 row(11, s4, 401, head(401), "", "11:59:58", "11:59:59", action="failure_posted", refused_kind="github_refused",
-                    refused_reason=refusal, refused_at="12:00:01", failure_at="12:00:02", main_before=m401)
+                    refused_reason=refusal, refused_at=None if v.get("merge405_call_refusal_untimed") else "12:00:01", failure_at="12:00:02", main_before=m401)
 
     base2 = tip[0]
     g2 = [(201, head(201)), (202, head(202)), (203, head(203))]
@@ -594,7 +599,10 @@ def render(**v):
         elif v.get("failure_row_untimed_layer"):
             row(7, s2c, 202, h202, m202, t202[0], t202[1], action="failure_posted", failure_at="11:02:10", main_before=before)
         elif not stack_row:
-            row(7, s2c, 202, h202, m202, *t202, main_before=before)
+            if v.get("planted_survivor_found_done"):
+                row(7, s2c, 202, h202, m202, "11:02:06", None, "11:02:07", t202[3], action="found_done", main_before=before)
+            else:
+                row(7, s2c, 202, h202, m202, *t202, main_before=before)
         if v.get("survivors_github_not_merged"):
             pull(202, h=h202)
         elif v.get("survivors_github_other_head"):
@@ -738,7 +746,10 @@ def render(**v):
             t = ("11:24:40", "11:24:41", "11:24:45", "11:24:43")
         else:
             t = ("11:24:40", "11:24:41", "11:24:45", "11:24:44")
-        row(9, s3, 303, head(303), m303, *t, main_before=before)
+        if v.get("silent_survivor_found_done"):
+            row(9, s3, 303, head(303), m303, "11:24:46", None, "11:24:47", t[3], action="found_done", main_before=before)
+        else:
+            row(9, s3, 303, head(303), m303, *t, main_before=before)
         pull(303, merged=t[3], commit=m303)
 
     def put(key, answer=None, error=None):
@@ -936,7 +947,7 @@ def render(**v):
                        "resource": {"type": "stackdriver_notification_channel", "labels": {"channel_id": "11", "project_id": "805240912354"}},
                        "jsonPayload": {"incident_id": "0.standstill301", "summary": "Notification delivery throttled."}})
     put("notification events", {"entries": events})
-    return {"repo": REPO, "since": since, "until": until, "log": LOG, "reads": dict(sorted(reads.items()))}
+    return {"repo": v.get("repo", REPO), "since": since, "until": until, "log": LOG, "reads": dict(sorted(reads.items()))}
 
 
 def chain_of(w, s):
@@ -971,6 +982,12 @@ CASES = {
     "planted-reason-of-other-departure": ({"planted_reason_of_other_departure": True}, "As good, and #201's departure comment, by the bot, gives the bot's words for not_ready, though #201 left for failed_alone."),
     "planted-reason-words-unknown": ({"planted_reason_words_unknown": True}, "As good, and #201's departure comment, by the bot, gives words the bot writes for no reason: whether it tells #201's reason is unknown."),
     "restart-other-head-next-day-row-disputed": ({"restart_other_head": True, "until": "2027-01-03T01:00:00Z", "next_day_other_row_disputed": True}, "As restart-other-head, and the window runs into the next day, whose journal gives #401's row 5 differently: the dispute is in #401's staging, so #103's merge at another head still FAILs."),
+    "restart-replica-lease-errors": ({"restart_replica_lease_errors": True}, "One old pod shuts down, and the other runs on through the landing and after it, and each of its tries to take the merge window's lease fails and logs an ERROR line: the bot did not restart."),
+    "merge405-call-refusal-untimed": ({"merge405_call_answered_after_window": True, "merge405_call_refusal_untimed": True}, "As merge405-call-answered-after-window, and the row names no refusal time: the failure post at 12:00:02, after the window, comes after the refusal, so whether the call came in the window is unknown."),
+    "restart-call-refusal-untimed": ({"restart_call_answered_after_window": True, "restart_call_refusal_untimed": True}, "As restart-call-answered-after-window, and the row names neither a refusal time nor a failure post time: whether the call came in the window is unknown."),
+    "silent-survivor-found-done": ({"silent_survivor_found_done": True}, "As good, and #303's only journal row is found_done, intended at 11:24:46 with no status post: the bot found #303 merged at 11:24:44, and the journal holds no call that merged it, so whether the bot merged #303 is unknown."),
+    "planted-survivor-found-done": ({"planted_survivor_found_done": True}, "As good, and #202's only journal row in the staging where it ran again is found_done, intended at 11:02:06 with no status post: the bot found #202 merged at 11:02:04, and the journal holds no call that merged it, so whether the bot merged #202 is unknown."),
+    "repo-mixed-case": ({"repo": "CyberMonkLabs/merge-queue-spike"}, "As good, and the record names the repository as CyberMonkLabs/merge-queue-spike: GitHub and Dispatch read repository names without case, and the bot writes them in lower case."),
     "merge405-call-posted-after-window": ({"merge405_call_posted_after_window": True}, "As merge405-later-call-after-window, and the bot's intent of that call is at 11:59:59, in the window: its status post, and so its call, comes after the window."),
     "merge405-later-call-after-window": ({"merge405_later_call_after_window": True}, "As good, and #401's staging has not ended: a refused call comes after the window."),
     "planted-reason-on-pull": ({"planted_reason_on_pull": True}, "#201's departure is told only in a GitHub App's comment on its pull request: no merge bot code writes one, so whether the bot told it is unknown."),
@@ -1083,7 +1100,7 @@ CASES = {
     "silent-page-read-too-soon": ({"silent_page_read_too_soon": True}, "The check read the alerts before 5 minutes passed after the WARN line, and none had opened."),
     "silent-page-alert-no-namespace": ({"silent_page_alert_no_namespace": True}, "The stand-still alert names no namespace: whether it came from the bot's container is unknown."),
     "silent-page-policy-changed": ({"silent_page_policy_changed": True}, "The stand-still alert is of a policy whose condition is now of another line: whether it was the page of #301's WARN line is unknown."),
-    "silent-page-alert-too-late": ({"silent_page_alert_too_late": True}, "Cloud Monitoring opens the stand-still alert 10 minutes and 10 seconds after the WARN line, past the 10 minutes the check waits for a late page: #301's WARN line has no page."),
+    "silent-page-alert-too-late": ({"silent_page_alert_too_late": True}, "Cloud Monitoring opens the stand-still alert 10 minutes and 10 seconds after the WARN line, from its pod and for its repository: the check text gives a page no time limit, so whether the alert is the line's late page is unknown."),
     "silent-page-read-before-late": ({"silent_page_read_before_late": True}, "No stand-still alert opened, and the check read the alerts 6 minutes and 40 seconds after the WARN line, before a late page could still open."),
     "silent-since-fraction": ({"silent_since_fraction": True}, "The WARN line's since is 11:14:19.500, and a failed attempt of group 3's run started at 11:14:19, which GitHub gives to the second: which attempt governs the wait is unknown."),
     "silent-page-repo-label-empty": ({"silent_page_repo_label_empty": True}, "The stand-still alert's extracted repository label is empty: whether it was the page of the line's repository is unknown."),

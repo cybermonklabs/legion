@@ -1,5 +1,5 @@
 {
-  "note": "Cloud Monitoring opens the stand-still alert 10 minutes and 10 seconds after the WARN line, past the 10 minutes the check waits for a late page: #301's WARN line has no page.",
+  "note": "Cloud Monitoring opens the stand-still alert 10 minutes and 10 seconds after the WARN line, from its pod and for its repository: the check text gives a page no time limit, so whether the alert is the line's late page is unknown.",
   "repo": "cybermonklabs/merge-queue-spike",
   "since": "2027-01-02T10:00:00Z",
   "until": "2027-01-02T12:00:00Z",

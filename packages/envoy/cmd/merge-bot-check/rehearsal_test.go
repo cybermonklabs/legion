@@ -165,7 +165,7 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"silent-page-policy-changed-open-at-warn", 3, []string{"UNKNOWN: silent:", "0.standstill301", "was open at it"}},
 		{"silent-page-repo-label-empty", 3, []string{"UNKNOWN: silent:", "0.standstill301", "names no repo_json or repo_text"}},
 		{"silent-page-alert-no-type", 3, []string{"UNKNOWN: silent:", "0.standstill301", "names no resource type"}},
-		{"silent-page-alert-too-late", 1, []string{"FAIL: silent:", "no page", "opened no alert"}},
+		{"silent-page-alert-too-late", 3, []string{"UNKNOWN: silent:", "0.standstill301", "after the line"}},
 		{"silent-page-read-before-late", 3, []string{"UNKNOWN: silent:", "read at 2027-01-02T11:31:00Z"}},
 		{"silent-page-no-policy-read-before-late", 3, []string{"UNKNOWN: silent:", "read at 2027-01-02T11:31:00Z"}},
 		{"silent-since-fraction", 3, []string{"UNKNOWN: silent:", "attempt 2", "same second"}},
@@ -202,6 +202,12 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"restart-other-head-next-day-row-disputed", 1, []string{"FAIL: restart:", "#103 merged at another head"}},
 		{"merge405-call-answered-after-window", 3, []string{"UNKNOWN: merge-405:", "#401", "answered by 2027-01-02T12:00:01Z, after the window ends"}},
 		{"restart-call-answered-after-window", 3, []string{"UNKNOWN: restart:", "#103", "at 2027-01-02T12:00:01Z, after the window ends"}},
+		{"restart-replica-lease-errors", 1, []string{"FAIL: restart:", "lacks a restart during a landing", "dispatch-2"}},
+		{"merge405-call-refusal-untimed", 3, []string{"UNKNOWN: merge-405:", "#401's journal row 11", "answered by 2027-01-02T12:00:02Z, after the window ends"}},
+		{"restart-call-refusal-untimed", 3, []string{"UNKNOWN: restart:", "#103's journal row 34", "at no recorded time"}},
+		{"silent-survivor-found-done", 3, []string{"UNKNOWN: silent:", "#303", "journal row 9", "found the merge done"}},
+		{"planted-survivor-found-done", 3, []string{"UNKNOWN: planted:", "#202", "journal row 7", "found the merge done"}},
+		{"repo-mixed-case", 3, nil},
 		{"planted-merged-in-until-second", 3, []string{"UNKNOWN: planted:", "#201", "holds only part of that second"}},
 		{"staging-started-day-before", 3, []string{"UNKNOWN: merge-405:", "started on 2027-01-01, before 2027-01-02"}},
 		{"planted-reason-of-other-departure", 1, []string{"FAIL: planted:", "#201", "gives the bot's reason for not_ready"}},
@@ -438,13 +444,13 @@ func standInKey(t *testing.T, record rehearsalRecord, req *http.Request) string 
 		return rehearsalPoliciesKey
 	case req.URL.Path == "/v3/projects/theorem-agent-infra/alerts":
 		since := stamp(record.Since.Add(-12 * time.Minute))
-		wants := []string{
-			fmt.Sprintf(`open_time >= %q AND open_time <= %q`, since, stamp(record.Until.Add(10*time.Minute))),
+		filter := query.Get("filter")
+		others := []string{
 			fmt.Sprintf(`open_time < %q AND state=open`, since),
 			fmt.Sprintf(`open_time < %q AND close_time >= %q`, since, since),
 		}
-		if !slices.Contains(wants, query.Get("filter")) {
-			t.Errorf("the alerts read asks for %q, want one of %q", query.Get("filter"), wants)
+		if !strings.HasPrefix(filter, fmt.Sprintf(`open_time >= %q AND open_time <= "`, since)) && !slices.Contains(others, filter) {
+			t.Errorf("the alerts read asks for %q, want the alerts opened from %s, or one of %q", filter, since, others)
 		}
 		return rehearsalAlertsKey
 	}
@@ -555,6 +561,19 @@ func TestRehearsalLiveReadsRecordWhatTheStepsAsk(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
+			if alerts, read := got.Reads[rehearsalAlertsKey]; read && alerts.Error == "" {
+				var answer struct {
+					ReadAt time.Time `json:"read_at"`
+				}
+				if err := json.Unmarshal(alerts.Answer, &answer); err != nil {
+					t.Fatal(err)
+				}
+				stamp := func(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) }
+				bound := fmt.Sprintf(`open_time >= %q AND open_time <= %q`, stamp(want.Since.Add(-12*time.Minute)), stamp(answer.ReadAt))
+				if asked["alerts filter "+bound] != 1 {
+					t.Errorf("the live run did not read the alerts opened up to its read at %s (%q): %v", stamp(answer.ReadAt), bound, asked)
+				}
+			}
 			for key, read := range got.Reads {
 				if asked[key] == 0 {
 					t.Errorf("the record holds %q, which the live run did not read", key)
@@ -1069,6 +1088,73 @@ func TestRehearsalLogFilterNamesTheSourceAndExactBounds(t *testing.T) {
 		`resource.labels.container_name="k"`, `timestamp>="2027-01-02T10:00:00.5Z"`, `timestamp<="2027-01-02T11:00:00.5Z"`} {
 		if !strings.Contains(filter, want) {
 			t.Errorf("the filter lacks %s: %s", want, filter)
+		}
+	}
+}
+
+func TestRehearsalLogReadKeepsEachTryOfTheWindowLease(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+	filter := rehearsalLogFilter(rehearsalLogSource{Project: "p", Cluster: "c", Namespace: "n", Container: "k"}, since, since.Add(time.Hour))
+	for _, message := range []string{"dispatch duty: leased pass ran", "dispatch duty: leased pass skipped", "dispatch duty: take the lease",
+		"dispatch duty: read the loop's last pass", "dispatch duty: advance the lease's generation"} {
+		for _, want := range []string{fmt.Sprintf("(jsonPayload.message=%q AND jsonPayload.lease=%q)", message, "merge-window"),
+			fmt.Sprintf("(textPayload:%q AND textPayload:%q)", `msg="`+message+`"`, "lease=merge-window")} {
+			if !strings.Contains(filter, want) {
+				t.Errorf("the log read drops %s: %s", want, filter)
+			}
+		}
+	}
+}
+
+func TestRehearsalReplayReadsOnlyTheLinesTheLiveReadKeeps(t *testing.T) {
+	t.Parallel()
+	r := readRehearsalCase(t, "good")
+	var log map[string]json.RawMessage
+	var entries []json.RawMessage
+	if err := json.Unmarshal(r.Reads[rehearsalLogKey].Answer, &log); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(log["entries"], &entries); err != nil || len(entries) == 0 {
+		t.Fatalf("case good holds no log entries (%v)", err)
+	}
+	for _, e := range []struct{ pod, severity, message, lease string }{
+		{"dispatch-7", "ERROR", "dispatch duty: take the lease", "merge-window"},
+		{"dispatch-8", "ERROR", "dispatch duty: take the lease", "another-loop"},
+		{"dispatch-9", "ERROR", "dispatch: merge window: journal Dispatch's recorded changes", ""},
+	} {
+		payload := map[string]string{"message": e.message}
+		if e.lease != "" {
+			payload["lease"] = e.lease
+		}
+		entry, err := json.Marshal(map[string]any{"logName": "projects/" + r.Log.Project + "/logs/stdout", "timestamp": "2027-01-02T10:30:00Z", "severity": e.severity,
+			"insertId": e.pod, "labels": map[string]string{"k8s-pod/app": r.Log.App}, "jsonPayload": payload,
+			"resource": map[string]any{"type": "k8s_container", "labels": map[string]string{"project_id": r.Log.Project, "cluster_name": r.Log.Cluster,
+				"namespace_name": r.Log.Namespace, "container_name": r.Log.Container, "pod_name": e.pod}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, entry)
+	}
+	log["entries"], _ = json.Marshal(entries)
+	answer, _ := json.Marshal(log)
+	r.Reads[rehearsalLogKey] = rehearsalRead{Answer: answer}
+	v := &rehearsalView{reads: &rehearsalReads{record: &r, asked: map[string]bool{}, cache: map[string]any{}}, repo: r.Repo, since: r.Since.UTC(), until: r.Until.UTC(),
+		days: rehearsalDays(r.Since, r.Until), log: r.Log}
+	lines, err := v.lines()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pods := map[string]bool{}
+	for _, l := range lines {
+		pods[l.labels["pod_name"]] = true
+	}
+	if !pods["dispatch-7"] {
+		t.Error("the replay drops a failed try of the merge window's lease, which the live read keeps")
+	}
+	for _, pod := range []string{"dispatch-8", "dispatch-9"} {
+		if pods[pod] {
+			t.Errorf("the replay keeps the line of %s, which the live read does not return", pod)
 		}
 	}
 }
