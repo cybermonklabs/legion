@@ -161,6 +161,7 @@ func forEachBlockText(tree *Node, visit func(id, text string)) {
 	if tree == nil {
 		return
 	}
+	countTreeWork(1)
 	if tree.Type != "doc" && !isInlineNodeType(tree.Type) {
 		visit(tree.ID(), ownInlineText(tree))
 	}

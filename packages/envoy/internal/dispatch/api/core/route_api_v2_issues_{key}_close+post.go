@@ -52,8 +52,15 @@ func admitIssueClose(ctx context.Context, q Queryer, key string, input IssueClos
 		return nil, err
 	}
 	request := newIssueCloseRequest(ctx, input, writer, project)
-	if _, err := request.admit(ctx, q, writer, key, project, parent); err != nil {
+	held, found, err := request.admit(ctx, q, writer, key, project, parent)
+	if err != nil {
 		return nil, err
+	}
+	if found {
+		request.RepeatsCheckRefusal = held.refusedForChecks()
+		if !request.RepeatsCheckRefusal {
+			request.Record = &held
+		}
 	}
 	return request, nil
 }
