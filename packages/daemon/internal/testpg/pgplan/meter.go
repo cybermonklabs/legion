@@ -275,7 +275,28 @@ func (m *Meter) measureWrite(ctx context.Context, statement *Statement) {
 	}
 }
 
+// measureWriteForm measures one form of a write of the meter's relation on a copy of the database from m.writesOn,
+// after the statements that the write's transaction sent before it. A run whose counts its planning may hold
+// (plannedAgainError) is measured again on a new copy, for at most plannedAgainRuns copies.
 func (m *Meter) measureWriteForm(ctx context.Context, replay []sentStatement, statement *Statement, form Form) (Measurement, error) {
+	var plannedAgain []string
+	for run := 1; ; run++ {
+		measured, err := m.measureWriteOnCopy(ctx, replay, statement, form)
+		var again *plannedAgainError
+		if !errors.As(err, &again) {
+			return measured, err
+		}
+		plannedAgain = append(plannedAgain, plannedAgainRun(run, again.searches, again.planned, again.planning))
+		if run == plannedAgainRuns {
+			return measured, fmt.Errorf("the runs searched the indexes of %s a number of times that differs from their plans' in each of %d runs, each on a new copy of the database, and each run's planning read shared blocks, so each count may hold a search by planning and no run's counts are its execution's alone: %s",
+				m.relation, run, strings.Join(plannedAgain, "; "))
+		}
+		m.t.Logf("pgplan: measured run %d of the %s plan of the write\n%s\nsearched the indexes of %s %d times while its plan reports %d, and its planning read %d shared blocks, so PostgreSQL may have planned it again with a search of them; the meter measures a new run of the write on a new copy of the database",
+			run, form, statement.SQL, m.relation, again.searches, again.planned, again.planning)
+	}
+}
+
+func (m *Meter) measureWriteOnCopy(ctx context.Context, replay []sentStatement, statement *Statement, form Form) (Measurement, error) {
 	pool := m.writesOn(m.t)
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
@@ -293,6 +314,25 @@ func (m *Meter) measureWriteForm(ctx context.Context, replay []sentStatement, st
 		}
 	}
 	return m.measureOn(ctx, tx, true, statement.SQL, statement.Args, form, nil)
+}
+
+// plannedAgainError is a measured run of a statement that writes the meter's relation whose index searches of the
+// relation differ from its plan's while its planning read shared blocks. A rollback to a savepoint would hide the rows
+// that the run wrote, but it leaves their index entries, and the visibility-map bits that the run cleared stay clear, so
+// a next run on the same database can read more of the relation than the first run did. measureWriteForm measures the
+// write again on a new copy of the database; with no copy, the meter refuses the run.
+type plannedAgainError struct {
+	relation                    string
+	searches, planned, planning int64
+}
+
+func (e *plannedAgainError) Error() string {
+	return fmt.Sprintf("the run searched the indexes of %s %d times and its plan reports %d, and its planning read %d shared blocks, so its count may hold a search by planning; the run wrote %s, and a rollback leaves the index entries of the rows that it wrote, so no next run on this database reads what the first run read",
+		e.relation, e.searches, e.planned, e.planning, e.relation)
+}
+
+func plannedAgainRun(run int, searches, planned, planning int64) string {
+	return fmt.Sprintf("run %d searched them %d times, its plan reports %d, and its planning read %d shared blocks", run, searches, planned, planning)
 }
 
 type queryer interface {
@@ -497,8 +537,12 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 	}); err != nil {
 		return measured, err
 	}
-	// A run that PostgreSQL planned again is measured again, after a rollback to this savepoint, so that a write's next
-	// run finds the rows that its first run found.
+	// A run whose counts its planning may hold is measured again, after a rollback to this savepoint, so that its next run
+	// finds the rows that its first run found. The rollback hides the rows that the run wrote, but it leaves their index
+	// entries, and the visibility-map bits that the run cleared stay clear, so a next run can read more of a relation that
+	// the run wrote than the first run did. So a write of the meter's relation is not measured again here
+	// (plannedAgainError): measureWriteForm measures it again on a new copy of the database. Any other statement wrote no
+	// row of the meter's relation itself, so its next run finds that relation as its first run found it.
 	if _, err := q.Exec(ctx, "savepoint pgplan_run", simple); err != nil {
 		return measured, fmt.Errorf("savepoint pgplan_run: %w", err)
 	}
@@ -568,8 +612,10 @@ func (m *Meter) measureOn(ctx context.Context, q queryer, inTx bool, sql string,
 			return measured, fmt.Errorf("the run searched the indexes of %s %d times and its plan reports %d, and its planning read no shared block, so no planning searched an index: its counts and its plan disagree",
 				m.relation, searches, planned)
 		}
-		plannedAgain = append(plannedAgain, fmt.Sprintf("run %d searched them %d times, its plan reports %d, and its planning read %d shared blocks",
-			run, searches, planned, planning))
+		if m.writes(sql) {
+			return measured, &plannedAgainError{relation: m.relation, searches: searches, planned: planned, planning: planning}
+		}
+		plannedAgain = append(plannedAgain, plannedAgainRun(run, searches, planned, planning))
 		if run == plannedAgainRuns {
 			return measured, fmt.Errorf("the runs searched the indexes of %s a number of times that differs from their plans' in each of %d runs, and each run's planning read shared blocks, so each count may hold a search by planning and no run's counts are its execution's alone: %s",
 				m.relation, run, strings.Join(plannedAgain, "; "))
