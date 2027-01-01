@@ -122,8 +122,8 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 	s.writeAnswer(w, r, AnswerGrant, http.StatusOK, GrantResponse{GrantID: grant.ID, ExpiresAt: grant.ExpiresAt.UTC().Format(timeFormat)})
 }
 
-// workEnded names why a tree root's or member's claim may no longer work, or "" when it may. Its
-// issue has left the workflow, or its tree's root closed done and lingers. Dispatch's verified close
+// workEnded answers the claim that the grant is minted from, and names why that claim may no longer work, or ""
+// when it may. Its issue has left the workflow, or its tree's root closed done and lingers. Dispatch's verified close
 // can pass while a child's done has not reached the record, so the child's old run is still live at
 // the root's close; the root's leave queues the end_session of each claim of the root and of each
 // member, and until that row runs the old run could otherwise mint a grant. The answer is the one
@@ -146,23 +146,26 @@ func (s *server) workEnded(ctx context.Context, c supervise.Claim) (supervise.Cl
 	}
 	var ended string
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if c, err = claimInIssueTree(ctx, s.records, tx, c); err != nil {
+		if c.Issue == "" {
+			return nil
+		}
+		issue, err := s.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil {
 			return err
 		}
-		ended, err = claimWorkEnded(ctx, s.records, tx, c)
+		if c, err = claimInIssueTree(ctx, s.records, tx, c, *issue); err != nil {
+			return err
+		}
+		ended, err = claimWorkEnded(ctx, s.records, tx, c, issue)
 		return err
 	})
 	return c, ended, err
 }
 
-func claimInIssueTree(ctx context.Context, records record.Store, tx pgx.Tx, c supervise.Claim) (supervise.Claim, error) {
-	if c.Issue == "" {
+// claimInIssueTree answers c in the tree its issue is in while c serves a task of that issue; issue is c's issue.
+func claimInIssueTree(ctx context.Context, records record.Store, tx pgx.Tx, c supervise.Claim, issue record.Issue) (supervise.Claim, error) {
+	if issue.Tree == c.Tree {
 		return c, nil
-	}
-	issue, err := records.Issue(ctx, tx, c.Issue)
-	if err != nil || issue == nil || issue.Tree == c.Tree {
-		return c, err
 	}
 	serves, err := records.ServesTask(ctx, tx, c.Issue, c.Token)
 	if serves {
@@ -171,17 +174,15 @@ func claimInIssueTree(ctx context.Context, records record.Store, tx pgx.Tx, c su
 	return c, err
 }
 
-func claimWorkEnded(ctx context.Context, records record.Store, tx pgx.Tx, c supervise.Claim) (string, error) {
+// claimWorkEnded names why c may no longer work, or "" when it may; issue is c's issue, nil when no record holds it.
+func claimWorkEnded(ctx context.Context, records record.Store, tx pgx.Tx, c supervise.Claim, issue *record.Issue) (string, error) {
 	rooted := c.Issue == c.Tree
-	if c.Issue == "" || rooted && c.Role == claim.RoleArchitect {
+	if c.Issue == "" || rooted && c.Role == claim.RoleArchitect || issue == nil {
 		return "", nil
-	}
-	issue, err := records.Issue(ctx, tx, c.Issue)
-	if err != nil || issue == nil {
-		return "", err
 	}
 	root := issue
 	if !rooted {
+		var err error
 		if root, err = records.Issue(ctx, tx, c.Tree); err != nil {
 			return "", err
 		}

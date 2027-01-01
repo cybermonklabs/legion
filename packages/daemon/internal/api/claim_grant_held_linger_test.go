@@ -53,7 +53,11 @@ func TestAGrantGoesToNoClaimAHeldLingerEndsAtAMemberItsStopDidNotMark(t *testing
 			if tc.spared {
 				records.spared = map[string]bool{lingerChild: true}
 			}
-			ended, err := claimWorkEnded(t.Context(), records, nil, supervise.Claim{Token: token, Issue: lingerChild, Tree: lingerRoot, Role: tc.role})
+			issue, err := records.Issue(t.Context(), nil, lingerChild)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ended, err := claimWorkEnded(t.Context(), records, nil, supervise.Claim{Token: token, Issue: lingerChild, Tree: lingerRoot, Role: tc.role}, issue)
 			if err != nil {
 				t.Fatalf("claimWorkEnded(%s) = %v", token, err)
 			}
