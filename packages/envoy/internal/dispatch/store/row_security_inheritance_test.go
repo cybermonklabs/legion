@@ -66,7 +66,7 @@ func TestSearchRecordPredicateUsesTheSuppliedViewer(t *testing.T) {
 		{nil, false, "carol", false, false},
 	} {
 		var visible bool
-		err := database.Pool.QueryRow(ctx, "select coalesce(("+predicate+"), false) from (select '{ALPHA}'::text[] filter_project_keys, $4::boolean filter_projects_truncated, 'person:carol'::text maker_key, null::text maker_project_key, true names_project) t", row.projects, row.open, row.person, row.truncated).Scan(&visible)
+		err := database.Pool.QueryRow(ctx, "select coalesce(("+predicate+"), false) from (select '{ALPHA}'::text[] filter_project_keys, $4::boolean filter_projects_truncated, 'person:carol'::text maker_key, null::text maker_project_key, true names_project, null::text acting_session) t", row.projects, row.open, row.person, row.truncated).Scan(&visible)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -315,6 +315,7 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.dispatch_projects_cover_all(text[])", "s"},
 		{"public.dispatch_search_sees_every_project()", "s"},
 		{"public.dispatch_project_hidden_private(text,text[])", "s"},
+		{"public.dispatch_projects_unseen(text[],text[])", "s"},
 		{"public.session_title_readable(text)", "s"},
 		{"public.dispatch_search_items_policy()", "s"},
 		{"public.dispatch_search_items_statement(text,text,boolean,boolean)", "s"},
