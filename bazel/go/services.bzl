@@ -111,6 +111,14 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_pg_stat": struct(
+        label = "//bazel/postgres:server_pg_stat",
+        env = {
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_pg_stat",
+        },
+        data = [],
+    ),
     "postgres_commit_ts": struct(
         label = "//bazel/postgres:server_commit_ts",
         env = {

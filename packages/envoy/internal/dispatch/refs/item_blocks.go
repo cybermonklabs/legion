@@ -170,76 +170,6 @@ type CarriedEdit struct {
 	Blocks       []itemblocks.Carried
 }
 
-// IndexItem records body, written at `at` (the created_at of an insert, the edited_at of an
-// edit), as the current revision of the blocks of comment itemID, in the caller's
-// transaction. It is ReadItemIndex, planItemBlocks and Queue back to back, the queued statements
-// run at once as a batch of their own (store.RunWrite); a transaction that decides everything
-// before it writes calls the three apart and queues the writes in its write phase. An ask indexes
-// its parts through the same core (PlanAskParts, ItemIndexing.Queue).
-//
-// The caller holds the item's owner - its advisory lock (store.LockOwner), which the
-// reconciliation takes too (IndexOwedItemBlocks) - and the index's first queued statement takes
-// the item's state row (inserting it when missing, then `for no key update`), so the index of one
-// item is written by one transaction at a time. A direct post has no owner, and no site rewrites
-// one, so every writer of its index plans the same index from the same body.
-//
-// The body splits into blocks (itemblocks.Split) and each takes an id: when carried is given, its
-// base revision is the comment's stored revision and the item is a comment, each block takes the
-// id of the carried span starting in it (itemblocks.Carry, after itemblocks.ReadCarried refuses an
-// id that is not a current block, an id named twice, or a From outside the body or out of order,
-// with a *itemblocks.CarriedError naming the field); otherwise, and for a carried edit made
-// against another revision, the ids follow the text (itemblocks.Align over every block the item
-// ever held, removed ones included). A new block takes made_at = at, except at the first indexing
-// of a comment already edited, whose blocks' making time was never recorded (null); a new, changed
-// (identity hash) or restored block takes the new revision as changed_revision and `at` as
-// changed_at; an unchanged one moves only its position, type and excerpt; a current block the body
-// no longer holds is removed (position null, removed_at = at). A comment records the text of each
-// new, changed or restored block, and null for each removed one, in comment_block_texts at the new
-// revision.
-//
-// Revisions: a comment's revision counts its indexed revisions, 1 the first indexing. A call bumps
-// it by one when it is the first indexing, when body differs byte for byte from the body last
-// indexed (body_sha256), or when the blocks changed (a parser that reads the same body otherwise);
-// a call that finds none of those writes no block and no text row and keeps the revision.
-//
-// Every call reconciles the item's block mentions from located (text.ExtractAt(body, …)): each
-// mention to the block whose [From, To) holds its offset, one row per (block, target), so a
-// reindex with a new grammar re-reads them even when the body is unchanged. A new row takes `at`,
-// or at the item's first indexing its own refs row's created_at and source_seq for that target;
-// Stamp gives the others their event. A direct post holds its mentions as any comment does, and
-// no backlink count reads them (QueueBacklinkCounts). The call stores the revision, the next block
-// number and itemblocks.BodySHA256(body) and clears owed_at.
-//
-// It returns the targets of the block mentions it inserted or deleted, which the caller's event
-// counts (ItemIndexing.Moved). origins are the server's, whose dashboard URLs each block's
-// excerpt is cut around (BlockExcerpt).
-func IndexItem(
-	ctx context.Context,
-	tx pgx.Tx,
-	kind ItemKind,
-	itemID, body string,
-	origins text.Origins,
-	at time.Time,
-	located []text.Located,
-	carried *CarriedEdit,
-) ([]Target, error) {
-	index, err := ReadItemIndex(ctx, tx, kind, itemID)
-	if err != nil {
-		return nil, err
-	}
-	indexing, err := planItemBlocks(index, kind, itemID, at, itemBodySource(kind, body, origins, located, carried))
-	if err != nil {
-		return nil, err
-	}
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		indexing.Queue(b)
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return indexing.Moved(), nil
-}
-
 // itemBlockSource is one reading of an item's blocks, which the index writes: the blocks in
 // order, the sum of the text they were read from (the state row's body_sha256), the server's
 // origins, whose dashboard URLs each block's excerpt is cut around, how each takes its id against the
@@ -257,8 +187,8 @@ type itemBlockSource struct {
 	pairs   func(next []itemblocks.Block, ids []string) []blockPair
 }
 
-// itemBodySource is the reading of an item's blocks that a body makes, which IndexItem writes and
-// PlanItemIndex plans: the blocks body splits into, the sum its state row records, the ids the
+// itemBodySource is the reading of an item's blocks that a body makes, which PlanItemIndex
+// plans: the blocks body splits into, the sum its state row records, the ids the
 // carried spans or the text give them, and the links the mentions of located write. A comment's
 // blocks record no maker of their own, so the source names none.
 func itemBodySource(kind ItemKind, body string, origins text.Origins, located []text.Located, carried *CarriedEdit) itemBlockSource {
@@ -481,7 +411,7 @@ func (i ItemIndex) Edited() ItemIndex {
 	return i
 }
 
-// ItemIndexing is one body's index of an item's blocks and their mentions (IndexItem), planned
+// ItemIndexing is one body's index of an item's blocks and their mentions, planned
 // against what the index holds (PlanItemIndex), so the targets it moves are known before anything
 // is written, and written by Queue, which puts its statements on a write phase's batch and does
 // nothing else.
@@ -522,13 +452,48 @@ type ItemIndexing struct {
 	settleForms, settleGrammar bool
 }
 
-// PlanItemIndex plans the index of body, written at `at`, of comment itemID against
-// index, what its block index holds (ReadItemIndex): the blocks, their ids, the links their
-// mentions write, the excerpt each block stores, cut around the dashboard URLs of origins, the
-// server's (BlockExcerpt), and the targets they move. It reads nothing, and it is where the
-// excerpts are cut: a writer plans in its read phase, before its write phase holds a transaction
-// id. A carried id it refuses returns a *itemblocks.CarriedError. An ask's parts are planned from
-// their own reading of its blocks through the same core (PlanAskParts, planItemBlocks).
+// PlanItemIndex plans the index of body, written at `at` (the created_at of an insert, the
+// edited_at of an edit), as the current revision of the blocks of comment itemID, against index,
+// what its block index holds (ReadItemIndex): the blocks, their ids, the links their mentions
+// write, the excerpt each block stores, cut around the dashboard URLs of origins, the server's
+// (BlockExcerpt), and the targets they move, which the caller's event counts
+// (ItemIndexing.Moved). It reads nothing, and it is where the excerpts are cut: a writer plans in
+// its read phase, before its write phase holds a transaction id, and queues the plan there
+// (ItemIndexing.Queue). An ask's parts are planned from their own reading of its blocks through
+// the same core (PlanAskParts, planItemBlocks).
+//
+// The caller holds the item's owner - its advisory lock (store.LockOwner), which the
+// reconciliation takes too (IndexOwedItemBlocks) - and the index's first queued statement takes
+// the item's state row (inserting it when missing, then `for no key update`), so the index of one
+// item is written by one transaction at a time. A direct post has no owner, and no site rewrites
+// one, so every writer of its index plans the same index from the same body.
+//
+// The body splits into blocks (itemblocks.Split) and each takes an id: when carried is given, its
+// base revision is the comment's stored revision and the item is a comment, each block takes the
+// id of the carried span starting in it (itemblocks.Carry, after itemblocks.ReadCarried refuses an
+// id that is not a current block, an id named twice, or a From outside the body or out of order,
+// with a *itemblocks.CarriedError naming the field); otherwise, and for a carried edit made
+// against another revision, the ids follow the text (itemblocks.Align over every block the item
+// ever held, removed ones included). A new block takes made_at = at, except at the first indexing
+// of a comment already edited, whose blocks' making time was never recorded (null); a new, changed
+// (identity hash) or restored block takes the new revision as changed_revision and `at` as
+// changed_at; an unchanged one moves only its position, type and excerpt; a current block the body
+// no longer holds is removed (position null, removed_at = at). A comment records the text of each
+// new, changed or restored block, and null for each removed one, in comment_block_texts at the new
+// revision.
+//
+// Revisions: a comment's revision counts its indexed revisions, 1 the first indexing. A call bumps
+// it by one when it is the first indexing, when body differs byte for byte from the body last
+// indexed (body_sha256), or when the blocks changed (a parser that reads the same body otherwise);
+// a call that finds none of those writes no block and no text row and keeps the revision.
+//
+// Every call reconciles the item's block mentions from located (text.ExtractAt(body, …)): each
+// mention to the block whose [From, To) holds its offset, one row per (block, target), so a
+// reindex with a new grammar re-reads them even when the body is unchanged. A new row takes `at`,
+// or at the item's first indexing its own refs row's created_at and source_seq for that target;
+// Stamp gives the others their event. A direct post holds its mentions as any comment does, and
+// no backlink count reads them (QueueBacklinkCounts). The call stores the revision, the next block
+// number and itemblocks.BodySHA256(body) and clears owed_at.
 func PlanItemIndex(
 	index ItemIndex,
 	kind ItemKind,
@@ -539,13 +504,6 @@ func PlanItemIndex(
 	carried *CarriedEdit,
 ) (ItemIndexing, error) {
 	return planItemBlocks(index, kind, itemID, at, itemBodySource(kind, body, origins, located, carried))
-}
-
-// NeverIndexed is the index ReadItemIndex reads of an item no index holds yet, such as one whose
-// insert the calling transaction has just made: never indexed, with no block and no block mention,
-// and its first block numbered 1. A plan against it numbers the item's blocks as its create did.
-func NeverIndexed() ItemIndex {
-	return ItemIndex{state: itemState{nextBlock: 1}, stored: []itemblocks.Stored{}}
 }
 
 // planItemBlocks plans the index of source, read at `at`, of item itemID against index, what its
@@ -985,7 +943,7 @@ type itemState struct {
 
 // readItemState is the item's state row as the index finds it, read under no lock: the index's
 // write phase takes the row (queueStateLock) and the owner's lock the caller holds, the
-// reconciliation included, excludes every other writer of the item until then (IndexItem). An
+// reconciliation included, excludes every other writer of the item until then (PlanItemIndex). An
 // item with no state row, one no block-aware build indexed, and one whose insert the calling
 // transaction has queued, read as never indexed.
 func readItemState(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (itemState, error) {
@@ -1467,7 +1425,7 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 }
 
 // itemWindowText is the blocks the item's stored text splits into, in order, and the context
-// they are embedded under, read as the item's own index reads the text (IndexItem,
+// they are embedded under, read as the item's own index reads the text (PlanItemIndex,
 // PlanAskParts): a comment's body under its issue's title, so a reader
 // searching for what the issue is about reaches the reply written under it, and an ask's parts
 // under its question, which is what gives an option and an answer their meaning - "eu, for

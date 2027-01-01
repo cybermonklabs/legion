@@ -192,7 +192,6 @@ test("the history draws no line for a row that stands for an event its reader ma
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));

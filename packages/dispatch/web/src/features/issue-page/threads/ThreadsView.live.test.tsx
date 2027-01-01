@@ -43,7 +43,7 @@ import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
-import { askThreadsQuery, commentThreadsQuery, messageThreadsQuery } from "./thread-reads";
+import { askThreadsQuery, commentThreadsQuery } from "./thread-reads";
 import {
   answerThreads,
   drawThreads,
@@ -712,12 +712,11 @@ describe("live updates (R14)", () => {
       await waitFor(() =>
         expect(
           [
-            commentThreadsQuery(KEY).queryKey,
-            messageThreadsQuery(KEY, "in").queryKey,
+            commentThreadsQuery(KEY, "in").queryKey,
             askThreadsQuery(KEY).queryKey,
           ].map((queryKey) => client.getQueryState(queryKey)?.status),
           "the threads themselves are not read"
-        ).toEqual(["success", "success", "success"])
+        ).toEqual(["success", "success"])
       );
       await afterFrameAndTasks();
       expect(rows(), "a row is drawn before the marks are read").toHaveLength(0);

@@ -690,7 +690,6 @@ _PARTS = {
     "pg_stat_test": _part(
         ["pg_stat"],
         check = _SKIPS_CHECK,
-        env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
         plain = True,
         services = ["postgres_pg_stat"],
     ),

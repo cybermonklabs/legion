@@ -160,7 +160,18 @@ func seedDeletedComment(t *testing.T, database *store.Store) ([]pendingRow, rows
 func seedDeletedPost(t *testing.T, database *store.Store, kind refs.ItemKind, id string) ([]pendingRow, rowsWriter) {
 	t.Helper()
 	if err := pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
-		if _, err := refs.IndexItem(context.Background(), tx, kind, id, lockOrderPost, text.Origins{}, time.Now(), nil, nil); err != nil {
+		index, err := refs.ReadItemIndex(context.Background(), tx, kind, id)
+		if err != nil {
+			return err
+		}
+		indexing, err := refs.PlanItemIndex(index, kind, id, lockOrderPost, text.Origins{}, time.Now(), nil, nil)
+		if err != nil {
+			return err
+		}
+		if err := store.RunWrite(context.Background(), tx, func(b *store.WriteBatch) error {
+			indexing.Queue(b)
+			return nil
+		}); err != nil {
 			return err
 		}
 		written, err := refs.WriteItemWindows(context.Background(), tx, kind, id)

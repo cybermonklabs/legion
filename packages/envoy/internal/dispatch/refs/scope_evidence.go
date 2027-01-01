@@ -76,7 +76,7 @@ func sourceReaderBound(kind string) string {
 
 // CommentScopesReaderBound is an SQL expression of type boolean: whether the documents of the
 // comment whose id is the SQL expression id - its body's (ScopeColumn) and that of the block it
-// quotes, whose node the SQL expression quotes holds (ReplyBlockScopeColumn) - can answer one
+// quotes, whose node the SQL expression quotes holds (ScopeColumnByKind) - can answer one
 // reader otherwise than another (sourceReaderBound). It walks nothing where the store holds no node
 // of those kinds that is not project (anyScopeNodeReserved), which the statement that carries it
 // reads once.

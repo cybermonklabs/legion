@@ -62,7 +62,7 @@ var mainsCommentScopes = []func() string{
 	sync.OnceValue(func() string { return ScopeColumn("comment", "c.id", "$2") }),
 	sync.OnceValue(func() string {
 		return `case
-		         when c.replies_to_block is not null then ` + ReplyBlockScopeColumn("c.replies_to_block", "$2") + `
+		         when c.replies_to_block is not null then ` + replyBlockScopeColumn("c.replies_to_block", "$2") + `
 		         when c.reply_to is not null then ` + ScopeColumn("comment", "c.reply_to", "$2") + `
 		         when c.ask_id is not null then ` + ScopeColumn("ask", "c.ask_id", "$2") + `
 		       end`
@@ -211,4 +211,9 @@ func requireMainsNodes(t *testing.T, ctx context.Context, q store.Queryer, reade
 		t.Errorf("%s: %d nodes of %d differ from main c38ec898's, which answers %d of them where this build answers %d", subject, differ, len(rows), len(mains), len(got))
 	}
 	return mains
+}
+
+func replyBlockScopeColumn(column, param string) string {
+	kind, id := replyBlockHolder(column)
+	return ScopeColumnByKind(kind, id, param)
 }
