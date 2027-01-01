@@ -254,6 +254,14 @@ func openNearestReader(t *testing.T, filled storetest.Filled, archive, few bool)
 	}
 	database := storetest.OpenFilled(t, filled)
 	if archive {
+		if t.Name() == "TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject" {
+			changed, err := database.Pool.Exec(t.Context(), `update public.projects set name = name || ' (stale clone)'
+				where key = (select min(key) from public.projects)`)
+			if err != nil || changed.RowsAffected() != 1 {
+				t.Fatalf("plant one stale project row in the ranking clone: changed %d: %v", changed.RowsAffected(), err)
+			}
+			t.Log("planted exactly one stale project row in the restored ranking clone")
+		}
 		digestStarted := time.Now()
 		if err := searchcorpus.CheckNearestArchive(t.Context(), database, few); err != nil {
 			t.Fatal(err)
