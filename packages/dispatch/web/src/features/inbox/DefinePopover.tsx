@@ -1,4 +1,5 @@
 import type { Definition } from "@legion/contracts/dispatch-api-v2";
+import { Skeleton } from "@legion/design/ui";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -11,7 +12,7 @@ import { PanelCard } from "../../components/PanelCard";
 import { PagePalette, useTooltips } from "../../components/tooltips";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { occurrenceKeys } from "../../lib/occurrence-keys";
-import { pageHairBg, pageHairBorder } from "../../theme/classes";
+import { pageHairBorder } from "../../theme/classes";
 import {
   borderDefault,
   linkHoverText,
@@ -21,7 +22,6 @@ import {
   pageMutedText,
   pageQuietText,
   pageSegmentDoneBg,
-  skeletonBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -55,7 +55,6 @@ const ON_PAGE = {
   link: `${pageInkText} underline max-w-full [overflow-wrap:anywhere]`,
   prose: `${pageMutedText} max-w-full [overflow-wrap:anywhere]`,
   quiet: pageQuietText,
-  skeleton: pageHairBg,
 } as const;
 
 const AGENT_POLL_MS = 1_000;
@@ -359,12 +358,8 @@ export function DefinePopover({
         ) : (
           <div aria-label={defining} className="space-y-2" role="status">
             <p className={prose}>{defining}</p>
-            <div
-              className={`h-3 w-full animate-pulse rounded-md ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
-            />
-            <div
-              className={`h-3 w-4/5 animate-pulse rounded-md ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
-            />
+            <Skeleton />
+            <Skeleton className="w-4/5" />
           </div>
         )
       ) : meaning === undefined ? (

@@ -580,38 +580,59 @@ func TestAPreventionsCheckIsLookedUpWithItsReader(t *testing.T) {
 			update projects set owner = 'alice', visibility = $1 where key = (select project_key from issues where key = $2)
 		`, visibility, foreignIssue)
 	}
-	for _, write := range writes {
-		words := map[string]string{}
-		for _, lookup := range []struct {
-			name, check, held string
-			appears           bool
-		}{
-			{name: "absent", check: absent, held: foreignIssue},
+	project, _, _ := strings.Cut(rig.Issue, "-")
+	token := apitest.MintListingToken(t, rig.Handler, "alice", "lists one project", []string{project})
+	for index, write := range writes {
+		late := fmt.Sprintf("late-%d", index)
+		type lookup struct {
+			name, check, held, token string
+			whileItWaits             func(t *testing.T)
+		}
+		refusedAs := func(t *testing.T, lookup lookup) string {
+			t.Helper()
+			setVisibility(t, "private")
+			path, body := "/api/v1/issues/"+rig.Issue+write.path, write.body(lookup.check)
+			request := apitest.NewDispatchRequest(t, http.MethodPost, path, body, "bob")
+			if lookup.token != "" {
+				body["actor"] = map[string]any{"kind": "session", "id": apitest.UnreadableRowSession}
+				request = apitest.BrokerRequest(t, http.MethodPost, path, body, "Bearer "+lookup.token, "")
+			}
+			_, handler, pid := testserver.OneConnectionServerOn(t, rig.Deps, rig.Database.Pool.Config())
+			hold := apitest.HoldKeyOwner(t, rig.Database, lookup.held)
+			defer hold.Release()
+			var answer *httptest.ResponseRecorder
+			if lookup.whileItWaits != nil {
+				answered := apitest.StartResultRequest(handler, request)
+				if early, answeredEarly := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); answeredEarly {
+					t.Fatalf("%s answered %d %s before it held its issue", write.name, early.Code, early.Body)
+				}
+				lookup.whileItWaits(t)
+				hold.Release()
+				answer = testwait.Receive(t, write.name+"'s answer", answered)
+			} else {
+				answer = apitest.AnsweredAtOnce(t, hold, handler, pid, request, write.name)
+			}
+			refusal := apitest.RequireRefused(t, answer, write.refused, write.code, lookup.check)
+			return strings.ReplaceAll(refusal.Error, lookup.check, "<check>")
+		}
+		want := refusedAs(t, lookup{name: "absent", check: absent, held: foreignIssue})
+		lateCheck := refs.BlockRef("dispatch://"+rig.OtherIssue+"/artifact/"+late+"-md", "k9")
+		for _, lookup := range []lookup{
 			{name: "another reader's", check: foreign, held: foreignIssue},
-			{name: "another reader's until the write holds its owners", check: foreign, held: rig.Issue, appears: true},
+			{name: "outside its token's projects", check: foreign, held: foreignIssue, token: token},
+			{name: "another reader's until the write holds its owners", check: foreign, held: rig.Issue,
+				whileItWaits: func(t *testing.T) { setVisibility(t, "public") }},
+			{name: "that appears while the write waits", check: lateCheck, held: rig.Issue, whileItWaits: func(t *testing.T) {
+				uploaded := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.OtherIssue, late+".md",
+					apitest.CheckServing("k9", refs.BlockRef("dispatch://"+rig.OtherIssue+"/spec", "r9")))
+				if made := refs.BlockRef("dispatch://"+rig.OtherIssue+"/artifact/"+uploaded.Artifact.Slug, "k9"); made != lateCheck {
+					t.Fatalf("the uploaded check is %s, want the %s that the write names", made, lateCheck)
+				}
+			}},
 		} {
 			t.Run(write.name+" with a check "+lookup.name, func(t *testing.T) {
-				setVisibility(t, "private")
-				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+write.path, write.body(lookup.check), "bob")
-				_, handler, pid := testserver.OneConnectionServerOn(t, rig.Deps, rig.Database.Pool.Config())
-				hold := apitest.HoldKeyOwner(t, rig.Database, lookup.held)
-				defer hold.Release()
-				var answer *httptest.ResponseRecorder
-				if lookup.appears {
-					answered := apitest.StartResultRequest(handler, request)
-					if early, answeredEarly := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); answeredEarly {
-						t.Fatalf("%s answered %d %s before it held its issue", write.name, early.Code, early.Body)
-					}
-					setVisibility(t, "public")
-					hold.Release()
-					answer = testwait.Receive(t, write.name+"'s answer", answered)
-				} else {
-					answer = apitest.AnsweredAtOnce(t, hold, handler, pid, request, write.name)
-				}
-				refusal := apitest.RequireRefused(t, answer, write.refused, write.code, lookup.check)
-				words[lookup.name] = strings.ReplaceAll(refusal.Error, lookup.check, "<check>")
-				if words[lookup.name] != words["absent"] {
-					t.Errorf("%s is refused %q, want an absent check's %q", write.name, words[lookup.name], words["absent"])
+				if got := refusedAs(t, lookup); got != want {
+					t.Errorf("%s is refused %q, want an absent check's %q", write.name, got, want)
 				}
 			})
 		}
