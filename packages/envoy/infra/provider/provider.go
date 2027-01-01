@@ -41,3 +41,10 @@ func New() (p.Provider, error) {
 	}
 	return refuseFractionalIntegers(spreadKnownLists(prov)), nil
 }
+
+func unechoed(failures []p.CheckFailure) []p.CheckFailure {
+	for i := range failures {
+		failures[i].Property = ""
+	}
+	return failures
+}

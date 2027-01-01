@@ -1,6 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import {
-  type Agent,
   type ArtifactBlock,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
@@ -8,6 +7,7 @@ import {
   DISPATCH_INVALID_AS_OF,
   type PostHistoryRead,
 } from "@legion/contracts";
+import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
@@ -167,14 +167,12 @@ function issueRead() {
   };
 }
 
-const HOLDER_AGENT: Agent = {
+const HOLDER_AGENT: AgentStateRow = {
   capabilities: [],
   dir: "/workspace",
   host: "omp",
-  last_activity: null,
-  last_seen: Date.parse(AT),
+  last_seen: null,
   machine_id: "machine-1",
-  open_asks: 0,
   roles: ["implementer"],
   session_id: HOLDER,
   state: "live",
@@ -528,7 +526,7 @@ const TABLE: readonly TableRow[] = [
   { routes: ["GET /api/v2/issues/{key}/reference-summary"], kind: "no history" },
   { routes: ["GET /api/v1/issues/{key}/coverage"], kind: "no history" },
   { routes: ["GET /api/v2/issues/{key}"], kind: "no history" },
-  { routes: ["GET /api/v1/agents"], kind: "no history" },
+  { routes: ["GET /api/v2/agents/states"], kind: "no history" },
   {
     routes: ["GET /api/v2/credential-requests"],
     kind: "no history",
@@ -884,8 +882,8 @@ function answerFor(
       return Response.json({ members: [], truncated: false });
     case "GET /api/v1/issues/{key}/coverage":
       return Response.json(coverageBody());
-    case "GET /api/v1/agents":
-      return Response.json([HOLDER_AGENT]);
+    case "GET /api/v2/agents/states":
+      return Response.json({ items: [HOLDER_AGENT], total: 1, limit: 100, offset: 0 });
     case "GET /api/v2/credential-requests":
       return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
   }

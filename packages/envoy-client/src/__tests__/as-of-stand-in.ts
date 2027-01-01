@@ -1,7 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  type Agent,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
@@ -9,6 +8,7 @@ import {
   type SessionAnswer,
   type WhoamiAgent,
 } from "@legion/contracts";
+import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
@@ -86,7 +86,7 @@ const NO_HISTORY_ROUTES = [
   "/api/v2/issues/{key}/reference-summary",
   "/api/v1/issues/{key}/coverage",
   "/api/v2/issues/{key}",
-  "/api/v1/agents",
+  "/api/v2/agents/states",
   "/api/v2/credential-requests",
 ];
 
@@ -231,14 +231,12 @@ const EVENTS = [
   },
 ];
 
-const HOLDER_AGENT: Agent = {
+const HOLDER_AGENT: AgentStateRow = {
   capabilities: [],
   dir: "/workspace",
   host: "omp",
-  last_activity: null,
-  last_seen: Date.parse(AT),
+  last_seen: null,
   machine_id: "machine-1",
-  open_asks: 0,
   roles: ["implementer"],
   session_id: HOLDER,
   state: "live",
@@ -704,8 +702,8 @@ function answerFor(
           },
         },
       };
-    case "GET /api/v1/agents":
-      return { body: [HOLDER_AGENT] };
+    case "GET /api/v2/agents/states":
+      return { body: { items: [HOLDER_AGENT], total: 1, limit: 100, offset: 0 } };
     case "GET /api/v2/credential-requests":
       return { body: { items: [], total: 0, limit: 200, offset: 0 } };
   }
