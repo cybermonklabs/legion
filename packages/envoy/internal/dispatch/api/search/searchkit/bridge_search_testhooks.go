@@ -133,12 +133,14 @@ var ScanKeywordListForTest = scanKeywordList
 
 const SearchEngineReadingForTest = searchEngineReadingSQL
 
-var ServerSearchKeywordListsForTest = func(s *core.Server, ctx apicontext.Context, read apistore.SearchRead, parameters SearchParameters) core.SearchKeywordLists {
-	return Of(s).searchKeywordLists(ctx, read, parameters)
+var ServerSearchKeywordListsForTest = func(s *core.Server, ctx apicontext.Context, read apistore.SearchRead) core.SearchKeywordLists {
+	return Of(s).searchKeywordLists(ctx, read)
 }
 
 func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths core.SearchKeywordListDepthsForTest) (string, bool) {
-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, depths.Depths(), core.SearchQueryParts{Words: true, Conditions: true}, true)
+	read := depths.Depths()
+	read.Looked = searchBM25ConditionCandidateLimit
+	return searchKeywordListReadSQL(projects, window, kinds, missing, path, read, core.SearchQueryParts{Words: true, Conditions: true}, true)
 }
 
 var SearchKeywordListScoreForTest = searchKeywordListScore
