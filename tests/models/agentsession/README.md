@@ -6,9 +6,9 @@ The Go code it describes is under `packages/daemon/internal/agentsession/` and `
 ## Files and modules
 
 [`protocol.qnt`](protocol.qnt) composes the finite [`protocol_state.qnt`](protocol_state.qnt) with the gateway, driver, executor, stop and reaper transition modules. It defines the properties, witnesses, inductive invariant and steps.
-Each transition module imports `protocol_state` and exports it again. Quint 0.35.0 needs that export: without it, the definitions a module copies from `protocol_state` stay marked hidden, the copies that `protocol` exports are skipped as already added, and an instance of `protocol` (`P::drvEpoch`) cannot find those variables, which fails the flattening of `agentsessionInd` with `QNT404`.
+Each transition module imports `protocol_state` and exports it again, because Quint 0.35.0 needs that export. Without it, the copies of `protocol_state`'s definitions in a transition module stay hidden, and `protocol`'s own export of them is skipped as already added. Then a module that imports `protocol` as `P`, such as `agentsessionInd`, fails to flatten with `QNT404` on the first state variable it names, for example `P::drvEpoch`.
 
-[`bounds.qnt`](bounds.qnt) holds module `bounds`, the instance every check reads: 2 drivers, 2 calls (`CALL_ORDER` c1, c2), 2 deliveries (`u1` sent twice, `u2` once), `MAX_EPOCH` 2 and `MAX_CRASHES` 2.
+[`bounds.qnt`](bounds.qnt) holds module `bounds`, the instance the inductive, scripted, simulated and TLC checks read (the liveness model sets its own smaller bounds): 2 drivers, 2 calls (`CALL_ORDER` c1, c2), 2 deliveries (`u1` sent twice, `u2` once), `MAX_EPOCH` 2 and `MAX_CRASHES` 2.
 [`agentsession_ind.qnt`](agentsession_ind.qnt) holds module `agentsessionInd`, the inductive check: `stepOnce`, the holds, `TypeOK`, `Bounds` and `IndInv`. It has its own file so that compiling it reads only the protocol and the bounds, not the scripted runs.
 [`agentsession.qnt`](agentsession.qnt) holds the other three modules:
 
@@ -364,7 +364,7 @@ The patches in [`faults/`](faults/) change the protocol modules or `agentsession
 | `run-crash-admits-during-stop` | `exRunCrash` admits during a pending Stop whenever the instance is not yet retired. | `NoLaunchAfterSeal`, in `runCrashDuringStopAdmitsNothingTest` |
 | `fence-leaves-open-calls` | A fence leaves a planned call of the fenced incarnation with no result. | `FenceClosesOpenCalls`, in `reaperLossThenFenceClosesCallTest` |
 
-Each `//tests/models:control_agentsession_inductive_*` target applies one patch from [`proof-controls/`](proof-controls/) and runs that obligation with Apalache. It requires a counterexample to that obligation, including the second state for a failed preservation step. A timeout or missing verdict fails the target. Separately, `//tests/models:agentsession_proof_controls_apply` checks that each control and every registered fault still apply and that offset hunks stay in their named scopes.
+Each `//tests/models:control_agentsession_inductive_*` target applies one patch from [`proof-controls/`](proof-controls/) and runs that obligation with Apalache. It requires a counterexample to that obligation, including the second state for a failed preservation step. A timeout or missing verdict fails the target. Separately, `//tests/models:agentsession_proof_controls_apply` checks that each control and every registered fault still apply. Each hunk must match exactly one place in its file, the place git applies it, and all its edits must lie in one module. In a file with more than one module, and wherever git applies a hunk off its stated line, the hunk's header must name that module exactly. The check also refuses a control that moves a fault's edit to another module.
 
 Each of the twelve faults on a property also breaks `IndInv`.
 The runner applies each test-stage patch and reruns its named scripted run, which must fail.
