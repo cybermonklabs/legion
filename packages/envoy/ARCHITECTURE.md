@@ -1175,6 +1175,15 @@ The four share one module, which pins their dependency versions, and one image; 
   The empty list of answers that a hidden agent gives records nothing either, and neither does a read of the answers that is refused for its query.
   The answers record the use before they read the list, so that the list is judged with the record and its cursor passes over nothing that waited for one.
   Only the read itself finds out that a cursor is stale, so that refusal leaves the record.
+  While nobody is a limited member, a request whose session's use is not recorded within 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes it (`recordSessionUse`).
+  What that request writes can keep the session alone as its owner, so each case is a warning with its reason (lock, time or error) and the count of such cases with that reason since the server started.
+  Once a person is a limited member, such a request is refused instead, unless a second try within the server's transaction bound records the use.
+  It is refused too, after the same second try, while the token lists a project that is not public and the session's record lacks that project, because the record alone places an agent in a project, and without it the agent shows to a reader who may not see that project (`access.SessionUseRequired`).
+  Where the token is held to that one project, the record also has to place the session in a project (`agent_sessions.project_key`), because a list of projects alone hides no agent in `envoy-dispatch issue-records`.
+  It is refused too where an agent of which Dispatch has no record reads its own answers with a personal token while a project is private: the record decides whether the agent finds its direct messages, and the cursor of a list that left one out would pass over it.
+  The error says that a retry helps, and a later read with the same cursor, once the session's use can be recorded, gives the messages.
+  Every other request goes on beside a private project, so a record that cannot be written holds up no agent of another project.
+  Where the project's Legion fence holds up the record, the request does not go on without it: it waits within its transaction bound, because its own write needs the same gate.
 
 - While a project is private, a full member who may not see it finds each agent that Dispatch has a record of, and reads its conversation, unless a record names a project that the member does not see.
   `session_clause_visible` holds that rule for one agent and `access.RosterSessionsSQL` for a list of them, and `TestRosterSessionsMatchTheScalarVisibilityRule` holds the two equal.
@@ -1732,7 +1741,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A row whose stored pair does not name its `last_seq` has no hour, and the read dates it from its issue's event of that number.
   A member with no event has no hour and no date, since the read looks for an event only where `last_seq` is above 0.
 
-- `issue_last_event`, each issue's newest event id, is written by the statement triggers on `events`, the event append's upsert and the release pass `issue-last-event-fill` alone (`internal/dispatch/store/README.md`); `changed_after=` reads it, and no column of `issues` carries it, so the append's update of `issues` stays heap-only.
+- `issue_last_event`, each issue's newest event id, is written by the statement triggers on `events`, the event append's upsert and the release pass `issue-last-event-fill` alone; `changed_after=` reads it, and no column of `issues` carries it, so the append's update of `issues` stays heap-only.
   `issue_folds`, each issue's key and title folded as the Board's `q=` matches them, and `issues_never_appended`, the issues at `last_seq` 0, are written by `ENABLE ALWAYS` row triggers on `issues` alone, in the writing transaction, and each is filled by its migration in one transaction with its triggers; the append, which writes `last_seq` from one value above 0 to another, runs neither trigger's function.
   `issue_list_times`, each issue's `updated_at` and `closed_at`, is written by two row triggers on `issues` in the writing transaction, and its migration fills it in one transaction with them; they are not `ENABLE ALWAYS`, so a write that fires no trigger leaves it behind until `envoy-dispatch refill-issue-list-times` writes it again.
 
@@ -4293,6 +4302,51 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A search tries once to take the place, without waiting, and one that is refused walks its slices within their share of its time left, marked `filter_budget`.
   The lists of issues, asks and messages that a filter keeps take no place, because the walk and the full read that they stand before take none: a list within its bound replaces both, and one past its bound adds only the list, which reads no vector if its items pass the bound, and stops one vector past it if only their vectors do.
   It gives the place back only once every helper has given back its connection, so the place bounds the search's work in the process and not in the database, where a cancelled helper's backend can run its statement until PostgreSQL finds the closed socket.
+
+- Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockVectors` in [`internal/dispatch/embedqueue/store.go`](internal/dispatch/embedqueue/store.go) does.
+  A writer of windows takes the owner's search upkeep slot before these rows, because the embedder does.
+
+- Every database login can read the names, bounds and constraints of all tables, and those of a partition of `meaning_vectors` hold its project's key.
+  So a project that is private, or whose latest privacy preparation is not cancelled, has no partition, and its vectors stand in the default partition.
+  The pass that makes the partitions moves such a project's vectors out to the default partition, and back into a partition once the project may have one.
+  Both ways go in steps that commit on their own, and a later pass goes on from the step where one stopped, also after a switch halfway.
+  After 5 s on one project a pass looks after the others, in both directions.
+  Do not let it stop for the build of a graph: until that build ended, a half-moved private project would keep its key in names, and the moved vectors of a half-moved public one would stay out of reach.
+  A walk through a project's vectors passes over those that a writer holds, and the next walk takes them.
+  A walk that moved nothing ends the project's turn if more vectors are left than the last step may take: any at all on the way out, and more than a batch on the way back, where the attach takes the rest.
+  A later pass goes on.
+  Without that rule the walks would follow each other for as long as the writer holds the vectors, and the pass would not end.
+  During a move out, a read of `meaning_vectors` finds only the vectors that have moved; during a move back, it finds only those that have not, until the partition is attached with all of them.
+
+- Each step that makes a name with the project's key holds the project's owner lock (`LockOwner`) from its question whether the project is hidden to its commit, because a switch takes that lock too: once `MeaningVectorNamesHoldKey` answers no for a private project, no later step may make one.
+  A move back takes the lock on the default partition only for its last few vectors and the attach, which reads the default partition once.
+  A step that needs an exclusive lock on the partition or the default partition first locks both `in share update exclusive mode`, before any advisory lock and with a `lock_timeout` above `deadlock_timeout`, so that PostgreSQL cancels a routine autovacuum there.
+  Only then does it take its advisory locks and ask for the exclusive lock within 500 ms.
+  Keep that order, although advisory locks come first elsewhere: every write of the project waits for its owner lock, and none waits for a lock in that mode, which conflicts with a vacuum and with no write.
+  The two steps that make a name, the one that makes the table and the attach, take the project's owner lock among them; the detach and the drop of the graphs take none.
+  Under that lock the attach moves at most one batch, and with more left it goes back to the batches.
+  It counts what is left between that first lock and the owner lock, so that a large project gets its table without waiting and no writer waits for the count.
+  Do not count earlier: the count's own lock on the default partition stays until the step commits, and the step would then wait for another server's attach while that one waits for it.
+  The statement that moves them counts again under the lock, and moves none if more than a batch is left, because a writer can have committed vectors during the wait.
+  Look for the project's vectors in the order of the primary key: the table's statistics are from before the batches, so without `order by` the planner can read the vectors of every other project in the default partition before it finds the few that are left, while the project's writers wait.
+  The drop of an emptied partition has the longer limit itself instead, because autovacuum cleans the partition's TOAST table on its own, `lock table` cannot reach that table, and nobody else waits for a detached one.
+  An autovacuum against wraparound is not cancelled, nor is the build of a graph: the step gives up, and a later pass goes on from there.
+  So the key of a project made private while its graph is built stands in names until that build ends.
+  While a release rolls out, a server of a release without this rule can make the partition again; the next pass of a newer server takes it away.
+
+- While a vector stands in a detached partition, the triggers that delete or clear its copy, and the repair of its owner, do not reach it.
+  So each move compares the vectors with their sources and queues an owner repair where the source or the owner's place in the project is gone.
+  On the way out a batch does so for the vectors that it moves, and on the way back the comparison follows the attach.
+  A batch out also leaves out a vector whose source is gone or has no vector, because no writer can change that while the batch holds the owner's key.
+  Let it leave out a vector for no other reason: a move of an issue to another project and the deletion of a comment take no owner key, so the batch moves those vectors and queues the repair of their owner.
+  It first tries the owners' keys, exclusively, and compares in a later statement, because a statement that did both would compare with a snapshot from before the keys.
+  On the way out the vectors of an owner whose key a writer holds stay for the next walk: the batch would wait for the copy that the writer has written, while the writer can wait for the key of another owner that the batch holds.
+  Every writer of a source takes the owner's key first, and a batch of the owner repair tries it too, so a batch out and a repair leave each other's owner for a later turn.
+  On the way back the batches take no owner key and pass over only the rows that another transaction has locked; a repair that waits for such a batch gives way after 100 ms and tries again.
+  After the attach nothing moves any more, so the comparison queues each owner whose key it does not get.
+  Do not queue every owner that moves: the repair job takes `MeaningVectorOwnerRepairBatch` owners a minute, oldest first, so a large project would hold up the repairs of all others.
+  The table `<partition>_unchecked` keeps the place of the comparison on the way back, from the attach to its end, so a stop does not lose it.
+  The last step of an attach queues each owner that it moves under its lock, because a delete planned before the attach can miss the moved copy; those are at most the few vectors that were left.
 
 - Postgres ends a session of Dispatch that sits idle in a transaction for 15 seconds (`internal/dispatch/store/idle_transaction.go`), so a process that freezes or loses its link lets go of its locks.
   A transaction that waits for longer work outside Postgres first gives that work a limit of its own, and lets its session sit idle for 15 seconds more than that limit: its lock never goes free while the work that it protects still runs.
