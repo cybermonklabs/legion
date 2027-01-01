@@ -216,11 +216,15 @@ function useDocumentAtBlock({
   const [sectionBar, setSectionBar] = useState<SectionBar | undefined>(undefined);
   const [sectionBlockId, setSectionBlockId] = useState<string | undefined>(undefined);
   const [blockFound, setBlockFound] = useState<boolean | undefined>(undefined);
-  const placement = useRef<{ hold: SectionHold; item: string } | undefined>(undefined);
+  const placement = useRef<
+    { hold: SectionHold; item: string; openAt: "section" | "start" } | undefined
+  >(undefined);
   const settled = useSettledOnDocument(artifactId);
 
-  // `item` is the trigger: another item opens at the start of the column, which keeps its scroller, and the effect reads nothing of the item
+  const columnOpened = useRef<{ item: string; openAt: "section" | "start" } | undefined>(undefined);
   useLayoutEffect(() => {
+    if (columnOpened.current?.item === item && columnOpened.current.openAt === openAt) return;
+    columnOpened.current = { item, openAt };
     const column = scroller.current;
     if (openAt === "start" && column !== null && column.scrollTop !== 0) putTheBoxAt(column, 0);
   }, [item, openAt]);
@@ -254,9 +258,21 @@ function useDocumentAtBlock({
     failedUnread(textQuery) ||
     (refused && textQuery.isError);
   const showsDocument = !failed && artifact !== undefined;
-  useEffect(() => {
-    if (refused && !textQuery.isError) setUnavailable(undefined);
-  }, [refused, textQuery.isError]);
+  if (refused && !textQuery.isError) setUnavailable(undefined);
+  const placing = { blockId, item, markId, openAt, showsDocument };
+  const [placedFor, setPlacedFor] = useState(placing);
+  if (
+    placedFor.blockId !== blockId ||
+    placedFor.item !== item ||
+    placedFor.markId !== markId ||
+    placedFor.openAt !== openAt ||
+    placedFor.showsDocument !== showsDocument
+  ) {
+    setPlacedFor(placing);
+    setSectionBar(undefined);
+    setSectionBlockId(undefined);
+    setBlockFound(undefined);
+  }
   useTextAgainOnFocus({
     artifact,
     artifactId,
@@ -265,9 +281,6 @@ function useDocumentAtBlock({
   });
 
   useEffect(() => {
-    setSectionBar(undefined);
-    setSectionBlockId(undefined);
-    setBlockFound(undefined);
     const column = scroller.current;
     const drawn = content.current;
     if (column === null || drawn === null || !showsDocument) {
@@ -275,7 +288,7 @@ function useDocumentAtBlock({
     }
     if (placement.current?.item !== item) {
       placement.current?.hold.release();
-      placement.current = { hold: holdSection(column), item };
+      placement.current = { hold: holdSection(column), item, openAt };
     }
     const place = () => {
       const hold = placement.current?.hold;
@@ -325,11 +338,13 @@ function useDocumentAtBlock({
     };
   }, [blockId, item, markId, openAt, showsDocument]);
 
-  // `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs and the setter of `busy`.
   useEffect(() => {
     return () => {
-      placement.current?.hold.release();
-      placement.current = undefined;
+      const held = placement.current;
+      if (held?.item === item && held.openAt === openAt) {
+        held.hold.release();
+        placement.current = undefined;
+      }
       cancelBlockScroll();
       setBusy(undefined);
     };

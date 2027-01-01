@@ -100,6 +100,29 @@ test("a change of subject ends the hold, and a later move holds the new subject'
   }
 });
 
+test("a subject changed away and back drops the hold it had, and a move holds what the subject shows now", () => {
+  jest.useFakeTimers();
+  const view = render(<Harness data="first" of="inbox" />);
+
+  try {
+    const root = screen.getByTestId("motion-root");
+    // user-event has no bare pointermove: hover sends a fixed mouse sequence, not the one move this hold arms on.
+    fireEvent.pointerMove(root);
+    view.rerender(<Harness data="second" of="inbox" />);
+    expect(shown()).toBe("first");
+    view.rerender(<Harness data="third" of="done" />);
+    view.rerender(<Harness data="fourth" of="inbox" />);
+    expect(shown()).toBe("fourth");
+
+    // user-event has no bare pointermove: a move over the subject's rows arms a hold of what it shows now.
+    fireEvent.pointerMove(root);
+    view.rerender(<Harness data="fifth" of="inbox" />);
+    expect(shown()).toBe("fourth");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a later pointer move re-arms the hold", () => {
   jest.useFakeTimers();
   const view = render(<Harness data="first" />);
