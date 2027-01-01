@@ -157,8 +157,12 @@ func TestMeasureInsertBySize(t *testing.T) {
 	t.Logf("MEASURE rows per table:\n%s", store.Query(t, telemetrytest.Admin, "SELECT table, sum(rows) FROM system.parts WHERE active AND database = 'events' GROUP BY table HAVING sum(rows) > 1000 ORDER BY 2 DESC"))
 }
 
-func TestMeasureDrain(t *testing.T) {
-	const backlog, rate, steady = 10000, 63, 60 * time.Second
+func TestMeasureDrain(t *testing.T) { measureDrain(t, 10000, "0", "0") }
+
+func TestMeasureDrainSlow(t *testing.T) { measureDrain(t, 5000, "0.25", "0.0022") }
+
+func measureDrain(t *testing.T, backlog int, insertSeconds, rowSeconds string) {
+	const rate, steady = 63, 60 * time.Second
 	type arm struct {
 		name     string
 		batching map[string]any
@@ -169,9 +173,6 @@ func TestMeasureDrain(t *testing.T) {
 		{"500/5s", map[string]any{"count": 500, "period": "5s"}},
 		{"500/10s", map[string]any{"count": 500, "period": "10s"}},
 	}
-	if only := os.Getenv("MEASURE_ARM"); only != "" {
-		arms = slices.DeleteFunc(arms, func(a arm) bool { return a.name != only })
-	}
 	store := migratedStore(t)
 	mix := loadMix(t)
 	conn := testnats.Connect(t, store.NATSURL)
@@ -180,8 +181,8 @@ func TestMeasureDrain(t *testing.T) {
 	admin := store.Client(telemetrytest.Admin)
 	for _, statement := range []string{
 		"CREATE TABLE control.slow (a UInt8) ENGINE = Null",
-		"CREATE MATERIALIZED VIEW control.slow_mv TO control.slow DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT sleepEachRow(" + measureEnv("MEASURE_ROW_SECONDS", "0") + ") AS a FROM events.bus",
-		"CREATE MATERIALIZED VIEW control.slow_insert_mv TO control.slow DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT sleep(" + measureEnv("MEASURE_INSERT_SECONDS", "0") + ") AS a FROM events.bus",
+		"CREATE MATERIALIZED VIEW control.slow_mv TO control.slow DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT sleepEachRow(" + rowSeconds + ") AS a FROM events.bus",
+		"CREATE MATERIALIZED VIEW control.slow_insert_mv TO control.slow DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT sleep(" + insertSeconds + ") AS a FROM events.bus",
 	} {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -273,11 +274,4 @@ func TestMeasureDrain(t *testing.T) {
 			t.Logf("dropped %d acks", n)
 		}
 	}
-}
-
-func measureEnv(name, fallback string) string {
-	if value := os.Getenv(name); value != "" {
-		return value
-	}
-	return fallback
 }

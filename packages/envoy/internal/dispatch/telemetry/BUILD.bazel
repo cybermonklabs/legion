@@ -42,14 +42,23 @@ go_library(
 
 # keep
 CONTAINER_PARTS = {
+    "telemetry_containers_acceptance_edges_test": [
+        "TestAStackedPrerequisiteIsABlockedByEdge",
+    ],
     "telemetry_containers_measure_size_test": [
         "TestMeasureInsertBySize",
     ],
     "telemetry_containers_measure_drain_test": [
         "TestMeasureDrain",
     ],
-    "telemetry_containers_acceptance_edges_test": [
-        "TestAStackedPrerequisiteIsABlockedByEdge",
+    "telemetry_containers_measure_drain_slow_test": [
+        "TestMeasureDrainSlow",
+    ],
+    "telemetry_containers_measure_memory_test": [
+        "TestMeasureMemory",
+    ],
+    "telemetry_containers_measure_repeat_test": [
+        "TestMeasureRepeat",
     ],
     "telemetry_containers_acceptance_public_test": [
         "TestLegionReaderReadsTheResultsDeploysAndEdgesOfAPublicProjectAlone",
@@ -523,7 +532,10 @@ CONTAINER_PARTS = {
 # keep
 _PART_BUDGETS = {
     "telemetry_containers_measure_size_test": ("large", 840),
+    "telemetry_containers_measure_memory_test": ("large", 840),
+    "telemetry_containers_measure_repeat_test": ("large", 840),
     "telemetry_containers_measure_drain_test": ("enormous", 3500),
+    "telemetry_containers_measure_drain_slow_test": ("enormous", 3500),
     "telemetry_containers_1_test": ("small", 60),
     "telemetry_containers_2_test": ("small", 60),
     "telemetry_containers_2_lost_key_test": ("small", 60),
@@ -670,7 +682,10 @@ _TIMELINE_HELD_CLICKHOUSE = ("clickhouse_volume_timeline_held", 2500)
 
 _CLICKHOUSE_SERVICE = {
     "telemetry_containers_measure_size_test": _EXPANDED_MIGRATED_CLICKHOUSE,
+    "telemetry_containers_measure_memory_test": _EXPANDED_MIGRATED_CLICKHOUSE,
+    "telemetry_containers_measure_repeat_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_measure_drain_test": _EXPANDED_MIGRATED_CLICKHOUSE,
+    "telemetry_containers_measure_drain_slow_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_10_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_11_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_13_test": _MIGRATED_CLICKHOUSE,
@@ -869,6 +884,7 @@ go_test(
         "one_snapshot_test.go",
         "prerequisite_edges_test.go",
         "reader_batch_measure_test.go",
+        "reader_repeat_measure_test.go",
         "project_deploys_test.go",
         "project_window_reads_test.go",
         "projection_by_kind_time_test.go",
@@ -959,7 +975,10 @@ _PART_CASE_CAPS = {
     for part in [
         "3",
         "measure_size",
+        "measure_memory",
+        "measure_repeat",
         "measure_drain",
+        "measure_drain_slow",
         "5",
         "7",
         "49",
@@ -982,8 +1001,11 @@ _ONE_RECORD_AND_REFUSED_CASES = _ONE_RECORD_CASES + glob(["testdata/refused-mess
 _GITHUB_USE_HAND_COUNT = ["testdata/github-use/fixture.json"] + glob(["testdata/github-use/hand-count/*.tsv"])
 
 _PART_FIXTURES = {
-    "telemetry_containers_measure_size_test": _ONE_RECORD_CASES,
+    "telemetry_containers_measure_size_test": _ONE_RECORD_AND_REFUSED_CASES,
+    "telemetry_containers_measure_memory_test": _ONE_RECORD_AND_REFUSED_CASES,
+    "telemetry_containers_measure_repeat_test": _ONE_RECORD_AND_REFUSED_CASES,
     "telemetry_containers_measure_drain_test": _ONE_RECORD_CASES,
+    "telemetry_containers_measure_drain_slow_test": _ONE_RECORD_CASES,
     "telemetry_containers_2_test": _DAEMON_STATE_CASE + glob(["testdata/one-record/ci-job/**"]),
     "telemetry_containers_3_test": _GITHUB_USE_HAND_COUNT,
     "telemetry_containers_6_test": _GITHUB_RATE_CASE,
