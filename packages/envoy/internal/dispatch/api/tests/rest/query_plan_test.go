@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -146,20 +147,19 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 	}
 }
 
-// TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone: a rule beside the test of a person's marks has Postgres expect one
-// reply there, and compare each reply with every mark.
+// TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone: the rules are asked once for each set of parties among the unread
+// replies. Beside the read of a reply, they are asked once for each reply.
 func TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone(t *testing.T) {
 	t.Parallel()
 	_, database := testserver.NewTestHandlerWithStore(t)
-	args := append(core.UnreadDirectRepliesArgsForTest("alice", nil), access.VisibilityArgument(model.Viewer{Sees: []string{"SEEN"}}))
-	nodes := explaintest.Nodes(t, apitest.PlanWithoutSeqScans(t, database,
-		"with recursive"+core.UnreadDirectRepliesCTEOfForTest("$4")+" select count(*) from unread_direct_replies", args...))
+	nodes := explaintest.Nodes(t, apitest.PlanWithoutSeqScans(t, database, apiMoveInbox.MarkedAgentStatesForTest,
+		"alice", "alice", nil, nil, 0, access.VisibilityArgument(model.Viewer{Sees: []string{"SEEN"}})))
 	readsParties := func(node explaintest.Node) bool {
 		return node.Relation == "comments" && strings.HasPrefix(node.Alias, "direct_post")
 	}
 	marks, rules := -1, 0
 	for at, node := range nodes {
-		if node.SubplanName == "CTE every_unread_direct_reply" {
+		if node.SubplanName == "CTE unread_reply" {
 			marks = at
 		}
 		if readsParties(node) {

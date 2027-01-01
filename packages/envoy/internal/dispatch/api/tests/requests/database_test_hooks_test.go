@@ -384,7 +384,7 @@ func TestForgetDropsACommentListBegunBeforeIt(t *testing.T) {
 	}
 	forgot := false
 	gate.Arm(func(query pgx.TraceQueryStartData) bool {
-		return strings.Contains(query.SQL, "from comments\n") && strings.Contains(query.SQL, "anchor->>'artifact_id' = $2") &&
+		return strings.Contains(query.SQL, "from comments\n") && strings.Contains(query.SQL, "where issue_key = $1\n") &&
 			len(query.Args) > 0 && query.Args[0] == any(key)
 	}, func(ctx context.Context, _ *pgx.Conn) {
 		if status, body := core.ServerRunTestHookForTest(served.Server, ctx, core.TestHookCall{Hook: core.HookForgetDatabase}); status != http.StatusOK {
