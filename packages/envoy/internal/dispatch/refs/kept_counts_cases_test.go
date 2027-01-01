@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -770,7 +771,7 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 	}{
 		{"a refs and a graph_tuples row of each kind, written and deleted", func(w *keptWorld) {
 			a := w.ids.ask
-			tupleKinds := slices.Concat(counted, AskBacklinkExclusions, []string{TupleInDocument})
+			tupleKinds := slices.Concat(counted, AskBacklinkExclusions, []string{graphstore.TupleInDocument})
 			for _, kind := range tupleKinds {
 				w.carried("k-"+kind, "paragraph", kind, "ask", a)
 			}

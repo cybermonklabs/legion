@@ -1682,11 +1682,10 @@ func TestAStopThatWasSentIsNotSentAgain(t *testing.T) {
 	for _, form := range []struct {
 		name, version string
 		headers       map[string]string
-		keepsPoint    int64
 	}{
-		{"without a key", "v1", nil, 0},
-		{"with a key", "v2", map[string]string{contracts.IdempotencyKeyHeader: "stop"}, 0},
-		{"under an invocation", "v2", stopUnderAnInvocation, 1},
+		{"without a key", "v1", nil},
+		{"with a key", "v2", map[string]string{contracts.IdempotencyKeyHeader: "stop"}},
+		{"under an invocation", "v2", stopUnderAnInvocation},
 	} {
 		for _, record := range []struct {
 			name                             string
@@ -1735,20 +1734,15 @@ func TestAStopThatWasSentIsNotSentAgain(t *testing.T) {
 				if form.headers == nil {
 					return
 				}
-				refused := record.status != http.StatusOK
-				keeps, sent := int64(0), []string{"turn"}
-				if refused {
-					keeps, sent = form.keepsPoint, []string{"turn", "turn"}
-				}
-				if kept := apitest.CountRows(t, database, `select count(*) from request_keys where recovery ? 'outside'`); kept != keeps {
-					t.Errorf("%d keys keep the point outside the database, want %d", kept, keeps)
+				if kept := apitest.CountRows(t, database, `select count(*) from request_keys where recovery ? 'withdrawn' and not recovery ? 'outside'`); kept != 1 {
+					t.Errorf("%d keys keep what the stop withdrew, want 1", kept)
 				}
 				repeat := stopWith(t, handler, form.version, form.headers)
-				if repeat.Code != http.StatusOK || apitest.Replayed(repeat) == refused {
-					t.Errorf("the repeat answered %d %s, replayed %t, want 200, replayed %t", repeat.Code, repeat.Body.String(), apitest.Replayed(repeat), !refused)
+				if repeat.Code != http.StatusOK || !apitest.Replayed(repeat) {
+					t.Errorf("the repeat answered %d %s, replayed %t, want 200, replayed", repeat.Code, repeat.Body.String(), apitest.Replayed(repeat))
 				}
-				if again := stream.Interrupts(apitest.InterruptTestSession); !slices.Equal(again, sent) {
-					t.Errorf("after the repeat the session was asked to stop %v, want %v", again, sent)
+				if sent := stream.Interrupts(apitest.InterruptTestSession); !slices.Equal(sent, []string{"turn"}) {
+					t.Errorf("after the repeat the session was asked to stop %v, want once", sent)
 				}
 				requireRecorded("after the repeat", 1)
 			})

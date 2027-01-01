@@ -38,16 +38,19 @@ type firstCommitDifference struct {
 const (
 	relatedSearchRefresh = "The search starts the refresh of the project's search term statistics, which runs on the server's lifetime and is no write of the request."
 	failedSyncRecord     = "The first write is the record that the sync failed, since the tour's GitHub lists no tree. The sync is started work, so no second attempt runs and the handler's own answer stands."
+	refusedSyncWrite     = "The first write stores what the sync read of GitHub. The sync is started work, so no second attempt runs and the handler's own answer stands."
 )
 
 var (
 	refreshesSearchTerms = firstCommitDifference{Tables: []string{"search_term_queue", "search_term_stats", "search_term_totals"}, Reason: relatedSearchRefresh}
 	recordsAFailedSync   = firstCommitDifference{Status: http.StatusInternalServerError, Reason: failedSyncRecord}
+	storesASyncedTree    = firstCommitDifference{Status: http.StatusInternalServerError, Reason: refusedSyncWrite}
 )
 
 var firstCommitDifferences = map[string]firstCommitDifference{
 	"POST /api/v2/projects/{key}/architecture-syncs":                                   recordsAFailedSync,
 	"POST /api/v2/projects/{key}/architecture-syncs: every source":                     recordsAFailedSync,
+	"POST /api/v2/projects/{key}/architecture-syncs: one source that GitHub grants":    storesASyncedTree,
 	"POST /api/v1/projects/{key}/architecture-source/sync":                             recordsAFailedSync,
 	"POST /api/v1/projects/{key}/architecture-sources/sync":                            recordsAFailedSync,
 	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync":             recordsAFailedSync,
@@ -413,7 +416,7 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 	return writes
 }
 
-const firstV1CommitParts = 3
+const firstV1CommitParts = 6
 
 func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused1(t *testing.T) {
 	requireFirstV1CommitsRefused(t, 0)
@@ -425,6 +428,18 @@ func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused2(t *testing.T) {
 
 func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused3(t *testing.T) {
 	requireFirstV1CommitsRefused(t, 2)
+}
+
+func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused4(t *testing.T) {
+	requireFirstV1CommitsRefused(t, 3)
+}
+
+func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused5(t *testing.T) {
+	requireFirstV1CommitsRefused(t, 4)
+}
+
+func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused6(t *testing.T) {
+	requireFirstV1CommitsRefused(t, 5)
 }
 
 func requireFirstV1CommitsRefused(t *testing.T, part int) {
