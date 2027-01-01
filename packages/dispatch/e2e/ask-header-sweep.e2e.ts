@@ -11,11 +11,7 @@ import {
   type Page,
   test,
 } from "@playwright/test";
-import {
-  DEFAULT_MARGIN_WIDTH,
-  MARGIN_WIDTH_STEP,
-  MIN_MARGIN_WIDTH,
-} from "../web/src/features/margin/margin-width";
+import { DEFAULT_MARGIN_WIDTH, MIN_MARGIN_WIDTH } from "../web/src/features/margin/margin-width";
 import {
   answerAsk,
   createAsk,
@@ -62,6 +58,7 @@ import { asUser } from "./users";
 
 test.beforeEach(resetToPlanner);
 
+const ARROW_STEP = 24;
 const NARROW_WIDTHS = [NARROWEST] as const;
 
 async function holdsNarrow(headers: readonly Sweep[]): Promise<void> {
@@ -491,13 +488,13 @@ test("narrowing the review margin to its minimum and widening it keeps the heade
     let width = DEFAULT_MARGIN_WIDTH;
     for (const [column, key] of [
       [MIN_MARGIN_WIDTH, "ArrowRight"],
-      [MIN_MARGIN_WIDTH + 14 * MARGIN_WIDTH_STEP, "ArrowLeft"],
+      [MIN_MARGIN_WIDTH + 14 * ARROW_STEP, "ArrowLeft"],
     ] as const) {
       while (width !== column) {
         width =
           key === "ArrowRight"
-            ? Math.max(width - MARGIN_WIDTH_STEP, column)
-            : Math.min(width + MARGIN_WIDTH_STEP, column);
+            ? Math.max(width - ARROW_STEP, column)
+            : Math.min(width + ARROW_STEP, column);
         await handle.press(key);
         await expect(handle).toHaveAttribute("aria-valuenow", String(width));
       }
@@ -1045,7 +1042,7 @@ test("the narrowest review margin fits the German time label and keeps the copy 
     const header = marginCard(page, agent.id).locator("[data-ask-header]").first();
     await expect(header.locator("[data-ask-card-asked] time")).toContainText("vor 23 Std.");
     for (let width = DEFAULT_MARGIN_WIDTH; width > MIN_MARGIN_WIDTH; ) {
-      width = Math.max(width - MARGIN_WIDTH_STEP, MIN_MARGIN_WIDTH);
+      width = Math.max(width - ARROW_STEP, MIN_MARGIN_WIDTH);
       await handle.press("ArrowRight");
       await expect(handle).toHaveAttribute("aria-valuenow", String(width));
     }
