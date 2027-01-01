@@ -800,6 +800,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Cursors and presence use only the room bus while it is connected, except when answering another process's marked outage.
   A disconnected process sends awareness only on Postgres with the outage mark, through the shared pool.
+  A planned renewal of its NATS login is no outage for its first 500 ms: the process holds its awareness until it is connected again, because each renewal would otherwise have every other process answer on Postgres for 25 seconds.
   A connected process that hears the mark sends the states and awareness queries of every room on both paths, without the mark, for 25 seconds after the last marked message, so its replies do not extend the outage.
   A disconnected process renews the mark for each open room every 15 seconds, asking available rooms before retrying rooms whose state is locked.
   Each process sends its Postgres awareness one message at a time, so it takes at most one shared-pool connection for that work.

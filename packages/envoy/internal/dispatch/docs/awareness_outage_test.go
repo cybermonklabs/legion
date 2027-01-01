@@ -16,6 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -117,13 +119,13 @@ func requireAwarenessQueries(t *testing.T, payloads <-chan string, pair processP
 	}
 }
 
-func newCutProcessPair(t *testing.T, serviceClock clock.Clock) (pair processPair, busOfA *testnats.Proxy) {
+func newCutProcessPair(t *testing.T, serviceClock clock.Clock, optionsOfA ...envoybustest.ConnectOption) (pair processPair, busOfA *testnats.Proxy) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	busServer, url := testnats.Start(t)
 	busOfA = testnats.StartProxy(t, url)
-	roomsA, roomsB := newBusRooms(t, busOfA.URL(), "process-a"), newBusRooms(t, url, "process-b")
+	roomsA, roomsB := newBusRooms(t, busOfA.URL(), "process-a", optionsOfA...), newBusRooms(t, url, "process-b")
 	taskA := newBusServiceOnClock(t, database, roomsA, serviceClock)
 	taskB := newBusServiceOnClock(t, storetest.SecondProcess(t, database), roomsB, serviceClock)
 	pair = processPair{
@@ -252,10 +254,13 @@ type switchedTransport struct {
 	watching chan struct{}
 }
 
-func (s *switchedTransport) Connected() bool {
+func (s *switchedTransport) Connection() envoybus.RoomConnection {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.up
+	if s.up {
+		return envoybus.RoomConnected
+	}
+	return envoybus.RoomCut
 }
 
 func (s *switchedTransport) ConnectionChanged() <-chan struct{} {
@@ -285,7 +290,7 @@ type outageRelayHost struct {
 
 const outageRoom = "00000000-0000-0000-0000-000000000008"
 
-func (h *outageRelayHost) roomBusDown() bool { return !h.Connected() }
+func (h *outageRelayHost) roomBusDown() bool { return h.Connection() == envoybus.RoomCut }
 
 func (h *outageRelayHost) roomNames() []string { return []string{outageRoom} }
 

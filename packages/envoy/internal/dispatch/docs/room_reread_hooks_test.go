@@ -18,6 +18,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
@@ -88,7 +89,7 @@ func TestALostSignalIsReread(t *testing.T) {
 			return other.Probe(testwait.Context(t), rig.taskA.processID) == nil
 		})
 		busServer.Stop(t)
-		testwait.Eventually(t, "task A to lose its room bus", func() bool { return !rooms.Connected() })
+		testwait.Eventually(t, "task A to lose its room bus", func() bool { return rooms.Connection() == envoybus.RoomCut })
 
 		watched, _ := rig.lose(t, change)
 		rig.switchRereadOn(t)

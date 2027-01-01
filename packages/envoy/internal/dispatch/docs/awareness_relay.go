@@ -18,6 +18,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
@@ -111,6 +112,7 @@ type awarenessHost interface {
 	notifyPostgresAwareness(ctx context.Context, payload string) error
 	dropRoomSync(channel string, count int)
 	roomBusDown() bool
+	awaitRoomBusRenewal(ctx context.Context)
 	roomNames() []string
 	relayClock() clock.Clock
 	relaySender() string
@@ -306,12 +308,13 @@ func (r *awarenessRelay) nextBatch(room string) map[uint64]awarenessEntry {
 }
 
 func (r *awarenessRelay) send(room string, batch map[uint64]awarenessEntry) {
+	ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
+	defer cancel()
+	r.host.awaitRoomBusRenewal(ctx)
 	payloads := r.awarenessNotifications(room, batch)
 	if len(payloads) == 0 {
 		return
 	}
-	ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
-	defer cancel()
 	if err := r.deliver(ctx, room, payloads...); err != nil {
 		r.host.log().Warn("dispatch: relay a document room's awareness to the other processes", "room", room, "error", err)
 	}
@@ -509,13 +512,14 @@ func (r *awarenessRelay) query(room string) {
 }
 
 func (r *awarenessRelay) ask(room string) {
+	ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
+	defer cancel()
+	r.host.awaitRoomBusRenewal(ctx)
 	payload, err := json.Marshal(awarenessMessage{Sender: r.host.relaySender(), Room: room, Query: true, Outage: r.host.roomBusDown()})
 	if err != nil {
 		r.host.log().Error("dispatch: encode a document room's awareness query", "room", room, "error", err)
 		return
 	}
-	ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
-	defer cancel()
 	if err := r.deliver(ctx, room, string(payload)); err != nil {
 		r.host.log().Warn("dispatch: ask the other processes for a document room's awareness", "room", room, "error", err)
 	}
@@ -555,6 +559,9 @@ func (r *awarenessRelay) askFreeRooms(rooms []string) (busy []string) {
 			busy = append(busy, room)
 		case connected:
 			r.ask(room)
+			if !r.host.roomBusDown() {
+				r.answer(room)
+			}
 		}
 	}
 	return busy
@@ -987,8 +994,10 @@ func (s *Service) roomBusConnectionChanged() {
 }
 
 func (s *Service) roomBusDown() bool {
-	return !s.roomBus.Connected()
+	return s.roomBus.Connection() == envoybus.RoomCut
 }
+
+func (s *Service) awaitRoomBusRenewal(ctx context.Context) { s.roomBus.AwaitRenewal(ctx) }
 
 func (s *Service) roomNames() []string {
 	var rooms []string
