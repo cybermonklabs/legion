@@ -769,10 +769,13 @@ func runtimeRecovery(t *testing.T) {
 func runtimeRecoveryCase(t *testing.T, name string) {
 	h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: name, Cancel: name == "cancel", FailFast: name == "fail-fast", Scratch: name == "scratch", ReRun: name == "fail-fast", WholeGroup: true})
 	if name == "scratch" {
-		s := h.awaitStaging("scratch run to be rejected through the start grace", func(s mergebot.Staging) bool {
+		// The scratch run's ci-ok still runs at the staging commit, so the push waits the start grace
+		// and both waits for a check (DISPATCH_MERGE_BOT_CHECK_WAIT), and then has no result, naming
+		// ci-ok. A bot that took the scratch run as its push's run would wait for that run instead.
+		s := h.awaitStaging("the push whose run never came to end with no result after the grace and both waits", func(s mergebot.Staging) bool {
 			return len(s.Pushes) >= 2 || !s.EndedAt.IsZero()
 		})
-		h.assert("outside-ref-is-not-admitted", "c-recovery", []string{"admit-scratch"}, len(s.Pushes) >= 2 && s.Pushes[1].Reason == mergebot.PushOutsideCancel && s.Cancels["start"] >= 1 && s.Verdict == "", s)
+		h.assert("outside-ref-is-not-admitted", "c-recovery", []string{"admit-scratch"}, len(s.Pushes) >= 2 && s.Pushes[0].Run == 0 && s.Pushes[1].Reason == mergebot.PushOutsideCancel && s.Cancels[mergebot.CIOKCheck] >= 1 && s.Verdict == "", s)
 		return
 	}
 	s := h.awaitStaging("third cancellation or a fourth push", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() || len(s.Pushes) > 3 })

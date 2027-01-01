@@ -27,6 +27,24 @@ type setupEvidenceReads struct {
 	evidence mergebotgithub.Reads
 	active   int64
 	jobReads *atomic.Int64
+	// shown is the run whose checks ChecksAt last answered, and shownAt when they first showed: the
+	// checks at the commit are the active run's, completed once the test makes that run active, so
+	// a later push sent before then does not take them (readStagingChecks).
+	shown   int64
+	shownAt time.Time
+}
+
+func (g *setupEvidenceReads) ChecksAt(ctx context.Context, repo, sha string, names []string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus, error) {
+	checks, statuses, err := g.StagingReads.ChecksAt(ctx, repo, sha, names)
+	if g.shown != g.active {
+		g.shown, g.shownAt = g.active, time.Now()
+	}
+	for i := range checks {
+		if checks[i].Status == "completed" {
+			checks[i].CompletedAt = g.shownAt
+		}
+	}
+	return checks, statuses, err
 }
 
 func (g *setupEvidenceReads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {

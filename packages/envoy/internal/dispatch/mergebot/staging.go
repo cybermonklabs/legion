@@ -509,6 +509,11 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		return checks.LostWork()
 	}
 	lostWork := func(works ...string) (bool, error) {
+		if storedTimeout {
+			// A stored timeout is the run's result, and the store takes no lost work for the push:
+			// a verdict the bot cannot reach falls to the stall bound (StagingStallAfter).
+			return false, fmt.Errorf("the push's run ended at a job's time limit, and its verdict cannot be reached: %s", strings.Join(works, ", "))
+		}
 		return b.cancelStaging(ctx, s, push, works, []int{}, PushOutsideCancel)
 	}
 	// ended is whether the push's wait has ended: both waits (checkWaits) after its run's
@@ -716,6 +721,10 @@ func (b *Bot) judgeStagingChecksRun(ctx context.Context, s Staging, push Staging
 		}
 		// The listed check still runs, or never started, after both of the deployment's waits from
 		// the run's completion (CheckWait): the run has no result, and the bot tests the commit again.
+		// A stored timeout is a result, which the store keeps: such a push falls to the stall bound.
+		if storedTimeout {
+			return false, fmt.Errorf("the push's run ended at a job's time limit, and %s has not ended", checks.Waiting)
+		}
 		return b.cancelStaging(ctx, s, push, []string{checks.Waiting}, nil, PushOutsideCancel)
 	}
 	if state == RunIncomplete {
@@ -755,7 +764,8 @@ func (b *Bot) judgeStagingChecksRun(ctx context.Context, s Staging, push Staging
 				}
 			}
 		}
-		if i := slices.IndexFunc(evidence, func(run GroupRun) bool { return noResultRun(run.Conclusion) }); i >= 0 {
+		// A run that a stored timeout ended is the failure the timeout made, not a run with no result.
+		if i := slices.IndexFunc(evidence, func(run GroupRun) bool { return noResultRun(run.Conclusion) }); i >= 0 && !storedTimeout {
 			return b.cancelStaging(ctx, s, push, []string{"workflow (" + evidence[i].Conclusion + ")"}, []int{}, PushOutsideCancel)
 		}
 		for i := range evidence {

@@ -687,6 +687,10 @@ func (h *mergeBotRuntime) startServer() {
 	if h.scenario.CreateStaged {
 		env["DISPATCH_TEST_CREATE_STAGED"] = "1"
 	}
+	if h.scenario.Scratch {
+		// The scratch case waits the start grace and both waits for a check that still runs.
+		env["DISPATCH_MERGE_BOT_CHECK_WAIT"] = "2s"
+	}
 	if !h.scenario.BuildService {
 		// pr-title, which the rules require, runs on pull requests alone, never on a test branch:
 		// the deployment's own list names the check the test branch's CI posts (spec R21).

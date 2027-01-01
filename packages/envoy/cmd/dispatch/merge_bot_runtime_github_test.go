@@ -324,8 +324,9 @@ func (h *mergeBotRuntime) startPushRuns() {
 		}
 		if h.scenario.Scratch {
 			// A run of the staging commit on another ref, which still runs: the bot does not take
-			// it as its push's run, and its checks at the commit, still running, decide nothing.
-			// (A run there whose listed checks all passed passes the staging, spec R21.)
+			// it as its push's run. Its listed check at the commit still runs, so the push waits
+			// for it past the start grace, and then has no result. (A run there whose listed checks
+			// all passed passes the staging, spec R21.)
 			run.Branch, run.Status, run.Conclusion = "scratch/x", "in_progress", ""
 		}
 		h.runs[run.ID] = run

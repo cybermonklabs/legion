@@ -438,7 +438,9 @@ completion, or from 10 minutes after the send where the bot cannot see the push'
 run still runs, up to **6 hours** after the send. A job that timed out does not fail a listed check
 that still runs. After the same waits, checks, jobs or failure evidence that the bot still cannot
 read, and a list it cannot derive, also give no result. Then the bot tests the same commit again,
-at most twice. For each failed check, the bot reads the failed-test file of the Actions run and
+at most twice. A run that ended at a job's time limit once the listed checks ended keeps that end
+as its result: where its verdict still cannot be read, the group stalls after 30 minutes from the
+completion. For each failed check, the bot reads the failed-test file of the Actions run and
 attempt that made it. With no matching run after **10 database-time minutes** from the send, and
 no listed check running, the reader takes the `start` restart below; a completed run that leaves
 the listing is judged by its checks. Before accepting a verdict, it records the run's completion
