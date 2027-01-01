@@ -260,6 +260,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockSearchIndexBuild()
 	case &IndexRetirement:
 		return LockIndexRetirement()
+	case &OwedIndexBuild:
+		return LockOwedIndexBuild()
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)
@@ -336,6 +338,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockHNSWFreezeWork(mode)
 	case &ClickHouseMigration:
 		return LockClickHouseMigration()
+	case &MigrationRun:
+		return LockMigrationRun()
 	case &DeferredIndexBuild:
 		return LockDeferredIndexBuild()
 	case &BacklinkCountsExpansion:
@@ -349,8 +353,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		take := TryBacklinkCountsMarkedAsks()
 		try, _ := take.Fragment()
 		return take.Embed(`select m.target_id from (values ($1::text)) m (target_id) where `+try, in["ask"])
-	case &OwedIndexBuild:
-		return LockOwedIndexBuild()
 	case &KeyFillBatchTurn:
 		return TryKeyFillBatchTurn()
 	case &SessionFirstUse:

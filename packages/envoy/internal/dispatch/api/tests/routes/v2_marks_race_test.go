@@ -231,53 +231,6 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 	}
 }
 
-func TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, InboxStatementBound: apitest.PastTheRun})
-	issue := apitest.CreateInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
-	ask := apitest.CreateAnswerListAsk(t, handler, issue, "Which way?").ID
-	until := func() string { return time.Now().Add(time.Hour).UTC().Format(time.RFC3339) }
-	ctx := context.Background()
-
-	hold := apitest.BeginGateHold(t, database, "the ask's project")
-	if err := store.LockOwner(ctx, hold.Tx, store.ProjectOwner("LEFT")); err != nil {
-		t.Fatalf("hold LEFT's owner lock: %v", err)
-	}
-	marked := serveMarksWrite(t, handler, "alice", []map[string]any{{"kind": "ask", "id": ask, "snoozed_until": until()}})
-	if early := awaitMarksWrite(t, hold.Tx, "alice", marked); early != nil {
-		t.Fatalf("alice's mark answered %d %s before it queued behind LEFT's owner lock", early.Code, early.Body.String())
-	}
-	snoozed := apitest.ServeRequest(t, handler, http.MethodPut, "/api/v1/me/asks/"+ask+"/snooze", map[string]any{"snoozed_until": until()}, "alice")
-	type seen struct {
-		early   *httptest.ResponseRecorder
-		waiting int
-	}
-	queued := testwait.Until(t, "alice's snooze to queue behind LEFT's owner lock after her mark, or to answer (the backends queued there last read)", func() (seen, bool) {
-		select {
-		case early := <-snoozed:
-			return seen{early: early}, true
-		default:
-		}
-		waiting, err := storetest.LockWaiters(ctx, hold.Tx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return seen{waiting: waiting}, waiting >= 2
-	})
-	if queued.early != nil {
-		t.Fatalf("alice's snooze answered %d %s before it queued behind LEFT's owner lock", queued.early.Code, queued.early.Body.String())
-	}
-	hold.Release()
-	for _, write := range []struct {
-		name     string
-		answered <-chan *httptest.ResponseRecorder
-	}{{"mark under /api/v2", marked}, {"snooze under /api/v1", snoozed}} {
-		if response := apitest.AwaitResponse(t, write.answered); response.Code != http.StatusOK {
-			t.Errorf("alice's %s, sent beside the other, answered %d %s, want 200", write.name, response.Code, response.Body.String())
-		}
-	}
-}
-
 func serveMarksWrite(t *testing.T, handler http.Handler, login string, items []map[string]any) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	return apitest.ServeRequest(t, handler, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": items}, login)

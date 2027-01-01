@@ -126,6 +126,17 @@ export interface RelayConnection {
   ): Promise<{ readonly data: Uint8Array }>;
 }
 
+export function natsConnection<C>(
+  connect: (options: { readonly servers: string; readonly timeout: number }) => Promise<C>,
+  servers: string,
+  purpose: string
+): Promise<C> {
+  return settled(
+    `the NATS server at ${servers} to take the connection for ${purpose}`,
+    connect({ servers, timeout: LONGEST_TIMER_MS })
+  );
+}
+
 export interface RelayFrameHeaders {
   set(name: string, value: string): void;
 }
@@ -518,7 +529,7 @@ export function spawnRpc(
     },
     async end() {
       child.stdin.end();
-      await child.exited;
+      await settled(`omp (pid ${child.pid}) to exit after its stdin closed`, child.exited);
     },
     closed,
     exited: child.exited,
@@ -640,7 +651,12 @@ export function spawnInteractive(
   };
 }
 
-export function messageStream(blocks: readonly Block[], id: string, inputTokens = 5): string {
+export function messageStream(
+  blocks: readonly Block[],
+  id: string,
+  inputTokens = 5,
+  outputTokens = 1
+): string {
   const events: [string, unknown][] = [
     [
       "message_start",
@@ -700,7 +716,7 @@ export function messageStream(blocks: readonly Block[], id: string, inputTokens 
     {
       type: "message_delta",
       delta: { stop_reason: stopReason, stop_sequence: null },
-      usage: { output_tokens: 1 },
+      usage: { output_tokens: outputTokens },
     },
   ]);
   events.push(["message_stop", { type: "message_stop" }]);

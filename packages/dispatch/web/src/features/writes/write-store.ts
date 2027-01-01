@@ -830,8 +830,7 @@ export class Writes {
     }
     this.#unsettledSignOuts.clear();
     this.#lapsed = false;
-    this.#take([...this.#entries.values()].filter((entry) => entry.write.login !== login));
-    this.#kept.forgetWritesOf((of) => of !== login);
+    this.#takeWritesOf((of) => of !== login);
     if (changed) this.#resetKinds();
     void this.#files.keepOnly(login);
     this.#advanceEvery();
@@ -957,6 +956,7 @@ export class Writes {
     if (
       attempt === undefined ||
       !this.#kept.holds(kept.key) ||
+      (this.#login !== undefined && this.#login !== kept.login) ||
       (kept.presentation === "quiet" && !onItsOwn)
     ) {
       this.#kept.forget(kept.key);
@@ -1040,11 +1040,10 @@ export class Writes {
       const { endsAfterMs } = entry;
       const left = entry.write.pressedAt + (endsAfterMs ?? KEPT_SEND_RESUME_MS) - Date.now();
       entry.expiry = setTimeout(
-        () =>
-          this.#drop(
-            [entry],
-            endsAfterMs === undefined ? undefined : new WriteBoundError(endsAfterMs)
-          ),
+        () => {
+          const ended = endsAfterMs === undefined ? undefined : new WriteBoundError(endsAfterMs);
+          for (const target of this.#take([entry], ended)) this.#advance(target);
+        },
         Math.max(0, left)
       );
     }
@@ -1366,12 +1365,14 @@ export class Writes {
   }
 
   #dropWritesOf(login: string | undefined): void {
-    this.#drop([...this.#entries.values()].filter((entry) => entry.write.login === login));
-    this.#kept.forgetWritesOf((of) => of === login);
+    for (const target of this.#takeWritesOf((of) => of === login)) this.#advance(target);
   }
 
-  #drop(entries: readonly Entry[], ended?: Error): void {
-    for (const target of this.#take(entries, ended)) this.#advance(target);
+  #takeWritesOf(gone: (login: string | undefined) => boolean): Set<string | undefined> {
+    const entries = [...this.#entries.values()].filter((entry) => gone(entry.write.login));
+    const targets = this.#take(entries);
+    this.#kept.forgetWritesOf(gone);
+    return targets;
   }
 
   #take(entries: readonly Entry[], ended?: Error): Set<string | undefined> {

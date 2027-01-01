@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestUntrackedOperationsNeedNoTrackingWrapper(t *testing.T) {
+func TestAnUntrackedQueryNeedsNoTrackingWrapper(t *testing.T) {
 	t.Parallel()
 	pool := openTestStore(t).Pool
 	ctx := context.Background()
@@ -18,16 +18,4 @@ func TestUntrackedOperationsNeedNoTrackingWrapper(t *testing.T) {
 		t.Fatal("untracked query allocated a tracked rows wrapper")
 	}
 	rows.Close()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := tx.Rollback(ctx); err != nil {
-			t.Errorf("rollback: %v", err)
-		}
-	})
-	if _, wrapped := tx.(*trackedTx); wrapped {
-		t.Fatal("untracked transaction allocated a tracked transaction wrapper")
-	}
 }

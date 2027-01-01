@@ -53,7 +53,7 @@ func requireLockFree(t *testing.T, pool *store.Pool, lease string) {
 	}
 }
 
-func requireConnections(t *testing.T, leases interface{ Stat() *pgxpool.Stat }, total, idle int32, why string) {
+func requireConnections(t *testing.T, leases *pgxpool.Pool, total, idle int32, why string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the pool after the unlock to hold total %d, idle %d: %s", total, idle, why), func() (string, bool) {
 		stat := leases.Stat()
@@ -70,7 +70,7 @@ func TestFreeSessionUnlockReturnsTheConnectionOnceItsUnlockAnsweredTrue(t *testi
 	if err := duty.FreeSessionUnlock(conn, take.Unlock()); err != nil {
 		t.Fatalf("FreeSessionUnlock of a held lock: %v", err)
 	}
-	requireConnections(t, leases, 1, 1, "a confirmed unlock returns the connection")
+	requireConnections(t, storetest.OpenedLeases(t, leases), 1, 1, "a confirmed unlock returns the connection")
 	requireLockFree(t, database.Pool, "session-lock-7001")
 }
 
@@ -84,7 +84,7 @@ func TestFreeSessionUnlockClosesTheConnectionWhenItsUnlockAnsweredFalse(t *testi
 	if !errors.Is(err, duty.ErrLockNotHeld) {
 		t.Fatalf("FreeSessionUnlock of a lock the session never took answered %v, want errLockNotHeld", err)
 	}
-	requireConnections(t, leases, 0, 0, "a connection whose unlock answered false is closed")
+	requireConnections(t, storetest.OpenedLeases(t, leases), 0, 0, "a connection whose unlock answered false is closed")
 	requireLockFree(t, database.Pool, "session-lock-7002")
 }
 
@@ -121,7 +121,7 @@ func TestFreeSessionUnlockBoundsAnUnlockThatDoesNotAnswer(t *testing.T) {
 	if err := testwait.Receive(t, "the stalled unlock to return at its deadline", answered); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("an unlock that never answers answered %v, want its deadline", err)
 	}
-	requireConnections(t, leases, 0, 0, "a connection whose unlock reached its bound is closed")
+	requireConnections(t, storetest.OpenedLeases(t, leases), 0, 0, "a connection whose unlock reached its bound is closed")
 	requireLockFree(t, database.Pool, "session-lock-7003")
 }
 
@@ -137,7 +137,7 @@ func TestFreeSessionUnlockAnswersErrSessionClosedForAConnectionAlreadyClosed(t *
 	if err := duty.FreeSessionUnlock(conn, take.Unlock()); !errors.Is(err, duty.ErrSessionClosed) {
 		t.Fatalf("FreeSessionUnlock of a closed connection answered %v, want ErrSessionClosed", err)
 	}
-	requireConnections(t, leases, 0, 0, "a closed connection is destroyed, not returned")
+	requireConnections(t, storetest.OpenedLeases(t, leases), 0, 0, "a closed connection is destroyed, not returned")
 	requireLockFree(t, database.Pool, "session-lock-7004")
 }
 
@@ -162,7 +162,7 @@ func TestCloseSessionEndsTheHoldsOfTheSessionItCloses(t *testing.T) {
 		t.Errorf("duty-lease holds ended once CloseSession returned: %d, want 1", got)
 	}
 	conn.Release()
-	requireConnections(t, leases, 0, 0, "a closed session is destroyed, not returned")
+	requireConnections(t, storetest.OpenedLeases(t, leases), 0, 0, "a closed session is destroyed, not returned")
 	if got := leaseHolds(t, met) - before; got != 1 {
 		t.Errorf("duty-lease holds ended after the release: %d, want 1", got)
 	}

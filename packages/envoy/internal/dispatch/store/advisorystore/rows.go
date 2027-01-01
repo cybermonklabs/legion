@@ -158,6 +158,7 @@ const (
 	ObservationsLockKey            int32 = 6901
 	SearchIndexLockKey             int64 = 0x5352434849445842
 	IndexRetirementKey             int64 = 0x5245544952454958
+	OwedIndexLockKey               int64 = 0x4F57454449445842
 	MeaningVectorsIndexLockKey     int64 = 0x4d56454349445842
 	MeaningGraphBuildsKey          int64 = 0x4d47524150484244
 	MeaningVectorsPartitionKey     int64 = 0x4d56454350415254
@@ -165,8 +166,8 @@ const (
 	MigrationKey                   int64 = 8150001
 	WorkflowTaskAttemptKeysFillKey int64 = 0x4154544b4559464c
 	ClickHouseMigrationKey         int64 = 0x4348534348454D41
+	MigrationRunKey                int64 = 0x4d49475241544553
 	DeferredIndexKey               int64 = 0x494e424f58494458
-	OwedIndexKey                   int64 = 0x4F57454449445842
 	KeyFillBatchTurnKey            int64 = 8150071
 	SessionFirstUseNamespace       int32 = 0x53455353
 	FenceGateNamespace             int32 = 0x46454E43
@@ -268,6 +269,10 @@ const (
 	searchIndexBuildUnlock   = `select pg_advisory_unlock($1)`
 	indexRetirementSQL       = `select pg_try_advisory_lock($1)`
 	indexRetirementUnlock    = `select pg_advisory_unlock($1)`
+	migrationRunSQL          = `select pg_advisory_lock_shared($1::bigint)`
+	migrationRunUnlock       = `select pg_advisory_unlock_shared($1::bigint)`
+	owedIndexBuildSQL        = `select pg_try_advisory_lock($1)`
+	owedIndexBuildUnlock     = `select pg_advisory_unlock($1)`
 	textTreePartitionSQL     = `select pg_advisory_xact_lock($1)`
 	textTreePartitionTry     = `select pg_try_advisory_lock($1)`
 	textTreePartitionUnlock  = `select pg_advisory_unlock($1)`
@@ -327,8 +332,6 @@ const (
 	repositoryHeadWritesShared = `
 		select pg_advisory_xact_lock_shared(` + repositoryDefaultBranchKey + `)
 		from (select distinct lower(repo) as repo from unnest($1::text[]) named(repo) order by 1) locked`
-	owedIndexSQL           = "select pg_try_advisory_lock($1)"
-	owedIndexUnlock        = "select pg_advisory_unlock($1)"
 	keyFillBatchTurnTry    = `select pg_try_advisory_xact_lock($1)`
 	migrationSharedTry     = `select pg_try_advisory_xact_lock_shared($1)`
 	sessionFirstUseSQL     = `select pg_advisory_xact_lock($1, hashtext($2::text))`
@@ -655,19 +658,19 @@ var (
 		KeyCapturedAt: "055ea888",
 		Statements:    []Statement{{Tried, Session, clickHouseKeySQL}}, unlockSQL: clickHouseKeyUnlock,
 	}
+	MigrationRun = Row{
+		Name: "migration-run", Key: single(literal(MigrationRunKey)), Modes: Shared, Scopes: Session, Extent: Deployment,
+		Guards:        "Every migration run, through its retry pauses, on a dedicated session with a renewed idle timeout.",
+		Why:           "A BM25 build reads the key before each statement so it starts no next build between a waiting migration's attempts; shared mode lets concurrent runs both hold it.",
+		KeyCapturedAt: "5318b926",
+		Statements:    []Statement{{Shared, Session, migrationRunSQL}}, unlockSQL: migrationRunUnlock,
+	}
 	DeferredIndexBuild = Row{
 		Name: "deferred-index-build", Key: single(literal(DeferredIndexKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "The six index migrations that a process of the release before this one defers and builds, in its migrate run or after a step-off process serves: each concurrent build and the record of its version. No process of this release takes the key; a search index build reads it before its first drop or build of each index and defers while a session holds it (store's deferredIndexKey and deferredIndexBuildKey).",
-		Why:           "Two processes must not build one optional index together, and a key apart from Migration's lets another server prepare the version table and start while a build runs.",
+		Guards:        "The six index migrations that a process of the release before the owed index build defers and builds, in its migrate run or in a step-off process's background startup job: each concurrent build and the record of its version. No process of this release takes the key; a search index build reads it before its first drop or build of each index and defers while a session holds it (store's deferredIndexKey and deferredIndexBuildKey).",
+		Why:           "Such a build can queue for its table's lock with no bound, holding a snapshot that a search index build's last wait would wait for, so a search index build starts nothing while a session holds this key. In that earlier release, this separate key serialized optional index builds while allowing another server to prepare the version table and start.",
 		KeyCapturedAt: "eebcf0e7",
 		Statements:    []Statement{{Tried, Session, deferredIndexSQL}}, unlockSQL: deferredIndexUnlock,
-	}
-	OwedIndexBuild = Row{
-		Name: "owed-index-build", Key: single(literal(OwedIndexKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "The owed index build: the one connection that builds and drops the owed indexes holds it for as long as it builds (store.BuildOwedIndexes), and a search or meaning vector index build reads it before it builds and defers while a session holds it.",
-		Why:           "Every process owes the same indexes, so two builds of one index would race, and a build that outlives its process keeps the key on its own backend, so the next process leaves that build alone.",
-		KeyCapturedAt: "bcd5cc64",
-		Statements:    []Statement{{Tried, Session, owedIndexSQL}}, unlockSQL: owedIndexUnlock,
 	}
 	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go: for
 	// a move of the waiting changes, which waits for the key (delivery.DrainPending) or tries it
@@ -707,6 +710,13 @@ var (
 		Why:           "Every process retires the same indexes; two processes of a roll must never drop one index at once, so a process that finds the key held drops nothing.",
 		KeyCapturedAt: "c610ad92",
 		Statements:    []Statement{{Tried, Session, indexRetirementSQL}}, unlockSQL: indexRetirementUnlock,
+	}
+	OwedIndexBuild = Row{
+		Name: "owed-index-build", Key: single(literal(OwedIndexLockKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "The background job's builds of the owed indexes, including the drop of an INVALID leftover before a build (store.BuildOwedIndexes).",
+		Why:           "Every worker process runs the job; a second one must neither race a build nor drop the INVALID index it is still building, even after its caller stops. A migration run cancels only a session that holds this key.",
+		KeyCapturedAt: "bcd5cc64",
+		Statements:    []Statement{{Tried, Session, owedIndexBuildSQL}}, unlockSQL: owedIndexBuildUnlock,
 	}
 	RepositoryDefaultBranch = Row{
 		Name: "repository-default-branch", Key: single(extendedHash("dispatch.repository-default-branch:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
@@ -947,10 +957,10 @@ var Rows = []*Row{
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningGraphBuilds, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
-	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
-	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
+	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
+	&GitHubGraphQLSlot, &DeferredIndexBuild, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 	&IssueCreateExternal, &RecipientsCatchUp,
-	&OwedIndexBuild, &KeyFillBatchTurn, &SessionFirstUse, &SearchUpkeepRecount, &LegionFenceActivation, &LegionFenceGate,
+	&KeyFillBatchTurn, &SessionFirstUse, &SearchUpkeepRecount, &LegionFenceActivation, &LegionFenceGate,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
