@@ -7,7 +7,7 @@ import { onFakeClock, onRealTurns, tick } from "../../../__tests__/fake-clock";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
 import { legionIssueQuery } from "../../../api/legion-issue";
-import { issueResultsQuery, standingResultsQuery } from "../../../api/queries";
+import { standingResultsQuery } from "../../../api/queries";
 import { type DispatchQueryClient, readOut } from "../../../api/query-client";
 import type { CheckBlock, IssueCheckResults } from "../../../api/types";
 import configuredFalse from "../../dashboard/fixtures/legion-issue/configured-false.json";
@@ -104,6 +104,13 @@ const ISSUE = {
 function stubIssueReads() {
   return [
     ...stubReads({ results: false }),
+    spyOn(api, "getArtifact").mockResolvedValue(DOCUMENT as never),
+    spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: `- ${CHECK_WORDS}\n`,
+      token: "sha256:verification",
+      version: 1,
+    } as never),
+    spyOn(api, "getDocumentRead").mockResolvedValue({} as never),
     spyOn(api, "getIssue").mockResolvedValue(ISSUE),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
   ];
@@ -128,10 +135,10 @@ const VIEWS = [
   },
   {
     name: "Verification",
-    passedState: PASS.id,
+    passedState: "yes",
     preset: "verification",
-    resultKey: issueResultsQuery(KEY).queryKey,
-    unreadState: null,
+    resultKey: standingResultsQuery(KEY, true).queryKey,
+    unreadState: "unknown",
   },
 ] as const;
 
@@ -143,8 +150,8 @@ async function statusOf(view: RenderResult, preset: (typeof VIEWS)[number]["pres
   await view.findByText(CHECK_WORDS);
   return () =>
     view.container
-      .querySelector("[data-verification-check] [data-verification-result][data-result-stands]")
-      ?.getAttribute("data-node-id") ?? null;
+      .querySelector('[data-testid="verification-check"]')
+      ?.getAttribute("data-pass-stands") ?? null;
 }
 
 test.each([...VIEWS])(

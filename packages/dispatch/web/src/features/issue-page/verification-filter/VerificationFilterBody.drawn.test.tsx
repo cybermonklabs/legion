@@ -44,7 +44,6 @@ import {
 import { presetView } from "../presets";
 import { blockReads, Publisher, publishedNames } from "../projection-fixture";
 import { ViewStage } from "../slots/stage";
-import { useVerificationReads } from "../slots/view-verification";
 import { targetNaming, treeContext } from "../target-naming";
 import { NO_FAILED_READS } from "../tree-read-state";
 import {
@@ -65,6 +64,7 @@ import {
   statementNode,
   verificationView,
 } from "./verification-fixtures";
+import { useVerificationReads } from "./verification-reads";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

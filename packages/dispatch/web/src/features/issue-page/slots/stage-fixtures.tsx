@@ -14,6 +14,7 @@ import {
 
 import { ApiError, api } from "../../../api/client";
 import type { IssueDetails } from "../../../api/types";
+import { answerTreeRead } from "../../conversation-tree/tree-fixtures";
 import { KEY } from "../../decision-card/decision-fixture";
 import { MarginProvider } from "../../margin/margin-context";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
@@ -75,7 +76,7 @@ export function ViewRowAndStage({
   if (route === undefined) throw new Error(`${pathname} names no route`);
   return (
     <ProvidersSlot issue={issue} route={route}>
-      <ViewRowSlot contentsPaned issue={issue} route={route} />
+      <ViewRowSlot issue={issue} route={route} />
       <StageSlot issue={issue} route={route} views={views} />
       {children}
     </ProvidersSlot>
@@ -285,5 +286,7 @@ export function stubReads({ results = true } = {}): { mockRestore(): void }[] {
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
     spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    answerTreeRead(),
   ];
 }

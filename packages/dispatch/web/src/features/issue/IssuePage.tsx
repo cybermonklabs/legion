@@ -1,7 +1,6 @@
-import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import * as React from "react";
 import {
-  type ComponentProps,
   type ReactNode,
   useCallback,
   useEffect,
@@ -18,10 +17,8 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
-import { isReadRefusal } from "../../api/client";
-import { issueCoverageQuery, issueQuery } from "../../api/queries";
+import { issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
@@ -33,15 +30,22 @@ import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
+import {
+  keptConversationSwitch,
+  useConversationPage,
+  useThreadsRuledOut,
+} from "../conversation-tree/conversation-switch";
 import { holdsSpecDocument } from "../conversation-tree/tree-here";
 import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView";
 import type { EditorHandle } from "../doc/editor";
-import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
+import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
-import { IssueLoadError } from "../issue-page/IssueLoadError";
+import { PANEL_CONTENT } from "../issue-documents/panel-content";
+import { RoleDocumentPanel } from "../issue-documents/RoleDocumentPanel";
+import { SpecDocument } from "../issue-documents/SpecDocument";
+import { hasNothingToShow, IssueLoadError } from "../issue-page/IssueLoadError";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
-import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { useThreadsLanding } from "../issue-threads/threads-landing";
 import { PlanTab } from "../plan/PlanTab";
 import { ServingSteps } from "../plan/ServingSteps";
@@ -65,11 +69,6 @@ import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
 import { ConversationViews } from "./ConversationViews";
-import {
-  keptConversationSwitch,
-  useConversationPage,
-  useThreadsRuledOut,
-} from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";
@@ -89,10 +88,6 @@ const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
 const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
 const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"));
-
-function hasNothingToShow(read: Pick<UseQueryResult, "data" | "error" | "isError">): boolean {
-  return read.isError && (read.data === undefined || isReadRefusal(read.error));
-}
 
 export function IssuePage(): ReactNode {
   const { hash, pathname, search } = useLocation();
@@ -196,102 +191,7 @@ const tabChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueT
   { keys: "t o", label: "Collaborators tab", tab: "collaborators" },
 ];
 
-const PANEL_CONTENT = "issue-panel-content";
 const PAGE_ERROR = "issue-page-error";
-
-function RoleDocumentPanel({
-  Tab,
-  activated,
-  active,
-  artifact,
-  children,
-  isClosed,
-  issueKey,
-  onEditorHandle,
-  onVersionChange,
-  tab,
-  waits = false,
-}: {
-  // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's standing results do not change
-  Tab: (props: RoleDocumentTabProps) => ReactNode;
-  activated: boolean;
-  active: boolean;
-  artifact: Artifact | undefined;
-  children?: ReactNode;
-  isClosed: boolean;
-  issueKey: string;
-  onEditorHandle?: ProofDocumentProps["onEditorHandle"];
-  onVersionChange: (artifact: Artifact, version: number | null) => void;
-  tab: "verification" | "plan";
-  waits?: boolean;
-}): ReactNode {
-  const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
-  return (
-    <KeptView className="space-y-6" id={`issue-${tab}-panel`} shown={active && !waits}>
-      {children}
-      {activated ? (
-        <Tab
-          active={active}
-          artifact={artifact}
-          documentHasWords={waits ? undefined : documentHasWords}
-          issueKey={issueKey}
-        >
-          {artifact === undefined ? null : (
-            <ArtifactDocument
-              artifact={artifact}
-              firstTextTiming={PANEL_CONTENT}
-              onEditorHandle={onEditorHandle}
-              onFirstText={setDocumentHasWords}
-              isClosed={isClosed}
-              owner={{ key: issueKey, kind: "issue" }}
-              onVersionChange={(version) => onVersionChange(artifact, version)}
-              showDiff={false}
-              version={undefined}
-            />
-          )}
-        </Tab>
-      ) : null}
-    </KeptView>
-  );
-}
-
-function SpecDocument({
-  besideTree,
-  issueKey,
-  ...documentProps
-}: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
-  besideTree: boolean;
-  issueKey: string;
-}): ReactNode {
-  const coverage = useQuery(issueCoverageQuery(issueKey, false));
-  const requirements =
-    coverage.isError || coverage.data === undefined
-      ? undefined
-      : (coverage.data.requirements ?? []);
-  const live = documentProps.version === undefined;
-  const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
-  return (
-    <div className="space-y-4">
-      <ArtifactDocument
-        {...documentProps}
-        firstTextTiming={PANEL_CONTENT}
-        onFirstText={setDocumentHasWords}
-        requirementCoverage={{ requirements }}
-      />
-      {live && coverage.isError ? (
-        <p className={dangerText}>Could not load the requirement coverage.</p>
-      ) : null}
-      {live && !besideTree && requirements?.length === 0 ? (
-        <EmptyState
-          elementTiming={documentHasWords === false ? "issue-panel-empty" : undefined}
-          key={documentHasWords === false ? "marked" : "unmarked"}
-          label="Requirements empty state"
-          message="This spec marks no requirements."
-        />
-      ) : null}
-    </div>
-  );
-}
 
 function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
   return (issue.artifacts ?? []).map(

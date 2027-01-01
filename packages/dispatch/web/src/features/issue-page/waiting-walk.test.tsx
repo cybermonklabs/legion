@@ -27,6 +27,7 @@ import type {
   IssueReferences,
   MyRepliesResponse,
 } from "../../api/types";
+import { askReadOf } from "../conversation-tree/tree-fixtures";
 import asksOpenBody from "../dashboard/fixtures/asks-open.json";
 import changesBody from "../dashboard/fixtures/changes.json";
 import coverageBody from "../dashboard/fixtures/coverage.json";
@@ -148,6 +149,7 @@ afterEach(() => {
 });
 
 function serve(store: Store): void {
+  window.localStorage.removeItem(`dispatch.conversation.page:${READER}`);
   restoreReads.push(
     ...stubReads(),
     spyOn(api, "getIssue").mockImplementation(async () => store.issue),
@@ -157,13 +159,17 @@ function serve(store: Store): void {
     spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),
     spyOn(api, "listMyReplies").mockImplementation(async () => store.replies),
     spyOn(api, "listHandoffs").mockResolvedValue(handoffsBody as never),
-    spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "The document",
       token: "sha256:document",
       version: null,
       unsettled: false,
+    }),
+    spyOn(api, "getAsk").mockImplementation(async (id: string) => {
+      const read = askReadOf(store.asks, id);
+      if (read === undefined) throw new Error(`no ask ${id} here`);
+      return read;
     }),
     spyOn(api, "getComment").mockImplementation(async () => {
       throw new Error("no thread read here");

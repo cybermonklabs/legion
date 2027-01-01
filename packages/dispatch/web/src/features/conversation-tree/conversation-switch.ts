@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import type { Artifact } from "../../api/types";
+import { conversationIsTree, THREADS_TAB, threadsTabOn } from "../refs/page-routes";
 import {
   conversationTreeAnswered,
   conversationViewsDrawn,
@@ -13,9 +14,8 @@ import {
   threadsShown,
   useConversationAsked,
   worksInTree,
-} from "../conversation-tree/tree-here";
-import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
-import { conversationIsTree, THREADS_TAB, threadsTabOn } from "../refs/page-routes";
+} from "./tree-here";
+import { conversationTreeQuery } from "./useConversationTree";
 
 export function keptConversationSwitch(search: string): string {
   return conversationIsTree(search) ? "?conversation=tree" : "";

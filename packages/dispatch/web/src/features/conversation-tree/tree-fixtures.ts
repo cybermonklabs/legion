@@ -1,3 +1,6 @@
+import { type Mock, spyOn } from "bun:test";
+
+import { api } from "../../api/client";
 import type { Actor, AskRead, IssueAskRow } from "../../api/types";
 import type { ConversationNode, ConversationPage, NodeAnswer } from "./conversation-wire";
 
@@ -82,6 +85,16 @@ export function conversationPage(
     view: "conversation",
     ...partial,
   };
+}
+
+export function answerTreeRead(
+  nodes: readonly ConversationNode[] = []
+): Mock<(path: string) => Promise<ConversationPage>> {
+  const other = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
+  return spyOn(api, "get").mockImplementation(((path: string, ...rest: unknown[]) =>
+    path === "/api/v2/issues/{key}/tree"
+      ? Promise.resolve(conversationPage(nodes))
+      : other(path, ...rest)) as never) as never;
 }
 
 export function sampleNodes(): ConversationNode[] {

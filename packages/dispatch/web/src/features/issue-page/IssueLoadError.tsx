@@ -1,7 +1,8 @@
+import type { UseQueryResult } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError } from "../../api/client";
+import { ApiError, isReadRefusal } from "../../api/client";
 import { QueryError } from "../../components/QueryError";
 import {
   linkHoverText,
@@ -9,6 +10,12 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+
+export function hasNothingToShow(
+  read: Pick<UseQueryResult, "data" | "error" | "isError">
+): boolean {
+  return read.isError && (read.data === undefined || isReadRefusal(read.error));
+}
 
 export function IssueLoadError({
   className,

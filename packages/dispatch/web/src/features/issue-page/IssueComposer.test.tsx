@@ -33,7 +33,7 @@ import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { parseIssuePath } from "../refs/page-routes";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { refPickerFakeClockTest, settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import {
@@ -234,9 +234,8 @@ function AddressedFoot({ issue }: { readonly issue: IssueDetails }): ReactNode {
   );
 }
 
-function renderFoot() {
+function renderFoot(address = presetPath(KEY, "conversation")) {
   for (const read of stubReads()) stub(read);
-  stub(spyOn(api, "getMyState").mockResolvedValue({}));
   stub(spyOn(api, "getIssueEvents").mockResolvedValue([]));
   const client = new QueryClient({
     defaultOptions: {
@@ -247,7 +246,7 @@ function renderFoot() {
   return {
     client,
     ...renderAtBrowserEntry(
-      presetPath(KEY, "conversation"),
+      address,
       <AppProviders client={client}>
         <AddressedFoot issue={issueDetails()} />
       </AppProviders>
@@ -255,14 +254,22 @@ function renderFoot() {
   };
 }
 
+const ITEM_ON_CONVERSATION = buildIssuePath({ id: "comment-1", key: KEY, kind: "comment" });
+
 test("the footer follows Conversation, document and Threads addresses without losing a hidden draft", async () => {
   const user = userEvent.setup();
-  const page = renderFoot();
+  const page = renderFoot(ITEM_ON_CONVERSATION);
   await waitFor(() => expect(page.client.isFetching()).toBe(0));
   expect(composerBox()).not.toHaveAttribute("hidden");
   expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
   await user.type(writeField(), "Half a thought");
 
+  page.follow(presetPath(KEY, "conversation"));
+  expect(composerBox(), "the foot drew its composer under the conversation").toHaveAttribute(
+    "hidden"
+  );
+  expect(writeField()).toHaveValue("Half a thought");
+  expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
   page.follow(presetPath(KEY, "plan"));
   expect(composerBox()).toHaveAttribute("hidden");
   expect(writeField()).toHaveValue("Half a thought");
@@ -271,7 +278,7 @@ test("the footer follows Conversation, document and Threads addresses without lo
   expect(composerBox()).toHaveAttribute("hidden");
   expect(writeField()).toHaveValue("Half a thought");
 
-  page.follow(presetPath(KEY, "conversation"));
+  page.follow(ITEM_ON_CONVERSATION);
   expect(composerBox()).not.toHaveAttribute("hidden");
   expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
   page.follow(`/issues/${KEY}/artifacts/spec`);
@@ -282,7 +289,7 @@ test("the footer follows Conversation, document and Threads addresses without lo
   page.follow(presetPath(KEY, "threads"));
   expect(page.queryByTestId(FOOT_BOX_TEST_ID)).toBeNull();
   expect(page.container.querySelector("[data-outline-end]")).toBeNull();
-  page.follow(presetPath(KEY, "conversation"));
+  page.follow(ITEM_ON_CONVERSATION);
   expect(composerBox()).not.toHaveAttribute("hidden");
   expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
 });
