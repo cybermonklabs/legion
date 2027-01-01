@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/route/index.go
 +++ b/packages/envoy/internal/fanout/route/index.go
-@@ -129,7 +129,7 @@
+@@ -124,7 +124,7 @@
  }
  
  func (x topicIndex) matchPublic(out []string, subject string) []string {

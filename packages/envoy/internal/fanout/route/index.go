@@ -1,7 +1,6 @@
 package route
 
 import (
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -38,11 +37,7 @@ func MatchingTopics(topics []string, subject string) []string {
 
 func topicPatterns(patterns, topics []string) []string {
 	for _, topic := range topics {
-		for _, form := range contracts.TopicForms(topic) {
-			if !slices.Contains(patterns, form) {
-				patterns = append(patterns, form)
-			}
-		}
+		patterns = append(patterns, contracts.TopicForms(topic)...)
 	}
 	return patterns
 }
