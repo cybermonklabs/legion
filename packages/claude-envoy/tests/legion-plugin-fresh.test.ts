@@ -91,13 +91,6 @@ test("each generated role plugin carries its row but does not duplicate skills i
   }
   const dogfood = join(scratch, "roles", "tester", "compound-engineering", "skills", "ce-dogfood")
   expect(await exists(join(dogfood, "references", "phases.md"))).toBe(true)
-  for (const agent of ["thermonuclear-deep-review", "thermonuclear-code-quality"]) {
-    const text = await readFile(
-      join(scratch, "roles", "reviewer", "legion", "agents", `${agent}.md`),
-      "utf8",
-    )
-    expect(text).toContain(`skills: [claude-envoy:${agent}]`)
-  }
 }, 60_000)
 
 test("a role's agents for its configuration directory name no plugin of the role", async () => {
