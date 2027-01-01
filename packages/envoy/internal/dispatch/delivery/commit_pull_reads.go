@@ -24,7 +24,7 @@ const CommitPullReadStaleAfter = 5 * time.Minute
 const CommitPullSettledFor = time.Hour
 
 // CommitPullHeldMost bounds the hold of an answer that names no pull request headed at its
-// commit, but for an answer whose pull requests are all merged (CommitPullMergedHeldMost): each hold
+// commit, but for one whose pull requests are all merged work of issues (CommitPullMergedHeldMost): each hold
 // ends between half of it and all of it after its claim, spread by the commit and the claim
 // (CommitPullHeldUntil), so 36 h or more and under 72 h. The next day's results sweep finds such a
 // commit still held and asks GitHub nothing about it; with 12 to 24 h, a sweep 15 h or more after
@@ -34,10 +34,12 @@ const CommitPullSettledFor = time.Hour
 // pushed_at, so the answer and its ETag change at every push to the repository.
 const CommitPullHeldMost = 72 * time.Hour
 
-// CommitPullMergedHeldMost bounds the hold of an answer whose pull requests are all merged
-// (CommitPullMergedHeldUntil), which ends 15 days or more and under 30 days after its claim.
-// GitHub reopens no merged pull request, and the head write of a new one at the commit ends the
-// hold, so the bound is how late a new one is found whose event never arrived.
+// CommitPullMergedHeldMost bounds the hold of an answer whose pull requests are all merged and each
+// belong to an issue (CommitPullMergedHeldUntil), which ends 15 days or more and under 30 days after
+// its claim. GitHub reopens no merged pull request, and the head write of a new one at the commit
+// ends the hold, so the bound is how late a new one is found whose event never arrived. A merged pull
+// request of no issue keeps CommitPullHeldMost: it gets one when somebody links the GitHub issue that
+// it cites, and GitHub sends no event for that.
 const CommitPullMergedHeldMost = 30 * 24 * time.Hour
 
 // CommitPullHeldUntil spreads the end of a hold by the commit and the second of its claim, so a
@@ -391,7 +393,7 @@ func takeCommitPullPermit(
 	ctx context.Context, pool *store.Pool, installation int64, started bool, from time.Time,
 ) (time.Time, bool, error) {
 	share := CommitPullShare(installation)
-	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
+	tx, err := duty.BeginFenced(store.AsideFromRequest(ctx), pool, pgx.TxOptions{})
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("begin a take from the commit-pulls budget of installation %d: %w", installation, err)
 	}
@@ -437,7 +439,7 @@ func chargeCommitPull(ctx context.Context, tx pgx.Tx, share githubsend.Share, mi
 // returnCommitPullPermit gives back one permit installation's budget charged in minute. Like the
 // take, it commits outside the block schema's fence (outside_fence.txt).
 func returnCommitPullPermit(ctx context.Context, pool *store.Pool, installation int64, minute time.Time) error {
-	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
+	tx, err := duty.BeginFenced(store.AsideFromRequest(ctx), pool, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin a return to the commit-pulls budget of installation %d: %w", installation, err)
 	}

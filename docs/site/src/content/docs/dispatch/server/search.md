@@ -294,6 +294,7 @@ Dispatch's tests of BM25 run against 1.5.1.
 Do not stem operator-query lexemes twice: the English stemmer can turn `univers` into `univ`.
 Deleted comments and messages need their own delete-mark check because the keyword worker runs after the delete commits, and an empty vector can still match a query of exclusions.
 On a database that ranks with BM25, the newest-items read of a conditions-only search of the present goes through the btree index, where it can stop at its limit before it has tested every matching row for visibility.
+For every kind but issues it tests `updated_since` on `written_at` as well, so that it reads no item from before that time: an issue's date is that of its last update, which no index of `search_items` holds.
 Where the search names an author who wrote few of the newest items, it goes through `search_items_author`, which holds each author's items in the order of time, so that it passes no newer item of another author.
 The BM25 read, the capped count where one is sent and the page statement share a repeatable-read snapshot so a concurrent write cannot give them different views of the corpus.
 
@@ -309,32 +310,30 @@ Block windows give a passage late in a long document its own vector rather than 
 Before the active identity's repair drops another identity's vectors of text that is not blank, or retries its dead rows of such text that has not changed, the configured embedder must answer successfully, through the queue or a canary.
 Otherwise a bad deployment name or credential could remove the only available vectors.
 Embedding repair keeps checking for other identities because a process with the earlier configuration can keep embedding during a roll, and the scan does not select its completed vectors.
-A migration that changes `issue_embedding_text` or `issue_embedding_spec` must empty `embedding_issue_sources` in that migration, and then refresh every row of `search_coverage_issues` in the same release.
-Both record the inputs of that text, not the functions that make it, so a refresh before the emptying counts old vectors as current.
 An issue written with its embedding triggers disabled keeps its old embedding text until a title or spec write, or until a whole repair pass: one runs when a `worker` process takes the hold of the embedding queue, and again about ten minutes after one that failed or that skipped an item whose lock another session held.
 A restart of a `worker` process that does not hold the queue starts no repair pass.
 Coverage repair runs separately from queue draining so a large repair does not stop the queue embedding rows already added.
 The queue's two loops each take a connection mark of their own (`poolguard.ForConcurrentRead`), because the pool refuses a second connection to a caller whose mark says that it holds one, and loops that shared a mark would refuse each other while either had a cursor open.
 
 Counts run even without an embedder because counted writes do not depend on embedding being configured.
-Coverage deltas avoid making every write contend on the same counter row.
-The recount runs on a timer and checks source rows to include writes made with triggers disabled or under `session_replication_role = replica`; window kinds are counted from their embedding rows, not rebuilt from owners.
+Before the switch to search upkeep, the older triggers write deltas, so that writes do not contend on one counter row.
+A `worker` process adds the deltas to the counts about every ten seconds until the database has switched.
+The recount of the upkeep's counts runs on a timer and checks source rows to include writes made with triggers disabled or under `session_replication_role = replica`; window kinds are counted from their embedding rows, not rebuilt from owners.
 After such writes, the report can count too many or too few items until the next recount ends.
 That can take about a day once search upkeep is active, and longer where deploys replace the `worker` processes more often than once a day: the report then reads the upkeep's counts, which each `worker` process tries to recount at a random time in its first day and then once a day.
 When two processes try at the same time, one of them recounts and the other waits for its next day.
-Until then the report reads the older counts, recounted about every ten minutes while their triggers stand.
+Until then the report reads the older counts, which nothing recounts.
+So a write made with triggers disabled before the activation stays uncounted until the activation counts all source rows.
 Search upkeep becomes active only once its counts are filled from all of its source rows.
 No process embeds queued items until then, and a fill that is cut starts over, so each statement of the fill may take 30 minutes (`upkeep.WholeInputTimeout`), far above the time that it should need.
 The fill takes its table locks before its first read, so that its snapshot holds what a transaction that had one of those tables locked exclusively has committed.
 An ordinary write that commits after the snapshot leaves a mark, which the worker applies after the fill.
-A change to the window recount's index predicates or regex form requires rebuilding the matching indexes.
-A change to the window kinds or to their blank test (`windowItems`) also owes a migration that replaces `search_coverage_count_embeddings`, `search_upkeep_embedding_rows` and `search_upkeep_truncated`, which all repeat them.
-The triggers `search_upkeep_embeddings_truncate` and `search_coverage_embeddings_truncate` list the kinds, so that migration replaces them too: after a truncate, a kind that they leave out is counted wrong until the next recount.
-Group window classes by kind position rather than kind so grouping cannot use the order of a kind index.
+Until a database has switched, the report finds the longest waiting window through `embeddings_window_embedded_since` and `embeddings_window_unembedded_since`, so the predicates of that read must stay those of the two indexes.
+A change to the window kinds or to their blank test (`windowItems`) also owes a migration that replaces `search_upkeep_embedding_rows` and `search_upkeep_truncated`, which repeat them.
+The trigger `search_upkeep_embeddings_truncate` lists the kinds, so that migration replaces it too: after a truncate, a kind that it leaves out is counted wrong until the next recount.
+Where they still stand, `search_coverage_count_embeddings` and the trigger `search_coverage_embeddings_truncate` repeat them as well, and count until the database switches.
 The report names unindexed kinds separately so a reader does not mistake them for covered kinds with nothing left to embed.
-Keep the window-kind regex without a common fixed prefix so a btree on kind cannot select the recount's rows.
-Do not choose that plan from table statistics: hash equality within a row and stale visibility estimates can select far slower scans.
-The coverage report and the window recount disable sort, parallel workers and JIT so estimates do not introduce a sorted aggregate, a slower parallel plan or compilation work absent from their measurements.
+The coverage report disables sort, parallel workers and JIT so that estimates do not introduce a sorted aggregate, a slower parallel plan or compilation work absent from their measurements.
 Index scans remain enabled because oldest-wait probes need the first matching index entry.
 
 One `worker` process at a time writes the coverage report to its log, every 15 minutes, for an operator's alerts.
@@ -342,12 +341,12 @@ A prober outside Dispatch cannot take its place: the routes that answer the repo
 The worker reads as the owner of the tables, so its report counts the items of every project.
 More people can read the log than the report, so its lines hold sums over all projects and name no item and no project.
 A round that could not read the report writes one error and no counts.
-While the older counts answer, a round that runs before any recount of them has ended does the same, because the counts are then too low and can be zero although items lack a vector.
-The last group of a recount writes a row of the kind `recounted` for this, which no trigger writes and no answer counts.
-The row of a counted kind would not prove it, since a fold writes that row too.
-A server that starts on a database without the row `recounted` can write this error once before its first recount ends, so an alert on the error itself needs two in a row.
+While the older counts answer, a round does the same unless they hold the row of the kind `recounted`, which the recount of an earlier release left: without a recount the counts can be too low, and can be zero although items lack a vector.
+No trigger writes that row and no answer counts it.
+The row of a counted kind would not prove a recount, since a fold writes that row too.
+No server of this release writes the row, so on a new database each round writes this error until search upkeep is active, and an alert on the error itself needs two in a row.
 Once search upkeep is active, the report reads the counts of the upkeep, which its activation fills, and asks for no row `recounted`.
-After the permanent switch or the drop of the older triggers, a round that runs while search upkeep is not active writes the error, with the cause that the counts are not filled yet.
+A round on a switched database whose activation was cleared for a refill writes the error, with the cause that the counts are not filled yet.
 The error gives its cause from a closed list, and the `sqlstate` where PostgreSQL gave one, but never the text of PostgreSQL's error, because that text can quote a value or a key.
 The report starts only after the registry of live server processes has admitted its process, so a process that the registry refuses takes no round from the workers that serve.
 The lines of a round reach the log together or not at all, so a round is whole when its last line, `search coverage reported`, is written.
@@ -394,8 +393,8 @@ The keyword spec vector pass, which drops the copy of a spec's words that each r
 It also starts after a batch of those ends has failed.
 A search answers the same before and after that pass.
 
-Coverage fold and recount take one transaction-scoped lock, so a fold cannot add deltas to a base that the recount is replacing, and two processes take turns without a lease.
-Keep the coverage bitmap budget large enough to avoid lossy rechecks of blank-text predicates, rather than relying on estimates of the embedded share.
+The fold of the deltas takes one transaction-scoped lock, so that it takes turns with the folds of other processes and with the recount of an earlier release, which replaces the counts.
+Keep the bitmap budget of the read before the switch large enough to avoid lossy rechecks of blank-text predicates, rather than relying on estimates of the embedded share.
 Coverage repair takes no pass lease of its own: only the process that holds the embedding queue runs it, and that process gives the hold up once its embedder is no longer the active one.
 
 ### The switch to search upkeep
@@ -469,14 +468,14 @@ Ordinary indexing does not touch this list, so it can hold documents that were e
 In that later deployment, `20261230232000_search_upkeep_switch_functions` makes the older trigger functions return before their work once the permanent record exists, and the compatibility probe then answers false.
 It does not replace the window writer.
 Until a database has switched, the older triggers copy changed issue text into `embeddings` and maintain `search_coverage_counts` inside each write's transaction.
-Afterward, changed text waits for its vector in `embedding_queue` alone, and servers stop folding, recounting and reading the older counts.
+Afterward, changed text waits for its vector in `embedding_queue` alone, and servers stop folding and reading the older counts.
 To see whether a database has switched, run `select public.search_upkeep_has_switched();`.
-A look in `pg_trigger` cannot tell, because it finds the older triggers before and after the switch.
+A look in `pg_trigger` cannot tell, because the older triggers stand before the switch and, until a server removes them, after it.
 A migration that replaces the function of an older trigger must keep its test of the switch ahead of its work.
 
 Never delete the record, also not in a reset or a rollback of the image: it says that an embedding or a coverage count of the older shape can lack later writes.
 `dispatch-seed` and the identity reset of a restored corpus clear the activation for a refill, and keep waiting text, marking and the record; the end-to-end suite's reset empties the queue with its source texts and keeps the record.
-Until that refill finishes, the coverage routes of a switched database answer `503 SEARCH_COVERAGE_NOT_FILLED`.
+Until that refill finishes, the coverage route of a switched database answers `503 SEARCH_COVERAGE_NOT_FILLED`.
 No serving process clears the activation of a switched database.
 
 **Rolling back a switched database.**
@@ -488,18 +487,47 @@ An image rollback needs no schema change, but go back only to a release that hol
 - An issue or a window whose text changed and then changed back gets that text back in its `embeddings` row, whichever step finds that its vector already holds the text: the queue's settlement, the repair of issues, search upkeep's own pass or the repair of window ages.
   A release that lacks this fix in any of those steps can leave the text of the change in the row, and embeds that text after a change of embedder.
 
-The [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) of 65.6.0 holds search upkeep and both fixes.
+The [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) of 90.0.0 holds search upkeep, both fixes and `20261230232000_search_upkeep_switch_functions`.
 
 A release from before search upkeep looks for changed issue text in `embeddings`, where nothing writes it after the switch, so it never embeds that text.
+Once a server has begun to remove the older objects, the release must hold that migration too.
 The down files of the switch, its functions and the writer repair refuse before they change anything once the record exists.
 Before the switch, undo the conditional functions first, then the record, then the window writer.
 Remove the window repair's tables only after every process that uses them has stopped.
 
 **Removing the older triggers.**
-A later release can remove the older triggers and their functions, tables and columns once no release that still runs, or that a rollback may go back to, needs them, and can remove an index once no such release reads it.
-Each of those releases must also hold a removal off while it uses these objects: its transaction takes `search_upkeep_switched` in `row share` mode before it locks or reads a table that the removal locks.
-Each removal step must take that table in `exclusive` mode first and keep it until its commit.
-The removal must refuse a database that has not switched while text waits in its `embeddings` rows, because no server would move that text to `embedding_queue` afterwards.
+Once search upkeep is active on a switched database, a `worker` process removes the older triggers with their functions, tables, columns and indexes, in the background after it serves (`store.RetireSearchUpkeep`).
+No migration does it, because the drop of a trigger or a column waits for every open write of its table.
+
+Deploy this release only after `legion-envoy-v90.0.0`, whose newest search upkeep migration is `20261230232000_search_upkeep_switch_functions`, has served and has activated search upkeep.
+Every server that still runs, and every release that a rollback may go back to, must hold that migration.
+Such a release holds a removal off while it uses these objects: its transaction takes `search_upkeep_switched` in `row share` mode before it locks or reads a table that the removal locks.
+The removal does not check which builds run.
+
+It first drops the four indexes, each concurrently.
+Each later step is one transaction that drops the objects of one table.
+The step takes `search_upkeep_switched` in `exclusive` mode first, keeps it until its commit, and reads again that search upkeep is active.
+It waits at most one second for a lock and ends within five seconds.
+A step that does not get its lock in that time changes nothing, and the server goes on from that step a minute later.
+Between two steps, this release and the one before it both serve.
+The line `dispatch: retired the older search upkeep` in the log says that the removal has ended.
+While search upkeep is not active, the line `dispatch: the older search upkeep stays until search upkeep is activated; trying again later` repeats each minute.
+
+This release does not move text from `embeddings` to `embedding_queue`.
+So on a database that has not switched, it refuses while `embeddings` holds a window's waiting text or an item's failure that `embedding_queue` lacks: it does not activate search upkeep and removes nothing.
+The refusal is an error in the log that names the release to run first.
+Until then no new text gets a vector, but search by keywords answers as before.
+The coverage route answers from the counts that the database holds.
+On an old copy whose counts were never recounted these can be too low until the named release has run.
+Run the named release until `select activated_at from search_upkeep_state` answers a time, then start this one again.
+An issue whose text waits only in `embeddings` causes no refusal, because the coverage repair queues it again from its title and its primary spec.
+
+A dump from before the removal restores with the older objects, and the first `worker` process on the copy removes them.
+After the removal, a release before this one still owes `embeddings_window_embedded_since`, `embeddings_window_unembedded_since` and `embeddings_dead_model`, and cannot build them, because their columns are gone.
+So its processes write two errors, both while a deploy replaces them and after a rollback to such a release.
+Each `worker` process writes `dispatch: an index build failed` once for each of the three.
+Each process of every role writes `dispatch: an index build is overdue` for each of the three at its start and then every hour, where the migrations that made the indexes were applied more than six hours before.
+For these three names nothing is to be done: no statement reads the indexes then, and the lines end with the processes of such a release.
 
 ### Meaning search by project
 
@@ -563,9 +591,9 @@ A text that failed 10 times gets no vector, and then the second place stays miss
 
 A search by meaning holds one meaning slot from its embedding until its page is read, and `DISPATCH_MEANING_SLOTS` sets how many slots each process has.
 Related-item checks take slots too, but never the last one, so they alone cannot make a search wait.
-The holder of a slot can have five connections of the shared pool: the search's own and those of its four helpers.
-So a process with the `api` role refuses to start where `DISPATCH_MEANING_SLOTS` is set and its slots could take more than its shared pool has.
-That pool has `DISPATCH_POOL_SIZE_SHARED` connections, less the six of the background index builds where the process also has the `worker` role: at the default of 48, 9 slots fit without `worker` and 8 with it.
+The holder of a slot can have five connections of the system pool, the larger part of the shared pool: the search's own and those of its four helpers.
+So a process with the `api` role refuses to start where `DISPATCH_MEANING_SLOTS` is set and its slots could take more than its system pool has.
+That pool has `DISPATCH_POOL_SIZE_SHARED` connections, less the four of the request pool, and less the six of the background index builds where the process also has the `worker` role: at the default of 48, 8 slots fit without `worker` and 7 with it.
 With `DISPATCH_MEANING_SLOTS` unset, such a process starts and logs a warning.
 Every other request of the process uses that pool too, so leave room in it beside the slots.
 A helper that gets no connection within 5 ms stays out, so where the pool is full, more slots leave each search with fewer helpers.
@@ -622,7 +650,7 @@ Nor is a search of a bare run ID, one number of at least 10 digits with no kind 
 A word such as `SAIL 1`, `sail1`, `sha256` or `phase 2` is no key, and neither is `SHA-256` where no project `SHA` exists or `PRIV-1` for a caller who cannot read `PRIV`: a project hidden from the caller reads as one that does not exist.
 An issue search (`kind=issue` alone) is the exception: there `SAIL 1` and `sail1` name the issue `SAIL-1`, as `SAIL-1` does, when its caller can read `SAIL`, and the search answers from that key before the reranker is asked, so it is not reranked either.
 The statement that reads the search's query tests the keys' projects, and only for a search that could be reranked and whose every word has a key's form, so that test adds no statement of its own; its time counts in the request's access time.
-Where it finds a key whose project the caller cannot read, the transaction that answers the search sends one more small statement, which tests the keys' projects again as that transaction sees them: a project given to the caller between the two reads makes the search one of keys alone, and it is not reranked.
+Where it finds a key whose project the caller cannot read, the transaction that answers the search sends one more small statement, which tests the keys' projects again as that transaction sees them, and whose time counts in the request's access time too: a project given to the caller between the two reads makes the search one of keys alone, and it is not reranked.
 Hits that score alike are ordered by recency and id, so that consecutive offsets walk one ranking once while neither the corpus nor its ranking changes.
 A reranked search is the exception: each page makes its own reranker call, so when one call fails or orders the hits otherwise, an item can stand on two pages or on none.
 A page that another reading answers, such as keywords alone, has another ranking, so a hit can repeat or be missed between it and the next.
@@ -653,6 +681,7 @@ Measurements of the meaning statements of 16 searches that name a project, at 4 
 The count of a search by an author takes the 16 MB as well, with a custom plan, so that PostgreSQL meets the author's index (`search_items_author`) with the words' index before it reads a row.
 Its author condition has a second half that no item meets (`searchNobodysItem`), because PostgreSQL serves such a condition by bitmaps alone.
 That half tests the author alone, so that the bitmap still meets the words' index, which tests the kind.
+With `updated_since`, the count tests `written_at` of every kind but issues beside the date it already tests, so that PostgreSQL meets the author's index with those dates as well before it reads a row: 0.15 s against 3.3 s for the items of one hour and a half of an author with 279,000.
 The planner takes every author to use a word as often as everyone does, so for a very common word it could otherwise scan the author's index by itself, and then read all of the author's items where that author hardly uses the word: 1.1 s for 119,000 items, against 0.05 s.
 Turning index scans off for the whole count instead doubled its time for a reader of few projects, because each row's access test looks rows up by key; `search_author_words` reads one table, so it does turn them off.
 On a test database of 1.19 million generated items, that took the count of one author's comments with a common word from 9,956 heap pages to 1,037, and the count of four common words by an author with few items from 11.8 s to 0.14 s.
@@ -702,6 +731,8 @@ It stands there for its price alone: PostgreSQL counts it for each row of the wh
 Where nearly every document holds the words, or the search only leaves words out, PostgreSQL still takes the whole table.
 Keep the words themselves a constant: from a sub-select PostgreSQL has no estimate of the matching documents, expects few, and looks each one up in `artifacts`.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
+A document version that stands without its search words ([backfills](/legion/dispatch/server/backfills/#the-search-words-of-document-versions)) is matched by words that the search makes from its text.
+The search first reads the ids of these versions into an array, because PostgreSQL takes an array for a few rows: from the table's statistics it would expect as many as the files, which have no words either, and would read whole tables to join them.
 The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.
 In a search of the present, a walk of a graph of `embeddings` that ends short of its limit while more rows match is replaced by an exact sort, so that it never gives fewer candidates than an exact read.
 On the graphs of `meaning_vectors`, it makes that check for issues, asks and messages, and keeps a short walk's rows for comments and documents.
@@ -834,6 +865,10 @@ The related-item check prefers open-issue owners in its own project's list becau
 Near the edge of a time window, or after the write of an offer row failed, `other_project_offers` can differ from what the window's checks show, because offer rows and check rows are written separately and only check rows are retried.
 The related-item and near-copy checks build the text whose terms they score with `search_document_text`, as the stored document vectors are now built, so that the two compare like with like.
 Both weigh a word by the counts kept on `search_items` (`search_word_counts`), which follow a write when the search items worker takes it; a project that the counts' walk has not filled yet is counted live, which costs far more.
+For a reader who does not see every row, a line of a status comment about an issue of a project that the reader does not see counts as a missing line, in the kept counts and in the live count alike: the count takes the status comment's words from its text without its hidden parts (`StatusCommentCountedSQL`), and the words that stand in for those parts count nowhere.
+It reads the text again only for a status comment that holds a picked word and a word of a hidden project's key, or any picked word where a hidden project's key makes no word; the server and a reader who sees every row send the statements without this step.
+It reads the keys of the projects that the reader does not see as the tables' owner, under the rule that resolves what a caller sees, because the row policies hide such a project from a request, and the count takes the keys as parameters.
+That read exists only for the access rules, so its time counts in the request's access time; the count itself does not, since it runs for every reader and the keys only bound it.
 While a project is on the list, the near-copy check and the related-item check count the words of a new text in `search_items` itself, each for at most half a second (`RelatedCountBound`), so a new issue, which runs both, waits for these counts for a second at most.
 That count reads rows of this project alone, since the planner's statistics of `search_items` cover every project, and with them a row that the reader may not read would change the reader's answer.
 It counts up to 3,001 items for each word, the title's words first and then the longest first, and last the items of the project, up to 30,001 (`relatedItemsCountMax`).

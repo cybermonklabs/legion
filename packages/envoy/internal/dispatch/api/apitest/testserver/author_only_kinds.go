@@ -28,7 +28,7 @@ func SeedAuthorOnlyComment(t *testing.T, database *store.Store, issue string, au
 	}
 	defer tx.Rollback(ctx)
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: graphstore.KindComment, ID: id, Supertag: graphstore.KindComment, State: graphstore.StateLive,
+		Type: graphstore.TypeComment, ID: id, State: graphstore.StateLive,
 		MadeAt: at, MadeBy: author, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("seed the comment's node: %v", err)

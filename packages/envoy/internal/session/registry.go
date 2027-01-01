@@ -33,6 +33,9 @@ var ErrWriteConflict = errors.New("the session registration changed under every 
 
 var ErrEntryUnbound = errors.New("the session record is not the registration of its key")
 
+// SessionEntry is a session's registration, as its bucket holds it. ConsumerStay is the number of the session's stay on
+// this path that ConsumerStart and ConsumerCreatedAt are of (bus.SessionReturn), and 0 where the session had never come
+// back from another path. Once it has come back again, neither of the two counts.
 type SessionEntry struct {
 	SessionID      string     `json:"session_id,omitempty"`
 	Port           int        `json:"port"`
@@ -72,6 +75,7 @@ type SessionEntry struct {
 	// fan-out reads as today: the consumer holds every stored message of it.
 	ConsumerStart     uint64    `json:"consumer_start,omitempty"`
 	ConsumerCreatedAt time.Time `json:"consumer_created_at,omitzero"`
+	ConsumerStay      uint64    `json:"consumer_stay,omitempty"`
 	// ConsumerUnconfirmed marks a registration that was answered ConsumerStart before it knew its
 	// consumer (MarkConsumerUnconfirmed, PromisedStart).
 	ConsumerUnconfirmed string   `json:"consumer_unconfirmed,omitempty"`
@@ -301,7 +305,7 @@ const BucketMaxAge = bus.SessionBucketMaxAge
 // retention option over a bucket it created: BucketMaxAge, the life of the session's last
 // registration, and then the retention, LastSeenMemory and never less than that TTL
 // (retention), 4 hours at these values. The last-seen bucket must keep its records for no less
-// than this and the interest reaper's allowance.
+// than this and the interest reaper's allowance (cmd/listener's lastSeenMaxAge).
 const DefaultLastSeenWindow = BucketMaxAge + max(LastSeenMemory, BucketMaxAge)
 
 func WithSessionTTL(d time.Duration) SessionRegistryOption {
@@ -886,9 +890,9 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // (SessionEntry.ToldResumeGap) where entry records none: only a registration whose answer told a
 // resume point's gap records one, so every other write, a heartbeat's among them, keeps the point
 // its session was told. It also carries the fields this build does not know of a registration
-// bound to sessionID (stampClaim), and an earlier start that the registration it replaces promised
-// (SessionEntry.PromisedStart), marked again. Every other field is entry's, so against another
-// listener's write it is last-writer-wins, as it always was.
+// bound to sessionID (stampClaim), and an earlier start that the registration it replaces promised in
+// the same stay (SessionEntry.PromisedStart, SessionEntry.ConsumerStay), marked again. Every other
+// field is entry's, so against another listener's write it is last-writer-wins, as it always was.
 //
 // The entry is written naming sessionID (SessionEntry.SessionID) and stamped with this moment, so
 // every reader reads it as sessionID's registration (DecodeEntry). A caller that writes back an

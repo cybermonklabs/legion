@@ -244,6 +244,22 @@ type KnownExpiry struct {
 	Returning       bool              `json:"-"`
 }
 
+// KnownReturn is what the listener has done for a session in the stay with the number Stay, which the session has come
+// back to from the new path. Ready says that the session's project was told that its deliveries reach it again. Letter
+// names the one letter to the session about what may be missing, with LostSince and WentToSince, the two times by which
+// a later letter is another one, and Told says that it was sent or that there is nothing to tell. A letter's identity
+// and its two times stand here before it is first sent, so that each listener which sends it sends the same one. It is
+// no part of KnownExpiry, since an earlier build drops what it does not know there and keeps what it does not know
+// beside it.
+type KnownReturn struct {
+	Stay        uint64              `json:"stay"`
+	Ready       bool                `json:"ready,omitempty"`
+	Told        bool                `json:"told,omitempty"`
+	LostSince   time.Time           `json:"lost_since,omitzero"`
+	WentToSince time.Time           `json:"went_to_since,omitzero"`
+	Letter      *bus.NoticeIdentity `json:"letter,omitempty"`
+}
+
 // ExpiryWalk is how far the expiry walk has read a stream: it has accounted for each sequence from KnownFrom through
 // Through. A session whose position is before KnownFrom can have lost mail that no record names. PassedAt is when the
 // last message that the walk passed was stored. EarlyDrop says that a setting of the stream could remove messages
@@ -273,7 +289,7 @@ func (e *KnownExpiry) replacedUnread(revision uint64) *KnownExpiry {
 
 func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedRevision uint64, unreadTopics bool) {
 	requested := k.Expiry
-	k.Expiry = held.Expiry
+	k.Expiry, k.Returned = held.Expiry, held.Returned
 	if registration && requested != nil {
 		next := KnownExpiry{StreamID: requested.StreamID, RegisteredAfter: requested.RegisteredAfter}
 		known := held.SessionID != ""
@@ -336,8 +352,10 @@ func sameKnownSource(before, after []byte) bool {
 		return false
 	}
 	delete(read, "expiry")
+	delete(read, "returned")
 	delete(read, knownExpiryWriteKey)
 	delete(written, "expiry")
+	delete(written, "returned")
 	delete(written, knownExpiryWriteKey)
 	return maps.EqualFunc(read, written, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })
 }
