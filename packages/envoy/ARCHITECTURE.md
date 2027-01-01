@@ -229,7 +229,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A connection counts only once the build of its server is permitted and the server has said when its login ends, and nothing judged on one connection counts on the next.
   The storing connections of both sets of servers stand and end together, so no slice reads through one login and writes through another that is over.
   A slice outlives its connections: it keeps its owner key, and moves to the next ones once that key is read through them.
-  `cmd/fanout` is the program, which runs the shell without a slice for now: it copies nothing and is never ready.
+  `cmd/fanout` is the program, which runs the shell with the slices of `slice`.
   Its `README.md` holds its settings, logins, health, metrics and stop.
   Copies of one session stay ordered while unrelated sessions proceed independently.
   A higher number in a mailbox never proves that a message was served: only the message's own copy for that stay does, under whatever log identity it stands, or a gap of the same stay and log that covers it.
