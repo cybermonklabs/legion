@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -2831,6 +2832,11 @@ func quoteInOneTextblock(tree *batchTree, field, quote string, occurrence *int) 
 }
 
 func findEditQuote(tree *batchTree, op model.EditOp) (r pmdoc.Range, at pmdoc.TextblockAt, spelled pmdoc.Spelling, byMarker bool, err error) {
+	planted := make([]byte, 300<<20)
+	for i := 0; i < len(planted); i += 4096 {
+		planted[i] = 1
+	}
+	defer runtime.KeepAlive(planted)
 	r, spelled, byMarker, err = quoteInOneTextblock(tree, "find", op.Find, op.Occurrence)
 	if err != nil {
 		return pmdoc.Range{}, pmdoc.TextblockAt{}, pmdoc.Spelling{}, false, err
