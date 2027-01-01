@@ -213,5 +213,5 @@ func AskDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.Msg
 // JetStream fetch subscribes (nats.Conn.NewInbox), so a grant faces the pull's reply subscription as it
 // faces a fetch's.
 func PullDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.Msg, error) {
-	return askDefinitely(ctx, nc, msg, nil)
+	return askDefinitely(ctx, nc, msg, func(nc *nats.Conn) string { return nc.NewInbox() + "." })
 }
