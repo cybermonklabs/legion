@@ -191,6 +191,19 @@ func requireReaderCost(t testing.TB, what string, got, alone readerCost) {
 // names, which the server takes out, reads VAULT's rows and fails the bound.
 func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T) {
 	t.Parallel()
+	aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t, kindLists)
+}
+
+// TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywordList compares the same
+// buffers with DISPATCH_SEARCH_KEYWORD_LIST=one, whose count runs under plan_cache_mode =
+// force_custom_plan as its candidate read does.
+func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t, oneList)
+}
+
+func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
 	ctx := context.Background()
 	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	seedReaderCostCorpus(t, database)
@@ -216,6 +229,7 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 	costs := func(t *testing.T, who string, parameters core.SearchParametersForTest) []readerCost {
 		t.Helper()
 		parameters.Text, parameters.Limit, parameters.Who = readerCostWord, core.SearchDefaultLimitForTest, bob
+		*core.SearchParametersListsForTest(&parameters) = lists
 		statements := make([]string, len(stages))
 		for i := range stages {
 			statements[i] = stages[i].of(parameters)
@@ -283,7 +297,7 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 		}
 	}
 
-	left := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: readerCostWord, Projects: both, Limit: core.SearchDefaultLimitForTest, Who: bob, Viewer: everyProject})
+	left := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: readerCostWord, Projects: both, Limit: core.SearchDefaultLimitForTest, Who: bob, Viewer: everyProject, Lists: lists})
 	engine, err := core.ReadSearchEngineForTest(ctx, deps.Store.Pool, left.Text)
 	if err != nil {
 		t.Fatalf("read %q: %v", left.Text, err)

@@ -10,6 +10,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,13 +26,17 @@ import (
 )
 
 type failingReads struct {
-	*store.Pool
+	*pgxpool.Pool
 	fail, failQueue, proofs atomic.Int32
 	failProofs              atomic.Bool
+	beforeProof             func()
 }
 
 func (db *failingReads) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	db.proofs.Add(1)
+	if db.beforeProof != nil {
+		db.beforeProof()
+	}
 	if db.failProofs.Load() {
 		return nil, errors.New("the test fails this proof")
 	}
@@ -69,9 +74,13 @@ type wakeRig struct {
 func newWakeRig(t *testing.T) *wakeRig {
 	t.Helper()
 	database := storetest.Open(t)
+	pool, err := database.Pool.EventWakes()
+	if err != nil {
+		t.Fatal(err)
+	}
 	hub := &pglisten.Hub{}
 	rig := &wakeRig{
-		database: database, reads: &failingReads{Pool: database.Pool},
+		database: database, reads: &failingReads{Pool: pool},
 		clock:   clocktest.New(time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)),
 		logged:  &storetest.LockedLog{},
 		readers: []<-chan struct{}{hub.Wake(EventsChannel), hub.Wake(EventsChannel)},
@@ -440,6 +449,43 @@ func TestAStallWakesTheReadersThoughItsProofsFail(t *testing.T) {
 	}
 	if rig.failed.Load() == 0 {
 		t.Error("no proof failed, so the wakes show nothing")
+	}
+}
+
+func TestAnObservationThatHangsEndsAtTheBoundOfItsRead(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	ctx := testwait.Context(t)
+	rig.quietSecond(ctx, t)
+	newest := commitHorizonEvent(ctx, t, rig.database)
+	holder, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the event log: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	held := make(chan error, 1)
+	rig.reads.beforeProof = sync.OnceFunc(func() {
+		_, err := holder.Exec(ctx, `lock table events in access exclusive mode`)
+		held <- err
+	})
+
+	rig.clock.Advance(lookEvery)
+	if err := testwait.Receive(t, "the look to come to its observation", held); err != nil {
+		t.Fatalf("hold the event log: %v", err)
+	}
+	storetest.WaitForLockWaiters(t, holder, 1)
+	rig.clock.Advance(wakeReadBound)
+	rig.clock.AwaitArmedAt(t, "the wait after the look whose observation hung", rig.clock.Now().Add(lookEvery))
+	if failed := rig.failed.Load(); failed != 1 {
+		t.Errorf("%d reads failed, want the one whose observation hung", failed)
+	}
+
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let go of the event log: %v", err)
+	}
+	rig.nextLook(t)
+	if safe := rig.horizon.Proven(); safe != newest {
+		t.Errorf("a look after the log was free the horizon stands at %d, want %d", safe, newest)
 	}
 }
 

@@ -108,15 +108,15 @@ func (h *DeliveryHub) judgeLocked(g *hubGeneration, now time.Time, unchecked boo
 		return false
 	}
 	verdict := g.verdictLocked(now)
-	if verdict.unfetchable == g.sent.unfetchable && slices.Equal(verdict.stale, g.sent.stale) &&
-		EqualStringPointers(verdict.lastError, g.sent.lastError) {
+	if verdict.equal(g.sent) {
 		return false
 	}
+	sameUnseen := verdict.asUnseen(0).equal(g.sent.asUnseen(0))
 	epoch := h.Server.SocketAccess.Epoch()
 	owed := map[*deliverySub]bool{}
 	for _, subs := range g.conns {
 		for _, sub := range subs {
-			if (verdict.lastError != nil || g.fresh.lastEventAt != nil) && sub.checksSight() && sub.epoch != epoch {
+			if sub.checksSight() && sub.epoch != epoch {
 				owed[sub] = true
 			}
 		}
@@ -132,9 +132,32 @@ func (h *DeliveryHub) judgeLocked(g *hubGeneration, now time.Time, unchecked boo
 				h.markDirtyLocked(g, sub.view, now, deliveryCauseSubscribe)
 			}
 		}
-		conn.Send(g.freshnessFrameLocked(verdict, g.missesLocked(conn, epoch)))
+		misses := g.missesLocked(conn, epoch)
+		if misses && sameUnseen {
+			continue
+		}
+		g.sendFreshnessLocked(conn, misses)
 	}
 	return false
+}
+
+func (verdict deliveryFreshnessVerdict) equal(other deliveryFreshnessVerdict) bool {
+	return verdict.unfetchable == other.unfetchable && slices.Equal(verdict.stale, other.stale) &&
+		EqualStringPointers(verdict.lastError, other.lastError)
+}
+
+func (verdict deliveryFreshnessVerdict) asUnseen(unfetchable int) deliveryFreshnessVerdict {
+	verdict.lastError, verdict.unfetchable = SeenDeliveryError(true, verdict.lastError), unfetchable
+	return verdict
+}
+
+func (g *hubGeneration) countAnsweredLocked(sub *deliverySub) (changed bool) {
+	before, count := g.seenUnfetchable[sub.conn], sub.view.unfetchable
+	if sub.view.spec.reader == nil || count.read <= before.read {
+		return false
+	}
+	g.seenUnfetchable[sub.conn] = count
+	return before.read != 0 && count.seen != before.seen
 }
 
 func (g *hubGeneration) missesLocked(conn deliveryLiveConn, epoch <-chan struct{}) bool {
@@ -146,13 +169,21 @@ func (g *hubGeneration) missesLocked(conn deliveryLiveConn, epoch <-chan struct{
 	return true
 }
 
-func (g *hubGeneration) freshnessFrameLocked(verdict deliveryFreshnessVerdict, missesProject bool) DeliveryLiveFreshness {
-	return DeliveryLiveFreshness{
+func (g *hubGeneration) sendFreshnessLocked(conn deliveryLiveConn, missesProject bool) {
+	verdict := g.sent
+	if missesProject {
+		unfetchable := g.seenUnfetchable[conn]
+		if unfetchable.read == 0 {
+			return
+		}
+		verdict = verdict.asUnseen(unfetchable.seen)
+	}
+	conn.Send(DeliveryLiveFreshness{
 		Type: "freshness",
 		Freshness: delivery.DeliveryFreshnessView{
 			LastEventAt: SeenDeliveryEventAt(missesProject, g.fresh.lastEventAt), LastReconcileAt: g.fresh.lastReconcileAt,
-			LastError: SeenDeliveryError(missesProject, verdict.lastError), UnfetchableCount: verdict.unfetchable,
+			LastError: verdict.lastError, UnfetchableCount: verdict.unfetchable,
 		},
 		Stale: verdict.stale,
-	}
+	})
 }

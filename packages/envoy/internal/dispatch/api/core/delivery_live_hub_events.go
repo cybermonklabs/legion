@@ -43,7 +43,7 @@ func (h *DeliveryHub) seedEvents(g *hubGeneration) bool {
 	}
 	h.mu.Unlock()
 	newest, _ := log.taken.Newest()
-	h.note(deliveryHubNote{what: "events seeded", eventID: newest})
+	h.hooks.note(deliveryHubNote{what: "events seeded", eventID: newest})
 	return true
 }
 
@@ -119,7 +119,7 @@ func (h *DeliveryHub) takeEvents(g *hubGeneration) error {
 		if len(page) < deliveryLivePage {
 			g.log.passTo(safe)
 			newest, _ := g.log.taken.Newest()
-			h.note(deliveryHubNote{what: "events read", eventID: newest, through: g.log.position})
+			h.hooks.note(deliveryHubNote{what: "events read", eventID: newest, through: g.log.position})
 			break
 		}
 	}
@@ -186,7 +186,7 @@ func (h *DeliveryHub) receive(g *hubGeneration, event model.Event) {
 	h.mu.Lock()
 	h.applyEventLocked(g, event, now)
 	h.mu.Unlock()
-	h.note(deliveryHubNote{what: "event", eventID: event.ID})
+	h.hooks.note(deliveryHubNote{what: "event", eventID: event.ID})
 }
 
 func (h *DeliveryHub) applyIssueLocked(g *hubGeneration, event model.Event, payload json.RawMessage, now time.Time) {

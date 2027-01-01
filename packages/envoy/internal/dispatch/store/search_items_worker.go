@@ -487,7 +487,7 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 			return batch, fmt.Errorf("delete %d search items that are gone: %w", len(goneIDs), err)
 		}
 	}
-	custom := tx.Conn().PgConn().CustomData()
+	custom := pgxConnOf(tx).PgConn().CustomData()
 	pending, _ := custom[takenSearchItemsKey].([]takenSearchItems)
 	custom[takenSearchItemsKey] = append(pending, takenSearchItems{items: applied, readAt: readAt})
 	return batch, nil

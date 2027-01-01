@@ -193,8 +193,8 @@ func TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen(t *testing.T) {
 
 func requireTitleWithin(t *testing.T, handler http.Handler, database *store.Store, meter *testwait.StallMeter, conn *testserver.FakeLiveConn, body json.RawMessage, committed time.Time, key, title, what string) json.RawMessage {
 	t.Helper()
-	delta := conn.Delta(t, "t")
-	testwait.OnTimeWithin(t, meter, what+" on the view", committed, hubActsWithin, 0)
+	delta, shown := conn.DeltaSent(t, "t")
+	testwait.EndedOnTime(t, meter, what+" on the view", committed, shown, hubActsWithin, 0)
 	if got := liveMapValues(t, delta, "issue_titles"); got[key] != title {
 		t.Fatalf("after %s the delta's issue_titles = %v, want %s titled %q", what, got, key, title)
 	}
@@ -254,8 +254,8 @@ func TestAHubActsWhileAWriteHoldsTheChangeLog(t *testing.T) {
 
 	write.Commit(t)
 	committed := time.Now()
-	delta := conn.Delta(t, "t")
-	testwait.OnTimeWithin(t, meter, "the change of the write that held the log", committed, hubActsWithin, 0)
+	delta, shown := conn.DeltaSent(t, "t")
+	testwait.EndedOnTime(t, meter, "the change of the write that held the log", committed, shown, hubActsWithin, 0)
 	if got := testserver.LiveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#1"}) {
 		t.Errorf("after the write that held the log commits the delta upserts %v, want its pull request", got)
 	}
@@ -457,16 +457,19 @@ func TestAReadThatGoesOnFailingHasOneRetryWaiting(t *testing.T) {
 	}
 }
 
-// TestASlowViewDelaysNoOther holds one view's read open for five seconds. Meanwhile the issue of
-// each of four other views changes once, and each view shows its change within a second of the
-// commit. Each view covers a day of its own, whose one pull request a deploy of that day ships, so
-// it names one issue that no other view names.
+// TestASlowViewDelaysNoOther holds one view's read open until the other views have shown their
+// changes, or for five seconds after the last of them committed. Meanwhile the issue of each of four
+// other views changes once, and each view shows its change within a second of the commit. Each view
+// covers a day of its own, whose one pull request a deploy of that day ships, so it names one issue
+// that no other view names.
 func TestASlowViewDelaysNoOther(t *testing.T) {
 	t.Parallel()
 	const heldFor = 5 * time.Second
 	var slow string
-	var armed, released atomic.Bool
+	var armed atomic.Bool
 	reading := make(chan struct{})
+	held, release := context.WithCancel(t.Context())
+	defer release()
 	rig := testserver.NewHubRig(t, func(hub *core.DeliveryHubForTest) {
 		observe, lifetime := *core.DeliveryHubObserveForTest(hub), core.DeliveryHubLifetimeForTest(hub)
 		*core.DeliveryHubObserveForTest(hub) = func(note core.DeliveryHubNoteForTest) {
@@ -474,10 +477,9 @@ func TestASlowViewDelaysNoOther(t *testing.T) {
 			if core.DeliveryHubNoteWhatForTest(&note) == "recompute position" && core.DeliveryHubNoteViewForTest(&note) == slow && armed.CompareAndSwap(true, false) {
 				close(reading)
 				select {
-				case <-time.After(heldFor):
+				case <-held.Done():
 				case <-lifetime.Done():
 				}
-				released.Store(true)
 			}
 		}
 	})
@@ -533,14 +535,17 @@ func TestASlowViewDelaysNoOther(t *testing.T) {
 		patchHubIssue(t, rig.Handler, pages[n].issue, map[string]any{"title": "Changed"})
 		committed[n] = time.Now()
 	}
+	time.AfterFunc(heldFor, release)
 	deltas := make([]core.DeliveryLiveDelta, len(pages))
 	for n := 1; n < len(pages); n++ {
-		deltas[n] = pages[n].conn.Delta(t, "t")
-		testwait.OnTimeWithin(t, meter, "the change of view "+strconv.Itoa(n)+" beside a view whose read is held", committed[n], hubActsWithin, 0)
+		delta, shown := pages[n].conn.DeltaSent(t, "t")
+		testwait.EndedOnTime(t, meter, "the change of view "+strconv.Itoa(n)+" beside a view whose read is held", committed[n], shown, hubActsWithin, 0)
+		deltas[n] = delta
 	}
-	if released.Load() {
+	if held.Err() != nil {
 		t.Fatal("the slow view's read ended before the other views had shown their changes")
 	}
+	release()
 	for n := 1; n < len(pages); n++ {
 		if got := liveMapValues(t, deltas[n], "issue_titles"); got[pages[n].issue] != "Changed" {
 			t.Fatalf("view %d's delta has issue_titles %v, want %s retitled", n, got, pages[n].issue)
