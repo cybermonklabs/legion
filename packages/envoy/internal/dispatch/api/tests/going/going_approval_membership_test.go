@@ -447,9 +447,11 @@ func TestAWorkersApprovedCallWhoseSignInReadFailsCanRunAgain(t *testing.T) {
 	}
 }
 
-// lapsingStatement runs lapse before the at-th statement holding marker once it is armed.
+// lapsingStatement runs lapse before the at-th statement holding marker, sent in a context within
+// accepts when within is set, once it is armed.
 type lapsingStatement struct {
 	marker string
+	within func(context.Context) bool
 	at     int32
 	seen   atomic.Int32
 	armed  atomic.Bool
@@ -457,7 +459,7 @@ type lapsingStatement struct {
 }
 
 func (l *lapsingStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if l.armed.Load() && strings.Contains(data.SQL, l.marker) && l.seen.Add(1) == l.at {
+	if l.armed.Load() && strings.Contains(data.SQL, l.marker) && (l.within == nil || l.within(ctx)) && l.seen.Add(1) == l.at {
 		l.lapse()
 	}
 	return ctx
