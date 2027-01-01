@@ -165,7 +165,7 @@ func laneEvents(issue, label string, count int) []model.Event {
 func unsentEvents(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var count int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from events where published_at is null`).Scan(&count); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from event_delivery where published_at is null`).Scan(&count); err != nil {
 		t.Fatalf("count the unsent events: %v", err)
 	}
 	return count

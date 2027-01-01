@@ -83,8 +83,12 @@ func TestTheWindowReadsADeliveryOnEitherFormOnceForItsSession(t *testing.T) {
 	batch := &pgx.Batch{}
 	for _, delivery := range deliveries {
 		batch.Queue(`
-			insert into events (seq, type, actor, payload, notify, created_at, published_at, published_destinations)
-			values (0, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false, $1, $1, $2)
+			with written as (
+				insert into events (seq, type, actor, payload, notify, created_at)
+				values (0, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false, $1)
+				returning id, created_at
+			)
+			insert into event_delivery_state (id, published_at, published_destinations) select id, created_at, $2::text[] from written
 		`, delivery.at, delivery.destinations)
 	}
 	if err := database.Pool.SendBatch(ctx, batch).Close(); err != nil {

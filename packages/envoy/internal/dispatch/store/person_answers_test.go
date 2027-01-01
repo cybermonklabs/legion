@@ -152,7 +152,7 @@ func TestPersonAnswersHoldWhatEachWriteLeavesListed(t *testing.T) {
 			insert into events (issue_key, seq, type, actor, payload, notify)
 			select 'PANS-2', 10 + n, 'ask.answered', '{"kind":"user","id":"carol"}', jsonb_build_object('id', ask, 'answer', jsonb_build_object('user', 'carol', 'at', '2026-12-02T00:00:00Z')), false
 			from (values (1, '` + askOnIssue + `'), (2, '` + askElsewhere + `'), (3, '` + askOnIssue + `')) v(n, ask)`, nil, 7},
-		{"the publisher's mark on every event", `update events set published_at = now()`, nil, 7},
+		{"the publisher's mark on every event", `update event_delivery_state set published_at = now()`, nil, 7},
 		{"the lowest event of a restored answer deleted", `delete from events where id = -7`, nil, 7},
 		{"the last events of an answer deleted", `delete from events where payload->>'id' = '` + askOnIssue + `' and actor->>'id' = 'carol'`, nil, 6},
 		{"an answer's actor and person moved to another login", `
