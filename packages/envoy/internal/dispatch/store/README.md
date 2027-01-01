@@ -1782,7 +1782,7 @@ This ends by itself: the server drops the tables once each message has its comme
 Where the tables stay, the log of the server names the posts that differ.
 The eight steps that walked the message tables have a `done_at` and, once the fill has begun, a `started_at`, so the build before passes over them (`StepsOfMessages`).
 `comment_deliveries_error_receipts` gets no such mark, although the build before reads `messages` in it: this build still walks it, and without it an error's text in `events` would stay open to more readers than its attempt.
-So where that step is open, the key fill of a server that goes back stops there, and nothing is opened. Once a server of this build serves again, clear the stop and start the fill.
+So where that step is open, the key fill of a server that goes back stops there with `42P01`, and nothing is opened. The next server of this build lifts that stop at its start, as it does for each stop on a table or column that is gone.
 A change that takes the drop back for good first puts back what the migration changed, and ends the hold of the fill last.
 
 Once a server has run that records no session's use, begin the steps below again, also where the fill was paused at that time or had ended:
