@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
+	"compress/gzip"
+	"encoding/base64"
 	"fmt"
 	"maps"
 	"slices"
@@ -323,8 +326,7 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 		case len(set) == 0:
 			out.fail("staging %s: push %d is a second run, but the first run left an empty target set", s.ID, secondPushes[0].N)
 		case len(ref.Named) == 0:
-			out.summary = append(out.summary, fmt.Sprintf("staging %s: the second run, push %d, repeats the whole run and names no test, as the bot does when the names of "+
-				"its set %s do not fit in its command", s.ID, ref.N, strings.Join(set, ", ")))
+			checkWholeSecondRun(out, s.ID, ref.N, set, reads[first.N].Batches, pushRun(s.ID, first.N))
 		default:
 			names := sortedNamed(*ref)
 			for _, label := range set {
@@ -410,12 +412,64 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 	return a
 }
 
-// isSecondRun reports whether a push is a second run: it names targets, names its first run
-// (named_of), or has reason second_run. When the names of the set do not fit in its command, the
-// bot's second run names no target and repeats the whole run (secondRunPlan,
-// internal/dispatch/mergebot/group_outcome.go:178-198 at 524814f048df); it still has reason
-// second_run and names its first run (group_outcome.go:264), and a push that runs it again keeps
-// both (group_outcome.go:283).
 func isSecondRun(p buildPush) bool {
 	return len(p.Named) > 0 || p.NamedOf != nil || p.Reason == "second_run"
+}
+
+const (
+	botCommandLimit = 128 << 10
+	botCommandRoom  = 64 << 10
+)
+
+func checkWholeSecondRun(out *result, staging string, n int, set []string, batches []targetReportBatch, firstRun string) {
+	var missing []string
+	if i := slices.IndexFunc(batches, func(b targetReportBatch) bool { return b.Run == firstRun }); i >= 0 {
+		for _, report := range batches[i].Reports {
+			if report.MissingOutput && !slices.Contains(set, report.Target) && !slices.Contains(missing, report.Target) {
+				missing = append(missing, report.Target)
+			}
+		}
+	}
+	slices.Sort(missing)
+	tests, known := countOf(len(set), "test"), botCommandBytes(set)
+	switch {
+	case len(missing) == 1:
+		out.summary = append(out.summary, fmt.Sprintf("staging %s: the second run, push %d, repeats the whole run and names no test, as the bot does when a test of "+
+			"its first run, %s, has no output", staging, n, missing[0]))
+	case len(missing) > 1:
+		out.summary = append(out.summary, fmt.Sprintf("staging %s: the second run, push %d, repeats the whole run and names no test, as the bot does when tests of "+
+			"its first run, %s, have no output", staging, n, strings.Join(missing, ", ")))
+	case known >= botCommandLimit:
+		out.summary = append(out.summary, fmt.Sprintf("staging %s: the second run, push %d, repeats the whole run and names no test, as the bot does when the names of "+
+			"its set of %s do not fit in its command, which the bot keeps below %d bytes", staging, n, tests, botCommandLimit))
+	case botCommandLimit-known > botCommandRoom:
+		out.fail("staging %s: the second run, push %d, repeats the whole run, although the names of its set of %s fit in its command: with them, the lines of "+
+			"the command that the check knows take %d bytes, which leaves %d of the bot's %d for its scripts and settings, more than the %d the check allows them",
+			staging, n, tests, known, botCommandLimit-known, botCommandLimit, botCommandRoom)
+	default:
+		out.unread("staging %s: the second run, push %d, repeats the whole run: with the names of its set of %s, the lines of the command that the check knows "+
+			"take %d bytes, which leaves %d of the bot's %d for its scripts and settings; the check does not read them, so whether the names fit is unknown",
+			staging, n, tests, known, botCommandLimit-known, botCommandLimit)
+	}
+}
+
+func botCommandBytes(names []string) int {
+	var packed bytes.Buffer
+	w := gzip.NewWriter(&packed)
+	for _, label := range slices.Sorted(slices.Values(names)) {
+		_, _ = fmt.Fprintln(w, label)
+	}
+	_ = w.Close()
+	job, commit := strings.Repeat("j", 40), strings.Repeat("f", 64)
+	lines := [][2]string{
+		{"MB_ROLE", "part"}, {"MB_JOB", job}, {"MB_COMMIT", commit}, {"MB_BASE", commit}, {"MB_PART", "999"}, {"MB_PARTS", "999"},
+		{"MB_ARCH", "amd64"}, {"MB_PLAN_JOB", job}, {"MB_BUCKET", ""}, {"MB_PREFIX", ""}, {"MB_BAZEL_OPTIONS", ""},
+		{"MB_NATIVE_PLATFORM", ""}, {"MB_ARM_PLATFORM", ""}, {"MB_MAX_OBJECT_BYTES", ""}, {"MB_MAX_RUN_BYTES", ""},
+		{"MB_TARGETS", base64.StdEncoding.EncodeToString(packed.Bytes())}, {"MB_SECOND_RUN", "1"},
+	}
+	n := len("RT_CMD=") + len("\n")
+	for _, line := range lines {
+		n += len(line[0]) + len("=''\n") + len(line[1])
+	}
+	return n
 }
