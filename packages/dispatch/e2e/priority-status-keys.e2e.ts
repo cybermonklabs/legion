@@ -4,7 +4,9 @@ import { createIssue, createProject, getIssue } from "./api";
 import { listOf, listTrigger } from "./filters";
 import { untilRoutesSeeRequests } from "./held-press";
 import { openIssue } from "./keyboard-issue";
+import { holdReads } from "./single-reads";
 import { expect, type Locator, type Page, test } from "./test";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 function issueWrites(page: Page, key: string): unknown[] {
@@ -192,6 +194,51 @@ test("a digit in a card's open list moves the card to its lane and leaves the fo
     await expect.poll(laneOf).toBe(top);
     await expect(trigger).toBeFocused();
     await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the reads of two lanes are held, and a new card in each says that its lane has answered.
+test("the priority list opened on a card just picked into another lane stays open while the lanes are read again, the old lane answering first", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ priority: 3, project: "CORE", title: "Lane card" });
+  await createIssue({ priority: 0, project: "CORE", title: "Top card" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const traffic = watchApiRequests(page);
+    await page.setViewportSize({ width: 1920, height: 900 });
+    await page.goto("/projects/CORE");
+    await page.getByRole("button", { name: "Board" }).click();
+    await page.getByRole("button", { name: "Show lanes" }).click();
+    const card = (title: string) => page.getByRole("article", { name: new RegExp(` ${title}$`) });
+    const trigger = listTrigger(card("Lane card"), `Priority of ${issue.key}`);
+    await expectQueriesSettled(page, traffic, () => expect(trigger).toBeVisible());
+    const laneRead = (lane: string) => (read: URL) =>
+      read.pathname === "/api/v2/projects/CORE/issues" &&
+      read.searchParams.get("priority") === lane;
+    const oldLane = await holdReads(page, laneRead("3"));
+    const newLane = await holdReads(page, laneRead("0"));
+    await untilRoutesSeeRequests(page);
+
+    await openMenu(trigger);
+    await page.keyboard.press("0");
+    await expect(trigger).toHaveAccessibleName(`Priority of ${issue.key} P0`);
+    await Promise.all([oldLane.requested, newLane.requested]);
+    await createIssue({ priority: 3, project: "CORE", title: "Old lane answered" });
+    await createIssue({ priority: 0, project: "CORE", title: "New lane answered" });
+    const { box } = await openMenu(trigger);
+
+    oldLane.release();
+    await expect(card("Old lane answered")).toBeVisible();
+    await expect(card("New lane answered")).toHaveCount(0);
+    await expect(box, "the list, once the old lane has answered").toBeFocused();
+    newLane.release();
+    await expect(card("New lane answered")).toBeVisible();
+    await expect(box, "the list, once both lanes have answered").toBeFocused();
   } finally {
     await context.close();
   }

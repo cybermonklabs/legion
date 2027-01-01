@@ -265,6 +265,7 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"MessageClause":                MessageClause("m", "$1"),
 		"ConversationClause":           ConversationClause("m", "$1"),
 		"AttemptClause":                AttemptClause("m", "$1"),
+		"DirectEventClause":            DirectEventClause("e.type", "e.payload->>'id'", "$1"),
 		"PersonClause":                 PersonClause("u.email", "$1"),
 		"SessionClause":                SessionClause("s.id", "$1"),
 		"SessionContentClause":         SessionContentClause("s.id", "$1"),
@@ -274,8 +275,8 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"HiddenSessionClause":          HiddenSessionClause("s.id", "$1"),
 		"HiddenSessionOfRequestClause": HiddenSessionOfRequestClause("s.id", "$1"),
 		"UnfoundSessionClause":         UnfoundSessionClause("s.id", "$1"),
-		"DeliveryClause":               DeliveryClause("d.target", "d.session_id", "$1"),
 		"PartyClause":                  PartyClause("n.parties", "$1"),
+		"DeliveryClause":               DeliveryClause("d.target", "d.session_id", "$1"),
 		"HiddenProjectsCTE":            HiddenProjectsCTE,
 		"ProtectedProjectsSQL":         ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys"),
 	} {
