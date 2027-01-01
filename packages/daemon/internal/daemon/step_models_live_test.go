@@ -115,8 +115,8 @@ type stepModelsEvent struct {
 }
 
 type stepModelsCopyRun struct {
-	command, branch, shell, output string
-	isError, ran                   bool
+	command, branch, shell, identity, output string
+	isError, ran                             bool
 }
 
 type stepModelsStandin struct {
@@ -531,7 +531,7 @@ func (s *stepModelsStandin) place(turn stepModelsTurn) (int, stepModelsStep, int
 		}
 		s.step, s.inStep, s.inTurn = s.next, 0, true
 		s.identity, s.workingCopy = stepModelsIdentityIn(turn.text), stepModelsWorkingCopyIn(turn.text)
-		run := stepModelsCopyRun{command: s.workingCopy, branch: stepModelsBranchIn(turn.text), shell: s.workingCopy}
+		run := stepModelsCopyRun{command: s.workingCopy, branch: stepModelsBranchIn(turn.text), shell: s.workingCopy, identity: s.identity}
 		if run.shell == "" && strings.HasPrefix(run.branch, stepModelsPullBranch) {
 			run.shell = s.pullCopy
 		}
@@ -1824,6 +1824,13 @@ func (r *stepModelsLive) checkPullCopy(issue *stepModelsIssue, step int, run ste
 		r.fails("the brief's working copy", "%s's implementer step %d ran `%s`, which returned error %t and printed %q; want a line that is %s, the commit %s, the head branch of pull request #%d, holds",
 			issue.key, step+1, run.shell, run.isError, run.output, issue.head, head, issue.number)
 	}
+	var carried struct {
+		Branch *string `json:"branch"`
+	}
+	if err := json.Unmarshal([]byte(run.identity), &carried); err != nil || carried.Branch != nil {
+		r.fails("the brief's working copy", "the brief of %s's implementer step %d carries the report identity %q; want one with no branch: the retry reports from the issue's working copy on the head branch of pull request #%d, and a branch in the identity sends the Legion tool to that branch's own copy",
+			issue.key, step+1, run.identity, issue.number)
+	}
 	issuePushed := r.copyRead(issue.workspace, "jj", "log", "-r", stepModelsPushed(head), "--no-graph", "-T", "commit_id", "--ignore-working-copy")
 	issueStands := r.copyRead(issue.workspace, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
 	pushed := r.copyRead(dir, "jj", "log", "-r", stepModelsPushed(own), "--no-graph", "-T", "commit_id", "--ignore-working-copy")
@@ -1915,7 +1922,7 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 		event.token, event.step+1, issue.key, task)
 	stop := stepModelsStop{issue: issue, token: event.token, task: task, attempt: current.ID, launch: before.Number,
 		session: before.Session, binding: before.BindingID, launches: launches.keys(), asked: asked, clock: clock}
-	stop.localEnd = r.watchLocalEnd(stop)
+	stop.localEnd, stop.record = r.watchLocalEnd(stop), r.watchStopRecord(stop)
 	r.stops = append(r.stops, stop)
 	r.note("the stop names launch %d of attempt %s, bound to session %s (binding %q)", before.Number, current.ID, before.Session, before.BindingID)
 }
@@ -1942,6 +1949,7 @@ type stepModelsStop struct {
 	asked         time.Time
 	clock         time.Time
 	localEnd      <-chan stepModelsLocalEnd
+	record        <-chan stepModelsStopRecord
 }
 
 type stepModelsLaunchKey struct {
@@ -2034,15 +2042,21 @@ func (r *stepModelsLive) checkLocalEnds() {
 	}
 }
 
-func (r *stepModelsLive) awaitStopRecorded() {
-	r.t.Helper()
-	for _, stop := range r.stops {
-		until := stop.clock.Add(stepModelsWait)
-		if r.deadline.Before(until) {
-			until = r.deadline
-		}
-		state := "unread"
-		for state != "stopped" {
+type stepModelsStopRecord struct {
+	state, assertion, why string
+	read                  time.Time
+	err                   error
+}
+
+func (r *stepModelsLive) watchStopRecord(stop stepModelsStop) <-chan stepModelsStopRecord {
+	until := stop.clock.Add(stepModelsWait)
+	if r.deadline.Before(until) {
+		until = r.deadline
+	}
+	found := make(chan stepModelsStopRecord, 1)
+	go func() {
+		seen := stepModelsStopRecord{state: "unread"}
+		for {
 			var snapshot stepModelsTaskLaunches
 			read, cancel := context.WithDeadline(r.budget, until)
 			err := r.readWorkflow(read, stop.issue, &snapshot)
@@ -2050,23 +2064,41 @@ func (r *stepModelsLive) awaitStopRecorded() {
 			late := !time.Now().Before(until)
 			switch {
 			case err != nil && !late:
-				r.fails("the stopped launch's read", "%v", err)
+				found <- stepModelsStopRecord{err: err}
+				return
 			case err == nil:
-				var assertion, why string
-				if state, assertion, why = stepModelsStoppedLaunch(stop, snapshot); assertion != "" {
-					r.fails(assertion, "%s", why)
+				seen.state, seen.assertion, seen.why = stepModelsStoppedLaunch(stop, snapshot)
+				seen.read = time.Now()
+				if seen.assertion != "" || seen.state == "stopped" {
+					found <- seen
+					return
 				}
 			}
-			if state != "stopped" && late {
-				r.fails("the stopped launch's record", "within %s of the stop request at %s, launch %d of %s's stopped attempt %s stands %s; want it ended after the stop request, retired, and its record stopped",
-					stepModelsWait, stop.asked.Format(time.RFC3339Nano), stop.launch, stop.issue.key, stop.attempt, state)
+			if late {
+				found <- seen
+				return
 			}
-			if state != "stopped" {
-				time.Sleep(200 * time.Millisecond)
-			}
+			time.Sleep(min(200*time.Millisecond, time.Until(until)))
 		}
-		r.note("Dispatch records launch %d of %s's stopped attempt %s ended, retired and stopped %s after the stop request",
-			stop.launch, stop.issue.key, stop.attempt, time.Since(stop.clock).Round(time.Second))
+	}()
+	return found
+}
+
+func (r *stepModelsLive) awaitStopRecorded() {
+	r.t.Helper()
+	for _, stop := range r.stops {
+		record := <-stop.record
+		switch {
+		case record.err != nil:
+			r.fails("the stopped launch's read", "%v", record.err)
+		case record.assertion != "":
+			r.fails(record.assertion, "%s", record.why)
+		case record.state != "stopped":
+			r.fails("the stopped launch's record", "within %s of the stop request at %s, reads of Dispatch from the stop on found launch %d of %s's stopped attempt %s %s; want it ended after the stop request, retired, and its record stopped",
+				stepModelsWait, stop.asked.Format(time.RFC3339Nano), stop.launch, stop.issue.key, stop.attempt, record.state)
+		}
+		r.note("Dispatch records launch %d of %s's stopped attempt %s ended, retired and stopped %s after the stop request, in reads from the stop on",
+			stop.launch, stop.issue.key, stop.attempt, record.read.Sub(stop.clock).Round(100*time.Millisecond))
 	}
 }
 
