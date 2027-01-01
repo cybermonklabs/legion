@@ -238,7 +238,7 @@ func TestARecordAcceptsOnlyTheStatementsItLists(t *testing.T) {
 // The same statements on a table of public, on a table named with no schema, or on a temporary table
 // pass, as do a column that has no sequence and a sequence that SEQUENCE NAME puts in public; an added
 // PRIMARY KEY or UNIQUE constraint there refuses only as a constraint that can reject an earlier write,
-// with no finding, and not for its schema.
+// with no finding, and not for its schema. No control prints a finding.
 func TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses(t *testing.T) {
 	const hash = "create index claims on legion.probe using hash (token);"
 	const unnamed = "create index on legion.probe using hash (token);"
@@ -311,6 +311,9 @@ func TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses(t *testing.T) {
 				}
 				if tc.also != "" && err == nil {
 					t.Errorf("check passed, want the statement's own refusal %q", tc.also)
+				}
+				if (err != nil && strings.Contains(err.Error(), "record finding:")) || strings.Contains(out.String(), "record finding:") {
+					t.Errorf("check = %v with output %q, want no finding", err, out.String())
 				}
 				return
 			}
