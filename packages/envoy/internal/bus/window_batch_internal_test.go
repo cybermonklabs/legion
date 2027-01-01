@@ -147,6 +147,7 @@ func TestAWindowAfterAReconnectHoldsItsSendsToTheNewMaxPayload(t *testing.T) {
 		more[i].DedupeKey = more[i].EventID
 	}
 	more[3].Topic = contracts.LegacyAgentSubject("ses_pinned")
+	more[3].ControllerDelivery = contracts.ControllerDeliveryRoutine
 	client.maxPayloadCap = 1
 	defer func() { client.maxPayloadCap = 0 }()
 	if result := testwait.Receive(t, "pinned-limit batch", fourth.PublishBatchAsync(t.Context(), AsPublished(more)).Outcome); result.Err != nil || result.Stored != 20 {
@@ -154,6 +155,7 @@ func TestAWindowAfterAReconnectHoldsItsSendsToTheNewMaxPayload(t *testing.T) {
 	}
 	copied := internalBatchItems()[0]
 	copied.Topic = contracts.LegacyAgentSubject("ses_pinned")
+	copied.ControllerDelivery = contracts.ControllerDeliveryRoutine
 	if err := testwait.Receive(t, "a session's copy under the pinned limit", fourth.PublishAsync(copied)); err != nil {
 		t.Fatalf("a session's copy was held to a limit reread once pinned: %v", err)
 	}

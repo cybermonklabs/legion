@@ -331,6 +331,7 @@ func TestGeneralWindowAndStoredSendsDoNotReserveHypotheticalCopies(t *testing.T)
 	const subject, role = "notifications.agent.ses_accepted_mail", "accepted-mail"
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "accepted"}, subject, strings.Repeat("k", 30_000))
 	item.Role = role
+	item.ControllerDelivery = contracts.ControllerDeliveryRoutine
 	sizeEnvelopeJSON(t, &item, limit-native.OriginHeaderRoomBytes-max(MessageBytes(&nats.Msg{Header: withMsgID(windowHeader(), physicalMessageID(storageIDPrefix+strings.Repeat("a", 64)))}), RelayFrameHeaderBytes(subject)))
 	copy := item
 	copy.DedupeKey = TakenFrameDedupeKey(item.DedupeKey, item.Source, ^uint64(0))
