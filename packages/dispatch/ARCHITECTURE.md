@@ -195,6 +195,15 @@ Each concern goes through one module (paths under `web/src/`):
 - The reader's own scroll: `features/doc/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`features/shell/ViewportAnchor.tsx`) is outside it.
 
 - Keys: `useKeymap` (`features/shell/keymap.ts`), one stack of scopes, so an open dialog's keys win.
+  A scope is a `*.scope.ts` file of the feature that pushes it (`contributions/scope.ts`), and `?` draws the scopes in their `order`.
+  In a scope that several features share, such as `global`, a binding gives its row's place in `?` with `order`.
+
+- What a feature adds to the shell: a file of its own, which `bun run contributions` (`web/scripts/contributions/`) reads into the `*.generated.ts` modules, so no shared file lists it.
+  A drawer, dialog, host or `global` key binding is a `*.mount.tsx` file (`contributions/mount.ts`); a "Go to" key is a `signed-in` mount that draws nothing.
+  A write kind is an exported `defineWriteKind` const, which `writes.generated.ts` registers before a reload's kept writes resume.
+  A draft store is an exported `defineDraftStore` const (`contributions/draft.ts`): sign-in, sign-out, a change of login and the unit tests' setup reach each one.
+  A Settings section is a `*.settings.tsx` file (`contributions/settings.ts`).
+  `bun run census:structure --group lists` fails on a hand list of any of them.
 
 - Keys typed into a document that stops taking text: `features/shell/typing-hold.ts`, which holds them so that none becomes a command, since the person who types has not seen that the cursor is gone.
   A hold starts where the field that has the cursor stops taking keys without an act of the person: the document's text, an answer box in it or its link address box is taken away, built again or turned read-only, for whatever reason and however long ago.
