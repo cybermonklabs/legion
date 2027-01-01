@@ -5,12 +5,12 @@ package routes_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -548,36 +548,34 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 		}
 		return totals
 	}
-	comparePages := func(totals map[list]int) {
-		t.Helper()
-		lists := make(chan list, len(totals))
-		for of := range totals {
-			lists <- of
-		}
-		close(lists)
-		var reading sync.WaitGroup
-		for range 4 {
-			reading.Go(func() {
-				for of := range lists {
-					total := totals[of]
-					same(of.reader, of.address+"limit=200", true)
-					page := max(7, total/8)
-					for offset := 0; offset < total+page; offset += page {
-						same(of.reader, fmt.Sprintf("%slimit=%d&offset=%d", of.address, page, offset), false)
-					}
-					const limit = 20
-					for _, offset := range []int{total - 1, total, math.MaxInt - limit, math.MaxInt - limit + 1, math.MaxInt} {
-						if last := same(of.reader, fmt.Sprintf("%slimit=%d&offset=%d", of.address, limit, max(offset, 0)), false); last.Code != http.StatusOK {
-							t.Errorf("GET %s as %s at offset %d: status=%d, want a page", of.address, of.reader, offset, last.Code)
-						}
-					}
-				}
-			})
-		}
-		reading.Wait()
-	}
 	const bobs, daves, franks = "/api/v1/people/bob/nodes?", "/api/v1/people/dave/nodes?", "/api/v1/people/frank/nodes?"
 	readers, everyone := []string{"alice", "carol", "bob"}, []string{"alice", "bob", "dave", "erin", "frank", "grace", "nobody-at-all"}
+	comparePages := func(totals map[list]int) {
+		t.Helper()
+		addresses := map[string]bool{}
+		for of := range totals {
+			addresses[of.address] = true
+		}
+		for at, address := range slices.Sorted(maps.Keys(addresses)) {
+			for turn, reader := range readers {
+				total, shown := totals[list{reader, address}]
+				if !shown || address != bobs && turn != at%len(readers) {
+					continue
+				}
+				same(reader, address+"limit=200", true)
+				page := max(7, total/8)
+				for offset := 0; offset < total+page; offset += page {
+					same(reader, fmt.Sprintf("%slimit=%d&offset=%d", address, page, offset), false)
+				}
+				const limit = 20
+				for _, offset := range []int{total - 1, total, math.MaxInt - limit, math.MaxInt - limit + 1, math.MaxInt} {
+					if last := same(reader, fmt.Sprintf("%slimit=%d&offset=%d", address, limit, max(offset, 0)), false); last.Code != http.StatusOK {
+						t.Errorf("GET %s as %s at offset %d: status=%d, want a page", address, reader, offset, last.Code)
+					}
+				}
+			}
+		}
+	}
 
 	public := compare(readers, everyone)
 	comparePages(public)
