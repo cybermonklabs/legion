@@ -784,6 +784,22 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return key
   }
 
+  const rewrites = new Map<string, Promise<void>>()
+  const rewrite = async (
+    name: WriteName | undefined,
+    write: () => Promise<void>,
+  ): Promise<void> => {
+    if (name === undefined) return await write()
+    const { key } = name
+    const run = write()
+    rewrites.set(key, run)
+    try {
+      await run
+    } finally {
+      if (rewrites.get(key) === run) rewrites.delete(key)
+    }
+  }
+
   const isDue = (row: WatchedRow | StoredPrompt): boolean => isAnswered || row.awaitsAnswer !== true
 
   const standingLeft = async (engine: WriterHost | undefined): Promise<readonly WatchedRow[]> => {
@@ -797,7 +813,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return standing
   }
 
-  let entering: string | undefined
   const writeHeld = async (engine: WriterHost): Promise<void> => {
     if (noting !== undefined) await noting.promise
     const session = sessionsEnded
@@ -833,11 +848,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         await named(stored.uuid)
         report(stored, stamp)
       }
-      entering = key
-      const result = await writeAttributed(row.name, isOver, write).catch(() => undefined)
-      entering = undefined
+      await rewrite(row.name, async () => {
+        const result = await writeAttributed(row.name, isOver, write).catch(() => undefined)
+        if (result === ENDED) watched.delete(key)
+      })
       if (session !== sessionsEnded) return
-      if (result === ENDED) watched.delete(key)
     }
   }
 
@@ -864,18 +879,20 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       return
     }
     prompt.keeping = true
-    try {
-      const result = await writeRow(engine, prompt.message, [], prompt.name, { dropped: prompt })
-      if (result.deny !== undefined && result !== ENDED) {
-        if (isIdleByItself() && turnPrompts.delete(prompt)) giveBack([prompt])
-        return
+    await rewrite(prompt.name, async () => {
+      try {
+        const result = await writeRow(engine, prompt.message, [], prompt.name, { dropped: prompt })
+        if (result.deny !== undefined && result !== ENDED) {
+          if (isIdleByItself() && turnPrompts.delete(prompt)) giveBack([prompt])
+          return
+        }
+        turnPrompts.delete(prompt)
+        if (turn === undefined && !prompting) pointAtUnread((_, row) => row.turnId === undefined)
+      } catch {
+      } finally {
+        prompt.keeping = false
       }
-      turnPrompts.delete(prompt)
-      if (turn === undefined && !prompting) pointAtUnread((_, row) => row.turnId === undefined)
-    } catch {
-    } finally {
-      prompt.keeping = false
-    }
+    })
   }
 
   const keepUnlessStopped = async (engine: WriterHost, prompt: TurnPrompt): Promise<void> => {
@@ -1048,7 +1065,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const isSentAnew = (name: WriteName | undefined): boolean =>
       token !== undefined && name?.token !== token && entersTurn()
     for (const prompt of turnPrompts) {
-      const entersAnew = prompt.dropped && !prompt.keeping && isSentAnew(prompt.name)
+      const entersAnew = prompt.dropped && isSentAnew(prompt.name)
       if (!isSame(prompt.name)) continue
       if (entersAnew) {
         turnPrompts.delete(prompt)
@@ -1061,7 +1078,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       const entersAnew = row.message.kind === "person" && isSentAnew(row.name)
       if (!row.isOpen || !isSame(row.name)) continue
       const startsTurn = turn === undefined && !prompting && !interrupted
-      if (row.isHeld && uuid !== entering && (startsTurn || entersAnew)) {
+      if (row.isHeld && (startsTurn || entersAnew)) {
         watched.delete(uuid)
         break
       }
@@ -1098,10 +1115,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const behind = writing.get(key)
     const run = (async (): Promise<MessageResult> => {
       await behind?.catch(() => undefined)
-      const earlier =
-        (await earlierWrite(engine, name, args.serverVerifiedAbsent === true)) ??
-        standingWrite(engine, name)
+      const earlier = await earlierWrite(engine, name, args.serverVerifiedAbsent === true)
       if (earlier !== undefined) return earlier
+      while (rewrites.has(key)) await rewrites.get(key)
+      const standing = standingWrite(engine, name)
+      if (standing !== undefined) return standing
       const result = await writeMessage(engine, args, session, name)
       if (result.deny !== undefined || result.waits === true) return result
       await remember(engine, name, result)
