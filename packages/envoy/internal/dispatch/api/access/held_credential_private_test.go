@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -128,7 +129,7 @@ func TestBrokerCredentialMintGuardTimesOutBeforeStoring(t *testing.T) {
 		s.CreateAgentTokenFromForTest(w, request, actor, "deadline control", &scopes)
 		answers <- w
 	}()
-	blocker := int32(lock.Conn().PgConn().PID())
+	blocker := int32(store.BackendPID(lock))
 	early := testwait.Until(t, "mint to wait behind the people row", func() (*httptest.ResponseRecorder, bool) {
 		select {
 		case w := <-answers:
