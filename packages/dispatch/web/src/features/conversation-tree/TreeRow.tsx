@@ -32,6 +32,7 @@ import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
 import { TreeMentionFailures } from "./TreeMentionFailures";
 import { ACT_BOX, closedKind, TreeRowLabel } from "./TreeRowLabel";
+import { keepActionsRoom } from "./tree-actions-room";
 import { kindsUnder } from "./tree-lines";
 import { NodeActor } from "./tree-names";
 import { type PointMark, pointLook } from "./tree-point";
@@ -529,6 +530,11 @@ function TreeRowView({
   const mayAnswer = !decided && !isRemoved(row.state) && mayWrite && !asked;
   const answerable = row.kind === "question" && closed === undefined && mayAnswer;
   const [actionsSlot, setActionsSlot] = useState<HTMLSpanElement | null>(null);
+  const [choices, setChoices] = useState<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (actionsSlot === null || choices === null) return;
+    return keepActionsRoom(actionsSlot, choices);
+  }, [actionsSlot, choices]);
   const [questionWords, setQuestionWords] = useState<HTMLDivElement | null>(null);
   const quote =
     mayWrite && kindsUnder(row).length > 0
@@ -649,6 +655,7 @@ function TreeRowView({
           // biome-ignore lint/plugin/literal-style: the choices stand in the words' own size, as they did inside the words before the label took the corner, so a phone draws a field at 16 px and zooms nothing
           className="col-start-3 row-start-3 min-w-0 text-sm leading-prose max-xl:text-base max-xl:leading-6 max-xl:[&_.prose-sm]:text-base max-xl:[&_.prose-sm]:leading-6 @min-[600px]/tree:row-start-2"
           data-tree-choices=""
+          ref={setChoices}
           style={mayAnswer ? answerShift(depth) : undefined}
         >
           {mayAnswer ? (

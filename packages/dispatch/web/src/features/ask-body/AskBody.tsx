@@ -1056,7 +1056,7 @@ export function AskBody({
     (displayedAsk.options ?? []).length === 0 ? null : (
       <fieldset
         aria-disabled={refusing || undefined}
-        className={outline ? "min-w-0" : "min-w-0 space-y-2"}
+        className={outline ? "relative min-w-0" : "min-w-0 space-y-2"}
         {...(inInbox ? ARM_ON_PRESS : undefined)}
         {...marks?.authorText}
       >
@@ -1108,6 +1108,7 @@ export function AskBody({
         )}
         {displayedAsk.multiple || changing ? null : (
           <ClearSelection
+            beside={outline}
             held={refusing}
             marks={marks}
             onClear={clearChoice}

@@ -52,9 +52,11 @@
 /* An open question's answer field stands where the words of its answer will stand: one level
    deeper than the question (TreeRow's answerShift), and under the choices by the room the
    question's row keeps below and the answer's row keeps above (TreeRow's ROW_SPACE). Its
-   choices stay under the question's words. */
+   choices stay under the question's words. Its right margin is the room the row's Reply and
+   Answer buttons take beside its last line (tree-actions-room.ts). */
 [data-conversation-tree] [data-tree-choices] [data-ask-answer-form] {
   margin-top: calc(2 * var(--tree-row-space));
+  margin-right: var(--tree-actions-room, 0px);
   margin-left: var(--tree-answer-shift, 0px);
 }
 
