@@ -209,6 +209,10 @@ It then resets from that template and replays every write of each selected issue
 
 `cluster.sh prepare --seed-manifest` also takes a seed whose manifest says `creator_event_prepared`: its dump holds that preparation, and may hold several projects.
 It takes such a seed only where a *replay-\*.json* file beside this one names its `dump_sha256` and says the same of it.
+Give that prepare `--before-multiply-sql seed-live-checks.sql` too, or the copy holds no deploy of its held day and a live check on every worked issue.
+The file leaves a live check on 35 open issues and writes the 819 deploys, by 43 pairs of repository and program, that production recorded on 29 December 2026, so that a day's deploys tell about as many issues as production's did.
+It deletes and changes rows of `check_results`, adds rows to `deploys`, prints counts alone, and stops where the seed holds fewer than 35 such issues.
+A campaign on a seed gives it to each prepare itself.
 `loadgen` carries those files, so add a new seed's manifest here, run `bazel run //:gazelle`, and build the loadtest image from that commit.
 
 `stack.sh --help` gives the procedure to compare two Dispatch builds with replay, and `replay-get --from-dir` for parts you already have.

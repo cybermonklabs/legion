@@ -73,13 +73,17 @@ type seedProject struct {
 	issues int
 }
 
+//go:embed seed-live-checks.sql
+var seedLiveChecksSQL string
+
 var seedProjects = []seedProject{{"LGA", 400}, {"LGB", 300}, {"LGC", 200}, {"LGD", 100}}
 
 func runSeed(args []string) error {
 	fs := newCommandFlagSet("seed", "[flags]", `Seeds projects, issues, specs and comments through the Dispatch API. Each project holds a
-charter, an architecture and a runbook document of its own. One issue in four also holds two
-handoffs, its Legion daemon's plan, a step run and a retro run, an uploaded file, a plan document,
-a Verification document whose CLI check holds a session's failed and passed results and whose
+charter, an architecture and a runbook document of its own. One deploy of the program that the
+production checks name comes before the first issue. One issue in four also holds two handoffs,
+its Legion daemon's plan, a step run and a retro run, an uploaded file, a plan document, a
+Verification document whose CLI check holds a session's failed and passed results and whose
 production check holds a result for a named program, an open question, a message, and a person's
 comment a session answers. Each project also holds one closed issue, with its spec and comments,
 for every four open ones; seed.json lists the open ones alone.
@@ -127,6 +131,11 @@ JSON fields:
 
 func seed(ctx context.Context, a *api, projects []seedProject, comments, workers int) (seedFile, error) {
 	var sf seedFile
+	res := a.callRetryKeyed(ctx, "POST", "/api/v1/deploys", who{},
+		map[string]any{"repo": seedDeployRepo, "program": seedDeployProgram, "commit": seedDeployCommit}, "seed-deploy")
+	if !res.ok() && !res.landed() {
+		return sf, fmt.Errorf("seed the deploy of %s: %d %s %v", seedDeployProgram, res.status, trunc(res.body), res.err)
+	}
 	for pi, p := range projects {
 		res := a.callRetry(ctx, "POST", "/api/v1/projects", who{person: seedPerson}, map[string]any{"key": p.key, "name": "Load " + p.key})
 		if !res.ok() && res.status != 409 {
@@ -293,6 +302,8 @@ const (
 
 var seedHandoffPhases = []string{"plan", "implement"}
 
+var seedDeployCommit = seedCommit("deploy", 0)
+
 const (
 	seedTask          = "work"
 	seedCheckID       = "seed-check"
@@ -388,7 +399,7 @@ func seedIssueTalk(ctx context.Context, a *api, sess, key string, r *rand.Rand) 
 		}
 	}
 	if err := keyed("a live production result", "/api/v1/issues/"+key+"/results",
-		map[string]any{"check": seedLiveCheckID, "verdict": "pass", "commit": seedCommit(key, 2), "surface": "api", "run": "GET /healthz",
+		map[string]any{"check": seedLiveCheckID, "verdict": "pass", "commit": seedDeployCommit, "surface": "api", "run": "GET /healthz",
 			"observed": "The deployed program answered its health check.", "negative_control": seedLiveControl, "actor": sessionActor(sess)}, "seed-live-result-"+key); err != nil {
 		return err
 	}

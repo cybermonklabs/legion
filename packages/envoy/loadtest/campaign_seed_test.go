@@ -72,6 +72,27 @@ func TestCampaignDryRunMakesBothCopiesFromTheSeed(t *testing.T) {
 			argAfter(args, "--seed-issue") != restoreTestSeedIssue || slices.Contains(args, "--dump-bucket") || slices.Contains(args, "--dump-prefix") {
 			t.Errorf("the copy %s's prepare takes %v (its manifest read %v); want the seed's manifest under its own name and its issue, and no dump's bucket or prefix", j.Copy, args, err)
 		}
+		var steps []string
+		for i, arg := range args {
+			if arg == "--before-multiply-sql" {
+				sql, err := os.ReadFile(args[i+1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				steps = append(steps, string(sql))
+			}
+		}
+		want := []string{seedLiveChecksSQL}
+		if j.Copy == tableCopyAPrime {
+			aprime, err := os.ReadFile(argAfter(start, "-aprime-sql"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want = append(want, string(aprime))
+		}
+		if !slices.Equal(steps, want) {
+			t.Errorf("the copy %s's prepare runs %d SQL files before its multiply, want %d: the seed's step first, and on the A' copy the A' SQL after it", j.Copy, len(steps), len(want))
+		}
 	}
 	slices.Sort(copies)
 	if !slices.Equal(copies, []string{tableCopyAPrime, tableCopyPrepared}) {
