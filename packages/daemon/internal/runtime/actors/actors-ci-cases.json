@@ -15,7 +15,8 @@
     "TestTheOperatorRouteFindsOnlyTheDaemonsOwnLiveActors",
     "TestAnAdmittedSuspendAndResumeActOnTheActor",
     "TestAnAdmittedRescueCopiesASuspendedActorsWorkUnderItsLock",
-    "TestAnActorsAdoptionNamesTheCipherTokenRoute"
+    "TestAnActorsAdoptionNamesTheCipherTokenRoute",
+    "TestLaunchSessionAnswersTheSessionTheStartFrameGaveTheAgent"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",
