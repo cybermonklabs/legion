@@ -228,7 +228,7 @@ var namedOrders = []order{
 	{reader: aFollows, copies: copiesSecond, read: readsNoAnswer, try: tryVanished, then: thenBack, next: nextTry},
 	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: stoppedNothing, then: thenBack, next: nextRetry},
 	{reader: aFollows, copies: copiesLast, read: readsNoAnswer, try: tryVanished, then: thenStays, next: nextUnread},
-	{reader: aFollows, copies: copiesLast, read: readsHolder, try: tryUnread, then: thenGives, next: nextTry},
+	{reader: aFollows, copies: copiesLast, read: readsHolder, try: tryNothing, then: thenStays, next: nextUnread},
 }
 
 // everyOrder is every order of part, those of namedOrders last, and how many each row of impossibleOrders leaves
@@ -352,7 +352,7 @@ var orderLimits = []struct {
 		return !o.fromListener && o.answerLost() && handedOn && wrong == "a is shown the comment again as a copy"
 	}},
 	{"the known end 4, \"the copy is missed\": the session that Dispatch's attempt names gets no copy, so where it gives the role up with the mention unread, the next holder gets the mention and the named session nothing", orderCounts{endedFollower: 1, endedFollowerLost: 1}, func(o order, wrong string) bool {
-		return (o.try == tryUnread || o.next == nextUnread) && wrong == "a misses the comment"
+		return o.next == nextUnread && wrong == "a misses the comment"
 	}},
 }
 
