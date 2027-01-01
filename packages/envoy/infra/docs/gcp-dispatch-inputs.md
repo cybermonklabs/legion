@@ -192,7 +192,7 @@ Change the entry in this order:
 
 Go back in the other order: first the listener, then the old entry, and the auth service's release last.
 Where the auth service must go back to 79.2.0 at once, the hub's other listeners go on serving, and only the listener beside Dispatch has to go back before it.
-Under 79.2.0 that listener lacks one right that it uses, the write of the record `_listeners` in the presence store, as long as it runs without the intake settings.
+Under 79.2.0 the hub's other listeners lack one right that they use, the write of the record `_listeners` in the presence store, as long as they run without the intake settings.
 
 `natsAudience` must be the broker's `BROKER_NATS_K8S_AUDIENCE`, the broker's
 `BROKER_K8S_OIDC_ISSUER` must be the issuer of the cluster Dispatch runs in, the
