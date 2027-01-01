@@ -6,7 +6,9 @@ body: |-
   before, in batches that rest between them. It keeps the database's write-ahead log at 2 MiB per
   second, so about a million stored versions take some hours; the new setting
   `DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND` changes that rate. It logs `dispatch: the keyword fill wrote the ends of
-  the versions stored before them` when it is done. Until then, such a search takes as long as before.
+  the versions stored before them` when it is done. While it writes them, such a search can take longer
+  than before, and some that are near their time limit can fail; once it is done, they read less than
+  before.
   A search of one project at a past time tests a phrase only on the documents of that project, unless the
   search only leaves words out. So where PostgreSQL finds the words by their index, it no longer reads the
   stored words of other projects' documents.
