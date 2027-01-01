@@ -49,6 +49,7 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 	if err := database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
 		t.Fatalf("make the projects' meaning_vectors partitions: %v", err)
 	}
+	apitest.SeedExec(t, database, "count the windows in the statistics of embeddings", `analyze embeddings`)
 	apitest.SeedExec(t, database, "count BIG's copies in its partition's statistics", `analyze `+meaningVectorPartitionOf(t, database, "BIG"))
 	apitest.SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
 	reach, err := store.ReadMeaningReach(t.Context(), database.Pool, []string{"BIG"}, []store.MeaningGraphKind{graph})
