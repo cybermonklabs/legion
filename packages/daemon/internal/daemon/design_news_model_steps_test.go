@@ -160,13 +160,28 @@ func (m *newsModel) enabled() []string {
 			add("root-task-result", 2)
 		}
 	}
+	if a := m.architect; m.architectFaults && a.machine != nil {
+		switch architect := a.machine.Claim(); {
+		case architect.State == supervise.StateFailed:
+			add("architect-retry", 2)
+		case a.turn == "" && a.next == "" && (architect.Pending == nil || !architect.Pending.ConfirmedAt.IsZero()) &&
+			!supervise.IsGone(architect.State):
+			add("architect-fails", 1)
+		}
+		if a.next != "" && a.turn == "" {
+			add("architect-turn-start", 4)
+		}
+		if slices.ContainsFunc(held, architectNewsStarts) {
+			add("architect-starts", 3)
+		}
+	}
 	return ops
 }
 
 func (m *newsModel) rootTaskEnabled() bool {
 	m.t.Helper()
 	a := m.architect
-	if a.next != "" || a.turn != "" {
+	if a.next != "" || a.turn != "" || a.machine != nil && supervise.IsGone(a.machine.Claim().State) {
 		return false
 	}
 	row := m.r.toldOf(pathRoot, record.AudienceArchitect)
@@ -255,6 +270,17 @@ func (m *newsModel) do(name string) {
 		m.rootTask()
 	case "root-task-result":
 		m.result(m.architect)
+	case "architect-fails":
+		m.architectFails()
+	case "architect-retry":
+		m.architectRetry()
+	case "architect-turn-start":
+		a := m.architect
+		m.handle(a, supervise.StreamTurnStart{Claim: a.token})
+		a.turn, a.next = a.next, ""
+	case "architect-starts":
+		m.r.later(time.Hour)
+		m.r.run(architectNewsStarts)
 	default:
 		m.fail("no step %q", name)
 	}
@@ -370,7 +396,9 @@ func reviewerStarts(row pathRow) bool {
 func (m *newsModel) reconcile() {
 	m.t.Helper()
 	m.r.later(time.Hour)
-	if len(m.r.run(ofKind(record.OutboxKindDesignChanges))) == 0 {
+	looks := len(m.r.run(ofKind(record.OutboxKindDesignChanges)))
+	m.looks += looks
+	if looks == 0 {
 		return
 	}
 	m.drain()
@@ -781,6 +809,66 @@ func (m *newsModel) restart() {
 		}
 		a.machine, a.conn = m.r.reconnect(a.row.issue, a.role, a.turn != "")
 		a.seen, a.next = 0, ""
+		if supervise.IsGone(a.machine.Claim().State) {
+			continue
+		}
 		m.handle(a, supervise.StreamHello{Claim: a.token, Generation: a.machine.Claim().Generation})
 	}
+}
+
+var architectNewsStarts = startOf(pathRoot, claim.RoleArchitect, true)
+
+// architectFails ends a turn that ran no prompt of the daemon's with a refusal of the provider that cannot clear, which
+// fails the root's architect while it holds nothing.
+func (m *newsModel) architectFails() {
+	m.t.Helper()
+	a := m.architect
+	m.handle(a, supervise.RequestTurnOutcome{Claim: a.token, Generation: a.machine.Claim().Generation, Sequence: uint64(1000 + m.step),
+		Refused: true, Message: refusal400, HTTPStatus: 400, Unprompted: true})
+	if held := a.machine.Claim(); held.State != supervise.StateFailed {
+		m.fail("the root's architect is %s (%q) after a refusal that cannot clear, want it failed", held.State, held.Failure)
+	}
+}
+
+// architectRetry is a person's retry of the failed root's architect: its new session answers and says that it is ready.
+func (m *newsModel) architectRetry() {
+	m.t.Helper()
+	a := m.architect
+	m.handle(a, supervise.RequestAskedRetry{Claim: a.token, By: supervise.AskedByOperator})
+	a.machine, a.conn = m.r.connect(pathRoot, claim.RoleArchitect)
+	a.seen, a.next = 0, ""
+	m.settle(a)
+	launch := a.machine.Claim().Generation
+	applyFact(m.t, m.r.pool, "supervise", fmt.Sprintf("supervise:%s:%d:ready", a.token, launch),
+		intake.ClaimReady{Issue: pathRoot, Role: claim.RoleArchitect, Launch: launch}, m.r.engine, m.r.admission)
+	m.settle(a)
+	if held := a.machine.Claim(); supervise.IsGone(held.State) {
+		m.fail("the root's architect is %s after a person's retry, want it running", held.State)
+	}
+}
+
+// newsModelRestRounds bounds the rounds in which looks at the news run with no step from outside.
+const newsModelRestRounds = 4
+
+// rest runs the looks at the news and the starts of news that wait, with no step from outside, until no look waits: the
+// looks come to rest. A look that the end of a start queued again would go round here for ever.
+func (m *newsModel) rest() {
+	m.t.Helper()
+	news := func(row pathRow) bool {
+		request, ok := row.payload.(record.SuperviseRequest)
+		return ok && request.Op == "start" && request.News
+	}
+	for range newsModelRestRounds {
+		m.r.later(time.Hour)
+		looks := len(m.r.run(ofKind(record.OutboxKindDesignChanges)))
+		m.looks += looks
+		m.wait()
+		m.r.run(news)
+		m.wait()
+		m.observe()
+		if looks == 0 && !slices.ContainsFunc(m.r.observe(), ofKind(record.OutboxKindDesignChanges)) {
+			return
+		}
+	}
+	m.fail("the looks at the news did not come to rest in %d rounds with no step from outside: outbox %s", newsModelRestRounds, m.outboxRows())
 }
