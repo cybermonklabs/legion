@@ -802,7 +802,7 @@ func (s *Server) settlePastBoundIntent(
 		if intent.Attempt == 1 && intent.EventID != nil {
 			var unpublished bool
 			if err := s.Deps.Store.Pool.QueryRow(ctx, `
-				select exists (select 1 from events where id = $1 and published_at is null)
+				select exists (select 1 from event_delivery where id = $1 and published_at is null)
 			`, *intent.EventID).Scan(&unpublished); err != nil {
 				return model.IntentOutcome{}, err
 			}
