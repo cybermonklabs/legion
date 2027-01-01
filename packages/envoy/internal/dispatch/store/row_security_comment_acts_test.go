@@ -32,7 +32,7 @@ func TestWhatBecameOfAHiddenCommentIsForItsReaders(t *testing.T) {
 		name, id string
 		hidden   bool
 	}{
-		{"a post to a hidden agent", agentPost{author: carolWrites, session: agentOfPrivate, body: "Words."}.storeAs(t, request, &writer, "comments"), true},
+		{"a post to a hidden agent", agentPost{author: carolWrites, session: agentOfPrivate, body: "Words."}.store(t, request, &writer), true},
 		{"a comment on a hidden issue", onIssue("DIRPRIV-1"), true},
 		{"a comment on a public issue", onIssue("DIRPUB-1"), false},
 	} {
@@ -131,4 +131,13 @@ func requireCommentWritesBesideClosedTables(t *testing.T, database *Store, reque
 		t.Errorf("a trigger with the rights of its owner: %v", err)
 	}
 	changeRow(t, database, `drop trigger note_the_copy on comments`)
+}
+
+func readsRow(t *testing.T, request *Pool, viewer Viewer, table, where, id string) (reads bool) {
+	t.Helper()
+	var role string
+	if err := request.QueryRow(WithViewer(t.Context(), viewer), "select current_user::text, exists (select from "+table+" where "+where+")", id).Scan(&role, &reads); err != nil || role != RequestRole {
+		t.Fatalf("%+v reads %s as %q: %v", viewer, table, role, err)
+	}
+	return reads
 }
