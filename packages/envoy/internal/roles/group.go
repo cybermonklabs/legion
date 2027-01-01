@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -34,13 +35,23 @@ type Group struct {
 	LeasesLostAt time.Time
 	// RestoredAt is when the mailboxes or the links were last restored or made again.
 	RestoredAt time.Time
+	// Number is higher at each write of the record, and alone says which of two records is the newer one.
+	Number uint64
 	// Roles are the claim keys of the small group's roles, empty in the other record: a role that the
 	// small group does not name belongs to the rest. A person writes this list, so each key names a
 	// project.
 	Roles []string
 }
 
-const groupVersion = 1
+const (
+	groupVersion   = 1
+	groupNumberMax = 1<<53 - 1
+)
+
+// ErrNewerGroup is the error of a record that a later release wrote. This release cannot say who serves the
+// group. Each release that adds a field to the record raises its version, so a record of this version with an
+// unknown field is no record at all.
+var ErrNewerGroup = errors.New("a later release wrote the record of the group")
 
 var (
 	groupTimesFrom = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -54,6 +65,7 @@ type groupWire struct {
 	StartedAt    *int64     `json:"started_at"`
 	LeasesLostAt *int64     `json:"leases_lost_at"`
 	RestoredAt   *int64     `json:"restored_at"`
+	Number       uint64     `json:"number"`
 	Roles        *[]string  `json:"roles,omitzero"`
 }
 
@@ -72,6 +84,10 @@ func (g Group) check(key string) error {
 		return fmt.Errorf("a move with no start")
 	case key == bus.RoleGroupRest && len(g.Roles) > 0:
 		return fmt.Errorf("%s names roles", bus.RoleGroupRest)
+	case g.Number == 0:
+		return fmt.Errorf("it has no number")
+	case g.Number > groupNumberMax:
+		return fmt.Errorf("number %d is above %d, the largest that every JSON reader keeps", g.Number, uint64(groupNumberMax))
 	}
 	for _, at := range []time.Time{g.StartedAt, g.LeasesLostAt, g.RestoredAt} {
 		if !at.IsZero() && (at.Before(groupTimesFrom) || at.After(groupTimesTo)) {
@@ -124,6 +140,7 @@ func EncodeGroup(key string, g Group) ([]byte, error) {
 	wire := groupWire{
 		V: groupVersion, Side: g.Side,
 		StartedAt: milliseconds(g.StartedAt), LeasesLostAt: milliseconds(g.LeasesLostAt), RestoredAt: milliseconds(g.RestoredAt),
+		Number: g.Number,
 	}
 	if g.From != "" {
 		wire.From = &g.From
@@ -135,8 +152,14 @@ func EncodeGroup(key string, g Group) ([]byte, error) {
 }
 
 // DecodeGroup reads the record under key. It refuses an unknown or a missing field, so a reader never
-// takes a record that it understands in part.
+// takes a record that it understands in part. The error of a record of a later version is ErrNewerGroup.
 func DecodeGroup(key string, raw []byte) (Group, error) {
+	var version struct {
+		V int64 `json:"v"`
+	}
+	if err := json.Unmarshal(raw, &version); err == nil && version.V > groupVersion {
+		return Group{}, fmt.Errorf("role group %s: %w: version %d", key, ErrNewerGroup, version.V)
+	}
 	var wire groupWire
 	if err := json.Unmarshal(raw, &wire, json.RejectUnknownMembers(true)); err != nil {
 		return Group{}, fmt.Errorf("role group %s: %w", key, err)
@@ -147,7 +170,7 @@ func DecodeGroup(key string, raw []byte) (Group, error) {
 	g := Group{
 		Side: wire.Side, From: orZero(wire.From),
 		StartedAt: atMilliseconds(wire.StartedAt), LeasesLostAt: atMilliseconds(wire.LeasesLostAt), RestoredAt: atMilliseconds(wire.RestoredAt),
-		Roles: orZero(wire.Roles),
+		Number: wire.Number, Roles: orZero(wire.Roles),
 	}
 	written, err := EncodeGroup(key, g)
 	if err != nil {
