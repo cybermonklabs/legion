@@ -223,14 +223,17 @@ func TestATablesRowIsDeletedUnderATokenWhereTheDecodeCapKeepsACopysMark(t *testi
 		insert()
 	}
 	appendUpdates(t, persist, d.artifactID, crdt.EncodeStateAsUpdateV1(peer, missing))
-	loaded, err := persist.LoadForEdit(context.Background(), d.artifactID, crdt.NewClientID())
+	folded, err := persist.LoadRoom(context.Background(), d.artifactID)
 	if err != nil {
-		t.Fatalf("load the document at the cap: %v", err)
+		t.Fatalf("fold the document at the cap: %v", err)
 	}
-	if !needsDecodeCapCheck(loaded.Doc) {
-		t.Fatalf("the document holds %d items and %d parked ones, want it past the cap of %d", loaded.Doc.StructCount(), loaded.Doc.PendingStats().Items, maxUpdateItems)
+	fork, err := buildFork(crdt.NewClientID(), folded.Update)
+	if err != nil {
+		t.Fatalf("copy the document at the cap: %v", err)
 	}
-	loaded = LoadedDocument{}
+	if !needsDecodeCapCheck(fork) {
+		t.Fatalf("the document holds %d items and %d parked ones, want it past the cap of %d", fork.StructCount(), fork.PendingStats().Items, maxUpdateItems)
+	}
 
 	stored, _ := serveStored(t, d)
 	stored.service.leaveOwedOnStop = true
