@@ -258,6 +258,24 @@ function withStrandedReply(note: string, reply: string): string {
   return note.trim() === "" ? reply : `${note}\n\n${reply}`;
 }
 
+function withAnswerTakenBack(
+  answers: AskAnswerWithTrees[],
+  taken: AskAnswerWithTrees | undefined
+): AskAnswerWithTrees[] {
+  if (taken === undefined) return answers;
+  const read = answers.find((answer) => answer.at === taken.at);
+  if (read?.withdrawn_at != null) return answers;
+  if (read !== undefined) {
+    return answers.map((answer) =>
+      answer === read ? { ...read, withdrawn_at: taken.withdrawn_at } : answer
+    );
+  }
+  const later = answers.findIndex((answer) => editedAfter(answer.at, taken.at));
+  return later < 0
+    ? [...answers, taken]
+    : [...answers.slice(0, later), taken, ...answers.slice(later)];
+}
+
 export function useAnswerWords(words: AnswerWords): string {
   return useSyncExternalStore(words.subscribe, words.read);
 }
@@ -378,9 +396,10 @@ export function useAskAnswerForm({
     initialThreadUpdatedAt,
   });
   const threadAsk = threadQuery.data?.ask;
-  const [takeBackAck, setTakeBackAck] = useState<{ id: string; at: string }>();
-  const takenBackAt = takeBackAck?.id === ask.id ? takeBackAck.at : undefined;
-  const answers = threadQuery.data?.answers ?? [];
+  const [takeBackAck, setTakeBackAck] = useState<{ id: string; taken: AskAnswerWithTrees }>();
+  const takenBack = takeBackAck?.id === ask.id ? takeBackAck.taken : undefined;
+  const takenBackAt = takenBack?.at;
+  const answers = withAnswerTakenBack(threadQuery.data?.answers ?? [], takenBack);
   const propTakenBack = answerTakenBack(ask.answer, answers, takenBackAt);
   const drawnAsk =
     threadAsk !== undefined &&
@@ -717,7 +736,7 @@ export function useAskAnswerForm({
     answer: canChangeAnswer ? (recordedAsk?.answer ?? null) : null,
     answers,
     ask: recordedAsk ?? displayedAsk,
-    onTakenBack: ({ answer: taken, ask: from }, focus) => {
+    onTakenBack: ({ answer: taken, ask: from }, focus, withdrawn) => {
       setAnswerPick(from.id, NO_PICK);
       const text = taken.text ?? "";
       if (text.trim() !== "") {
@@ -734,7 +753,7 @@ export function useAskAnswerForm({
         setChanging(false);
       }
       takenBackFocus.current = focus;
-      setTakeBackAck({ at: taken.at, id: from.id });
+      setTakeBackAck({ id: from.id, taken: withdrawn });
       justAnsweredByReader.current = false;
       setJustAnswered(null);
       setLandedOn(undefined);

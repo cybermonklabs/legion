@@ -43,7 +43,7 @@ export function useTakeBackAnswer({
   readonly answer: AskAnswer | null;
   readonly answers: readonly AskAnswer[];
   readonly ask: Ask;
-  readonly onTakenBack: (press: TakeBackPress, focus: boolean) => void;
+  readonly onTakenBack: (press: TakeBackPress, focus: boolean, taken: AskAnswer) => void;
 }): {
   control: AnswerTakeBackControl | undefined;
   failure: string | null;
@@ -52,10 +52,10 @@ export function useTakeBackAnswer({
   const queryClient = useQueryClient();
   const pressed = useRef(false);
   const restored = useRef<TakeBackPress | undefined>(undefined);
-  const restore = (press: TakeBackPress, focus: boolean) => {
+  const restore = (press: TakeBackPress, focus: boolean, taken: AskAnswer) => {
     if (restored.current === press) return;
     restored.current = press;
-    onTakenBack(press, focus);
+    onTakenBack(press, focus, taken);
     void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
     void queryClient.invalidateQueries({ queryKey: inboxThreadsKey });
     void invalidateOwnerReads(queryClient, press.ask);
@@ -78,35 +78,40 @@ export function useTakeBackAnswer({
       const focus = press.keepsFocus();
       if (reopened !== null) {
         const withdrawnAt = new Date(dispatchNow() ?? Date.now()).toISOString();
-        replaceQueryData<AskRead>(queryClient, ["ask-thread", id], (current) => {
-          if (current === undefined) return undefined;
-          const answers = current.answers ?? [];
+        const takenFrom = (answers: readonly AskAnswer[]): AskAnswer => {
           const previous = answers.find((answer) => answer.at === press.answer.at);
-          const taken = {
+          return {
             ...(previous ?? press.answer),
             withdrawn_at: previous?.withdrawn_at ?? withdrawnAt,
           };
+        };
+        replaceQueryData<AskRead>(queryClient, ["ask-thread", id], (current) => {
+          if (current === undefined) return undefined;
+          const answers = current.answers ?? [];
+          const taken = takenFrom(answers);
           const keepCurrent =
             current.ask.state === "resolved" ||
             editedAfter(current.ask.answer?.at ?? null, press.answer.at);
           return {
             ...(keepCurrent ? current : threadWithAsk(current, reopened)),
-            answers:
-              previous === undefined
-                ? [...answers, taken]
-                : answers.map((answer) => (answer === previous ? taken : answer)),
+            answers: answers.some((answer) => answer.at === taken.at)
+              ? answers.map((answer) => (answer.at === taken.at ? taken : answer))
+              : [...answers, taken],
           };
         });
-        restore(press, focus);
+        const read = queryClient.getQueryData<AskRead>(["ask-thread", id]);
+        restore(press, focus, takenFrom(read?.answers ?? []));
       }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", id] });
     },
   });
   useLayoutEffect(() => {
     const attempted = write.variables;
-    if (attempted?.ask.id === ask.id && answerTakenBack(attempted.answer, answers)) {
-      restore(attempted, attempted.keepsFocus());
-    }
+    if (attempted?.ask.id !== ask.id) return;
+    const taken = answers.find(
+      (entry) => entry.at === attempted.answer.at && entry.withdrawn_at != null
+    );
+    if (taken !== undefined) restore(attempted, attempted.keepsFocus(), taken);
   });
   const failure =
     write.isError && write.variables?.ask.id === ask.id && write.variables !== restored.current

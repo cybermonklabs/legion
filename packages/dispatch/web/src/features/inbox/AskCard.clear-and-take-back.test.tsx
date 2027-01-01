@@ -485,7 +485,7 @@ test("Change answer is held while take-back is pending", async () => {
   }
 });
 
-test("an acknowledged take-back keeps an old answered thread read from closing the form", async () => {
+test("an acknowledged take-back keeps an old answered thread read from closing the form or dropping the answer from its history", async () => {
   const user = userEvent.setup();
   const before = answeredAsk();
   const reopened = answeredAsk({ answer: null, state: "open" });
@@ -502,6 +502,10 @@ test("an acknowledged take-back keeps an old answered thread read from closing t
 
     expect(view.getByRole("radio", { name: "Ship" })).not.toBeChecked();
     expect(view.getByRole("textbox", { name: "Ask a question back" })).toHaveValue("First note");
+    const history = view.getByTestId("ask-answer-history");
+    expect(history).toHaveTextContent("Answer taken back");
+    await user.click(within(history).getByText("Show 1 earlier answer"));
+    expect(history.querySelector("[data-ask-answer-taken-back]")).toHaveTextContent("First note");
   } finally {
     view.unmount();
     reads.mockRestore();
