@@ -1050,7 +1050,7 @@ func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, options cutRead
 func cutReadsCorpusFilled(t testing.TB, counts asOfSyntheticCounts, options cutReadsCorpusOptions) storetest.Filled {
 	t.Helper()
 	if counts == cutReadsCounts && options == (cutReadsCorpusOptions{}) {
-		requireEagerUser(t, cutReadsCorpusUsers)
+		testserver.RequireEagerUser(t, cutReadsCorpusUsers)
 	}
 	return storetest.Filled{
 		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, %+v (buildCutReadsCorpus)", counts, options),

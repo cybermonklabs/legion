@@ -106,7 +106,7 @@ func walkTwinServerOptions(t testing.TB, database *store.Store, tracer pgx.Query
 
 func walkTwinBaseFilled(t testing.TB) storetest.Filled {
 	t.Helper()
-	requireEagerUser(t, walkTwinBaseUsers)
+	testserver.RequireEagerUser(t, walkTwinBaseUsers)
 	return storetest.Filled{
 		Key: "five readable kinds with prefix-near decoys for the walk-twin fixture and its twin",
 		Fill: func(_ context.Context, database *store.Store) error {
@@ -367,7 +367,7 @@ var walkTwinHiddenItems atomic.Pointer[[]string]
 
 func walkTwinHiddenFilled(t testing.TB, base storetest.Filled) storetest.Filled {
 	t.Helper()
-	requireEagerUser(t, walkTwinHiddenUsers)
+	testserver.RequireEagerUser(t, walkTwinHiddenUsers)
 	return storetest.Filled{
 		Key:  "the walk-twin fixture: carol on HOME, and rows of PRIV nearer the query than every readable row",
 		From: &base,
