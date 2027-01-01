@@ -592,7 +592,9 @@ def holds(path, packages, modules, closure):
     directory of another closure package, but for its test files and its testdata, which by go's convention
     only its tests read, and the replay runs none of them; or a .gitattributes that git archive applies to
     such a file, or to a file in a directory at or below it that holds a closure package, an embedded file
-    or a named path (Reviewer19718's fix). go reads no Bazel file."""
+    or a named path (Reviewer19718's fix). go reads no Bazel file. go compiles none of those test files, but
+    it parses the package clause and imports of each: one it cannot parse makes go list fail, and the closure
+    is unknown."""
     if path in closure.files:
         return True
     above = path
