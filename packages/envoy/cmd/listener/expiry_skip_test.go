@@ -368,7 +368,7 @@ func TestMailThatExpiredBehindASettledMessageIsALossUnlessASavedPositionCoversIt
 	done := func(times int) func(t *testing.T, rig *expiryRig, settled, _ uint64) {
 		return func(t *testing.T, rig *expiryRig, settled, _ uint64) {
 			for range times {
-				_ = rig.relays.settleAnswered(rig.sessionID, session.ExpiryKey{StreamID: rig.streamID(t), Sequence: settled})
+				rig.answered(t, settled)
 			}
 		}
 	}
@@ -421,7 +421,7 @@ func TestALossKnownOnlyByTheMessageBeforeItSharesNoKeyWithAnother(t *testing.T) 
 	rig.requireOwed(t, "after the walk", settled, forbidden)
 	access.makePrivate(t, "PRIV")
 	rig.ageOut(t, forbidden)
-	_ = rig.relays.settleAnswered(rig.sessionID, session.ExpiryKey{StreamID: rig.streamID(t), Sequence: settled})
+	rig.answered(t, settled)
 	rig.leave(t)
 	back := expiryReturn{confirms: true}
 	first := rig.comeBack(t, back)
@@ -463,7 +463,7 @@ func TestAMessageAnsweredBesideASettlingWriteIsNoLoss(t *testing.T) {
 							standIn.reply(frames[1], bus.RelayReplyDone)
 							// Its acknowledgement waits for its own write, and that one for the write held here.
 							testwait.Eventually(t, "the listener to take the second answer", func() bool {
-								return rig.relays.answeredExpiry(rig.sessionID, streamID)(second)
+								return rig.relays.answeredExpiry(rig.sessionID, streamID)(session.ExpiryCandidate{Sequence: second})
 							})
 						})
 					}
@@ -530,12 +530,13 @@ func TestSourceRuleExpiryWalkOmitsRefusedCopies(t *testing.T) {
 	t.Parallel()
 	for _, on := range []bool{false, true} {
 		for _, row := range []struct {
-			name, subject, topic, source string
-			owedOff, owedOn              bool
+			name, subject, topic, source, origin string
+			owedOff, owedOn                      bool
 		}{
-			{"forged-source", contracts.LegacyAgentSubject(expirySession), contracts.LegacyAgentSubject(expirySession), "dispatch", true, false},
-			{"mismatched-topic", "notifications.team.source-expiry", "notifications.team.somewhere-else", "agent", false, false},
-			{"allowed", "notifications.team.source-expiry", "notifications.team.source-expiry", "agent", true, true},
+			{"forged-source", contracts.LegacyAgentSubject(expirySession), contracts.LegacyAgentSubject(expirySession), "dispatch", "", true, false},
+			{"dispatch-hand-over", contracts.LegacyAgentSubject(expirySession), contracts.RoleTopicPrefix + passRole, "dispatch", passDispatchSends, true, true},
+			{"mismatched-topic", "notifications.team.source-expiry", "notifications.team.somewhere-else", "agent", "", false, false},
+			{"allowed", "notifications.team.source-expiry", "notifications.team.source-expiry", "agent", "", true, true},
 		} {
 			t.Run(fmt.Sprintf("%t/%s", on, row.name), func(t *testing.T) {
 				t.Parallel()
@@ -544,7 +545,7 @@ func TestSourceRuleExpiryWalkOmitsRefusedCopies(t *testing.T) {
 				rig.join(t, expirySession, row.subject)
 				item := listenerTestEnvelope(row.topic, "expiry-source-rule")
 				item.Source = row.source
-				sequence := sourceRuleStore(t, rig.harness.client, row.subject, item, "")
+				sequence := sourceRuleStore(t, rig.harness.client, row.subject, item, row.origin)
 				if err := rig.walkAt(testwait.Context(t), time.Now().Add(walkedAge)); err != nil {
 					t.Fatalf("walk the publisher-source copy: %v", err)
 				}

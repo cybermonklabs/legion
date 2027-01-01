@@ -63,7 +63,7 @@ const SpentRelatedAllowance = -time.Nanosecond
 
 func CreateSuggestionIssue(t *testing.T, handler http.Handler, body map[string]any) string {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+	response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create issue %v: status=%d body=%s", body["title"], response.Code, response.Body.String())
 	}

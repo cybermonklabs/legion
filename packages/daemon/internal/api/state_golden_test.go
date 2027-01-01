@@ -585,7 +585,6 @@ func TestTask310RouteGoldens(t *testing.T) {
 		State:             string(ClaimFailedToStart),
 		PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",
 	})
-	golden(t, "gate-register.json", GateRegisterResponse{})
 	golden(t, "phase-backward.json", PhaseBackwardResponse{})
 	golden(t, "signoff.json", SignOffResponse{})
 	golden(t, "root-close.json", EmptyResponse{})

@@ -42,8 +42,10 @@ import type {
 } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import type { PlacedRow } from "../../components/list-pane/selection-place";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { loadDraftParties } from "../refs/draft-party-reader";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import { AskCard } from "./AskCard";
@@ -59,12 +61,13 @@ import {
   AskReplyWritesContext,
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
-import { InboxOwnSendContext, useInboxOwnSend } from "./own-send-landing";
-import type { PlacedRow } from "./selection-place";
+import { useInboxOwnSend } from "./own-send-landing";
+import { InboxOwnSendContext } from "./send-form-landing";
 import { threadSendKey } from "./ThreadBody";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadDraftParties();
 });
 
 installAskCardApiMocks();

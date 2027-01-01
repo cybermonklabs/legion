@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves `PUT /api/v1/settings/delivery` and `PUT` and
+  `DELETE /api/v1/settings/new-issue`: each answers `410 API_V1_ENDED`. The same paths under `/api/v2`
+  answer as before, and `GET` of both paths stays on `/api/v1`. `dispatch config` of an earlier release
+  writes `delivery` and `new-issue` to the old paths, so update the `dispatch` command. A Settings page
+  that was open before the update saves the delivery settings to the old path, so reload it.
+time: 2026-12-31T10:30:00Z
+custom:
+  Issue: INFRA-10470

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"testing"
 
@@ -18,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
-
-const reopenTester = "tester"
 
 type reopenMerge struct {
 	task, head, landed string
@@ -47,15 +44,22 @@ func newReopenRig(t *testing.T) reopenRig {
 	apitest.SeedExec(t, rig.Database, "the protected base of "+apitest.SettlementRepo, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
-	return reopenRig{
+	r := reopenRig{
 		TaskSettlementFixture: testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()},
 		close: testserver.CloseRig{RouteTour: rig.RouteTour, Project: core.LegionProjectOfForTest(rig.Issue.Key),
 			Issue: rig.Issue.Key, Daemon: rig.Daemon},
 	}
+	listAfterMergeCheck(t, r.TaskSettlementFixture)
+	return r
 }
 
-// selectPlan selects the daemon's plan of generation, in which each task merges separately and
-// each merge has a production check.
+// passCheck records the pass of the Verification's check at the merge m, which the close needs.
+func (r reopenRig) passCheck(t *testing.T, m reopenMerge) {
+	t.Helper()
+	passAfterMerge(t, r.TaskSettlementFixture, "d1", m.landed)
+}
+
+// selectPlan selects the daemon's plan of generation, in which each task merges separately.
 func (r reopenRig) selectPlan(t *testing.T, generation int, tasks ...string) {
 	t.Helper()
 	planned := make([]map[string]any, len(tasks))
@@ -64,7 +68,7 @@ func (r reopenRig) selectPlan(t *testing.T, generation int, tasks ...string) {
 	}
 	apitest.WantStatus(t, fmt.Sprintf("select the plan of generation %d", generation),
 		r.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), r.Daemon, map[string]any{
-			"source": "default", "generation": generation, "production_check_role": reopenTester, "tasks": planned,
+			"source": "default", "generation": generation, "tasks": planned,
 		}), http.StatusOK)
 }
 
@@ -91,13 +95,12 @@ func (r reopenRig) deliver(t *testing.T, m reopenMerge) string {
 	return attempt
 }
 
-// offered returns the retro and production check slots that the workflow offers for the merge of
-// the task whose key is serves: ready to take, or held and ready to launch.
+// offered returns the retro slots that the workflow offers for this merge.
 func (r reopenRig) offered(t *testing.T, serves string) []workflowstore.TaskSlot {
 	t.Helper()
 	var offered []workflowstore.TaskSlot
 	for _, slot := range r.Workflow(t).Tasks {
-		if slot.Serves != nil && *slot.Serves == serves && (slot.Role == "retro" || slot.Role == reopenTester) &&
+		if slot.Serves != nil && *slot.Serves == serves && slot.Role == "retro" &&
 			(slot.Ready || slot.LaunchReady) {
 			offered = append(offered, slot)
 		}
@@ -106,55 +109,36 @@ func (r reopenRig) offered(t *testing.T, serves string) []workflowstore.TaskSlot
 }
 
 type reopenRun struct {
-	slot              workflowstore.TaskSlot
-	attempt, binding  string
-	worker            testserver.TourCaller
-	production        bool
-	landed            string
-	pullRequestNumber int
+	slot             workflowstore.TaskSlot
+	attempt, binding string
+	worker           testserver.TourCaller
 }
 
-// take takes the offered retro or production check slot for the merge m.
-func (r reopenRig) take(t *testing.T, slot workflowstore.TaskSlot, m reopenMerge) reopenRun {
+func (r reopenRig) take(t *testing.T, slot workflowstore.TaskSlot) reopenRun {
 	t.Helper()
 	return reopenRun{slot: slot, attempt: testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, slot),
-		worker: r.Worker(t, "session-reopen-"+uuid.NewString()), production: slot.Role == reopenTester,
-		landed: m.landed, pullRequestNumber: m.number}
+		worker: r.Worker(t, "session-reopen-"+uuid.NewString())}
 }
 
-// launch confirms the run's first launch: a production check at the protected merge it checks.
 func (r reopenRig) launch(t *testing.T, run reopenRun) reopenRun {
 	t.Helper()
-	if !run.production {
-		run.binding = r.Confirm(t, run.attempt, r.Team, run.worker)
-		return run
-	}
-	run.binding = uuid.NewString()
-	apitest.WantStatus(t, "confirm the production check at its protected merge", r.Call(t, http.MethodPut,
-		"/runs/"+run.attempt+"/launches/1"+apitest.DurableReportBind, r.Daemon, map[string]any{
-			"team_run": r.Team, "session": run.worker.Token, "binding_id": run.binding,
-			"repository": apitest.SettlementRepo, "pull_request": run.pullRequestNumber, "revision": run.landed,
-			"readiness_revision": r.LaunchRevision(t, run.attempt),
-		}), http.StatusOK)
+	run.binding = r.Confirm(t, run.attempt, r.Team, run.worker)
 	return run
 }
 
 // report records the run's passing report through the report route.
 func (r reopenRig) report(t *testing.T, run reopenRun) {
 	t.Helper()
-	facts := report.Facts{Summary: "Retrospective of the delivered merge"}
-	if run.production {
-		facts = report.Facts{Summary: "Checked the protected merge", Body: "{}", Commit: run.landed, Verdict: "pass"}
-	}
-	r.ReportFor(t, run.attempt, run.binding, run.worker, facts)
+	r.ReportFor(t, run.attempt, run.binding, run.worker, report.Facts{Summary: "Retrospective of the delivered merge"})
 }
 
-// finishAll runs each offered slot of the merge m to its passing report.
-func (r reopenRig) finishAll(t *testing.T, slots []workflowstore.TaskSlot, m reopenMerge) {
+func (r reopenRig) requireOneRetro(t *testing.T, serves string, generation int) workflowstore.TaskSlot {
 	t.Helper()
-	for _, slot := range slots {
-		r.report(t, r.launch(t, r.take(t, slot, m)))
+	offered := r.offered(t, serves)
+	if len(offered) != 1 || !offered[0].Ready || offered[0].Key != generatedRetroKey(generation, serves) {
+		t.Fatalf("the protected merge of %s is offered %+v, want its single retrospective", serves, offered)
 	}
+	return offered[0]
 }
 
 // requireTakeRefused checks that Dispatch refuses a take of the generated slot key at the slot's
@@ -190,97 +174,61 @@ func generatedRetroKey(generation int, serves string) string {
 	return fmt.Sprintf("generated/retro/%d/%s", generation, serves)
 }
 
-// R13 and R22: a reopen selects the plan of a new generation, and the key of each generated slot
-// names its generation, so the new plan holds a second retro slot and a second production check
-// slot for the merge the first generation delivered. That merge's retro and production check
-// reported in the first generation, so Dispatch offers neither again and refuses a take of either.
-// The requested work runs, and its own merge gets its own retro and production check. The close
-// after the reopen stands on the first generation's production check of the earlier merge.
-func TestAReopenOffersNoSecondRetroOrProductionCheckForAMergeThatHasThem(t *testing.T) {
+func TestAReopenOffersNoSecondRetroForAMergeThatHasOne(t *testing.T) {
 	r := newReopenRig(t)
 	r.selectPlan(t, 1, "first")
 	r.deliver(t, firstReopenMerge)
 	firstKey := apitest.TaskSlotIn(t, r.Workflow(t), "first").Key
-	duties := r.offered(t, firstKey)
-	if len(duties) != 2 || duties[0].Role == duties[1].Role {
-		t.Fatalf("the protected merge of first is offered %+v, want its retro and its production check", duties)
-	}
-	r.finishAll(t, duties, firstReopenMerge)
+	r.report(t, r.launch(t, r.take(t, r.requireOneRetro(t, firstKey, 1))))
 	if offered := r.offered(t, firstKey); len(offered) != 0 {
-		t.Fatalf("the finished retro and production check of first are still offered: %+v", offered)
+		t.Fatalf("the finished retro of first is still offered: %+v", offered)
 	}
+	r.passCheck(t, firstReopenMerge)
 	r.requireClosed(t)
 
 	r.reopen(t, 2, "first", "second")
 	if offered := r.offered(t, firstKey); len(offered) != 0 {
-		t.Fatalf("after the reopen Dispatch offers %+v for the merge of first, whose retro and production check reported", offered)
+		t.Fatalf("after the reopen Dispatch offers %+v for the merge whose retro reported", offered)
 	}
 	r.requireTakeRefused(t, generatedRetroKey(2, firstKey))
-	r.requireTakeRefused(t, workflowstore.GeneratedProductionTaskKey(2, firstKey))
 	if second := apitest.TaskSlotIn(t, r.Workflow(t), "second"); !second.Ready {
 		t.Fatalf("the reopen did not start the requested task: %+v", second)
 	}
 
 	r.deliver(t, secondReopenMerge)
+	apitest.SeedExec(t, r.Database, "the second protected merge contains the first", `insert into commit_holds
+		(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`,
+		apitest.SettlementRepo, secondReopenMerge.landed, firstReopenMerge.landed)
 	secondKey := apitest.TaskSlotIn(t, r.Workflow(t), "second").Key
-	duties = r.offered(t, secondKey)
-	want := []string{generatedRetroKey(2, secondKey), workflowstore.GeneratedProductionTaskKey(2, secondKey)}
-	var ready []string
-	for _, slot := range duties {
-		if slot.Ready {
-			ready = append(ready, slot.Key)
-		}
-	}
-	slices.Sort(ready)
-	slices.Sort(want)
-	if len(duties) != len(want) || !slices.Equal(ready, want) {
-		t.Fatalf("the merge after the reopen is offered %+v, want exactly %v ready", duties, want)
-	}
+	secondRetro := r.requireOneRetro(t, secondKey, 2)
 	if offered := r.offered(t, firstKey); len(offered) != 0 {
 		t.Fatalf("the merge of second brought back the duties of first's merge: %+v", offered)
 	}
-	r.finishAll(t, duties, secondReopenMerge)
+	r.report(t, r.launch(t, r.take(t, secondRetro)))
+	r.passCheck(t, secondReopenMerge)
 	r.requireClosed(t)
 }
 
-// A merge's retro or production check that an earlier generation started, and that is still going
-// when the reopen comes, stays that merge's one run. Dispatch offers no second one in the new
-// generation and refuses a take of it, the run launches and reports under its own slot, and its
-// report finishes the merge's retro and production check for the new generation and its close.
-func TestARunStartedBeforeAReopenStaysTheMergesOneRun(t *testing.T) {
+func TestARetroStartedBeforeAReopenStaysTheMergesOneRun(t *testing.T) {
 	r := newReopenRig(t)
 	r.selectPlan(t, 1, "first")
 	r.deliver(t, firstReopenMerge)
 	firstKey := apitest.TaskSlotIn(t, r.Workflow(t), "first").Key
-	duties := r.offered(t, firstKey)
-	if len(duties) != 2 || duties[0].Role == duties[1].Role {
-		t.Fatalf("the protected merge of first is offered %+v, want its retro and its production check", duties)
-	}
-	var retro, production reopenRun
-	for _, slot := range duties {
-		run := r.take(t, slot, firstReopenMerge)
-		if run.production {
-			production = run
-		} else {
-			retro = r.launch(t, run)
-		}
-	}
+	retro := r.launch(t, r.take(t, r.requireOneRetro(t, firstKey, 1)))
+	r.passCheck(t, firstReopenMerge)
 	r.close.PatchDone(t, r.Issue.Key)
 
 	r.reopen(t, 2, "first")
 	r.requireTakeRefused(t, generatedRetroKey(2, firstKey))
-	r.requireTakeRefused(t, workflowstore.GeneratedProductionTaskKey(2, firstKey))
 	for _, slot := range r.offered(t, firstKey) {
-		if slot.Ready || slot.Key != retro.slot.Key && slot.Key != production.slot.Key {
-			t.Fatalf("after the reopen Dispatch offers %+v, want only the runs taken before it", slot)
+		if slot.Ready || slot.Key != retro.slot.Key {
+			t.Fatalf("after the reopen Dispatch offers %+v, want only the retro taken before it", slot)
 		}
 	}
-	r.report(t, r.launch(t, production))
 	r.report(t, retro)
 	if offered := r.offered(t, firstKey); len(offered) != 0 {
-		t.Fatalf("the runs taken before the reopen reported, and Dispatch still offers %+v", offered)
+		t.Fatalf("the retro taken before the reopen reported, and Dispatch still offers %+v", offered)
 	}
 	r.requireTakeRefused(t, generatedRetroKey(2, firstKey))
-	r.requireTakeRefused(t, workflowstore.GeneratedProductionTaskKey(2, firstKey))
 	r.requireClosed(t)
 }

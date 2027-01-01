@@ -1,0 +1,17 @@
+# nats-catchup-live-from-serving: session live frames cross from SERVING instead of the mailbox holder.
+# package: ./natslayout/
+# must fail: TestOnlyTheMailboxHolderExportsSessionLiveFrames
+# package: ./infra/core/
+# must fail: TestOnlyStoredMailboxFramesReachTheirSession/first-hold/production
+# must fail: TestOnlyStoredMailboxFramesReachTheirSession/containment/production
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -293,7 +293,7 @@
+ 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
+ 	}
+ 	b.service(ServingAccount, ClientsAccount, bus.CatchupSessionSubjects, Response{Type: topology.ResponseSingleton, Threshold: CatchupSessionResponseThreshold})
+-	b.stream(holder(native.MailboxStream), ClientsAccount, native.SessionLivePrefix+">")
++	b.stream(ServingAccount, ClientsAccount, native.SessionLivePrefix+">")
+ 
+ 	roots := []string{strings.TrimSuffix(nats.InboxPrefix, "."), natsgrant.ReplyRoot}
+ 	for _, machine := range in.EdgeMachines {

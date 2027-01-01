@@ -17,8 +17,18 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"for each request it takes; the command bar sends one for each result a person opens. 404 " +
 			"SEARCH_RECORD_NOT_FOUND for an id no search record has, which the id of a search whose record is not " +
 			"stored yet gets too: a search stores its record once it has answered, so a hit opened at once may be sent " +
-			"again a moment later, under a new Idempotency-Key. 403 SEARCH_RECORD_NOT_YOURS for a search another " +
-			"caller made, and 409 OPENED_HIT_NOT_AT_RANK for a hit the search's record does not hold at that rank, " +
+			"again a moment later, under a new Idempotency-Key. The same 404, with the same message, answers an id " +
+			"of a record that the list of search records does not hold for the caller, its own search among them where " +
+			"it named a project, or read an issue key directly, that the caller may not see now; a search with no project " +
+			"filter, neither " +
+			"project nor number_project, is taken as listed when the caller is the session that made it, the person " +
+			"who made it at their own sign-in, or the personal token or service account that made it, since its maker " +
+			"has seen its answer already, and a search that read an issue key directly still has to name only projects " +
+			"the caller sees; a " +
+			"record does not say which personal token made it, so another personal token of the same person is taken " +
+			"as its maker too. " +
+			"403 SEARCH_RECORD_NOT_YOURS for a listed " +
+			"search another caller made, and 409 OPENED_HIT_NOT_AT_RANK for a hit the search's record does not hold at that rank, " +
 			"and with the same message for one it holds there that the caller may not see now: an item this " +
 			"credential may not read, or one gone since the search; each refusal stores nothing." +
 			" Send {kind, id, rank} for a hit in the caller's own search, with its search_id in the path. rank is " +
@@ -38,6 +48,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.SearchRecordOfAnotherCaller, Code: apicode.SearchRecordNotYours},
 			{Condition: apicode.OpenedHitNotAtItsRank, Code: apicode.OpenedHitNotAtRank},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

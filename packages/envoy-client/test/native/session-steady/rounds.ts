@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Paces, Part, Sent, Setup } from "./play";
 
 const PAUSED = 4;
@@ -34,11 +35,12 @@ export const tooOften = (setup: Setup, paces: Paces): readonly Sent[] =>
   KINDS.filter((kind) => paces[kind] > mostOf(setup, kind));
 
 /** @internal A pace above the limit that is known, and why it stands. `setups` are plays of it, and each has to stay above the limit for
- * as long as it stands here. */
+ * as long as it stands here. `most` is the pace of the fastest one: a faster play is no known round. */
 export interface KnownRound {
   readonly name: string;
   readonly reason: string;
   readonly kinds: readonly Sent[];
+  readonly most: number;
   readonly setups: readonly Setup[];
   readonly isOf: (setup: Setup) => boolean;
 }
@@ -65,10 +67,11 @@ const EACH_WAITS = {
 
 export const KNOWN_ROUNDS: readonly KnownRound[] = [
   {
-    name: "a read and its receipt or refusals go at once where each page comes from a mailbox that nobody has heard of",
+    name: "a read and its receipt go on where each page comes from a mailbox that nobody has heard of",
     reason:
-      "Each answer names a mailbox that is new, so the library has to go there. Only a wrong service does that. Two mailboxes in turn are no such round.",
-    kinds: ["mail", "receipt", "refuse"],
+      "Each answer names a mailbox that is new, so the library has to go there. Only a wrong service does that, and the bound on calls leaves 24 a minute of each kind. Two mailboxes in turn are no such round.",
+    kinds: ["mail", "receipt"],
+    most: 24,
     setups: NEW_STORES.flatMap((mail) => [
       ...OTHER_STORES.map((receipt) => ({ mail: [mail], receipt: [receipt] })),
       ...REFUSED_ELSEWHERE.map((refuse) => ({ mail: [mail], refuse: [refuse], word: ["never"] })),
@@ -84,19 +87,20 @@ export const KNOWN_ROUNDS: readonly KnownRound[] = [
     reason:
       "The service names a wait for each topic, and a topic goes again after its own. Nine topics with 40 seconds each are up to 14 calls in a minute.",
     kinds: ["list"],
+    most: 14,
     setups: [EACH_WAITS],
-    isOf: ({ list, start }) =>
-      list?.[0] === EACH_WAITS.list[0] && start?.[0] === EACH_WAITS.start[0],
+    isOf: (setup) => isDeepStrictEqual(setup, EACH_WAITS),
   },
 ];
 
-export const knownRound = (setup: Setup, kinds: readonly Sent[]): KnownRound | undefined =>
+export const knownRound = (setup: Setup, paces: Paces): KnownRound | undefined =>
   KNOWN_ROUNDS.find(
-    (round) => round.isOf(setup) && kinds.every((kind) => round.kinds.includes(kind))
+    ({ isOf, kinds, most }) =>
+      isOf(setup) &&
+      tooOften(setup, paces).every((kind) => kinds.includes(kind) && paces[kind] <= most)
   );
 
 /** @internal The kinds of calls that go on too often in this play, less those of a known round. */
 export function unknownRound(setup: Setup, paces: Paces): readonly Sent[] {
-  const kinds = tooOften(setup, paces);
-  return knownRound(setup, kinds) === undefined ? kinds : [];
+  return knownRound(setup, paces) === undefined ? tooOften(setup, paces) : [];
 }

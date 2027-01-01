@@ -14,5 +14,5 @@ func (c *ListAnswerCache) answered() uint64 {
 	if c == nil {
 		return 0
 	}
-	return c.writes.Load()
+	return c.hooks.writes.Load()
 }

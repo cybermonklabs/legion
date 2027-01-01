@@ -89,8 +89,6 @@ func NewMergeBotShadowRunV2ForTest(f MergeBotShadowRunV2FieldsForTest) *mergeBot
 	return &mergeBotShadowRunV2{BotVerdict: f.BotVerdict, Cause: f.Cause, Members: f.Members, mergeBotRunV2: f.MergeBotRunV2}
 }
 
-var RecentCIPassesForTest = recentCIPasses
-
 const ShadowBotRanCIForTest = shadowBotRanCI
 
 const ShadowDayNotOverForTest = shadowDayNotOver

@@ -352,6 +352,124 @@ test.each(["1800000000000", "3", "0"])(
 
 const advance = (ms: number) => tick(ms, 50);
 
+test.each(["access change", "incomplete restart", "access change during a restart"])(
+  "%s discards old Finished and Steps answers before refreshing the cache",
+  async (boundary) => {
+    jest.useFakeTimers();
+    const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
+    const reads = [
+      ["project-plans", "CORE", 0],
+      ["issue", "CORE-1", "steps"],
+    ].map((queryKey) => {
+      const old = Promise.withResolvers<string>();
+      const duringRestart = Promise.withResolvers<string>();
+      const fresh = Promise.withResolvers<string>();
+      let calls = 0;
+      queryClient.setQueryData(queryKey, "previously readable");
+      const observer = new QueryObserver(queryClient, {
+        queryKey,
+        queryFn: () => {
+          calls += 1;
+          if (calls === 1) return old.promise;
+          return boundary === "access change during a restart" && calls === 2
+            ? duringRestart.promise
+            : fresh.promise;
+        },
+      });
+      const stop = observer.subscribe(() => {});
+      const pending = observer.refetch();
+      return { queryKey, old, duringRestart, fresh, stop, pending, calls: () => calls };
+    });
+    const issue = ["issue", "CORE-1"];
+    queryClient.setQueryData(issue, "still readable");
+    const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+    try {
+      const { socket, sub } = openFeed("5", true);
+      expect(reads.map(({ calls }) => calls())).toEqual([1, 1]);
+      const current = boundary === "access change" ? socket : rotate();
+      if (boundary !== "access change") {
+        receive(current, { type: "events_start", sub, since: "6", replay_complete: false });
+        if (boundary === "access change during a restart") await advance(1);
+      }
+      if (boundary !== "incomplete restart") {
+        receive(
+          current,
+          eventFrame(sub, {
+            ...quietEvent(7),
+            payload: { change: "person_removed", project: "OTHER" },
+            project: "OTHER",
+            type: "project.access_changed",
+          } as DispatchEvent)
+        );
+      }
+      for (const { queryKey, old, duringRestart } of reads) {
+        expect(queryClient.getQueryData(queryKey)).toBeUndefined();
+        old.resolve("obsolete authorized response");
+        duringRestart.resolve("obsolete response from before the revoke frame");
+      }
+      await advance(MIN_REFETCH_INTERVAL_MS + 300);
+      for (const { queryKey, calls, fresh } of reads) {
+        expect(calls()).toBe(boundary === "access change during a restart" ? 3 : 2);
+        expect(queryClient.getQueryData(queryKey)).toBeUndefined();
+        fresh.resolve("fresh restricted response");
+      }
+      await advance(1);
+      for (const { queryKey } of reads) {
+        expect(queryClient.getQueryData<string>(queryKey)).toBe("fresh restricted response");
+      }
+      expect(queryClient.getQueryData<string>(issue)).toBe("still readable");
+    } finally {
+      hook.unmount();
+      for (const { stop, old, duringRestart, fresh, pending } of reads) {
+        stop();
+        old.resolve("obsolete authorized response");
+        duringRestart.resolve("obsolete response from before the revoke frame");
+        fresh.resolve("fresh restricted response");
+        await pending;
+      }
+      realClock();
+    }
+  }
+);
+
+test.each(["an ended subscription", "a closed socket"])(
+  "%s clears access-sensitive answers before the replacement feed starts",
+  async (gap) => {
+    jest.useFakeTimers();
+    const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
+    const key = ["project-plans", "CORE", 0];
+    const old = Promise.withResolvers<string>();
+    const replacement = Promise.withResolvers<string>();
+    const fetch = jest.fn().mockReturnValueOnce(old.promise).mockReturnValue(replacement.promise);
+    queryClient.setQueryData(key, "private work from the earlier grant");
+    const observer = new QueryObserver(queryClient, { queryKey: key, queryFn: fetch });
+    const stop = observer.subscribe(() => {});
+    const pending = observer.refetch();
+    const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+    try {
+      const { socket, sub } = openFeed("5", true);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      if (gap === "an ended subscription") {
+        receive(socket, { type: "ended", sub, reason: "behind" });
+      } else {
+        act(() => socket.drop(1006));
+      }
+      expect(queryClient.getQueryData(key), "cleared when the old feed ends").toBeUndefined();
+      old.resolve("late private work from the earlier grant");
+      await advance(10);
+      expect(queryClient.getQueryData(key), "the late old answer was discarded").toBeUndefined();
+    } finally {
+      hook.unmount();
+      stop();
+      old.resolve("late private work from the earlier grant");
+      replacement.resolve("authorized replacement");
+      await pending;
+      queryClient.clear();
+      realClock();
+    }
+  }
+);
+
 const PLANNING: LegionIssueResponse = planningBody;
 
 async function openRefusedView(queryClient: QueryClient, code: string) {

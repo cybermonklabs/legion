@@ -17,7 +17,7 @@ TestTheDispatchShapeReachesTheRecordFromBytes (internal/admit).
                           PATCH answer adds after the issue (patchIssue in
                           packages/envoy/internal/dispatch/api/issues/issue_patch.go writes
                           core.WithAdvice(core.IssuePatchAnswer{...}, written.Advice), and WithAdvice in
-                          core/write_advice.go appends the key).
+                          core/documentkit/write_advice.go appends the key).
 
   listing-resolved-<v>.json
   detail-resolved-<v>.json

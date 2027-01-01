@@ -1,0 +1,14 @@
+# nats-family-lists-heard-by-a-login-without-families: a login that can publish on no family hears the lists of sessions.
+# package: ./natsgrant/
+# must fail: TestALoginThatPublishesOnNoFamilyDoesNotHearTheLists
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -259,7 +259,7 @@
+ 	compared := p
+ 	compared.PublishDeny = slices.DeleteFunc(slices.Clone(p.PublishDeny), func(deny string) bool { return strings.HasPrefix(deny, jetStream) })
+ 	for _, family := range sharedFamilies() {
+-		if family.unheard && subscribes(p, family.deny) && !slices.Contains(p.SubscribeDeny, family.deny) {
++		if family.unheard && !passesFamily(compared, family.deny, overlap) && subscribes(p, family.deny) && !slices.Contains(p.SubscribeDeny, family.deny) {
+ 			p.SubscribeDeny = append(p.SubscribeDeny, family.deny)
+ 		}
+ 		if slices.Contains(family.Writers, name) || passesFamily(compared, family.deny, overlap) {

@@ -348,8 +348,6 @@ export function serviceFrameHeaderMaxBytes(contextCap: number): number {
   return SESSION_SERVICE_FRAME_HEADER_BASE_BYTES + sessionContextsLineBytes(contextCap);
 }
 
-export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 82_589 + 4_608;
-
 function checkSourceLimit(sourceLimit: number): void {
   if (!Number.isSafeInteger(sourceLimit) || sourceLimit < 1) {
     throw new RangeError(`source limit ${sourceLimit} is not a positive byte count`);

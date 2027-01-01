@@ -18,7 +18,7 @@ import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential } from "../bearer";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
-import { commandName } from "../dispatch-command";
+import { commandName, retiredCommand } from "../dispatch-command";
 import { DispatchClient } from "../dispatch-http";
 import { brokerStandIns } from "./broker-stand-ins";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
@@ -2332,9 +2332,10 @@ async function clientWrites(): Promise<ClientWrite[]> {
   return [...writes.values()];
 }
 
-const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
+const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   issue: "issue",
   updateIssue: "issue-update",
+  closeIssue: "issue-update",
   changeIssueStatus: "issue-update",
   dryRunStatusChange: "issue-update",
   claimIssue: "claim",
@@ -2342,8 +2343,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   ask: "ask",
   artifactAsk: "ask",
   editAsk: "edit-ask",
-  resolveAsk: "resolve-ask",
-  answerAsk: "answer",
+  resolveAsk: ["answer", "resolve-ask"],
+  answerAsk: ["answer", "resolve-ask"],
   followAsk: "follow",
   unfollowAsk: "unfollow",
   followCommentThread: "follow",
@@ -2384,26 +2385,16 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   recordSpecCheckResult: "result",
   recordDeploy: "deploy",
   writeHandoff: "handoff-write",
-  invokeLens: "lens",
-  addLensFinding: "finding",
-  writeRisk: "risk",
-  writeConstraint: "constraint",
-  applyConversationNodes: "requirement",
-  writePointer: "pointer",
-  writeNodeState: "state",
-  settleNode: "settle",
-  convertPremortem: "premortem-convert",
+  applyConversationNodes: ["requirement", "check"],
   createProject: "project",
   related: "related",
   deliveryRankAcross: "delivery-rank",
   deliveryRank: "delivery-rank",
   syncArchitectureSources: "architecture-sync",
-  syncArchitectureSource: "architecture-sync",
   deliveryReply: "message",
   sendRoute: "comment",
   acceptMessageDelivery: "api",
   acceptCommentDelivery: "api",
-  nameArtifactVersion: "api",
   reportWorkflowRun: "api",
   reportUnsubscribeRequest: "api",
   writePersonWait: "api",
@@ -2419,7 +2410,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
   const calls = [...new Set<string>(writes.map(({ call }) => call))].sort();
   expect(calls).toEqual(Object.keys(COMMAND_OF).sort());
   const shapes = writes.map(({ method, target }) => `${method} ${target}`);
-  expect(shapes).toContain("POST /api/v1/projects/DSP/architecture-source/sync");
+  expect(shapes).toContain("POST /api/v2/projects/DSP/architecture-syncs");
 
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
@@ -2439,7 +2430,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: call === "applyConversationNodes" ? ["requirement", "check"] : [command],
+      commands: [command].flat(),
       methodNamed: true,
     });
   }
@@ -2460,6 +2451,44 @@ test("the refusal of a write at an old address of a dispatch command sends the r
   const { code, error } = refusalOf(answer);
   expect({ status: answer.status, code }).toEqual({ status: 405, code: "PROXY_METHOD_REFUSED" });
   expect(error).toContain("If a dispatch command does it (dispatch --help lists them), use that");
+  expect(dispatch.received).toEqual([]);
+  await finish(run);
+});
+
+test("the refusal of a write whose own command went sends the reader to dispatch api and names no such command", async () => {
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+  const nodes = "/issues/DSP-1/nodes/lens%2F1";
+  const writes: readonly (readonly [string, string])[] = [
+    ...["/api/v1", "/api/v2"].flatMap((version) => [
+      ["POST", `${version}/issues/DSP-1/lenses`] as const,
+      ["POST", `${version}/issues/DSP-1/risks`] as const,
+      ["POST", `${version}/issues/DSP-1/constraints`] as const,
+      ["POST", `${version}${nodes}/findings`] as const,
+      ["POST", `${version}${nodes}/pointers`] as const,
+    ]),
+    ["POST", `/api/v1${nodes}/state`],
+    ["POST", `/api/v1${nodes}/settle`],
+    ["PUT", `/api/v2${nodes}/state`],
+    ["POST", "/api/v1/issues/DSP-1/artifacts/premortem-md/premortem-convert"],
+  ];
+
+  for (const [method, target] of writes) {
+    const answer = await viaSocket(run.socket, target, { method });
+    const { code, error } = refusalOf(answer);
+    const named = [...error.matchAll(/\bdispatch ([a-z][a-z-]*)/g)].map((match) => match[1] ?? "");
+    expect({ target, status: answer.status, code }).toEqual({
+      target,
+      status: 405,
+      code: "PROXY_METHOD_REFUSED",
+    });
+    expect(error, target).toContain(`dispatch api --method ${method} `);
+    expect({ target, gone: named.filter((name) => retiredCommand(name) !== undefined) }).toEqual({
+      target,
+      gone: [],
+    });
+  }
   expect(dispatch.received).toEqual([]);
   await finish(run);
 });

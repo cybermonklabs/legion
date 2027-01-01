@@ -67,27 +67,20 @@ export function ArtifactRoutePanel({
               />
             </div>
           ) : artifact === undefined ? (
-            <DeletedDocumentRoute
-              missing={
-                <section className="space-y-3">
-                  <p className={dangerText} {...{ elementtiming: "issue-panel-empty" }}>
-                    No artifact {artifactRoute.slug} on {artifactRoute.key}.
-                  </p>
-                  <Link
-                    className={`font-medium underline ${linkText} ${linkHoverText}`}
-                    to={buildIssuePath({ key: artifactRoute.key, kind: "artifacts" })}
-                  >
-                    View artifacts
-                  </Link>
-                  <KeptEditsNotFound
-                    owner={{ issue: artifactRoute.key }}
-                    slug={artifactRoute.slug}
-                  />
-                </section>
-              }
-              owner={{ issue: artifactRoute.key }}
-              slug={artifactRoute.slug}
-            />
+            <DeletedDocumentRoute owner={{ issue: artifactRoute.key }} slug={artifactRoute.slug}>
+              <section className="space-y-3">
+                <p className={dangerText} {...{ elementtiming: "issue-panel-empty" }}>
+                  No artifact {artifactRoute.slug} on {artifactRoute.key}.
+                </p>
+                <Link
+                  className={`font-medium underline ${linkText} ${linkHoverText}`}
+                  to={buildIssuePath({ key: artifactRoute.key, kind: "artifacts" })}
+                >
+                  View artifacts
+                </Link>
+                <KeptEditsNotFound owner={{ issue: artifactRoute.key }} slug={artifactRoute.slug} />
+              </section>
+            </DeletedDocumentRoute>
           ) : (
             <div className="space-y-4">
               <ArtifactHeader

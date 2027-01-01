@@ -43,11 +43,11 @@ func TestEachCommitRouteRefusesEveryOtherLength(t *testing.T) {
 		if response := testserver.RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody("k1", "pass", commit, map[string]any{"role": "tester"})); response.Code != http.StatusBadRequest {
 			t.Errorf("a result at %q answered %d %s, want 400", commit, response.Code, response.Body.String())
 		}
-		if response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+rig.Issue+"/results?at="+commit, nil, "alice"); response.Code != http.StatusBadRequest {
-			t.Errorf("a results read at %q answered %d, want 400", commit, response.Code)
+		if response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+rig.Issue+"/checks?at="+commit, nil, "alice"); response.Code != http.StatusBadRequest || apitest.ResponseCode(t, response) != "INVALID_QUERY" {
+			t.Errorf("a checks read at %q answered %d %s, want 400 INVALID_QUERY", commit, response.Code, response.Body.String())
 		}
-		if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/deploys", apitest.DeployBody("renderer", commit), "alice"); response.Code != http.StatusBadRequest {
-			t.Errorf("a deploy at %q answered %d %s, want 400", commit, response.Code, response.Body.String())
+		if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/deploys", apitest.DeployBody("renderer", commit), "alice"); response.Code != http.StatusBadRequest || apitest.ResponseCode(t, response) != "DEPLOY_INPUT" {
+			t.Errorf("a deploy at %q answered %d %s, want 400 DEPLOY_INPUT", commit, response.Code, response.Body.String())
 		}
 	}
 }
@@ -59,12 +59,10 @@ func TestADeployAtASHA256CommitIsRecorded(t *testing.T) {
 	if recorded.Commit != sha256Commit {
 		t.Fatalf("the recorded deploy names %q, want %q", recorded.Commit, sha256Commit)
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/deploys?repo=acme%2Fwidgets", nil, "alice")
-	read := apitest.DecodeBody[struct {
-		Deploys []apitest.ObservedDeploy `json:"deploys"`
-	}](t, response)
-	if response.Code != http.StatusOK || len(read.Deploys) != 1 || read.Deploys[0].Commit != sha256Commit {
-		t.Fatalf("the deploys read answered %d %+v, want the one deploy at %s", response.Code, read.Deploys, sha256Commit)
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/deploys?repo=acme%2Fwidgets", nil, "alice")
+	read := apitest.DecodeBody[core.PageForTest[apitest.ObservedDeploy]](t, response)
+	if response.Code != http.StatusOK || len(read.Items) != 1 || read.Items[0].Commit != sha256Commit {
+		t.Fatalf("the deploys read answered %d %+v, want the one deploy at %s", response.Code, read.Items, sha256Commit)
 	}
 }
 

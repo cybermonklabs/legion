@@ -48,7 +48,6 @@ func projectOrderStore(t *testing.T, path string) *store.Store {
 	}
 	database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["search_path"] = "public,pg_catalog"
-		config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
 	})
 	var contrasts bool
 	if err := database.Pool.QueryRow(t.Context(), `select (select p from unnest(array['AA']::text[]) as p) <> 'AA'::pg_catalog.text`).Scan(&contrasts); err != nil || !contrasts {

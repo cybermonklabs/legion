@@ -50,6 +50,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:   core.RouteShape{Status: http.StatusOK, Response: mergeBotShadowV2{}, Also: mergeBotShadowAnswers},
 		Refusals: append(slices.Clone(mergeBotDayRefusals), core.GitHubAppKeyMissingRefusal, core.GitHubReadFailedRefusal,
 			apicode.Refusal{Condition: apicode.MergeBotRepositoryUnserved, Code: apicode.NotFound}),
-		RefusalForm: core.RefusalProblem,
 	}
 })

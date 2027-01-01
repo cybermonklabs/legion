@@ -72,9 +72,7 @@ func deliveryRowPaused(t *testing.T) {
 	e1, _ := c.a.storeEvent(t, agent)
 	requireFrames(t, gone.receive(t, 1), e1)
 	awaitSessionConsumerStored(t, c.a.harness.client.Conn, s.id)
-	expireReceiptWait(t, fake)
-	backoff := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the first pause backoff", backoff)
+	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 	paused := fake.Now()
 
 	gone.close()
@@ -90,7 +88,7 @@ func deliveryRowPaused(t *testing.T) {
 	})
 	unlocked.set(func(string) {
 		defer mark()
-		if err := c.a.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: unlockMark}); err != nil {
+		if err := c.a.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: unlockMark}, nil); err != nil {
 			t.Errorf("publish the mark of the heartbeat's lock release: %v", err)
 		}
 	})

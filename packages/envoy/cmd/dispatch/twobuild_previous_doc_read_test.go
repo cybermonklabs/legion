@@ -47,10 +47,10 @@ func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
 	var read servedIssue
 	getJSON(t, current, "/api/v1/issues/"+issue, &read)
 	spec := read.PrimaryArtifactID
-	first := settledAskOf(t, current, issue, "first")
-	second := settledAskOf(t, current, issue, "second")
-	third := settledAskOf(t, current, issue, "third")
-	settledAskOf(t, current, issue, "fourth")
+	first := blockAskOf(t, current, issue, "first")
+	second := blockAskOf(t, current, issue, "second")
+	third := blockAskOf(t, current, issue, "third")
+	blockAskOf(t, current, issue, "fourth")
 
 	answerThrough(t, current, first, "Ship", "Ship the first now.")
 	answerThrough(t, current, second, "Hold", "Hold the second.")

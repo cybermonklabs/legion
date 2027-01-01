@@ -132,6 +132,7 @@ type authorityRow struct {
 	projects string
 	owner    string
 	binding  string
+	member   string
 	connects bool
 
 	onBehalfOf, principal string
@@ -142,8 +143,12 @@ func (r authorityRow) text() string {
 	if r.owner != "" {
 		owner = `"owner":"` + r.owner + `",`
 	}
+	member := ""
+	if r.member != "" {
+		member = `,"member":"` + r.member + `"`
+	}
 	return `{"scope":"` + r.scope + `","read_only":` + strconv.FormatBool(r.readOnly) + `,"approve_only":false,"projects":` + r.projects +
-		`,` + owner + `"binding_generation":` + cmp.Or(r.binding, "0") + `,"on_behalf_of":"` + r.onBehalfOf + `"}`
+		`,` + owner + `"binding_generation":` + cmp.Or(r.binding, "0") + `,"on_behalf_of":"` + r.onBehalfOf + `"` + member + `}`
 }
 
 func (f *fixture) requireOneAuthority(t *testing.T, key *ecdsa.PrivateKey, session string, answer []byte, want authorityRow) {

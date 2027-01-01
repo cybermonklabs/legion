@@ -75,22 +75,15 @@
       }
     ],
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "block"
-    ],
+    "references_changed_truncated_kinds": ["block"],
     "ask_question": "Which rollout should we use?",
     "ask_state": "open",
     "ask_waiting_on": "agent",
-    "ask_sessions": [
-      "session-review",
-      "session-example"
-    ],
+    "ask_sessions": ["session-review", "session-example"],
     "suppressed_route": "role:acme-reviewer",
     "suppressed_route_session_id": "session-review",
     "mentions_decide_routes": true,
-    "thread_logins": [
-      "alice@example.com"
-    ],
+    "thread_logins": ["alice@example.com"],
     "anchor_block": {
       "id": "details",
       "type": "paragraph",

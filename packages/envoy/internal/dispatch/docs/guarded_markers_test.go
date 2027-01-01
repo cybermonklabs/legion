@@ -65,6 +65,45 @@ func makeGuardedHistory(t *testing.T, invalid bool) guardedHistory {
 	return guardedHistory{crdt.EncodeStateAsUpdateV1(base, nil), predecessor, update, later, 72, ids[0].clock}
 }
 
+func TestAHistoryWhoseHeldBackPartDoesNotJoinIsUnloadable(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Earlier.\n")
+	history, persist := makeGuardedHistory(t, false), NewPgVersioned(database)
+	appendUpdates(t, persist, artifactID, history.base)
+	for _, update := range [][]byte{history.update, history.later} {
+		if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, update); err != nil {
+			t.Fatalf("append an edit that the server holds back: %v", err)
+		}
+	}
+	if _, err := persist.LoadDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the document while its held-back part joins: %v", err)
+	}
+	persist.maxPendingItems = 1
+	if _, err := persist.LoadDocument(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
+		t.Errorf("the read of a document whose held-back part holds more than it may answered %v, want %v", err, ErrDocumentUnloadable)
+	}
+	service, held, _ := newUnloadableService(t, database)
+	held.VersionedStore = brokenHeldBackPart{held.VersionedStore}
+	if _, _, err := service.loadTree(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
+		t.Errorf("the tree of a document whose held-back part does not decode answered %v, want %v", err, ErrDocumentUnloadable)
+	}
+	unmerged := &guardedCuts{parts: map[int64][]byte{1: {0xff}, 2: {0xff}}}
+	if _, err := unmerged.guarded(context.Background()); !errors.Is(err, ErrDocumentUnloadable) {
+		t.Errorf("the merge of held-back parts that do not decode answered %v, want %v", err, ErrDocumentUnloadable)
+	}
+}
+
+type brokenHeldBackPart struct{ VersionedStore }
+
+func (s brokenHeldBackPart) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
+	if part, asked := ctx.Value(guardedLoadKey{}).(*[]byte); asked {
+		*part = []byte{0xff}
+	}
+	return loaded, err
+}
+
 func withCollectedDeletion(t *testing.T, f guardedHistory) guardedHistory {
 	t.Helper()
 	state, err := mergeUpdates([][]byte{f.base, f.predecessor, f.update})

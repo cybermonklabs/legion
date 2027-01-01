@@ -2,10 +2,12 @@ package graphstoretest
 
 // StoreWriteCallSites is the register of the store's writers, a fresh map for each caller: every
 // function outside the tests that calls one of graphstore's writers, named as the file, from
-// internal/dispatch where it lives under it, and the function, without its receiver. Beside each
-// site is the test that drives its lock steps (internal/dispatch/store/storetest/lockstep) against
-// the order written on api/inbox_read.go's markInboxReadThreads, as "<package dir>#<Test>": the
-// package's directory, named as a site's file is, and the test's name. Such a test runs the
+// internal/dispatch where it lives under it, and the function, without its receiver. A name is an
+// identifier that graphcensus's drives repeat: a site keeps the name it was listed under when its
+// function moves or changes case, and so does its test. Beside each site is the test that drives
+// its lock steps (internal/dispatch/store/storetest/lockstep) against the order written on
+// markInboxReadThreads, as "<package dir>#<Test>": the package's directory, named as a site's file
+// is, and the test's name. Such a test runs the
 // site's real code, holds each step it takes in another transaction, and reads where the write
 // waits and which table locks it holds by then. graphstore's TestEveryStoreWriteTakesOneLockOrder
 // proves the order on that package's own writers. A site no such test drives yet, whose store
@@ -35,15 +37,15 @@ func StoreWriteCallSites() map[string]string {
 		// The block index's cause: each site that appends what a version's index pass stated under
 		// the event that recorded the version, through QueueCaused (refs'
 		// TestCausedTakesTheStoreLockOrder proves the step on its own): an upload, a version write's
-		// event, an issue's spec, the block-index tick, the decisions step's restore and the seed's
-		// documents. A settlement's version states it right after its event (appendEvents, above).
+		// event, an issue's spec, the block-index tick and the seed's documents. A settlement's
+		// version states it right after its event (appendEvents, above).
 		"api/artifacts.go#commitArtifactVersionEvent":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 		"api/artifacts.go#storeArtifact":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 		"docs/new_document.go#QueueNewArtifact":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 		"api/issue_create.go#createIssueFrom":           "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 		"cmd/dispatch-seed/write_docs.go#writeDocument": "cmd/dispatch-seed#TestTheSeedsDocumentWriteTakesTheStoreLockOrder",
 		"going/eval/write.go#writeDocumentVersion":      "going/eval#TestTheSeededStoreHoldsTheSeed",
-		"docs/block_index.go#indexStoredVersion":        "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+		"docs/block_index.go#statePass":                 "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 		// The comment path, which the comment route and the comment an issue write leaves share: the
 		// comment's node before the comments row that names it (queueCommentRow, through
 		// graphstore.QueueNodes), then its tuples and its cause under the event appended after both,
@@ -87,7 +89,7 @@ func StoreWriteCallSites() map[string]string {
 		// states with its changed_by_run under that event (QueueCaused). api's
 		// TestEveryApiStoreWriterTakesTheStoreLockOrder holds it to those steps, through the PATCH.
 		"api/issue_patch.go#prepareIssueWrite": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-		// An edit of an ask's or a comment's words made for a run (asks/reword.go, api/comment_actions.go),
+		// An edit of an ask's or a comment's words made for a run (asks/reword.go, api/core/requestkit/comment_actions.go),
 		// which names the ask or the comment changed: the owner lock of the ask or the comment, under
 		// which it reads the row, then, in its write phase, the row's update, then, on a context that
 		// carries a run alone, its node as PlanChangedForRun plans it (QueueNodes), its own event, and
@@ -131,7 +133,7 @@ func StoreWriteCallSites() map[string]string {
 		// tuples, with no owner row. graphcensus' TestEveryBackfillBatchTakesTheStoreLockOrder holds it
 		// to those steps.
 		"graphcensus/backfill.go#writeOwedRun": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-		// Creating a turn holds the run row before writing its new interaction and author nodes.
+		// Creating a turn writes its new interaction node and its author's node before the run row.
 		// It never waits on an existing interaction node. The sweep instead tries the person's run
 		// lock, locks existing interaction nodes, then locks the run rows without waiting. It marks
 		// the nodes gone before deleting the runs. The graph writer test holds Write and WriteState
@@ -183,18 +185,12 @@ func StoreWriteCallSites() map[string]string {
 		// A document's retirement, in the same order under the document's
 		// owner row: its artifact node stated gone, then the artifact_retirements row that retires it, then
 		// document.retired and the node's facts under it.
-		"docs/retire.go#retireDocument":   "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
-		"docs/retire.go#writeRetiredNode": "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
+		"docs/retire.go#retireDocument":   "docs#TestRetireDocumentTakesTheStoreLockOrder",
+		"docs/retire.go#writeRetiredNode": "docs#TestRetireDocumentTakesTheStoreLockOrder",
 		// A person's Keep of an agent's decision: under the issue's owner
 		// row, the person's node, then the decision_keeps row that projects the Keep, then
 		// decision.kept, and the kept_by tuple and the kept_text_sum value under it, through Caused.
 		"api/decisions.go#keepDecisionNode": "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
-		// The decisions step's restore and conversion of an issue,
-		// under the issue's owner row and its asks' rows: each document's version and its event, the
-		// index pass's facts under that event through Caused, then the moves, the restored asks'
-		// relations and the carried Keeps, with the person node a Keep names, under the spec's event.
-		"docs/decision_restore.go#writeVersion": "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
-		"docs/decision_restore.go#writeFacts":   "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
 		// A person's own write that takes an answered ask's block out of its document: the person's
 		// node at the sentinel, after the version's block index and before the event that records the
 		// version, and the removed_by tuple appended with the index's facts under that event. A
@@ -269,19 +265,17 @@ func StoreWriteCallSites() map[string]string {
 		"graphstore/lens_catalogue.go#AddLensKind": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 		// The one writer of an ask's answer state: asks.Settled.Queue states the answer on the ask's
 		// node, appended under the event it is given or held for the caller's, and then writes the
-		// row; the catch-up of a follow another build recorded states it on the node. What a transition
-		// held goes under its own event (Event.Append, above). The
+		// row. What a transition held goes under its own event (Event.Append, above). The
 		// settlement states the copies among a document's
 		// ask blocks as claims once its version is indexed, and beside them the readability of each
 		// ask whose block it read, as that ask node's `invalid` value, through the writer of that
 		// value (PlanInvalidReasons), and the retraction of each removed_by such a node holds
 		// (planRemovalRetractions).
-		// The decisions step's catch-up drives Settle, under the ask's owner lock and then its row.
-		"asks/followers.go#CatchUpFollower":         "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
 		"asks/invalid.go#PlanInvalidReasons":        "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
-		"asks/settle.go#Queue":                      "docs#TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow",
+		"asks/settle.go#Queue":                      "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
 		"docs/ask_blocks.go#claimCopies":            "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 		"docs/ask_blocks.go#planRemovalRetractions": "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
+		"outbox/late_copies.go#nameSessions":        "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 		// The publisher's record of a batch, which splices the store's arms into its statement.
 		"outbox/publisher.go#recordBatch": "outbox#TestRecordBatchTakesAPrefixOfTheStoreLockOrder",
 		// The block index: its nodes inside the revision fence, queued on the write phase of the

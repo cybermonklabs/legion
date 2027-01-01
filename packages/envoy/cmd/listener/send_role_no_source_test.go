@@ -55,10 +55,13 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 		assertNothingKept(t, client, role)
 	}
 
-	t.Run("changed: a role nobody claims keeps nothing and is refused 404, and its wake is raised", func(t *testing.T) {
+	t.Run("changed: a role nobody claims keeps nothing and is refused 404, and its wake, which names no kept copy, is raised", func(t *testing.T) {
 		role := "no-source-unclaimed-" + id.New()
 		sendRefused(t, role, "who takes this?", "unclaimed", "")
-		awaitWake(t, wakes, wakeKindRole, role)
+		awaitNoWakeInFlight(t, rig.deps.wakes)
+		if kept, all := roleWakeCounts(t, client.Conn, wakes, role); all != 1 || kept != 0 {
+			t.Fatalf("wake reports of the refused send = %d, %d of them kept; want one, not kept", all, kept)
+		}
 	})
 
 	t.Run("changed: a claim whose holder's session has gone keeps nothing and is refused 404 naming that holder", func(t *testing.T) {

@@ -3,7 +3,7 @@ package access
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -19,7 +19,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor: core.SuccessorIs(http.MethodGet, "/credential-requests"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: wire.PendingResponse{}, Params: credentialApproverQuery{},
+		Status: http.StatusOK, Response: cipherwire.PendingResponse{}, Params: credentialApproverQuery{},
 		Nullable: true,
 		TaggedAtV1: "A page polls this list while it is visible, and most polls find it as it was: a poll that " +
 			"names the tag of the list it holds is answered 304 with no body.",

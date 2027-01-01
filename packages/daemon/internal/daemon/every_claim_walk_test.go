@@ -38,7 +38,6 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"pause.StopRow names the second claim of a role in its pause_stop row", pauseStopRowReachesSecondClaim},
 		{"retireLook names the claim that works the check's step in its retire_look row", retireLookReachesSecondClaim},
 		{"removeWorkspace waits while the second claim of a role runs", removeWorkspaceWaitsForSecondClaim},
-		{"projectPause.Paused asks the stop of the second claim of a role the pause's transaction missed", pauseCatchUpReachesSecondClaim},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
 	}
@@ -195,8 +194,7 @@ func retireLookReachesSecondClaim(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
-		ProductionCheckBound: 48 * time.Hour}, quietLogger(), workflowtest.Core)
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester}, quietLogger(), workflowtest.Core)
 	const root, child = "LEGION-207", "LEGION-209"
 	parent := root
 	putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -225,7 +223,7 @@ func retireLookReachesSecondClaim(t *testing.T) {
 	member.Phase, member.Status = phase.Done, "done"
 	putOutboxIssue(t, pool, records, member)
 	putProductionCheck(t, pool, records, record.ProductionCheck{Issue: child, Project: "LEGION", Tree: root, Repo: "acme/widgets",
-		Number: 42, MergeSHA: "merge-42", Role: claim.RoleTester, OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour),
+		Number: 42, MergeSHA: "merge-42", Role: claim.RoleTester, OpenedAt: opened, BoundAt: opened,
 		Looks: 1, LookOpen: true, OpenedGeneration: 1})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		ended, found, err := records.Run(ctx, tx, numbered.Ref)
@@ -293,7 +291,7 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	}
 }
 
-func pauseCatchUpReachesSecondClaim(t *testing.T) {
+func TestObservingALegacyPauseDoesNotAskNewStops(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t, claim.RoleImplementer)
 	sup, _ := r.supervisor()
@@ -312,12 +310,11 @@ func pauseCatchUpReachesSecondClaim(t *testing.T) {
 		t.Fatalf("set the pause's flag: %v", err)
 	}
 	r.pauses.Paused(r.ctx, held, asked)
-	if got := r.stopsOf(held.ID, second); len(got) != 1 {
-		t.Fatalf("the stops of the second claim %s under pause %d = %+v, want the one the catch-up asked: it asks the stop of every live claim the transaction did not name",
-			second, held.ID, got)
+	if got := r.stopsOf(held.ID, second); len(got) != 0 {
+		t.Fatalf("the stops of the second claim %s under pause %d = %+v, want none", second, held.ID, got)
 	}
-	if !outboxReaches(t, r.pool, pauseIssue, "pause_stop", second) {
-		t.Fatalf("no pause_stop row of %s names the second claim %s: the catch-up's stop must name the claim it stops", pauseIssue, second)
+	if outboxReaches(t, r.pool, pauseIssue, "pause_stop", second) {
+		t.Fatalf("observing the pause queued a new stop of the second claim %s", second)
 	}
 	if got := r.stopsOf(held.ID, own); len(got) != 1 {
 		t.Fatalf("the stops of the role's own claim %s under pause %d = %+v, want the one its transaction asked", own, held.ID, got)

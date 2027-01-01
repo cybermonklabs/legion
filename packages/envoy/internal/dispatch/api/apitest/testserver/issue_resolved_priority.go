@@ -119,15 +119,15 @@ func (s ResolvedSeed) Want(t *testing.T, key string) apitest.ResolvedWant {
 
 func (n IssueNames) RequireReadsResolved(t *testing.T, handler http.Handler, project string, want apitest.ResolvedWant) {
 	t.Helper()
-	read := apitest.ReadResolved(t, handler, want.Key)
-	n.RequireResolvedAs(t, "GET /api/v1/issues/{key}", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
-	for _, row := range apitest.ListResolved(t, handler, "project="+project) {
+	read := apitest.ReadIssue(t, handler, want.Key, "alice")
+	n.RequireResolvedAs(t, "GET /api/v2/issues/{key}", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
+	for _, row := range apitest.ListIssues(t, handler, "project="+project, "alice") {
 		if row.Key == want.Key {
-			n.RequireResolvedAs(t, "GET /api/v1/issues?project="+project, want, row.Priority, row.ResolvedPriority, row.PriorityFrom)
+			n.RequireResolvedAs(t, "GET /api/v2/issues?project="+project, want, row.Priority, row.ResolvedPriority, row.PriorityFrom)
 			return
 		}
 	}
-	t.Errorf("GET /api/v1/issues?project=%s lists no %s", project, n.Name(want.Key))
+	t.Errorf("GET /api/v2/issues?project=%s lists no %s", project, n.Name(want.Key))
 }
 
 func (rig *LegionStatusRig) FreshSeed(t *testing.T) ResolvedSeed {
@@ -182,7 +182,7 @@ func (r *BrokerTokenRig) ReadResolvedStates(t *testing.T, keys ...string) map[st
 		).Scan(&state.parent, &state.status, &state.own, &state.lastSeq); err != nil {
 			t.Fatalf("read issue %s: %v", key, err)
 		}
-		read := apitest.ReadResolved(t, r.Handler, key)
+		read := apitest.ReadIssue(t, r.Handler, key, "alice")
 		state.resolved, state.from = read.ResolvedPriority, read.PriorityFrom
 		states[key] = state
 	}
@@ -206,15 +206,15 @@ func (rig *LegionStatusRig) FileChild(t *testing.T, send func(*testing.T, string
 	if session != "" {
 		body["actor"] = map[string]any{"kind": "session", "id": session}
 	}
-	return title, send(t, http.MethodPost, "/api/v1/issues", body)
+	return title, send(t, http.MethodPost, "/api/v2/issues", body)
 }
 
 func (n IssueNames) RequireFiledAs(t *testing.T, handler http.Handler, what string, response *httptest.ResponseRecorder, want apitest.ResolvedWant) {
 	t.Helper()
 	want.Key = apitest.CreatedIssue(t, what, response).Key
 	n[want.Key] = what
-	read := apitest.ReadResolved(t, handler, want.Key)
-	n.RequireResolvedAs(t, "GET /api/v1/issues/{key}", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
+	read := apitest.ReadIssue(t, handler, want.Key, "alice")
+	n.RequireResolvedAs(t, "GET /api/v2/issues/{key}", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
 }
 
 func (rig *LegionStatusRig) PublishSeedRoles(t *testing.T, seed ResolvedSeed) {
@@ -222,7 +222,7 @@ func (rig *LegionStatusRig) PublishSeedRoles(t *testing.T, seed ResolvedSeed) {
 	rig.PublishRoles(t, seed.A, ArchitectOf(apitest.ArchitectOfA))
 	rig.PublishRoles(t, seed.M0, ArchitectOf(apitest.ArchitectOfM0), issues.IssueRoleHolderForTest{Role: "implementer", Session: apitest.ImplementerOfM0})
 	rig.PublishRoles(t, seed.B, ArchitectOf(apitest.ArchitectOfB))
-	apitest.RequireTaken(t, "the claim of M0", rig.Credential(t, apitest.LegionSharedToken).Send(t, http.MethodPost, "/api/v1/issues/"+seed.M0+"/claim", map[string]any{
+	apitest.RequireTaken(t, "the claim of M0", rig.Credential(t, apitest.LegionSharedToken).Send(t, http.MethodPut, "/api/v2/issues/"+seed.M0+"/claim", map[string]any{
 		"actor": apitest.ClaimActorBody(apitest.ClaimantOfM0, "Implementer"),
 	}), http.StatusOK)
 }

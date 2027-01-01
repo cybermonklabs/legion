@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { createIssue, createProject, createProjectDocument, getAsk } from "./api";
 import { runDispatch } from "./dispatch-cli";
 import { handTo } from "./hand-on";
+import { viewPanel } from "./issue-views";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -106,7 +107,7 @@ test("open-asks names the person each ask waits on, before and after a hand-on",
     const page = await bob.newPage();
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Conversation" }).click();
-    const card = page.locator("#issue-conversation-panel").getByTestId(`ask-${issueAsk}`);
+    const card = viewPanel(page, "All").getByTestId(`ask-${issueAsk}`);
     const turn = card.getByTestId(`turn-${issueAsk}`);
     await expect(turn).toContainText("Waiting on alice");
     await handTo(card, "bob");

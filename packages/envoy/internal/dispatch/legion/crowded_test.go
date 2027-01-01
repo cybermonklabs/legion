@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -472,17 +473,10 @@ func TestABurstWhoseProjectHoldsU0000IsFinished(t *testing.T) {
 	rig.awaitLogRecords("legion intake: decode a state message; acknowledging it", burst)
 }
 
-func readsLockWaiters(t *testing.T, rig *intakeRig) int {
-	t.Helper()
-	var waiters int
-	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select count(*) from pg_locks
-		where not granted and relation = 'legion_reads'::regclass
-			and database = (select oid from pg_database where datname = current_database())
-	`).Scan(&waiters); err != nil {
-		t.Fatalf("count the waits for a lock on legion_reads: %v", err)
-	}
-	return waiters
+func wholeReadRecords(project string) *storetest.RunningStatements {
+	return storetest.NewRunningStatementsWhere(func(sql string, args []any) bool {
+		return sql == insertRead && len(args) > 5 && args[0] == project && args[5] == readKindRead
+	})
 }
 
 func cursorWaitersBehindARecord(t *testing.T, rig *intakeRig) int {
@@ -507,7 +501,8 @@ func TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreApp
 	t.Parallel()
 	const left = 5 * time.Second
 	rig := newIntakeRig(t)
-	rig.start()
+	records := wholeReadRecords("INFRA")
+	rig.startWith(func(in *Intake) { in.pool = storetest.Traced(t, rig.database.Pool, records, nil) })
 	daemon := newFakeDaemon(t, daemonState("INFRA", 30, inPhase("implementing")))
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 	var cursors int
@@ -524,8 +519,18 @@ func TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreApp
 	}
 
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "implementing")))
-	rig.waitFor(func() bool { return daemon.served() >= 1 && readsLockWaiters(t, rig) > 0 }, func() string {
-		return fmt.Sprintf("control: the starting read's record does not wait on legion_reads: INFRA's daemon served %d reads", daemon.served())
+	rig.waitFor(func() bool {
+		if daemon.served() < 1 {
+			return false
+		}
+		_, queued, err := storetest.RunningQueuedBehind(t.Context(), lock, records)
+		if err != nil {
+			t.Fatalf("read whether the starting read's record waits on legion_reads: %v", err)
+		}
+		return queued
+	}, func() string {
+		return fmt.Sprintf("control: the starting read's record (backends %v) does not wait on legion_reads: INFRA's daemon served %d reads",
+			records.Backends(), daemon.served())
 	})
 	minuteEnds := lastReadStartedAt(t, rig, "INFRA").Add(ReadRetryAfter)
 	daemon.serves(daemonState("INFRA", 33, inPhase("reviewing")))

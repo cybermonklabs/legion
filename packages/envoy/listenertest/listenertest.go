@@ -2,6 +2,10 @@
 // Envoy's tree, such as Dispatch's: a listener process on the test's own NATS server, and a stand-in
 // for a session's client. It holds only aliases and forwarders, so internal/listenertest stays the
 // one place they are described and changed.
+//
+// Under go test, Start builds the listener's binary, and fails in a package whose TestMain does not
+// go through listenerservertest.Main or listenerservertest.Run, which remove that binary. A
+// listener of listenerservertest runs on a NATS server of its own instead of the test's.
 package listenertest
 
 import (

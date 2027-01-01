@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
+	"github.com/moby/moby/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	"github.com/testcontainers/testcontainers-go/network"
@@ -110,12 +110,14 @@ func requireAnswers(t *testing.T, endpoint string) {
 }
 
 func TestTheDeclaredImageStartsAndAnswersAtItsBridgeAddress(t *testing.T) {
+	t.Parallel()
 	started, endpoint := start(t)
 	requireNoPublish(t, started)
 	requireAnswers(t, endpoint)
 }
 
 func TestTheDeclaredImageAnswersAtItsAddressOnANetworkOfTheTestsOwn(t *testing.T) {
+	t.Parallel()
 	reference := image(t, declaredEnv)
 	bridge, err := network.New(t.Context())
 	if err != nil {
@@ -128,6 +130,7 @@ func TestTheDeclaredImageAnswersAtItsAddressOnANetworkOfTheTestsOwn(t *testing.T
 }
 
 func TestAnImageNoTargetDeclaredCannotStart(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	reference := image(t, undeclaredEnv)
@@ -170,6 +173,7 @@ func timedOut(err error) bool {
 }
 
 func TestTheTestReachesNothingButItsContainers(t *testing.T) {
+	t.Parallel()
 	closed(t)
 	if listener := listen(t); refusal(listener) != "reached "+listener {
 		t.Fatalf("could not reach %s, a listener of this test's own: %s, so the probe below proves nothing", listener, refusal(listener))
@@ -192,7 +196,8 @@ func TestTheTestReachesNothingButItsContainers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := http.DefaultClient.Do(request)
+	client := &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+	response, err := client.Do(request)
 	if err == nil {
 		_ = response.Body.Close()
 		t.Errorf("fetched https://example.com (%s): this test reaches the internet", response.Status)
@@ -214,6 +219,7 @@ func refusedIn(run func(string) (int, string), address string) string {
 }
 
 func TestAContainerReachesNothingOutside(t *testing.T) {
+	t.Parallel()
 	closed(t)
 	started, _ := start(t)
 	run := shell(t, started)
@@ -235,6 +241,7 @@ func TestAContainerReachesNothingOutside(t *testing.T) {
 }
 
 func TestAHostNetworkContainerReachesNothingOutside(t *testing.T) {
+	t.Parallel()
 	closed(t)
 	listener := listen(t)
 	run := shell(t, sleeper(t, func(config *container.HostConfig) { config.NetworkMode = "host" }))
@@ -249,6 +256,7 @@ func TestAHostNetworkContainerReachesNothingOutside(t *testing.T) {
 }
 
 func TestAContainerCannotReachTheJobDocker(t *testing.T) {
+	t.Parallel()
 	closed(t)
 	run := shell(t, sleeper(t, func(config *container.HostConfig) {
 		config.Binds = []string{

@@ -35,6 +35,10 @@ func StartStreamInfoReplies(t testing.TB, target string) *StreamInfoReplies {
 	return bustest.StartStreamInfoReplies(t, target)
 }
 
+func StorageMsgID(logical string) string {
+	return bustest.StorageMsgID(logical)
+}
+
 func ExactAbsenceCases() []ExactAbsenceCase {
 	return bustest.ExactAbsenceCases()
 }
@@ -73,8 +77,8 @@ func Close(t testing.TB, client *Client) {
 	bustest.Close(t, client)
 }
 
-// ConnectFixture is internal/bus/bustest.Connect: a connection marked as a fixture's, on which the
-// bus creates the buckets a listener copies.
+// ConnectFixture wraps internal/bus/bustest.Connect, which marks the connection so the bus can
+// create a missing operator-managed bucket when it opens it.
 func ConnectFixture(t testing.TB, uri string) *natsgo.Conn {
 	t.Helper()
 	return bustest.Connect(t, uri)
@@ -139,6 +143,11 @@ func RemoveStreamNamed(t testing.TB, js natsgo.JetStreamContext, name string) {
 func OpenTestBucket(t testing.TB, client *Client, config natsgo.KeyValueConfig) KeyValue {
 	t.Helper()
 	return bustest.OpenTestBucket(t, client, config)
+}
+
+func AgeRegistration(t testing.TB, js natsgo.JetStreamContext, session string, age time.Duration) {
+	t.Helper()
+	bustest.AgeRegistration(t, js, session, age)
 }
 
 func RemoveBucket(t testing.TB, js natsgo.JetStreamContext, name string) {

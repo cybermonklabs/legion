@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  On the new issue page, Comment on selected words of a plan task or a verification check opens the box in Details for that document, with the caret in it, and Send writes the comment there. Close and Escape take the mark away. Before, Details opened with no box, so the mark stayed in the document.
+time: 2027-01-01T08:01:07Z
+custom:
+  Issue: INFRA-6758

@@ -54,15 +54,15 @@ async function seedIssue(title: string, head: string) {
 }
 
 // SLOW(>=2s): 2.3 s - a project, its default repository, a pull request in the fake GitHub, a
-test("the Verification tab lists every check of the document, each with the results recorded against it", async ({
+test("the Verification view lists every check of the document, each with the results recorded against it", async ({
   browser,
 }, testInfo) => {
-  const issue = await seedIssue("Verification tab", secondHead);
+  const issue = await seedIssue("Verification view", secondHead);
   await createIssueArtifact(issue.key, {
     content: `How ${issue.key} is proved.
 
 :::check{#c-passed serves="dispatch://${issue.key}/spec#b-r1" surface="browser" run="bun run e2e -- e2e/verification.e2e.ts" negative_control="Draw no checks and the row fails."}
-The tab lists every check of the document.
+The view lists every check of the document.
 :::
 
 :::check{#c-failed serves="dispatch://${issue.key}/spec#b-r2" surface="cli" run="bun test web/src" negative_control="Record no result and the check reads no result."}
@@ -119,7 +119,7 @@ A check nobody has run yet reads no result.
       "No pass stands",
     ]);
 
-    const passed = checks.filter({ hasText: "The tab lists every check of the document." });
+    const passed = checks.filter({ hasText: "The view lists every check of the document." });
     await expect(passed).toHaveAttribute("data-pass-stands", "yes");
     await expect(passed.getByTestId("verification-check-roles")).toHaveText("from tester");
     await expect(passed.getByTestId("verification-check-when")).toHaveText("before_merge");
@@ -619,7 +619,7 @@ End.
 });
 
 // SLOW(>=2s): seeds a project, its default repository, an issue with one check, a merged pull
-test("a merged pull request's head reads as the final head of a merged pull request on the Verification tab", async ({
+test("a merged pull request's head reads as the final head of a merged pull request on the Verification view", async ({
   browser,
 }) => {
   await createProject({ key: "VER", name: "Verification" });
@@ -652,8 +652,8 @@ test("a merged pull request's head reads as the final head of a merged pull requ
   await createIssueArtifact(issue.key, {
     content: `How ${issue.key} is proved.
 
-:::check{#c-merged serves="dispatch://${issue.key}/spec#b-r1" surface="browser" run="bun run e2e -- e2e/verification.e2e.ts" negative_control="Drop basis.merged and the tab calls it a plain head."}
-The tab names a merged pull request's head as its final head.
+:::check{#c-merged serves="dispatch://${issue.key}/spec#b-r1" surface="browser" run="bun run e2e -- e2e/verification.e2e.ts" negative_control="Drop basis.merged and the view calls it a plain head."}
+The view names a merged pull request's head as its final head.
 :::
 `,
     name: "verification.md",

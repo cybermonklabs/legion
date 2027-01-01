@@ -9,9 +9,25 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// StoreDocumentPastTheGraphsBound stores the row of an issue's document whose reference key is longer than any that
+// the server gives a new one. No such document has a node, so a key that the graph holds is an error. An upload under
+// name then writes its first version.
+func StoreDocumentPastTheGraphsBound(t *testing.T, database *store.Store, issueKey, name string) {
+	t.Helper()
+	slug := model.ArtifactSlug(name)
+	if refKey := issueKey + "/" + slug; graphstore.AddressFits(refKey) {
+		t.Fatalf("the reference key is %d bytes, want it past the graph's bound %d", len(refKey), graphstore.MaxAddressBytes)
+	}
+	SeedExec(t, database, "store a document past the graph's bound", `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		select key, project_key, $2, $3, 'doc', '{"kind":"user","id":"alice"}' from issues where key = $1
+	`, issueKey, slug, name)
+}
 
 func InsertLiveBlocks(database *store.Store, documentService docs.API, artifactID, markdown string, actor model.Actor) error {
 	ctx := context.Background()

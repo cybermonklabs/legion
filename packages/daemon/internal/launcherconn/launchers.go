@@ -25,6 +25,9 @@ const (
 	cancelBound = 30 * time.Second
 )
 
+// AgentNewTries is how many times in a row an agent run tries again after a model error.
+const AgentNewTries = 6
+
 // Launchers holds the connection that each claim's launcher has open. podReport gets what a launcher
 // reports about its pod. It and Reported run in the reader of that launcher's connection.
 type Launchers struct {
@@ -47,7 +50,9 @@ type Session struct {
 	PodUID           string
 	resumesBySession bool
 	ReadsWorkspace   bool
+	TaskWorktrees    bool
 	CredentialWait   bool
+	NestedFiles      bool
 	agentPrograms    []string
 	orders           []string
 	sequence         uint64
@@ -73,7 +78,8 @@ func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time,
 	s := &Session{owner: d, Token: token, Issue: issue, KeptSince: keptSince, id: hello.LauncherID, PodUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		LeakCheckTag: hello.LeakCheckTag, resumesBySession: hello.ResumesBySession,
-		ReadsWorkspace: hello.ReadsWorkspace, CredentialWait: hello.CredentialWait, agentPrograms: hello.AgentPrograms,
+		ReadsWorkspace: hello.ReadsWorkspace, TaskWorktrees: hello.TaskWorktrees, CredentialWait: hello.CredentialWait,
+		NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms,
 		orders: hello.Orders}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
 	d.mu.Lock()
@@ -158,8 +164,6 @@ func (s *Session) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shi
 			go s.startTask(serving, value)
 		case shimwire.LauncherTurnEnded:
 			go s.turnEnded(serving, value)
-		case shimwire.LauncherSavedReport:
-			go s.savedReport(serving, value)
 		default:
 			return
 		}
@@ -407,10 +411,12 @@ func (d *Launchers) Current(session *Session) bool {
 }
 
 type StartRefusal struct {
-	token      claim.Token
-	generation uint64
-	reason     string
-	session    shimwire.SessionRefusal
+	token               claim.Token
+	generation          uint64
+	reason              string
+	session             shimwire.SessionRefusal
+	waitsFor            string
+	CheckoutUnavailable bool
 }
 
 func (e StartRefusal) Error() string {
@@ -423,6 +429,9 @@ func (e StartRefusal) Unwrap() error {
 		return runtime.ErrSessionFileMissing
 	case shimwire.SessionStoreUnreachable:
 		return runtime.ErrSessionStore
+	}
+	if e.waitsFor != "" {
+		return runtime.ErrReportsWait
 	}
 	return nil
 }
@@ -440,7 +449,8 @@ func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Sessi
 		return fmt.Errorf("launcher %s start: got %T", token, answer)
 	}
 	if !result.OK {
-		return StartRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session}
+		return StartRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session,
+			waitsFor: result.WaitsFor, CheckoutUnavailable: result.CheckoutUnavailable}
 	}
 	if result.RunningGeneration != command.Generation {
 		return fmt.Errorf("launcher %s start generation %d: answered OK naming generation %d", token, command.Generation, result.RunningGeneration)
