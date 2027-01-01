@@ -29,7 +29,7 @@ const (
 	dispatchCertificateClaimsAnnotation = "legion.dev/certificate-claims"
 	dispatchCertificateClaimsPerWeek    = 3
 	dispatchCertificateClaimWindow      = 7 * 24 * 60 * 60
-	dispatchCertNotDueSeconds           = 31 * 24 * 60 * 60
+	dispatchCertNotDueSeconds           = 21 * 24 * 60 * 60
 	dispatchFrontDoorNodesAnnotation    = "legion.dev/front-door-nodes"
 	dispatchFrontDoorNodesKeepSeconds   = 30 * 24 * 60 * 60
 )

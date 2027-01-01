@@ -15,6 +15,8 @@
 //   - A claim names one earlier conversation, whose messages then go to the session that named it, also when that
 //     conversation has no role and no registration any more. While the holder of the role counts as alive, only a
 //     claim that names the holder gets the role.
+//   - When a registration has ended, another session that asks for the role gets it, and a message to the session
+//     or to the role wakes the agent.
 package beside
 
 import (
@@ -55,6 +57,7 @@ var ErrSessionEnded = errors.New("the agent's session has ended")
 // starts a turn: it goes into the one that runs, or else into the next one.
 type Message struct {
 	ID     string
+	Key    string
 	Writer string
 	Blocks []acp.ContentBlock
 	Quiet  bool
@@ -338,6 +341,9 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 	meta := map[string]any{legionacp.KeyDeliveryID: e.ID}
 	if e.Writer != "" {
 		meta[legionacp.KeyActingFor] = e.Writer
+	}
+	if e.Key != "" {
+		meta[legionacp.KeyMessageKey] = e.Key
 	}
 	blocks := e.Blocks
 	if !conn.Agent().AgentCapabilities.PromptCapabilities.Image {
