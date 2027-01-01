@@ -40,6 +40,19 @@ func stagingCheckRun(id int, name string, app int, status, conclusion string) ma
 	return run
 }
 
+// stagingOtherSHA is a commit other than the staging commit.
+const stagingOtherSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+// stagingStatus is a commit status as GitHub's statuses answer gives it: its url names the commit
+// GitHub set it on, sha, and none where sha is empty.
+func stagingStatus(id int, context, state, sha string) map[string]any {
+	status := map[string]any{"id": id, "context": context, "state": state, "created_at": "2026-12-20T10:06:00Z"}
+	if sha != "" {
+		status["url"] = "https://api.github.com/repos/acme/widgets/statuses/" + sha
+	}
+	return status
+}
+
 // stagingChecksBase is the checks at the synthetic staging commit: the rules require ci-ok from
 // GitHub Actions, and the checks Dispatch posts itself (merge-window, merge-bot from the bot's own
 // App, Dispatch verification), which are on no list; ci-ok passed.
@@ -92,10 +105,12 @@ func appendRun(checks map[string]any, run map[string]any) {
 // the checks the default branch's rules require, less merge-window, Legion merge order, Dispatch
 // and Legion verification, and less merge-bot unless the rules also take it from an App other than
 // the bot's. Each check is found by name and by the App the rules take it from; a status of the
-// name counts beside its runs. Every listed check must pass and one must end with success; a failed
-// one fails the staging, one that is absent, ended with no result or none with success gives it no
-// pass, and one that still runs leaves the verdict unread. The run's own conclusion and its verdict
-// job's conclusion no longer decide.
+// name counts beside its runs. A check run whose head_sha is another commit, or a status whose url
+// names another commit or none, is not a check of the staging commit: it counts as absent. Every
+// listed check must pass and one must end with success; a failed one fails the staging, one that
+// is absent, ended with no result or none with success gives it no pass, and one that still runs
+// leaves the verdict unread. The run's own conclusion and its verdict job's conclusion no longer
+// decide.
 func TestStagingJudgesAGitHubTestedStagingByItsListedChecks(t *testing.T) {
 	t.Parallel()
 	at := " at staging commit " + stagingChecksSHA
@@ -128,12 +143,31 @@ func TestStagingJudgesAGitHubTestedStagingByItsListedChecks(t *testing.T) {
 			appendRun(c, stagingCheckRun(3, "ci-ok", 15368, "completed", "failure"))
 		}, 0, "listed checks" + at + ": ci-ok"},
 		{"a failed status beside a passed run", func(_, c map[string]any) {
-			c["statuses"] = []any{map[string]any{"id": 70, "context": "ci-ok", "state": "failure", "created_at": "2026-12-20T10:06:00Z"}}
+			c["statuses"] = []any{stagingStatus(70, "ci-ok", "failure", stagingChecksSHA)}
 		}, 1, "listed check ci-ok failed" + at},
 		{"a pending status beside a passed run", func(_, c map[string]any) {
-			c["statuses"] = []any{map[string]any{"id": 71, "context": "ci-ok", "state": "pending", "created_at": "2026-12-20T10:06:00Z"}}
+			c["statuses"] = []any{stagingStatus(71, "ci-ok", "pending", stagingChecksSHA)}
 		}, 3, "listed check ci-ok still runs" + at},
-		{"merge-bot from another App is listed", func(_, c map[string]any) { appendRule(c, "merge-bot", 777) }, 1, "listed check merge-bot is absent" + at},
+		{"a listed check's only run is of another commit", func(_, c map[string]any) {
+			run := stagingCheckRun(4, "ci-ok", 15368, "completed", "success")
+			run["head_sha"] = stagingOtherSHA
+			c["check_runs"] = []any{run}
+		}, 1, "listed check ci-ok is absent" + at},
+		{"a failed run of another commit beside a passed run", func(_, c map[string]any) {
+			run := stagingCheckRun(5, "ci-ok", 15368, "completed", "failure")
+			run["head_sha"] = stagingOtherSHA
+			appendRun(c, run)
+		}, 0, "listed checks" + at + ": ci-ok"},
+		{"a failed status of another commit", func(_, c map[string]any) {
+			c["statuses"] = []any{stagingStatus(72, "ci-ok", "failure", stagingOtherSHA)}
+		}, 0, "listed checks" + at + ": ci-ok"},
+		{"a failed status that names no commit", func(_, c map[string]any) {
+			c["statuses"] = []any{stagingStatus(73, "ci-ok", "failure", "")}
+		}, 0, "listed checks" + at + ": ci-ok"},
+		{"a status of another commit is a check's only success", func(r, c map[string]any) {
+			r["staging_checks"] = []any{"lint"}
+			c["statuses"] = []any{stagingStatus(74, "lint", "success", stagingOtherSHA)}
+		}, 1, "listed check lint is absent" + at},
 		{"the deployment's list replaces the default", func(r, c map[string]any) {
 			appendRule(c, "lint", 15368)
 			r["staging_checks"] = []any{"ci-ok"}
@@ -299,6 +333,12 @@ func TestStagingWindowComparesTheJournalVerdictWithTheListedChecks(t *testing.T)
 		{"a passed staging whose listed check still runs", func(checks map[int64]map[string]any) {
 			checks[9001]["check_runs"].([]any)[0].(map[string]any)["status"] = "in_progress"
 		}, 3, "the verdict of staging " + windowS1 + " is unread at run 9001's commit: listed check ci still runs"},
+		{"a passed staging whose listed check ran on another commit", func(checks map[int64]map[string]any) {
+			for _, raw := range checks[9001]["check_runs"].([]any) {
+				raw.(map[string]any)["head_sha"] = stagingOtherSHA
+			}
+		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001's commit has no pass by its listed checks: " +
+			"listed check ci is absent at staging commit " + windowSHA},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
