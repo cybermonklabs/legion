@@ -1650,15 +1650,22 @@ async function refusedWrite(): Promise<void> {
   });
 }
 
-test("a write refused because its route ended brings the update notice with no focus of the tab", async () => {
-  const page = pageRefusedWith({ status: 410, body: endedRoute }, [["/assets/index-new.js"]]);
-  try {
-    await refusedWrite();
-    expect(await screen.findByRole("status", { name: "A new version is available" })).toBeVisible();
-  } finally {
-    page.close();
+test.each(["API_V1_ENDED", "API_ROUTE_ENDED"])(
+  "a write refused %s brings the update notice with no focus of the tab",
+  async (code) => {
+    const page = pageRefusedWith({ status: 410, body: { ...endedRoute, code } }, [
+      ["/assets/index-new.js"],
+    ]);
+    try {
+      await refusedWrite();
+      expect(
+        await screen.findByRole("status", { name: "A new version is available" })
+      ).toBeVisible();
+    } finally {
+      page.close();
+    }
   }
-});
+);
 
 test("ten refusals of ended routes in a row check for a new version once", async () => {
   jest.useFakeTimers();

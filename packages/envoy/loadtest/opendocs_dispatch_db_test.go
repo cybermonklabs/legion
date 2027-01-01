@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/envoybus"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -70,13 +71,17 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 		urls[i] = server.URL
 	}
 	broker := events.NewBroker()
+	seal, err := envoybus.NewRoomSeal(auth.SingleSigningKey("open-docs-fixture").Derive(roombus.KeysInfo))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := range services {
 		processStore := database
 		if i > 0 {
 			processStore = storetest.SecondProcess(t, database)
 		}
 		documents := docs.New(docs.Deps{Store: processStore, Events: broker, Identity: people,
-			Origins: text.ServerOrigins(urls[0], nil, nil), Rooms: roombus.Unreachable()})
+			Origins: text.ServerOrigins(urls[0], nil, nil), Rooms: roombus.Unreachable(), RoomSeal: seal})
 		services[i] = documents
 		shutdownCtx := testwait.Context(t)
 		t.Cleanup(func() {
