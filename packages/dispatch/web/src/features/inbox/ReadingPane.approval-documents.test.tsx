@@ -2013,6 +2013,13 @@ for (const control of REFUSED_ACTS) {
         const button = () => foot().getByRole("button", { name: control });
         const sent = () => answerAsk.mock.calls.map(([, input]) => input.expected_edited_at);
 
+        let now = performance.now();
+        const clock = spyOn(performance, "now").mockImplementation(() => now);
+        const advancePastSecondPress = async () => {
+          now += 1_050;
+          await afterFrameAndTasks();
+        };
+
         try {
           if (question) {
             await user.type(await foot().findByLabelText("Your answer"), "Ship it.");
@@ -2027,7 +2034,7 @@ for (const control of REFUSED_ACTS) {
           await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(1));
           let landed = false;
           for (const reads of READS_AFTER_REFUSAL[order] ?? []) {
-            await waitOutTheSecondOfANewVersion();
+            await advancePastSecondPress();
             await user.click(button());
             await afterFrameAndTasks();
             expect(sent(), "a press while a read is out").toEqual([row.edited_at]);
@@ -2048,16 +2055,20 @@ for (const control of REFUSED_ACTS) {
             change === "documents"
               ? screen.queryByLabelText("Document version 5")
               : screen.queryByText(moved.question);
-          await waitOutTheSecondOfANewVersion();
+          await advancePastSecondPress();
           await user.click(button());
           await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
           expect(sent()).toEqual([row.edited_at, landed ? MOVED_AT : row.edited_at]);
           expect(drawn !== null, "the card drew the newest row at the press").toBe(landed);
         } finally {
-          view.unmount();
-          answerAsk.mockRestore();
-          getAsk.mockRestore();
-          getMyInbox.mockRestore();
+          try {
+            view.unmount();
+          } finally {
+            clock.mockRestore();
+            answerAsk.mockRestore();
+            getAsk.mockRestore();
+            getMyInbox.mockRestore();
+          }
         }
       }
     );
