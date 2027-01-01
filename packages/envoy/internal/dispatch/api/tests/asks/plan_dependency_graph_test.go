@@ -474,6 +474,15 @@ func TestPlanDependencyRemovalUsesThePublicWaitersVisibility(t *testing.T) {
 			} else if !strings.Contains(notice.Body, ref) {
 				t.Errorf("public removal notice omitted the still-public dependency %s: %s", ref, notice.Body)
 			}
+			var cause string
+			if err := tour.Database.Pool.QueryRow(t.Context(), `
+				select coalesce(caused_by::text, 'nobody') from events where type = 'comment.created' and payload->>'id' = $1
+			`, notice.ID).Scan(&cause); err != nil {
+				t.Fatalf("read the notice's event: %v", err)
+			}
+			if want := "{" + apitest.BrokerTestPerson + "}"; cause != want {
+				t.Errorf("the removal notice names %s as its cause, want the person who removed the task, %s", cause, want)
+			}
 		})
 	}
 }

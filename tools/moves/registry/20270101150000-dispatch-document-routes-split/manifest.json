@@ -1,0 +1,27 @@
+{
+  "id": "20270101150000-dispatch-document-routes-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/documents/artifacts.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/documents/artifact_edits.go",
+    "packages/envoy/internal/dispatch/api/documents/artifact_text.go",
+    "packages/envoy/internal/dispatch/api/documents/artifact_uploads.go",
+    "packages/envoy/internal/dispatch/api/documents/artifact_versions.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/documents/artifacts.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/documents/artifacts.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/documents/artifacts.go",
+    "packages/envoy/internal/dispatch/api/documents/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/documents/artifacts.go",
+    "packages/envoy/internal/dispatch/api/documents/artifact_edits.go",
+    "packages/envoy/internal/dispatch/api/documents/artifact_text.go",
+    "packages/envoy/internal/dispatch/api/documents/artifact_uploads.go",
+    "packages/envoy/internal/dispatch/api/documents/artifact_versions.go",
+    "packages/envoy/internal/dispatch/api/documents/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "19f2ea42caea1e417042d547a78684a70deeff43"
+}

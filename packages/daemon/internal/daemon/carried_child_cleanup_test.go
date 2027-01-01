@@ -37,10 +37,35 @@ import (
 func TestAnOldTreesCleanupBeforeTheNewTreesStartKeepsTheCarriedChildsSandboxForItsImplementer(t *testing.T) {
 	t.Parallel()
 	f := newCarriedCleanup(t, true)
-	ctx, st, api, logs, childKey, childSandbox, implementer := f.ctx, f.st, f.api, f.logs, f.childKey, f.childSandbox, f.implementer
+	api, childSandbox := f.api, f.childSandbox
 	disk := api.diskID(childSandbox)
 	f.cleanupAndSweep()
 
+	f.startTheImplementerInItsOwnTree()
+	if created := api.createdNames(); slices.Contains(created, childSandbox) || api.uid(childSandbox) != "sandbox-uid-child" ||
+		!api.disk(childSandbox) || api.diskID(childSandbox) != disk {
+		t.Fatalf("the new tree's start created %v and left Sandbox uid %q with disk %q (kept %t); want no Sandbox created and %s kept with uid sandbox-uid-child and disk %s",
+			created, api.uid(childSandbox), api.diskID(childSandbox), api.disk(childSandbox), childSandbox, disk)
+	}
+}
+
+func TestACarriedChildsStartMakesItsSandboxAgainInItsOwnTree(t *testing.T) {
+	t.Parallel()
+	f := newCarriedCleanup(t, true)
+	f.cleanupAndSweep()
+	if gone := f.api.deleteEverySandbox(); !slices.Equal(gone, []string{f.childSandbox}) {
+		t.Fatalf("the old tree's cleanup left Sandboxes %v, want the carried child's alone", gone)
+	}
+	f.startTheImplementerInItsOwnTree()
+	if created, uid := f.api.createdNames(), f.api.uid(f.childSandbox); !slices.Contains(created, f.childSandbox) || uid == "" || uid == "sandbox-uid-child" {
+		t.Fatalf("the new tree's start created %v and left Sandbox uid %q; want a new Sandbox in place of the one that is gone", created, uid)
+	}
+}
+
+func (f *carriedCleanup) startTheImplementerInItsOwnTree() {
+	t := f.t
+	t.Helper()
+	ctx, st, api, logs, childKey, childSandbox, implementer := f.ctx, f.st, f.api, f.logs, f.childKey, f.childSandbox, f.implementer
 	clock := time.Now()
 	runner := &outbox{pool: f.pool, records: f.records, project: "legion", dispatchProject: "LEGION", supervisor: f.sup, trees: st, tokens: outboxTokens{},
 		stateDir: t.TempDir(), githubAPI: newBranchGitHub(t, nil, branchExists).url,
@@ -55,19 +80,14 @@ func TestAnOldTreesCleanupBeforeTheNewTreesStartKeepsTheCarriedChildsSandboxForI
 		t.Fatalf("the new tree's start: %v", err)
 	}
 	stopController()
-	if created := api.createdNames(); slices.Contains(created, childSandbox) || api.uid(childSandbox) != "sandbox-uid-child" ||
-		!api.disk(childSandbox) || api.diskID(childSandbox) != disk {
-		t.Fatalf("the new tree's start created %v and left Sandbox uid %q with disk %q (kept %t); want no Sandbox created and %s kept with uid sandbox-uid-child and disk %s",
-			created, api.uid(childSandbox), api.diskID(childSandbox), api.disk(childSandbox), childSandbox, disk)
-	}
 	if got := api.label(childSandbox, "legion.dev/tree"); got != childKey {
 		t.Fatalf("the carried child's Sandbox after the new tree's start is under tree %q, want %s", got, childKey)
 	}
 	if env := api.initEnv(childSandbox); !slices.Contains(env, "PATH") {
-		t.Fatalf("the implementer's start wrote no pod template into the Sandbox the cleanup kept (init env %v)", env)
+		t.Fatalf("the implementer's start wrote no pod template into its Sandbox (init env %v)", env)
 	}
 	if !strings.Contains(logs.String(), "wait for its new pod") {
-		t.Fatalf("the implementer's start in the Sandbox the cleanup kept did not reach its wait for the pod:\n%s", logs.String())
+		t.Fatalf("the implementer's start did not reach its wait for the pod:\n%s", logs.String())
 	}
 	stored, err := snapshotClaims(ctx, st, "legion")
 	if err != nil {

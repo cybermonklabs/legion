@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A session of package `nativeclient` that loses a project gets nothing more of it from that moment on, also over a
+  restart. `WordProjectGone` tells the host at once, and `SessionNews.Missing` names the loss, and after the return the
+  time in which mail may be missing. The host asks for new rights at `WordRightsWanted`, as before.
+  `Rights.NamesProjects`, which `NewRights` sets, says that the rights hold the named projects alone, also where none is left.
+time: 2027-01-01T12:30:00Z
+custom:
+  Issue: INFRA-9024
