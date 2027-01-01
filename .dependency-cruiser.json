@@ -252,6 +252,7 @@
           "^packages/dispatch/web/src/features/issue-page/IssuePagePreference\\.tsx$",
           "^packages/dispatch/web/src/features/issue-page/NoTooltips\\.tsx$",
           "^packages/dispatch/web/src/features/issue-page/PageField\\.tsx$",
+          "^packages/dispatch/web/src/features/issue-page/RowLabel\\.tsx$",
           "^packages/dispatch/web/src/features/issue-page/RowText\\.tsx$",
           "^packages/dispatch/web/src/features/issue-page/ShowNext\\.tsx$",
           "^packages/dispatch/web/src/features/issue-page/attribute-words\\.ts$",

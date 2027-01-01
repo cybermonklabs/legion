@@ -188,16 +188,19 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
   const postRef = `dispatch://${key}/comment/${post.id}`;
 
   const firstAsk =
-    await test.step("2: the session's question appears under the post on the open page, marked as here", async () => {
+    await test.step("2: the session's question appears under the post on the open page, and the Contents marks it as where she is", async () => {
       const id = await askUnder(key, postRef, WORDS.firstQuestion, ["Write order", "Clock order"]);
       const question = rowOf(page, `ask/${id}`);
       await expect(question).toContainText(WORDS.firstQuestion);
       await expect(question).toHaveAttribute("aria-level", "2");
       await expect(question).toHaveAttribute("data-tree-parent", `comment/${post.id}`);
-      await expect(question).toHaveAttribute("data-tree-here", "");
-      await expect(tree.locator("[data-tree-here]")).toHaveCount(1);
-      await expect(question.locator("[data-tree-fields]")).toContainText("unanswered");
-      await expect(question.locator("[data-tree-fields]")).not.toContainText("Architect");
+      await expect(
+        page.locator(`[data-tree-map="ask/${id}"]`),
+        "the Contents marks the question as where she is"
+      ).toHaveAttribute("aria-current", "true");
+      await expect(page.locator("[data-tree-map][aria-current]")).toHaveCount(1);
+      await expect(question.locator("[data-tree-label] [data-node-state]")).toHaveText("Open");
+      await expect(question.locator("[data-tree-label]")).not.toContainText("Architect");
       await question.locator("[data-tree-bullet]").click();
       const head = page.locator("[data-tree-menu-head]");
       await expect(head, "the menu's head names the session").toContainText("Architect");
@@ -230,7 +233,7 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
     expect(await optionBoxes(question), "a second pick moves nothing").toEqual(before);
     await question.getByRole("radio", { name: "Write order" }).click();
     await expect(field, "a press on an option does not send the answer").toBeVisible();
-    await expect(question.locator("[data-tree-decision]")).toHaveCount(0);
+    await expect(question.locator('[data-tree-label] [data-node-state="answered"]')).toHaveCount(0);
     await page.keyboard.press("Enter");
     await expect(field, "Enter on the chosen option puts the caret in the field").toBeFocused();
     await field.fill(WORDS.answer);
@@ -242,7 +245,7 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
     );
     expect(answered.answer?.selected).toEqual(["Write order"]);
     expect(answered.answer?.text).toBe(WORDS.answer);
-    await expect(question.locator("[data-tree-decision]")).toHaveText("decided");
+    await expect(question.locator("[data-tree-label] [data-node-state]")).toHaveText("Answered");
     await expect(rowOf(page, `ask/${firstAsk}/answer`)).toContainText("Write order");
   });
 
@@ -259,7 +262,6 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
       const row = rowOf(page, nodeId(written.address));
       await expect(row).toContainText(WORDS.requirement);
       await expect(row).toHaveAttribute("data-tree-state", "proposed");
-      await expect(row).toHaveAttribute("data-tree-here", "");
       await act(row, "Accept").click();
       await expect(row).toHaveAttribute("data-tree-state", "settled");
       await storedNode(
@@ -315,7 +317,7 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
     await act(row, "Reject").click();
     await expect(row).toHaveAttribute("data-tree-state", "rejected");
     await expect(row).toBeVisible();
-    await expect(row.locator('[data-tree-state="rejected"]')).toHaveText("rejected");
+    await expect(row.locator("[data-tree-label] [data-node-state]")).toHaveText("Rejected");
     await expect(row.getByRole("button", { name: /^(Accept|Edit|Reject)$/ })).toHaveCount(0);
     await page.keyboard.press("Enter");
     await expect(liveField(page)).toBeFocused();

@@ -6,16 +6,8 @@ import { bgTransparent, lineBoxFlush } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
 import { ROW_ATTRIBUTE } from "./row-name";
-import {
-  BULLET,
-  depthStyle,
-  HERE_MARK,
-  MARGIN_COLOUR,
-  marginWord,
-  ROW_SPACE,
-  rowDomId,
-  SELECTED_FILL,
-} from "./TreeRow";
+import { BULLET, depthStyle, ROW_GRID, ROW_SPACE, rowDomId, SELECTED_FILL } from "./TreeRow";
+import { TreeLineLabel } from "./TreeRowLabel";
 import {
   holdsNoWords,
   kindsTyped,
@@ -66,8 +58,8 @@ export interface TreeLineProps {
   readonly siblings: number;
   readonly selected: boolean;
   readonly tabStop: boolean;
-  readonly here: boolean;
   readonly live: boolean;
+  readonly maySettle: boolean;
   readonly kinds: readonly LineKind[];
   readonly issueKey: string;
   readonly hands: LineHands;
@@ -82,8 +74,8 @@ function TreeLineView({
   siblings,
   selected,
   tabStop,
-  here,
   live,
+  maySettle,
   kinds,
   issueKey,
   hands,
@@ -122,7 +114,7 @@ function TreeLineView({
       aria-posinset={position}
       aria-selected={selected}
       aria-setsize={siblings}
-      className={`grid grid-cols-[14px_20px_minmax(0,1fr)] gap-x-1 rounded-md ${ROW_SPACE} pr-2 outline-none @min-[600px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_7rem] @min-[900px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_9rem] ${live || selected ? SELECTED_FILL : ""} ${selected && !live ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
+      className={`${ROW_GRID} rounded-md ${ROW_SPACE} pr-2 outline-none ${live || selected ? SELECTED_FILL : ""} ${selected && !live ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
       data-tree-kind={line.kind}
       data-tree-line=""
       data-tree-parent={parent ?? undefined}
@@ -131,17 +123,13 @@ function TreeLineView({
       style={depthStyle(depth)}
       tabIndex={tabStop ? 0 : -1}
       {...{ [ROW_ATTRIBUTE]: line.key }}
-      {...(here ? { "data-tree-here": "" } : {})}
     >
       <span className="col-start-1 row-start-1" />
       <span
         aria-hidden
         className="col-start-2 row-start-1 grid h-[22px] w-5 place-items-center max-md:h-6"
       >
-        <span
-          className={`grid size-4 place-items-center rounded-full ${here ? HERE_MARK : ""}`}
-          {...(here ? { "data-tree-here-mark": "" } : {})}
-        >
+        <span className="grid size-4 place-items-center">
           <span className={`block size-[7px] ${BULLET[line.kind]} ${LINE_FILL[line.kind]}`} />
         </span>
       </span>
@@ -247,22 +235,7 @@ function TreeLineView({
           </span>
         )}
       </div>
-      <span
-        aria-hidden
-        className={`col-start-4 row-start-1 hidden min-w-0 truncate pl-3 text-xs leading-prose font-semibold @min-[600px]/tree:block ${MARGIN_COLOUR[line.kind]}`}
-        data-tree-margin=""
-      >
-        {marginWord(line.kind)}
-      </span>
-      {marginWord(line.kind) === null ? null : (
-        <span
-          aria-hidden
-          className={`col-start-3 row-start-2 mt-1 flex justify-end py-1 text-xs font-semibold @min-[600px]/tree:hidden ${MARGIN_COLOUR[line.kind]}`}
-          data-tree-narrow-kind=""
-        >
-          {marginWord(line.kind)}
-        </span>
-      )}
+      <TreeLineLabel kind={line.kind} maySettle={maySettle} />
     </div>
   );
 }

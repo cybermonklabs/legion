@@ -84,10 +84,13 @@ test("tree-own-question: a question the reader asked draws no answer field and n
   await expect(rowOf(page, `ask/${theirs}`).locator("[data-ask-answer]")).toHaveCount(1);
   await expect(page.locator("[data-tree-map] [role=img]")).not.toHaveCount(0);
   await expect(
-    rowOf(page, `ask/${theirs}`),
+    page.locator(`[data-tree-map="ask/${theirs}"]`),
     "where she is moves to the question that waits on her, not her own"
-  ).toHaveAttribute("data-tree-here", "");
-  await expect(own).not.toHaveAttribute("data-tree-here", "");
+  ).toHaveAttribute("aria-current", "true");
+  await expect(page.locator(`[data-tree-map="ask/${asked}"]`)).not.toHaveAttribute(
+    "aria-current",
+    "true"
+  );
 });
 
 // SLOW(>=2s): three issue pages: a child with an empty tree, a child with a tree, a parent.
@@ -152,54 +155,34 @@ test("tree-full-width: the outline takes the width beside the map, with no cap",
   }
 });
 
-function luminance(colour: string): number {
-  const parts = colour
-    .match(/[\d.]+/g)
-    ?.slice(0, 3)
-    .map(Number) ?? [0, 0, 0];
-  const [r, g, b] = parts.map((value) => {
-    const each = value / 255;
-    return each <= 0.03928 ? each / 12.92 : ((each + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0);
-}
-
-function contrast(one: string, two: string): number {
-  const [light, dark] = [luminance(one), luminance(two)].sort((a, b) => b - a);
-  return ((light ?? 0) + 0.05) / ((dark ?? 0) + 0.05);
-}
-
-// SLOW(>=2s): one page load in each colour scheme.
-test("tree-here-mark: the mark for 'you are here' stands out from the selected row in both themes", async ({
+// SLOW(>=2s): one page load at 1440 px.
+test("tree-here-ground: the Contents marks where the reader is by its ground alone, and no ring stands round any bullet, the selected row's included", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   const key = await newIssue("Where the reader is");
   const post = await comment(key, `dispatch://${key}`, "The first thought.");
   const waiting = await ask(key, `dispatch://${key}/comment/${post}`, "Which first?", "session");
-  for (const scheme of ["light", "dark"] as const) {
-    await page.emulateMedia({ colorScheme: scheme });
-    await page.goto(`/issues/${key}/conversation?conversation=tree`);
-    const here = rowOf(page, `ask/${waiting}`);
-    await expect(here).toHaveAttribute("data-tree-here", "");
-    await here.getByText("Which first?").click();
-    await expect(here).toHaveAttribute("aria-selected", "true");
-    const colours = await here.evaluate((element) => {
-      const mark = element.querySelector("[data-tree-here-mark]");
-      const shadow = mark === null ? "" : getComputedStyle(mark).boxShadow;
-      const drawn = (shadow.match(/rgba?\([^)]*\)/g) ?? []).filter(
-        (colour) => !/,\s*0\)$/.test(colour)
-      );
-      return { background: getComputedStyle(element).backgroundColor, mark: drawn.at(-1) ?? "" };
-    });
-    expect(colours.mark, `${scheme}: the here mark draws no ring`).toMatch(/rgb/);
-    expect(
-      contrast(colours.mark, colours.background),
-      `${scheme}: the here mark (${colours.mark}) is lost on the selected row (${colours.background})`
-    ).toBeGreaterThanOrEqual(3);
-    await expect(
-      page.locator(`[data-tree-map="ask/${waiting}"]`),
-      `${scheme}: the map marks where she is`
-    ).toHaveAttribute("aria-current", "true");
-  }
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const here = rowOf(page, `ask/${waiting}`);
+  await expect(here).toHaveAttribute("aria-selected", "true");
+  const current = page.locator(`[data-tree-map="ask/${waiting}"]`);
+  await expect(current, "the Contents marks where she is").toHaveAttribute("aria-current", "true");
+  const paint = (entry: Locator) =>
+    entry.evaluate((element) => ({
+      ground: getComputedStyle(element).backgroundColor,
+      shadow: getComputedStyle(element).boxShadow,
+    }));
+  const marked = await paint(current);
+  const other = await paint(page.locator(`[data-tree-map="comment/${post}"]`));
+  expect(marked.shadow, "no bar stands at the left of the current entry").toBe("none");
+  expect(marked.ground, "its ground marks it").not.toBe(other.ground);
+  const rings = await page
+    .locator("[data-tree-bullet] > span")
+    .evaluateAll((marks) => marks.map((mark) => getComputedStyle(mark).boxShadow));
+  expect(rings.length, "the tree draws its bullets").toBeGreaterThan(1);
+  expect(
+    rings.filter((ring) => ring !== "none"),
+    "no ring stands round a bullet"
+  ).toEqual([]);
 });
