@@ -2211,8 +2211,8 @@ func requireGiveWayVerdict(t *testing.T, verdicts []mergewindow.HeadVerdict, n i
 }
 
 // The window gives way when the last completed repository read's start time is over 15 minutes
-// old (GitHubReadBound). Before any complete read, it uses persistent merge_window_passes.watched_at,
-// set by the first evaluator pass (pre-existing rows use the migration's time).
+// old (GitHubReadBound). Before any complete read, it counts from merge_window_passes.not_read_since,
+// the time of the first pass that found the repository not read, which a pass that finds it read clears.
 // An unqueued head gets action_required during the gap, and a queued pull request stays queued
 // while its merge group lands. After a fresh complete read, every head is judged again.
 //
@@ -2271,7 +2271,7 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 	})
 	// Two evaluator replicas over one database, the second starting 10 minutes after the first:
 	// both count the 15 minutes from the one time stored at the first replica's first pass
-	// (merge_window_passes.watched_at), so at the second's minute 6 they post one verdict between
+	// (merge_window_passes.not_read_since), so at the second's minute 6 they post one verdict between
 	// them, and once past the bound their titles are equal, so neither makes a new run. Negative
 	// control: a replica's own start time in memory makes the second post Not judged again over the
 	// first's give-way, and then a title of its own.
@@ -2344,7 +2344,7 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 
 // No event marks the moment a repository gives way, so the evaluator's pass is due then: a pass
 // before that moment answers it as its next pass, the first moment past GitHubReadBound after the
-// start of the last complete read or, before any complete read, after watched_at, whether the pass
+// start of the last complete read or, before any complete read, after not_read_since, whether the pass
 // judged the repository or skipped its unchanged input; and the pass at that moment posts the
 // give-way. A complete read before it wakes the evaluator itself (dispatch_merge_window).
 // Negative control: answering PassInterval alone, the pass at minute 14 answers minute 19, four
@@ -2497,6 +2497,13 @@ func TestARepositoryWatchedLongAgoGivesWay15MinutesAfterItsReadinessCompletionIs
 	requireReadGapWrites(t, x.w, "15 minutes after the completion was first found missing", http.MethodPost, gate, x.p, x.q)
 }
 
+// A pass that finds the repository read whole clears merge_window_passes.not_read_since, so each later
+// gap counts its 15 minutes from its own first pass. Twice, an hour apart: the first pass that finds
+// the readiness completion missing stores its time, the pass 14 minutes later writes nothing, the
+// pass past the bound gives way on both heads naming that time, and the pass after a complete read
+// judges both heads again and clears the column. Negative control: without the clearing in
+// keepNotReadSince, the pass after gap 1's complete read still stores gap 1's time, and the test
+// fails there.
 func TestACompleteReadEndsNotReadSinceAndTheNextGapGetsItsOwn15Minutes(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
