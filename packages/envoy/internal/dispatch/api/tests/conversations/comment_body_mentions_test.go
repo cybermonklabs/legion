@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -337,7 +338,7 @@ func TestCommentPartiesOfNamesThePersonByKind(t *testing.T) {
 		{"an agent address in a code span", "`dispatch://agent/s1` names nobody.", nil, nil, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			parties, err := core.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(tc.body, text.Origins{}))
+			parties, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(tc.body, text.Origins{}))
 			if (err != nil) != tc.refused {
 				t.Fatalf("commentPartiesOf(%q) error = %v, want refusal: %v", tc.body, err, tc.refused)
 			}
@@ -358,7 +359,7 @@ func TestCommentPartiesOfKeepsEachPersonsLoginOnceInOrder(t *testing.T) {
 	t.Parallel()
 	body := "[Bob wrote this](dispatch://person/bob@example.com), [@Bob](dispatch://person/bob@example.com), " +
 		"[@Alice](dispatch://person/alice@example.com) and [@Bob again](dispatch://person/bob@example.com) should see this."
-	parties, err := core.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, text.Origins{}))
+	parties, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, text.Origins{}))
 	if err != nil {
 		t.Fatalf("commentPartiesOf(%q) = %v", body, err)
 	}

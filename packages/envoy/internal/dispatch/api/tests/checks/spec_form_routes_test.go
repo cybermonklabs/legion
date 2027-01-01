@@ -405,7 +405,7 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 	if attachment.Code != http.StatusCreated {
 		t.Fatalf("upload a file: status=%d body=%s", attachment.Code, attachment.Body.String())
 	}
-	file := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, attachment).Artifact.ID
+	file := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, attachment).Artifact.ID
 	unsettled := testserver.UploadFormDocument(t, tree.Handler, issue.Key, "unsettled.md", "# Unsettled\n\nNo version.\n")
 	testserver.AwaitSettled(t, tree.Database, unsettled.ID)
 	apitest.SeedExec(t, tree.Database, "remove the version of unsettled.md", `delete from artifact_versions where artifact_id = $1`, unsettled.ID)

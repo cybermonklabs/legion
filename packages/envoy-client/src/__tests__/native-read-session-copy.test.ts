@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
-import { agentInputSubject, type SessionMessageCopy } from "@legion/contracts/envoy-native";
+import {
+  agentInputSubject,
+  decodeSessionMailAnswer,
+  encodeSessionMailAnswer,
+  type SessionMessageCopy,
+} from "@legion/contracts/envoy-native";
 import { envelopeText } from "../../test/native/envelope-text";
+import { playSharedEnvelopes } from "../../test/native/shared-envelopes";
 import { readSessionCopy } from "../native/read-session-copy";
 import { taskSubagentAddress } from "../task-subagent-address";
 
@@ -32,6 +38,37 @@ function copy(
         : JSON.stringify({ ...JSON.parse(envelopeText("mail")), payload: JSON.stringify(payload) }),
   };
 }
+
+const issueCopy = (body: string): SessionMessageCopy => ({
+  ...copy("notifications.dispatch.acme.issue.ACME-1"),
+  body,
+});
+
+playSharedEnvelopes(
+  (body) => {
+    const read = readSessionCopy(session, issueCopy(body), []);
+    if (read.kind === "message") return { known: read.envelope };
+    if (read.reason.kind === "newer_format") return { newer: read.reason.format };
+    expect(read).toMatchObject({ kind: "unreadable", reason: { kind: "unreadable" } });
+    return "unreadable";
+  },
+  {
+    encode: (body) =>
+      encodeSessionMailAnswer({
+        request_id: "0".repeat(32),
+        result: {
+          mailbox_id: "m1",
+          log_id: "l1",
+          through: new Map([[session, { seq: 1n, log_id: "l1", log_seq: 1n }]]),
+          copies: [{ ...issueCopy(body), first_at: 1, handled_elsewhere: "no" }],
+          gaps: [],
+          given_again: [],
+          more: false,
+        },
+      }),
+    decode: decodeSessionMailAnswer,
+  }
+);
 
 test("NF1: a readable envelope reaches the host", () => {
   const mail = copy();

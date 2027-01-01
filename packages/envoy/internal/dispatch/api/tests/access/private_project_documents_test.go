@@ -16,10 +16,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -143,7 +145,7 @@ func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	table := apptest.Table(false)
 	for sent, caller := range callers {
 		for index, route := range table {
-			if route.Method == http.MethodGet || !testserver.NamesADocument(route) || caller.WritesByIDAlone && !api.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route)) {
+			if route.Method == http.MethodGet || !testserver.NamesADocument(route) || caller.WritesByIDAlone && !requestkit.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route)) {
 				continue
 			}
 			name := route.Method + " " + route.Pattern
@@ -385,7 +387,7 @@ func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T
 	t.Parallel()
 	stand := modeltest.New(t)
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	const path = "/api/v2/definitions"
 	define := func(document, login string) *httptest.ResponseRecorder {
@@ -401,10 +403,10 @@ func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T
 	}
 	owned := apitest.WantStatus(t, "the owner's Define of the private document",
 		define(rig.Private.Document, apitest.BrokerTestPerson), http.StatusCreated)
-	id := apitest.DecodeBody[core.DefinitionReadForTest](t, owned).ID
+	id := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, owned).ID
 	apitest.WaitUntil(t, "the owner's Define completes before the next privacy check", func() bool {
 		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path+"/"+id, nil, apitest.BrokerTestPerson)
-		return read.Code == http.StatusOK && apitest.DecodeBody[core.DefinitionReadForTest](t, read).State != core.DefinitionDefiningForTest
+		return read.Code == http.StatusOK && apitest.DecodeBody[graphkit.DefinitionReadForTest](t, read).State != graphkit.DefinitionDefiningForTest
 	})
 }
 
@@ -413,7 +415,7 @@ func TestADefineOfAHiddenAgentsFileAnswersAsAMissingOne(t *testing.T) {
 	const word = "cobaltlantern"
 	stand := modeltest.New(t)
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	upload := func(name string) (id string) {
@@ -466,14 +468,14 @@ func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.
 	t.Parallel()
 	stand := modeltest.New(t)
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	const path = "/api/v2/definitions"
 	const key = "define-before-project-revocation"
 	input := map[string]any{"document": rig.Private.Document, "words": []string{"handbook"}}
 	posted := apitest.WantStatus(t, "the listed person's Define",
 		apitest.KeyedRequest(t, rig.Handler, http.MethodPost, path, input, apitest.ListedPerson, key), http.StatusCreated)
-	id := apitest.DecodeBody[core.DefinitionReadForTest](t, posted).ID
+	id := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, posted).ID
 	target := path + "/" + id
 	apitest.WantStatus(t, "the listed person subscribes", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target+"/stream", nil, apitest.ListedPerson), http.StatusOK)
 	writeDraft := func(meaning string) {

@@ -201,7 +201,7 @@ func (p *cacheProcess) mintToken(t *testing.T, asPerson func(*http.Request) *htt
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := asPerson(httptest.NewRequest(http.MethodPost, "http://dispatch.test/api/v1/me/agent-tokens", strings.NewReader(string(body))))
+	request := asPerson(httptest.NewRequest(http.MethodPost, "http://dispatch.test/api/v2/me/agent-tokens", strings.NewReader(string(body))))
 	request.Header.Set("Content-Type", "application/json")
 	response := p.serve(request)
 	if response.Code != http.StatusCreated {
@@ -218,13 +218,13 @@ func (p *cacheProcess) mintToken(t *testing.T, asPerson func(*http.Request) *htt
 }
 
 func bearer(token string) *http.Request {
-	request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/whoami", nil)
+	request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v2/me", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
 	return request
 }
 
 func withCookie(cookie *http.Cookie) *http.Request {
-	request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/whoami", nil)
+	request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v2/me", nil)
 	request.AddCookie(cookie)
 	return request
 }
@@ -296,7 +296,7 @@ func cacheRows() []cacheRow {
 					return identity.HeaderIdentity{People: p.people, Cache: p.cache}
 				})
 				return process, func() *http.Request {
-					return asHeaderPerson(httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/whoami", nil))
+					return asHeaderPerson(httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v2/me", nil))
 				}
 			},
 			reads: []string{"PgPeopleStore.Record"},
@@ -323,7 +323,7 @@ func cacheRows() []cacheRow {
 					"iat": judged.Now().Add(-time.Minute).Unix(), "exp": judged.Now().Add(10 * time.Minute).Unix(),
 				})
 				return process, func() *http.Request {
-					request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/whoami", nil)
+					request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v2/me", nil)
 					request.Header.Set(identity.IAPAssertionHeader, assertion)
 					return request
 				}
@@ -651,10 +651,10 @@ func refused(t *testing.T, what string, response *httptest.ResponseRecorder, cod
 //     (Membership.Confirm). The row lets the refresh return once that request is answered or
 //     waits on it (waitsOnARefresh).
 //   - A revoke of a personal token that writes, and of a read-only one (DELETE
-//     /api/v1/me/agent-tokens/{id}: revokeAgentTokenOf), each then 401 TOKEN_REVOKED. The path
+//     /api/v2/me/agent-tokens/{id}: revokeAgentTokenOf), each then 401 TOKEN_REVOKED. The path
 //     spells the id in upper case, which the route and Postgres read as the token's id, and the
 //     drop still finds the entry the lower-case id::text keyed.
-//   - A change of a token's scopes (PATCH /api/v1/me/agent-tokens/{id}: updateAgentTokenScopesFrom)
+//   - A change of a token's scopes (PATCH /api/v2/me/agent-tokens/{id}: updateAgentTokenScopesFrom)
 //     from person and approve to person alone, which the next request acts under.
 func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 	t.Parallel()
@@ -670,7 +670,7 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 			cookie := p.signIn(t, "google-subject-a")
 			id, secret := p.mintToken(t, asPerson(cookie), "the revoked token", scopes)
 			p.keptOnce(t, func() *http.Request { return bearer(secret) })
-			if response := p.serve(write(cookie, http.MethodDelete, "/api/v1/me/agent-tokens/"+strings.ToUpper(id), nil)); response.Code != http.StatusNoContent {
+			if response := p.serve(write(cookie, http.MethodDelete, "/api/v2/me/agent-tokens/"+strings.ToUpper(id), nil)); response.Code != http.StatusNoContent {
 				t.Fatalf("revoke the token: status=%d body=%s, want 204", response.Code, response.Body.String())
 			}
 			refused(t, "the token's next request after its revoke", p.serve(bearer(secret)), "TOKEN_REVOKED")
@@ -796,7 +796,7 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 				t.Fatalf("the token acts under %q before the change, want approve and person", before)
 			}
 			p.keptOnce(t, func() *http.Request { return bearer(secret) })
-			if response := p.serve(write(cookie, http.MethodPatch, "/api/v1/me/agent-tokens/"+id, map[string]any{"scopes": []string{model.ScopePerson}})); response.Code != http.StatusOK {
+			if response := p.serve(write(cookie, http.MethodPatch, "/api/v2/me/agent-tokens/"+id, map[string]any{"scopes": []string{model.ScopePerson}})); response.Code != http.StatusOK {
 				t.Fatalf("change the token's scopes: status=%d body=%s, want 200", response.Code, response.Body.String())
 			}
 			if after := scopes(); !slices.Equal(after, []string{model.ScopePerson}) {

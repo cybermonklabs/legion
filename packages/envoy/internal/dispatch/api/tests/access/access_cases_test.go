@@ -687,33 +687,50 @@ func accessCaseEventHeadRow() accessCaseRow {
 }
 
 func accessCaseNodeRows() []accessCaseRow {
-	bob := apitest.UnlistedPerson
-	under := func(issue string) string { return "/api/v1/issues/" + issue }
-	lens := url.PathEscape(graphstore.KindLens + "/" + accessCasePrivateLens)
-	finding := func(*accessCaseWorld) string { return `{"text":"The import holds a lock."}` }
-	risk := func(*accessCaseWorld) string {
-		return `{"lens":"dispatch://lens/` + accessCasePrivateLens +
-			`","heading":"The import stalls.","early_warning":"Rows stop.","prevention":"Batch it."}`
-	}
 	return []accessCaseRow{
-		accessCaseStatementsRow("9", "POST /api/v1/issues/{key}/nodes/{id}/findings (a lens of the private project in the path)",
-			bob, accessCaseBob, http.MethodPost, "/api/v1/issues/{key}/nodes/{id}/findings",
-			func(world *accessCaseWorld) string { return under(world.shown.issue) + "/nodes/" + lens + "/findings" }, finding,
-			accessCaseStatementsControl{
-				path:   func(world *accessCaseWorld) string { return under(world.hidden.issue) + "/nodes/" + lens + "/findings" },
-				body:   finding,
-				status: http.StatusCreated,
-			}),
-		accessCaseStatementsRow("9", "POST /api/v1/issues/{key}/risks (a lens of the private project in the body)",
-			bob, accessCaseBob, http.MethodPost, "/api/v1/issues/{key}/risks",
-			func(world *accessCaseWorld) string { return under(world.shown.issue) + "/risks" }, risk,
-			accessCaseStatementsControl{
-				path:   func(world *accessCaseWorld) string { return under(world.hidden.issue) + "/risks" },
-				body:   risk,
-				status: http.StatusBadRequest,
-				code:   "INVALID_POINTER",
-			}),
+		accessCaseLensWriteRow("POST /api/v1/issues/{key}/nodes/{id}/findings (a lens of the private project in the path)",
+			func(issue, lens string) string {
+				return "/api/v1/issues/" + issue + "/nodes/" + url.PathEscape(graphstore.KindLens+"/"+lens) + "/findings"
+			},
+			func(string) string { return `{"text":"The import holds a lock."}` }, http.StatusCreated, ""),
+		accessCaseLensWriteRow("POST /api/v1/issues/{key}/risks (a lens of the private project in the body)",
+			func(issue, _ string) string { return "/api/v1/issues/" + issue + "/risks" },
+			func(lens string) string {
+				return `{"lens":"dispatch://lens/` + lens + `","heading":"The import stalls.","early_warning":"Rows stop.","prevention":"Batch it."}`
+			}, http.StatusBadRequest, "INVALID_POINTER"),
 	}
+}
+
+func accessCaseLensWriteRow(request string, path func(issue, lens string) string, body func(lens string) string, status int, code string) accessCaseRow {
+	const number = "9"
+	reader := apitest.UnlistedPerson
+	return accessCaseRow{number: number, request: request, reader: reader,
+		read: func(t *testing.T, world *accessCaseWorld) accessCaseVerdict {
+			t.Helper()
+			key := func(what string) string { return accessCaseKey(number, request, reader, what) }
+			stored := func() (rows int64) {
+				t.Helper()
+				if err := world.Database.Pool.QueryRow(t.Context(), `select (select count(*) from graph_nodes)
+					+ (select count(*) from graph_tuples) + (select count(*) from events)`).Scan(&rows); err != nil {
+					t.Fatalf("count what a write of a lens stores: %v", err)
+				}
+				return rows
+			}
+			before := stored()
+			twin := accessCaseBob.send(t, world, http.MethodPost, path(world.shown.issue, accessCaseMissingLens), body(accessCaseMissingLens), key("twin"))
+			hidden := accessCaseBob.send(t, world, http.MethodPost, path(world.shown.issue, accessCasePrivateLens), body(accessCasePrivateLens), key("hidden"))
+			wrote := stored() != before
+			owner := accessCaseAlice.send(t, world, http.MethodPost, path(world.hidden.issue, accessCasePrivateLens), body(accessCasePrivateLens), key(apitest.BrokerTestPerson))
+			if got := apitest.GateRefusalOf(owner).Code; owner.Code != status || code != "" && got != code {
+				t.Errorf("%s / %s: alice's control is answered %d %s, want %d %s: the route did not reach the private lens, so this reading sees nothing",
+					number, request, owner.Code, strings.TrimSpace(owner.Body.String()), status, code)
+			}
+			same := accessCaseReplacer(world.absent, world.absent, []string{key("twin"), key("hidden")})
+			if len(apitest.AnswerDifferences(hidden, twin, same)) == 0 && !wrote {
+				return accessCaseHidden
+			}
+			return accessCaseLeaks
+		}}
 }
 
 func accessCaseIssueListRows() []accessCaseRow {

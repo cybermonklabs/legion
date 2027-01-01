@@ -109,20 +109,16 @@ func startChangedRoleHub(t *testing.T, change func(natsgrant.Permissions) natsgr
 	hostSeed, hostKey := testnats.User(t)
 	oldSeed, oldKey := testnats.User(t)
 	host, old := change(natsgrant.Host("example-host-a")), change(natsgrant.SessionPattern())
-	url := testnats.StartWithCallout(t, keys,
+	url := startPatientCallout(t, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 		testnats.StaticUser{NKey: hostKey, Publish: host.Publish, Subscribe: host.Subscribe},
 		testnats.StaticUser{NKey: oldKey, Publish: old.Publish, Subscribe: old.Subscribe},
 	)
-	settings := serviceSettings(t, url, keys)
+	settings := serviceSettings(t, url, keys).withReplica(replicaBudget(patientTimeout(t)))
 	settings.Services = roleServices(t)
 	deps := Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken}
-	if at := slices.IndexFunc(sessions, func(s *session) bool { return s.answer.Path.Path == string(sessionpath.Native) }); at >= 0 {
-		contextID := roleContextID(t, sessions[at])
-		deps.Paths, deps.Lists = onPath(sessionpath.Native), listAnswer("a-list", nil, nil)
-		deps.NativeGrant = func(session string) (natsgrant.Permissions, error) {
-			return natsgrant.NativeSession(session, contextID)
-		}
+	if slices.ContainsFunc(sessions, func(s *session) bool { return s.answer.Path.Path == string(sessionpath.Native) }) {
+		deps.Paths, deps.Lists, deps.NativeGrant = onPath(sessionpath.Native), listAnswer("a-list", nil, nil), natsgrant.NativeSession
 	}
 	startServiceWith(t, settings, deps,
 		func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
@@ -1015,11 +1011,11 @@ func TestAnAuthorityThatCannotBeReadIsLoggedWithItsSession(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			keys := testnats.NewCalloutKeys(t)
-			url := testnats.StartWithCallout(t, keys)
+			url := startPatientCallout(t, keys)
 			s := newJobSession(t, row.session, time.Hour, "named", "INFRA")
 			s.answer.Authority = []byte(row.authority)
 			log := &logtest.Buffer{}
-			service := startService(t, url, keys, Deps{Introspect: introspector(s), Log: slog.New(slog.NewTextHandler(log, nil))}, Decide)
+			service := startTuned(t, url, keys, Deps{Introspect: introspector(s), Log: slog.New(slog.NewTextHandler(log, nil))}, Decide, replicaBudget(patientTimeout(t)))
 			_, err := connectSession(t, url, s, nil)
 			require.NoError(t, err, "the session is admitted")
 			service.Close()

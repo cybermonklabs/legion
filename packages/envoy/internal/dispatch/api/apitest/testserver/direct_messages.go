@@ -10,7 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -49,13 +50,13 @@ func SettledDirectMessage(t *testing.T, handler http.Handler, database *store.St
 	return message
 }
 
-func UnreadReplies(t *testing.T, handler http.Handler, login, sessionID string) core.UserAgentStateForTest {
+func UnreadReplies(t *testing.T, handler http.Handler, login, sessionID string) inbox.UserAgentStateForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agents/state", nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s agent state: status=%d body=%s", login, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[map[string]core.UserAgentStateForTest](t, response)[sessionID]
+	return apitest.DecodeBody[map[string]inbox.UserAgentStateForTest](t, response)[sessionID]
 }
 
 func AgentConversations(t *testing.T, handler http.Handler, sessionID, login string) []conversations.AgentConversationReadForTest {

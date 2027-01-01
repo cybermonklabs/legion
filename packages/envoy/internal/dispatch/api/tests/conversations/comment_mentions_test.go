@@ -650,7 +650,7 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 	}()
 	queuedBehind(first, callPID, refused, "the comment's first resolution")
 	second := beginRouteChange()
-	secondPID := second.Conn().PgConn().PID()
+	secondPID := store.BackendPID(second)
 	secondMoved := make(chan error, 1)
 	go func() {
 		err := takeLock(second)
