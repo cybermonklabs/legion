@@ -2527,30 +2527,41 @@ test("the words the caret Enter puts in a statement stand still while the editor
 });
 
 // SLOW(>=2s): two seeds and twenty-three cold loads - each view's address at two sizes, each waited
-test("the children are one group of rows of the outline @phone", async ({ browser }) => {
+test("the children are one group of rows of the outline, and the section above it lists them @phone", async ({
+  browser,
+}) => {
   test.setTimeout(180_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     const running = seeded.children.keys[0] ?? "";
     await patchIssue(running, { status: "in_progress" });
     await claimIssue(running, asPlanner);
     const blocked = seeded.children.blocked;
-    const [firstChild = "", secondChild = ""] = seeded.children.keys;
+    const sectionLinks = () => childrenSection(page).locator("a[data-child-link]");
+    const focusedChild = () =>
+      page.evaluate(
+        () =>
+          document.activeElement?.closest("[data-child-row]")?.getAttribute("data-child-row") ??
+          null
+      );
+    const landsInSection = async (from: string, at: string) => {
+      const first = await sectionLinks()
+        .first()
+        .evaluate((link) => link.closest("[data-child-row]")?.getAttribute("data-child-row"));
+      await expect
+        .poll(focusedChild, {
+          message: `${from} does not focus the section's first row at ${at}`,
+        })
+        .toBe(first ?? "");
+      await expect
+        .poll(() => onScreen(sectionLinks().first()), {
+          message: `${from} leaves the section's first row off screen at ${at}`,
+        })
+        .toBe(true);
+    };
     const toChildren = async (from: string, at: string) => {
       await page.keyboard.press("t");
       await page.keyboard.press("h");
-      await expect
-        .poll(() => focusedNodeId(page), {
-          message: `t h ${from} does not focus the group's first row at ${at}`,
-        })
-        .toBe(firstChild);
-    };
-    const toSecondChild = async (at: string) => {
-      await page.keyboard.press("j");
-      await expect
-        .poll(() => focusedNodeId(page), {
-          message: `j does not move to the next child's row at ${at}`,
-        })
-        .toBe(secondChild);
+      await landsInSection(`t h ${from}`, at);
     };
 
     for (const size of [DESKTOP, PHONE]) {
@@ -2561,10 +2572,11 @@ test("the children are one group of rows of the outline @phone", async ({ browse
           await openAt(page, size, presetPath(seeded.key, preset), true);
           await expectViewDrawn(page, preset);
         });
-        expect(
-          await childrenSection(page).count(),
-          `the ${PRESET_NAMES[preset]} view draws a children's section above the outline at ${at}`
-        ).toBe(0);
+        const standsHere = preset !== "dashboard" && preset !== "threads";
+        await expect(
+          childrenSection(page),
+          `the ${PRESET_NAMES[preset]} view ${standsHere ? "draws no" : "draws a"} children's section at ${at}`
+        ).toHaveCount(standsHere ? 1 : 0);
         if (preset !== "conversation") continue;
         await expectIssuePageDrawn(page);
 
@@ -2623,38 +2635,18 @@ test("the children are one group of rows of the outline @phone", async ({ browse
         await expectOpeningLanded(page);
         await toChildren("from the issue's address", at);
         await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/children$`));
+        await page.keyboard.press("Tab");
         await expect
-          .poll(() => onScreen(childRow(page, firstChild).first()), {
-            message: `t h leaves the first child off screen at ${at}`,
-          })
-          .toBe(true);
-        await toSecondChild(at);
-        await toChildren("a second time, after j", at);
-        await toSecondChild(at);
-        await page.keyboard.press(".");
-        await expect(
-          childRow(page, firstChild),
-          `. on the second child still draws the first at ${at}`
-        ).toHaveCount(0);
-        await toChildren("from a zoom into the second child", at);
+          .poll(focusedChild, { message: `Tab stays on the section's first row at ${at}` })
+          .not.toBe(await focusedChild());
+        await toChildren("a second time, after Tab", at);
       }
     }
 
     for (const size of [PHONE, DESKTOP]) {
       const at = `${size.width} px`;
       await openAt(page, size, `/issues/${seeded.key}/children`, true);
-      await expectOpeningLanded(page);
-      await expect
-        .poll(() => focusedNodeId(page), {
-          message: `/children does not focus the group's first row at ${at}`,
-        })
-        .toBe(firstChild);
-      await expect
-        .poll(() => onScreen(childRow(page, firstChild).first()), {
-          message: `/children leaves it off screen at ${at}`,
-        })
-        .toBe(true);
-      await toSecondChild(at);
+      await landsInSection("/children", at);
     }
   });
 

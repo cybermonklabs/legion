@@ -236,7 +236,10 @@ const WIDTH_CLAUSE = /^\(\s*(?:(min|max)-width\s*:|width\s*(<=?|>=?))\s*(\d*\.?\
 
 const REDUCED_MOTION_CLAUSE = "(prefers-reduced-motion: reduce)";
 
+const NEGATED = /^not all and\s+/i;
+
 function viewportMatches(widthPx: number, remPx: number, query: string): boolean {
+  if (NEGATED.test(query)) return !viewportMatches(widthPx, remPx, query.replace(NEGATED, ""));
   return query.split(/\s+and\s+/i).every((clause) => {
     if (clause.trim() === REDUCED_MOTION_CLAUSE) return false;
     const match = WIDTH_CLAUSE.exec(clause.trim());

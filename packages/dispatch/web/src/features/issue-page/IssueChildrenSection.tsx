@@ -2,8 +2,7 @@ import { DisclosureButton } from "@legion/design/ui";
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
-import type { ExternalLink, IssueChild, IssueDetails } from "../../api/types";
-import { CappedGroup } from "../../components/CappedGroup";
+import type { IssueChild, IssueDetails } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { ListMoreControl } from "../../components/ShowMore";
@@ -13,11 +12,11 @@ import {
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  pressClearanceMore,
 } from "../../theme/shell-classes";
-import { GitHubLink } from "../issue/GitHubLink";
+import { ChildLinks } from "../issue/ChildLinks";
 import { statusRank } from "../project/board-model";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
+import { referenceTriggerProps } from "../refs/reference-trigger";
 import { useKeymap } from "../shell/keymap";
 import { useUserPreference } from "../shell/userPreference";
 import { ChildrenBar, ChildrenCount, childrenCounts, SubtreeCount } from "./children-progress";
@@ -249,6 +248,7 @@ function ChildRow({ child }: { child: IssueChild }): ReactNode {
         className={`dispatch-inline-link min-w-0 font-medium [overflow-wrap:anywhere] ${pageInkText}`}
         data-child-link=""
         to={buildIssuePath({ key: child.key, kind: "issue" })}
+        {...referenceTriggerProps({ key: child.key, kind: "issue" })}
       >
         <span className={`font-semibold ${pageKindTag.child}`} {...authorText}>
           {child.key}
@@ -270,22 +270,5 @@ function ChildRow({ child }: { child: IssueChild }): ReactNode {
       </span>
       <ChildLinks links={child.external_links ?? []} />
     </li>
-  );
-}
-
-export function ChildLinks({ links }: { links: readonly ExternalLink[] }): ReactNode {
-  if (links.length === 0) return null;
-  return (
-    <CappedGroup
-      className={`flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 ${pressClearanceMore}`}
-      label="links"
-      name="child-links"
-    >
-      {links.map((link) => (
-        <span className="flex min-w-0 max-w-full items-center" key={link.url}>
-          <GitHubLink link={link} />
-        </span>
-      ))}
-    </CappedGroup>
   );
 }
