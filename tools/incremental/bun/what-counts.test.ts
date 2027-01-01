@@ -1,0 +1,361 @@
+// Each case is an edit of a small program: the functions that run in it are found by running it with its marks, and the key before and
+// after the edit has to differ exactly where the case says so. A case that leaves the key must leave what the program prints, too.
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, normalize } from "node:path";
+import { type ModuleFacts, readModule, withMarks } from "./module-facts";
+import { MARKS_GLOBAL } from "./told";
+import { WhatCounts } from "./what-counts";
+
+type Files = Record<string, string>;
+/** The functions that ran in each module that was loaded, and whether code took a piece of the program's own text. */
+type Ran = { ran: Map<string, string[]>; places: boolean };
+// Most cases start Bun twice.
+setDefaultTimeout(60_000);
+let scratch = "";
+beforeAll(() => {
+  scratch = mkdtempSync(join(tmpdir(), "what-counts-"));
+});
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+function factsOf(files: Files): Map<string, ModuleFacts> {
+  return new Map(Object.entries(files).flatMap(([path, source]) => (path.startsWith("node_modules/") ? [] : [[path, readModule(path, source)]])));
+}
+
+function keyOf(files: Files, { ran, places }: Ran): string {
+  const whole = new WhatCounts(factsOf(files), (from, specifier) => {
+    if (!specifier.startsWith(".")) return null;
+    const base = normalize(join(dirname(from), specifier));
+    return [base, `${base}.tsx`, `${base}.ts`].find((path) => path in files) ?? null;
+  });
+  return whole.key(["main.ts"], ran, places);
+}
+
+/** Runs the program, with its marks or as it is: what it printed, and what ran. */
+function run(files: Files, isMarked = true): Ran & { said: string } {
+  const at = mkdtempSync(join(scratch, "run-"));
+  const facts = factsOf(files);
+  const paths = Object.keys(files);
+  paths.forEach((path, i) => {
+    mkdirSync(dirname(join(at, path)), { recursive: true });
+    const of = facts.get(path);
+    writeFileSync(join(at, path), of && isMarked ? withMarks(files[path]!, of, i) : files[path]!);
+  });
+  writeFileSync(
+    join(at, "begin.ts"),
+    `import { hearTexts } from ${JSON.stringify(join(import.meta.dir, "hear.ts"))};
+     let places = false;
+     if (${isMarked}) hearTexts(() => { places = true; });
+     globalThis.${MARKS_GLOBAL} = Array.from({ length: ${paths.length} }, () => []);
+     process.on("exit", () => console.log("\\n@" + JSON.stringify({ places, loaded: Object.keys(require.cache), ran: globalThis.${MARKS_GLOBAL}.map((of) => Object.keys(of).map(Number)) })));`
+  );
+  const got = Bun.spawnSync([process.execPath, "--preload", "./begin.ts", "main.ts"], { cwd: at, env: { PATH: process.env.PATH ?? "" } });
+  const text = `${got.stdout}`;
+  const split = text.lastIndexOf("\n@");
+  const { places, loaded, ran: marks }: { places: boolean; loaded: string[]; ran: number[][] } = JSON.parse(text.slice(split + 2));
+  return {
+    said: `${got.exitCode} ${text.slice(0, split)}`.replaceAll(at, ""),
+    places,
+    ran: new Map(paths.flatMap((path, i) => (loaded.includes(join(at, path)) && facts.has(path) ? [[path, marks[i]!.map((id) => facts.get(path)!.functions[id]!.name)]] : []))),
+  };
+}
+
+const BASE: Files = {
+  "main.ts": `import { used } from "./used";
+import * as tools from "./tools";
+import "./effects";
+console.log(used(1), tools.twice(4));
+`,
+  "used.ts": `import { LIMIT, SPARE } from "./constants";
+import type { Shape } from "./shape";
+// A comment.
+export function used(value: number): number {
+  const over = () => LIMIT * 2;
+  if (value > LIMIT) return over();
+  return [value].map((one) => one + 1)[0]!;
+}
+export function unused(shape: Shape): string {
+  return \`\${shape.name} \${SPARE}\`;
+}
+`,
+  "constants.ts": "export const LIMIT = 5;\nexport const SPARE = 7;\nexport const WORDS = { yes: \"yes\" };\n",
+  "shape.ts": "export type Shape = { name: string };\n",
+  "tools.ts": "export function twice(n: number) {\n  return n * 2;\n}\nexport function thrice(n: number) {\n  return n * 3;\n}\n",
+  "effects.ts": 'import { note } from "./note";\nnote("loaded");\nexport const late = () => note("late");\n',
+  "note.ts": "export const notes: string[] = [];\nexport function note(what: string) {\n  notes.push(what);\n  console.log(what, notes.length);\n}\n",
+};
+
+/** An edit: the file, what goes, and what comes in its place. An empty first text puts the new text at the end. */
+type Edit = [path: string, was: string, is: string];
+function edited(files: Files, edits: Edit[]): Files {
+  const next = { ...files };
+  for (const [path, was, is] of edits) {
+    const text = next[path] ?? "";
+    if (was !== "" && !text.includes(was)) throw new Error(`${path} does not hold ${was}`);
+    next[path] = was === "" ? text + is : text.replace(was, () => is);
+  }
+  return next;
+}
+
+const STAYS: Record<string, Edit[]> = {
+  "a comment": [["used.ts", "// A comment.", "// Another comment,\n// of two lines."]],
+  "the layout": [["used.ts", "  if (value > LIMIT) return over();", "  if (\n    value > LIMIT\n  ) {return over()}".replace("{return over()}", "\n    return over();")]],
+  "a semicolon that is left out": [["used.ts", "return over();", "return over()"]],
+  "other quotes": [["constants.ts", '"yes"', "'yes'"]],
+  "a type": [["shape.ts", "name: string", "name: string; size?: number"]],
+  "the type of a parameter": [["used.ts", "value: number): number", "value: 1 | 2): number"]],
+  "a function that did not run": [["used.ts", "shape.name", "shape.name.trim()"]],
+  "a function inside one that ran, that did not run": [["used.ts", "LIMIT * 2", "LIMIT * 3"]],
+  "a constant that only such a function uses": [["constants.ts", "SPARE = 7", "SPARE = 8"]],
+  "a constant that nothing uses": [["constants.ts", 'yes: "yes"', 'yes: "yes", no: "no"']],
+  "a new function": [["tools.ts", "", "export function half(n: number) {\n  return n / 2;\n}\n"]],
+  "a member of a module taken whole, that nothing names": [["tools.ts", "n * 3", "n + n + n"]],
+  "a new import that is a type": [["used.ts", "// A comment.", 'import type { Other } from "./other";\n'], ["other.ts", "", "export type Other = 1;\nconsole.log('other');\n"]],
+};
+const CHANGES: Record<string, Edit[]> = {
+  "a function that ran": [["used.ts", "one + 1", "one + 2"]],
+  "a constant that it takes": [["constants.ts", "LIMIT = 5", "LIMIT = 0"]],
+  "a member of a module taken whole": [["tools.ts", "n * 2", "n * 4"]],
+  "a statement that runs at load": [["effects.ts", 'note("loaded")', 'note("loaded anew")']],
+  "what a statement at load calls": [["note.ts", "notes.length", "notes.length * 10"]],
+  "a new statement at load": [["constants.ts", "", 'console.log("constants");\n']],
+  "a constant that throws at load": [["constants.ts", "", "const shape: { a?: { b: number } } = {};\nexport const size = shape.a!.b;\n"]],
+  "an export that is gone, which only a function that did not run uses": [["constants.ts", "export const SPARE", "const SPARE"]],
+  "a new module that does something at load": [["tools.ts", "", 'import "./other";\n'], ["other.ts", "", "console.log('other');\n"]],
+  "the order of two modules that do something": [
+    ["main.ts", 'import "./effects";\n', ""],
+    ["main.ts", 'import { used } from "./used";', 'import "./effects";\nimport { used } from "./used";'],
+    ["used.ts", "", 'console.log("used");\n'],
+  ],
+  "where a line ends after return": [["used.ts", "return [value]", "return\n  [value]"]],
+  "an export that leads to another module": [["main.ts", '"./used"', '"./again"'], ["again.ts", "", 'export const used = (n: number) => n - 1;\n']],
+  "a text that does not parse": [["used.ts", "export function unused(", "export function unused(("]],
+};
+// The last two start from a program in which both modules do something at load.
+const WITH_BOTH = edited(BASE, [["used.ts", "", 'console.log("used");\n']]);
+
+test.each(Object.entries(STAYS))("the key stays after an edit of %s", (_, edits) => {
+  const { said, ...ran } = run(BASE);
+  const after = edited(BASE, edits);
+  expect(keyOf(after, ran)).toBe(keyOf(BASE, ran));
+  expect(run(after).said).toBe(said);
+});
+
+test.each(Object.entries(CHANGES))("the key changes after an edit of %s", (name, edits) => {
+  const before = name.startsWith("the order") ? WITH_BOTH : BASE;
+  const ran = run(before);
+  const after = edited(before, name.startsWith("the order") ? edits.slice(0, 2) : edits);
+  expect(keyOf(after, ran)).not.toBe(keyOf(before, ran));
+});
+
+// Both definitions count before and after: only which name leads to which one is another.
+const PAIR: Files = {
+  "main.ts": 'import { left, right } from "./both";\nconsole.log(left(), right());\n',
+  "both.ts": 'export { left, right } from "./pair";\n',
+  "pair.ts": "export function left() {\n  return 1;\n}\nexport function right() {\n  return 2;\n}\n",
+};
+const NAMES: Record<string, [files: Files, edits: Edit[]]> = {
+  "two names that change places in an import": [PAIR, [["main.ts", "{ left, right }", "{ right as left, left as right }"]]],
+  "two names that change places in a re-export": [PAIR, [["both.ts", "{ left, right }", "{ right as left, left as right }"]]],
+  "two names that change places in an export": [{ ...PAIR, "both.ts": 'import { left, right } from "./pair";\nexport { left, right };\n' }, [["both.ts", "export { left, right }", "export { left as right, right as left }"]]],
+  "two names that change places in a module taken whole": [
+    { ...PAIR, "main.ts": 'import * as both from "./both";\nconst all = Object.entries(both).map(([name, give]) => [name, give()]);\nconsole.log(JSON.stringify(all));\n' },
+    [["both.ts", "{ left, right }", "{ right as left, left as right }"]],
+  ],
+  "two names that change places in a module that only the run knows": [
+    { ...PAIR, "main.ts": 'import { createRequire } from "node:module";\nconst { left, right } = createRequire(import.meta.url)("./both");\nconsole.log(left(), right());\n' },
+    [["both.ts", "{ left, right }", "{ right as left, left as right }"]],
+  ],
+  "the module from which a name comes, where both count": [
+    { ...PAIR, "main.ts": 'import { left } from "./pair";\nimport { left as other } from "./second";\nconsole.log(left(), other());\n', "second.ts": "export function left() {\n  return 3;\n}\n" },
+    [["main.ts", '"./pair"', '"./third"'], ["main.ts", '"./second"', '"./pair"'], ["main.ts", '"./third"', '"./second"']],
+  ],
+};
+
+// What only the run can know, and names that every object has.
+const LATE: Files = { ...BASE, "late.ts": "export const size = 1;\nexport function grow() {\n  return size + 1;\n}\n" };
+const ELSEWHERE: Record<string, [files: Files, edits: Edit[]]> = {
+  "a module that is asked for under another name than require": [
+    { ...LATE, "main.ts": 'import { createRequire } from "node:module";\nconst load = createRequire(import.meta.url);\nconsole.log(load("./late").size);\n' },
+    [["late.ts", "size = 1", "size = 2"]],
+  ],
+  "a module that `import =` loads": [{ ...LATE, "main.ts": 'import late = require("./late");\nconsole.log(late.size);\n' }, [["late.ts", "size = 1", "size = 2"]]],
+  "what such a module imports": [
+    { ...LATE, "late.ts": 'import { LIMIT } from "./constants";\nexport const size = { LIMIT };\n', "main.ts": 'import { createRequire } from "node:module";\nconsole.log(createRequire(import.meta.url)("./late").size.LIMIT);\n' },
+    [["constants.ts", "LIMIT = 5", "LIMIT = 6"]],
+  ],
+  "a name of a module that is imported, and also asked for under another name than require": [
+    { ...PAIR, "main.ts": 'import { createRequire } from "node:module";\nimport "./pair";\nconsole.log(createRequire(import.meta.url)("./pair").left.name);\n', "pair.ts": `${PAIR["pair.ts"]}console.log("pair");\n` },
+    [["pair.ts", "", "export const spare = 1;\n"], ["pair.ts", "export function left", "function left"], ["pair.ts", "", "export { right as left };\n"], ["pair.ts", "export function right", "function right"]],
+  ],
+  "a re-export that leads back to itself": [
+    { ...PAIR, "main.ts": 'import "./both";\nconsole.log("main");\n' },
+    [["both.ts", '"./pair"', '"./both"']],
+  ],
+  "a re-export that leads back to itself over another module": [
+    { ...PAIR, "main.ts": 'import "./both";\nimport "./third";\nconsole.log("main");\n', "third.ts": 'export { left } from "./both";\n' },
+    [["both.ts", "{ left, right }", "{ right }"], ["both.ts", "", 'export { left } from "./third";\n']],
+  ],
+  "a function that did not run, and that was the only one to use an import: Bun no longer loads that module": [
+    { ...BASE, "used.ts": `${BASE["used.ts"]}import { note } from "./effects2";\nexport const spare = () => note;\n`, "effects2.ts": 'console.log("effects2");\nexport const note = 1;\n' },
+    [["used.ts", "export const spare = () => note;", "export const spare = () => 1;"]],
+  ],
+  "an import by which a module comes into a circle": [
+    { "main.ts": 'import { b } from "./b";\nimport { a } from "./a";\nconsole.log(typeof a, b);\n', "a.ts": "export const a = () => 1;\n", "b.ts": 'import { a } from "./a";\nexport const b = a();\n' },
+    [["a.ts", "", 'import "./b";\n'], ["main.ts", 'import { b } from "./b";\nimport { a } from "./a";', 'import { a } from "./a";\nimport { b } from "./b";']],
+  ],
+  "an import by which a circle is entered at another module": [
+    { "main.ts": 'import { a } from "./a";\nconsole.log(typeof a);\n', "a.ts": 'import "./b";\nexport const a = () => 1;\n', "b.ts": 'import { a } from "./a";\ntry {\n  console.log(a());\n} catch {\n  console.log("not yet");\n}\n' },
+    [["main.ts", "", 'import "./b";\n'], ["main.ts", 'import { a } from "./a";\n', ""], ["main.ts", "", 'import { a } from "./a";\n']],
+  ],
+  "an export that is gone and has a name that every object has": [
+    edited(BASE, [["constants.ts", "", "export const valueOf = 1;\n"], ["used.ts", "LIMIT, SPARE", "LIMIT, SPARE, valueOf"], ["used.ts", "${SPARE}", "${SPARE} ${valueOf}"]]),
+    [["constants.ts", "export const valueOf", "const valueOf"]],
+  ],
+};
+// Texts that the parser takes and that Bun or its engine refuses, each put where nothing runs it, and imports that only Bun can judge.
+const REFUSED: Record<string, string> = {
+  "a name that is declared twice": "let spare = 1;\nconst spare = 2;\n",
+  "a name that is exported twice": "export { LIMIT };\n",
+  "a value for a constant": "export const set = () => {\n  LIMIT = 2;\n};\n",
+  "a private name that is nowhere": "export const look = (one) => class { m() { return one.#no; } };\n",
+  "a break outside of a loop": "export function stop() {\n  break;\n}\n",
+  "two constructors": "export class Two {\n  constructor() {}\n  constructor() {}\n}\n",
+  "a label twice": "export function twice() {\n  x: { x: { } }\n}\n",
+  "a regular expression that is none": "export const find = () => /(/;\n",
+  "the deletion of a name": "export function drop(one) {\n  delete one;\n}\n",
+};
+const UNUSED: Record<string, [files: Files, edits: Edit[]]> = {
+  ...Object.fromEntries(Object.entries(REFUSED).map(([name, text]): [string, [Files, Edit[]]] => [name, [BASE, [["constants.ts", "", text]]]])),
+  "an import whose name only a parameter has": [
+    { ...BASE, "used.ts": `${BASE["used.ts"]}import { note } from "./other";\nexport const spare = () => note;\n`, "other.ts": 'console.log("other");\nexport const note = 1;\n' },
+    [["used.ts", "() => note;", "(note: number) => note;"]],
+  ],
+  "an import whose name only a re-export has": [
+    { ...BASE, "used.ts": `${BASE["used.ts"]}import { note } from "./other";\nexport const spare = () => note;\nexport { note as noted } from "./note";\n`, "other.ts": 'console.log("other");\nexport const note = 1;\n' },
+    [["used.ts", "() => note;", "() => 1;"]],
+  ],
+  "an import that only an element with a key after a spread uses": [
+    {
+      "main.ts": 'import { size } from "./page";\nconsole.log(size);\n',
+      "page.tsx": 'import { React } from "./other";\nexport const size = 1;\nexport const Page = (all: object) => <p {...all} key="a" />;\n',
+      "other.ts": 'console.log("other");\nexport const React = { createElement: () => 1 };\n',
+      "node_modules/react/package.json": '{ "name": "react", "version": "1.0.0" }',
+      ...Object.fromEntries(["index", "jsx-runtime", "jsx-dev-runtime"].map((name) => [`node_modules/react/${name}.js`, "export const createElement = 1, jsx = 1, jsxs = 1, jsxDEV = 1, Fragment = 1;\n"])),
+    },
+    [["page.tsx", '{...all} key="a"', 'key="a" {...all}']],
+  ],
+  "the function that makes the elements, which only a comment names": [
+    {
+      "main.ts": 'import { page } from "./page";\nimport { make } from "./make";\nimport { make as other } from "./other";\nconsole.log(page(), make(1), other(1));\n',
+      "page.tsx": '/** @jsxRuntime classic */\n/** @jsx make */\nimport { make } from "./make";\nexport const page = () => <p>one</p>;\n',
+      "make.ts": "export const make = (...of: unknown[]) => JSON.stringify(of);\n",
+      "other.ts": "export const make = (...of: unknown[]) => of.length;\n",
+    },
+    [["page.tsx", '"./make"', '"./other"']],
+  ],
+  "the module that makes the elements, which only a comment names": [
+    {
+      "main.ts": 'import { page } from "./page";\nconsole.log(page());\n',
+      "page.tsx": "/** @jsxImportSource ./own */\nexport const page = () => <p>one</p>;\n",
+      "own/jsx-dev-runtime.ts": "const sign = 1;\nexport const Fragment = 0;\nexport const jsxDEV = (...of: unknown[]) => JSON.stringify([sign, of[0]]);\n",
+      "own/jsx-runtime.ts": 'export { Fragment, jsxDEV as jsx, jsxDEV as jsxs } from "./jsx-dev-runtime";\n',
+    },
+    [["own/jsx-dev-runtime.ts", "sign = 1", "sign = 2"]],
+  ],
+  "a definition that is gone, and still stands among the exports": [
+    { ...PAIR, "main.ts": 'import { left, right } from "./both";\nexport const spare = () => left;\nconsole.log(right());\n', "pair.ts": "function left() {\n  return 1;\n}\nfunction right() {\n  return 2;\n}\nexport { left, right };\n" },
+    [["pair.ts", "function left", "function other"]],
+  ],
+  "a name that two modules give, and both are given on": [
+    { ...PAIR, "both.ts": 'export * from "./pair";\nexport * from "./second";\n', "second.ts": "export const other = 1;\n" },
+    [["second.ts", "other", "left"]],
+  ],
+  "a name that two modules give, which only a function that did not run uses": [
+    { ...PAIR, "main.ts": 'import { left, right } from "./both";\nexport const spare = () => left;\nconsole.log(right());\n', "both.ts": 'export * from "./pair";\nexport * from "./second";\n', "second.ts": "export const other = 1;\n" },
+    [["second.ts", "other", "left"]],
+  ],
+  "a default that is given on with all names, which is not among them": [
+    { ...PAIR, "main.ts": 'import it, { right } from "./both";\nexport const spare = () => it;\nconsole.log(right());\n', "both.ts": 'export * from "./pair";\nexport { default } from "./pair";\n', "pair.ts": `${PAIR["pair.ts"]}export default 1;\n` },
+    [["both.ts", 'export { default } from "./pair";\n', ""]],
+  ],
+  "a name that two modules give, in a module taken whole": [
+    { ...PAIR, "main.ts": 'import * as both from "./both";\nconsole.log(Object.keys(both).join());\n', "both.ts": 'export * from "./pair";\nexport * from "./second";\n', "second.ts": "export const other = 1;\n" },
+    [["second.ts", "other = 1;", "other = 1;\nexport const left = 1;"]],
+  ],
+};
+// What the program does with its own text. In each case an edit that changes no behaviour of any code changes what it says.
+const spoken = (say: string, more: string): Files => ({
+  "main.ts": `import { inspect, format } from "node:util";\nimport * as util from "node:util";\nimport { boom, spare, Kind } from "./boom";\nconsole.log(${say});\n${more}`,
+  "boom.ts": "// A comment.\nexport function boom(): Error {\n  const made = [0].map((at) => new Error(`boom ${at}`));\n  return made[0]!;\n}\nexport function spare(a: number) {\n  return a + 1;\n}\nexport class Kind {\n  size = 1;\n  grow(by: number) {\n    return this.size + by;\n  }\n}\n",
+});
+const LINE: Edit[] = [["boom.ts", "// A comment.", "// A comment\n// of two lines."]];
+const BODY: Edit[] = [["boom.ts", "a + 1", "a + 2"]];
+const TEXTS: Record<string, [files: Files, edits: Edit[]]> = {
+  "a line above an error whose stack is read": [spoken("boom().stack", ""), LINE],
+  "a line above an error whose stack is read by a name in brackets": [spoken('boom()["stack"]', ""), LINE],
+  "a line above an error whose stack is taken apart": [spoken("at(boom())", "function at(error: Error) {\n  const { stack } = error;\n  return stack;\n}\n"), LINE],
+  "a line above an error whose stack is a parameter": [spoken("at(boom())", "function at({ message, stack: where }: Error) {\n  return message + where;\n}\n"), LINE],
+  "a line above an error that Bun shows": [spoken("Bun.inspect(boom())", ""), LINE],
+  "a line above an error that node shows": [spoken("inspect(boom())", ""), LINE],
+  "a line above an error that node shows in a text": [spoken('format("%s", boom())', ""), LINE],
+  "a line above an error that node shows in a text, by another name": [spoken('util.format("%o", boom())', ""), LINE],
+  "the body of a function whose text is taken": [spoken("String(spare)", ""), BODY],
+  "the body of a function that stands in a text": [spoken("`${spare}`", ""), BODY],
+  "the body of a function whose text another function takes": [spoken("Function.prototype.toString.call(spare)", ""), BODY],
+  "the body of an arrow function in others, beside brackets in texts": [
+    { "main.ts": 'import { all } from "./all";\nconsole.log(String(all));\n', "all.ts": 'export const all = (a: string) => [(b: number) => (c: number) => b + c, () => {}, () => ")" + a + `(${a})` + \'(\', () => /[(/]\\)/.test(a), () => a.length / 2, () => (a.trim(), [a, a]), () => ({ a, b: [a] }), () => ({ a }).a, () => [a, a], () => f(a, a)];\nconst f = (...of: string[]) => of;\n' },
+    [["all.ts", "b + c", "b - c"]],
+  ],
+  "the body of a function that reads stacks, and whose text is taken": [
+    { "main.ts": 'import { all } from "./all";\nconsole.log(String(all));\n', "all.ts": "export const all = (a: Error, b?: Error) => [a.stack, (b ?? a).stack, new Error(`a${1}`).stack, [a, b][0]!.stack, { a }.a.stack, (() => a)().stack].length + 1;\n" },
+    [["all.ts", "+ 1", "+ 2"]],
+  ],
+  "a method of a class whose text is taken": [spoken("Kind.toString()", ""), [["boom.ts", "this.size + by", "this.size - by"]]],
+};
+// Where Bun shows an error it quotes lines of the program, with the marks in them.
+test.each(Object.entries(TEXTS).filter(([name]) => !name.endsWith("Bun shows")))("marks do not show in a program that says %s", (_, [files]) => {
+  const columns = /:\d+\)?$/gm;
+  expect(run(files).said.replace(columns, "")).toBe(run(files, false).said.replace(columns, ""));
+});
+test.each([
+  ["a program that takes no text of its own", "spare(1), { stack: 1 }.stack, String(1)"],
+  ["the name by which an object says how to show it", "spare(1), typeof Bun.inspect.custom, typeof inspect.custom, typeof util.inspect.custom"],
+])("%s does not make every byte count", (_, say) => {
+  const files = spoken(say, "");
+  const { said, ...ran } = run(files);
+  expect(ran.places).toBe(false);
+  const after = edited(files, LINE);
+  expect(keyOf(after, ran)).toBe(keyOf(files, ran));
+});
+
+test("one name that comes over two ways from one module is no doubt", () => {
+  const files = { ...PAIR, "both.ts": 'export * from "./pair";\nexport * from "./second";\n', "second.ts": 'export { left } from "./pair";\n' };
+  const { said, ...ran } = run(files);
+  expect(said.trim()).toBe("0 1 2");
+  const after = edited(files, [["second.ts", "", "export const spare = 1;\n"]]);
+  expect(keyOf(after, ran)).toBe(keyOf(files, ran));
+});
+test.each(Object.entries({ ...NAMES, ...ELSEWHERE, ...UNUSED, ...TEXTS }))("the key changes after an edit of %s", (_, [before, edits]) => {
+  const { said, ...ran } = run(before);
+  const after = edited(before, edits);
+  expect(run(after).said).not.toBe(said);
+  expect(keyOf(after, ran)).not.toBe(keyOf(before, ran));
+});
+test("a global name that every object has is no import", () => {
+  const files = { ...BASE, "main.ts": "console.log(typeof toString, typeof constructor);\n" };
+  const ran = run(files);
+  expect(keyOf(files, ran)).toBe(keyOf({ ...files }, ran));
+});
+
+test("the functions that ran are the ones that ran", () => {
+  expect(Object.fromEntries(run(BASE).ran)).toEqual({
+    "main.ts": [],
+    "used.ts": ["/used~0", "/used~0/~0"],
+    "constants.ts": [],
+    "tools.ts": ["/twice~0"],
+    "effects.ts": [],
+    "note.ts": ["/note~0"],
+  });
+});
