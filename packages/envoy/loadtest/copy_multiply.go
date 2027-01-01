@@ -778,6 +778,9 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 				return err
 			}
 		}
+		if err := mp.listOwnReviewPins(ctx); err != nil {
+			return err
+		}
 		if err := mp.cutReplicas(ctx, opts, tables); err != nil {
 			return err
 		}
