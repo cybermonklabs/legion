@@ -1,6 +1,22 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154
 
+part_shape_late_jobs() {
+
+shape_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-late-jobs
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
+((RC == 0)) || fail "a shape run exited $RC, not 0: $(cat "$tmp/out")"
+[ "$(cat "$fake/late-jobs" 2>/dev/null)" = "postgres://LOGIN@$scratch_addr:5432/dispatch?sslmode=require" ] ||
+  fail "shape did not count the overdue background work once on the clone's own database: $(cat "$fake/late-jobs" 2>/dev/null)"
+in_order "count=$(kline '# late-jobs')" "shipped=$(awk '/job-files -step/ && /late-jobs-before.json/ { print NR; exit }' "$fake/kubectl.log")" \
+  "serves=$(kline 'scale deployment dispatch --replicas 1')"
+grep -qF "overdue background work on the clone before its servers start: delivery_changes 401093; left out: ci_receipt_debts (late-jobs-before.json)" "$tmp/out" ||
+  fail "the Job's log does not name the work that is due before the servers start: $(grep -i 'overdue' "$tmp/out")"
+pass "a shape run counts the overdue background work on its clone, names it in the Job's log and ships the count before its servers start"
+}
+
 part_shape_round_trip() {
 
 local direct
@@ -17,22 +33,6 @@ grep -qF 'the run ships no round-trip-before.json: loadgen server-round-trip: co
 grep -q '^replay-mix-shape ' "$fake/runner-starts" && grep -qE '^shape .* round-trip-after.json( |$)' "$fake/job-files-runs" ||
   fail "the run whose first round trip could not be read did not replay, or did not ship its second: $(cat "$fake/job-files-runs")"
 pass "a shape run with no Auth Proxy reads the round trip of one open connection on the instance's own address, before the load and on the idle instance after the run; a reading that fails is said with its file and its cause, ships no file and ends nothing"
-}
-
-part_shape_late_jobs() {
-
-shape_setup
-reset_fake
-export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-late-jobs
-run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
-((RC == 0)) || fail "a shape run exited $RC, not 0: $(cat "$tmp/out")"
-[ "$(cat "$fake/late-jobs" 2>/dev/null)" = "postgres://LOGIN@$scratch_addr:5432/dispatch?sslmode=require" ] ||
-  fail "shape did not count the overdue background work once on the clone's own database: $(cat "$fake/late-jobs" 2>/dev/null)"
-in_order "count=$(kline '# late-jobs')" "shipped=$(awk '/job-files -step/ && /late-jobs-before.json/ { print NR; exit }' "$fake/kubectl.log")" \
-  "serves=$(kline 'scale deployment dispatch --replicas 1')"
-grep -qF "overdue background work on the clone before its servers start: delivery_changes 401093; left out: ci_receipt_debts (late-jobs-before.json)" "$tmp/out" ||
-  fail "the Job's log does not name the work that is due before the servers start: $(grep -i 'overdue' "$tmp/out")"
-pass "a shape run counts the overdue background work on its clone, names it in the Job's log and ships the count before its servers start"
 }
 
 part_shape_swap_log() {
