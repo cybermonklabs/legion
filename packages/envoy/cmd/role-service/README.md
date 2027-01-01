@@ -413,7 +413,7 @@ Where a listener sends for nobody or for a caller for which it may not send, `ca
 A `read` to which no listener gave an answer that can be read writes one line `no listener said who holds a role`, with `role`, `project`, `caller_kind`, `caller` and a `reason`: `no_listener`, `no_answer`, `no_connection` or `unreadable_answer`.
 No line holds an envelope, a token or a value of an `authority` other than the caller's kind and name, and, for a daemon that a listener named wrongly, its scope and its project.
 
-The lines with an `event` are those of Envoy's event log (`docs/architecture.md`, "Event lines"), which each server of Envoy writes in one form.
+The lines with an `event` are those of Envoy's event log (`eventline`), which each server of Envoy writes in one form.
 This service writes `envoy.mark` at its start and then every 60 seconds, and `envoy.jetstream_api_error` for each request that JetStream refuses.
 A request can be refused with nothing wrong, such as the read of a message that ended just before.
 
