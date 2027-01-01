@@ -1534,17 +1534,12 @@ class ReplayClosureTest(unittest.TestCase):
                                extra: f'package extra\n\nimport "{DAEMON_MODULE}/internal/extrahelp"\n\nvar _ = extrahelp.Help\n'})
         reasons = self.assertSelects(held, removed=[extra, helper])
         self.assertIn(helper, reasons[-1])
-        # Control: the merge's own closure holds neither deleted file.
+        # go's side: the base's builds compile the helper, and the merge's compile no file of either package.
         merge = self.repo.git("rev-parse", "HEAD")
-        with tempfile.TemporaryDirectory() as scratch:
-            tree = os.path.join(scratch, "tree")
-            deadline = time.monotonic() + rollback.CLOSURE_SECONDS
-            rollback.extract(merge, tree, self.repo.git("hash-object", "-t", "tree", "/dev/null"), deadline)
-            directories, files, _ = rollback.replay_closure(tree, deadline)
-        listing = rollback.go_directories(merge)
-        for path in (extra, helper):
-            self.assertNotIn(rollback.package_directory(path, *listing, directories), directories)
-            self.assertNotIn(path, files)
+        self.assertIn(helper, self.replay_build(held))
+        built = self.replay_build(merge)
+        for directory in (posixpath.dirname(extra), posixpath.dirname(helper)):
+            self.assertFalse([path for path in built if posixpath.dirname(path) == directory], directory)
 
     def test_a_file_renamed_out_of_the_closure_selects_the_template_replay(self):
         # git's rename detection would name only the new path, which no closure holds.
