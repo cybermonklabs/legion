@@ -38,6 +38,7 @@ type release70Listener struct {
 	rolesOnSend  []string
 	registryRead int
 	registryDown bool
+	stored       map[string]bool
 }
 
 func (l *release70Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -75,6 +76,14 @@ func (l *release70Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(cmp.Or(l.refusal, `{"error":"the listener refuses the classless send"}`)))
 		return
 	}
+	if l.stored[send.IdempotencyKey] {
+		_ = json.NewEncoder(w).Encode(map[string]any{"event_id": "ev-carried-side-question", "recipient": send.TargetSession, "duplicate": true})
+		return
+	}
+	if l.stored == nil {
+		l.stored = map[string]bool{}
+	}
+	l.stored[send.IdempotencyKey] = true
 	if l.kept {
 		w.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(w).Encode(map[string]any{"event_id": "ev-carried-side-question", "recipient": send.TargetSession,
@@ -433,7 +442,16 @@ func TestTheCarrierSettlesAQuestionToAGoneSessionAsTheForwardPathDoes(t *testing
 	}
 }
 
-func TestTheCarrierListsAKeptQuestionAgainUntilItsDelivery(t *testing.T) {
+func (r carrierRig) deadline(t *testing.T) string {
+	t.Helper()
+	var created time.Time
+	if err := r.database.Pool.QueryRow(t.Context(), `select created_at from definitions where id = $1::uuid`, r.id).Scan(&created); err != nil {
+		t.Fatalf("read definition %s's creation: %v", r.id, err)
+	}
+	return created.Add(model.IntentMaxRetryAge).UTC().Format(time.RFC3339)
+}
+
+func TestTheCarrierKeepsAKeptQuestionKeptWhenARepeatOfItsKeyAnswers200(t *testing.T) {
 	t.Parallel()
 	rig := newCarrierRig(t)
 	rig.listener.mu.Lock()
@@ -442,25 +460,25 @@ func TestTheCarrierListsAKeptQuestionAgainUntilItsDelivery(t *testing.T) {
 	rig.sendAsThisRelease(t)
 	rig.age(t, time.Hour)
 	rig.lapseAsRelease82(t)
-	kept := "definition " + rig.id + ": session " + carriedWriter + ": kept\n"
-	for run := 1; run <= 2; run++ {
-		if code, printed := rig.carry(t); code != 3 || !strings.Contains(printed, kept) {
-			t.Fatalf("run %d exited %d, want 3 with %q: a kept copy with no receipt stays on the carrier's list\n%s", run, code, kept, printed)
-		}
-		if got := rig.read(t); got.Sent || !got.Owed {
-			t.Fatalf("after run %d: %+v, want it owed and unsent while no receipt of its copy exists", run, got)
-		}
+	kept := "definition " + rig.id + ": session " + carriedWriter + ": kept"
+	deadline := "; deadline " + rig.deadline(t) + "\n"
+	if code, printed := rig.carry(t); code != 3 || !strings.Contains(printed, kept+deadline) {
+		t.Fatalf("the first run exited %d, want 3 with %q: a kept copy is no delivery\n%s", code, kept+deadline, printed)
 	}
 	rig.listener.mu.Lock()
 	rig.listener.kept = false
 	rig.listener.mu.Unlock()
-	if code, printed := rig.carry(t); code != 0 || !strings.Contains(printed, "definition "+rig.id+": session "+carriedWriter+": delivered\n") {
-		t.Fatalf("the run after the session came back exited %d, want 0 with the question delivered\n%s", code, printed)
+	code, printed := rig.carry(t)
+	if code != 3 || !strings.Contains(printed, kept+": ") || !strings.Contains(printed, deadline) || strings.Contains(printed, ": delivered") {
+		t.Fatalf("the run whose send the listener answered 200 as a repeat of the kept copy (legion-envoy-v82.0.0 cmd/listener/stored_copy.go:150-157) exited %d, want 3 with the question still kept for %s with its deadline\n%s",
+			code, carriedWriter, printed)
+	}
+	if got := rig.read(t); got.Sent || !got.Owed {
+		t.Fatalf("after the repeat: %+v, want it owed and unsent while no take of its copy is proven", got)
 	}
 	sends, _ := rig.listener.taken()
-	if len(sends) != 3 || sends[0].IdempotencyKey != "definition:"+rig.id || sends[1].IdempotencyKey != sends[0].IdempotencyKey ||
-		sends[2].IdempotencyKey != sends[0].IdempotencyKey {
-		t.Fatalf("the listener took %+v, want three sends under the key definition:%s", sends, rig.id)
+	if len(sends) != 2 || sends[0].IdempotencyKey != "definition:"+rig.id || sends[1].IdempotencyKey != sends[0].IdempotencyKey {
+		t.Fatalf("the listener took %+v, want two sends under the key definition:%s", sends, rig.id)
 	}
 }
 
@@ -621,7 +639,7 @@ func TestTheCarrierListsAnUnprovenQuestionAgainUntilARunProvesIt(t *testing.T) {
 	rig.listener.mu.Unlock()
 	line := "definition " + rig.id + ": session " + carriedWriter + ": unproven: "
 	for run := 1; run <= 2; run++ {
-		if code, printed := rig.carry(t); code != 3 || !strings.Contains(printed, line) || !strings.Contains(printed, ", unproven 1\n") {
+		if code, printed := rig.carry(t); code != 3 || !strings.Contains(printed, line) || !strings.Contains(printed, ", unproven 1") {
 			t.Fatalf("run %d exited %d, want 3 with %q and the question counted unproven\n%s", run, code, line, printed)
 		}
 	}
@@ -651,15 +669,21 @@ func TestTheCarrierResendsAKeptQuestionOnlyInsideItsDeadline(t *testing.T) {
 	rig.sendAsThisRelease(t)
 	rig.age(t, time.Hour)
 	rig.lapseAsRelease82(t)
-	if code, printed := rig.carry(t); code != 3 || !strings.Contains(printed, "definition "+rig.id+": session "+carriedWriter+": kept\n") {
-		t.Fatalf("the first run exited %d, want 3 with the question kept\n%s", code, printed)
+	if code, printed := rig.carry(t); code != 3 || !strings.Contains(printed, "definition "+rig.id+": session "+carriedWriter+": kept; deadline "+rig.deadline(t)+"\n") {
+		t.Fatalf("the first run exited %d, want 3 with the question kept to %s until its deadline\n%s", code, carriedWriter, printed)
 	}
 	rig.age(t, model.IntentMaxRetryAge+time.Second)
-	if code, printed := rig.carry(t); code != 0 || !strings.Contains(printed, "carry-side-questions: 0 side questions owed after the way back") {
-		t.Fatalf("the run past created_at + %s exited %d, want 0 with nothing sent: a resend past the question's deadline may store a second copy\n%s",
+	expired := "definition " + rig.id + ": session " + carriedWriter + ": expired: "
+	code, printed := rig.carry(t)
+	if code != 0 || !strings.Contains(printed, expired) || !strings.Contains(printed, "; deadline "+rig.deadline(t)+"\n") ||
+		!strings.Contains(printed, "carry-side-questions: 1 side questions owed after the way back") || !strings.Contains(printed, ", expired 1\n") {
+		t.Fatalf("the run past created_at + %s exited %d, want 0 with the kept question printed expired with its deadline, as this release's forward path expires an untaken kept copy\n%s",
 			model.IntentMaxRetryAge, code, printed)
 	}
+	if code, printed := rig.carry(t); code != 0 || !strings.Contains(printed, "carry-side-questions: 0 side questions owed after the way back") {
+		t.Fatalf("the run after the expiry exited %d, want 0 with nothing listed: an expired question is listed once\n%s", code, printed)
+	}
 	if sends, _ := rig.listener.taken(); len(sends) != 1 {
-		t.Fatalf("the listener took %d sends, want the one inside the question's deadline", len(sends))
+		t.Fatalf("the listener took %d sends, want the one inside the question's deadline: a resend past it may store a second copy", len(sends))
 	}
 }
