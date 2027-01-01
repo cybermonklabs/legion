@@ -89,15 +89,15 @@ export function useConversationTree(issueKey: string, visible: boolean): Convers
   });
   const { data, refetch } = read;
   const nodes = nodesOf(data);
-  const failed = useFailedRead(conversationTreeKey(issueKey))?.error;
+  const failedAgain = useFailedRead(conversationTreeKey(issueKey));
   const retry = useCallback(() => void refetch(), [refetch]);
   return {
-    error: read.error ?? (data === undefined && read.isFetching ? (failed ?? null) : null),
+    error: read.error,
     first: data?.pages[0],
     loading: read.isPending,
     nodes,
     readAt: read.dataUpdatedAt,
-    refreshError: data === undefined ? undefined : failed,
+    refreshError: data === undefined ? undefined : failedAgain?.error,
     retry,
     retrying: read.isFetching,
   };
