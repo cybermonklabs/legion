@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
@@ -22,6 +23,10 @@ const (
 	followTheCases    = ". Declare the case's condition with the case's one code, as `shared` in internal/dispatch/api/apicode states them. " +
 		"For an old route alone, name each refusal, code and condition, on a line of internal/dispatch/routes/v2/refusalfaults/"
 )
+
+var sharedLayerRefusals = []apicode.Refusal{
+	core.LimitRefusal, core.OffsetRefusal, core.JSONBodyInvalidRefusal, core.JSONBodyHoldsNULRefusal, graphkit.TestModelRefusal,
+}
 
 var v2RefusalFaults = routeList{dir: "../../../routes/v2/refusalfaults", root: "/api/v2"}
 
@@ -54,19 +59,28 @@ func followsNoCase(status int) bool {
 		status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
 }
 
-func refusalFaults(cases []apicode.Refusal, beside []string, listed map[string][]string, routes []core.ApiRouteForTest) []string {
+func refusalFaults(cases, layers []apicode.Refusal, beside []string, listed map[string][]string, routes []core.ApiRouteForTest) []string {
 	codeOf, conditionOf := map[apicode.Condition]string{}, map[string]apicode.Condition{}
 	for _, held := range cases {
 		code := held.Code.Name()
 		codeOf[held.Condition], conditionOf[code] = code, held.Condition
 	}
+	layerCodeOf := map[apicode.Condition]string{}
+	for _, held := range layers {
+		layerCodeOf[held.Condition] = held.Code.Name()
+	}
 	why := func(refusal apicode.Refusal) string {
 		condition, code := refusal.Condition, refusal.Code.Name()
 		switch {
-		case codeOf[condition] == code:
+		case codeOf[condition] == code, layerCodeOf[condition] == code:
 			return ""
 		case codeOf[condition] != "":
 			return "the one code of this condition is " + codeOf[condition]
+		case layerCodeOf[condition] != "":
+			return "the shared layers answer this condition with " + layerCodeOf[condition]
+		case conditionOf[code] == apicode.ThingMissing:
+			return fmt.Sprintf("the one condition of this code is %q, for a thing whose kind has no code of its own; "+
+				"a kind that has one, as a question has ASK_NOT_FOUND, answers that", conditionOf[code])
 		case conditionOf[code].String() != "":
 			return fmt.Sprintf("the one condition of this code is %q", conditionOf[code])
 		case followsNoCase(refusal.Code.Status()) || slices.Contains(beside, code):
@@ -107,8 +121,13 @@ func refusalFaults(cases []apicode.Refusal, beside []string, listed map[string][
 		}
 		for _, line := range lines {
 			if !slices.Contains(met, line) {
-				faults = append(faults, fmt.Sprintf("%s does not declare %q any longer: delete that line of internal/dispatch/routes/v2/refusalfaults/%s", name, line, url.PathEscape(name)))
+				faults = append(faults, fmt.Sprintf("%s needs no line %q: delete it from internal/dispatch/routes/v2/refusalfaults/%s", name, line, url.PathEscape(name)))
 			}
+		}
+	}
+	for _, held := range layers {
+		if code := held.Code.Name(); !slices.Contains(answered[held.Condition], code) {
+			faults = append(faults, fmt.Sprintf("no route declares %q: delete it from sharedLayerRefusals", code+" "+held.Condition.String()))
 		}
 	}
 	for condition, codes := range answered {
@@ -123,7 +142,9 @@ func refusalFaults(cases []apicode.Refusal, beside []string, listed map[string][
 
 // TestEachRefusalOfAV2RouteFollowsTheCases holds every /api/v2 route to one condition and one code
 // for each case that many routes meet (apicode.SharedRefusals), and every other condition to one
-// code. testdata/v2-refusal-codes-beside.txt names the codes that stand beside the cases; a code of
+// code. sharedLayerRefusals holds what the shared layers answer in front of every route and no case
+// has: each pair of condition and code is accepted wherever a route declares it, and a pair that no
+// route declares fails, so the list only gets shorter. testdata/v2-refusal-codes-beside.txt names the codes that stand beside the cases; a code of
 // 401, 415, 429 or a 5xx status, which says who calls, in which form, how often or what failed on the
 // server's side, needs no line there. Each old route that does not follow yet has a file in
 // routes/v2/refusalfaults/, named as the files of routes/v2/going/ are, with a line for each of those
@@ -133,16 +154,20 @@ func refusalFaults(cases []apicode.Refusal, beside []string, listed map[string][
 // and a call for our own programs alone promises no other client anything.
 func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 	t.Parallel()
-	for _, fault := range refusalFaults(apicode.SharedRefusals(), refusalLines(t, v2CodesBesideFile), listedRefusalFaults(t), apptest.Table(false)) {
+	for _, fault := range refusalFaults(apicode.SharedRefusals(), sharedLayerRefusals, refusalLines(t, v2CodesBesideFile), listedRefusalFaults(t), apptest.Table(false)) {
 		t.Error(fault)
 	}
 
 	const scratch = "GET%20%2Fapi%2Fv2%2Fscratch"
-	cases := []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.AskNotFound}}
+	cases := []apicode.Refusal{
+		{Condition: apicode.AskMissing, Code: apicode.AskNotFound},
+		{Condition: apicode.ThingMissing, Code: apicode.NotFound},
+	}
 	for _, control := range []struct {
 		name     string
 		pattern  string
 		refusals []apicode.Refusal
+		layers   []apicode.Refusal
 		beside   []string
 		listed   map[string][]string
 		want     []string
@@ -162,6 +187,51 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 			refusals: []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.NotFound}},
 			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
 				"NOT_FOUND ask missing (the one code of this condition is ASK_NOT_FOUND)" + followTheCases + scratch},
+		},
+		{
+			name:     "a condition of its own with NOT_FOUND fails, and is told of the kind's own code",
+			refusals: []apicode.Refusal{{Condition: apicode.NodePostMissing, Code: apicode.NotFound}},
+			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: NOT_FOUND " + apicode.NodePostMissing.String() +
+				fmt.Sprintf(" (the one condition of this code is %q, for a thing whose kind has no code of its own; ", apicode.ThingMissing) +
+				"a kind that has one, as a question has ASK_NOT_FOUND, answers that)" + followTheCases + scratch},
+		},
+		{
+			name:     "a pair of the shared layers passes",
+			refusals: []apicode.Refusal{core.LimitRefusal},
+			layers:   []apicode.Refusal{core.LimitRefusal},
+		},
+		{
+			name:     "a pair of the shared layers that no route declares fails",
+			refusals: []apicode.Refusal{core.LimitRefusal},
+			layers:   []apicode.Refusal{core.LimitRefusal, core.OffsetRefusal},
+			want:     []string{`no route declares "INVALID_OFFSET offset out of bounds": delete it from sharedLayerRefusals`},
+		},
+		{
+			name:     "a second code for a condition of the shared layers fails, also one that stands beside the cases",
+			refusals: []apicode.Refusal{core.LimitRefusal, {Condition: apicode.LimitOutOfBounds, Code: apicode.FeatureOff}},
+			layers:   []apicode.Refusal{core.LimitRefusal},
+			beside:   []string{"FEATURE_OFF"},
+			want: []string{
+				"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
+					"FEATURE_OFF limit out of bounds (the shared layers answer this condition with INVALID_LIMIT)" + followTheCases + scratch,
+				`the condition "limit out of bounds" has more than one code: FEATURE_OFF, INVALID_LIMIT`,
+			},
+		},
+		{
+			name:     "a second condition for a code of the shared layers fails",
+			refusals: []apicode.Refusal{core.LimitRefusal, {Condition: apicode.MergeBotUnconfigured, Code: apicode.InvalidLimit}},
+			layers:   []apicode.Refusal{core.LimitRefusal},
+			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
+				"INVALID_LIMIT merge bot unconfigured (this is the code of no case, and testdata/v2-refusal-codes-beside.txt does not name it)" +
+				followTheCases + scratch},
+		},
+		{
+			name:     "a line for a pair of the shared layers fails",
+			refusals: []apicode.Refusal{core.LimitRefusal, {Condition: apicode.AskMissing, Code: apicode.NotFound}},
+			layers:   []apicode.Refusal{core.LimitRefusal},
+			listed:   map[string][]string{"GET /api/v2/scratch": {"INVALID_LIMIT limit out of bounds", "NOT_FOUND ask missing"}},
+			want: []string{`GET /api/v2/scratch needs no line "INVALID_LIMIT limit out of bounds": ` +
+				"delete it from internal/dispatch/routes/v2/refusalfaults/" + scratch},
 		},
 		{
 			name: "a second code for a condition that is no case fails",
@@ -210,8 +280,8 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 			name:     "a line that the route no longer declares fails",
 			refusals: []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.NotFound}},
 			listed:   map[string][]string{"GET /api/v2/scratch": {"FEATURE_OFF merge bot unconfigured", "NOT_FOUND ask missing"}},
-			want: []string{`GET /api/v2/scratch does not declare "FEATURE_OFF merge bot unconfigured" any longer: ` +
-				"delete that line of internal/dispatch/routes/v2/refusalfaults/" + scratch},
+			want: []string{`GET /api/v2/scratch needs no line "FEATURE_OFF merge bot unconfigured": ` +
+				"delete it from internal/dispatch/routes/v2/refusalfaults/" + scratch},
 		},
 		{
 			name:     "a file of a route that is not served passes",
@@ -227,7 +297,7 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 		t.Run(control.name, func(t *testing.T) {
 			t.Parallel()
 			route := core.ApiRouteForTest{Method: http.MethodGet, Pattern: cmp.Or(control.pattern, "/api/v2/scratch"), Version: core.ApiV2ForTest, Refusals: control.refusals}
-			if faults := refusalFaults(cases, control.beside, control.listed, []core.ApiRouteForTest{route}); !slices.Equal(faults, control.want) {
+			if faults := refusalFaults(cases, control.layers, control.beside, control.listed, []core.ApiRouteForTest{route}); !slices.Equal(faults, control.want) {
 				t.Errorf("faults %q, want %q", faults, control.want)
 			}
 		})

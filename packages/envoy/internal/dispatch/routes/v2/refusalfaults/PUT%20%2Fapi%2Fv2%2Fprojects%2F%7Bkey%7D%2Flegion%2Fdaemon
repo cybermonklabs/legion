@@ -1,4 +1,2 @@
-INVALID_JSON json body invalid
 INVALID_PROJECT path project malformed
 LEGION_SETTING_INPUT legion state url invalid
-NUL_CHARACTER json body holds a nul character

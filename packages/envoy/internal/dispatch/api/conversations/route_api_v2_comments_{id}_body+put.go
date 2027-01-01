@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -44,7 +45,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs: V2CommentIDs(),
 		Refusals: core.DocumentRefusals(
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, commentDocumentMissingRefusal, ifMatchMissingRefusal, core.NotAuthorRefusal, conversationkit.CommentInvalidRefusal,
-			core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.PostDeletedRefusal, commentBodyMovedRefusal,
+			core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.PostDeletedRefusal, documentkit.DocumentPreconditionRefusal,
 			core.DocumentPastSizeBoundRefusal,
 		),
 	}

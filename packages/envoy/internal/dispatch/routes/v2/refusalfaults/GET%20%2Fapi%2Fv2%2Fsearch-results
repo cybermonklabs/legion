@@ -1,7 +1,5 @@
 INVALID_AUTHOR search author invalid
-INVALID_LIMIT limit out of bounds
 INVALID_NUMBER_PROJECT number project malformed
-INVALID_OFFSET offset out of bounds
 INVALID_PROJECT query project malformed
 INVALID_QUERY search results query invalid
 INVALID_STATUS issue status invalid

@@ -1,6 +1,7 @@
 # The codes of /api/v2 that stand beside the cases many routes meet (apicode.SharedRefusals), one to a
 # line. Each group says how the caller's next step differs from that of every case. A code that says
 # what a case says has no line here: the route declares the case's condition with the case's code.
+# A code of 401, 415, 429 or a 5xx status needs no line either.
 
 # Which right the caller lacks: each code says whom to ask.
 ACCESS_ACCOUNT_REQUIRED

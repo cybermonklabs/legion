@@ -1,5 +1,3 @@
 ACTOR_KIND bearer naming no session
-INVALID_JSON json body invalid
 INVALID_PROJECT path project malformed
 NOT_FOUND legion daemon unset
-NUL_CHARACTER json body holds a nul character
