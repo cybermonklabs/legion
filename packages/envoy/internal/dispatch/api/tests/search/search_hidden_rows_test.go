@@ -196,6 +196,7 @@ func hiddenRowsBaseFilled(t testing.TB) storetest.Filled {
 			options.SearchItemsWorkerRuns = false
 			handler, deps, served, stop := testserver.NewStoppableTestServer(t, options)
 			defer stop()
+			time.Sleep(time.Hour)
 			writeHiddenRowsBase(t, handler, database, deps, served)
 			return nil
 		},
