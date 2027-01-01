@@ -96,7 +96,7 @@ export function QueryError({
       };
     },
     start: () => onRetry?.(),
-    words: { busy: reads === undefined ? retryLabel : RETRYING, idle: retryLabel },
+    words: { busy: RETRYING, idle: retryLabel },
   });
   useLayoutEffect(
     () => (offersRetry || line.current === null ? undefined : attach(errorControl, line.current)),

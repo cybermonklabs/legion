@@ -14,6 +14,7 @@ import {
 import { api } from "../../api/client";
 import { heldPress } from "../../components/held-press";
 import { focusGoesTo } from "../../components/press-focus";
+import { RETRYING } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { pageFailedText, pageWordsText, textMutedOnCanvas } from "../../theme/classes";
@@ -192,6 +193,7 @@ function DecisionControls({
   const keptWords = kept === undefined ? undefined : changeWordsOf(kept.body);
   const { reading, sendChange } = useChangeSend({ decision, documentId, queryClient, quote, send });
   const pending = reading || send.isPending || send.keptPending;
+  const [sentFrom, setSentFrom] = useState<"form" | "line">();
   const change = (open: boolean) => {
     setChanging(open);
     setRestored(false);
@@ -219,7 +221,7 @@ function DecisionControls({
             {...ROW_ACTION_MARKS.keep}
             {...pageChrome}
           >
-            {CONTROL_LABELS.keep_decision}
+            {keep.isPending ? DECISION_ACT_WORDS.keeping : CONTROL_LABELS.keep_decision}
           </button>
         ) : null}
         {quote === undefined ? null : (
@@ -261,16 +263,20 @@ function DecisionControls({
           {kept.refusal instanceof SendInterruptedError ? (
             <button
               className={lineButton}
-              {...heldPress(pending, () => kept.retry?.())}
+              {...heldPress(pending, () => {
+                setSentFrom("line");
+                kept.retry?.();
+              })}
               type="button"
               {...pageChrome}
             >
-              {CONTROL_LABELS.retry}
+              {pending && sentFrom !== "form" ? RETRYING : CONTROL_LABELS.retry}
             </button>
           ) : keptWords === undefined || sendChange === undefined ? null : (
             <button
               className={lineButton}
               {...heldPress(pending, () => {
+                setSentFrom("line");
                 const takeBack = changing ? writeKeptWords(field, keptWords) : undefined;
                 if (takeBack !== undefined) drafts?.delete(decision.ref);
                 sendChange(
@@ -289,7 +295,9 @@ function DecisionControls({
               type="button"
               {...pageChrome}
             >
-              {pending ? DECISION_ACT_WORDS.sending_change : CONTROL_LABELS.send_change}
+              {pending && sentFrom !== "form"
+                ? DECISION_ACT_WORDS.sending_change
+                : CONTROL_LABELS.send_change}
             </button>
           )}
           <button
@@ -322,10 +330,12 @@ function DecisionControls({
           }}
           onDone={cancel}
           onSend={() => {
+            setSentFrom("form");
             drafts?.delete(decision.ref);
             sendChange(field.words, () => change(false));
           }}
           pending={pending}
+          sending={pending && sentFrom === "form"}
           quote={quote}
           ref={formLeft}
           source={source}
@@ -349,6 +359,7 @@ function ChangeComposer({
   pending,
   quote,
   ref,
+  sending,
   source,
 }: {
   block: DisplayTree | undefined;
@@ -364,6 +375,7 @@ function ChangeComposer({
   pending: boolean;
   quote: string;
   ref: ChangeCancel["formLeft"];
+  sending: boolean;
   source: TextSource | undefined;
 }): ReactNode {
   const { reads: quoteReads, text: quoted } = usePlainHeadline(block, undefined, {
@@ -425,7 +437,7 @@ function ChangeComposer({
           type="submit"
           {...pageChrome}
         >
-          {CONTROL_LABELS.send_change}
+          {sending ? DECISION_ACT_WORDS.sending_change : CONTROL_LABELS.send_change}
         </button>
         <button className={lineButtonOf(tones)} onClick={onDone} type="button" {...pageChrome}>
           {CONTROL_LABELS.cancel}

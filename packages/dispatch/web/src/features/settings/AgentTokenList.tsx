@@ -156,7 +156,8 @@ function CardFacts({
 export interface TokenActions {
   readonly edit: (token: AgentToken, opener: HTMLElement) => void;
   readonly revoke: (token: AgentToken) => void;
-  readonly revoking: boolean;
+  readonly held: boolean;
+  readonly revoking: string | undefined;
 }
 
 function TokenButtons({
@@ -166,6 +167,7 @@ function TokenButtons({
   actions: TokenActions | null;
   token: AgentToken;
 }): ReactNode {
+  const revoking = actions?.revoking === token.id;
   return (
     <>
       <Button
@@ -177,7 +179,7 @@ function TokenButtons({
         Edit
       </Button>
       <Button
-        aria-label={`Revoke ${token.name}`}
+        aria-label={`${revoking ? "Revoking" : "Revoke"} ${token.name}`}
         onClick={
           actions === null
             ? undefined
@@ -186,10 +188,10 @@ function TokenButtons({
                 actions.revoke(token);
               }
         }
-        pending={actions?.revoking}
+        pending={actions?.held}
         variant="link-danger"
       >
-        Revoke
+        {revoking ? "Revoking…" : "Revoke"}
       </Button>
     </>
   );

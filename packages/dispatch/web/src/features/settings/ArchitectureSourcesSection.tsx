@@ -116,10 +116,12 @@ export function ArchitectureSourcesSection(): ReactNode {
       void queryClient.invalidateQueries({ queryKey: sourcesKey(source.project) }),
   });
   const formHeld = saveSource.isPending || deleteSource.isPending;
-  const refreshing = (source: SourceKey) =>
-    refreshSource.isPending &&
-    refreshSource.variables.project === source.project &&
-    refreshSource.variables.repo === source.repo;
+  const writes = (write: { isPending: boolean; variables?: SourceKey }, source: SourceKey) =>
+    write.isPending &&
+    write.variables?.project === source.project &&
+    write.variables.repo === source.repo;
+  const refreshing = (source: SourceKey) => writes(refreshSource, source);
+  const deleting = (source: SourceKey) => writes(deleteSource, source);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (formHeld) return;
@@ -265,7 +267,7 @@ export function ArchitectureSourcesSection(): ReactNode {
                         <TableCell align="right">
                           <div className="flex items-center justify-end gap-4">
                             <Button
-                              aria-label={`Refresh architecture source ${source.repo} for ${source.project}`}
+                              aria-label={`${refreshing(source) ? "Refreshing" : "Refresh"} architecture source ${source.repo} for ${source.project}`}
                               onClick={
                                 heldPress(formHeld || refreshSource.isPending, () =>
                                   refreshSource.mutate({
@@ -285,7 +287,7 @@ export function ArchitectureSourcesSection(): ReactNode {
                               {refreshing(source) ? "Refreshing…" : "Refresh"}
                             </Button>
                             <Button
-                              aria-label={`Delete architecture source ${source.repo} for ${source.project}`}
+                              aria-label={`${deleting(source) ? "Deleting" : "Delete"} architecture source ${source.repo} for ${source.project}`}
                               onClick={
                                 heldPress(formHeld, () =>
                                   deleteSource.mutate({
@@ -297,7 +299,7 @@ export function ArchitectureSourcesSection(): ReactNode {
                               pending={formHeld}
                               variant="link-danger"
                             >
-                              Delete
+                              {deleting(source) ? "Deleting…" : "Delete"}
                             </Button>
                           </div>
                         </TableCell>
@@ -351,7 +353,7 @@ export function ArchitectureSourcesSection(): ReactNode {
               />
             </Field>
             <Button onClick={armHeldClick} pending={formHeld} type="submit" variant="primary">
-              Add source
+              {saveSource.isPending ? "Adding source…" : "Add source"}
             </Button>
           </form>
           {projectMissing ? <NoProjectPicked /> : null}

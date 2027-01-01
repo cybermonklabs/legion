@@ -133,6 +133,10 @@ export function RevocableList<Row>({
   )
     ? mutation.variables
     : undefined;
+  const revoking = (row: Row) =>
+    mutation.isPending &&
+    mutation.variables !== undefined &&
+    rowKey(mutation.variables) === rowKey(row);
   const press = (row: Row) => {
     if (confirm === undefined || window.confirm(confirm(row))) {
       submitGuard.guard(() => mutation.mutate(row));
@@ -197,7 +201,7 @@ export function RevocableList<Row>({
                         }}
                         pending={mutation.isPending}
                       >
-                        Revoke
+                        {revoking(row) ? "Revoking…" : "Revoke"}
                       </Button>
                     )}
                   </TableCell>

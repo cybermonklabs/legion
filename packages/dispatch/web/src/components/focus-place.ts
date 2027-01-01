@@ -2297,6 +2297,13 @@ export function pressIsArmedOwn(target: EventTarget | null): boolean {
   );
 }
 
+export function waitsForOwnPress(control: Element): boolean {
+  return (
+    control.matches(HELD) ||
+    (armed !== null && armed.keepers.writes.size > 0 && pressIsArmedOwn(control))
+  );
+}
+
 export function pressOnRowMark(): boolean {
   return armed?.control.isConnected === true && rowMarkAt(armed.control) !== null;
 }

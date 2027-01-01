@@ -26,7 +26,7 @@ import { deliveryAttempts, replyRetry } from "../agents/attempts";
 import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
 import { conversationItemId } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
-import type { CommentActionFailure } from "../margin/useCommentActionQueue";
+import type { CommentAction, CommentActionFailure } from "../margin/useCommentActionQueue";
 import { type Thread as CommentThread, useMarginCommentEdit } from "../margin/useMarginItems";
 import { AgentName, type AgentPart, type AgentText, Avatar, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -530,7 +530,7 @@ export function CommentTurn({
   onPin: () => void;
   onReply: (target: ReplyTarget) => boolean;
   onRetryAction: () => void;
-  pendingAction: boolean;
+  pendingAction: CommentAction | undefined;
   pinned: boolean;
   register?: DwellRef;
   replyDisabled: boolean;

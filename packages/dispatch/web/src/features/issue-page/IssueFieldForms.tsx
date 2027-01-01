@@ -77,7 +77,7 @@ export function FormActions({
           wrap
           {...pageChrome}
         >
-          {saveLabel}
+          {saving ? ANSWER_LINES.saving_field : saveLabel}
         </Button>
         <Button
           onClick={cancel}

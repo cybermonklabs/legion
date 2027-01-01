@@ -531,7 +531,8 @@ export const ConversationTab = memo(function ConversationTab({
       isPhoneViewport,
       issueKey,
       item,
-      pendingAction: comment !== undefined && commentActions.pendingActionIds.has(comment.root.id),
+      pendingAction:
+        comment === undefined ? undefined : commentActions.pendingActions.get(comment.root.id),
       pinned: isPinnedConversation(issueState.dismissed ?? [], item.id),
       register: item.id === newestId && phoneThread === undefined ? registerNewest : undefined,
       sendKey,
@@ -683,7 +684,7 @@ export const ConversationTab = memo(function ConversationTab({
                     onEditingChange={(id) => setEditing(phoneThread.root.id, id)}
                     onPhoneThreadToggle={phone.leave}
                     onRetryAction={commentActions.retryItem}
-                    pendingAction={commentActions.pendingActionIds.has(phoneThread.root.id)}
+                    pendingAction={commentActions.pendingActions.get(phoneThread.root.id)}
                     onPin={() => pinConversation(phoneThread.id)}
                     onReply={phone.beginReply}
                     pinned={isPinnedConversation(issueState.dismissed ?? [], phoneThread.id)}

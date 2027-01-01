@@ -264,12 +264,14 @@ function UnassignedRow({
   const write = useListWrite(issue, project, registry);
   const [reasonOpen, setReasonOpen] = useState(false);
   const [reason, setReason] = useState("");
+  const [declaring, setDeclaring] = useState(false);
   const declareNone = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (write.pending || reason.trim() === "") {
       return;
     }
-    void write.submit({ mode: "none", reason: reason.trim() });
+    setDeclaring(true);
+    void write.submit({ mode: "none", reason: reason.trim() }).finally(() => setDeclaring(false));
   };
   return (
     <div className="space-y-2">
@@ -318,7 +320,7 @@ function UnassignedRow({
             type="submit"
             variant="secondary-compact"
           >
-            Save reason
+            {declaring ? "Saving reason…" : "Save reason"}
           </Button>
         </form>
       ) : null}
@@ -360,7 +362,7 @@ function NotArchitecturalRow({
             pending={write.pending}
             variant="secondary-compact"
           >
-            Reconsider
+            {write.pending ? "Reconsidering…" : "Reconsider"}
           </Button>
         )}
         {write.pending ? <SavingNote /> : null}

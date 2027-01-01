@@ -387,6 +387,7 @@ export function IssueTableSelection({
   returnFocus,
   table,
   busy,
+  starting,
   unread,
   startNext,
 }: {
@@ -395,6 +396,7 @@ export function IssueTableSelection({
   returnFocus: () => HTMLElement | null;
   table: Table<Item>;
   busy: boolean;
+  starting: string | null | undefined;
   unread: string | undefined;
   startNext: (keys: readonly string[], confirmFirst?: boolean) => void;
 }): ReactNode {
@@ -427,7 +429,11 @@ export function IssueTableSelection({
         pending={busy || (!allIn && unread === undefined)}
         refused={unread}
       >
-        {allIn ? "Start next" : `Start next ${ISSUE_ROWS_WAIT}`}
+        {starting === null
+          ? "Starting next…"
+          : allIn
+            ? "Start next"
+            : `Start next ${ISSUE_ROWS_WAIT}`}
       </StepButton>
       <StepButton onClick={() => setSelection({})} pending={busy}>
         Clear selection
