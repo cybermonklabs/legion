@@ -64,7 +64,12 @@ type windowReadinessRuleResult struct {
 	started  time.Time
 	policyAt time.Time
 	carried  bool
-	checked  time.Time
+}
+
+type windowReadinessPolicyFence struct {
+	checked time.Time
+	at      *time.Time
+	err     error
 }
 
 func (c *windowPassCost) rememberReadinessRules(repo windowRepo, rules windowRulesRead, err error, started, policyAt time.Time) windowReadinessRuleResult {
@@ -282,15 +287,19 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	ref := windowReadinessRulesRef(p)
 	key := windowReadinessRuleKey{repo.full, ref}
 	result, ok := cost.readinessRules[key]
-	if ok && result.carried && !result.checked.Equal(started) {
-		var policyAt *time.Time
-		err := r.pool.QueryRow(ctx, `select max(recorded_at) from merge_window_readiness_policy_fences where repo = $1`, repo.full).Scan(&policyAt)
-		ok = err == nil && started.Before(result.started.Add(windowReadinessSweepInterval)) &&
-			(policyAt == nil && result.policyAt.IsZero() || policyAt != nil && policyAt.Equal(result.policyAt))
-		if ok {
-			result.checked = started
-			cost.readinessRules[key] = result
+	if ok && result.carried {
+		fence, seen := cost.readinessPolicyFences[repo.full]
+		if !seen || !fence.checked.Equal(started) {
+			fence = windowReadinessPolicyFence{checked: started}
+			fence.err = r.pool.QueryRow(ctx, `select max(recorded_at) from merge_window_readiness_policy_fences where repo = $1`,
+				repo.full).Scan(&fence.at)
+			if cost.readinessPolicyFences == nil {
+				cost.readinessPolicyFences = make(map[string]windowReadinessPolicyFence)
+			}
+			cost.readinessPolicyFences[repo.full] = fence
 		}
+		ok = fence.err == nil && started.Before(result.started.Add(windowReadinessSweepInterval)) &&
+			(fence.at == nil && result.policyAt.IsZero() || fence.at != nil && fence.at.Equal(result.policyAt))
 	}
 	if !ok {
 		rulesStarted, err := r.windowClock(ctx)

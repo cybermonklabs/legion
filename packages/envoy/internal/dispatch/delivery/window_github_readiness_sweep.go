@@ -282,10 +282,11 @@ func (r *WindowReconcile) readinessPeriodDeadlines(ctx context.Context, scopes [
 		return nil, nil
 	}
 	rows, err := r.pool.Query(ctx, windowReadinessDue+`
-		select lower(repo), extract(epoch from min(date_bin($2::interval, read_at,
-			coalesce(census_at, timestamptz '2000-01-01 00:00:00+00')) + $2::interval) - statement_timestamp())::float8
-		from observations where review_policy and coalesce(read_at >= empty_at, true)
-		group by lower(repo) having min(read_at) is not null`,
+		select lower(repo), extract(epoch from min(greatest(date_bin($2::interval, read_at,
+			coalesce(census_at, timestamptz '2000-01-01 00:00:00+00')) + $2::interval, `+windowReadinessRepairHolds+`))
+			- statement_timestamp())::float8
+		from observations where review_policy and read_at is not null and coalesce(read_at >= empty_at, true)
+		group by lower(repo)`,
 		gapped, windowReadinessRetry, windowReadinessMergeabilityRetry, windowColdReadAge)
 	if err != nil {
 		return nil, err

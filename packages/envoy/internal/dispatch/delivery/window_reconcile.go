@@ -195,6 +195,7 @@ type windowPassCost struct {
 
 	queryShare                             time.Duration
 	readinessRules                         map[windowReadinessRuleKey]windowReadinessRuleResult
+	readinessPolicyFences                  map[string]windowReadinessPolicyFence
 	readinessClassicOff                    map[windowReadinessRuleKey]bool
 	readinessReviewFences                  map[string]map[int]windowReadinessReviewFences
 	readinessSubjects, readinessCandidates int

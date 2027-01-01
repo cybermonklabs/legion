@@ -56,6 +56,25 @@ func (b readinessRepositoryBackoff) failed(now time.Time) readinessRepositoryBac
 const windowReadinessLanding = `from merge_bot_stagings st cross join lateral jsonb_array_elements(st.members) member
 	where st.ended_at is null and st.verdict in ('passed', 'lands')`
 
+const windowReadinessRepairHolds = `case when head_repair_at >= coalesce(invalidated_at, '-infinity')
+			and (not landing or case when head_repair_base_sha is not null
+				then head_repair_base_sha = coalesce(base_sha, '')
+					and (base_sha is not null or head_repair_at >= coalesce(moved_at, '-infinity'))
+				else head_repair_at >= coalesce(
+					case when evidence->>'base' is distinct from base_sha then moved_at end, '-infinity') end)
+			and coalesce(same_head_repair, head_repair_at >= coalesce(head_at, '-infinity'))
+			then head_repair_at + $2::interval end,
+		-- A read that was not believed (recordWindowTaskBase) is repeated soon while the pull lands,
+		-- after 15 s and then 30 s more, and every five minutes otherwise. The count holds for one head
+		-- and one stored commit, and only reads refused while landing count, so a pull that starts to
+		-- land after a refused read waits five minutes like any other. The wait holds while the evidence
+		-- names another commit than the stored one, and otherwise until an event of the pull arrives
+		-- after the refusal.
+		case when refused_at is not null and refused_same_head and refused_base = coalesce(base_sha, '')
+			and (evidence->>'base' is distinct from base_sha or refused_at > coalesce(invalidated_at, '-infinity'))
+			then refused_at + case when landing and refused_quick between 1 and 2
+				then $3::interval * refused_quick else $2::interval end end`
+
 const windowReadinessDue = `with open_pulls as (
 	select distinct lower(repo) as repo, number from pull_request_heads
 	where state = 'open' and lower(repo) = any($1)
@@ -151,24 +170,7 @@ const windowReadinessDue = `with open_pulls as (
 			and evidence->>'base_ref' = base_ref and (invalidated_at is null or invalidated_at < read_at)
 			and (evidence->>'base' is distinct from base_sha
 				or evidence->>'mergeability_pending' = 'true'), false) as light,
-		greatest(due_at, case when head_repair_at >= coalesce(invalidated_at, '-infinity')
-			and (not landing or case when head_repair_base_sha is not null
-				then head_repair_base_sha = coalesce(base_sha, '')
-					and (base_sha is not null or head_repair_at >= coalesce(moved_at, '-infinity'))
-				else head_repair_at >= coalesce(
-					case when evidence->>'base' is distinct from base_sha then moved_at end, '-infinity') end)
-			and coalesce(same_head_repair, head_repair_at >= coalesce(head_at, '-infinity'))
-			then head_repair_at + $2::interval end,
-		-- A read that was not believed (recordWindowTaskBase) is repeated soon while the pull lands,
-		-- after 15 s and then 30 s more, and every five minutes otherwise. The count holds for one head
-		-- and one stored commit, and only reads refused while landing count, so a pull that starts to
-		-- land after a refused read waits five minutes like any other. The wait holds while the evidence
-		-- names another commit than the stored one, and otherwise until an event of the pull arrives
-		-- after the refusal.
-		case when refused_at is not null and refused_same_head and refused_base = coalesce(base_sha, '')
-			and (evidence->>'base' is distinct from base_sha or refused_at > coalesce(invalidated_at, '-infinity'))
-			then refused_at + case when landing and refused_quick between 1 and 2
-				then $3::interval * refused_quick else $2::interval end end) as due_at
+		greatest(due_at, ` + windowReadinessRepairHolds + `) as due_at
 	from candidates where due_at is not null
 ) `
 

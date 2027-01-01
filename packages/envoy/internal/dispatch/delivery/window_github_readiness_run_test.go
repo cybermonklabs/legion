@@ -1793,9 +1793,12 @@ func TestReadinessCensusForAGapTakesThePlaceOfTheNextPeriodRead(t *testing.T) {
 		wait        time.Duration
 	}{
 		{"a gap after a read in this period", "", nil, `now() - interval '1 minute'`, 3 * time.Minute},
-		{"a gap beside a closed pull read just before it", `update issues set closed_at = now(), status = 'done' where key = 'LINK-8';
-			update pull_request_window_facts set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(now() - interval '1 second'))
+		{"a gap beside a closed pull read in an earlier period", `update issues set closed_at = now(), status = 'done' where key = 'LINK-8';
+			update pull_request_window_facts set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(now() - interval '6 minutes'))
 			where repo = 'acme/widgets' and number = 8;`, []int{8}, `now() - interval '1 minute'`, 3 * time.Minute},
+		{"a gap beside an open pull read in an earlier period", `update pull_request_window_facts
+			set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(now() - interval '6 minutes'))
+			where repo = 'acme/widgets' and number = 8;`, []int{8}, `now() - interval '1 minute'`, 0},
 		{"a gap after the period of the read ended", "", nil, `now() - interval '6 minutes'`, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1857,11 +1860,11 @@ func TestReadinessCensusForAGapTakesThePlaceOfTheNextPeriodRead(t *testing.T) {
 func TestReadinessDoesNotRereadAServedReviewPolicyPullBesideAMissingOne(t *testing.T) {
 	t.Parallel()
 	r, fake := primeNativeReviewPolicyPull(t, "MERGEABLE", 8)
-	setReadinessRead(t, r, 7, staleReadinessRead)
+	setReadinessPeriod(t, r, `now() - interval '6 minutes'`, `now() - interval '6 minutes 1 second'`)
 	setReadinessRead(t, r, 8, staleReadinessRead)
 	fake.mu.Lock()
 	fake.omitDirect = map[int]bool{7: true}
-	before7, before8 := fake.initialReads[7], fake.initialReads[8]
+	before7, before8, lists := fake.initialReads[7], fake.initialReads[8], fake.listReads
 	fake.mu.Unlock()
 	for pass := range 3 {
 		_, err := r.refreshGitHubReadiness(t.Context())
@@ -1879,9 +1882,24 @@ func TestReadinessDoesNotRereadAServedReviewPolicyPullBesideAMissingOne(t *testi
 			from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&reserved); err != nil || !reserved {
 			t.Fatalf("the first repair reserved no retry for the missing #7: %t, %v", reserved, err)
 		}
+		if _, err := r.pool.Exec(t.Context(), `insert into merge_window_event_gaps (repo, reason, recorded_at)
+			values ('acme/widgets', 'test gap', now())`); err != nil {
+			t.Fatal(err)
+		}
+		next, err := r.readOwedGitHubReadiness(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wait := next.Sub(r.clock.Now()); wait < 3*time.Minute {
+			t.Fatalf("a gap after the repair set the census %s ahead, want at least 3m: the retry of #7 and the next period of #8", wait)
+		}
 	}
-	if got7, got8 := readinessByNumberReads(fake, 7)-before7, readinessByNumberReads(fake, 8)-before8; got7 != 1 || got8 != 1 {
-		t.Fatalf("beside a pull GitHub left out, three repairs asked for #7 %d times and read #8 %d times, want each once", got7, got8)
+	fake.mu.Lock()
+	listed := fake.listReads - lists
+	fake.mu.Unlock()
+	if got7, got8 := readinessByNumberReads(fake, 7)-before7, readinessByNumberReads(fake, 8)-before8; got7 != 1 || got8 != 1 || listed != 0 {
+		t.Fatalf("beside a pull GitHub left out and a gap, three repairs and a census asked for #7 %d times, read #8 %d times "+
+			"and listed %d times, want each pull once and no listing", got7, got8, listed)
 	}
 }
 
