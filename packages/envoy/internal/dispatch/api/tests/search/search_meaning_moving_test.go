@@ -5,6 +5,7 @@ package search_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -81,6 +82,11 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	}
 	type answer struct{ body, degraded string }
 	const searchesAtOnce = 2
+	type searchInterval struct {
+		start   time.Time
+		elapsed time.Duration
+	}
+	readNumber := 0
 	read := func(login string, readsVault bool) []answer {
 		t.Helper()
 		next := make(chan int, len(forms))
@@ -89,11 +95,15 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 		}
 		close(next)
 		responses := make([]*httptest.ResponseRecorder, len(forms))
+		intervals := make([]searchInterval, len(forms))
+		readNumber++
 		var searching sync.WaitGroup
 		for range searchesAtOnce {
 			searching.Go(func() {
 				for index := range next {
+					started := time.Now()
 					responses[index] = apitest.DispatchRequest(t, f.Handler, http.MethodGet, forms[index].target, nil, login)
+					intervals[index] = searchInterval{start: started, elapsed: time.Since(started)}
 				}
 			})
 		}
@@ -108,7 +118,16 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 				Degraded string `json:"degraded"`
 			}](t, response)
 			answers[index] = answer{body, mark.Degraded}
-			shape := oneSearchRecord(t, f.Database, "id = $1::uuid", id).Shape
+			record := oneSearchRecord(t, f.Database, "id = $1::uuid", id)
+			shape := record.Shape
+			var steps strings.Builder
+			for _, step := range record.Steps {
+				fmt.Fprintf(&steps, " %s:%d", step.Name, step.US)
+			}
+			interval := intervals[index]
+			t.Logf("row1100 read=%d form=%d caller=%s target=%q record=%s shape=%s total_us=%d start_ns=%d elapsed_ns=%d steps:%s",
+				readNumber, index+1, login, form.target, record.ID, shape, record.TotalUS,
+				interval.start.UnixNano(), interval.elapsed.Nanoseconds(), steps.String())
 			if !readsVault && strings.HasSuffix(form.target, "&project=VAULT") {
 				if shape != searchkit.SearchShapeNoneForTest {
 					t.Fatalf("%s as %s, who may not read VAULT, ran as %q, want %q", form.target, login, shape, searchkit.SearchShapeNoneForTest)
