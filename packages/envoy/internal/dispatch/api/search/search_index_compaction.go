@@ -340,9 +340,9 @@ func (p *searchIndexCompaction) step(ctx context.Context, index string) (store.S
 // noteLargeJoin reads from the counts that old pages of a large join can wait in index: where the number of
 // segments of more than 64 MB at a level has changed since this process last counted, and, at its first count,
 // where such a segment stands. The number falls where eight of up to 512 MB become one of that size again, and one
-// more of that size comes from eight of up to 64 MB, which leave fewer pages. The pages wait until eight small segments stand again, and nothing else tells a process that starts meanwhile of
-// them. It also reads that a later step has joined new segments, which a step does only after it has given all
-// old pages back.
+// more of that size comes from eight of up to 64 MB, which leave fewer pages. The pages wait until eight small
+// segments stand again, and nothing else tells a process that starts meanwhile of them. It also reads that a later
+// step has joined new segments, which a step does only after it has given all old pages back.
 func (p *searchIndexCompaction) noteLargeJoin(index store.SearchIndexLevels) {
 	before := p.levels[index.Index]
 	p.levels[index.Index] = index.Levels
