@@ -8,11 +8,13 @@ export const DONE_WORDS = {
   left: "This item left Done.",
   handled: {
     answered: "Answered",
+    answeredAgain: "Answered again",
     approved: "Approved",
     changed: "Answer changed",
     changes: "Changes requested",
     dismissed: "Dismissed",
     replied: "Replied",
+    takenBack: "Answer taken back",
   },
   forYou: {
     answered: "answered through your token",

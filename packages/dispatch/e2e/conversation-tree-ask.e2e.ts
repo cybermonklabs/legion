@@ -85,6 +85,9 @@ async function seeded(page: Page, title: string, options: readonly string[]) {
   return { id, key };
 }
 
+const LONG_WORDS =
+  "A pause is five seconds of no typing, and the row saves then unless the person leaves the field first, which saves it at once.";
+
 // SLOW(>=2s): one page load and two presses on a question with no options.
 test("tree-ask-shaped: an answer worded as a question, on a question with no options, sends after the Inbox's choice", async ({
   page,
@@ -141,11 +144,41 @@ test("tree-ask-inbox: a digit picks an option, Reply and Decline work, and earli
   await question.locator("[data-ask-menu-button]").click();
   await expect(page.locator('[data-ask-menu] [data-ask-menu-item="decline"]')).toBeVisible();
   await expect(page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]')).toHaveCount(0);
+  await expect(
+    page.locator('[data-ask-menu] [data-ask-menu-item="reply"]'),
+    "Reply stands as a button beside Answer, not in the menu"
+  ).toHaveCount(0);
   await page.keyboard.press("Escape");
 
+  const field = question.locator("[data-ask-answer]");
+  const reply = question.locator("[data-ask-reply]");
+  const answer = question.locator("[data-ask-action]");
+  const screen = page.viewportSize();
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ height: 900, width });
+    await field.fill(LONG_WORDS);
+    for (const [name, button] of [
+      ["Reply", reply],
+      ["Answer", answer],
+    ] as const) {
+      await expect(button, `${name} is drawn beside the field at ${width} px`).toBeVisible();
+      await button.click({ trial: true });
+      const [fieldBox, buttonBox] = [await field.boundingBox(), await button.boundingBox()];
+      if (fieldBox === null || buttonBox === null) throw new Error(`no box at ${width} px`);
+      expect(
+        fieldBox.x + fieldBox.width <= buttonBox.x + 0.5 ||
+          buttonBox.x + buttonBox.width <= fieldBox.x + 0.5 ||
+          fieldBox.y + fieldBox.height <= buttonBox.y + 0.5 ||
+          buttonBox.y + buttonBox.height <= fieldBox.y + 0.5,
+        `the field runs under ${name} at ${width} px: ${JSON.stringify({ buttonBox, fieldBox })}`
+      ).toBe(true);
+    }
+  }
+  if (screen !== null) await page.setViewportSize(screen);
+
   const words = "Does a pause mean five seconds?";
-  await question.locator("[data-ask-answer]").fill(words);
-  await question.locator("[data-ask-reply]").click();
+  await field.fill(words);
+  await reply.click();
   await expect.poll(() => replies(id)).toContain(words);
   await expect(replyRow(words), "the person's reply stands in its own row").toHaveCount(1);
   await expect(page.getByText(words), "the person's reply is drawn once").toHaveCount(1);

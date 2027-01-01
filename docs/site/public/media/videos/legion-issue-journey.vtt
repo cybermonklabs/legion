@@ -1,43 +1,43 @@
 WEBVTT
 
-00:00:00.300 --> 00:00:02.112
+00:00:00.300 --> 00:00:02.192
 Legion took this issue to done:
 
-00:00:03.142 --> 00:00:05.661
+00:00:03.161 --> 00:00:05.391
 its architect accepted the change,
 
-00:00:05.777 --> 00:00:07.332
-and the merge closed it.
+00:00:05.777 --> 00:00:08.354
+and it closed when its checks passed.
 
-00:00:07.940 --> 00:00:09.668
+00:00:12.100 --> 00:00:13.601
 To hand Legion an issue,
 
-00:00:09.782 --> 00:00:10.877
+00:00:13.931 --> 00:00:15.041
 add the legion label
 
-00:00:12.295 --> 00:00:14.190
+00:00:16.410 --> 00:00:18.063
 and set it to Todo.
 
-00:00:14.327 --> 00:00:16.505
+00:00:18.588 --> 00:00:20.930
 Legion admits it and claims it.
 
-00:00:17.260 --> 00:00:20.178
+00:00:23.500 --> 00:00:26.354
 The architect's questions come to your Inbox.
 
-00:00:20.481 --> 00:00:21.189
+00:00:26.382 --> 00:00:27.066
 Pick an answer,
 
-00:00:21.784 --> 00:00:23.606
+00:00:27.866 --> 00:00:29.543
 and once every one is answered,
 
-00:00:23.709 --> 00:00:26.413
+00:00:29.854 --> 00:00:32.460
 it asks you to approve the spec.
 
-00:00:26.552 --> 00:00:27.191
+00:00:32.659 --> 00:00:33.249
 Approve it,
 
-00:00:27.672 --> 00:00:28.429
+00:00:33.880 --> 00:00:34.545
 and it's clear.
 
-00:00:30.099 --> 00:00:33.989
-The status follows each phase, with no click from you.
+00:00:39.800 --> 00:00:43.436
+It closes when its checks pass, with no click from you.

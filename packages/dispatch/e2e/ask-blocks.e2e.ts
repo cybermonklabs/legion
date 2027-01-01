@@ -196,7 +196,7 @@ test("a reader replies from a decision block: the reply threads under the block,
   }
 });
 
-test("a decision block that takes several answers keeps the box for the reader's own words while Other is ticked, with no control that hides it, and answers with the option and the words", async ({
+test("a decision block that takes several answers keeps the box for the reader's own words while Other is ticked and after it is unticked, with no control that hides it, and answers with the option and the words", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -239,7 +239,9 @@ test("a decision block that takes several answers keeps the box for the reader's
 
     await other.uncheck();
     await expect(other).not.toBeChecked();
-    await expect(box).toHaveValue("");
+    await expect(box, "unticking Other keeps the reader's words").toHaveValue(
+      "And the release notes."
+    );
     await expect(disclosure).toHaveCount(0);
 
     await other.check();

@@ -166,7 +166,7 @@ export function useAskCardKeys(
       id: "send",
       inEditable: true,
       keys: "$mod+Enter",
-      label: "Send the words as a reply, or save a changed answer",
+      label: "Send the words as a reply, save a changed answer, or send a request for changes",
       palette: false,
       run: () => actions()?.send(),
       when: () => actions() !== undefined && sendsFromFocus(card(), document.activeElement),

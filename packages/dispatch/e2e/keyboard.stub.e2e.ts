@@ -251,9 +251,10 @@ boardTest(
       "Writing",
     ]);
     const writing = dialog.getByRole("region", { exact: true, name: "Writing" });
-    await expect(writing.getByRole("listitem")).toHaveCount(16);
+    await expect(writing.getByRole("listitem")).toHaveCount(17);
     await expect(writing.locator("kbd")).toHaveText([
       "Ctrl+Enter",
+      "Ctrl+Shift+Enter",
       "Enter",
       "Enter",
       "Shift+Enter",
@@ -274,7 +275,7 @@ boardTest(
       "Control+M",
       "Shift+Tab",
     ]);
-    await expect(writing.locator('li[data-enabled="true"]')).toHaveCount(16);
+    await expect(writing.locator('li[data-enabled="true"]')).toHaveCount(17);
     for (const [label, keys] of [
       [
         "With the cursor inside a saved date in an editable document, reopen the date picker",

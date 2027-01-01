@@ -163,11 +163,13 @@ export function SplitButton({
         <>
           {/* biome-ignore lint/plugin/native-control: main's action half of the split control, now drawn only when there is an action; the design Button takes no className, so it cannot draw this half unchanged */}
           <button
+            aria-busy={isBusy || (actionHeld && !isRefused) ? true : undefined}
             aria-describedby={actionReasonId}
             aria-disabled={cannotPress ? true : undefined}
             // biome-ignore lint/plugin/literal-style: main's page look of this half, kept as is, with its size from SIZES; the card look is the shared dsControlBox
             className={`${look === "card" ? `${dsControlBox} rounded-r-none` : `${SIZES[size].action} rounded-l-[7px]`} font-semibold ${actionLook}`}
             data-ask-action=""
+            data-busy={isBusy ? "" : undefined}
             onClick={(event) => {
               close();
               if (isBusy) {

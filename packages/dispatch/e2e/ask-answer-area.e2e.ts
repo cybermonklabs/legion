@@ -991,6 +991,11 @@ async function sendFromOwnBox(
       { message: `${where}: the check sees Ctrl+Enter send the opened decision's words as a reply` }
     )
     .toEqual({ last: words, state: "open" });
+  await expect(box, `${where}: the reply that landed empties the box`).toHaveValue("");
+  await expect(
+    box.locator("xpath=ancestor::*[@data-ask-card][1]").locator("[data-ask-action]"),
+    `${where}: Answer, held busy in the second after the reply lands, takes a press again`
+  ).not.toHaveAttribute("aria-busy");
   await box.focus();
   await page.keyboard.press("ControlOrMeta+Shift+Enter");
   await expect

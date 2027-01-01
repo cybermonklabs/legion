@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { act, type RenderResult, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -15,9 +15,10 @@ import type { Ask, AskAnswer, AskRead, CreateCommentInput } from "../../api/type
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { ReadHoldContext } from "../writes/read-hold";
 import { writesOf } from "../writes/write-store";
 import { AskCard } from "./AskCard";
-import { answerDraft } from "./answer-drafts";
+import { answerDraft, answerDraftsSignedIn, reloadAnswerDrafts } from "./answer-drafts";
 import {
   answeredAsk,
   firstAnswer,
@@ -292,6 +293,71 @@ test("a question closed after a take-back keeps the not-sent notice for words ch
   });
 });
 
+test("words typed by hand that match an answer taken back earlier keep the not-sent notice when the question closes", async () => {
+  const user = userEvent.setup();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  const earlier = thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }]);
+  const reads = spyOn(api, "getAsk").mockResolvedValue(earlier);
+  const { queryClient, view } = renderCard(<AskCard ask={reopened} initialThread={earlier} />);
+  try {
+    const box = await view.findByRole("textbox", { name: "Reply or answer" });
+    expect(box).toHaveValue("");
+    await user.click(box);
+    await user.keyboard(firstAnswer.text ?? "");
+    reads.mockResolvedValue(resolvedAfterTakeBack());
+    act(() => {
+      queryClient.setQueryData<AskRead>(["ask-thread", reopened.id], resolvedAfterTakeBack());
+    });
+    await waitFor(() =>
+      expect(view.getByTestId("ask-resolution-badge").textContent).toBe("Retracted")
+    );
+    expect(view.getByTestId("ask-unsent-answer")).toHaveTextContent("First note");
+    expect(answerDraft("ask-1")).toBe("First note");
+  } finally {
+    view.unmount();
+    reads.mockRestore();
+  }
+});
+
+test("the words a take-back put back stay known as its words over a reload, so a close drops them without a not-sent notice", async () => {
+  answerDraftsSignedIn("alice");
+  const user = userEvent.setup();
+  const before = answeredAsk();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  const takenBack = thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }]);
+  answerAskStates().mockResolvedValue(askWritten(reopened));
+  const reads = spyOn(api, "getAsk").mockResolvedValue(takenBack);
+  const first = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
+  try {
+    await user.click(await first.view.findByRole("button", { name: "Take back answer" }));
+    const box = await first.view.findByRole("textbox", { name: "Reply or answer" });
+    await waitFor(() => expect(box).toHaveValue("First note"));
+  } finally {
+    first.view.unmount();
+  }
+
+  reloadAnswerDrafts();
+  answerDraftsSignedIn("alice");
+  expect(answerDraft("ask-1")).toBe("First note");
+  const again = renderCard(<AskCard ask={reopened} initialThread={takenBack} />);
+  try {
+    const box = await again.view.findByRole("textbox", { name: "Reply or answer" });
+    expect(box).toHaveValue("First note");
+    reads.mockResolvedValue(resolvedAfterTakeBack());
+    act(() => {
+      again.queryClient.setQueryData<AskRead>(["ask-thread", before.id], resolvedAfterTakeBack());
+    });
+    await waitFor(() =>
+      expect(again.view.getByTestId("ask-resolution-badge").textContent).toBe("Retracted")
+    );
+    expect(again.view.queryByTestId("ask-unsent-answer")).not.toBeInTheDocument();
+    await waitFor(() => expect(answerDraft("ask-1")).toBe(""));
+  } finally {
+    again.view.unmount();
+    reads.mockRestore();
+  }
+});
+
 test("Take back answer is offered only to the person who gave a non-approval answer", async () => {
   const theirs = answeredAsk({ answer: { ...firstAnswer, user: "bob" } });
   const bob = renderCard(<AskCard ask={theirs} initialThread={thread(theirs)} />);
@@ -538,6 +604,37 @@ test("a repeat press while taking back an answer sends one request", async () =>
   }
 });
 
+test("a take-back pressed while the card's read is held says why and sends nothing, and a press once the read lands takes the answer back", async () => {
+  const before = answeredAsk();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  const states = answerAskStates().mockResolvedValue(askWritten(reopened));
+  const reads = spyOn(api, "getAsk").mockResolvedValue(
+    thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }])
+  );
+  const hold = { press: mock(() => {}), pressed: false };
+  const card = (held: boolean) => (
+    <ReadHoldContext value={held ? hold : undefined}>
+      <AskCard ask={before} initialThread={thread(before)} />
+    </ReadHoldContext>
+  );
+  const { rerender, view } = renderCard(card(true));
+  try {
+    const held = await view.findByRole("button", { name: "Take back answer" });
+    act(() => held.click());
+    expect(hold.press, "the held read says why the press waits").toHaveBeenCalledTimes(1);
+    expect(states).not.toHaveBeenCalled();
+
+    rerender(card(false));
+    const free = await view.findByRole("button", { name: "Take back answer" });
+    act(() => free.click());
+    await waitFor(() => expect(states).toHaveBeenCalledTimes(1));
+    await view.findByRole("radio", { name: "Ship" });
+  } finally {
+    view.unmount();
+    reads.mockRestore();
+  }
+});
+
 test("a take-back sent before a reload stays in Pending changes, and its Retry sends it again under its key and opens the question", async () => {
   const before = answeredAsk();
   const reopened = answeredAsk({ answer: null, state: "open" });
@@ -587,6 +684,10 @@ test("a take-back sent before a reload stays in Pending changes, and its Retry s
     expect(states.mock.calls[1]?.[2].key).toBe(key);
     expect(await again.view.findByRole("radio", { name: "Ship" })).not.toBeChecked();
     expect(again.view.getByTestId("ask-answer-history")).toHaveTextContent("Answer taken back");
+    expect(
+      again.view.getByRole("textbox", { name: "Reply or answer" }),
+      "the retried take-back opens the question with the answer's words, as a take-back does"
+    ).toHaveValue(firstAnswer.text);
   } finally {
     again.view.unmount();
     writes.clear();

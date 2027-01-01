@@ -12,6 +12,7 @@ export function focusFirstOption(scope: ParentNode | null): boolean {
 }
 
 export function ClearSelection({
+  beside = false,
   held,
   marks,
   onClear,
@@ -19,6 +20,7 @@ export function ClearSelection({
   picked,
   replied,
 }: {
+  readonly beside?: boolean;
   readonly held: boolean;
   readonly marks: TextMarks | undefined;
   readonly onClear: () => void;
@@ -41,7 +43,10 @@ export function ClearSelection({
   return (
     <>
       {picked ? (
-        <div data-ask-clear-selection="">
+        <div
+          className={beside ? "absolute right-0 bottom-0" : undefined}
+          data-ask-clear-selection=""
+        >
           <PaletteScope name={palette === "page" ? "page" : null}>
             <Button onClick={clear} pending={held} variant="link" {...marks?.pageChrome}>
               {ASK_FORM_WORDS.clear_selection}

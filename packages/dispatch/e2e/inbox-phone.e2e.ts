@@ -669,6 +669,80 @@ test("on a phone a question withdrawn while the reader answers it keeps its plac
   }
 });
 
+const FOOT_CONTROLS = [
+  "[data-ask-reaches]",
+  "[data-ask-reply]",
+  "[data-ask-action]",
+  "[data-ask-menu-button]",
+] as const;
+
+// SLOW(>=2s): two questions and a thread seeded, then one question opened at a phone width.
+for (const { declineInFoot, width } of [
+  { declineInFoot: false, width: 320 },
+  { declineInFoot: true, width: 360 },
+]) {
+  test(`on a ${width} px phone an open question's foot holds Reaches, ${declineInFoot ? "Decline, " : ""}Reply and Answer on one line, so the foot takes no second row of the screen${declineInFoot ? "" : ", and Decline stays in More actions"}`, async ({
+    browser,
+  }) => {
+    const seed = await seedPhoneInbox();
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await openPhoneInbox(alice);
+      await page.setViewportSize({ height: 640, width });
+      await selectRow(page, seed.shortId);
+      const foot = readingView(page).locator(
+        `[data-ask-card="${seed.shortId}"] [data-held-foot] [data-ask-box-controls]`
+      );
+      const controls = declineInFoot ? [...FOOT_CONTROLS, "[data-ask-decline]"] : FOOT_CONTROLS;
+      for (const control of controls) {
+        await expect(foot.locator(control), `the foot draws ${control}`).toBeVisible();
+      }
+      if (!declineInFoot) {
+        await expect(
+          foot.locator("[data-ask-decline]"),
+          "the narrowest foot leaves Decline to More actions"
+        ).toBeHidden();
+      }
+      const boxes = await foot.evaluate((row, drawn) => {
+        const place = (element: Element) => {
+          const box = element.getBoundingClientRect();
+          return {
+            bottom: Math.round(box.bottom),
+            left: Math.round(box.left),
+            top: Math.round(box.top),
+            width: Math.round(box.width),
+          };
+        };
+        return {
+          controls: drawn.map((control) => {
+            const element = row.querySelector(control);
+            return {
+              control,
+              ...(element === null ? { bottom: 0, left: 0, top: 0, width: 0 } : place(element)),
+            };
+          }),
+          row: place(row),
+        };
+      }, controls);
+      const lowestTop = Math.max(...boxes.controls.map(({ top }) => top));
+      const highestBottom = Math.min(...boxes.controls.map(({ bottom }) => bottom));
+      expect(
+        lowestTop < highestBottom,
+        `at ${width} px the foot's controls share no line: ${JSON.stringify(boxes)}`
+      ).toBe(true);
+      if (!declineInFoot) {
+        await foot.locator("[data-ask-menu-button]").click();
+        await expect(
+          page.locator('[data-ask-menu] [data-ask-menu-item="decline"]'),
+          "More actions holds Decline"
+        ).toBeVisible();
+      }
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
 const SHORT_PHONE_SCREEN = { height: 180, width: 320 };
 
 // SLOW(>=2s): two questions and a thread seeded, one item opened with More at a short phone's

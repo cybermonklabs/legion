@@ -59,7 +59,7 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     id: "send",
     keys: ["$mod+Enter"],
     label:
-      "Send. In an ask's answer box, post the words as a reply with no answer; in the Change answer form, save the answer. In an ask's option label, add the next option, and in its option description, nothing",
+      "Send. In an ask's answer box, post the words as a reply with no answer; in the Change answer form, save the answer; in the Inbox's Request changes form, send the request for changes. In an ask's option label, add the next option, and in its option description, nothing",
   },
   {
     enabled: true,

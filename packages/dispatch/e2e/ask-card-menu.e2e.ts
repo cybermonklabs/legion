@@ -444,7 +444,7 @@ const CARD_KEYS = [
   "Decline to answer",
   "Define selected words",
   "Show or hide the original wording",
-  "Send the words as a reply, or save a changed answer",
+  "Send the words as a reply, save a changed answer, or send a request for changes",
   "Send the answer",
   "Close a definition",
 ];

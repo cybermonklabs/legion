@@ -642,7 +642,7 @@ export function AskBody({
     const replyControl = (look: "card-secondary" | "secondary" | "secondary-small") => (
       <RefusableButton
         busy={askReplyOut ? ASK_FORM_WORDS.sending : uploading ? ASK_FORM_WORDS.reply : undefined}
-        held={refusing}
+        held={refusing || submitGuard.holds("ask reply")}
         look={look}
         onPress={() => sendClarification()}
         onRefusedPress={refusedPress.reply}
@@ -673,7 +673,7 @@ export function AskBody({
                 ? ASK_FORM_WORDS.answer_anyway
                 : undefined
           }
-          held={refusing}
+          held={refusing || submitGuard.holds("answer")}
           look={outline ? "secondary-small" : "secondary"}
           onPress={() => sendAnswer(words.read(), answerPress.take())}
           onRefusedPress={refusedPress.anyway}
@@ -743,11 +743,7 @@ export function AskBody({
       </div>
     ) : framed ? (
       <div
-        className={
-          approvalFoot === undefined
-            ? "flex flex-wrap items-center gap-x-2 gap-y-3"
-            : "@container/ask-foot flex flex-wrap items-center gap-x-2 gap-y-3"
-        }
+        className="@container/ask-foot flex flex-wrap items-center gap-x-2 gap-y-3"
         data-ask-box-controls=""
       >
         <AskReaches ask={displayedAsk} thread={threadQuery.data} />
@@ -755,7 +751,7 @@ export function AskBody({
           // biome-ignore lint/plugin/native-control: Decline carries an icon below 768 px and its word above it; the design Button takes no className and only a string child, so it cannot draw this control unchanged
           <button
             aria-label={ASK_MENU_WORDS.decline}
-            className={`${dsGhostControl} ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+            className={`${dsGhostControl} @max-[20rem]/ask-foot:hidden ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
             data-ask-decline=""
             onClick={menu.openDecline}
             title={tooltips ? ASK_MENU_WORDS.decline : undefined}
@@ -797,7 +793,7 @@ export function AskBody({
                       ? ASK_APPROVAL_WORDS.send_changes
                       : undefined
                 }
-                held={refusing}
+                held={refusing || submitGuard.holds("answer")}
                 look="card"
                 onRefusedPress={refusedPress.answer}
                 refusal={answerRefusal}
@@ -819,7 +815,7 @@ export function AskBody({
                       ? ASK_APPROVAL_WORDS.reply
                       : undefined
                 }
-                held={refusing}
+                held={refusing || submitGuard.holds("ask reply")}
                 look="card-secondary"
                 onPress={() => sendClarification()}
                 onRefusedPress={refusedPress.reply}
@@ -831,7 +827,7 @@ export function AskBody({
               </RefusableButton>
               <AskMenuButton look="card" menu={menu} menuOnly />
               {approvalFoot({
-                held: askReplyOut || uploading,
+                held: askReplyOut || uploading || submitGuard.holds("approve"),
                 note: words.read,
                 onRefusedPress: refusedPress.approve,
                 refusal: approveRefusal,
@@ -1056,7 +1052,7 @@ export function AskBody({
     (displayedAsk.options ?? []).length === 0 ? null : (
       <fieldset
         aria-disabled={refusing || undefined}
-        className={outline ? "min-w-0" : "min-w-0 space-y-2"}
+        className={outline ? "relative min-w-0" : "min-w-0 space-y-2"}
         {...(inInbox ? ARM_ON_PRESS : undefined)}
         {...marks?.authorText}
       >
@@ -1108,6 +1104,7 @@ export function AskBody({
         )}
         {displayedAsk.multiple || changing ? null : (
           <ClearSelection
+            beside={outline}
             held={refusing}
             marks={marks}
             onClear={clearChoice}

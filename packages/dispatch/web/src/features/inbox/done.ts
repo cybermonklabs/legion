@@ -56,16 +56,17 @@ export function handledWord(answered: AnsweredAsk): string {
     return words.dismissed;
   }
   if (newest.kind === "reply") return words.replied;
+  if (newest.withdrawn_at !== undefined) return words.takenBack;
   if (newest.ask_kind === "approval") {
     return (newest.answer?.selected ?? []).includes(REQUEST_CHANGES)
       ? words.changes
       : words.approved;
   }
+  const earlier = answered.entries.slice(1).find((entry) => entry.kind === "answer");
+  if (earlier?.withdrawn_at !== undefined) return words.answeredAgain;
   const changedHere =
     answered.keptAt !== undefined && compareTimestamps(newest.at, answered.keptAt) > 0;
-  return changedHere || answered.entries.slice(1).some((earlier) => earlier.kind === "answer")
-    ? words.changed
-    : words.answered;
+  return changedHere || earlier !== undefined ? words.changed : words.answered;
 }
 
 export function unchangeableReason(entry: MyAnswerRow): string | undefined {
