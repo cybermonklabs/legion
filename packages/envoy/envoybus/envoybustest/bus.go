@@ -317,10 +317,6 @@ func IsCASConflict(err error) bool {
 	return bus.IsCASConflict(err)
 }
 
-func WithConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
-	return bus.WithConnectedVersion(read)
-}
-
 func WithCredential(option nats.Option, keeper natscred.Keeper) bus.DialOption {
 	return bus.WithCredential(option, keeper)
 }

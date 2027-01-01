@@ -196,6 +196,7 @@ export function CreateIssueDialog({
       ) : null}
       {projects.isError ? (
         <QueryError
+              error={projects.error}
           message="Could not load projects."
           onRetry={() => projects.refetch()}
           retrying={projects.isFetching}

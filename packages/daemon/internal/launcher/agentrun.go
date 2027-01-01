@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -245,6 +246,9 @@ const volumeCommandBound = 30 * time.Second
 // caches, and the links to the gh extensions of the image, so a link that a role left on the volume leads
 // only where a role can write.
 func (h *agentHost) prepareVolume(ctx context.Context, env []string) error {
+	if h.m.inPane() {
+		return nil
+	}
 	argv := podsafety.VolumeCommand(env, cmp.Or(h.m.cfg.ghExtensions, podsafety.GhExtensionsDir))
 	if argv == nil {
 		return nil
@@ -347,33 +351,6 @@ func (d *agentDaemon) session() string {
 	return d.active.agentRun.Session
 }
 
-// StartTask asks the daemon whether the agent may start its task.
-func (d *agentDaemon) StartTask(ctx context.Context) (agentrun.StartAnswer, error) {
-	frame := shimwire.LauncherStartTask{ID: randomID(), Generation: d.generation, Session: d.session()}
-	answer, err := d.m.agentCall(ctx, frame.ID, frame)
-	if err != nil {
-		return agentrun.StartAnswer{}, err
-	}
-	said, ok := answer.(shimwire.LauncherStartTaskAnswer)
-	if !ok {
-		return agentrun.StartAnswer{}, fmt.Errorf("the daemon answered %T, want a launcher_start_task_answer", answer)
-	}
-	if err := said.Validate(); err != nil {
-		return agentrun.StartAnswer{}, err
-	}
-	switch said.State {
-	case shimwire.StartTaskMayStart:
-		return agentrun.StartAnswer{Launch: journal.Launch{
-			Issue: said.Launch.Issue, Task: said.Launch.Task, Attempt: said.Launch.Attempt,
-			Number: said.Launch.Launch, BindingID: said.Launch.BindingID,
-		}}, nil
-	case shimwire.StartTaskWait:
-		return agentrun.StartAnswer{Wait: said.Reason}, nil
-	default:
-		return agentrun.StartAnswer{}, nil
-	}
-}
-
 // TurnEnded tells the daemon the end of a turn, and returns when the daemon has saved it.
 func (d *agentDaemon) TurnEnded(ctx context.Context, end journal.End) error {
 	frame, err := turnEndedFrame(end)
@@ -414,15 +391,20 @@ func generationOfRun(run string) (uint64, error) {
 	return generation, nil
 }
 
+func taskLaunchOf(launch journal.Launch) claim.TaskLaunch {
+	return claim.TaskLaunch{Issue: launch.Issue, Task: launch.Task, Attempt: launch.Attempt, Launch: launch.Number}
+}
+
 func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 	line := shimwire.LauncherTurnEnd{
 		Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At,
 		Saved: end.Saved, Model: end.Model, CostUSD: end.CostUSD, Compaction: end.Compaction,
 	}
-	if end.Launch != (journal.Launch{}) {
-		line.Launch = &shimwire.LauncherTaskLaunch{BindingID: end.Launch.BindingID}
-		line.Launch.Issue, line.Launch.Task = end.Launch.Issue, end.Launch.Task
-		line.Launch.Attempt, line.Launch.Launch = end.Launch.Attempt, end.Launch.Number
+	for _, launch := range end.Launches {
+		line.Launches = append(line.Launches, shimwire.LauncherTaskLaunch{TaskLaunch: taskLaunchOf(launch), BindingID: launch.BindingID})
+	}
+	if end.Silent != nil {
+		line.Silent = new(taskLaunchOf(*end.Silent))
 	}
 	if end.Reason == launcherwire.EndReasonFailed {
 		line.Error = &shimwire.LauncherTurnError{
@@ -451,7 +433,7 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 		d.active.agentRun = nil
 	} else {
 		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn,
-			WantsTask: state.WantsTask, EndsUnsent: state.EndsUnsent, Compacting: state.Compacting, Unsaved: d.active.unsaved}
+			EndsUnsent: state.EndsUnsent, Compacting: state.Compacting, Unsaved: d.active.unsaved}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true
@@ -555,8 +537,6 @@ func (m *manager) agentAnswer(calls *agentCalls, id string, frame shimwire.Frame
 func (m *manager) agentAnswerFrame(calls *agentCalls) func(shimwire.Frame) bool {
 	return func(frame shimwire.Frame) bool {
 		switch answer := frame.(type) {
-		case shimwire.LauncherStartTaskAnswer:
-			m.agentAnswer(calls, answer.ID, answer)
 		case shimwire.LauncherTurnEndedAnswer:
 			m.agentAnswer(calls, answer.ID, answer)
 		default:
