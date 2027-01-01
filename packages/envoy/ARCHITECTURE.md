@@ -4285,6 +4285,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Each release reads only outcomes with its own fields, and an outcome that another release wrote is unreadable to it.
   A repeat of such a send hears that nobody can say, and the copy cannot end until the outcome is 72 hours old.
   A read passes over that copy, since nobody can say how it ended, and hands out the other messages of the role.
+  A read passes over a copy whose outcome the store keeps and cannot read in the same way: three spoiled values, or a block that the stream's leader cannot open.
   So all replicas of the role service run releases with the same fields of the outcome.
   A move to a release that changes them, or back over such a release, takes that stall for each message whose outcome is still kept.
 
