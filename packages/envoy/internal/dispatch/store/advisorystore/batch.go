@@ -68,7 +68,9 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 		case fn != nil && !a.sent.failing():
 			r := &takeResults{BatchResults: results, item: item}
 			err = fn(r)
-			a.sent.closeOpened(err, r.rows)
+			if r.rows != nil {
+				r.rows.Close()
+			}
 		case t.statement.Mode == Tried && !t.owners:
 			_, err = item.try(results)
 		default:
@@ -389,11 +391,7 @@ func (r *takeResults) Query() (pgx.Rows, error) {
 }
 
 func (r *takeResults) QueryRow() pgx.Row {
-	if r.read {
-		return r.BatchResults.QueryRow()
-	}
-	r.read = true
-	rows, _ := r.item.ownRows(r.BatchResults)
+	rows, _ := r.Query()
 	return takeRow{rows}
 }
 
