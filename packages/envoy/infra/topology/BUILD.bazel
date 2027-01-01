@@ -18,6 +18,7 @@ go_library(
         "acquisition_wait.go",
         "command.go",
         "list.go",
+        "pod.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/topology",
     visibility = ["//visibility:public"],
@@ -39,6 +40,7 @@ go_test(
     name = "topology_test",
     size = "small",  # keep
     srcs = [
+        "accounts_test.go",
         "acquisition_blocked_linux_test.go",
         "acquisition_callback_completion_test.go",
         "acquisition_dialer_test.go",
@@ -200,12 +202,28 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
+            "TestTopologyApplyLeavesANewStoreUnmadeOnAHubWithoutAccounts",
             "TestTopologyApplyPrintsEachChange",
             "TestTopologyListPrintsTheTableAsJSON",
         ]),
     ],
     shared = True,
     tags = ["manual"],
+)
+
+# keep
+go_control_run_test(
+    name = "control_fanout_made_in_shared_account",
+    size = "small",
+    timeout = "short",
+    env = _CALLOUTD_ENV,
+    filter = "TestTopologyApplyLeavesANewStoreUnmadeOnAHubWithoutAccounts",
+    library = "//packages/envoy/topology",
+    message = "the lines of topology apply",
+    patch = "faults/fanout-made-in-shared-account.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":topology_control_test",
 )
 
 # keep
@@ -246,6 +264,7 @@ control_run_inventory_test(
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/infra/topology/faults/"],
     runs = [
+        ":control_fanout_made_in_shared_account",
         ":control_list_without_log_readers",
         ":control_readers_wait_for_a_refused_setting",
     ],
