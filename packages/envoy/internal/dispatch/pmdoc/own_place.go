@@ -1071,8 +1071,15 @@ func (f *QuoteFinder) wordEnds(position, step int) bool {
 	if step > 0 {
 		last, signs = last-1, closingSigns
 	}
-	for at := last; 0 <= at && at < len(units) && !unicode.IsSpace(rune(units[at])); at += step {
-		if at != last && !unicode.In(rune(units[at]), signs...) {
+	for at := last; 0 <= at && at < len(units); at += step {
+		sign := rune(units[at])
+		if next := at + step; at != last && utf16.IsSurrogate(sign) && 0 <= next && next < len(units) {
+			sign, at = utf16.Decode(units[min(at, next) : max(at, next)+1])[0], next
+		}
+		if unicode.IsSpace(sign) {
+			return true
+		}
+		if at != last && !unicode.In(sign, signs...) {
 			return false
 		}
 	}
