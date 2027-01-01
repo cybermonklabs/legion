@@ -114,15 +114,24 @@ Make the trigger or the column in one file and fill in a later one, so that the 
 
 A migration that goes on although something is wrong raises a `WARNING`: the runner logs its text at WARNING under the name of the file (`pgmigrate.LogWarning`), so the text holds no words of a row.
 
+**Time the commit at 100, 1,000 and 10,000 rows in one transaction before you choose a deferred `for each row` trigger.**
+PostgreSQL runs it once for each row, also when its first run does the work of the whole transaction.
+Where each later run still reads past the rows that the first one deleted, the time of the commit grows faster than the number of rows.
+
 **A rollback run by hand is one transaction.**
 Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, and again where it ends on the lock timeout.
 One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction` and with `lock_timeout=0`, since its waits hold back no read or write.
 Run `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` from `packages/envoy` to find these rollback files.
+Read the header of the file before you run it: it can name the only case in which you may run the file or its command.
+Where the header gives a command for your case, such as one without `--single-transaction`, run that one, and keep the timeouts that the lines above give unless the header or the file sets its own: a wait for a lock with no limit can hold back every later read and write of the table.
+The header also decides whether the migration's own row in `schema_migrations` stays: where it says so, as that of `20261230080000_search_items_unwritten.down.sql` does, leave the row.
+Where the header says nothing about the row and the file does not delete it, delete it too: while the row stays, the next deploy skips the migration.
 A rollback that runs the down file of `20270101053000` must also delete its own `schema_migrations` row, or the next deploy skips that migration and the columns stay gone.
 Before a build whose readers of the event log wait for a notification serves again, run the down files of `20270101082501` and `20270101082500`, in this order: their headers say which builds those are, and how to run the files.
 A rollback that runs the down file of `20261221080933`, `20261222230009`, `20261223070000` or `20261223070001` must also delete the `schema_migrations` row of `20261228233500`: that migration grants the columns that the file drops, each of its grants can be repeated, and while its row stays the next deploy makes the columns unreadable to the role.
 A down file that drops a table also deletes the `schema_migrations` row of each later grant migration that names the table: the grants of such a migration can be repeated, and while its row stays, the next deploy makes the table unreadable to the role.
 It deletes the row of a later migration that revokes one of the table's columns too: while that row stays, the next deploy makes the column readable to the role.
+Where the migration's own row goes and a file that drops a table or a column leaves the row of such a later migration, delete that row by hand: run `grep -lw '<table>' internal/dispatch/store/migrations/*_dispatch_reader_*.up.sql` from `packages/envoy` to find these migrations.
 Delete no row of a version that the newest baseline names: the next start then refuses the database.
 The `issues.search` rollback, `20261231101500_issues_search_spec_trigger_off.down.sql`, commits inside its `DO` block, which PostgreSQL refuses inside a transaction: run it with the command its header gives, without `--single-transaction`.
 A run of it that stops keeps what it committed and leaves its version row, so run it again until that row is gone.
@@ -201,6 +210,15 @@ Code that relies on the index, such as an `on conflict` whose target is its key,
 A migration does not rely on a marked unique build either, since a migration of any later release can run before the build ends, and PostgreSQL 18 takes no INVALID unique index as a foreign key's target or a conflict's arbiter.
 So three statements run in a task of the store once the catalog reads the index valid: a foreign key whose referenced key a marked build's unique index covers, a constraint `using index` it, and an `insert … on conflict` whose conflict target that index covers, through a view of its table included, which fails with SQLSTATE 42P10 while the index is not valid.
 `TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` fails on such a migration ([Background index builds](background-index-builds.md), "A later migration leaves a marked build's index alone"), so this rule covers only a function body, or a branch of a `do` body, that no migration runs on an empty database.
+
+**The release that reads a new attribute of a node in `graph_nodes` or `priority_nodes` ships before anything writes it.**
+A read into a Go struct refuses a node that holds a name the struct does not have (`TestReadNodeRefusesAnUnknownAttribute`), except in a block schema newer than the server's own, and servers of the earlier release still run while a migration applies.
+A new supertag in `graph_nodes` also needs one struct that declares it (`TestEverySupertagHasATypedStruct`) and a `supertag` node: without that node `graphstore.Write` and `QueueNodes` refuse its nodes (`ErrSupertagNotHeld`), and `WriteArms` does not.
+
+**A CHECK constraint is held to its Go code only where a test names it.**
+`storetest.HoldCheckRows` inserts rows under the constraint of a migrated database, and fails where PostgreSQL does not answer as the Go code does, or as the exception that the row states.
+It sees only the values in its rows, so a migration that changes a list adds each changed value to the rows of `TestTheCheckRowsAgreeWithTheirGoCode`, or of the test beside the Go code, in the pull request that changes that code.
+No test looks for a constraint that has no such rows.
 
 ## Background index builds
 
@@ -319,6 +337,11 @@ The head of the file gives the form of a line, and `TestEveryTableStatesWhatItHo
 The test compares words, so only a reader can see that two sentences mean one thing.
 A dropped table also leaves `RowSecurityClasses`.
 If the tests of the migrations that are made from that list then find a difference, move its entry to `droppedTables` (`row_security_migrations.go`), because those migrations never change.
+
+**Before you add a table that keeps a list's answer, write down each input of the list's access rule.**
+Where a row of the table lacks one, such as the session that received a message, the table can answer only while `access.SeesEveryRow` holds.
+That is false for almost every reader as soon as one project is private, also for that project's members.
+So keep the read from the sources for them, with its tests and its time limits.
 
 **A migration drops a table that the key fill walks only while no row of `key_fills` has a `started_at`, or once the table's own row has a `done_at`.**
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
@@ -606,7 +629,7 @@ Start the release again once they have ended. End one that does not end by itsel
 - PostgreSQL applies the policies of a partitioned table only to a statement that names that table, so each partition carries them too, from the transaction that makes it (`protectPartition`). A server closes a partition that a server of the release before made (`protectPartitions`).
 - Where no leakproof condition finds the rows that a request needs, it takes their keys from a function that runs as the owner. Such a function applies the policy's own rule before any limit, and answers nothing of a hidden row. `RowSecurityPredicate` renders the rule into it, and the test beside each compares its answers with what the policy lets through.
 - Seven functions tell a hidden name from one that nothing has: `dispatch_hidden_projects`, `dispatch_project_hidden_private` and `dispatch_projects_unseen` for a project's key and `dispatch_role_held_hidden` for a role, because an access rule asks for the difference, and three for an agent: `session_title_readable` and `dispatch_session_recorded`, because the list of agents has to tell an agent without a title from one whose title is hidden, and one that never used Dispatch from one whose entries are hidden, and `dispatch_session_hidden`, because an agent's answers leave out the posts on a hidden agent's files and keep those on the files of an agent that nothing places. Each answers only about the names that it is given.
-- `dispatch_meaning_owners_queued` answers for each item whose copies in `meaning_vectors` wait for a repair, hidden ones too, and so it answers a hash of the name and not the name, which for an issue is its key. `search_texts_copied` compares the hashes with those of the copies and then reads the full vector of a text, so what it learns reaches no answer. An issue's key can be guessed, so a caller can test a guess against the hashes: that tells it no more than `meaning_vectors` does, whose rows name their items to a request as long as the table is in [`row_security_closed_later.go`](row_security_closed_later.go).
+- `dispatch_meaning_owners_queued` answers for each item whose copies in `meaning_vectors` wait for a repair, hidden ones too, and so it answers a hash of the name and not the name, which for an issue is its key. `search_texts_copied` compares the hashes with those of the copies and then reads the full vector of a text, so what it learns reaches no answer. An issue's key can be guessed, so a caller can test a guess against the hashes. A match tells it that the item waits for a repair, and so that the item exists, hidden or not.
 - `dispatch_session_visible`, `dispatch_session_content_visible` and `session_title_readable` take their reader from the settings of the transaction, so a caller cannot name another one. `session_clause_visible` and `session_content_visible` take it as an argument, because servers of earlier builds call them so. `dispatch_session_hidden` has both: for `dispatch_app` the settings decide, and each agent counts as hidden where the transaction has none; any other role names the reader in the argument.
 - A row in `agent_sessions` is no proof that the agent used Dispatch, because a migration gave one to each agent of the listener's list. A rule that asks for a record of an agent asks `dispatch_session_recorded`.
 - The policy of `legion_fences` hides the fence of a project from a writer that may not see that project, such as the agent whose token a daemon borrowed. So each check of the fence, and its raise, runs as an owner rule (`legion.OwnerReadsFence`, `legion.OwnerRaisesFence`): a hidden fence would read as 0, and the late write of a replaced daemon would pass.
@@ -704,6 +727,10 @@ The guard refuses a row that a test writes by hand without a node.
 
 ## What a transaction wrote
 
+**A function that needs only the rows of its statement takes `store.Queryer`, not the pool.**
+The pool, a transaction and a `ReadSnapshot` all have its methods, so the caller chooses the connection, and a statement inside a transaction sees what that transaction wrote.
+A function that takes the pool asks for a second connection there, which can use up the pool, so a request that holds one is refused the other (`poolguard.ErrNestedAcquire`).
+
 Each transaction that `Begin`, `BeginTx` or `BeginTxWithAcquireBound` of a `Pool` gives, and each savepoint of one, is one type (`classedTx`), which keeps whether it wrote: a statement of the class `Write` or `Copy`, alone or in a batch, sets the record.
 A read, a lock and a write of a bookkeeping table leave it as it is.
 The release of a savepoint hands its record to the level outside, and a rollback to it drops the record.
@@ -747,7 +774,7 @@ The mark itself also asks whether Postgres gave the transaction an id, so an upd
 A statement that the type does not see would leave the record wrong, so the type refuses what goes past it: `Conn`, `LargeObjects`, `Prepare` and the `Conn` of its rows, an argument that rewrites the statement (`pgx.QueryRewriter`), and a statement that begins or ends a transaction or a savepoint.
 The pool refuses such an argument and such a statement too, alone or in a batch, since a transaction that a text begins keeps no record.
 It takes one form of it: a batch of reads and locks alone whose first statement is `begin` and whose last is `commit`.
-The type and the pool let pass the arguments that `advisorystore` puts on its own statements, those around a lock and a statement over keys (`advisorystore.OwnRewriter`), since none changes a statement.
+The type and the pool let pass the arguments that `advisorystore` puts on its own statements around a lock (`advisorystore.OwnRewriter`), since none changes a statement.
 A batch that begins a transaction (`pgx.Batch.BeginTx`) is refused as well, on the pool and in a transaction.
 A test sends a script that begins or ends a transaction with `storetest.RunScript`.
 The pool and a transaction send a batch as copies of its items, so set each callback before the send: one set later is never called.
