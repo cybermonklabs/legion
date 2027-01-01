@@ -19,7 +19,7 @@ import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { RecordLoopSlice } from "../src/host-records";
 import type { EnvoyModule } from "../test/envoy-module";
-import { useExtensionHarness } from "../test/extension-harness";
+import { rowLogSink, useExtensionHarness } from "../test/extension-harness";
 import {
   act,
   acted,
@@ -2033,6 +2033,66 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
     async (_what, steps, end) => {
       const seen = await afterWaiting(`ses_rows_heirs_${steps.length}`, [`${ISSUE}.>`], steps);
       expect(seen).toEqual({ [ISSUE]: end, [`${ISSUE}.>`]: end });
+    }
+  );
+
+  test.each(["refuses", "takes"] as const)(
+    "the log names a topic left to a stopped follow only where its removal failed: the listener %s it",
+    async (answer) => {
+      const sessionID = `ses_rows_cleanup_${answer}`;
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 180 });
+      const { scheduler } = processes;
+      const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+        sessionID,
+        entries: [],
+      });
+      const warnings: unknown[] = [];
+      const stopSink = rowLogSink(({ level, message, context }) => {
+        if (level === "warn") warnings.push({ message, ...context });
+      });
+      try {
+        await acted(scheduler, host, "follow", () =>
+          host.tool("envoy_subscribe", { topics: [`${ISSUE}.>`] })
+        );
+        const opening = listener.holdNext(
+          ({ op, topics }) => op === "subscribe" && topics.includes(FIRST),
+          "before-apply"
+        );
+        const { pending: first } = await subscribe(scheduler, host, "first", [FIRST]);
+        await opening.reached;
+        const stop = new AbortController();
+        const { pending: named } = await act(scheduler, host, "named-follow", () =>
+          host.tool("envoy_subscribe", { topics: [FIRST, ISSUE] }, stop.signal)
+        );
+        const { pending: wide } = await act(scheduler, host, "unfollow-wide", () =>
+          host.tool("envoy_unsubscribe", { topics: [`${ISSUE}.>`] })
+        );
+        listener.holdEvery(removes(ISSUE), "before-apply", (hold) =>
+          answer === "refuses" ? hold.fail(400) : hold.release()
+        );
+        stop.abort(new Error("stopped by the person"));
+        await scheduler.settle();
+        opening.release();
+        await scheduler.settled("the calls", Promise.all([first, named, wide]));
+        await scheduler.settle();
+        expect(listener.log().filter(removes(ISSUE))).toHaveLength(1);
+        expect(warnings).toEqual(
+          answer === "takes"
+            ? []
+            : [
+                {
+                  message: "envoy: could not take out the topics of a follow that was stopped",
+                  topics: [ISSUE, "notifications.dispatch.issue.INFRA-81"],
+                  sessionID,
+                  error: expect.stringContaining("status 400"),
+                },
+              ]
+        );
+      } finally {
+        stopSink();
+        await scheduler.settled("the shutdown", host.shutdown());
+      }
     }
   );
 

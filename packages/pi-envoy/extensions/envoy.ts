@@ -1554,6 +1554,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   );
   installEnvoyToolExecute(
     {
+      ...setup,
       ...envoyClientPart,
       ...markLegionManagedPart,
       ...inboundDialPart,
@@ -11109,7 +11110,8 @@ async function untilRecordsOpen(
 }
 
 function installEnvoyToolExecute(
-  scope: EnvoyClientPart &
+  scope: EnvoyExtensionSetup &
+    EnvoyClientPart &
     MarkLegionManagedPart &
     InboundDialPart &
     DeliveryPart &
@@ -11122,6 +11124,7 @@ function installEnvoyToolExecute(
   later: EnvoyExtensionLater
 ) {
   const {
+    logger,
     requireEnvoy,
     inbox,
     followed,
@@ -11290,7 +11293,19 @@ function installEnvoyToolExecute(
           ).finally(() => {
             const topics = waiting.end();
             if (topics.length === 0 || registrations.visit() !== visit) return;
-            void execute(EnvoyToolOperation.unsubscribe, { topics }, context, undefined);
+            const { sessionID } = vars;
+            void execute(EnvoyToolOperation.unsubscribe, { topics }, context, undefined).then(
+              ({ content: [answer], details, isError }) => {
+                const thrown = answer?.type === "text" ? answer.text : "";
+                const error = isError === true ? thrown : details.registration_error;
+                if (error === undefined) return;
+                logger.warn("envoy: could not take out the topics of a follow that was stopped", {
+                  topics,
+                  sessionID,
+                  error,
+                });
+              }
+            );
           });
         }
         case EnvoyToolOperation.unsubscribe: {
