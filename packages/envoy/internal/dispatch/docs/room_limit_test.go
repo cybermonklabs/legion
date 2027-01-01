@@ -908,7 +908,7 @@ func TestUpdatesThatWaitForAMissingEditAreChargedOnce(t *testing.T) {
 		service.reviseRoomCharge(ctx, id)
 	}()
 	testwait.Until(t, "a fold's read of the stored rows to wait", func() (int, bool) {
-		waits := lockWaits(t, ctx, service.store, "%octet_length(d.update)%")
+		waits := lockWaits(t, ctx, service.store, "%doc_guarded_ranges g where g.artifact_id = $1%")
 		return waits, waits > 0
 	})
 	sendWaiting()
