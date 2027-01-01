@@ -335,6 +335,8 @@ var ServerGoingRowCheckRefusalForTest = func(s *core.Server, run, reason string,
 	return Of(s).goingRowCheckRefusal(run, reason, err)
 }
 
+var ServerNamesSeenForTest = (*Server).namesSeen
+
 var ServerReadFirstLineForTest = (*Server).readFirstLine
 
 var ServerSerializeGoingWritesForTest = func(s *core.Server, ctx context.Context, id string) (release func(), err error) {
