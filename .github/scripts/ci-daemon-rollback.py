@@ -136,8 +136,9 @@ REPLAY_PACKAGES_ASSIGNED = re.compile(
 GO_ENV = {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1", "GOFLAGS": ""}
 GO_LIST_FIELDS = "ImportPath,Dir,Standard,Module,Match,Deps,Incomplete,Error,DepsErrors,EmbedFiles,TestEmbedFiles,XTestEmbedFiles"
 # The longest the closure of both trees may take, in the plan job and again in ci's wait; then it is
-# unknown, and the template replay runs. On GitHub's runner it took 58 to 60 s with go's module cache
-# empty, and 11 to 13 s with it full (#19718).
+# unknown, and the template replay runs. On GitHub's runner the plan job's took 50 to 66 s with go's
+# module cache empty, and 9 to 51 s after an earlier listing; ci's wait's took 19 to 30 s, and 10 to
+# 15 s (#19718).
 CLOSURE_SECONDS = 300
 # The names of the files that state a module's or a workspace's dependencies.
 GO_MODULE_FILES = ("go.mod", "go.sum", "go.work", "go.work.sum")
