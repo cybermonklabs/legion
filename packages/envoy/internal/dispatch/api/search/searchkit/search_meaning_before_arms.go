@@ -3,7 +3,6 @@ package searchkit
 import (
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
