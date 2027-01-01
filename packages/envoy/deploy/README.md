@@ -142,11 +142,6 @@ If only `envoy_known_sessions` is missing, the listener starts, names it under `
 Once the bucket exists, a rolling update of a listener reads it at once, and a release that changes what a producer writes into an envelope keeps one order: roll the listener Deployment, then the plugin pair, then the Dispatch Deployment, and expect the loss the middle step leaves.
 A plugin pair from before the change keeps every live delivery, because its card renderer drops a value it does not know, and loses from its 72-hour replay window every message the new value marks, so the window between the listener and the plugin pair is the window to keep short.
 
-### The stream `KV_envoy_privacy_answer`
-
-A hub can hold a stream `KV_envoy_privacy_answer`, which `envoy-infra topology` does not declare and which no program reads or writes.
-Delete it before the hub takes its first layout step ([Deleting the stream `KV_envoy_privacy_answer`](../infra/docs/nats-hub.md#deleting-the-stream-kv_envoy_privacy_answer)).
-
 ### Fan-out's stores
 
 `envoy-infra topology apply` also creates `envoy_fanout`, which keeps fan-out's rows, places, owners and behind marks, and `envoy_fanout_liveness`, whose keys end 7 seconds after their last write.

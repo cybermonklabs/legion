@@ -557,6 +557,7 @@ func topologyPublish(t *testing.T) []string {
 			)
 		}
 	}
+	publish = append(publish, "$JS.API.STREAM.INFO.KV_envoy_privacy_answer")
 	return append(publish, fanoutLogReaderCalls()...)
 }
 
@@ -597,6 +598,8 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 		"$JS.API.STREAM.INFO.KV_envoy_interests",
 		"$JS.API.STREAM.CREATE.KV_envoy_interests",
 		"$JS.API.STREAM.UPDATE.KV_envoy_interests",
+		"$JS.API.STREAM.CREATE.KV_envoy_privacy_answer",
+		"$JS.API.STREAM.UPDATE.KV_envoy_privacy_answer",
 		"$JS.API.STREAM.INFO.ENVOY_UNDECLARED",
 		"$JS.API.STREAM.CREATE.ENVOY_UNDECLARED",
 		"$JS.API.STREAM.UPDATE.ENVOY_UNDECLARED",

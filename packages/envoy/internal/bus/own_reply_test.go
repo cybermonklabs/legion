@@ -3,6 +3,7 @@
 package bus_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -42,4 +43,32 @@ func TestARequestTakesNoStoredMessageForItsAnswer(t *testing.T) {
 	answer, err := bus.TransferReads(client).Requests.RequestWithContext(testwait.Context(t), asked, nil)
 	require.NoError(t, err)
 	require.Equal(t, "answered", string(answer.Data))
+}
+
+func TestReplyAddressesShareNothingPastTheirPrefix(t *testing.T) {
+	t.Parallel()
+	client := keptClient(t)
+	const subject = "envoy.test.own_reply.addresses"
+	asked := make(chan string, 16)
+	service, err := client.Connection().Subscribe(subject, func(request *nats.Msg) {
+		asked <- request.Reply
+		_ = request.Respond([]byte("answered"))
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = service.Unsubscribe() })
+	requests := bus.TransferReads(client).Requests
+	var shared string
+	for n := range cap(asked) {
+		_, err := requests.RequestWithContext(testwait.Context(t), subject, nil)
+		require.NoError(t, err)
+		reply := testwait.Receive(t, "the request's reply address", asked)
+		require.Len(t, strings.TrimPrefix(reply, bus.TransferReplyPrefix), 26, "%q ends in the 26 characters of 128 random bits", reply)
+		if n == 0 {
+			shared = reply
+		}
+		for !strings.HasPrefix(reply, shared) {
+			shared = shared[:len(shared)-1]
+		}
+	}
+	require.Equal(t, bus.TransferReplyPrefix, shared, "what the reply addresses share")
 }

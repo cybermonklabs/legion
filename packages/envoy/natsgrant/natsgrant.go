@@ -118,7 +118,8 @@ func Presence() []string {
 // and last the listener's one call to the role service, the read of the successors of a role's holder
 // (native.RoleChainSubject) under its own machine id in the listener's spelling. The reads of the
 // records and the subscription to their own reply addresses (bus.TransferReplyPrefix) are here and
-// not in listenerGrant, since Host is built on that and a host's sessions share Host's user.
+// not in listenerGrant, since Host is built on that and a host's sessions share Host's user, and who
+// sees an address can answer on it. Edge reads the records on its own machine's inbox.
 // ListenerHost, WebhookListener and WebhookListenerHost hold these calls too, and Host and Dispatch
 // hold no call of the successors. Edge narrows the selection writes to the sessions' records, holds no
 // repair-bucket create, and takes out the read of the names.
@@ -135,11 +136,6 @@ func Presence() []string {
 // listener whose own projects differ from its entry has to be refused those replies.
 //
 // No listener reads the Legion task bucket, and this grant holds no subject of it.
-//
-// Listener, the listener variants built on it and Dispatch, whose user the listener beside it
-// connects as, read the records of moves: Edge on its own machine's inbox, each other one on
-// addresses under bus.TransferReplyPrefix. Host reads none of them: a host's sessions share its
-// user, and who sees an address can answer on it.
 //
 // Listener holds the exact $JS.API.STREAM.INFO.ENVOY_CI_COPIES beside the copy GET, and supplies it to ListenerHost and
 // Edge, not to the base shared by Host and Dispatch.
@@ -1125,6 +1121,8 @@ const TopologyInbox = ReplyRoot + "._topology"
 // Topology is the topology service's grant. It names one system subject, LoginSubject, since the service
 // makes no new store while its own account is $G. NamesSystemSubject reports it, so a check that admits
 // this grant asks IsTopology.
+// It reads the stream info of KV_envoy_privacy_answer, which topology.Declared does not name: an earlier
+// envoy-infra topology reads it, and stops at the first read that is refused.
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO", LoginSubject}
 	for _, store := range topology.Declared() {
@@ -1136,7 +1134,7 @@ func Topology() Permissions {
 		)
 		publish = append(publish, declaredConsumerCalls(store)...)
 	}
-	publish = append(publish, jsAPI+"STREAM.INFO."+bus.Stream)
+	publish = append(publish, jsAPI+"STREAM.INFO.KV_envoy_privacy_answer", jsAPI+"STREAM.INFO."+bus.Stream)
 	for _, reader := range topology.FanoutLogReaders() {
 		publish = append(publish, consumerMakingCalls(reader.Stream, reader.Consumer)...)
 	}

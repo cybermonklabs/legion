@@ -138,9 +138,10 @@ There, put that user in the place of `service` in both commands: `operator-notif
 
 ## Deleting the stream `KV_envoy_privacy_answer`
 
-A hub can also hold a stream `KV_envoy_privacy_answer`, which the declared table does not name and which no program reads or writes.
-Delete it as you delete [`KV_envoy_waiting_items`](#deleting-the-stream-kv_envoy_waiting_items), with its own name in both steps: at the same time, with the same user in each account, and only where its `state.messages` is 0.
-It has no byte limit, so it takes nothing from `maxFileStoreGb`.
+A hub can also hold a stream `KV_envoy_privacy_answer`, which the declared table does not name and which no program writes.
+It can stay: it holds nothing, it has no byte limit to take from `maxFileStoreGb`, and only an earlier `envoy-infra topology` reads its state.
+To delete it, follow the steps for [`KV_envoy_waiting_items`](#deleting-the-stream-kv_envoy_waiting_items) with its own name in both: at the same time, with the same user in each account, and only where its `state.messages` is 0.
+Wait until no earlier `envoy-infra topology apply` runs on the hub, since that command makes the stream again, or stops where its grant refuses that.
 
 ## What `gcp:NatsHub` deploys
 
@@ -1757,15 +1758,14 @@ On the way back, take the earlier grants first and the earlier command after the
 
 The release that removes `envoy_privacy_answer` and the session-access service takes the leader read of that bucket out of every set built on the listener grant: `ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions`, `HostPermissions`, `EdgePermissions` and `DispatchPermissions`.
 It takes the service's subjects and the addresses of its answers out of each of these but `HostPermissions`, which never held them, and the key writes of the bucket out of `DispatchPermissions`.
+The addresses of the server's answers about the bucket go too: `_INBOX_envoy._privacy_answer.>` out of `ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions` and `DispatchPermissions`, and `_INBOX_envoy._session_use_floor.>` out of `DispatchPermissions`.
 It changes the rendered users of every hub with a `listener`, a `machineId`, a `listenerMachineId` or a `dispatchMachineId` user, or with a user on `EdgePermissions`, and replaces such a hub's VM once, with the outage below, and a hub with none of them keeps its VM.
 No user loses a deny, so no clustered hub rolls its pods through its deny digest: one without accounts reloads where it is ([A reload, not a replacement](#a-reload-not-a-replacement)), and one with accounts restarts its servers ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
-Take the release in this order:
+Take `KV_envoy_privacy_answer` out of each `--stores` and `topology.stores` list and out of `ENVOY_NEW_STORES_IN_GLOBAL` before the command `envoy-infra topology` of this release runs, since it refuses a name that it does not declare.
 
-1. Take `KV_envoy_privacy_answer` out of each `--stores` and `topology.stores` list, since this release refuses a name that it does not declare.
-2. Take the grants and the command `envoy-infra topology` of this release together.
-   An `apply` or a `check` from before it reads the bucket's stream info, which these grants refuse, and stops there, before the stores after it, such as `ENVOY_CI_EVENTS`.
-
-On the way back, take the earlier grants first and the earlier command after them.
+Under a login with the rights of `natsgrant.Topology()`, take the grants and that command in any order, on the way back too.
+An `apply` or a `check` from before this release reads the stream's info, and `natsgrant.Topology()` keeps that one right on it.
+A `permissions` user with a list of its own keeps `$JS.API.STREAM.INFO.KV_envoy_privacy_answer` in that list as long as an earlier command runs as it: without it the command stops there, before the stores after it, such as `ENVOY_CI_EVENTS`.
 
 The release that lets Dispatch publish the private form of a project's Legion records adds the
 publish `private.*.notifications.dispatch.record.>` to `DispatchPermissions` alone; it changes the
