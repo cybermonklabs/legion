@@ -1079,9 +1079,12 @@ impl Walk<'_> {
             {
                 // A new entry gives a directory two equal times. A new name for the directory gives it only one, until an
                 // entry after it gives it two equal ones again. So where its parent changed too, it may have been another
-                // directory for a while, whatever the answer is now.
+                // directory for a while, whatever the answer is now. A new name changes the parent too, so where that did not
+                // change, only what an overlay does at a first write below it from below can be why ([`is_copied_up_in`]).
                 if (there.ctime(), there.ctime_nsec()) != (there.mtime(), there.mtime_nsec()) {
-                    self.see(Since::Changed);
+                    if entries || !is_copied_up_in(&at, &there, self.moment.time) {
+                        self.see(Since::Changed);
+                    }
                 } else if entries {
                     self.see(Since::CannotTell);
                 }
@@ -1100,7 +1103,14 @@ impl Walk<'_> {
         let is_by_own = || {
             let is_of_an_entry = (there.ctime(), there.ctime_nsec()) == (there.mtime(), there.mtime_nsec());
             let is_by_unit = matches!(whose(at), Whose::Made) || is_above(at) && is_of_an_entry;
-            there.is_dir() && is_by_unit && !end.is_changed(&Stamp::of(&there))
+            // A new name changes the directory above too ([`is_copied_up_in`]). The new entry is looked at itself: where nothing
+            // of it is the unit's, it changed with this directory above it, and only a file that holds what it held is no change.
+            let is_copied_up = || {
+                let is_in_place =
+                    at.parent().and_then(|up| self.world.there(up, false).ok()).is_some_and(|up| !self.changed(&up));
+                is_in_place && is_copied_up_in(at, &there, self.moment.time)
+            };
+            there.is_dir() && (is_by_unit || is_copied_up()) && !end.is_changed(&Stamp::of(&there))
         };
         if self.is_another(&there, || at.to_owned()) && !is_by_own() {
             return self.see(Since::Changed);
@@ -4087,6 +4097,27 @@ fn is_made_up(path: &Path) -> bool {
     ["/proc", "/sys"].iter().any(|tree| path.starts_with(tree))
 }
 
+/// Whether this directory is on an overlay, had no name come or go since this time, and has an entry that is newer. The
+/// first write below that entry from below copied it into the layer on top then, which gave the directory a new time of a change and
+/// its old time of the last write back (`ovl_do_copy_up` in `fs/overlayfs/copy_up.c`, Linux 6.6 to 7.0). A new name for the directory
+/// gives it only the new time as well: whether it had one is for the directory above to say, which a new name changes too.
+fn is_copied_up_in(dir: &Path, there: &Metadata, time: SystemTime) -> bool {
+    const OVERLAY: i64 = 0x794C_7630;
+    let is_new = |entry: &fs::DirEntry| entry.metadata().and_then(|it| it.created()).is_ok_and(|at| at >= time);
+    let is_layered = || {
+        let Ok(path) = CString::new(dir.as_os_str().as_bytes()) else { return false };
+        let mut system = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: the call writes no more than the struct, and it is read only where the call wrote it.
+        #[allow(clippy::unnecessary_cast)]
+        let kind = (unsafe { libc::statfs(path.as_ptr(), system.as_mut_ptr()) } == 0)
+            .then(|| unsafe { system.assume_init() }.f_type as i64);
+        kind == Some(OVERLAY)
+    };
+    !crate::clock::is_since((there.mtime(), there.mtime_nsec()), time)
+        && is_layered()
+        && fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|entry| is_new(&entry)))
+}
+
 /// Each byte as one letter: what the kernel says holds names that need not be text, and two such names stay two.
 fn letters(said: &[u8]) -> String {
     said.iter().copied().map(char::from).collect()
@@ -4814,6 +4845,168 @@ mod tests {
         fs::rename(root.join("another"), root.join("d/sub")).unwrap();
         assert_ne!(since("d/sub"), Since::Same);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Whether this is the test `name` in a process with mounts of its own. Where it is not, it runs the test in one, and says where
+    /// that could not be.
+    fn has_its_own_mounts(name: &str) -> bool {
+        const INSIDE: &str = "ENGINE_TEST_HAS_ITS_OWN_MOUNTS";
+        if std::env::var_os(INSIDE).is_some() {
+            return true;
+        }
+        // With no change of how mounts go between the namespaces, which a container can refuse; none of its own goes out.
+        let mut alone = std::process::Command::new("unshare");
+        alone.args(["-Urm", "--propagation", "unchanged"]).arg(std::env::current_exe().unwrap());
+        let Ok(done) = alone.args(["--exact", name, "--nocapture"]).env(INSIDE, "yes").output() else {
+            println!("UNKNOWN: no test with an overlay here: there is no unshare");
+            return false;
+        };
+        let said = String::from_utf8_lossy(&done.stdout).into_owned() + &String::from_utf8_lossy(&done.stderr);
+        match said.lines().find(|line| line.starts_with("UNKNOWN: ") || line.starts_with("unshare: ")) {
+            Some(why) => println!("UNKNOWN: no test with an overlay here: {why}"),
+            None => assert!(done.status.success() && said.contains("1 passed"), "{said}"),
+        }
+        false
+    }
+
+    fn mount(kind: &std::ffi::CStr, at: &Path, options: &str) -> std::result::Result<(), String> {
+        let (at, options) = (CString::new(at.as_os_str().as_bytes()).unwrap(), CString::new(options).unwrap());
+        // SAFETY: each pointer is to a text that ends with a zero and lives until the call returns.
+        let done = unsafe { libc::mount(c"none".as_ptr(), at.as_ptr(), kind.as_ptr(), 0, options.as_ptr().cast()) };
+        (done == 0).then_some(()).ok_or_else(|| format!("UNKNOWN: {kind:?}: {}", io::Error::last_os_error()))
+    }
+
+    /// An overlay at `at/all`, on a file system in memory at `at`. In the layer below are `top/d/e/f` and `top/d/file`. Through the
+    /// overlay come `top/d/before`, which puts `top` and `d` into the layer on top too, and `top/m/file`, which is only there. What
+    /// changes after it gets a time of a later tick.
+    fn overlay(at: &Path) -> std::result::Result<PathBuf, String> {
+        fs::create_dir_all(at).unwrap();
+        mount(c"tmpfs", at, "")?;
+        ["low/top/d/e", "up", "work", "all"].iter().for_each(|dir| fs::create_dir_all(at.join(dir)).unwrap());
+        ["low/top/d/e/f", "low/top/d/file"].iter().for_each(|file| fs::write(at.join(file), file).unwrap());
+        let all = at.join("all");
+        mount(c"overlay", &all, &format!("lowerdir={0}/low,upperdir={0}/up,workdir={0}/work,userxattr", at.display()))?;
+        fs::write(all.join("top/d/before"), "").unwrap();
+        fs::create_dir(all.join("top/m")).unwrap();
+        fs::write(all.join("top/m/file"), "").unwrap();
+        std::thread::sleep(TICK * 3);
+        Ok(all)
+    }
+
+    fn unmount(at: &Path) {
+        for at in [at.join("all"), at.to_owned()] {
+            let at = CString::new(at.as_os_str().as_bytes()).unwrap();
+            // SAFETY: the text ends with a zero and lives until the call returns.
+            assert_eq!(unsafe { libc::umount2(at.as_ptr(), libc::MNT_DETACH) }, 0, "{}", io::Error::last_os_error());
+        }
+    }
+
+    /// The number and the two times of what is at a path.
+    fn times(at: &Path) -> (u64, (i64, i64), (i64, i64)) {
+        let there = fs::metadata(at).unwrap();
+        (there.ino(), (there.mtime(), there.mtime_nsec()), (there.ctime(), there.ctime_nsec()))
+    }
+
+    /// On an overlay the first write below a directory from below copies an entry of it into the layer on top and puts back the
+    /// directory's time of the last write (`ovl_do_copy_up` in `fs/overlayfs/copy_up.c`), so only its time of a change moves, as
+    /// after a new name. A path through it led to the same place where the directory above did not change, which a new name changes
+    /// too. Nobody can tell where that changed as well, nor where nothing in the directory is new.
+    #[test]
+    fn a_directory_of_an_overlay_that_got_a_first_write_below_it_from_below_led_to_the_same_place() {
+        if !has_its_own_mounts(
+            "world::tests::a_directory_of_an_overlay_that_got_a_first_write_below_it_from_below_led_to_the_same_place",
+        ) {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("incremental-overlay-way-{}", std::process::id()));
+        let writes: fn(&Path) = |top| fs::write(top.join("d/e/x"), "").unwrap();
+        let beside: fn(&Path) = |top| fs::create_dir(top.join("new")).unwrap();
+        let rights: fn(&Path) = |top| fs::set_permissions(top.join("d"), fs::Permissions::from_mode(0o700)).unwrap();
+        let away: fn(&Path) = |top| {
+            fs::rename(top.join("m"), top.join("n")).and_then(|()| fs::rename(top.join("n"), top.join("m"))).unwrap()
+        };
+        // What happens after the moment, the directory on the way to its `file`, and what is said of that.
+        let cases: [(&str, &[fn(&Path)], &str, Since); 4] = [
+            ("the first write below it from below", &[writes], "d", Since::Same),
+            ("that, and a new name beside it", &[writes, beside], "d", Since::Changed),
+            ("other rights", &[rights], "d", Since::Changed),
+            ("a new name, and the old one back", &[away], "m", Since::Changed),
+        ];
+        let mut wrong = Vec::new();
+        for (number, (what, does, dir, is)) in cases.into_iter().enumerate() {
+            let at = root.join(number.to_string());
+            let all = match overlay(&at) {
+                Ok(all) => all,
+                Err(why) => return println!("{why}"),
+            };
+            let moment = Moment::now(SystemTime::now());
+            std::thread::sleep(TICK * 3);
+            let was = times(&all.join("top").join(dir));
+            does.iter().for_each(|does| does(&all.join("top")));
+            let now = times(&all.join("top").join(dir));
+            assert!((now.0, now.1) == (was.0, was.1) && now.2 != was.2, "{what}: so this shows nothing");
+            let since = World::new(&root).since(&Question::File(format!("{number}/all/top/{dir}/file")), moment, false);
+            if since != is {
+                wrong.push(format!("{what}: {since:?}"));
+            }
+            unmount(&at);
+        }
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// [`World::is_but_for_own`] for a tree on an overlay in which the unit wrote below a directory from below. That gives the
+    /// directory above only a new time of a change, as a new name does, and that is no change where nothing changed the directory
+    /// above that, which a new name changes too. The new entry is looked at itself, and there a stranger's first write is seen.
+    #[test]
+    fn a_tree_of_an_overlay_in_which_the_unit_wrote_from_below_is_as_it_was_but_for_its_own() {
+        if !has_its_own_mounts(
+            "world::tests::a_tree_of_an_overlay_in_which_the_unit_wrote_from_below_is_as_it_was_but_for_its_own",
+        ) {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("incremental-overlay-tree-{}", std::process::id()));
+        let writes: fn(&Path) = |top| fs::write(top.join("d/e/x"), "").unwrap();
+        let makes: fn(&Path) = |top| fs::create_dir(top.join("new")).unwrap();
+        let elsewhere: fn(&Path) = |top| fs::write(top.join("m/own"), "").unwrap();
+        // Opens the file for writing and writes nothing, which copies it into the layer on top all the same.
+        let opens: fn(&Path) = |top| drop(File::options().write(true).open(top.join("d/e/f")).unwrap());
+        let rights: fn(&Path) = |top| fs::set_permissions(top.join("d"), fs::Permissions::from_mode(0o700)).unwrap();
+        // What happens after the moment, what of that is the unit's own, and whether all else is as it was.
+        let cases: [(&str, &[fn(&Path)], &[&str], bool); 4] = [
+            ("the unit's first write below it from below", &[writes], &["d/e/x"], true),
+            ("that, and a directory that the unit made beside it", &[writes, makes], &["d/e/x", "new/"], false),
+            ("a stranger's first write below it from below", &[elsewhere, opens], &["m/own"], false),
+            ("other rights", &[elsewhere, rights], &["m/own"], false),
+        ];
+        let mut wrong = Vec::new();
+        for (number, (what, does, own, is)) in cases.into_iter().enumerate() {
+            let at = root.join(number.to_string());
+            let all = match overlay(&at) {
+                Ok(all) => all,
+                Err(why) => return println!("{why}"),
+            };
+            let question = Question::Tree(format!("{number}/all/top"));
+            let Some(Answer::Found(content)) = World::new(&root).answer(&question) else {
+                panic!("{what}: no content")
+            };
+            let moment = Moment::now(SystemTime::now());
+            std::thread::sleep(TICK * 3);
+            let was = times(&all.join("top/d"));
+            does.iter().for_each(|does| does(&all.join("top")));
+            assert_ne!(times(&all.join("top/d")).2, was.2, "{what}: so this shows nothing");
+            // What changed later than a tick before the unit's end was somebody else.
+            std::thread::sleep(TICK * 3);
+            let ended = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos() as u64;
+            let changed = own.iter().map(|path| format!("{number}/all/top/{path}")).collect();
+            let own = Own { changed, lists: Some(Vec::new()), ended: Some(ended), ..Own::default() };
+            if World::new(&root).is_but_for_own(&question, &content, moment, &own) != is {
+                wrong.push(what);
+            }
+            unmount(&at);
+        }
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(wrong, Vec::<&str>::new());
     }
 
     #[test]
