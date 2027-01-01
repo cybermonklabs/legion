@@ -590,6 +590,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    A run at ten times takes no day's capture as its mix; for one at another multiple, `loadgen replay-plan -source mix` plans the rate.
    `cluster.sh tenfold --help` gives the flags.
    `-schedule FILE -schedule-start-minute N` (`--schedule` in `cluster.sh`) runs minute k of the window at `factor[N + k]` times the hour's mean (`loadgen run -h`).
+   With a day's capture, give the schedule's hour as `--mix-hour HH`: a check before the copy exists cannot tell the busiest hour, so it refuses `peak` beside a schedule.
 
    ```bash
    multiple=$(jq .agents.multiple "$mix_file")

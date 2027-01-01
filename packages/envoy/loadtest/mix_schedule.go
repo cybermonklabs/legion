@@ -333,13 +333,13 @@ func runScheduleCheck(args []string, w io.Writer) error {
 		"Checks a schedule against a saved-mix run's flags as loadgen run and replay-plan -source mix do, with no copy record and no stack:\n"+
 			"the file's own fields, the window from -schedule-start-minute inside the schedule's hour, that hour inside the mix's day,\n"+
 			"and -mix-hour day or an HH other than that hour. A load by agents takes only the schedule whose SHA-256 it names, of its own hour.\n"+
-			"-mix-hour peak is taken unchecked: the mix's busiest hour counts only the routes the copy can send, so replay-plan -source mix\n"+
-			"with the copy's -copy checks it.")
+			"-mix-hour peak is refused for a day's capture: its busiest hour counts only the routes the copy can send, which no check without\n"+
+			"the copy's record can tell; replay-plan -source mix with the copy's -copy takes it. A load by agents has one hour, its peak.")
 	schedulePath := fs.String("schedule", "", "the schedule, schedule-<day>T<HH>.json of loadgen mix-fetch -schedule-hours or -whole-hour (required)")
 	start := fs.Int("schedule-start-minute", 0, "the source minute, 0 to 59, the measured window starts at")
 	duration := fs.Duration("duration", 180*time.Second, "the measured window; it must end inside the schedule's hour")
 	mixPath := fs.String("mix", "", "the saved mix, mix-<day>.json of loadgen mix-fetch, or the load by agents, mix-agents-<day>T<HH>.json of loadgen mix-agents (required)")
-	hour := fs.String("mix-hour", "", "the run's -mix-hour: HH must be the schedule's hour, day is refused, peak is not checked (default: the schedule's hour)")
+	hour := fs.String("mix-hour", "", "the run's -mix-hour: HH must be the schedule's hour, day is refused, and so is peak with a day's capture (default: the schedule's hour)")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
@@ -369,7 +369,11 @@ func runScheduleCheck(args []string, w io.Writer) error {
 	if err := in.checkDay(doc); err != nil {
 		return err
 	}
-	if hourGiven && givenHour >= 0 {
+	switch {
+	case runHour == mixHourPeak && doc.Agents == nil:
+		return fmt.Errorf("-mix-hour %s: the busiest hour counts only the routes that the copy can send, and this check has no copy record to hold it to the -schedule's hour %s; give -mix-hour %s",
+			runHour, in.doc.Hour.Format(time.RFC3339), in.doc.Hour.Format("15"))
+	case hourGiven && givenHour >= 0:
 		if err := in.checkHour(runHour, givenHour); err != nil {
 			return err
 		}

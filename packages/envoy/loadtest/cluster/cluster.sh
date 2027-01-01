@@ -936,8 +936,8 @@
 #       the measured run is shaped, from minute N (default 0), with no window past the source
 #       hour and no change to the pre-window. Its loadgen checks are made before up takes the
 #       lock, with the loadgen up builds: replay-plan -source mix on --reuse-copy's copy.json, or
-#       without it schedule-check, which leaves a --mix-hour peak to the check on the new copy's
-#       record. Each hub claim holds this run's writes, sized from
+#       without it schedule-check, which refuses a day's capture at --mix-hour peak beside a
+#       --schedule (give the schedule's hour). Each hub claim holds this run's writes, sized from
 #       --phase-duration, --duration and the two multiples before up makes it (The hub's data
 #       volumes, below). On the pod, the claim defaults to the copy of
 #       production's 642.6 GiB at multiple 7 with 30% free (--source-size-gib 642.6

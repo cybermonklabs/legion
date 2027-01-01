@@ -437,8 +437,8 @@ func TestMixScheduleRefusesAWindowItCannotShape(t *testing.T) {
 
 // TestMixScheduleCheckNeedsNoCopy: loadgen schedule-check refuses, with no copy record, a
 // schedule file whose fields disagree, a window past the hour's end, an hour outside the mix's
-// day, and -mix-hour day or another hour, by the messages replay-plan -source mix gives; it takes
-// the fixture, and -mix-hour peak, whose busiest hour needs the copy.
+// day, and -mix-hour day or another hour, by the messages replay-plan -source mix gives, and
+// -mix-hour peak, whose busiest hour needs the copy; it takes the fixture.
 func TestMixScheduleCheckNeedsNoCopy(t *testing.T) {
 	t.Parallel()
 	check := func(args ...string) (string, error) {
@@ -461,6 +461,7 @@ func TestMixScheduleCheckNeedsNoCopy(t *testing.T) {
 		"an hour outside the day": {[]string{"-schedule", outside}, []string{"outside the mix's day", "2026-12-01T22:00:00Z"}},
 		"-mix-hour day":           {[]string{"-schedule", mixScheduleFixture, "-mix-hour", "day"}, []string{"-mix-hour day cannot be used with -schedule"}},
 		"another hour":            {[]string{"-schedule", mixScheduleFixture, "-mix-hour", "14"}, []string{"-mix-hour 14 resolves to hour 14", "2026-11-30T22:00:00Z"}},
+		"a peak with no copy":     {[]string{"-schedule", mixScheduleFixture, "-mix-hour", "peak"}, []string{"-mix-hour peak: ", "no copy record", "give -mix-hour 22"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -475,7 +476,6 @@ func TestMixScheduleCheckNeedsNoCopy(t *testing.T) {
 	for _, args := range [][]string{
 		{"-schedule", mixScheduleFixture},
 		{"-schedule", mixScheduleFixture, "-mix-hour", "22", "-schedule-start-minute", "39", "-duration", "15m"},
-		{"-schedule", mixScheduleFixture, "-mix-hour", "peak"},
 	} {
 		if out, err := check(args...); err != nil || !strings.Contains(out, filepath.Base(mixScheduleFixture)) {
 			t.Errorf("%v: %v, printed %q; want the fixture taken", args, err, out)
