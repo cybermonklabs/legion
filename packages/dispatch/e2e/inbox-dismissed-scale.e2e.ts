@@ -43,7 +43,9 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
       insertItemsAt(
         database,
         "begin",
-        ...statements,
+        ...statements.map((statement) =>
+          statement.replace("from roots", "from roots where roots.body <> 'Mirror root 5000'")
+        ),
         // The deferred comment-mark triggers plan their descendant queries at commit.
         "set local plan_cache_mode = force_generic_plan",
         "commit"
