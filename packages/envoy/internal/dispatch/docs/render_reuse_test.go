@@ -615,13 +615,18 @@ func newRenderReuseService(t *testing.T) (*Service, string, *renderShadow) {
 
 func newRenderReuseServiceTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
+	return newRenderReuseServiceWithSeed(t, logger, seedServiceText)
+}
+
+func newRenderReuseServiceWithSeed(t *testing.T, logger *slog.Logger, seed func(*testing.T, *Service, string, string)) (*Service, string, *renderShadow) {
+	t.Helper()
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
 	service.shutdownDrain = clock.DeadlineAt(time.Unix(1, 0), true)
 	testcleanup.Add(t, func() { waitForLandedAppends(t, service, artifactID) })
 	holdRoomsResident(t, service)
 	sh := watchRenders(t, service, artifactID)
-	seedServiceText(t, service, artifactID, renderReuseDocument())
+	seed(t, service, artifactID, renderReuseDocument())
 	return service, artifactID, sh
 }
 
@@ -633,6 +638,12 @@ func newWarmRenderReuseRoom(t *testing.T) (*Service, string, *renderShadow) {
 func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
 	service, artifactID, sh := newRenderReuseServiceTo(t, logger)
+	warmRenderReuseRoom(t, service, artifactID, sh)
+	return service, artifactID, sh
+}
+
+func warmRenderReuseRoom(t *testing.T, service *Service, artifactID string, sh *renderShadow) {
+	t.Helper()
 	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "carol"}, replaceRun("Paragraph 0 opens", "Paragraph 0 first opens"))
 	waitForLandedAppends(t, service, artifactID)
 	live := service.srv.GetDoc(artifactID)
@@ -641,7 +652,6 @@ func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service, stri
 		t.Fatal("the warm-up edit left no rendering state at the room's first commit")
 	}
 	sh.check(t)
-	return service, artifactID, sh
 }
 
 // If this test fails because it is brittle, delete it.
@@ -851,7 +861,8 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 			name = "after the commit"
 		}
 		t.Run(name, func(t *testing.T) {
-			service, artifactID, sh := newWarmRenderReuseRoom(t)
+			service, artifactID, sh := newRenderReuseServiceWithSeed(t, nil, seedReloadRoom)
+			warmRenderReuseRoom(t, service, artifactID, sh)
 			reload := func() {
 				closeDocumentRoom(t, service, artifactID)
 				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {

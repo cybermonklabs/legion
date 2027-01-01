@@ -1038,6 +1038,7 @@ go_test(
         "workspace_room_test.go",
         "write_corpus_test.go",
         "write_hold_test.go",
+        "zz_render_reload_seed_test.go",
     ],
     args = [
         "-test.skip",
