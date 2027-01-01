@@ -28,8 +28,8 @@ func (p *privateRig) readsListEntries(t *testing.T) {
 func (p *privateRig) putListEntry(t *testing.T, sessionID, project string, change func(*listentry.List)) {
 	t.Helper()
 	scope, err := native.EncodeTokenAnswer(native.TokenAnswer{
-		Scope: native.RoleScopeNamed, Projects: []string{project}, Owner: "fleet@example.com", BindingGeneration: 1,
-		OnBehalfOf: "fleet@example.com", Member: native.TokenMemberFull,
+		Scope: native.RoleScopeNamed, Projects: []string{project}, Owner: "fleet", BindingGeneration: 1,
+		OnBehalfOf: "person:fleet@example.com", Member: native.TokenMemberFull,
 	})
 	if err != nil {
 		t.Fatalf("encode the rights of %s: %v", sessionID, err)
