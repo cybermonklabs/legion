@@ -132,88 +132,85 @@ case_module() (
   [[ ! -e $repo/replaced/manifest ]] || fail "$layout built test binaries after refusing a replacement"
 )
 
-judge() {
-  local script=$1 log=$2 message=$3 absent=$4 code=0
-  shift 4
-  bash "$script" "$@" >"$log" 2>&1 || code=$?
-  if ((code == 0)); then
-    echo "exit 0, want a refusal"
-    return 1
+results=0
+want() {
+  local name=$1 expect=$2 status=$3 log=$4
+  if [[ $status == "$expect" ]]; then
+    echo "PASS $name: exit $status"
+  else
+    echo "FAIL $name: exit $status, want $expect"
+    sed 's/^/    /' "$log"
+    results=1
   fi
-  if ! grep -qF -- "$message" "$log"; then
-    echo "exit $code without the refusal's message \"$message\"; its last line: $(tail -n 1 "$log")"
-    return 1
-  fi
-  if grep -qE -- "$absent" "$log"; then
-    echo "exit $code, but the output holds /$absent/: $(grep -E -- "$absent" "$log" | head -n 1)"
-    return 1
-  fi
-  echo "exit $code: $(grep -F -- "$message" "$log" | head -n 1)"
 }
 
-refused() {
-  local name=$1 message=$2 absent=$3 why
-  shift 3
-  if why=$(judge "$early" "$repo/$name.control" "$message" "$absent" "$@"); then
-    fail "$name: the case passes a run that fails early for another reason ($why)"
-  fi
-  echo "control $name: a run that fails early for another reason fails the case ($why)"
-  why=$(judge "$envoy/scripts/forced-order.sh" "$repo/$name" "$message" "$absent" "$@") ||
-    fail "$name: $why: forced-order.sh $*"
-  echo "PASS $name: $why"
+run_runner() {
+  local name=$1 expect=$2 status=0
+  shift 2
+  mkdir -p "$repo/srcdir" "$repo/$name.tmp"
+  [[ -e $repo/srcdir/_main ]] || ln -s "$repo" "$repo/srcdir/_main"
+  env -u TEST_UNDECLARED_OUTPUTS_DIR -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX -u GO_TEST_TIMEOUT -u XML_OUTPUT_FILE \
+    -u FORCED_ORDER_CASE -u FORCED_ORDER_COUNT TEST_SRCDIR="$repo/srcdir" TEST_TMPDIR="$repo/$name.tmp" "$@" \
+    bash "$envoy/scripts/forced-order-run.sh" packages/envoy github.com/sjawhar/envoy binaries binaries/test2json ./fixture \
+    >"$repo/$name.log" 2>&1 || status=$?
+  want "runner $name" "$expect" "$status" "$repo/$name.log"
 }
 
-selected() {
-  local name=$1 want=$2 test=$3 status=0 passes
-  shift 3
-  bash "$envoy/scripts/forced-order.sh" "$@" >"$repo/$name.log" 2>&1 || status=$?
-  passes=$(grep -cE "^[[:space:]]*--- PASS: $test " "$repo/$name.log") || true
-  if ((status != 0 || passes != want)); then
-    cat "$repo/$name.log"
-    fail "$name: exit $status and $passes passes of $test, want exit 0 and $want: forced-order.sh $*"
-  fi
-  echo "PASS $name: exit 0 and $want passes of $test"
+run_script() {
+  local name=$1 expect=$2 status=0
+  shift 2
+  bash "$envoy/scripts/forced-order.sh" -C "$envoy" -binaries "$repo/binaries" "$@" ./fixture >"$repo/$name.log" 2>&1 ||
+    status=$?
+  want "forced-order.sh $name" "$expect" "$status" "$repo/$name.log"
 }
 
 case_selection() (
   local repo=$work/selection envoy module_file expected_import status=0
   fixture_module nested
+  cp "$here/forced-order-run.sh" "$envoy/scripts/"
   cat >"$envoy/fixture/selection_test.go" <<'EOF'
 package fixture
 
 import "testing"
 
-func TestForcedOrderUnselected(t *testing.T) {
-	t.Fatal("a -run that names another test ran this one")
-}
+var runs int
 
-func TestForcedOrderSubtests(t *testing.T) {
-	t.Run("natural", func(t *testing.T) {})
+func TestForcedOrderTwo(t *testing.T) {
+	runs++
 	t.Run("forced", func(t *testing.T) {
-		t.Fatal("a -run that names another subtest ran this one")
+		if runs == 4 {
+			t.Skip("the fourth run skips forced")
+		}
+	})
+	t.Run("forced_old", func(t *testing.T) {
+		if runs != 1 {
+			t.Skip("only the first run runs forced_old")
+		}
+	})
+	t.Run("natural", func(t *testing.T) {})
+	t.Run("deep", func(t *testing.T) {
+		t.Run("leaf", func(t *testing.T) {})
 	})
 }
-EOF
-  refused run-empty "forced-order.sh: -run '' selects no test" \
-    '^=== RUN' -C "$envoy" -norace -run '' ./fixture
-  refused run-not-forced-order 'forced-order.sh: -run ^TestOther does not start with ^TestForcedOrder' \
-    '^=== RUN' -C "$envoy" -norace -run '^TestOther' ./fixture
-  refused run-alternation 'forced-order.sh: -run ^TestForcedOrderMetadata|TestOther does not start with ^TestForcedOrder' \
-    '^=== RUN' -C "$envoy" -norace -run '^TestForcedOrderMetadata|TestOther' ./fixture
-  refused count-zero "forced-order.sh: -count '0' is no whole number of 1 or more" \
-    '^=== RUN' -C "$envoy" -norace -count 0 ./fixture
-  refused run-and-tests 'forced-order.sh: -run and -tests both select tests' \
-    '^=== RUN' -C "$envoy" -norace -run '^TestForcedOrderMetadata$' -tests TestForcedOrderMetadata ./fixture
-  refused run-subtest-none "forced-order.sh: no TestForcedOrder test ran in: $expected_import" \
-    '^ok[[:space:]]' -C "$envoy" -norace -run '^TestForcedOrderMetadata$/^none$' ./fixture
 
-  selected count 3 TestForcedOrderMetadata -C "$envoy" -norace -run '^TestForcedOrderMetadata$' -count 3 ./fixture
-  selected subtest-count 3 TestForcedOrderSubtests/natural \
-    -C "$envoy" -norace -run '^TestForcedOrderSubtests$/^natural$' -count 3 ./fixture
+func TestPlain(t *testing.T) {}
+EOF
   bash "$envoy/scripts/forced-order.sh" -C "$envoy" -norace -build-only "$repo/binaries" ./fixture >"$repo/build.log" 2>&1 ||
     { status=$?; cat "$repo/build.log"; fail "build-only: exit $status"; }
-  selected binaries-subtest-count 3 TestForcedOrderSubtests/natural \
-    -C "$envoy" -binaries "$repo/binaries" -run '^TestForcedOrderSubtests$/^natural$' -count 3 ./fixture
+  run_runner a-test-three-times 0 FORCED_ORDER_CASE=TestForcedOrderTwo FORCED_ORDER_COUNT=3
+  run_runner a-subtest-three-times 0 FORCED_ORDER_CASE=TestForcedOrderTwo/natural FORCED_ORDER_COUNT=3
+  run_runner a-two-level-subtest-twice 0 FORCED_ORDER_CASE=TestForcedOrderTwo/deep/leaf FORCED_ORDER_COUNT=2
+  run_runner a-subtest-whose-name-starts-a-longer-name 0 FORCED_ORDER_CASE=TestForcedOrderTwo/forced FORCED_ORDER_COUNT=3
+  if grep -q 'TestForcedOrderTwo/forced_old' "$repo/a-subtest-whose-name-starts-a-longer-name.log"; then
+    echo "FAIL runner a-subtest-whose-name-starts-a-longer-name: the run also ran TestForcedOrderTwo/forced_old"
+    results=1
+  fi
+  run_runner a-subtest-that-passed-3-of-4-times-beside-a-longer-name 1 FORCED_ORDER_CASE=TestForcedOrderTwo/forced FORCED_ORDER_COUNT=4
+  run_runner a-choice-between-test-paths 2 'FORCED_ORDER_CASE=TestForcedOrderTwo/^forced$|^natural$' FORCED_ORDER_COUNT=2
+  run_runner a-path-that-names-no-subtest 1 FORCED_ORDER_CASE=TestForcedOrderTwo/deep/none
+  run_script a-run-pattern-under-a-subtest-that-matches-nothing 2 -run '^TestForcedOrderTwo$/^deep$/^none$' -count 2
+  run_script a-run-pattern-that-also-chooses-another-test 2 -run '^TestForcedOrderTwo$/^natural$|^TestPlain$'
+  exit "$results"
 )
 
 failed=0
@@ -241,11 +238,11 @@ if [[ ${1:-all} == all || $1 == selection ]]; then
   status=$?
   set -e
   if ((status)); then
-    printf 'FAIL: forced-order selection and repetition (exit %s)\n' "$status" >&2
+    printf 'FAIL: forced-order case selection (exit %s)\n' "$status" >&2
     cat "$work/output" >&2
     failed=1
   else
-    grep -E '^(control|PASS) ' "$work/output"
+    grep -E '^PASS ' "$work/output"
   fi
 fi
 mkdir -p "$work/missing/packages/envoy"

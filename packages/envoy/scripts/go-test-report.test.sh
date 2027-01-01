@@ -113,6 +113,21 @@ check runs-of-one-test-where-an-earlier-run-failed-or-the-last-did-not-end $'<te
 \t</testsuite>
 </testsuites>' 1 "$repeated"
 
+skipped_once=$work/skipped-once.jsonl
+printf '%s\n' \
+  '{"Action":"run","Package":"example.com/s","Test":"TestSkipOnce"}' \
+  '{"Action":"output","Package":"example.com/s","Test":"TestSkipOnce","Output":"no server in run 1\n"}' \
+  '{"Action":"skip","Package":"example.com/s","Test":"TestSkipOnce","Elapsed":1.5}' \
+  '{"Action":"run","Package":"example.com/s","Test":"TestSkipOnce"}' \
+  '{"Action":"pass","Package":"example.com/s","Test":"TestSkipOnce","Elapsed":0.5}' \
+  '{"Action":"pass","Package":"example.com/s","Elapsed":2}' > "$skipped_once"
+check runs-of-one-test-where-an-earlier-run-skipped-and-the-last-passed $'<testsuites>
+\t<testsuite errors="0" failures="0" skipped="1" tests="1" name="example.com/s.TestSkipOnce">
+\t\t<testcase classname="s" name="TestSkipOnce" time="1.5"><skipped message="Skipped">no server in run 1
+</skipped></testcase>
+\t</testsuite>
+</testsuites>' 0 "$skipped_once"
+
 if env -u XML_OUTPUT_FILE bash "$script" 0 "$passed" > "$work/unset.out" 2>&1 && [ ! -s "$work/unset.out" ]; then
   echo 'PASS: a run outside Bazel writes no report'
 else
