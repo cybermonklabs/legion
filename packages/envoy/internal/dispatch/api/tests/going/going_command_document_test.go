@@ -211,6 +211,7 @@ func TestACommandBarBlockEditOfADocumentThatChangedSinceItsPlanChangesNothingAnd
 func TestCommandBarWritesANewDocumentOfAProjectThatUndoKeeps(t *testing.T) {
 	t.Parallel()
 	w := newHeaderCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
 	const name, content = "harbour-runbook.md", "# Harbour runbook\n\nCheck the tide before the ferry leaves.\n"
 	text := func() (int, string) {
 		t.Helper()
