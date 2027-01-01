@@ -24,8 +24,7 @@ import (
 const coldFeedComments = 200
 
 func coldFeedDisplayCache(filler json.RawMessage, round int) {
-	pmdoc.PutStoredDisplayTree(pmdoc.TextSum("a cold feed benchmark's display cache filler "+strconv.Itoa(round)),
-		pmdoc.DisplayLatest, filler)
+	pmdoc.PutStoredDisplayTreeUnder(pmdoc.ServedSchema(), pmdoc.TextSum("a cold feed benchmark's display cache filler "+strconv.Itoa(round)), pmdoc.DisplayLatest, filler)
 }
 
 func coldFeedAnswers(s *api.ServerForTest) {
@@ -144,11 +143,10 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		for b.Loop() {
 			b.StopTimer()
 			round++
-			pmdoc.PutStoredDisplayTree(pmdoc.TextSum("a cold stage benchmark's filler "+strconv.Itoa(round)),
-				pmdoc.DisplayLatest, filler)
+			pmdoc.PutStoredDisplayTreeUnder(pmdoc.ServedSchema(), pmdoc.TextSum("a cold stage benchmark's filler "+strconv.Itoa(round)), pmdoc.DisplayLatest, filler)
 			b.StartTimer()
 			for _, held := range keys {
-				pmdoc.PutStoredDisplayTree(held.Sum, held.Mode, stored[held])
+				pmdoc.PutStoredDisplayTreeUnder(pmdoc.ServedSchema(), held.Sum, held.Mode, stored[held])
 			}
 		}
 	})
@@ -157,7 +155,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		b.ReportAllocs()
 		shaped := make([]model.Event, len(events))
 		for _, held := range keys {
-			pmdoc.PutStoredDisplayTree(held.Sum, held.Mode, stored[held])
+			pmdoc.PutStoredDisplayTreeUnder(pmdoc.ServedSchema(), held.Sum, held.Mode, stored[held])
 		}
 		for b.Loop() {
 			copy(shaped, events)
@@ -222,7 +220,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 			coldFeedDisplayCache(filler, round)
 			b.StartTimer()
 			for _, entry := range entries {
-				if tree := pmdoc.DisplayTreeToStore(entry.Text, pmdoc.DisplayBody); tree == nil {
+				if tree := pmdoc.DisplayJSONUnder(pmdoc.ServedSchema(), pmdoc.TextSum(entry.Text), entry.Text, pmdoc.DisplayBody); tree == nil {
 					b.Fatalf("no tree of %q", entry.Text)
 				}
 			}
