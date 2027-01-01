@@ -540,10 +540,94 @@ describe("a session's subagents in each order its records reach the plugin", () 
     status: "completed",
     durationMs: 10,
   };
-  const synced = (ms: number) =>
-    result(ms, "task", { results: [{ id: "Scout", exitCode: 0, durationMs: 10 }] });
+  const synced = (ms: number, exitCode = 0) =>
+    result(ms, "task", { results: [{ id: "Scout", exitCode, durationMs: 10 }] });
+  const wrote = (ms: number) => result(ms, "write", {});
   const activation = { type: "custom", customType: "session_activation", ...at(100_000) };
-  type Step = readonly [number, "turn" | "idle" | "started" | "completed"];
+  type Step = readonly [number, "turn" | "idle" | "started" | "completed" | "failed"];
+  const runs = [
+    ["completed", "failed"],
+    ["failed", "completed"],
+  ] as const;
+  const twice = runs.flatMap(([first, second]) => {
+    const opening = [person(0), synced(10, first === "completed" ? 0 : 1), wrote(20)];
+    const heard: Step[] = [
+      [0, "turn"],
+      [0, "started"],
+      [10, first],
+      [25, "started"],
+    ];
+    const job = { ...ended, status: second, durationMs: 15, settledAtMs: t + 40 };
+    const again = `a child that ${first}, then ran again and`;
+    return [
+      {
+        name: `${again} ${second} with no record of it yet`,
+        branch: [...opening, answer(50)],
+        live: [...heard, [40, second], [50, "idle"]] as Step[],
+        host: "idle",
+        shown: [`Scout:${second}:25:40`],
+        cold: [`Scout:${first}:0:10`],
+      },
+      {
+        name: `${again} ${second}, which a wait recorded`,
+        branch: [...opening, result(45, "wait", { jobs: [job] }), answer(50)],
+        live: [...heard, [40, second], [50, "idle"]] as Step[],
+        host: "idle",
+        shown: [`Scout:${second}:25:40`],
+        cold: [`Scout:${first}:0:10`],
+      },
+      {
+        name: `${again} ${second} while the session was idle, whose job's end woke it`,
+        branch: [...opening, answer(22), input(45, "async-result", { jobs: [job] }), answer(50)],
+        live: [
+          [0, "turn"],
+          [0, "started"],
+          [10, first],
+          [22, "idle"],
+          [25, "started"],
+          [40, second],
+          [45, "turn"],
+          [50, "idle"],
+        ] as Step[],
+        host: "idle",
+        shown: [`Scout:${second}:25:40`],
+        cold: [],
+      },
+      {
+        name: `${again} still runs`,
+        branch: [...opening, answer(30)],
+        live: [...heard, [30, "idle"]] as Step[],
+        host: "running",
+        shown: ["Scout:running:25:"],
+        cold: ["Scout:running:0:"],
+        restart: [`Scout:${first}:0:10`],
+      },
+      {
+        name: `${again} ${second} in the next turn`,
+        branch: [
+          person(0),
+          synced(10, first === "completed" ? 0 : 1),
+          answer(20),
+          person(30),
+          wrote(32),
+          answer(50),
+        ],
+        live: [
+          [0, "turn"],
+          [0, "started"],
+          [10, first],
+          [20, "idle"],
+          [30, "turn"],
+          [35, "started"],
+          [40, second],
+          [50, "idle"],
+        ] as Step[],
+        host: "idle",
+        shown: [`Scout:${second}:35:40`],
+        cold: [],
+      },
+    ];
+  });
   const cases: readonly {
     readonly name: string;
     readonly branch: readonly unknown[];
@@ -626,6 +710,25 @@ describe("a session's subagents in each order its records reach the plugin", () 
       shown: ["Scout:completed:0:10"],
     },
     {
+      name: "a job's end with no times, taken after the last reply of the run in which the child ended",
+      branch: [
+        person(0),
+        spawned(0),
+        answer(12),
+        input(13, "async-result", { jobs: [{ ...ended, durationMs: undefined }] }),
+        answer(20),
+      ],
+      live: [
+        [0, "turn"],
+        [0, "started"],
+        [10, "completed"],
+        [20, "idle"],
+      ],
+      host: "idle",
+      shown: ["Scout:completed:0:10"],
+      cold: ["Scout:completed:0:13"],
+    },
+    {
       name: "a person's next prompt after the child ended",
       branch: [person(0), synced(10), answer(20), person(30), answer(40)],
       live: [
@@ -633,6 +736,20 @@ describe("a session's subagents in each order its records reach the plugin", () 
         [0, "started"],
         [10, "completed"],
         [20, "idle"],
+        [30, "turn"],
+        [40, "idle"],
+      ],
+      host: "idle",
+      shown: [],
+    },
+    {
+      name: "a person's prompt right after a task result, whose child's end the plugin heard after the result was written",
+      branch: [person(0), synced(10), person(30), answer(40)],
+      live: [
+        [0, "turn"],
+        [0, "started"],
+        [12, "completed"],
+        [15, "idle"],
         [30, "turn"],
         [40, "idle"],
       ],
@@ -651,6 +768,7 @@ describe("a session's subagents in each order its records reach the plugin", () 
       shown: ["Scout:running:0:"],
       restart: ["Scout:incomplete:0:100000"],
     },
+    ...twice,
   ];
   const listed = (subagents: readonly AgentStreamSubagent[] | undefined) =>
     subagents?.map(
@@ -681,7 +799,7 @@ describe("a session's subagents in each order its records reach the plugin", () 
     return { published, session };
   };
 
-  test("match the live list after a move within the session, a reload and a restart, save what only the live process knew", () => {
+  test("match the live list after a move within the session, a move away and back, a reload and a restart, save what only the live process knew", () => {
     try {
       const lists = cases.map(({ branch, host, live, name }) => {
         setSystemTime(new Date(t));
@@ -698,6 +816,9 @@ describe("a session's subagents in each order its records reach the plugin", () 
         setSystemTime(new Date(t + 100_000));
         watched.session.restore(() => branch, false);
         const moved = listed(watched.published.at(-1));
+        watched.session.restore(() => [], false);
+        watched.session.restore(() => branch, false);
+        const back = listed(watched.published.at(-1));
         const reloaded = opened(host);
         reloaded.session.restore(() => branch, true);
         const restarted = opened(undefined);
@@ -706,6 +827,7 @@ describe("a session's subagents in each order its records reach the plugin", () 
           name,
           live: seen,
           tree: moved,
+          back,
           reload: listed(reloaded.published.at(-1)),
           restart: listed(restarted.published.at(-1)),
         };
@@ -715,10 +837,26 @@ describe("a session's subagents in each order its records reach the plugin", () 
           name,
           live: shown,
           tree: shown,
+          back: shown,
           reload: cold ?? shown,
           restart: restart ?? cold ?? shown,
         }))
       );
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("a child read as incomplete because the host said its run was gone takes its recorded end at the next move", () => {
+    try {
+      setSystemTime(new Date(t + 20));
+      const { published, session } = opened("idle");
+      session.restore(() => [person(0), spawned(0)], true);
+      expect(listed(published.at(-1))).toEqual(["Scout:incomplete:0:20"]);
+      setSystemTime(new Date(t + 40));
+      const job = input(30, "async-result", { jobs: [ended] });
+      session.restore(() => [person(0), spawned(0), job], false);
+      expect(listed(published.at(-1))).toEqual(["Scout:completed:0:10"]);
     } finally {
       setSystemTime();
     }

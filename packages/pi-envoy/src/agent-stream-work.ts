@@ -87,6 +87,7 @@ type TimedEnd = RecordedEnd & { readonly at?: unknown; readonly took?: unknown }
 interface ChildRecord {
   readonly at: number;
   readonly turn: boolean;
+  readonly since?: number;
   readonly activation: boolean;
   readonly starts: readonly Frame[];
   readonly ends: readonly TimedEnd[];
@@ -135,10 +136,14 @@ const taskChildren = readOnce((message) => {
   return { starts: [...starts.values()], ends: [...ends.values()] };
 });
 
-function childRecord(raw: unknown, afterTool: boolean): ChildRecord | undefined {
+function stamp(raw: unknown): number | undefined {
+  return finite(Date.parse(text(fields(raw)?.timestamp) ?? ""));
+}
+
+function childRecord(raw: unknown, last: unknown): ChildRecord | undefined {
   const entry = fields(raw);
   const input = turnInput(raw);
-  const turn = input === "person" || (input === "custom" && !afterTool);
+  const turn = input === "person" || (input === "custom" && reply(last) !== "toolResult");
   const activation = entry?.type === "custom" && entry.customType === "session_activation";
   const message = entry?.type === "message" ? fields(entry.message) : undefined;
   const result = message?.role === "toolResult" ? message : undefined;
@@ -150,10 +155,10 @@ function childRecord(raw: unknown, afterTool: boolean): ChildRecord | undefined 
         ? result
         : undefined;
   if (!turn && !activation && task === undefined && jobs === undefined) return undefined;
-  const at = Date.parse(text(entry?.timestamp) ?? "");
   return {
-    at: Number.isFinite(at) ? at : Date.now(),
+    at: stamp(raw) ?? Date.now(),
     turn,
+    ...(turn && { since: stamp(last) }),
     activation,
     starts: task?.starts ?? [],
     ends: task?.ends ?? [],
@@ -161,13 +166,12 @@ function childRecord(raw: unknown, afterTool: boolean): ChildRecord | undefined 
   };
 }
 
-const childRecords = grownFold<{ records: ChildRecord[]; afterTool: boolean }>(
-  () => ({ records: [], afterTool: false }),
+const childRecords = grownFold<{ records: ChildRecord[]; last: unknown }>(
+  () => ({ records: [], last: undefined }),
   (walk, raw) => {
-    const record = childRecord(raw, walk.afterTool);
+    const record = childRecord(raw, walk.last);
     if (record !== undefined) walk.records.push(record);
-    const role = reply(raw);
-    if (role !== undefined) walk.afterTool = role === "toolResult";
+    if (reply(raw) !== undefined) walk.last = raw;
   }
 );
 
@@ -242,6 +246,7 @@ export class SessionSubagents {
   readonly #rows = new Map<string, AgentStreamSubagent>();
   readonly #endedIn = new Map<string, number>();
   readonly #accepted = new Set<string>();
+  readonly #heard = new Map<string, AgentStreamSubagent>();
   #turn = 0;
   #turnRunning = false;
   #timer: Timer | undefined;
@@ -272,6 +277,8 @@ export class SessionSubagents {
       frame.status === "started"
         ? this.#start(frame, now)
         : this.#end(id, recordedEnd(frame)?.state, now, frame.description);
+    if (frame.status === "started") this.#heard.delete(id);
+    else if (row !== undefined) this.#heard.set(id, row);
     if (row !== undefined) this.#publish();
   }
 
@@ -282,12 +289,13 @@ export class SessionSubagents {
       if (folder !== undefined && agent.sessionFile?.startsWith(folder)) host.set(agent.id, agent);
     }
     const prior = new Map(this.#rows);
+    const heard = new Map(this.#heard);
     const alive = (id: string) =>
       host.has(id) ? host.get(id)?.status === "running" : prior.get(id)?.state === "running";
     const turn = this.#turn;
     const turnRunning = this.#turnRunning;
     const children = new Map<string, AgentStreamSubagent>();
-    const recordedAt = new Map<string, number>();
+    let since = Number.NEGATIVE_INFINITY;
     const noted = (row: AgentStreamSubagent | undefined) => {
       if (row !== undefined) children.set(row.id, row);
     };
@@ -302,7 +310,10 @@ export class SessionSubagents {
     this.#turnRunning = false;
     for (const record of records) {
       if (record.activation) settle(record.at);
-      if (record.turn) this.turnStarted();
+      if (record.turn) {
+        this.turnStarted();
+        since = record.since ?? Number.NEGATIVE_INFINITY;
+      }
       for (const start of record.starts) {
         const sessionFile = folder === undefined ? undefined : `${folder}${text(start.id)}.jsonl`;
         noted(this.#start({ ...start, sessionFile }, record.at - (finite(start.took) ?? 0)));
@@ -316,18 +327,17 @@ export class SessionSubagents {
         const started = row?.state === "running" ? row.startedAt : undefined;
         const ran = started === undefined ? undefined : started + (finite(took) ?? Number.NaN);
         noted(this.#end(id, state, Math.min(finite(at) ?? finite(ran) ?? record.at, record.at)));
-        recordedAt.set(id, record.at);
       }
     }
     for (const [id, known] of prior) {
-      const row = this.#rows.get(id);
-      if ((row ?? known).state === "running") this.#rows.set(id, known);
-      else if (
-        row !== undefined &&
-        (known.endedAt ?? Infinity) <= (recordedAt.get(id) ?? -Infinity)
-      ) {
-        this.#rows.set(id, { ...row, startedAt: known.startedAt, endedAt: known.endedAt });
+      if (known.state === "running" || this.#rows.get(id)?.state === "running") {
+        this.#rows.set(id, known);
       }
+    }
+    for (const [id, seen] of heard) {
+      this.#heard.set(id, seen);
+      if (prior.get(id)?.state === "running" || !children.has(id)) continue;
+      if (this.#rows.has(id) || (seen.endedAt ?? since) > since) this.#rows.set(id, seen);
     }
     for (const { id, sessionFile, status, createdAt } of host.values()) {
       if (status !== "running" || this.#rows.get(id)?.state === "running") continue;
@@ -425,6 +435,7 @@ export class SessionSubagents {
       if (turn >= this.#turn) continue;
       this.#rows.delete(id);
       this.#endedIn.delete(id);
+      this.#heard.delete(id);
     }
   }
 
@@ -438,6 +449,7 @@ export class SessionSubagents {
     this.#rows.clear();
     this.#endedIn.clear();
     this.#accepted.clear();
+    this.#heard.clear();
     this.#deps.cleared?.();
   }
 
