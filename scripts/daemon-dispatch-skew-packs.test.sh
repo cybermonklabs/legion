@@ -74,14 +74,13 @@ fi
 cat "$work/out-dir.err"
 
 launcher=$root/scripts/e2e/daemon-dispatch-skew-live.sh
-mkdir -p "$work/bin" "$work/runfiles/state"
+mkdir -p "$work/bin" "$work/runfiles"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/docker.calls"\nexit 0\n' "$work" >"$work/bin/docker"
 chmod +x "$work/bin/docker"
 refuse_launch() {
-  local want=$1 state=$2 host=$3 cgroup=$4 status=0 output
+  local want=$1 host=$2 cgroup=$3 status=0 output
   rm -rf -- "$work/outputs"
-  if [[ $state == none ]]; then rm -f -- "$work/runfiles/state/missing"; else printf '%s\n' "$state" >"$work/runfiles/state/missing"; fi
-  output=$(PATH="$work/bin:$PATH" TEST_SRCDIR="$work/runfiles" SKEW_PACK_STATE=state/missing TEST_UNDECLARED_OUTPUTS_DIR="$work/outputs" \
+  output=$(PATH="$work/bin:$PATH" TEST_SRCDIR="$work/runfiles" TEST_UNDECLARED_OUTPUTS_DIR="$work/outputs" \
     TEST_TMPDIR="$work" LEGION_TEST_DOCKER_HOST="$host" LEGION_TEST_NET_CGROUP="$cgroup" bash "$launcher" 2>&1) || status=$?
   [[ $status == 1 ]] || { printf 'the launcher exited %s, want 1, for %s:\n%s\n' "$status" "$want" "$output" >&2; exit 1; }
   [[ $output == "daemon-dispatch-skew live: $want" ]] || { printf 'expected the launcher to print only %s, got\n%s\n' "$want" "$output" >&2; exit 1; }
@@ -90,13 +89,9 @@ refuse_launch() {
   printf 'launcher refused: %s\n' "$output"
 }
 host=unix:///run/legion-test-docker/docker.sock cgroup=/init/legion-test-net/tests
-refuse_launch 'missing inputs: dispatch-pack' dispatch-pack "$host" "$cgroup"
-refuse_launch 'missing inputs: daemon-pack' daemon-pack "$host" "$cgroup"
-refuse_launch 'missing inputs: daemon-pack dispatch-pack' 'daemon-pack dispatch-pack' "$host" "$cgroup"
-refuse_launch "cannot read the pack state $work/runfiles/state/missing" none "$host" "$cgroup"
-refuse_launch 'requires an isolated --grade-docker Job' '' unix:///var/run/docker.sock "$cgroup"
-refuse_launch 'requires an isolated --grade-docker Job' '' "$host" /init/other/tests
-refuse_launch 'requires an isolated --grade-docker Job' '' '' ''
+refuse_launch 'requires an isolated --grade-docker Job' unix:///var/run/docker.sock "$cgroup"
+refuse_launch 'requires an isolated --grade-docker Job' "$host" /init/other/tests
+refuse_launch 'requires an isolated --grade-docker Job' '' ''
 
 filter=$root/scripts/e2e/daemon-dispatch-skew-event.jq
 event_name=TestTheNamedTest event_package=github.com/sjawhar/legion/daemon/internal/daemon
@@ -559,9 +554,51 @@ if TMPDIR=$work bash "$module_files" "$work/modules.pack" "$mod_commit" "$tree" 
 fi
 grep -F "wrong root tree for $mod_commit" "$work/other-tree.err"
 [[ ! -e $work/otherfiles ]] || { echo 'the module files of a pack of another commit or tree were written' >&2; exit 1; }
+fetch_pack=$root/scripts/e2e/fetch-daemon-dispatch-skew-pack.sh
+archiver=$root/bazel/change-base-archive.sh
+git -C "$work/modsrc" config uploadpack.allowAnySHA1InWant true
+fetch() {
+  local script=$1 out=$2 commit=$3 tree=$4
+  SKEW_PACK_RETRY_WAIT=0 TMPDIR=$work bash "$script" 60 "file://$work/modsrc" "$commit" "$tree" "$(command -v git)" \
+    "$work/gowrap/bin/go" "$make_pack" "$module_files" "$import_pack" "$module_proxy" "$pinned" "$archiver" "$out"
+}
+fetch_refused() {
+  local want=$1 script=$2 out=$work/fetch-$3
+  shift 3
+  if fetch "$script" "$out" "$@" 2>"$out.err"; then echo "the fetch accepted $*" >&2; return 1; fi
+  grep -F -- "$want" "$out.err" || { printf 'the fetch refused %s without %s:\n' "$*" "$want" >&2; cat "$out.err" >&2; return 1; }
+  [[ ! -e $out/pack && ! -e $out/files.tar && ! -e $out/commit && ! -e $out.work ]] ||
+    { echo "the refused fetch of $* left an output or its work directory" >&2; return 1; }
+}
+for run in 1 2; do
+  fetch "$fetch_pack" "$work/fetched-$run" "$mod_commit" "$mod_tree" || { echo "the fetch of $mod_commit failed" >&2; exit 1; }
+done
+[[ $(<"$work/fetched-1/commit") == "$mod_commit $mod_tree" ]] || { echo 'the fetched commit file does not name the commit and its tree' >&2; exit 1; }
+git init -q --template= --object-format=sha1 "$work/fetched-import"
+bash "$import_pack" "$work/fetched-import" "$work/fetched-1/pack" "$mod_commit" "$mod_tree"
+tar -tf "$work/fetched-1/files.tar" | grep -Fx './example.com/skewdep/@v/v1.2.0.zip' ||
+  { echo 'the fetched files.tar lacks the module zip that the commit pins' >&2; exit 1; }
+! tar -tf "$work/fetched-1/files.tar" | grep -F 'v1.1.0' || { echo 'the fetched files.tar holds a version the commit does not pin' >&2; exit 1; }
+for file in pack files.tar commit; do
+  cmp "$work/fetched-1/$file" "$work/fetched-2/$file" || { echo "two fetches of $mod_commit gave two $file files" >&2; exit 1; }
+done
+[[ ! -e $work/fetched-1.work ]] || { echo 'the fetch left its work directory' >&2; exit 1; }
+fetch_refused "fetch-daemon-dispatch-skew-pack: cannot fetch $blob from file://$work/modsrc in 3 tries" "$fetch_pack" absent "$blob" "$mod_tree"
+fetch_refused "fetch-daemon-dispatch-skew-pack: $mod_commit has root tree $mod_tree, not the pinned $tree" "$fetch_pack" tree "$mod_commit" "$tree" ||
+  exit 1
+fetch_refused 'app/go.sum:1: go refused this pin of example.com/skewdep v1.2.0: its download does not match' "$fetch_pack" sum "$wrong_commit" "$wrong_tree" ||
+  exit 1
+sed '/has root tree/d' "$fetch_pack" >"$work/fetch-no-tree-check.sh"
+if fetch_refused "fetch-daemon-dispatch-skew-pack: $mod_commit has root tree $mod_tree, not the pinned $tree" "$work/fetch-no-tree-check.sh" mutant "$mod_commit" "$tree" 2>"$work/mutant.err"; then
+  echo 'control: the test accepted a fetch script without its own tree check' >&2
+  exit 1
+fi
+grep -F "wrong root tree for $mod_commit" "$work/fetch-mutant.err" ||
+  { echo 'control: the fetch script without its tree check failed another way' >&2; cat "$work/fetch-mutant.err" >&2; exit 1; }
 printf 'skew pack fixture: verified good pack and rejected wrong commit, wrong tree, missing blob, missing blob behind an inherited alternate, extra history, a second pack that relies on the first import, and a directory as output; an inherited GIT_DIR left the import in place\n'
-printf 'skew launcher fixture: refused one missing pack of each kind, both missing, an unreadable pack state, a Docker that is not the Job test Docker, a cgroup that is not the isolated test cgroup, and neither, each before any Docker call or evidence\n'
+printf 'skew launcher fixture: refused a Docker that is not the Job test Docker, a cgroup that is not the isolated test cgroup, and neither, each before any Docker call or evidence\n'
 printf 'skew event filter fixture: kept the one passing event of the named test in %s, and refused the same event in another package, events in two packages, an event with no package, a failed event and a subtest event alone\n' "$event_package"
 printf 'skew failure record fixture: listed a setup failure, a build failure and a package that failed with no failed test, each with its go output, kept the failed test block, printed nothing for a passing run or for a package that printed FAIL lines and passed, kept the FAIL line of a stream cut before its fail event, kept the FAIL line of the script log of run 3 with no events file, an empty one or one of text alone, started each record with one line for each failure, kept the first and last 30 lines of each long block, kept the FAIL line of the tested package in a killed run after a copied go test exited 0, printed nothing for a summary line alone at exit 0, listed no path but the tested package outside a test block, and named exit 2 with no terminal event\n'
 printf 'skew launcher Go fixture: set GOPROXY to the daemon tree and then the Dispatch tree, offline; refused a tree whose commit file names the other pack, a tree with no zip, a tree path with a comma and a pack of another commit, with no GOPROXY; kept a go-failures.txt that starts with the setup failure from the events, a go-test-stderr.txt with no download line and no password, the first 400 lines and a count of a longer record, the exit status of go test or UNKNOWN in go-test.exit, and a WAL comparison that refuses a pass arm under 1 MiB or under ten times the failure arm\n'
+printf 'skew pack fetch fixture: fetched a commit by its ID into a pack that the import accepts and a files.tar of the modules it pins, the same bytes twice; refused an absent ID, a root tree that is not the pinned tree, and a go.sum that does not match, with no output; a copy without its own tree check failed the test\n'
 printf 'skew pack modules fixture: took go.work, go.work.sum and the used module go.mod and go.sum from a pack commit, skipping a go.mod outside go.work; built it from that tree behind one that lacks the pinned version; failed from the main-like tree alone with v1.2.0.mod: no such file or directory; refused a go.sum that does not match the download at its pin; refused a commit with no go.work, a pack of two commits, a pack that lacks a blob of its commit, a pack of another commit than the pinned one and a pack whose commit has another tree than the pinned one, before any download\n'

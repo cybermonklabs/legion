@@ -755,7 +755,3 @@ go_release_platforms_repository(
         "//:.github/go-release-targets.json": "envoy",
     },
 )
-
-skew_packs = use_repo_rule("//bazel:skew_packs.bzl", "skew_packs")
-
-skew_packs(name = "daemon_dispatch_skew_packs")

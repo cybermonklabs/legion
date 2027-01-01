@@ -1,33 +1,31 @@
 # daemon-dispatch-skew-live.sh
 
-The launcher of `//scripts/skew-live:daemon_dispatch_skew_live_test`, a manual Bazel test for an isolated `--grade-docker` Job.
+The launcher of `//scripts/skew-live:daemon_dispatch_skew_live_test`, a large Bazel test tagged `requires-docker`, which runs in main's full run with the rest of `//...`.
 It runs [`daemon-dispatch-skew.sh`](daemon-dispatch-skew.md) twice against a scratch PostgreSQL in the Job's test Docker:
 the pass arm runs one named database test, which must pass, and the failure arm runs a selector that matches no test, which the script must reject.
 [The skew script's page](daemon-dispatch-skew.md#the-manual-bazel-test) gives the commands that make the test's two inputs and the flags of its Job.
 
 ## Before the test starts
 
-The target takes the two packs from `@daemon_dispatch_skew_packs`, which the repository rule `skew_packs` (`bazel/skew_packs.bzl`) makes:
-it links `daemon-pack` and `dispatch-pack` from the absolute directory that `RT_INPUTS` names, and its file `missing` names each pack that is not there.
-When a pack is missing, the target is a small test that runs the launcher alone, and the launcher fails with `missing inputs:` and the names from `@daemon_dispatch_skew_packs//:missing`.
-A pack state file that the launcher cannot read fails the run with `cannot read the pack state <path>`.
-
-With both packs there, the repository rule also makes the Go modules of each pack, the daemon pack first.
-For each pack, before its own download, [`daemon-dispatch-skew-pack-module-files.sh`](daemon-dispatch-skew-pack-module-files.md) checks that the pack holds the commit that `SKEW_PACK_PINS` in `bazel/skew_packs.bzl` names, with its root tree, every object of it and no other object, as the launcher's import does below.
+The target takes the two packs from the targets `daemon-pack` and `dispatch-pack` in `scripts/skew-live/BUILD.bazel`, which name each pinned commit and root tree.
+Each is a `skew_pack` (`bazel/skew_build.bzl`), one build action of mnemonic `SkewPack` that runs [`fetch-daemon-dispatch-skew-pack.sh`](fetch-daemon-dispatch-skew-pack.md):
+it fetches the commit by its ID from GitHub, checks that its root tree is the pinned tree, writes its objects as a pack, and downloads the Go modules that the commit's own module files pin.
+A fetch or a download that fails makes the target fail to build, and the build log holds the script's message.
+For each pack, before its own download, [`daemon-dispatch-skew-pack-module-files.sh`](daemon-dispatch-skew-pack-module-files.md) checks that the pack holds the pinned commit, with its root tree, every object of it and no other object, as the launcher's import does below.
 It then writes the commit's `go.work`, its `go.work.sum`, and the `go.mod` and `go.sum` of each module that `go.work` uses.
-`fetch_go_module_proxy` (`bazel/go/module_proxy.bzl`), the acquisition that `pinned_go_module_proxy` also uses, downloads the modules those files name with `bazel/go/module-proxy.sh` in its workspace mode, and go checks each download against the commit's `go.sum` and `go.work.sum` files.
-A download that does not match fails the fetch with `<file>:<line>: go refused this pin of <module> <version>: its download does not match`.
+`bazel/go/module-proxy.sh` downloads the modules those files name in its workspace mode, and go checks each download against the commit's `go.sum` and `go.work.sum` files.
+A download that does not match fails the action with `<file>:<line>: go refused this pin of <module> <version>: its download does not match`.
 So each module zip in a tree is one that the pack's commit pins.
-The tree can also hold a `.mod` file that no sums file of the commit pins, which go checked against the public checksum database during the fetch;
+The tree can also hold a `.mod` file that no sums file of the commit pins, which go checked against the public checksum database during the download;
 a build that reads such a file adds its sum to `go.work.sum`, and [below](#the-two-arms) the skew script fails the run on that.
-The target `<pack>-modules` holds the result as a `GOPROXY=file://` tree, and `modules/<pack>/commit` holds the commit and root tree that the files came from.
+The target `<pack>-modules` holds the result as a `GOPROXY=file://` tree, and `<pack>-commit` holds the commit and root tree that the files came from.
 The test reads these two trees, and not `@go_module_proxy`, which holds the modules of main's own module files:
-a module update on main removes from that tree the versions that the pinned commits need, and the pass arm then failed with `[setup failed]` before any test ran.
+a module update on main removes from that tree the versions that the pinned commits need.
 The target takes the Go SDK alone, the tool `go_sdk`, and not the tool `go`, which would bring `@go_module_proxy` into the test's inputs.
 
-With the pack state read, the launcher refuses a run outside an isolated test Docker:
+The launcher refuses a run outside an isolated test Docker:
 `LEGION_TEST_DOCKER_HOST` must name a socket `unix://<path>/legion-test-docker/docker.sock`, and `LEGION_TEST_NET_CGROUP` must be `/init/legion-test-net/tests`.
-`//scripts:daemon_dispatch_skew_packs_test` runs the launcher with each pack missing alone, with both missing, with a pack state it cannot read, and with a Docker socket or a cgroup that is not the isolated one.
+`//scripts:daemon_dispatch_skew_packs_test` runs the launcher with a Docker socket or a cgroup that is not the isolated one.
 It checks that the launcher refuses each by name before it calls Docker or writes evidence.
 It sets `umask 077`.
 That test also builds a fixture pack from the module tree that the pack's own files name, and fails to build it from a tree that lacks the version its `go.sum` pins, as [the module files' page](daemon-dispatch-skew-pack-module-files.md) describes.

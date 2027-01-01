@@ -629,9 +629,14 @@ exports_files(
         "e2e/daemon-dispatch-skew-live.sh",
         "e2e/daemon-dispatch-skew-pack-module-files.sh",
         "e2e/daemon-dispatch-skew.sh",
+        "e2e/fetch-daemon-dispatch-skew-pack.sh",
         "e2e/import-daemon-dispatch-skew-pack.sh",
+        "e2e/make-daemon-dispatch-skew-pack.sh",
     ],
-    visibility = ["//scripts/skew-live:__pkg__"],
+    visibility = [
+        "//bazel:__pkg__",
+        "//scripts/skew-live:__pkg__",
+    ],
 )
 
 tool_harness_test(
@@ -644,8 +649,10 @@ tool_harness_test(
         "e2e/daemon-dispatch-skew-live.sh",
         "e2e/daemon-dispatch-skew-live-go.sh",
         "e2e/daemon-dispatch-skew-pack-module-files.sh",
+        "e2e/fetch-daemon-dispatch-skew-pack.sh",
         "e2e/import-daemon-dispatch-skew-pack.sh",
         "e2e/make-daemon-dispatch-skew-pack.sh",
+        "//bazel:change-base-archive.sh",
         "//bazel/go:module-proxy.sh",
         "//bazel/tools:go-module-pinned.sh",
     ],

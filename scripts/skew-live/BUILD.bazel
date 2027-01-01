@@ -1,7 +1,22 @@
 # gazelle:ignore
+load("//bazel:skew_build.bzl", "skew_pack")
 load("//bazel/go:defs.bzl", "all_files")
 load(":daemon_dispatch_skew_live.bzl", "daemon_dispatch_skew_live_test")
 
 all_files()
+
+skew_pack(
+    name = "daemon-pack",
+    commit = "a8d1243215896292303a83ca01ebe3213e20485f",
+    remote = "https://github.com/cybermonklabs/legion",
+    tree = "e1bb7969bac5f60267fcc32de148782c909a5b50",
+)
+
+skew_pack(
+    name = "dispatch-pack",
+    commit = "05cdb479489f0cb6fca2362c549173e3d85161d2",
+    remote = "https://github.com/cybermonklabs/legion",
+    tree = "96936e289b64c565941acc076dff9ca18bae9ab4",
+)
 
 daemon_dispatch_skew_live_test(name = "daemon_dispatch_skew_live_test")

@@ -3,9 +3,6 @@ set -euo pipefail
 
 fail() { printf 'daemon-dispatch-skew live: %s\n' "$*" >&2; exit 1; }
 runfiles=${TEST_SRCDIR:?}
-pack_state=$runfiles/${SKEW_PACK_STATE:?}
-missing=$(cat -- "$pack_state" 2>/dev/null) || fail "cannot read the pack state $pack_state"
-[[ -z $missing ]] || fail "missing inputs: $missing"
 [[ ${LEGION_TEST_DOCKER_HOST:-} == unix://*/legion-test-docker/docker.sock &&
    ${LEGION_TEST_NET_CGROUP:-} == /init/legion-test-net/tests ]] || fail 'requires an isolated --grade-docker Job'
 umask 077
@@ -355,9 +352,9 @@ printf 'Docker server %s\n' "$version" | tee "$evidence/docker-version.txt"
 daemon=a8d1243215896292303a83ca01ebe3213e20485f
 dispatch=05cdb479489f0cb6fca2362c549173e3d85161d2
 git init -q --template= --object-format=sha1 "$repo"
-add_pack_proxy daemon "$repo" "${pack_state%/*}/daemon-pack" "$daemon" e1bb7969bac5f60267fcc32de148782c909a5b50 \
+add_pack_proxy daemon "$repo" "$runfiles/${SKEW_DAEMON:?}" "$daemon" e1bb7969bac5f60267fcc32de148782c909a5b50 \
   "$runfiles/${SKEW_DAEMON_MODULES:?}" "$runfiles/${SKEW_DAEMON_MODULES_COMMIT:?}" "$evidence/sources.txt"
-add_pack_proxy dispatch "$repo" "${pack_state%/*}/dispatch-pack" "$dispatch" 96936e289b64c565941acc076dff9ca18bae9ab4 \
+add_pack_proxy dispatch "$repo" "$runfiles/${SKEW_DISPATCH:?}" "$dispatch" 96936e289b64c565941acc076dff9ca18bae9ab4 \
   "$runfiles/${SKEW_DISPATCH_MODULES:?}" "$runfiles/${SKEW_DISPATCH_MODULES_COMMIT:?}" "$evidence/sources.txt"
 # The caches are under TEST_TMPDIR and not in the scratch directory: a test's build with GOFLAGS=
 # leaves read-only module files.
