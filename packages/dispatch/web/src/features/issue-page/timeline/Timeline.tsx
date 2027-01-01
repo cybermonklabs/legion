@@ -901,7 +901,6 @@ function TimelineChart({
     cache.set(key, built);
     return built;
   };
-  const draw = (part: GanttPart): ReactNode => partsOf(part.row.key)?.[part.kind] ?? null;
   const key = keyOf(
     stripTasks,
     outputs,
@@ -921,11 +920,14 @@ function TimelineChart({
           children.some((child) => (child.omitted_runs ?? 0) > 0)
         ? "at_least"
         : "all";
-  const strips =
+  const agentsParts =
     agentsKnown !== "none" &&
     (agents.slices.length === 0 || stripTasks.every((task) => task.runs.length === 0))
-      ? []
-      : [{ key: "agents", ...agentsStrip(agents, frame, agentsKnown) }];
+      ? undefined
+      : agentsStrip(agents, frame, agentsKnown);
+  const strips = agentsParts === undefined ? [] : ["agents"];
+  const draw = (part: GanttPart): ReactNode =>
+    ("strip" in part ? agentsParts?.[part.kind] : partsOf(part.row.key)?.[part.kind]) ?? null;
   if (own.length === 0 && outputs.length === 0 && children.length === 0) return null;
   return (
     <>

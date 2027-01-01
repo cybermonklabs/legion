@@ -34,6 +34,7 @@ import { focusVisibleRing } from "../../../theme/shell-classes";
 import { statusText } from "../../project/board-model";
 import { parseDispatchReference, referenceHref } from "../../refs/routes";
 import { authorText, pageChrome } from "../page-marks";
+import type { GanttPart } from "../plan-filter/GanttChart";
 import { iso, spanStyle } from "../plan-filter/GanttTimeMarks";
 import type { GanttAxis } from "../plan-filter/gantt-time";
 import { MINUTE } from "../plan-filter/gantt-time";
@@ -93,12 +94,7 @@ export interface Frame {
   readonly when: (at: number) => string;
 }
 
-export interface RowParts {
-  readonly details: ReactNode;
-  readonly facts: ReactNode;
-  readonly label: ReactNode;
-  readonly track: ReactNode;
-}
+export type RowParts = Readonly<Record<GanttPart["kind"], ReactNode>>;
 
 export const ROLE_LOOK: Readonly<Record<TimelineRole, string>> = {
   accept: `bg-page-passed ${pageTimelineRun}`,
@@ -523,12 +519,12 @@ function runWords(run: TimelineRun, span: Span, frame: Frame): string {
 }
 
 function Folded<T>({
+  children: line,
   items,
-  line,
   more,
 }: {
+  children: (item: T) => ReactNode;
   items: readonly T[];
-  line: (item: T) => ReactNode;
   more: (count: number) => string;
 }): ReactNode {
   const [open, setOpen] = useState(false);
@@ -610,15 +606,13 @@ function RowDetails({
             {TIMELINE_WORDS.waits_for_all}
           </span>
           <ul className={`${list} mb-1`} data-timeline-needs="">
-            <Folded
-              items={needs}
-              line={(need) => (
+            <Folded items={needs} more={TIMELINE_WORDS.more_needs}>
+              {(need) => (
                 <li className="truncate" key={need.key} {...authorText}>
                   {need.name}
                 </li>
               )}
-              more={TIMELINE_WORDS.more_needs}
-            />
+            </Folded>
           </ul>
         </>
       )}
@@ -628,15 +622,13 @@ function RowDetails({
             {TIMELINE_WORDS.child_tasks_all}
           </span>
           <ul className={`${list} mb-1`}>
-            <Folded
-              items={tasks}
-              line={(task) => (
+            <Folded items={tasks} more={TIMELINE_WORDS.more_tasks}>
+              {(task) => (
                 <li className="truncate" key={task.key} {...authorText}>
                   {task.facts}
                 </li>
               )}
-              more={TIMELINE_WORDS.more_tasks}
-            />
+            </Folded>
           </ul>
         </>
       )}
@@ -651,7 +643,9 @@ function RowDetails({
             {TIMELINE_WORDS.runs_all}
           </span>
           <ul className={list} data-timeline-runs="">
-            <Folded items={runs} line={runLine} more={TIMELINE_WORDS.more_runs} />
+            <Folded items={runs} more={TIMELINE_WORDS.more_runs}>
+              {runLine}
+            </Folded>
           </ul>
         </>
       )}
@@ -814,7 +808,7 @@ export function taskParts({
     <>
       <svg
         aria-hidden="true"
-        className={`mr-1.5 inline-block size-[15px] align-[-3px] ${tone}`}
+        className={`mr-2 inline-block size-[15px] align-[-3px] ${tone}`}
         viewBox="0 0 16 16"
       >
         {issueRing(ring)}
@@ -1049,7 +1043,7 @@ export function agentsStrip(
   agents: AgentsAtOnce,
   frame: Frame,
   known: AgentsKnown
-): { readonly label: ReactNode; readonly track: ReactNode } {
+): Pick<RowParts, "label" | "track"> {
   const most = Math.max(agents.most, 1);
   const atLeast = known === "at_least";
   return {

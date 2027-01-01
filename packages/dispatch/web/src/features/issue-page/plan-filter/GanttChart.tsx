@@ -114,16 +114,15 @@ export function axisFor(
   );
 }
 
-export type GanttPart = {
-  readonly kind: "details" | "facts" | "label" | "track";
-  readonly row: GanttRow;
-};
-
-export interface GanttStrip {
-  readonly key: string;
-  readonly label: ReactNode;
-  readonly track: ReactNode;
-}
+export type GanttPart =
+  | {
+      readonly kind: "details" | "facts" | "label" | "track";
+      readonly row: GanttRow;
+    }
+  | {
+      readonly kind: "label" | "track";
+      readonly strip: string;
+    };
 
 /** What the chart is drawn from: its layout, the parts of its rows, and its caller's handlers. */
 export interface GanttChartProps {
@@ -154,7 +153,7 @@ export interface GanttChartProps {
   /** The marks a row's element spreads, by its key. */
   readonly rowMarks: (key: string) => Readonly<Record<string, string>>;
   /** Rows over the others, which no key reaches: each one's words and its track's own shapes. */
-  readonly strips?: readonly GanttStrip[] | undefined;
+  readonly strips?: readonly string[] | undefined;
   /** The reader's time zone, which the ticks and the due mark name their times in. */
   readonly timeZone: string;
 }
@@ -410,13 +409,15 @@ export function GanttChart({
       {strips.map((strip) => (
         <div
           className={`${CHART_COLUMNS} items-stretch border-t max-[761px]:flex max-[761px]:flex-col max-[761px]:items-stretch max-[761px]:border-0 ${pageLineBorder}`}
-          data-plan-strip={strip.key}
-          key={strip.key}
+          data-plan-strip={strip}
+          key={strip}
         >
-          <div className="min-w-0 px-3 py-2 text-sm max-[761px]:px-0">{strip.label}</div>
+          <div className="min-w-0 px-3 py-2 text-sm max-[761px]:px-0">
+            {draw({ kind: "label", strip })}
+          </div>
           <div className="relative min-h-[54px] min-w-0 max-[761px]:h-10">
             <AxisGrid axis={axis} />
-            {strip.track}
+            {draw({ kind: "track", strip })}
             <TimeMarks
               axis={axis}
               band={false}
