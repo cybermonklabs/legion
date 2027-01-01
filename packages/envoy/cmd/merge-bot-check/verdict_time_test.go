@@ -84,6 +84,97 @@ func verdictRecordWithLabelCoverage(t *testing.T, name string) verdictTimeRecord
 	return withoutVerdictLabelWriter(record)
 }
 
+func TestVerdictTimeReplayDay(t *testing.T) {
+	t.Parallel()
+	fixture := verdictRecordWithLabelCoverage(t, "pass")
+	data, err := json.Marshal(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(t.TempDir(), "record.json")
+	if err := os.WriteFile(record, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, output := runVerdict(t, "--from-file", record, "--day", "2026-12-08")
+	t.Logf("exit %d: %s", code, output)
+	wantVerdict(t, "conflicting day", code, output, 3, "UNKNOWN: --day", "2026-12-08", "2026-12-07")
+	code, output = runVerdict(t, "--from-file", record, "--day", "2026-12-07")
+	wantVerdict(t, "recorded day", code, output, 0, "PASS: verdict-time")
+}
+
+func TestVerdictTimeReplayLabelsFrom(t *testing.T) {
+	t.Parallel()
+	fixture := verdictRecordWithLabelCoverage(t, "pass")
+	fixture.LabelsFrom = "2026-12-08T00:00:00Z"
+	data, err := json.Marshal(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(t.TempDir(), "record.json")
+	if err := os.WriteFile(record, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, value string
+		code        int
+		want        string
+	}{
+		{"same spelling", "2026-12-08T00:00:00Z", 0, "PASS: verdict-time"},
+		{"same instant", "2026-12-08T01:00:00+01:00", 0, "PASS: verdict-time"},
+		{"different instant", "2026-12-08T01:00:01+01:00", 3, `UNKNOWN: --labels-from="2026-12-08T01:00:01+01:00" differs from recorded "2026-12-08T00:00:00Z"`},
+		{"explicitly empty against recorded cutoff", "", 3, `UNKNOWN: --labels-from="" differs from recorded "2026-12-08T00:00:00Z"`},
+		{"malformed time", "not-a-time", 2, "--labels-from"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, output := runVerdict(t, "--from-file", record, "--labels-from", tc.value)
+			t.Logf("exit %d: %s", code, output)
+			if tc.code == 2 {
+				checkReplayUsage(t, tc.want, code, output)
+				return
+			}
+			wantVerdict(t, tc.name, code, output, tc.code, tc.want)
+		})
+	}
+}
+
+func TestVerdictTimeReplayWithoutLabelsFrom(t *testing.T) {
+	t.Parallel()
+	fixture := verdictRecordWithLabelCoverage(t, "pass")
+	data, err := json.Marshal(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(t.TempDir(), "record.json")
+	if err := os.WriteFile(record, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, output := runVerdict(t, "--from-file", record)
+	wantVerdict(t, "omitted cutoff", code, output, 0, "PASS: verdict-time")
+	code, output = runVerdict(t, "--from-file", record, "--labels-from=")
+	t.Logf("exit %d: %s", code, output)
+	wantVerdict(t, "explicitly unset cutoff", code, output, 0, "PASS: verdict-time")
+}
+
+func TestVerdictTimeReplayInvalidSelectors(t *testing.T) {
+	t.Parallel()
+	fixture := verdictRecordWithLabelCoverage(t, "pass")
+	data, err := json.Marshal(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "record.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range []string{"--day=", "--branch=", "--merge-bot-app-id=0"} {
+		t.Run(arg, func(t *testing.T) {
+			name, _, _ := strings.Cut(arg, "=")
+			code, text := runVerdict(t, "--from-file", path, arg)
+			checkReplayUsage(t, name, code, text)
+		})
+	}
+}
+
 func addFreeToUnreadLabelEvidence(fixture map[string]any, manifest *verdictSourceManifest) {
 	pull := fixture["pull_requests"].([]any)[1].(map[string]any)
 	events := []any{

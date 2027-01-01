@@ -8,17 +8,22 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 )
 
-// FaultSettings is what a test build breaks on purpose. DropLegacy names Postgres channels, and
-// RereadOff switches off the periodic reread: the bus applies neither, its owner reads both.
+// FaultSettings is what a test build breaks on purpose. DropLegacy names Postgres channels,
+// RereadOff switches off every reread, RereadTicksOff leaves only the rereads that something asks
+// for, and OutageRenewalOff keeps a process that is cut off from repeating its outage marks: the bus
+// applies none of the four, its owner does.
 type FaultSettings struct {
-	DropSent     []Kind   `json:"drop_sent,omitempty"`
-	DropReceived []Kind   `json:"drop_received,omitempty"`
-	Hold         []Kind   `json:"hold,omitempty"`
-	DropLegacy   []string `json:"drop_legacy,omitempty"`
-	RereadOff    bool     `json:"reread_off,omitempty"`
-	OwnerClosed  bool     `json:"owner_closed,omitempty"`
+	DropSent         []Kind   `json:"drop_sent,omitempty"`
+	DropReceived     []Kind   `json:"drop_received,omitempty"`
+	Hold             []Kind   `json:"hold,omitempty"`
+	DropLegacy       []string `json:"drop_legacy,omitempty"`
+	RereadOff        bool     `json:"reread_off,omitempty"`
+	RereadTicksOff   bool     `json:"reread_ticks_off,omitempty"`
+	OutageRenewalOff bool     `json:"outage_renewal_off,omitempty"`
+	OwnerClosed      bool     `json:"owner_closed,omitempty"`
 }
 
 // FaultState is the settings in force and the number of messages that a Hold keeps from being sent.
@@ -69,7 +74,7 @@ func (f *Faults) DropsLegacy(channel string) bool {
 	return slices.Contains(f.read().DropLegacy, channel)
 }
 
-// RereadOff reports whether the periodic reread is to stay off.
+// RereadOff reports whether every reread is to stay off.
 func (f *Faults) RereadOff() bool { return f.read().RereadOff }
 
 // AroundLegacy gives back a function that hands heard each payload of a Postgres channel, but for
@@ -83,12 +88,32 @@ func (f *Faults) AroundLegacy(channel string, heard func(payload string)) func(p
 }
 
 // AroundReread gives back a function that runs reread, but for the times that RereadOff is set.
-func (f *Faults) AroundReread(reread func(context.Context)) func(context.Context) {
-	return func(ctx context.Context) {
-		if !f.RereadOff() {
-			reread(ctx)
+func (f *Faults) AroundReread(reread func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if f.RereadOff() {
+			return nil
+		}
+		return reread(ctx)
+	}
+}
+
+// AroundRereadTick gives back a function that runs reread, but for the times that RereadTicksOff is
+// set.
+func (f *Faults) AroundRereadTick(reread func()) func() {
+	return func() {
+		if !f.read().RereadTicksOff {
+			reread()
 		}
 	}
+}
+
+// OutageRenewal gives back how long a process that is cut off waits before it repeats its outage
+// marks: every, or 0 for never while OutageRenewalOff is set.
+func (f *Faults) OutageRenewal(every time.Duration) time.Duration {
+	if f.read().OutageRenewalOff {
+		return 0
+	}
+	return every
 }
 
 var errDroppedByFault = errors.New("a fault drops this kind of message")
