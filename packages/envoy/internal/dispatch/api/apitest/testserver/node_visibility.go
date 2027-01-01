@@ -113,10 +113,10 @@ func SeedPrivateNode(t *testing.T, private bool) apitest.PrivateNodeFixture {
 	}
 	defer tx.Rollback(ctx)
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: "block", ID: fixture.Private, Supertag: "block", State: graphstore.StateLive,
+		Type: graphstore.TypeBlock, ID: fixture.Private, State: graphstore.StateLive,
 		MadeAt: at, MadeBy: author, SourceEvent: graphstore.NoEvent,
 	}, graphstore.Node{
-		Kind: graphstore.KindComment, ID: fixture.PrivateComment, Supertag: graphstore.KindComment, State: graphstore.StateLive,
+		Type: graphstore.TypeComment, ID: fixture.PrivateComment, State: graphstore.StateLive,
 		MadeAt: at, MadeBy: author, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("write the private nodes: %v", err)

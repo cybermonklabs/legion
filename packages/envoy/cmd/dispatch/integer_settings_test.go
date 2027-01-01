@@ -111,6 +111,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND", "2097152")
 		},
+		"DISPATCH_SEARCH_PAGES_WARM_BYTES": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_SEARCH_PAGES_WARM_BYTES", "107374182400")
+		},
 		"DISPATCH_MEANING_GRAPH_BUILD_CPUS": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_GRAPH_BUILD_CPUS", "4")
 		},
@@ -121,7 +124,7 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_PREWARM_SESSIONS", "2")
 		},
 		meaningSlotsSetting: func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(nil), meaningSlotsSetting, "8")
+			startsThenRefusesThePlus(t, signInEnvironment(nil), meaningSlotsSetting, "7")
 		},
 		"DISPATCH_TEXT_FILL_PAUSE_BACKENDS": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_TEXT_FILL_PAUSE_BACKENDS", "2")

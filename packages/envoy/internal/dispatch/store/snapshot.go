@@ -52,11 +52,8 @@ func ConnectSnapshots(ctx context.Context, databaseURL, applicationName string) 
 	if err != nil {
 		return nil, err
 	}
-	return SnapshotsOn(conn), nil
+	return &SnapshotConn{conn: conn}, nil
 }
-
-// SnapshotsOn opens Snapshots on conn, which its caller may use for other work between them.
-func SnapshotsOn(conn *pgx.Conn) *SnapshotConn { return &SnapshotConn{conn: conn} }
 
 // Snapshot opens a Snapshot on the dedicated connection.
 func (c *SnapshotConn) Snapshot(ctx context.Context) (pgx.Tx, error) {

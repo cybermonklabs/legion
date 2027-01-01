@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "CONFIGURED_TAGS", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
+load(":download_mirror_test.bzl", "mirror_base_refusal_tests", "mirrored_urls_test")
 
 exports_files(
     [
@@ -166,6 +167,29 @@ harness_test(
     size = "small",
     src = "full-suite.test.sh",
     data = ["full-suite.sh"],
+)
+
+mirrored_urls_test(
+    name = "mirrored_urls_test",
+    size = "small",
+)
+
+mirror_base_refusal_tests(
+    name = "mirror_base_refuses",
+    size = "small",
+    values = {
+        "character": "http://pkg-cache.example/ x/",
+        "escape": "http://localhost/%zz/",
+        "glob": "http://localhost/[1-2]/",
+        "hex": "http://127.0.0.0x100/",
+        "host": "http:///",
+        "label": "http://%s/" % ("a" * 64),
+        "octet": "http://127.0.0.999/",
+        "port": "http://localhost:99999/",
+        "scheme": "ftp://pkg-cache.example/",
+        "slash": "http://pkg-cache.example",
+        "userinfo": "http://@/",
+    },
 )
 
 # keep

@@ -86,31 +86,44 @@ const appendRows = 8192
 
 var appendCut = appendRows
 
+const (
+	appendRelation = iota
+	appendBlockState
+	appendValue
+	appendParts
+)
+
+func appendPart(tuple Tuple) int {
+	switch {
+	case tuple.ToKind != KindValue:
+		return appendRelation
+	case tuple.FromKind == blockKind && tuple.Attribute == AttributeState:
+		return appendBlockState
+	default:
+		return appendValue
+	}
+}
+
 func appendOrder(tuples int, tuple func(index int) Tuple, baseAt int) (order []int, majors []int64, before int, baseSlot int64) {
-	relations := 0
+	var next [appendParts]int64
 	for index := range tuples {
-		if tuple(index).ToKind != KindValue {
-			relations++
+		for later := appendPart(tuple(index)) + 1; later < appendParts; later++ {
+			next[later]++
 		}
 	}
 	places := make([]int64, tuples)
-	relation, value := int64(0), int64(relations)
-	baseSlot = int64(relations)
+	baseSlot = next[appendValue]
 	for index := range tuples {
 		if index == baseAt {
-			baseSlot = value
-			value++
+			baseSlot = next[appendValue]
+			next[appendValue]++
 		}
-		if tuple(index).ToKind == KindValue {
-			places[index] = value
-			value++
-		} else {
-			places[index] = relation
-			relation++
-		}
+		part := appendPart(tuple(index))
+		places[index] = next[part]
+		next[part]++
 	}
 	if baseAt >= tuples {
-		baseSlot = value
+		baseSlot = next[appendValue]
 	}
 	order = make([]int, tuples)
 	majors = make([]int64, tuples)
@@ -172,7 +185,7 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 	if len(nodes) == 0 {
 		counted(b.QueueBuilt("append graph tuples", `
 			insert into graph_tuples (`+tupleWriteColumns+`)
-			select `+tupleWriteColumns+` from (`+stated+`) appended
+			select `+storedTupleColumns+` from `+storedTuples(stated, projectOfNode)+`
 			order by major, minor`+repeatKey, build), write.appended)
 		return
 	}
@@ -222,11 +235,9 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 			where graph_nodes.kind = moved.kind and graph_nodes.id = moved.id
 		)
 		insert into graph_tuples (`+tupleWriteColumns+`)
-		select `+tupleWriteColumns+` from (
-			`+stated+`
+		select `+storedTupleColumns+` from `+storedTuples(stated+`
 			union all
-			select `+tupleWriteColumns+`, major, minor from based
-		) appended
+			select `+tupleWriteColumns+`, major, minor from based`, projectOfNode)+`
 		order by major, minor`+repeatKey, build), write.appended)
 }
 
@@ -245,11 +256,9 @@ func queueChangedByRun(b *store.WriteBatch, changes []Tuple, run string, appende
 			where asserted
 		)
 		insert into graph_tuples (`+tupleWriteColumns+`)
-		select `+tupleWriteColumns+` from (
-			select `+tupleWriteColumns+`, major, minor from changes change
+		select `+storedTupleColumns+` from `+storedTuples(`select `+tupleWriteColumns+`, major, minor from changes change
 			where not exists (
-				select 1 from changes_held held where held.from_kind = change.from_kind and held.from_id = change.from_id)
-		) appended
+				select 1 from changes_held held where held.from_kind = change.from_kind and held.from_id = change.from_id)`, projectOfNode)+`
 		order by major, minor`+repeatKey, func() ([]any, error) {
 		params, err := tupleParams(changes)
 		if err != nil {
@@ -296,17 +305,17 @@ func appendedNodeParams(nodes []Node, cause *int64, own map[baseAttribute]struct
 	for index, node := range nodes {
 		madeBy, err := writers.encode(node.MadeBy)
 		if err != nil {
-			return nil, fmt.Errorf("encode writer of node %s/%s: %w", node.Kind, node.ID, err)
+			return nil, fmt.Errorf("encode writer of node %s/%s: %w", node.Type.Kind(), node.ID, err)
 		}
 		value, err := PartiesValue(node.Parties)
 		if err != nil {
-			return nil, fmt.Errorf("node %s/%s: %w", node.Kind, node.ID, err)
+			return nil, fmt.Errorf("node %s/%s: %w", node.Type.Kind(), node.ID, err)
 		}
-		kinds[index], ids[index] = node.Kind, node.ID
+		kinds[index], ids[index] = node.Type.Kind(), node.ID
 		visibilities[index], states[index] = node.Visibility, node.State
 		projects[index], parties[index] = node.Project, value
 		madeAts[index], madeBys[index] = node.MadeAt, madeBy
-		causes[index], skips[index] = node.SourceEvent, ownedAttributes(own, node.Kind, node.ID)
+		causes[index], skips[index] = node.SourceEvent, ownedAttributes(own, node.Type.Kind(), node.ID)
 		if cause != nil {
 			causes[index] = *cause
 		}
@@ -322,10 +331,10 @@ func statedAttributes(tuples int, tuple func(index int) Tuple) map[baseAttribute
 	stated := make(map[baseAttribute]struct{})
 	for index := range tuples {
 		held := tuple(index)
-		if held.ToKind != KindValue || !IsBaseAttribute(held.Kind) {
+		if held.ToKind != KindValue || !IsBaseAttribute(held.Name()) {
 			continue
 		}
-		stated[baseAttribute{held.FromKind, held.FromID, held.Kind}] = struct{}{}
+		stated[baseAttribute{held.FromKind, held.FromID, held.Name()}] = struct{}{}
 	}
 	return stated
 }

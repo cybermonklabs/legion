@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/search"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -32,6 +33,8 @@ type sessionCalls interface {
 	Mail(ctx context.Context, conns stores.Conns, caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error)
 	Receipt(ctx context.Context, conns stores.Conns, caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error)
 	Refuse(ctx context.Context, conns stores.Conns, caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
+	ReadPage(ctx context.Context, conns stores.Conns, searcher calls.Searcher, caller calls.Caller, request native.SessionReadRequest) (calls.StoredPage, search.Cleanup, error)
+	ReadOne(ctx context.Context, conns stores.Conns, caller calls.Caller, asked native.SessionReadOneRequest) (calls.StoredOne, error)
 	MailStands(ctx context.Context, conns stores.Conns, session string) (native.HeartbeatMail, *calls.Followed, error)
 	FollowUp(ctx context.Context, conns stores.Conns, read *calls.Followed) error
 	NamesStand(ctx context.Context, store *stores.Store, session string) error
@@ -50,15 +53,16 @@ type servedCall struct {
 }
 
 func (s *Service) servedCalls() []servedCall {
-	ofSession := func(verb string, atOnce int, serve serves) servedCall {
-		return s.inTurn(verb, callPrefix(verb)+"*.*", make(chan struct{}, atOnce), serve)
+	ofSession := func(verb string, limit time.Duration, atOnce int, serve serves) servedCall {
+		return s.inTurn(verb, callPrefix(verb)+"*.*", limit, make(chan struct{}, atOnce), serve)
 	}
 	return append([]servedCall{
 		{verb: native.SessionCallVerbList, subject: callPrefix(native.SessionCallVerbList) + "*.*", take: s.takeList},
-		ofSession(native.SessionCallVerbMail, 2048, s.serveMail),
-		ofSession(native.SessionCallVerbReceipt, 2048, s.serveReceipt),
-		ofSession(native.SessionCallVerbRefuse, 256, s.serveRefuse),
-		s.inTurn(verbMoveEnd, native.CatchupMoveEndPrefix+"*", make(chan struct{}, moveEndsAtOnce), s.serveMoveEnd),
+		ofSession(native.SessionCallVerbMail, callLimit, 2048, s.serveMail),
+		ofSession(native.SessionCallVerbReceipt, callLimit, 2048, s.serveReceipt),
+		ofSession(native.SessionCallVerbRefuse, callLimit, 256, s.serveRefuse),
+		ofSession(native.SessionCallVerbRead, readLimit, 256, s.serveRead),
+		s.inTime(verbMoveEnd, native.CatchupMoveEndPrefix+"*", newFewCalls(moveEndsAtOnce), s.serveMoveEnd),
 	}, s.operatorCalls()...)
 }
 
@@ -93,15 +97,39 @@ func refusesHeartbeats(err error) bool {
 
 type serves func(ctx context.Context, p *logins, msg *nats.Msg) (outcome string)
 
-func (s *Service) inTurn(verb, subject string, places chan struct{}, serve serves) servedCall {
+func (s *Service) inTurn(verb, subject string, limit time.Duration, places chan struct{}, serve serves) servedCall {
 	return servedCall{verb, subject, places, func(p *logins, msg *nats.Msg) {
-		ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), callLimit)
+		ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), limit)
 		s.countDroppedCalls(p, msg.Sub)
 		places <- struct{}{}
 		p.underWay.Go(func() {
 			defer cancel()
 			defer func() { <-places }()
 			s.series.countCall(verb, serve(ctx, p, msg))
+		})
+	}}
+}
+
+func (s *Service) inTime(verb, subject string, turns *pool, serve serves) servedCall {
+	return servedCall{verb, subject, turns.places, func(p *logins, msg *nats.Msg) {
+		ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), callLimit)
+		s.countDroppedCalls(p, msg.Sub)
+		answers := func() {
+			defer cancel()
+			s.series.countCall(verb, serve(ctx, p, msg))
+		}
+		size := msg.Size()
+		if !turns.enter(size) {
+			cancel()
+			answers()
+			return
+		}
+		p.underWay.Go(func() {
+			defer turns.leave(size)
+			if release, err := turns.take(ctx); err == nil {
+				defer release()
+			}
+			answers()
 		})
 	}}
 }
@@ -172,24 +200,22 @@ func serveCall[Request, Result any](ctx context.Context, s *Service, p *logins, 
 	}
 	reply := replies + "." + answer.RequestID
 	body, err := form.encode(answer)
-	if err != nil {
+	switch {
+	case err != nil:
 		s.sayAtTimes("bad_answer", "catch-up has made an answer of no valid form", "call", form.verb, "session", caller.Session, "error", err)
-		answer.Result, answer.Refusal = nil, askAgain(calls.Wait(err))
-		if body, err = form.encode(answer); err == nil {
-			_ = p.answer.Publish(reply, body)
+	case answer.Result == nil || form.send == nil:
+		if p.answer.Publish(reply, body) != nil {
+			return outcomeNotSent
 		}
-		return outcomeNotSent
+		return outcome
+	case form.send(reply, body):
+		return outcome
 	}
-	sent := false
-	if answer.Result != nil && form.send != nil {
-		sent = form.send(reply, body)
-	} else {
-		sent = p.answer.Publish(reply, body) == nil
+	answer.Result, answer.Refusal = nil, askAgain(calls.Wait(err))
+	if body, err = form.encode(answer); err == nil {
+		_ = p.answer.Publish(reply, body)
 	}
-	if !sent {
-		return outcomeNotSent
-	}
-	return outcome
+	return outcomeNotSent
 }
 
 func askAgain(after time.Duration, gapsFull bool) *native.SessionCallRefusal {
@@ -206,6 +232,8 @@ func refusalOf(err error) (refusal *native.SessionCallRefusal, outcome string) {
 		return refusal, outcomeNoKnownEnd
 	case errors.Is(err, calls.ErrPlaceTooHigh):
 		return refusal, outcomeTooHigh
+	case errors.Is(err, search.ErrBusy), errors.Is(err, calls.ErrBusy):
+		return refusal, outcomeBusy
 	}
 	return refusal, refusal.Code
 }

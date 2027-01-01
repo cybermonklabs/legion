@@ -54,36 +54,11 @@ const UNAVAILABLE_NOTICES: Record<
   github_withheld: {
     notice: "Envoy GitHub topics withheld",
     detail:
-      "The listener could not read the repositories of this session's projects. Some GitHub messages may be missing. Check GitHub for updates to the repositories you follow. It refused this registration. If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it; a topic the session began to follow after its last accepted registration is followed only once a registration is accepted. If the listener held no registration of this session, the session receives nothing until a registration is accepted. The session registers again at every heartbeat.",
+      "The listener could not read the repositories of this session's projects. Some GitHub messages may be missing. Check GitHub for updates to the repositories you follow. The listener refused this registration. If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it; a topic the session began to follow after its last accepted registration is followed only once a registration is accepted. If the listener held no registration of this session, the session receives nothing until a registration is accepted. The session registers again at every heartbeat.",
   },
   refused: NO_CONSUMER_NOTICE,
   unreached: NO_CONSUMER_NOTICE,
   no_relay: NO_CONSUMER_NOTICE,
-};
-
-const RECEIVES_AGAIN_NOTICE = {
-  notice: "Envoy inbound restored",
-  detail:
-    "The listener accepted a registration of this session, so the session receives Envoy messages again. What the stream stored while it received nothing arrives now.",
-} as const;
-
-const RESTORED_NOTICES: Record<
-  InboundOutageKind,
-  { readonly notice: string; readonly detail: string }
-> = {
-  unrecorded: {
-    notice: "Envoy inbound restored",
-    detail:
-      "The listener recorded a registration of this session. A message the stream stored that has not reached the session arrives now.",
-  },
-  github_withheld: {
-    notice: "Envoy GitHub topics followed again",
-    detail:
-      "The listener accepted a registration of this session, so it follows this session's GitHub topics again, and their messages reach the session again. A GitHub message the listener withheld meanwhile may be missing.",
-  },
-  refused: RECEIVES_AGAIN_NOTICE,
-  unreached: RECEIVES_AGAIN_NOTICE,
-  no_relay: RECEIVES_AGAIN_NOTICE,
 };
 
 const unreachedDetail = (retrying: string) =>
@@ -99,11 +74,6 @@ export function inboundUnavailableNoticeText(
     error: why,
     detail: kind === "unreached" ? unreachedDetail(retrying) : detail,
   });
-}
-
-export function inboundRestoredNoticeText(kind: InboundOutageKind): string {
-  const { notice, detail } = RESTORED_NOTICES[kind];
-  return envoyNoticeText({ notice, detail });
 }
 
 export const INBOUND_FIRST_OPEN_BOUND_MS = 120_000;
