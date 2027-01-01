@@ -18,35 +18,35 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
 const (
-	automaticCopyWithheldLine = "listener withheld a frame from a session"
-	automaticCopyRefused      = "controller_automatic_copy_refused"
+	interestCopyWithheldLine = "listener withheld a frame from a session"
+	interestCopyRefused      = "controller_interest_copy_refused"
+	interestProject          = "ALPHA"
+	interestIssueFollow      = "notifications.dispatch.issue.ALPHA.>"
+	interestIssueCopy        = "notifications.dispatch.issue.ALPHA.ALPHA-1.issue.updated"
+	interestControllerLane   = "notifications.legion.ALPHA.controller"
+	interestTeam             = "notifications.team.deploys.all"
+	interestMergeState       = "merge_state"
 )
 
-type interestAnswer struct {
-	state listenerwire.ControllerDeliveryState
-	err   string
-}
-
 var (
-	interestOrdinary   = interestAnswer{state: listenerwire.ControllerDeliveryState{Epoch: 3}}
-	interestController = interestAnswer{state: listenerwire.ControllerDeliveryState{Epoch: 3, Controller: true}}
-	interestPending    = interestAnswer{state: listenerwire.ControllerDeliveryState{Epoch: 3, Pending: true}}
-	interestUnreadable = interestAnswer{err: "the controller delivery state cannot be read"}
+	interestOrdinary   = listenerwire.ControllerDeliveryState{Epoch: 3}
+	interestController = listenerwire.ControllerDeliveryState{Epoch: 3, Controller: true}
 )
 
 type interestAuthority struct {
 	mu      sync.Mutex
-	answers map[string]interestAnswer
+	answers map[string]listenerwire.ControllerDeliveryState
 	reads   map[string]int
 }
 
 func serveInterestAuthority(t *testing.T, client *bus.Client) *interestAuthority {
 	t.Helper()
-	authority := &interestAuthority{answers: map[string]interestAnswer{}, reads: map[string]int{}}
+	authority := &interestAuthority{answers: map[string]listenerwire.ControllerDeliveryState{}, reads: map[string]int{}}
 	sub, err := client.ServeControllerDelivery(testwait.Context(t), func(_ context.Context, operation string, data []byte) bus.ControllerDeliveryAnswer {
 		if operation != bus.ControllerDeliveryStateOperation {
 			return bus.ControllerDeliveryAnswer{Error: "unexpected test operation " + operation}
@@ -57,15 +57,12 @@ func serveInterestAuthority(t *testing.T, client *bus.Client) *interestAuthority
 		}
 		authority.mu.Lock()
 		authority.reads[request.SessionID]++
-		answer, set := authority.answers[request.SessionID]
+		state, set := authority.answers[request.SessionID]
 		authority.mu.Unlock()
 		if !set {
-			answer = interestOrdinary
+			state = interestOrdinary
 		}
-		if answer.err != "" {
-			return bus.ControllerDeliveryAnswer{Error: answer.err}
-		}
-		value, err := json.Marshal(answer.state)
+		value, err := json.Marshal(state)
 		if err != nil {
 			return bus.ControllerDeliveryAnswer{Error: err.Error()}
 		}
@@ -77,19 +74,31 @@ func serveInterestAuthority(t *testing.T, client *bus.Client) *interestAuthority
 	return authority
 }
 
-func (a *interestAuthority) set(sessionID string, answer interestAnswer) {
+func (a *interestAuthority) set(sessionID string, state listenerwire.ControllerDeliveryState) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.answers[sessionID] = answer
+	a.answers[sessionID] = state
 }
 
-func (a *interestAuthority) readsOf(sessionID string) int {
+func (a *interestAuthority) requireNoRead(t *testing.T, sessionID string) {
+	t.Helper()
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.reads[sessionID]
+	reads := a.reads[sessionID]
+	a.mu.Unlock()
+	t.Logf("the relay read the controller delivery state %d times for %s", reads, sessionID)
+	if reads != 0 {
+		t.Errorf("the relay read the controller delivery state %d times for %s, want none: the guard reads the listener's role claim view", reads, sessionID)
+	}
 }
 
-func newAutomaticCopyRig(t *testing.T, gate bool) (*relayRig, *interestAuthority) {
+type interestSession struct {
+	rig       *relayRig
+	authority *interestAuthority
+	id        string
+	standIn   *sessionStandIn
+}
+
+func startInterestSession(t *testing.T, gate, controller bool, follows ...string) interestSession {
 	t.Helper()
 	var authority *interestAuthority
 	rig := newRelayRigPatient(t, func(relays *sessionRelays) {
@@ -97,148 +106,253 @@ func newAutomaticCopyRig(t *testing.T, gate bool) (*relayRig, *interestAuthority
 		relays.nakDelay = 20 * time.Millisecond
 		authority = serveInterestAuthority(t, relays.cfg.client)
 	})
-	return rig, authority
-}
-
-func storeInterestCopy(t *testing.T, rig *relayRig, subject, source string) (contracts.Envelope, uint64) {
-	t.Helper()
-	item := formsEnvelope(t, dispatchFrame(t, "issue.updated on ALPHA-1, naming ALPHA-2 alone in its relationships"))
-	if source != "dispatch" {
-		item = listenerTestEnvelope(subject, "interest-copy-"+id.New())
+	_, err := rig.harness.client.JS().AddStream(&natsgo.StreamConfig{
+		Name: topology.ControllerFeedReceiptsStream, Subjects: []string{topology.ControllerFeedReceiptSubjects},
+		MaxMsgsPerSubject: 1, Storage: natsgo.FileStorage, Replicas: 1,
+	})
+	require.NoError(t, err)
+	sessionID := "ses_interest_" + strings.ToLower(id.New())
+	state := interestOrdinary
+	if controller {
+		state = interestController
+		claimRoles(t, rig.harness.registry, sessionID, contracts.ControllerRoleToken(strings.ToLower(interestProject)))
 	}
-	item.Source, item.Topic, item.EventID, item.DedupeKey = source, subject, "interest-"+id.New(), "interest-copy-"+id.New()
-	return item, storeCopy(t, rig, subject, item)
+	authority.set(sessionID, state)
+	standIn := startSessionStandIn(t, rig.url, sessionID, func(frame relayedFrame) []string {
+		if _, feed := bus.ControllerFeedOf(frame.item); feed {
+			return []string{bus.RelayReplyReceived, bus.ControllerFeedAcceptedReply, bus.RelayReplyDone}
+		}
+		return answerDone(frame)
+	})
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", follows...))
+	return interestSession{rig: rig, authority: authority, id: sessionID, standIn: standIn}
 }
 
-func storeCopy(t *testing.T, rig *relayRig, subject string, item contracts.Envelope) uint64 {
+func (s interestSession) store(t *testing.T, subject string, item contracts.Envelope) uint64 {
 	t.Helper()
-	ack, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item))
+	message := natsgo.NewMsg(subject)
+	message.Data = marshalListenerEnvelope(t, item)
+	if form, ok := contracts.PerSessionFormOf(subject); ok && form.Kind == contracts.PerSessionFormNotice {
+		msgID, err := native.NoticeKeptMessageID(id.New())
+		require.NoError(t, err)
+		message.Header.Set(natsgo.MsgIdHdr, msgID)
+	}
+	ack, err := s.rig.harness.client.JS().PublishMsg(message)
 	require.NoError(t, err)
 	return ack.Sequence
 }
 
-func daemonCopy(sessionID, topic string) contracts.Envelope {
-	item := listenerTestEnvelope(topic, "legion-daemon-"+id.New())
-	item.Source, item.SourceSession = "agent", contracts.LegionDaemonSessionPrefix+"ALPHA"
-	if topic == "" {
-		item.Topic = contracts.LegacyAgentSubject(sessionID)
+func (s interestSession) requireDropped(t *testing.T, subject string, seq uint64) {
+	t.Helper()
+	testwait.Eventually(t, "the listener's line that it withheld the copy on "+subject, func() bool {
+		return len(s.rig.logLines(t, interestCopyWithheldLine, s.id)) > 0
+	})
+	lines := s.rig.logLines(t, interestCopyWithheldLine, s.id)
+	require.Len(t, lines, 1, "the listener withheld %d frames from %s, want the one copy", len(lines), s.id)
+	require.Equal(t, subject, lines[0]["subject"])
+	require.Equal(t, interestCopyRefused, lines[0]["reason"])
+	awaitAcked(t, s.rig.consumers, s.id, seq)
+	s.rig.noneThroughMarker(t, s.standIn, s.id)
+}
+
+func (s interestSession) requireDelivered(t *testing.T, items []contracts.Envelope, seqs []uint64) {
+	t.Helper()
+	requireFrames(t, s.standIn.receive(t, len(items)), items...)
+	for _, seq := range seqs {
+		awaitAcked(t, s.rig.consumers, s.id, seq)
 	}
+	s.rig.noneThroughMarker(t, s.standIn, s.id)
+	require.Empty(t, s.rig.logLines(t, interestCopyWithheldLine, s.id))
+}
+
+func followedCopy(t *testing.T, subject, source, sender string) contracts.Envelope {
+	t.Helper()
+	item := listenerTestEnvelope(subject, "interest-copy-"+id.New())
+	if source == "dispatch" {
+		item = formsEnvelope(t, dispatchFrame(t, "issue.updated on ALPHA-1, naming ALPHA-2 alone in its relationships"))
+	}
+	if sender != "" {
+		item.SourceSession = sender
+	}
+	item.Source, item.Topic, item.EventID, item.DedupeKey = source, subject, "interest-"+id.New(), "interest-copy-"+id.New()
 	return item
 }
 
-func requireWithheldOnce(t *testing.T, rig *relayRig, sessionID, subject, reason string) {
-	t.Helper()
-	testwait.Eventually(t, "the listener's line that it withheld the copy on "+subject, func() bool {
-		return len(rig.logLines(t, automaticCopyWithheldLine, sessionID)) > 0
-	})
-	lines := rig.logLines(t, automaticCopyWithheldLine, sessionID)
-	require.Len(t, lines, 1, "the listener withheld %d frames from %s, want the one copy", len(lines), sessionID)
-	require.Equal(t, subject, lines[0]["subject"])
-	require.Equal(t, reason, lines[0]["reason"])
+func daemonNotice(topic, summary string) contracts.Envelope {
+	item := listenerTestEnvelope(topic, "legion-daemon-"+id.New())
+	item.Source, item.SourceSession, item.PayloadSummary = "agent", contracts.LegionDaemonSessionPrefix+interestProject, summary
+	return item
 }
 
-func TestAControllerIsSentNoAutomaticCopyOfWhatItFollows(t *testing.T) {
+func envoyNotice(subject, key, summary string) contracts.Envelope {
+	item := listenerTestEnvelope(subject, key)
+	item.Source, item.SourceSession, item.Role = "envoy", "", ""
+	item.EventID, item.PayloadSummary = id.Keyed(key), summary
+	return item
+}
+
+func noticeForm(t *testing.T, project, sessionID string) string {
+	t.Helper()
+	return laneSubject(t, func() (string, error) { return native.NoticeSubject(project, sessionID) })
+}
+
+func TestAControllerIsSentNoCopyOfWhatItFollows(t *testing.T) {
 	t.Parallel()
 	const (
-		canonicalFollow = "notifications.dispatch.issue.ALPHA.>"
-		canonical       = "notifications.dispatch.issue.ALPHA.ALPHA-1.issue.updated"
-		legacyFollow    = "notifications.dispatch.issue.ALPHA-1.>"
-		legacy          = "notifications.dispatch.issue.ALPHA-1.issue.updated"
-		githubFollow    = "notifications.github.acme.widgets.>"
-		github          = "notifications.github.acme.widgets.pr.7"
-		slackFollow     = "notifications.slack.T1.C1.>"
-		slack           = "notifications.slack.T1.C1.message"
-		daemonNotice    = "daemon"
+		legacyFollow = "notifications.dispatch.issue.ALPHA-1.>"
+		legacy       = "notifications.dispatch.issue.ALPHA-1.issue.updated"
+		githubFollow = "notifications.github.acme.widgets.>"
+		github       = "notifications.github.acme.widgets.pr.7"
+		slackFollow  = "notifications.slack.T1.C1.>"
+		slack        = "notifications.slack.T1.C1.message"
+		teammate     = "ses_a_teammate"
 	)
 	for _, row := range []struct {
-		name, follow, subject, source string
-		answer                        interestAnswer
-		gate, delivered               bool
+		name, follow, subject, source, sender string
+		controller, gate, delivered           bool
 	}{
-		{"a controller following an issue", canonicalFollow, canonical, "dispatch", interestController, true, false},
-		{"a controller following an issue on the legacy form", legacyFollow, legacy, "dispatch", interestController, true, false},
-		{"a controller following a GitHub pull request", githubFollow, github, "github", interestController, true, false},
-		{"a controller following a Slack channel", slackFollow, slack, "slack", interestController, true, false},
-		{"a controller sent the daemon's notice to its role", "", "", daemonNotice, interestController, true, false},
-		{"control A: an ordinary session following an issue", canonicalFollow, canonical, "dispatch", interestOrdinary, true, true},
-		{"control A: an ordinary session following an issue on the legacy form", legacyFollow, legacy, "dispatch", interestOrdinary, true, true},
-		{"control A: an ordinary session following a GitHub pull request", githubFollow, github, "github", interestOrdinary, true, true},
-		{"control A: an ordinary session sent the daemon's notice to its role", "", "", daemonNotice, interestOrdinary, true, true},
-		{"control C: a controller following an issue with the gate off", canonicalFollow, canonical, "dispatch", interestController, false, true},
+		{"a controller following an issue", interestIssueFollow, interestIssueCopy, "dispatch", "", true, true, false},
+		{"a controller following an issue on the legacy form", legacyFollow, legacy, "dispatch", "", true, true, false},
+		{"a controller following a GitHub pull request", githubFollow, github, "github", "", true, true, false},
+		{"a controller following a Slack channel", slackFollow, slack, "slack", "", true, true, false},
+		{"a controller sent a followed pull request's merge state on its form", "", interestMergeState, "github", "", true, true, false},
+		{"a controller following a team a program posts to", interestTeam, interestTeam, "program", "", true, true, false},
+		{"a controller following a team an agent posts to", interestTeam, interestTeam, "agent", teammate, true, true, false},
+		{"control A: an ordinary session following an issue", interestIssueFollow, interestIssueCopy, "dispatch", "", false, true, true},
+		{"control A: an ordinary session following an issue on the legacy form", legacyFollow, legacy, "dispatch", "", false, true, true},
+		{"control A: an ordinary session following a GitHub pull request", githubFollow, github, "github", "", false, true, true},
+		{"control A: an ordinary session sent a followed pull request's merge state on its form", "", interestMergeState, "github", "", false, true, true},
+		{"control A: an ordinary session following a team an agent posts to", interestTeam, interestTeam, "agent", teammate, false, true, true},
+		{"control C: a controller following an issue with the gate off", interestIssueFollow, interestIssueCopy, "dispatch", "", true, false, true},
+		{"control C: a controller following a team an agent posts to with the gate off", interestTeam, interestTeam, "agent", teammate, true, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig, authority := newAutomaticCopyRig(t, row.gate)
-			sessionID := "ses_interest_" + strings.ToLower(id.New())
-			authority.set(sessionID, row.answer)
-			standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
-			var topics []string
+			var follows []string
 			if row.follow != "" {
-				topics = append(topics, row.follow)
+				follows = append(follows, row.follow)
 			}
-			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topics...))
+			s := startInterestSession(t, row.gate, row.controller, follows...)
 			subject := row.subject
-			var item contracts.Envelope
-			var seq uint64
-			if row.source == daemonNotice {
-				role := "reviewer"
-				if row.answer.state.Controller {
-					role = contracts.ControllerRoleToken("alpha")
-				}
-				claimRoles(t, rig.harness.registry, sessionID, role)
-				subject = contracts.LegacyAgentSubject(sessionID)
-				item = daemonCopy(sessionID, contracts.RoleTopicPrefix+role)
-				seq = storeCopy(t, rig, subject, item)
-			} else {
-				item, seq = storeInterestCopy(t, rig, subject, row.source)
+			if subject == interestMergeState {
+				subject = laneSubject(t, func() (string, error) { return native.MergeStateSubject("acme", "widgets", "7", s.id) })
 			}
+			item := followedCopy(t, subject, row.source, row.sender)
+			seq := s.store(t, subject, item)
 			if row.delivered {
-				requireFrames(t, standIn.receive(t, 1), item)
-				rig.noneThroughMarker(t, standIn, sessionID)
+				s.requireDelivered(t, []contracts.Envelope{item}, []uint64{seq})
 			} else {
-				requireWithheldOnce(t, rig, sessionID, subject, automaticCopyRefused)
-				awaitAcked(t, rig.consumers, sessionID, seq)
-				rig.noneThroughMarker(t, standIn, sessionID)
+				s.requireDropped(t, subject, seq)
 			}
-			reads := authority.readsOf(sessionID)
-			t.Logf("the relay read the controller delivery state %d times for the one copy and the marker", reads)
-			if !row.gate && reads != 0 || reads > 1 {
-				t.Errorf("the relay read the controller delivery state %d times with the gate on %t, want none with the gate off and at most once for the one copy", reads, row.gate)
-			}
+			s.authority.requireNoRead(t, s.id)
 		})
 	}
 }
 
-func TestAnAutomaticCopyWaitsWhileTheControllerStateIsUnsettled(t *testing.T) {
+type interestFrame struct {
+	subject string
+	item    contracts.Envelope
+}
+
+func TestAControllerGetsWhatIsSentToItAndToItsRoles(t *testing.T) {
 	t.Parallel()
-	const follow, subject = "notifications.dispatch.issue.ALPHA.>", "notifications.dispatch.issue.ALPHA.ALPHA-1.issue.updated"
+	role := contracts.ControllerRoleToken(strings.ToLower(interestProject))
+	dropped := "Envoy dropped your message to role reviewer: no session holds it."
 	for _, row := range []struct {
-		name   string
-		answer interestAnswer
+		name, follow string
+		frames       func(t *testing.T, sessionID string) []interestFrame
 	}{
-		{"control B: a pending claim change", interestPending},
-		{"control B: an unreadable state", interestUnreadable},
+		{"its three controller feeds", "", func(t *testing.T, sessionID string) []interestFrame {
+			agent := contracts.LegacyAgentSubject(sessionID)
+			before, after := "P2", "P1"
+			return []interestFrame{
+				{agent, controllerFeedCopy(t, interestProject, 41, "issue.created", model.ControllerFeedChange{Kind: "created", Issue: "ALPHA-41", Title: "Issue created"})},
+				{agent, controllerFeedCopy(t, interestProject, 43, "issue.closed", model.ControllerFeedChange{Kind: "closed", Issue: "ALPHA-7", Title: "Issue closed"})},
+				{agent, controllerFeedCopy(t, interestProject, 45, "issue.updated", model.ControllerFeedChange{Kind: "priority", Issue: "ALPHA-8", Field: "priority", Before: &before, After: &after, Title: "Priority changed"})},
+			}
+		}},
+		{"a message sent to it on purpose", "", func(t *testing.T, sessionID string) []interestFrame {
+			agent := contracts.LegacyAgentSubject(sessionID)
+			item := listenerTestEnvelope(agent, "deliberate-"+id.New())
+			item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+			return []interestFrame{{agent, item}}
+		}},
+		{"a message an agent sends it", "", func(t *testing.T, sessionID string) []interestFrame {
+			agent := contracts.LegacyAgentSubject(sessionID)
+			item := listenerTestEnvelope(agent, "agent-message-"+id.New())
+			item.SourceSession = "ses_a_teammate"
+			return []interestFrame{{agent, item}}
+		}},
+		{"a task the daemon sends it", "", func(t *testing.T, sessionID string) []interestFrame {
+			agent := contracts.LegacyAgentSubject(sessionID)
+			return []interestFrame{{agent, daemonNotice(agent, "A task of ALPHA-8 waits for you")}}
+		}},
+		{"the daemon's hourly wake to the controller role it holds", "", func(t *testing.T, sessionID string) []interestFrame {
+			return []interestFrame{{contracts.LegacyAgentSubject(sessionID), daemonNotice(contracts.RoleTopicPrefix+role, "Hourly wake for ALPHA")}}
+		}},
+		{"a notice on its project's legacy controller lane", interestControllerLane, func(t *testing.T, sessionID string) []interestFrame {
+			return []interestFrame{{interestControllerLane, daemonNotice(interestControllerLane, "ALPHA-8 is paused")}}
+		}},
+		{"a secret request's wake", "", func(t *testing.T, sessionID string) []interestFrame {
+			agent := contracts.LegacyAgentSubject(sessionID)
+			item := listenerTestEnvelope(agent, "secret-wake-"+id.New())
+			item.Source, item.Payload = "envoy", `{"type":"secret-request","request_id":"req-1","state":"approved"}`
+			return []interestFrame{{agent, item}}
+		}},
+		{"an origin-size notice on its notice form", "", func(t *testing.T, sessionID string) []interestFrame {
+			form := noticeForm(t, contracts.NoProject, sessionID)
+			key := originSizeNoticeKeyPrefix + strings.ToLower(id.New())
+			return []interestFrame{{form, envoyNotice(form, key, "A message to you: it is too large for the message bus.")}}
+		}},
+		{"a dead letter on its notice form", "", func(t *testing.T, sessionID string) []interestFrame {
+			form := noticeForm(t, contracts.NoProject, sessionID)
+			return []interestFrame{{form, envoyNotice(form, deadLetterKeyPrefix+id.New(), dropped)}}
+		}},
+		{"a role service's dead letter on its project's notice form", "", func(t *testing.T, sessionID string) []interestFrame {
+			form := noticeForm(t, interestProject, sessionID)
+			return []interestFrame{{form, envoyNotice(form, deadLetterKeyPrefix+id.New(), dropped)}}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig, authority := newAutomaticCopyRig(t, true)
-			sessionID := "ses_interest_unsettled_" + strings.ToLower(id.New())
-			authority.set(sessionID, row.answer)
-			standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
-			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", follow))
-			item, _ := storeInterestCopy(t, rig, subject, "dispatch")
-			testwait.Eventually(t, "the relay giving the copy back twice", func() bool { return authority.readsOf(sessionID) >= 2 })
-			select {
-			case frame := <-standIn.frames:
-				t.Fatalf("the session got event %s while its controller delivery state was unsettled", frame.item.EventID)
-			default:
+			var follows []string
+			if row.follow != "" {
+				follows = append(follows, row.follow)
 			}
-			require.Empty(t, rig.logLines(t, automaticCopyWithheldLine, sessionID), "the copy was dropped, not given back")
-			authority.set(sessionID, interestOrdinary)
-			requireFrames(t, standIn.receive(t, 1), item)
-			rig.noneThroughMarker(t, standIn, sessionID)
+			s := startInterestSession(t, true, true, follows...)
+			var items []contracts.Envelope
+			var seqs []uint64
+			for _, frame := range row.frames(t, s.id) {
+				items, seqs = append(items, frame.item), append(seqs, s.store(t, frame.subject, frame.item))
+			}
+			s.requireDelivered(t, items, seqs)
+			s.authority.requireNoRead(t, s.id)
 		})
 	}
+}
+
+func TestAnInterestCopyWaitsWhileTheRoleViewCannotAnswer(t *testing.T) {
+	t.Parallel()
+	t.Run("control B: the role claim view cannot be served", func(t *testing.T) {
+		t.Parallel()
+		s := startInterestSession(t, true, false, interestIssueFollow)
+		restore := refuseRoleClaimView(t, s.rig.harness.registry)
+		item := followedCopy(t, interestIssueCopy, "dispatch", "")
+		seq := s.store(t, interestIssueCopy, item)
+		testwait.Eventually(t, "the relay giving the copy back while the role claim view cannot answer", func() bool {
+			info, err := s.rig.consumers.Info(testwait.Context(t), s.id)
+			return err == nil && info.NumRedelivered > 0 && info.AckFloor.Stream < seq
+		})
+		select {
+		case frame := <-s.standIn.frames:
+			t.Fatalf("the session got event %s while the role claim view could not answer", frame.item.EventID)
+		default:
+		}
+		require.Empty(t, s.rig.logLines(t, interestCopyWithheldLine, s.id), "the copy was dropped, not given back")
+		restore()
+		s.requireDelivered(t, []contracts.Envelope{item}, []uint64{seq})
+		s.authority.requireNoRead(t, s.id)
+	})
 }
 
 func controllerFeedCopy(t *testing.T, project string, event int64, write string, change model.ControllerFeedChange) contracts.Envelope {
@@ -262,60 +376,4 @@ func controllerFeedCopy(t *testing.T, project string, event int64, write string,
 	_, ok := bus.ControllerFeedOf(feed)
 	require.True(t, ok, "the fixture envelope is not a controller feed: %+v", feed)
 	return feed
-}
-
-func TestAControllerStillGetsItsFeedsAndWhatIsSentToIt(t *testing.T) {
-	t.Parallel()
-	const project = "ALPHA"
-	rig, authority := newAutomaticCopyRig(t, true)
-	client := rig.harness.client
-	_, err := client.JS().AddStream(&natsgo.StreamConfig{
-		Name: topology.ControllerFeedReceiptsStream, Subjects: []string{topology.ControllerFeedReceiptSubjects},
-		MaxMsgsPerSubject: 1, Storage: natsgo.FileStorage, Replicas: 1,
-	})
-	require.NoError(t, err)
-	sessionID := "ses_interest_controller_" + strings.ToLower(id.New())
-	authority.set(sessionID, interestController)
-	standIn := startSessionStandIn(t, rig.url, sessionID, func(frame relayedFrame) []string {
-		if _, feed := bus.ControllerFeedOf(frame.item); feed {
-			return []string{bus.RelayReplyReceived, bus.ControllerFeedAcceptedReply, bus.RelayReplyDone}
-		}
-		return answerDone(frame)
-	})
-	const team = "notifications.team.deploys.all"
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.issue.ALPHA.>", team))
-	claimRoles(t, rig.harness.registry, sessionID, contracts.ControllerRoleToken(strings.ToLower(project)))
-	before, after := "P2", "P1"
-	feeds := []contracts.Envelope{
-		controllerFeedCopy(t, project, 41, "issue.created", model.ControllerFeedChange{Kind: "created", Issue: "ALPHA-41", Title: "Issue created"}),
-		controllerFeedCopy(t, project, 43, "issue.closed", model.ControllerFeedChange{Kind: "closed", Issue: "ALPHA-7", Title: "Issue closed"}),
-		controllerFeedCopy(t, project, 45, "issue.updated", model.ControllerFeedChange{Kind: "priority", Issue: "ALPHA-8", Field: "priority", Before: &before, After: &after, Title: "Priority changed"}),
-	}
-	agent := contracts.LegacyAgentSubject(sessionID)
-	deliberate := listenerTestEnvelope(agent, "deliberate-"+id.New())
-	deliberate.ControllerDelivery = contracts.ControllerDeliveryDeliberate
-	task := daemonCopy(sessionID, "")
-	task.PayloadSummary = "A task of ALPHA-8 waits for you"
-	wake := listenerTestEnvelope(agent, "secret-wake-"+id.New())
-	wake.Source, wake.Payload = "envoy", `{"type":"secret-request","request_id":"req-1","state":"approved"}`
-	broadcast := listenerTestEnvelope(team, "team-"+id.New())
-	broadcast.SourceSession = "ses_a_teammate"
-	var want []contracts.Envelope
-	var seqs []uint64
-	for _, feed := range feeds {
-		want, seqs = append(want, feed), append(seqs, storeCopy(t, rig, agent, feed))
-	}
-	for _, item := range []contracts.Envelope{deliberate, task, wake} {
-		want, seqs = append(want, item), append(seqs, storeCopy(t, rig, agent, item))
-	}
-	want, seqs = append(want, broadcast), append(seqs, storeCopy(t, rig, team, broadcast))
-	sent, sentSeq := rig.storeEvent(t, agent)
-	want, seqs = append(want, sent), append(seqs, sentSeq)
-	requireFrames(t, standIn.receive(t, len(want)), want...)
-	for _, seq := range seqs {
-		awaitAcked(t, rig.consumers, sessionID, seq)
-	}
-	rig.noneThroughMarker(t, standIn, sessionID)
-	require.Empty(t, rig.logLines(t, automaticCopyWithheldLine, sessionID))
-	require.Zero(t, authority.readsOf(sessionID), "the relay read the controller delivery state for a feed or a message sent to the controller")
 }
