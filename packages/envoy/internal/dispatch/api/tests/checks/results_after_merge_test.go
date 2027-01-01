@@ -760,15 +760,16 @@ func TestAMergeUnderTheNewNameMakesTheWholeReadCrossNames(t *testing.T) {
 	}
 }
 
-// A refresh can store a pull request of the repository that took the old name, with that repository's
-// id, at the name and number of a landing the read took (delivery.MergedPullRequestOf). The read takes
-// the refreshed row as it takes every row, so the refresh lends the read nothing. Here the issue's #70
-// is stored under the new name with the repository's id and merged into an integration branch, and
-// #80, stored under the old name with the id before the rename, landed that branch with no base or
-// merge commit stored. GitHub now answers for #80 of the old name with the other repository's pull
-// request, which merged into a release branch that #90, with the repository's id, landed on main.
-// Neither check may place a pass at #90's merge. Where GitHub answers with the repository's own #80,
-// both checks land at #90's merge.
+// A read can refresh a landing it took, and the refresh can store a pull request of the repository
+// that took the old name, with that repository's id or with none, at the same name and number
+// (delivery.MergedPullRequestOf). The read takes the refreshed row as it takes every row, so the
+// refresh lends the read nothing. Here the issue's #70 is stored under the new name with the
+// repository's id and merged into an integration branch, and #80, stored under the old name with the
+// id before the rename, landed that branch; the passes are recorded, and then #80's base and merge
+// commit are cleared, so the read takes #80 and refreshes it. GitHub now answers for #80 of the old
+// name with the other repository's pull request, which merged into a release branch that #90, with
+// the repository's id, landed on main. Neither check may place a pass at #90's merge. Where GitHub
+// answers with the repository's own #80, both checks land at #90's merge.
 func TestARefreshThatStoresAnotherRepositorysPullRequestLendsTheReadNothing(t *testing.T) {
 	t.Parallel()
 	const (
@@ -786,8 +787,10 @@ func TestARefreshThatStoresAnotherRepositorysPullRequestLendsTheReadNothing(t *t
 	for _, tc := range []struct {
 		name    string
 		another bool
+		noIDs   bool
 	}{
 		{name: "GitHub answers with another repository's pull request", another: true},
+		{name: "GitHub answers with a pull request without ids", another: true, noIDs: true},
 		{name: "GitHub answers with the repository's own pull request"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -817,7 +820,14 @@ func TestARefreshThatStoresAnotherRepositorysPullRequestLendsTheReadNothing(t *t
 					t.Fatalf("store the merge of #%d: %v", landing.number, err)
 				}
 			}
-			apitest.SeedExec(t, rig.Database, "store #80 with no base or merge commit, so a read refreshes it",
+			passes := map[string]string{
+				"k5": rig.Record(t, issue, "k5", "tester", "pass", onMain),
+				"k6": rig.Record(t, issue, "k6", "tester", "pass", onMain),
+			}
+			if reads := rig.Github.PullReadsOf(80); reads != 0 {
+				t.Fatalf("recording the passes asked GitHub for #80 %d times, want none: the read below must be the one that refreshes it", reads)
+			}
+			apitest.SeedExec(t, rig.Database, "clear #80's base and merge commit, so the read refreshes the landing it takes",
 				`update pull_request_heads set base_ref = '', merge_commit_sha = '' where number = $1`, 80)
 			answer := apitest.AfterMergePull(issue, 80, f80, integration, release, mX, "2026-11-22T12:00:00Z")
 			if tc.another {
@@ -827,13 +837,15 @@ func TestARefreshThatStoresAnotherRepositorysPullRequestLendsTheReadNothing(t *t
 				for _, side := range []string{"head", "base"} {
 					answer[side].(map[string]any)["repo"] = map[string]any{"id": other, "full_name": "acme/widgets"}
 				}
+				if tc.noIDs {
+					delete(answer, "id")
+					for _, side := range []string{"head", "base"} {
+						answer[side].(map[string]any)["repo"] = map[string]any{"full_name": "acme/widgets"}
+					}
+				}
 			}
 			answer["title"] = "Land a branch"
 			rig.Github.SetPull(80, answer, 0)
-			passes := map[string]string{
-				"k5": rig.Record(t, issue, "k5", "tester", "pass", onMain),
-				"k6": rig.Record(t, issue, "k6", "tester", "pass", onMain),
-			}
 			read := rig.Read(t, issue)
 			if reads := rig.Github.PullReadsOf(80); reads == 0 {
 				t.Fatalf("the read asked GitHub for #80 %d times, want a refresh: this test cannot see what a refresh lends the read", reads)
