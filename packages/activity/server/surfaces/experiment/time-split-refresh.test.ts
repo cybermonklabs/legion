@@ -712,6 +712,25 @@ test("a slow batch's admission read refuses its own project's answer, and the st
 });
 
 /**
+ * The most cut-guard statements a test store below answers in one refresh; the refreshes here send
+ * at most 9. The clock moves only when the guard sleeps, so a guard that polled without sleeping
+ * would poll at one time without end. Past the cap the store throws, and the test fails by name
+ * instead of running until its timeout.
+ */
+const guardStatementCap = 200;
+
+/** Counts the cut-guard statements of one refresh and throws past `guardStatementCap`. */
+function guardStatementCount() {
+  let count = 0;
+  return (sql: string) => {
+    if (cutGuardStatements.includes(sql) && ++count > guardStatementCap)
+      throw new Error(
+        `The cut guard sent more than ${guardStatementCap} statements: it polls without sleeping.`
+      );
+  };
+}
+
+/**
  * One refresh of the fixture's worker session `no-coverage` whose cut is a minute old, so the cut
  * guard waits for an open load until the cut is 30 minutes old unless told otherwise. Its admission
  * read ends 3 s before its share of the step budget does. The guard sees a load open from the end
@@ -746,11 +765,13 @@ async function openLoadRefresh(commitsAfterMs: number, atFirstCheck = false) {
   };
   let openFrom = atFirstCheck ? now : Number.POSITIVE_INFINITY;
   const sent: string[] = [];
+  const countGuard = guardStatementCount();
   const store: StoreReader = async function* <T>(
     sql: string,
     _params: unknown,
     decode: (row: unknown) => T
   ) {
+    countGuard(sql);
     if (!cutGuardStatements.includes(sql)) sent.push(sql);
     if (sql === cutHostsSql) {
       yield decode({
@@ -892,11 +913,13 @@ async function lateCommitRefresh(commitsAfterMs: number, readMs: number) {
     log: (line) => lines.push(line),
   };
   const sent: string[] = [];
+  const countGuard = guardStatementCount();
   const store: StoreReader = async function* <T>(
     sql: string,
     _params: unknown,
     decode: (row: unknown) => T
   ) {
+    countGuard(sql);
     if (sql === cutHostsSql) {
       yield decode({
         host: "box-1",
