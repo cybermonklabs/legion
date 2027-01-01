@@ -137,8 +137,7 @@ func TaskAdmissionBlockersQuery(key string) string {
 		  and (issue_planned_blocker_delivery_enabled() or
 		       ` + issueBlockerCloseDisposition("closed_target") + ` in ('ordinary', 'cancelled')))`
 	return `select issue_unmet_blockers(facts), closed,
-		case when issue_planned_blocker_delivery_enabled() then '{}'::text[]
-		     else issue_unmet_planned_blockers(closed_facts) end
+		'{}'::text[]
 		from (
 			select jsonb_object_agg(key, fact) as facts,
 			       coalesce(array_agg(key order by key) filter (where status = 'done'), '{}') as closed,
