@@ -52,7 +52,7 @@ type partitionedProject struct {
 	first            map[string]string
 }
 
-const vectorRowSQL = `to_jsonb(v) - 'embedding' - 'embedding_prefix'`
+const vectorRowSQL = `to_jsonb(v) - 'embedding' - 'embedding_prefix' - 'item_vector'`
 
 func seedPartitionedProject(t *testing.T, db *Store, key string, issues int) partitionedProject {
 	t.Helper()
@@ -175,7 +175,7 @@ func (p partitionedProject) requireVectors(t *testing.T, stage, table, embedded,
 	t.Helper()
 	rows, err := p.db.Pool.Query(t.Context(), `select i.key, coalesce(string_agg(v.tableoid::regclass::text || ' ' ||
 			case v.embedding when array_fill(0.01::real, array[1536])::halfvec(1536) then 'first' when array_fill(0.02::real, array[1536])::halfvec(1536) then 'new' else 'other' end ||
-			' ' || (`+vectorRowSQL+`)::text, ', '), 'none')
+			case when v.item_vector = v.embedding then ' ' else ' and another item_vector ' end || (`+vectorRowSQL+`)::text, ', '), 'none')
 		from issues i left join meaning_vectors v on v.kind = 'issue' and v.id = i.key where i.project_key = $1 group by i.key`, p.key)
 	if err != nil {
 		t.Fatal(err)
