@@ -140,6 +140,10 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 			addressed, err = requestNativeSessionID(r)
 		}
 		if err != nil {
+			if !rule.Refusal.IsZero() {
+				s.RefuseCaller(w, r, rule)
+				return
+			}
 			s.WriteHandlerError(w, r, err)
 			return
 		}

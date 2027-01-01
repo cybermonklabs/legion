@@ -240,12 +240,17 @@ func TestOnlyTheSessionItselfReportsWhatItHolds(t *testing.T) {
 	} {
 		proof(refused.isProven)
 		response := refused.as(http.MethodPatch, heldPath, heldReport(5, model.HeldRecordUnsaved))
-		if code := apitest.DecodeBody[apitest.RefusedWrite](t, response).Code; response.Code != http.StatusForbidden || code != "SESSION_SCOPE" {
-			t.Errorf("%s: the report answered %d %s, want 403 SESSION_SCOPE", refused.name, response.Code, response.Body.String())
+		if code := apitest.DecodeBody[apitest.RefusedWrite](t, response).Code; response.Code != http.StatusForbidden || code != "ACTOR_SESSION_MISMATCH" {
+			t.Errorf("%s: the report answered %d %s, want 403 ACTOR_SESSION_MISMATCH", refused.name, response.Code, response.Body.String())
 		}
 		if after, _ := rig.stored(t); after != held {
 			t.Errorf("%s: the refused report left the session holding %s, want %s", refused.name, after, held)
 		}
+	}
+
+	response := rig.reporter(http.MethodPatch, "/api/v2/agents/no%20session", heldReport(5, model.HeldRecordUnsaved))
+	if code := apitest.DecodeBody[apitest.RefusedWrite](t, response).Code; response.Code != http.StatusForbidden || code != "ACTOR_SESSION_MISMATCH" {
+		t.Errorf("a path that holds no session id: the report answered %d %s, want 403 ACTOR_SESSION_MISMATCH", response.Code, response.Body.String())
 	}
 
 	rig.report(t, "a credential that proves no session, where the project does not require proof", unproven, 5, model.HeldRecordUnsaved)
@@ -276,8 +281,8 @@ func TestAHeldReportOfAnUnknownValueIsRefused(t *testing.T) {
 		{"a count too large for the column", map[string]any{"held_messages": map[string]any{"count": int64(1) << 31, "reason": model.HeldRecordUnsaved}}},
 	} {
 		response := rig.reporter(http.MethodPatch, heldPath, refused.body)
-		if code := apitest.DecodeBody[apitest.RefusedWrite](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_BODY" {
-			t.Errorf("%s: the report answered %d %s, want 400 INVALID_BODY", refused.name, response.Code, response.Body.String())
+		if code := apitest.DecodeBody[apitest.RefusedWrite](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_INPUT" {
+			t.Errorf("%s: the report answered %d %s, want 400 INVALID_INPUT", refused.name, response.Code, response.Body.String())
 		}
 		if after, _ := rig.stored(t); after != held {
 			t.Errorf("%s: the refused report left the session holding %s, want %s", refused.name, after, held)

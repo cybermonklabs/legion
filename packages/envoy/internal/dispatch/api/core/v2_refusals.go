@@ -12,6 +12,7 @@ var (
 	OwnerBusyRefusal           = apicode.Refusal{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull}
 	PostDeletedRefusal         = apicode.Refusal{Condition: apicode.PostWithdrawn, Code: apicode.PostDeleted}
 	ValuePastBoundRefusal      = apicode.Refusal{Condition: apicode.ValuePastBound, Code: apicode.CapExceeded}
+	ValueInvalidRefusal        = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
 	ArtifactNotDocumentRefusal = apicode.Refusal{Condition: apicode.ArtifactNotDocument, Code: apicode.NotDocument}
 
 	AnchorInvalidRefusal         = apicode.Refusal{Condition: apicode.AnchorInvalid, Code: apicode.InvalidAnchor}
@@ -130,8 +131,7 @@ func AnchorRefusalAnswers() []routing.StatusBody {
 }
 
 var (
-	SessionIDMalformedRefusal        = apicode.Refusal{Condition: apicode.SessionIDMalformed, Code: apicode.InvalidSessionID}
-	NamedSessionNotTheSessionRefusal = apicode.Refusal{Condition: apicode.NamedSessionNotTheSession, Code: apicode.SessionScope}
+	SessionIDMalformedRefusal = apicode.Refusal{Condition: apicode.SessionIDMalformed, Code: apicode.InvalidSessionID}
 
 	PointerIndexOwedRefusal = apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed}
 )

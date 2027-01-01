@@ -306,7 +306,7 @@ func refusesAPerson(_ *Server, _ *http.Request, actor model.Actor, _ bool) bool 
 }
 
 func CallerRuleRefusalCode(rule routing.Caller) apicode.Code {
-	if rule.Kind == routing.CallerBearer {
+	if rule.Kind == routing.CallerBearer || rule.Kind == routing.CallerNamedSession && !rule.Refusal.IsZero() {
 		return rule.Refusal
 	}
 	return CallerKindFactsOf(rule.Kind).code

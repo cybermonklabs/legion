@@ -19,11 +19,7 @@ import (
 
 const heldMessagesChange = "held_messages"
 
-var (
-	heldReportUnprovenRefusal   = apicode.Refusal{Condition: apicode.HeldReportSessionUnproven, Code: apicode.SessionScope}
-	heldReportInvalidRefusal    = apicode.Refusal{Condition: apicode.HeldReportInvalid, Code: apicode.InvalidBody}
-	heldReportUnrecordedRefusal = apicode.Refusal{Condition: apicode.HeldReportSessionUnrecorded, Code: apicode.SessionUnrecorded}
-)
+var heldReportUnrecordedRefusal = apicode.Refusal{Condition: apicode.HeldReportSessionUnrecorded, Code: apicode.SessionUnrecorded}
 
 type agentChangeInput struct {
 	Actor        *model.Actor      `json:"actor"`
@@ -39,7 +35,7 @@ func (input *agentChangeInput) ValidateJSONBody(body []byte) error {
 	}
 	for _, name := range slices.Sorted(maps.Keys(members)) {
 		if name != "actor" && name != heldMessagesChange {
-			return core.Errorf(apicode.InvalidBody, "The body names %q. It takes one change, held_messages, beside actor.", name)
+			return core.Errorf(apicode.InvalidInput, "The body names %q. It takes one change, held_messages, beside actor.", name)
 		}
 	}
 	var held map[string]json.RawMessage
@@ -49,11 +45,11 @@ func (input *agentChangeInput) ValidateJSONBody(body []byte) error {
 		}
 	}
 	if held == nil {
-		return core.Errorf(apicode.InvalidBody, "The body names no change. Give held_messages: {count, reason}.")
+		return core.Errorf(apicode.InvalidInput, "The body names no change. Give held_messages: {count, reason}.")
 	}
 	for _, name := range slices.Sorted(maps.Keys(held)) {
 		if name != "count" && name != "reason" {
-			return core.Errorf(apicode.InvalidBody, "held_messages names %q. It takes count and reason.", name)
+			return core.Errorf(apicode.InvalidInput, "held_messages names %q. It takes count and reason.", name)
 		}
 	}
 	var count *int
@@ -66,11 +62,11 @@ func (input *agentChangeInput) ValidateJSONBody(body []byte) error {
 	}
 	switch countErr := json.Unmarshal(held["count"], &count); {
 	case countErr != nil || count == nil || *count < 0 || !core.FitsIntegerColumn(*count):
-		return core.Errorf(apicode.InvalidBody, "held_messages.count is the number of messages the session holds: an integer from 0 to %d.", core.MaxIntegerColumn)
+		return core.Errorf(apicode.InvalidInput, "held_messages.count is the number of messages the session holds: an integer from 0 to %d.", core.MaxIntegerColumn)
 	case *count == 0 && reasoned:
-		return core.Errorf(apicode.InvalidBody, "A count of 0 holds nothing and takes no reason: leave held_messages.reason out.")
+		return core.Errorf(apicode.InvalidInput, "A count of 0 holds nothing and takes no reason: leave held_messages.reason out.")
 	case *count > 0 && !slices.Contains(model.HeldMessageReasons, reason):
-		return core.Errorf(apicode.InvalidBody, "A count above 0 takes a reason in held_messages.reason, one of %v.", model.HeldMessageReasons)
+		return core.Errorf(apicode.InvalidInput, "A count above 0 takes a reason in held_messages.reason, one of %v.", model.HeldMessageReasons)
 	}
 	input.HeldMessages = core.HeldMessages{Count: *count, Reason: reason}
 	return nil
@@ -126,7 +122,7 @@ func (s *Server) writeHeldMessages(ctx context.Context, session model.Actor, hel
 	case err != nil:
 		return fmt.Errorf("lock the row of the session %s: %w", session.ID, err)
 	case unproven:
-		return core.Errorf(apicode.SessionScope, "a project of the session %s records proven sessions, and this credential does not prove the session: report its held messages with the session's own credential", session.ID)
+		return core.Errorf(apicode.ActorSessionMismatch, "a project of the session %s records proven sessions, and this credential does not prove the session: report its held messages with the session's own credential", session.ID)
 	case stored == held:
 		return nil
 	}
