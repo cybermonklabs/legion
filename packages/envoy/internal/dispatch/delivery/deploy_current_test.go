@@ -65,7 +65,9 @@ func deployRowsOf(t *testing.T, ctx context.Context, pool *store.Pool, program s
 
 // TestReceiptsAndThePointerAreAdmittedByOneSwitch: before the switch a receipt is refused and
 // writes nothing, and current is read as the greatest (deployed_at, id), as the release before
-// this one reads it. The switch turns both on together.
+// this one reads it, even where deploys.current names another row. The switch turns both on
+// together: after it current is read from deploys.current, even where a later tie is the greatest
+// (deployed_at, id).
 func TestReceiptsAndThePointerAreAdmittedByOneSwitch(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -94,19 +96,47 @@ func TestReceiptsAndThePointerAreAdmittedByOneSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := CurrentDeploys(ctx, pool, "acme/widgets")
-	if err != nil || len(read) != 1 || read[0].ID != later.ID {
-		t.Fatalf("before the switch the current deploy is %+v, %v; want the greatest row %d", read, err, later.ID)
+	planted := routeDeploy("renderer", 4)
+	if err := pool.QueryRow(ctx, `insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by, fanned_out_at)
+		values ($1, $2, $3, $4, 'route', '', '{"kind":"system","id":"old-server"}'::jsonb, now()) returning id`,
+		planted.Repo, planted.Program, planted.Commit, planted.DeployedAt).Scan(&planted.ID); err != nil {
+		t.Fatal(err)
 	}
+	if pointerOf(t, ctx, pool, "renderer") != later.ID {
+		t.Fatalf("the old server's row moved deploys.current to %d; want it left at %d", pointerOf(t, ctx, pool, "renderer"), later.ID)
+	}
+	wantCurrent := func(when string, want int64) {
+		t.Helper()
+		listed, err := CurrentDeploys(ctx, pool, "acme/widgets")
+		if err != nil || len(listed) != 1 || listed[0].ID != want {
+			t.Fatalf("%s the list of current deploys is %+v, %v; want row %d", when, listed, err, want)
+		}
+		one, err := currentDeploy(ctx, pool, "acme/widgets", "renderer")
+		if err != nil || one.ID != want {
+			t.Fatalf("%s the current deploy of renderer is %d, %v; want row %d", when, one.ID, err, want)
+		}
+	}
+	wantCurrent("before the switch, with deploys.current on an earlier row,", planted.ID)
 
 	admitReceipts(t, ctx, pool)
-	stored, err := RecordReceiptDeploy(ctx, pool, broker, routeDeploy("renderer", 3), receiptOfRun("after", 1))
+	stored, err := RecordReceiptDeploy(ctx, pool, broker, routeDeploy("renderer", 5), receiptOfRun("after", 1))
 	if err != nil || stored.Status != ReceiptStored || stored.Outcome != OrderCurrent {
 		t.Fatalf("a receipt after the switch answered %+v, %v; want a stored row that is current", stored, err)
 	}
 	if pointerOf(t, ctx, pool, "renderer") != stored.Deploy.ID || stored.Deploy.ID == first.ID {
 		t.Fatalf("the pointer names %d; want the receipt's row %d", pointerOf(t, ctx, pool, "renderer"), stored.Deploy.ID)
 	}
+	tie := routeDeploy("renderer", 6)
+	tie.DeployedAt = stored.Deploy.DeployedAt
+	tied, err := RecordReceiptDeploy(ctx, pool, broker, tie, receiptOfRun("tied", 1))
+	if err != nil || tied.Outcome != OrderSameClock {
+		t.Fatalf("a receipt at the current row's completion answered %+v, %v; want same_clock", tied, err)
+	}
+	latest, err := CurrentDeployByLatest(ctx, pool, "acme/widgets", "renderer")
+	if err != nil || latest.ID != tied.Deploy.ID {
+		t.Fatalf("the greatest (deployed_at, id) is %d, %v; want the tie %d, so the readers differ", latest.ID, err, tied.Deploy.ID)
+	}
+	wantCurrent("after the switch, with a later tie as the greatest (deployed_at, id),", stored.Deploy.ID)
 }
 
 // TestAnOldServersWriteIsReconciledBeforeTheSwitch is the contract's planted old-server write: a
@@ -237,6 +267,11 @@ func TestOrderingAtAPairThatHoldsAReceipt(t *testing.T) {
 		if rows := currentRowsOf(t, ctx, pool, program); rows != 1 {
 			t.Errorf("after its posts %s has %d rows marked current; want 1", program, rows)
 		}
+	}
+	listed, err := CurrentDeploys(ctx, pool, "acme/widgets")
+	if err != nil || len(listed) != 2 || listed[0].ID != later.Deploy.ID || listed[1].ID != legacy.ID {
+		t.Fatalf("the list of current deploys is %+v, %v; want renderer's current row %d, not the later tie %d, and worker's row %d",
+			listed, err, later.Deploy.ID, inside.Deploy.ID, legacy.ID)
 	}
 }
 
@@ -421,11 +456,12 @@ func TestTheIndexKeepsOneCurrentRowToAPair(t *testing.T) {
 	if err := pointDeploy(ctx, tx, "acme/widgets", "worker", renderer[0]); err == nil {
 		t.Fatalf("pointDeploy made renderer's row %d current for worker; want a refusal", renderer[0])
 	}
-	if err := tx.Rollback(ctx); err != nil {
+	var inside int
+	if err := tx.QueryRow(ctx, `select count(*) from deploys where repo = 'acme/widgets' and program = 'worker' and current`).Scan(&inside); err != nil {
 		t.Fatal(err)
 	}
-	if rows := currentRowsOf(t, ctx, pool, "worker"); rows != 1 {
-		t.Fatalf("a refused pointDeploy left worker with %d current rows; want 1", rows)
+	if inside != 1 {
+		t.Fatalf("inside its transaction a refused pointDeploy left worker with %d current rows; want its row, untouched", inside)
 	}
 }
 
@@ -522,5 +558,207 @@ func TestTheSwitchIsOneReleasePassReceiptOfTheBuildThatRanIt(t *testing.T) {
 	}
 	if columns() != 0 {
 		t.Fatal("control: the down file with no switch row left deploys.current")
+	}
+}
+
+// TestTheListOfCurrentDeploysRunsNoPerRowSubquery: the list of a repository's current deploys tests
+// the switch once for the statement, before the switch and after it, so its plan holds no subquery
+// that runs again for each stored row of the repository.
+func TestTheListOfCurrentDeploysRunsNoPerRowSubquery(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	plan := func() string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `explain (costs off) `+currentDeploysOfRepository, "acme/widgets")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(lines, "\n")
+	}
+	if text := plan(); strings.Contains(text, "SubPlan") {
+		t.Fatalf("before the switch the list runs a subquery for each row:\n%s", text)
+	}
+	admitReceipts(t, ctx, pool)
+	if text := plan(); strings.Contains(text, "SubPlan") {
+		t.Fatalf("after the switch the list runs a subquery for each row:\n%s", text)
+	}
+}
+
+// TestTheMigrationMarksTheRowTodaysReaderPicks: over stored deploys, the up file marks current the
+// greatest (deployed_at, id) of each pair, the row the release before it reads, with a tie on
+// deployed_at and ids out of time order, and no other row.
+func TestTheMigrationMarksTheRowTodaysReaderPicks(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	script := func(direction string) string {
+		t.Helper()
+		text, err := fs.ReadFile(store.Migrations(), "migrations/"+deploysCurrentMigration+"."+direction+".sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+	if err := storetest.RunScript(ctx, pool, script("down")); err != nil {
+		t.Fatalf("the down file before any switch: %v", err)
+	}
+	type pair struct{ repo, program string }
+	type stored struct {
+		id int64
+		at time.Time
+	}
+	base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	held := map[pair][]stored{}
+	for _, row := range []struct {
+		pair
+		minute int
+	}{
+		{pair{"acme/widgets", "renderer"}, 1}, {pair{"acme/widgets", "renderer"}, 3}, {pair{"acme/widgets", "renderer"}, 3},
+		{pair{"acme/widgets", "renderer"}, 2}, {pair{"acme/widgets", "worker"}, 5},
+		{pair{"acme/gadgets", "renderer"}, 9}, {pair{"acme/gadgets", "renderer"}, 4},
+	} {
+		at := base.Add(time.Duration(row.minute) * time.Minute)
+		var id int64
+		if err := pool.QueryRow(ctx, `insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by, fanned_out_at)
+			values ($1, $2, $3, $4, 'route', '', '{"kind":"system","id":"old-server"}'::jsonb, now()) returning id`,
+			row.repo, row.program, fmt.Sprintf("%040d", row.minute), at).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		held[row.pair] = append(held[row.pair], stored{id, at})
+	}
+	if err := storetest.RunScript(ctx, pool, script("up")); err != nil {
+		t.Fatalf("the up file over stored deploys: %v", err)
+	}
+	for key, rows := range held {
+		want := rows[0]
+		for _, row := range rows[1:] {
+			if row.at.After(want.at) || row.at.Equal(want.at) && row.id > want.id {
+				want = row
+			}
+		}
+		marked, err := pool.Query(ctx, `select id from deploys where repo = $1 and program = $2 and current`, key.repo, key.program)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids, err := pgx.CollectRows(marked, pgx.RowTo[int64])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ids) != 1 || ids[0] != want.id {
+			t.Errorf("%s %s: the up file marked %v current; want the greatest (deployed_at, id), row %d", key.repo, key.program, ids, want.id)
+		}
+	}
+}
+
+// TestTwoSwitchesThatOverlapWriteOneRow: on a deploys table with no row, where no writer lock orders
+// two switches, a switch waits for another transaction's uncommitted switch row and then writes no
+// row of its own.
+func TestTwoSwitchesThatOverlapWriteOneRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	first, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Rollback(ctx) }()
+	if _, err := first.Exec(ctx, `insert into release_pass_receipts (pass, build) values ($1, 'build-a')`, DeployPointerSwitchPass); err != nil {
+		t.Fatal(err)
+	}
+	second := make(chan error, 1)
+	go func() {
+		_, err := SwitchDeployPointer(ctx, pool, true, true, "build-b")
+		second <- err
+	}()
+	waiting := func() bool {
+		t.Helper()
+		var waits bool
+		if err := pool.QueryRow(ctx, `select exists (select from pg_locks where not granted and locktype = 'relation'
+			and database = (select oid from pg_database where datname = current_database())
+			and relation = 'release_pass_receipts'::regclass)`).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+		return waits
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for !waiting() {
+		select {
+		case err := <-second:
+			t.Fatalf("the second switch ended (%v) while the first switch row was uncommitted; want it to wait for that row", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the second switch neither waited for the first switch row nor ended")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := first.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatalf("the second switch: %v", err)
+	}
+	rows, err := pool.Query(ctx, `select build from release_pass_receipts where pass = $1 order by build`, DeployPointerSwitchPass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	builds, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(builds) != 1 || builds[0] != "build-a" {
+		t.Fatalf("two overlapping switches left the switch rows %v; want build-a alone", builds)
+	}
+}
+
+// TestAPairWithNoCurrentRowIsGivenItsLatestBeforeAWriteCompares: a pair that a server of the
+// release before this one left with no current row after the switch has its greatest (deployed_at,
+// id) marked current before a receipt is compared with it, so the adoption of that row is current
+// and an earlier Apply does not move current backwards. A plain write at a pair that holds a
+// receipt and no current row marks the greatest row too.
+func TestAPairWithNoCurrentRowIsGivenItsLatestBeforeAWriteCompares(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	broker := events.NewBroker()
+	admitReceipts(t, ctx, pool)
+	plant := func(program string, commit int) model.Deploy {
+		t.Helper()
+		deploy := routeDeploy(program, commit)
+		deploy.RecordedBy = model.Actor{Kind: "system", ID: "old-server"}
+		if err := pool.QueryRow(ctx, `insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by, fanned_out_at)
+			values ($1, $2, $3, $4, 'route', '', '{"kind":"system","id":"old-server"}'::jsonb, now()) returning id`,
+			deploy.Repo, deploy.Program, deploy.Commit, deploy.DeployedAt).Scan(&deploy.ID); err != nil {
+			t.Fatal(err)
+		}
+		return deploy
+	}
+
+	adoptable := plant("indexer", 5)
+	receipt := receiptOfRun("adopt-unmarked", 1)
+	receipt.Adopts = &adoptable.ID
+	adopted, err := RecordReceiptDeploy(ctx, pool, broker, adoptable, receipt)
+	if err != nil || adopted.Outcome != OrderCurrent || pointerOf(t, ctx, pool, "indexer") != adoptable.ID {
+		t.Fatalf("the adoption of the one row of a pair with no current row answered %+v, %v and left the pointer at %d; want current and row %d",
+			adopted, err, pointerOf(t, ctx, pool, "indexer"), adoptable.ID)
+	}
+
+	planted := plant("mapper", 8)
+	earlier, err := RecordReceiptDeploy(ctx, pool, broker, routeDeploy("mapper", 6), receiptOfRun("before-the-planted-row", 1))
+	if err != nil || earlier.Outcome != OrderUnresolved || pointerOf(t, ctx, pool, "mapper") != planted.ID {
+		t.Fatalf("an Apply earlier than the one row of a pair with no current row answered %+v, %v and left the pointer at %d; want order_unresolved and row %d",
+			earlier, err, pointerOf(t, ctx, pool, "mapper"), planted.ID)
+	}
+
+	if _, err := pool.Exec(ctx, `update deploys set current = false where repo = 'acme/widgets' and program = 'mapper'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := RecordDeploy(ctx, pool, broker, routeDeploy("mapper", 7)); err != nil {
+		t.Fatal(err)
+	}
+	if rows := currentRowsOf(t, ctx, pool, "mapper"); rows != 1 || pointerOf(t, ctx, pool, "mapper") != planted.ID {
+		t.Fatalf("a plain write at a pair that holds a receipt and no current row left %d current rows and the pointer at %d; want row %d alone",
+			rows, pointerOf(t, ctx, pool, "mapper"), planted.ID)
 	}
 }

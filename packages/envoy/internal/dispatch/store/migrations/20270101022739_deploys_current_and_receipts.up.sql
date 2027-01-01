@@ -34,11 +34,14 @@
 -- is refused.
 --
 -- One table, as 20261221052957 says why. The alter takes ACCESS EXCLUSIVE on deploys, which no
--- long read holds, and the two unique indexes are built in this transaction: deploys holds at
--- most 9,833 rows in production (the highest id that dispatch deploys answered on 2027-01-01 at
--- 02:21Z for cybermonklabs/legion), each under 1 KiB, so it is under 10 MiB, below
--- store.LargeTableBytes (64 MiB). deploys_receipt_whole is added not valid, since no stored row
--- holds a receipt column.
+-- long read holds, and the two unique indexes are built in this transaction. The ids of deploys
+-- come from one sequence, so it holds no more rows than its highest id; the highest id that
+-- dispatch deploys answered on 2027-01-01 at 05:10Z was 10,223 (theorem-labs/agent-infra;
+-- cybermonklabs/legion's was 10,051). Each row is under 1 KiB, so deploys stays below
+-- store.LargeTableBytes (64 MiB) up to 65,536 rows, six times that count. The inline checks of
+-- the new columns scan the stored rows under that lock, which every row passes with nulls, in
+-- about the time of the index builds. deploys_receipt_whole is declared not valid, as
+-- store/README.md asks of a constraint added in the release whose code depends on it.
 --
 -- The way back is an image rollback alone, before the switch. By hand, with no process of this
 -- release serving, run 20270101022739_deploys_current_and_receipts.down.sql.

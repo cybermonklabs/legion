@@ -214,6 +214,9 @@ func sameInstant(stored, posted time.Time) bool {
 
 func receiptIncumbent(ctx context.Context, tx pgx.Tx, repo, program string) (model.Deploy, bool, error) {
 	id, err := pointedDeploy(ctx, tx, repo, program)
+	if err == nil && id == 0 {
+		id, err = pointLatestDeploy(ctx, tx, repo, program)
+	}
 	if err != nil || id == 0 {
 		return model.Deploy{}, false, err
 	}

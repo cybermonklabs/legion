@@ -25,13 +25,13 @@ const currentDeployOfPair = `case when ` + deployPointerSwitched + `
 	then (select pointer.id from deploys pointer where pointer.repo = $1 and pointer.program = $2 and pointer.current)
 	else ` + latestDeployOfPair + ` end`
 
-const currentDeploysOfRepository = `select ` + deployColumns + ` from deploys one
-	where one.repo = $1 and case when ` + deployPointerSwitched + `
-		then one.current
-		else one.id = (select latest.id from deploys latest
-			where latest.repo = one.repo and latest.program = one.program
-			order by latest.deployed_at desc, latest.id desc limit 1) end
-	order by one.program`
+const currentDeploysOfRepository = `select ` + deployColumns + ` from deploys
+	where repo = $1 and current and ` + deployPointerSwitched + `
+	union all
+	(select distinct on (program) ` + deployColumns + ` from deploys
+	where repo = $1 and not ` + deployPointerSwitched + `
+	order by program, deployed_at desc, id desc)
+	order by program`
 
 // DeployPointerSwitched reports whether current is read from deploys.current and receipts are
 // admitted: the one switch an operator throws, for every server at once, after the current row of
@@ -59,32 +59,37 @@ func pointedDeploy(ctx context.Context, q store.Queryer, repo, program string) (
 }
 
 func pointDeploy(ctx context.Context, tx pgx.Tx, repo, program string, id int64) error {
+	var ofPair bool
+	if err := tx.QueryRow(ctx, `select exists (select from deploys where id = $1 and repo = $2 and program = $3)`,
+		id, repo, program).Scan(&ofPair); err != nil {
+		return err
+	}
+	if !ofPair {
+		return fmt.Errorf("deploy %d is no row of %s %s", id, repo, program)
+	}
 	if _, err := tx.Exec(ctx, `update deploys set current = false
 		where repo = $1 and program = $2 and current and id <> $3`, repo, program, id); err != nil {
 		return err
 	}
-	set, err := tx.Exec(ctx, `update deploys set current = true
+	_, err := tx.Exec(ctx, `update deploys set current = true
 		where repo = $1 and program = $2 and id = $3 and not current`, repo, program, id)
-	if err != nil || set.RowsAffected() == 1 {
-		return err
-	}
-	if pointed, err := pointedDeploy(ctx, tx, repo, program); err != nil || pointed != id {
-		if err == nil {
-			err = fmt.Errorf("deploy %d is no row of %s %s", id, repo, program)
-		}
-		return err
-	}
-	return nil
+	return err
 }
 
 func keepDeployPointer(ctx context.Context, tx pgx.Tx, repo, program string) (int64, error) {
 	holds, err := pairHoldsReceipt(ctx, tx, repo, program)
-	if err != nil || holds {
-		if err != nil {
-			return 0, err
-		}
-		return pointedDeploy(ctx, tx, repo, program)
+	if err != nil {
+		return 0, err
 	}
+	if holds {
+		if pointed, err := pointedDeploy(ctx, tx, repo, program); err != nil || pointed != 0 {
+			return pointed, err
+		}
+	}
+	return pointLatestDeploy(ctx, tx, repo, program)
+}
+
+func pointLatestDeploy(ctx context.Context, tx pgx.Tx, repo, program string) (int64, error) {
 	var latest *int64
 	if err := tx.QueryRow(ctx, `select `+latestDeployOfPair, repo, program).Scan(&latest); err != nil {
 		return 0, err
@@ -160,8 +165,10 @@ type DeployPointerSwitch struct {
 // writing nothing, while any pair disagrees. Before the switch no pair holds a receipt, so both
 // readers name the same row exactly when the pair's current row is its latest row. The switch is
 // the one row of release_pass_receipts under DeployPointerSwitchPass, which names build, the build
-// that threw it; a later switch keeps that row. With switch false it reconciles or checks and
-// leaves the reads as they are.
+// that threw it; a later switch keeps that row. The switch locks release_pass_receipts against
+// other writers before it writes that row, so two switches that overlap write one row, even where
+// deploys holds no row and so no writer lock orders them. With switch false it reconciles or
+// checks and leaves the reads as they are.
 func SwitchDeployPointer(ctx context.Context, pool *store.Pool, reconcile, switchReads bool, build string) (DeployPointerSwitch, error) {
 	var done DeployPointerSwitch
 	tx, err := pool.Begin(ctx)
@@ -212,6 +219,9 @@ func SwitchDeployPointer(ctx context.Context, pool *store.Pool, reconcile, switc
 		return DeployPointerSwitch{Pairs: pairs}, &DeployPointerNotReconciled{Disagreements: disagree}
 	}
 	if switchReads {
+		if err := store.ExecLockWait(ctx, tx, `lock table release_pass_receipts in share row exclusive mode`); err != nil {
+			return done, err
+		}
 		if _, err := tx.Exec(ctx, `insert into release_pass_receipts (pass, build) select $1, $2
 			where not exists (select from release_pass_receipts where pass = $1)`, DeployPointerSwitchPass, build); err != nil {
 			return done, err
