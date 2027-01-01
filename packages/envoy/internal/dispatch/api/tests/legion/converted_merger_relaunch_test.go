@@ -1116,10 +1116,10 @@ func heldConvertedMerger(t *testing.T, beforeImport func(m boundMergerFixture, t
 // TestAConvertedMergerThatAPlanRemovesReleasesTheHeldFailure imports a converted plan on the
 // settlement pull request at TaskWorkflowHead, as TestALiveConvertedMergerHoldsItsProducersWork
 // does, and the required check "CI / Startup" fails at that head while the converted merger's
-// launch is live, so the merger holds the implementer's work. A plan then removes the merger: the
-// merger holds nothing more, and the held failure starts its one fix in that plan's write. The
-// daemon records the end of the merger's launch, a plan adds the merger again, and the daemon ends
-// the launch: the one fix stays, and no other fix starts.
+// launch is live, so the merger holds the implementer's work. A plan then removes the merger, and
+// the removed merger holds the work until the end of its launch is recorded: the held failure
+// starts its one fix in the daemon's record of that end. A plan adds the merger again, and the
+// daemon ends the launch: the one fix stays, and no other fix starts.
 func TestAConvertedMergerThatAPlanRemovesReleasesTheHeldFailure(t *testing.T) {
 	t.Parallel()
 	m, task := heldConvertedMerger(t, nil)
@@ -1127,11 +1127,12 @@ func TestAConvertedMergerThatAPlanRemovesReleasesTheHeldFailure(t *testing.T) {
 	m.requireHeldFailure(t)
 	work := map[string]any{"id": "work", "role": "implementer", "merges": true}
 	m.SetPlan(t, work)
-	m.requireOneFixStarted(t)
-	fix := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt
+	m.requireHeldFailure(t)
 	apitest.WantStatus(t, "the daemon records the end of the removed merger's launch 1", m.Call(t, http.MethodPut,
 		"/runs/"+m.merger+"/launches/1/execution", m.Daemon,
 		report.LaunchExecution{BindingID: m.binding, TeamRun: m.Team, EndedAt: new(time.Now().UTC())}), http.StatusOK)
+	m.requireOneFixStarted(t)
+	fix := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt
 	m.SetPlan(t, work, map[string]any{"id": task, "role": "merger", "merges": false,
 		"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull})
 	apitest.WantStatus(t, "the daemon ends the merger's launch 1", m.Call(t, http.MethodDelete,
