@@ -748,7 +748,7 @@ var nestedKeys = []memberGroup{
 		{Name: "volume", Default: "`20Gi`", RequiredBy: "no",
 			Description: "How large the cache pod's own volume is, which holds the repository's bare clone, as a Kubernetes quantity."},
 		{Name: "refresh_minutes", Default: "`10`", RequiredBy: "no",
-			Description: "How long the cache waits between its fetches from GitHub, in whole minutes."},
+			Description: "The least time between two of the cache's fetches from GitHub, in whole minutes: a push notice or an issue pod's tip starts a fetch no sooner than this after the last one began, an hourly backstop fetches when neither comes, and the cache publishes to its bucket and checks its history this often between fetches."},
 		{Name: "retain_hours", Default: "`168`", RequiredBy: "no",
 			Description: "How long a cache outlives the last live record that names its repository before the orphan sweep deletes it with its volume and its Secret, in whole hours; a live record or a launch that names the repository again before that keeps its cache."},
 		{Name: "resources", Default: "the cache's container takes the daemon's own reservation", RequiredBy: "no",
