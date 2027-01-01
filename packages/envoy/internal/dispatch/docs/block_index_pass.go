@@ -624,14 +624,14 @@ func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifact
 		return preparedPass{}, false, fmt.Errorf("read the newest version of %s for its block index: %w", artifactID, err)
 	}
 	if !changed {
-		if err := s.readPage(ctx, q, &pass, stored); err != nil {
+		if err := s.readPage(ctx, q, &pass, stored, changed); err != nil {
 			return preparedPass{}, false, err
 		}
 	}
 	if changed || pass.text == textAhead {
 		fromEdits, err := s.readStoredEdits(ctx, q, &pass)
 		if err == nil && !fromEdits && changed {
-			err = s.readPage(ctx, q, &pass, stored)
+			err = s.readPage(ctx, q, &pass, stored, changed)
 		}
 		if err != nil {
 			return preparedPass{}, false, err
@@ -661,8 +661,9 @@ func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifact
 	return pass, true, nil
 }
 
-// readPage takes the document as the open page or its stored edits hold it now.
-func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedPass, stored versionRendering) error {
+// readPage takes the document as the open page or its stored edits hold it now. changed says that a
+// stored edit after the version changed the text, so no older build's spelling explains a difference.
+func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedPass, stored versionRendering, changed bool) error {
 	read, rendered, hasState, err := s.stampedText(ctx, q, pass.artifactID)
 	pass.read = read
 	switch {
@@ -678,7 +679,7 @@ func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedP
 		pass.text = textUnreadable
 	case judgeLive(rendered.markdown, stored.markdown, stored.stamp, stored.declared, false) == liveIsLatest:
 		pass.text = textSame
-	case olderRendering(stored, pass.cursor, rendered.loaded):
+	case !changed && olderRendering(stored, pass.cursor, rendered.loaded):
 		pass.text = textOlder
 	default:
 		pass.text = textAhead
