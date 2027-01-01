@@ -209,7 +209,6 @@ export interface PiHost {
   readonly followed: () => Promise<readonly string[]>;
   readonly session: () => string;
   readonly visit: (sessionID: string, reason: "new" | "resume" | "fork") => Promise<unknown>;
-  /** A fork of the whole open session: the new one starts with a copy of its journal. */
   readonly fork: (sessionID: string) => Promise<unknown>;
   readonly shutdown: () => Promise<unknown>;
 }
@@ -219,7 +218,6 @@ interface PiBoot {
   readonly entries: unknown[];
   readonly controller?: boolean;
   readonly sessionFile?: string;
-  /** One context whose session manager answers for the session that is open now, as Oh My Pi's. */
   readonly live?: boolean;
 }
 

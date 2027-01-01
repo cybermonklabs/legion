@@ -5590,7 +5590,6 @@ function installDelivery(
     [],
     (topic) => isOpening() && ledger?.state().asked?.includes(topic) === true
   );
-  /** Each subagent that follows topics, with the session that started it. */
   const subagentTargets = new Map<SubagentTopicTarget, string>();
   const openTargets = (): readonly SubagentTopicTarget[] => {
     const lineage = continuedBy(vars.sessionID);
@@ -6088,7 +6087,6 @@ function installDelivery(
     !vars.shuttingDown &&
     vars.sessionID !== "" &&
     later.registrationState.inboundOpenVisit() === later.registrations.visit();
-  /** Whether the listener's list may still name a topic that this session does not know of. */
   const isListUnread = (): boolean =>
     vars.listReadFor !== later.registrations.visit() && ledger?.state().rowTaken !== true;
   let savedBorrowed: { readonly sessionID: string; readonly words: string } | undefined;
@@ -8730,7 +8728,6 @@ function installRegistration(
     sessionOpen,
     mayContinue: (id) => {
       const host = hostSessionID();
-      // A move that is not taken in yet has no lineage; `endUnwantedRole` decides when it is.
       return host !== vars.sessionID || continuedBy(host).includes(id);
     },
     visit: () => registrations.visit(),

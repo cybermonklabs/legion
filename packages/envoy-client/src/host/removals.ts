@@ -173,7 +173,6 @@ interface TopicWish {
   readonly followed: number;
   readonly asked?: number;
   readonly removed: number;
-  /** When it ended. A removal that waited for its save has an earlier number in `removed`. */
   readonly leftAt?: number;
   readonly followedAt?: number;
 }

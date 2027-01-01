@@ -19,7 +19,6 @@ interface Opening {
   readonly before?: (listener: ReturnType<typeof createListenerModel>) => void;
 }
 
-/** One process `p1` in session `A`, against the model of the listener. */
 export async function switchWorld(
   entry: EnvoyModule,
   A: string,
@@ -87,7 +86,6 @@ export async function switchWorld(
     follows: async (topic: string, on: PiHost = host): Promise<boolean> =>
       (await scheduler.settled("the followed topics", on.followed())).includes(topic),
     now: () => own.now(),
-    /** The listener hands the open session the post that it stored as `seq` at `storedAt`. */
     post: async (label: string, seq: number, topic: string, storedAt: number): Promise<void> => {
       mail(host, label, seq, storedAt, topic);
       await takeEveryFrame(scheduler, host);
@@ -114,7 +112,6 @@ export async function switchWorld(
     holder: (role: string) => listener.roleClaim(role)?.holder,
     stops: () => begin(host, "stop", () => host.shutdown()),
     stop: (on: PiHost = host) => does(on, "stop", () => on.shutdown()),
-    /** The next process `p2`, which opens `session` from a copy of `journal`. */
     next: async (session: string, journal: readonly unknown[]): Promise<PiHost> => {
       const again = processes.start("p2", { offset: 2_000 });
       const { host: next, started: starting } = await booted(processes, again, {

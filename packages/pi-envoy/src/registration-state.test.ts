@@ -111,7 +111,6 @@ const busOutageAnswer = (status: number): EnvoyApiError =>
 
 interface HarnessControl {
   open: string;
-  /** The sessions that the open one continues. */
   continued: readonly string[];
   deadlineMs: number;
   subscribe: (input: SubscribeInput) => Promise<SubscribeResult>;

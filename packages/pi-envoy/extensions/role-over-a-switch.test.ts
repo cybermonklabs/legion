@@ -146,7 +146,6 @@ test.each(["new", "fork"] as const)(
     await first.does(first.host, "leaving", () =>
       first.host.handle("session_before_switch", { reason: how })
     );
-    // The host keeps one session manager, which names the next session before its event comes.
     const manager = first.host.context.sessionManager;
     const named = manager.getSessionId;
     manager.getSessionId = () => other;

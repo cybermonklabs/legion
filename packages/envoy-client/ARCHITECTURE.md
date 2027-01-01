@@ -248,6 +248,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A session that continues another one, such as a fork, starts with the numbers of that one.
   Each try of a removal reads the newest number when it is sent (`newest`), since an unsubscribe leaves after each subscribe asked for before it, so its answer also ends the debt of a newer unfollow from before that try.
   While a person's removal waits for its save, it overtakes each follow that was asked for before it, and changes nothing else (`waitToRemove`).
+  Such a removal keeps the number of its ask and ends with a newer one (`leftAt`), so a read of the listener's list that began between the two does not bring the topic back.
   Two follows that still wait are left alone: one that the agent asked for after the person's request, and, where the request names `X.>`, one that names `X` itself.
   Neither keeps the topic: the request ends the follow that stands, and the one that waits follows the topic anew at its turn.
   It may never have that turn, since the call can be stopped or the session left, and then the topic stays gone.

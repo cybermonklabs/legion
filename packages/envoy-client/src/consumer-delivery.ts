@@ -107,7 +107,6 @@ export interface ConsumerDeliveryHost {
   isForSubagent?(mail: StoredMail): boolean;
   /** A frame that is not a copy of one already taken arrived while the delivery holds (`hold`). */
   withheld?(): void;
-  /** Whether the listener's list, which was not read yet, may name this topic without a follow. */
   mayBeListed?(mail: StoredMail): boolean;
   log(message: string, error?: unknown): void;
 }

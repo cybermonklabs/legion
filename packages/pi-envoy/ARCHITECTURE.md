@@ -63,6 +63,7 @@ claude-envoy is the same design for Claude Code.
   A role goes on over a move only into a fork of the session and from there back: a new session registers no topic of it, also where the role was only recorded and its claim had no answer yet.
   `envoy_role_set` claims for the session that called it, so a call whose turn comes after a move to another session claims nothing.
   A grant that comes after a move to a session that does not continue the one that asked opens no topic of the role, and the next pass hands it back.
+  While the host has moved and the plugin has not taken the move in yet, nobody knows whether the new session continues the old one, so the grant goes along, and `endUnwantedRole` decides as the plugin takes the move in.
   A grant that comes after a move away and back answers a visit that has ended: the next pass hands it back, unless the session's records name the role.
   A role that the listener answers to hold for another session of the lineage, as after the return from a fork, is booked on that session, so a hand-back names the session that has the claim.
   The process keeps the number that the listener gave the last claim it granted for a role, and the hand-back of that claim names it, also at a stop (`src/hand-back-ledger.ts`).

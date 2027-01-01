@@ -258,15 +258,14 @@ describe("topics that only the listener's list names", () => {
   const D = "notifications.dispatch.issue.SWITCH-1";
   const reads = ({ op }: { readonly op: string }): boolean => op === "read";
 
-  /** A session whose saved list an older plugin wrote, or one with the mark, at a listener that answers each read of its list with `status` first. */
-  const unreadWorld = async (A: string, status: 404 | 500, isMarked = false) => {
+  const unreadListWorld = async (A: string, status: 404 | 500, isRowTaken = false) => {
     const failing = { on: true };
     const w = await switchWorld(entry, A, {
       entries: [
         recordEntry(A, "follow-change", {
           operation: "replace",
           topics: [U, V, D],
-          ...(isMarked ? { rowTaken: true } : {}),
+          ...(isRowTaken ? { rowTaken: true } : {}),
         }),
       ],
       before(listener) {
@@ -282,7 +281,7 @@ describe("topics that only the listener's list names", () => {
   };
 
   test("are followed once the list answers, where its first read failed, and a message from before is shown once", async () => {
-    const { w, failing } = await unreadWorld("ses_list_unread", 500);
+    const { w, failing } = await unreadListWorld("ses_list_unread", 500);
     const at = w.now();
     await w.post("early", 1, LISTED, at);
     await w.beat();
@@ -302,8 +301,12 @@ describe("topics that only the listener's list names", () => {
     ["the session's saved list has the mark", 500, true, LISTED],
     ["the session has left the topic, and the listener did not take it off yet", 500, false, V],
     ["the listener has no list for the session", 404, false, LISTED],
-  ] as const)("make no message go back where %s", async (_why, status, isMarked, topic) => {
-    const { w } = await unreadWorld(`ses_list_owed_${status}_${topic === V}`, status, isMarked);
+  ] as const)("make no message go back where %s", async (_why, status, isRowTaken, topic) => {
+    const { w } = await unreadListWorld(
+      `ses_list_owed_${status}_${topic === V}`,
+      status,
+      isRowTaken
+    );
     if (topic === V) {
       w.listener.holdEvery(names("unsubscribe", V), "before-apply", ({ fail }) => fail(503));
       await w.does(w.host, "leave", () => w.host.tool("envoy_unsubscribe", { topics: [V] }));
@@ -345,7 +348,7 @@ describe("topics that only the listener's list names", () => {
   ] as const)(
     "a topic that %s while a repeated read of the list ran: %s, followed after it: %p",
     async (_what, topic, isFollowed, change) => {
-      const { w, failing } = await unreadWorld(`ses_list_slow_${isFollowed}_${topic}`, 500);
+      const { w, failing } = await unreadListWorld(`ses_list_slow_${isFollowed}_${topic}`, 500);
       failing.on = false;
       const held = w.listener.holdNext(reads, "after-apply");
       await w.lapse(DEFAULT_HEARTBEAT_MS);
@@ -367,7 +370,7 @@ describe("topics that only the listener's list names", () => {
   );
 
   test("a topic that a person took off before a repeated read of the list, and whose removal is saved while the read runs, does not come back", async () => {
-    const { w, failing } = await unreadWorld("ses_list_removed_before", 500);
+    const { w, failing } = await unreadListWorld("ses_list_removed_before", 500);
     failing.on = false;
     const held = w.listener.holdNext(reads, "after-apply");
     await w.lapse(DEFAULT_HEARTBEAT_MS - 2_000);
@@ -404,7 +407,7 @@ describe("topics that only the listener's list names", () => {
   ])(
     "a topic that was left before a repeated read of the list began is %s",
     async (_what, isBack) => {
-      const { w, failing } = await unreadWorld(`ses_list_left_before_${isBack}`, 500);
+      const { w, failing } = await unreadListWorld(`ses_list_left_before_${isBack}`, 500);
       let isRefused = !isBack;
       w.listener.holdEvery(names("unsubscribe", V), "before-apply", ({ fail, release }) =>
         isRefused ? fail(503) : release()

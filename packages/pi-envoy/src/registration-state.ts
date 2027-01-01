@@ -59,7 +59,6 @@ export interface RegistrationStateDeps {
   readonly client: () => SessionRegistry;
   readonly subscribe: (input: SubscribeInput) => Promise<SubscribeResult>;
   readonly sessionOpen: (id: string) => boolean;
-  /** Whether the session that is open now continues session `id`, or can still turn out to. */
   readonly mayContinue: (id: string) => boolean;
   readonly visit: () => RegistrationVisit;
   readonly stopping: () => boolean;
