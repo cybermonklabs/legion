@@ -5,13 +5,23 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // A send that the listener refuses, because it knows no such session, leaves its idempotency key free.
 func TestARefusedSendLeavesItsKeyFree(t *testing.T) {
 	t.Parallel()
-	rig := newKnownSessionRig(t)
+	url := testnats.URL(t)
+	bustest.ProvisionURL(t, url, 1)
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	rig := newKnownSessionRigOn(t, client, url)
 	const target = "ses_registers_later"
 	fields := map[string]any{"idempotency_key": "legion-task-waiting/A-1/attempt/1", "handoff": false}
 	for range 2 {
