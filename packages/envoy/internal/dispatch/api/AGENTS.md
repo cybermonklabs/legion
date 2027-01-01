@@ -109,7 +109,9 @@ People and agents can lack access to a project, and then it stays hidden from th
   The handler still leaves out the rows of a project that the caller does not see.
 
 A filter that names an issue or a project, as `GET /votes?issue=CORE-1` does, needs nothing more than the clause below: a hidden issue gives the same empty list as a missing one.
-Where the body of a write names an issue, answer a hidden one as you answer a missing one: `s.RequireIssueV2` does that.
+Where the body of a write names an issue, answer a hidden one as you answer a missing one.
+Ask `core.IssuesVisibleTo` in the transaction that writes: it says for each key whether the issue exists and the caller sees it.
+`s.RequireIssueV2` does not, because it knows only what the address names.
 `Scope: routing.ScopeProjectInBody` in the row says that the handler checks the project itself, also for a token that holds one project, as in `api/issues/route_api_v2_issues+post.go`.
 
 In a list over several projects, the handler reads what the caller may see in the transaction that reads the rows:
