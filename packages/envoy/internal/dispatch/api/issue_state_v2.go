@@ -144,14 +144,6 @@ type issueStatePreparation struct {
 	checks   map[string]issueStateCheck
 }
 
-func (preparation *issueStatePreparation) settledAsRead(ctx context.Context, q core.Queryer, read *core.IssueStateVerification) (bool, error) {
-	if slices.ContainsFunc(preparation.deferred, func(snapshot docs.CloseSnapshot) bool { return snapshot.DocumentID() == read.Artifact }) {
-		return false, nil
-	}
-	newest, err := core.SettledVersionNumber(ctx, q, read.Artifact)
-	return newest == read.Version, err
-}
-
 func (preparation *issueStatePreparation) lockDeploys(ctx context.Context, tx pgx.Tx) error {
 	reads := make([]*core.CloseCheckRead, 0, len(preparation.checks))
 	for _, check := range preparation.checks {
@@ -416,13 +408,7 @@ func (run *issueStateRun) plan(
 			}
 		}
 		checked := preparation.checks[step.Key]
-		same := sameIssueStateVerification(checked.projection, projection)
-		if !same && projection == nil {
-			if same, err = preparation.settledAsRead(ctx, tx, checked.projection); err != nil {
-				return nil, nil, err
-			}
-		}
-		if checked.read == nil || !same {
+		if checked.read == nil || !sameIssueStateVerification(checked.projection, projection) {
 			discovery.projections[step.Key] = projection
 			discovery.keys = append(discovery.keys, step.Key)
 			discovery.checksChanged = discovery.checksChanged || checked.read != nil

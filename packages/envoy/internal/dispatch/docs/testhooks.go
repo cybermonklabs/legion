@@ -1345,6 +1345,3 @@ func (s *Service) ForgetColdReads() {
 	r.order = list.New()
 	r.bytes = 0
 }
-
-// CloseSnapshotForTest is the snapshot with which a close puts a document off.
-func CloseSnapshotForTest(document string) CloseSnapshot { return CloseSnapshot{document: document} }

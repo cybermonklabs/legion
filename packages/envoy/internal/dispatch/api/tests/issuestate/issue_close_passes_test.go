@@ -711,12 +711,13 @@ func closeStatements(t *testing.T, route closeRoute) {
 			stage.ask()
 			clearIndexVersions(t, database, cleared)
 			for _, move := range []struct{ name, status string }{{"the close with " + stage.name, "done"}, {"the reopen with " + stage.name, "in_progress"}} {
+				counted, compared := statements[move.name]
+				if !compared {
+					continue
+				}
 				t.Run(fmt.Sprintf("%s of %d documents", move.name, size), func(t *testing.T) {
-					sent := statementsOnANewProcess(t, database, route, issue.Key, move.status)
-					t.Logf("statements: %d", sent)
-					if counted, compared := statements[move.name]; compared {
-						counted[size] = sent
-					}
+					counted[size] = statementsOnANewProcess(t, database, route, issue.Key, move.status)
+					t.Logf("statements: %d", counted[size])
 				})
 				settle(issue.Key)
 			}
