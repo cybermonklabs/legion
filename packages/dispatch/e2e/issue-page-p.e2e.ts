@@ -2603,8 +2603,10 @@ test("Details closed after a write removed the parent link while the palette was
       const parentTitle = (await getIssue(seeded.parentKey)).title;
       const parent = issueHeader(page).getByRole("link", {
         exact: true,
-        includeHidden: true,
         name: `${seeded.parentKey} ${parentTitle}`,
+      });
+      const parentBehindThePalette = issueHeader(page).locator("a", {
+        has: page.getByText(seeded.parentKey, { exact: true }),
       });
       await parent.focus();
       await expect(parent, "the header's parent link took no focus").toBeFocused();
@@ -2619,8 +2621,15 @@ test("Details closed after a write removed the parent link while the palette was
           message: "the palette took no focus as it opened",
         })
         .toBe(true);
+      await expect(
+        parentBehindThePalette,
+        "the parent link is not counted behind the open palette"
+      ).toHaveCount(1);
       await patchIssue(seeded.key, { parent: null });
-      await expect(parent, "a cleared parent still draws the parent link").toHaveCount(0);
+      await expect(
+        parentBehindThePalette,
+        "a cleared parent still draws the parent link"
+      ).toHaveCount(0);
       await page.keyboard.press("Escape");
       await expect(palette, "Escape did not close the palette").toHaveCount(0);
       await expect(details(page), "Escape in the palette closed Details too").toBeVisible();
