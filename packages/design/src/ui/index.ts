@@ -71,6 +71,7 @@ export {
   type DialogTriggerProps,
 } from "./Dialog";
 export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton";
+export { DragHandle, type DragHandleProps } from "./DragHandle";
 export type { DialogPlacement } from "./dialog-look";
 export { EarlyDialogPopup, type EarlyDialogPopupProps } from "./EarlyDialogPopup";
 export {
@@ -91,10 +92,11 @@ export { ICON_NAMES, type IconName } from "./icons";
 export { Kbd } from "./Kbd";
 export { KindGlyph, type KindGlyphName } from "./KindGlyph";
 export {
-  LISTBOX_ROOM,
   Listbox,
   ListboxAction,
   type ListboxActionProps,
+  ListboxGroup,
+  type ListboxGroupProps,
   type ListboxMark,
   ListboxOption,
   type ListboxOptionProps,

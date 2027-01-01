@@ -3,17 +3,19 @@ import {
   type Unstable_TriggerItem,
   unstable_useTriggerPopoverScopeContext,
 } from "@assistant-ui/react";
-import { LISTBOX_ROOM, ListboxRow } from "@legion/design/ui";
-import { type ReactNode, useEffect, useRef } from "react";
+import { Listbox, ListboxRow, type ListboxRowProps, POPUP_SURFACE } from "@legion/design/ui";
+import { type ComponentProps, type ReactNode, useEffect, useRef } from "react";
 
 import { roomOver } from "../../components/focus-place";
-import { card } from "../../theme/shell-classes";
-import { placeInView } from "../doc/readers-place";
 import { showInList } from "../refs/list-under-field";
 
 const EDGE_PX = 8;
 
-export const TRIGGER_LIST = `absolute right-0 bottom-full left-0 z-(--layer-popup) mb-2 max-h-[min(18rem,var(--available-height))] overflow-y-auto rounded-lg border p-1 shadow-lg ${LISTBOX_ROOM} ${card}`;
+const SURFACE = (
+  <Listbox
+    className={`absolute right-0 bottom-full left-0 z-(--layer-popup) mb-2 max-h-[min(18rem,var(--available-height))] overflow-y-auto ${POPUP_SURFACE}`}
+  />
+);
 
 function isSeenIn(list: HTMLElement, row: HTMLElement): boolean {
   const { bottom, top } = list.getBoundingClientRect();
@@ -21,7 +23,7 @@ function isSeenIn(list: HTMLElement, row: HTMLElement): boolean {
   return at.bottom > top && at.top < bottom;
 }
 
-export function keepInSight(list: HTMLElement | null): (() => void) | undefined {
+function keepInSight(list: HTMLElement | null): (() => void) | undefined {
   if (list === null) return undefined;
   const fit = () => {
     const chosen = list.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
@@ -39,25 +41,30 @@ export function keepInSight(list: HTMLElement | null): (() => void) | undefined 
   };
 }
 
+export function TriggerList(
+  props: Omit<
+    ComponentProps<typeof ComposerPrimitive.Unstable_TriggerPopover>,
+    "asChild" | "className" | "ref" | "render"
+  >
+): ReactNode {
+  return (
+    <ComposerPrimitive.Unstable_TriggerPopover {...props} ref={keepInSight} render={SURFACE} />
+  );
+}
+
 export function TriggerRow({
-  children,
   index,
   item,
-  kind,
-  title,
-}: {
-  children: ReactNode;
+  ...row
+}: Omit<ListboxRowProps, "active" | "ref"> & {
   index: number;
   item: Unstable_TriggerItem;
-  kind?: string | undefined;
-  title?: string | undefined;
 }): ReactNode {
   const highlighted = unstable_useTriggerPopoverScopeContext().highlightedIndex === index;
   const shownAt = highlighted ? index : undefined;
   const element = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const row = element.current;
-    if (shownAt !== undefined && row !== null) placeInView(row, { block: "nearest" });
+    if (shownAt !== undefined && element.current !== null) showInList(element.current);
   }, [shownAt]);
   return (
     <ComposerPrimitive.Unstable_TriggerPopoverItem
@@ -66,9 +73,7 @@ export function TriggerRow({
       item={item}
       onMouseDown={(event) => event.preventDefault()}
     >
-      <ListboxRow active={highlighted} data-ref-kind={kind} ref={element} title={title}>
-        {children}
-      </ListboxRow>
+      <ListboxRow {...row} active={highlighted} ref={element} />
     </ComposerPrimitive.Unstable_TriggerPopoverItem>
   );
 }

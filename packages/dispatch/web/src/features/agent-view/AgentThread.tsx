@@ -95,7 +95,7 @@ import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./Refer
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
 import { SHELL_OUTPUT_PART, ShellOutputPart } from "./shell-output-part";
-import { keepInSight, TRIGGER_LIST, TriggerRow } from "./TriggerList";
+import { TriggerList, TriggerRow } from "./TriggerList";
 import { ToolPart } from "./tool-parts";
 import { ToolRunsProvider, useMessageRuns } from "./tool-run-store";
 import { ToolRunParts } from "./tool-runs";
@@ -574,14 +574,7 @@ function SlashCommands({
   );
   const matcher = useMemo(() => slashAtCaret(commands, modes, triggerOffset), [commands, modes]);
   return (
-    <ComposerPrimitive.Unstable_TriggerPopover
-      adapter={adapter}
-      aria-label="Slash commands"
-      char={SLASH}
-      className={TRIGGER_LIST}
-      matcher={matcher}
-      ref={keepInSight}
-    >
+    <TriggerList adapter={adapter} aria-label="Slash commands" char={SLASH} matcher={matcher}>
       <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatter} />
       <SlashPicks
         formatter={formatter}
@@ -594,7 +587,7 @@ function SlashCommands({
           items.map((item, index) => <CommandItem index={index} item={item} key={item.id} />)
         }
       </ComposerPrimitive.Unstable_TriggerPopoverItems>
-    </ComposerPrimitive.Unstable_TriggerPopover>
+    </TriggerList>
   );
 }
 

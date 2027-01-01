@@ -13,7 +13,7 @@ import { setDefaultFont } from "./default-font";
 import { DOCUMENT_PAGES } from "./document-pages";
 import { openSpec, placeCaret } from "./editor";
 import { asSession } from "./inbox-threads";
-import { readPresses } from "./press-areas";
+import { expectClearPresses } from "./press-areas";
 import { hiddenParts, highlightedRow, openFresh, refPicker } from "./ref-picker";
 import { ANCHOR } from "./reference-surfaces";
 import { resetDatabase } from "./reset";
@@ -258,8 +258,28 @@ test("the list of slash commands has rows 28 px high, stays whole over an agent'
   await expect(lastRow(list)).toBeInViewport({ ratio: 0.99 });
 
   await field.press("Shift+Tab");
-  await expect(field).not.toBeFocused();
-  await expect(page.locator('[role="option"]:focus')).toHaveCount(0);
+  await expect(page.getByRole("button", { exact: true, name: "Pin Ivy" })).toBeFocused();
+});
+
+// SLOW(>=2s): a live view and a page with an answer box are loaded, and the list is opened in each.
+test("the chosen row of the references looks the same over an agent's box and under an answer box", async ({
+  page,
+}) => {
+  const list = refPicker(page);
+  const look = () =>
+    highlightedRow(list).evaluate((row) => {
+      const { backgroundColor, borderRadius, boxShadow, cursor, padding } = getComputedStyle(row);
+      return { backgroundColor, borderRadius, boxShadow, cursor, padding };
+    });
+  await seedCommands();
+  await page.goto(`/agents/${relayed.session_id}/live`);
+  await page.getByTestId("agent-composer").locator("textarea").fill("@");
+  await expect(list.getByRole("option", { name: "Hal" })).toBeAttached();
+  const overTheAgentsBox = await look();
+  const card = await answerCard(page, "Which release path?");
+  await openFresh(card.getByLabel("Your answer"), "@");
+  await expect(list.getByRole("option", { name: "Hal" })).toBeAttached();
+  expect(await look()).toEqual(overTheAgentsBox);
 });
 
 // SLOW(>=2s): three lists are opened over an agent's composer at each of four widths, and every press
@@ -286,17 +306,9 @@ test("by touch each row of the lists over an agent's composer takes a 44 px pres
         await field.fill(text);
         const list = page.getByRole("listbox");
         await expect(list.getByRole("option", { name: last })).toBeAttached();
-        const read = await readPresses(list.getByRole("option"));
-        expect(read.length).toBeGreaterThan(1);
-        for (const { faults, name, press } of read) {
-          const where = `"${name}" under ${text} at ${width} px`;
-          expect
-            .soft(Math.min(press.height, press.width), `the press of ${where}`)
-            .toBeGreaterThanOrEqual(44);
-          expect.soft(faults, `what the press of ${where} lies over`).toEqual([]);
-        }
+        await expectClearPresses(list.getByRole("option"), `under ${text} at ${width} px`);
         await field.fill("");
-        await expect(list).toHaveCount(0);
+        await expect(page.locator('[role="listbox"]'), "what a closed list leaves").toHaveCount(0);
       }
     }
   } finally {

@@ -26,19 +26,17 @@ import {
   type TextareaEditor,
 } from "../conversation/textarea-edit";
 import { dateInsertion } from "../refs/date-mention";
-import { RefKindIcon } from "../refs/kind-icons";
 import { LazyDateMentionPicker, type OpenDateMention } from "../refs/LazyDateMentionPicker";
-import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
+import { RefPickerNotes, RefRowBody } from "../refs/RefPickerList";
 import {
   insertionText,
-  REF_PICKER_DEFAULT_WORDS,
   REF_PICKER_TRIGGERS,
   type RefPickerDoor,
   type RefPickerRow,
   readTrigger,
 } from "../refs/ref-picker";
 import { type RefPicker, useRefPicker } from "../refs/useRefPicker";
-import { keepInSight, TRIGGER_LIST, TriggerRow } from "./TriggerList";
+import { TriggerList, TriggerRow } from "./TriggerList";
 
 export type ReferenceKeys = (event: KeyboardEvent<HTMLTextAreaElement>) => void;
 
@@ -112,20 +110,12 @@ function RefRow({
 }): ReactNode {
   return (
     <TriggerRow
+      data-ref-kind={row.kind}
       index={index}
       item={item}
-      kind={row.kind}
       title={row.kind === "agent" ? row.agent?.sessionId : undefined}
     >
-      <RefKindIcon kind={row.kind} />
-      <span className="flex min-w-0 flex-1 flex-col">
-        <RefRowLabel row={row} />
-        <RefRowDetail className="self-stretch" row={row} />
-      </span>
-      <RefPartsControl picker={picker} row={row} />
-      {row.kind === "date" ? null : (
-        <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>
-      )}
+      <RefRowBody picker={picker} row={row} />
     </TriggerRow>
   );
 }
@@ -368,15 +358,13 @@ export function ReferenceTriggers({
   return (
     <>
       {REF_PICKER_TRIGGERS.map(({ chars, door }) => (
-        <ComposerPrimitive.Unstable_TriggerPopover
+        <TriggerList
           adapter={adapter}
           aria-label="References"
           char={chars}
-          className={TRIGGER_LIST}
           isLoading={picker.state === "loading"}
           key={chars}
           matcher={matchers[door]}
-          ref={keepInSight}
         >
           <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatters[door]} />
           <ComposerPrimitive.Unstable_TriggerPopoverItems className="contents">
@@ -391,7 +379,7 @@ export function ReferenceTriggers({
             picker={picker}
             pickerQuery={opened?.door === door ? opened.query : undefined}
           />
-        </ComposerPrimitive.Unstable_TriggerPopover>
+        </TriggerList>
       ))}
       {dateRequest === undefined ? null : (
         <LazyDateMentionPicker request={dateRequest} onClose={() => setDateRequest(undefined)} />
