@@ -21,8 +21,9 @@ func absentEntries(have, want []string) []string {
 
 // TestTheControllerGrantEntries holds each grant of the controller delivery and feed subjects by its
 // rendered text: the listener grants take the calls and answers of the delivery service, the edge claim
-// and the feed intake, Dispatch serves the delivery service and reads the feed receipts and the marked
-// expiries, and Edge publishes only its own machine's claim and intake and hears only its own answers.
+// and the feed intake, a dispatch entry serves the delivery service and reads the feed receipts, the
+// marked expiries and other services' consumers through DispatchStaged while Dispatch holds none of
+// that, and Edge publishes only its own machine's claim and intake and hears only its own answers.
 func TestTheControllerGrantEntries(t *testing.T) {
 	t.Parallel()
 	listenerPublish := []string{
@@ -39,6 +40,8 @@ func TestTheControllerGrantEntries(t *testing.T) {
 		"envoy.controller-feed.intake.*.* controller-feed-intake",
 	}
 	dispatchPublish := []string{
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
 		"envoy.dispatch.controller-delivery.*",
 		"envoy.dispatch.controller-delivery-reply.*",
@@ -61,6 +64,8 @@ func TestTheControllerGrantEntries(t *testing.T) {
 		"envoy.controller-feed.intake-answers.m.*",
 	}
 	edgeGrant := edge(t, "m", "PRIV")
+	dispatchEntry, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, "m", storeWords, true, nil)
+	require.NoError(t, err)
 	for _, row := range []struct {
 		name               string
 		grant              natsgrant.Permissions
@@ -68,7 +73,8 @@ func TestTheControllerGrantEntries(t *testing.T) {
 	}{
 		{"Listener", natsgrant.Listener("m", storeWords), listenerPublish, listenerSubscribe},
 		{"ListenerHost", natsgrant.ListenerHost("m", storeWords), listenerPublish, listenerSubscribe},
-		{"Dispatch", natsgrant.Dispatch("m", storeWords), dispatchPublish, dispatchSubscribe},
+		{"dispatch entry", dispatchEntry, dispatchPublish, dispatchSubscribe},
+		{"DispatchStaged", natsgrant.DispatchStaged(), dispatchPublish, dispatchSubscribe},
 		{"Edge", edgeGrant, edgePublish, edgeSubscribe},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -81,5 +87,12 @@ func TestTheControllerGrantEntries(t *testing.T) {
 	}
 	for _, entry := range slices.Concat(listenerSubscribe, dispatchSubscribe) {
 		require.NotContains(t, edgeGrant.Subscribe, entry, "Edge subscribes to a listener's or Dispatch's controller entry")
+	}
+	dispatch := natsgrant.Dispatch("m", storeWords)
+	for _, entry := range dispatchPublish {
+		require.NotContains(t, dispatch.Publish, entry, "Dispatch publishes a staged entry")
+	}
+	for _, entry := range dispatchSubscribe {
+		require.NotContains(t, dispatch.Subscribe, entry, "Dispatch subscribes to a staged entry")
 	}
 }
