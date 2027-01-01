@@ -74,7 +74,6 @@ func myAnswersEntry(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/me/answers-given", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
 		Sight:      core.SightOpenOnlyForAPI,
 		OwnerRules: []store.OwnerRule{store.OwnerReadsOwnAnswerTokenScopes},
-		Read:       core.ReadNoHistory,
 		Handler:    (&Server{Server: s}).listMyDecisionsV2,
 		Resource:   "answers", Kind: core.KindCollectionForAPI,
 		Query:       myAnswersV2Query{},
