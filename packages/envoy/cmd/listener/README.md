@@ -13,6 +13,14 @@ A blank line separates list items.
 Add a new item next to the item it belongs with, never at the end of a list unless it belongs there, so two pull requests that add items or change different sentences do not conflict.
 `bun scripts/semantic-line-breaks.ts packages/envoy/cmd/listener/README.md` checks the layout, and `--write` fixes it.
 
+## Cloud webhook intake
+
+`ENVOY_INTAKE_FAILURE_LIMIT` sets how long the listener retries a failing delivery while other deliveries in its lane succeed.
+It defaults to `12h` and accepts a positive duration such as `90m`.
+An invalid value stops listener startup.
+A delivery that keeps failing warns once at one hour if it is still being retried.
+See the [deployment guide](../../deploy/README.md#cloud-webhook-intake) for the work and failed queues.
+
 ## Run model: an active pod and standbys
 
 Every pod of a machine id, active or standby:

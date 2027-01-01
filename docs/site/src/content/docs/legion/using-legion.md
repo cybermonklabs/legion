@@ -42,9 +42,11 @@ A slot is one issue the daemon has started, a root or a child, so a tree of four
 holds four of them. An issue keeps its slot through a wait on you, on a review or on another issue,
 and its agents stay live beside it. Two daemon paths do not keep that rule yet: outside the task
 path, a declared wait can give the slot back once no other step of the issue has work, and a wait on
-another issue can give it back; and a parent that an open
-child of its own holds stops its phase and waits in `awaiting_children`, with no slot, until no
-child under it is open. In `accepting`, `retro` and
+another issue can give it back; and a parent whose plan names no role, or whose workflow route
+Dispatch does not serve, stops its phase when a child of its own is open and waits in
+`awaiting_children`, with no slot, until no child under it is open.
+An open child does not stop any other parent: the parent's tasks that need the child wait for it, and its other tasks run.
+In `accepting`, `retro` and
 `merging` an issue holds a slot only once the reviewer approved its current head, and it keeps
 that slot there until the merge moves it out of `merging` or until it leaves the workflow; without
 that approval it holds none there. In `verifying`, after its merge, it holds no slot at all. A step
@@ -69,11 +71,11 @@ labelled `legion`.
 
 Give a child issue the `legion` label too, whatever project its parent is in: a child in `todo`
 without the label is not admitted, even under an admitted root. An issue under a parent of another
-project is the top of a tree of its own, and runs in its own project. The children do
-the work first: an issue starts no phase of its own while Dispatch shows an open child under it,
-so a parent's own pull request is built and merged after its children's. A child filed under an
-issue already at work stops that issue's phase. The issue waits, shown `in_progress`, and goes on
-by itself once its children are done ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
+project is the top of a tree of its own, and runs in its own project.
+A parent's tasks that need a child wait for that child, and its other tasks run while the child is open ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
+Under a plan that names no role, or when Dispatch does not serve the issue's workflow route, the children do the work first: the issue starts no phase of its own while Dispatch shows an open child under it.
+A child filed under such an issue while it works stops its phase.
+The issue waits, shown `in_progress`, and goes on by itself once its children are done.
 
 ## Answer the questions and approve the spec
 

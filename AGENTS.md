@@ -60,8 +60,8 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
 
 ## Conventions
 
-- This repository is public: no name of the private infrastructure it deploys into (an account id, IAM role, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
-  Use placeholders (`example/<service>/<name>`), and make a value a live script needs a required input.
+- This repository is public: no credential (a token, key or password), no customer's name and no private code goes in a file, a path, a commit or a pull request.
+  Names of companies, repositories, hosts, buckets and cloud projects are not private.
 
 - For portability, require Theorem deployment resource identifiers as configuration wherever executable code or a deployment manifest needs them.
   Put examples or placeholders in the local test rig.

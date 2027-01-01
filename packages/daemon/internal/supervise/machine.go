@@ -3929,7 +3929,7 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		if (observation.EndReading == runtime.PodEndNotOurs || m.claim.recordedFromOutside()) && !m.claim.judgedDeath() {
 			return m.endedFromOutside(ctx, observation)
 		}
-		if m.claim.recordedDisplaced() && !m.claim.judgedDeath() {
+		if (m.claim.recordedDisplaced() || m.podReplacementHolds()) && !m.claim.judgedDeath() {
 			return m.displaced(ctx, observation)
 		}
 		return m.died(ctx, observation)

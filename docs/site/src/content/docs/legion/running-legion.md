@@ -229,7 +229,7 @@ its GraphQL counter (`graphql_used`, `graphql_limit`, `graphql_reset`), and the 
 on each counter since its reset, by the code path that made them (`core_own`, `graphql_own`:
 `pull_request_reads` (no read counts under it now: the daemon reads no blocker's pull requests), `outbox`,
 `default_branch`, `role_file`, `launch` (a launch's spec and its credentials, a reviewer's base read
-among them), `project_visibility` (a repository's visibility read), `attestation` (a completion's
+among them), `attestation` (a completion's
 read of its inputs' ancestry), `repository_refresh` (the refresher's jobs), `intake_prepare` (an
 intake fact's preparation, which reads the repository Dispatch resolves its issue to), `app_logins` and
 `app_key_proof` (the boot's two reads under each App's own credential), `boot_rename` (the boot's
@@ -1299,9 +1299,11 @@ What each part is for:
   or a person re-admits its issue, a move of it or its root back to `todo`
   ([Supervision](/legion/legion/concepts/#supervision)).
 
-- **`production_check_hours`** is accepted and ignored. The loader warns once when the key is set.
-  `legion start` logs the warning, and `legion config check` prints it after `Config OK` and exits 0.
-  Remove the unused key.
+- **`production_check_hours`** is a removed key: any value loads and sets nothing, since no time
+  limit applies to a production check. The loader warns once when the key is
+  set, `legion start` logs the warning as it boots, and `legion config check` prints it after its
+  `Config OK` line and exits 0. Remove the key. At boot the daemon closes as not run each open
+  production check, which only an earlier release opened.
 - **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a project release
   waits for the roles of each pod before it cuts the turns that still run; decimals are allowed.
   It does not end the release's wait for a started agent whose task is unfinished, which has no

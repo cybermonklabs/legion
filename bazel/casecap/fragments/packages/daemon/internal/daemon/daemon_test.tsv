@@ -707,10 +707,6 @@
 ["TestProjectReleaseWaitsForAPodUpdateSweepInFlight"]	120
 ["TestProjectReleaseWaitsForTheInitialRepositoryCachePass"]	120
 ["TestProjectReleaseWritesItsFinishAgainAfterAWriteThatFailed"]	120
-["TestProjectVisibilityCompletesAfterCallerCancels"]	120
-["TestProjectVisibilityCountsUnderItsOwnKind"]	120
-["TestProjectVisibilityDoesNotAcceptInvalidAnswers"]	120
-["TestProjectVisibilityExpiresFromTheGitHubRead"]	120
 ["TestProvisioningReusesTheInstallationReadingLeaseAcrossRepositories"]	120
 ["TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot"]	120
 ["TestPublishPresentsTheDaemonsBrokerToken"]	120
@@ -889,7 +885,6 @@
 ["TestThePendingBasisSeedReadsTheReviewsOnlyForACarryOfACarry"]	120
 ["TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn"]	120
 ["TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch"]	120
-["TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile"]	120
 ["TestTheProjectsRecordsReadNoRecordOfAnotherProjectsIssue"]	120
 ["TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts"]	120
 ["TestThePruneOfAClaimLeavesEveryFileOfAClaimWhoseTokenExtendsItsOwn"]	120
@@ -946,7 +941,6 @@
 ["TestTwoClaimsOfOneRoleWithOnePromptEachHoldACopyOfTheirOwn"]	120
 ["TestTwoEditsOfAnUnrecordedIssuesRepositoryDuringARecoveryRecordItAtTheNewer"]	120
 ["TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce"]	120
-["TestTwoPodsShareDaemonVisibilityAndFallBack"]	120
 ["TestTwoRowsOfOneTransactionGoOutUnderTwoKeys"]	120
 ["TestTwoStartsWhoseSlotsThePodLacksOpenOneRoundNamingEachThroughTheSweep"]	120
 ["TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"]	120

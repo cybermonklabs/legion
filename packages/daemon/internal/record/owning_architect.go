@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -153,6 +154,11 @@ func StartsComing(ctx context.Context, store Store, tx pgx.Tx, project string, t
 }
 
 func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, tree map[string]Issue) (func(claim.Token) bool, error) {
+	_, runs, err := heldArchitects(ctx, store, tx, project, tree)
+	return runs, err
+}
+
+func heldArchitects(ctx context.Context, store Store, tx pgx.Tx, project string, tree map[string]Issue) (map[claim.Token]*RoleClaim, func(claim.Token) bool, error) {
 	tokens := make([]claim.Token, 0, len(tree))
 	for key := range tree {
 		if token, err := claim.NewToken(project, key, claim.RoleArchitect); err == nil {
@@ -161,7 +167,7 @@ func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, 
 	}
 	held, err := store.RoleClaims(ctx, tx, tokens)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	holds := func(token claim.Token) bool {
 		c := held[token]
@@ -171,9 +177,9 @@ func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, 
 		return holds(token) && SessionEnded(held[token].State, held[token].Session) && !held[token].ProjectReleased()
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return func(token claim.Token) bool {
+	return held, func(token claim.Token) bool {
 		c := held[token]
 		return c != nil && WalkHolds(holds(token), c.State, c.Session, coming[token] || c.ProjectReleased())
 	}, nil
@@ -182,6 +188,7 @@ func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, 
 type OwnerWalk struct {
 	project string
 	tree    map[string]Issue
+	held    map[claim.Token]*RoleClaim
 	runs    func(claim.Token) bool
 }
 
@@ -191,11 +198,22 @@ func ReadOwnerWalk(ctx context.Context, store Store, tx pgx.Tx, project, treeKey
 		return OwnerWalk{}, err
 	}
 	tree := TreeByKey(members)
-	runs, err := ArchitectRuns(ctx, store, tx, project, tree)
+	held, runs, err := heldArchitects(ctx, store, tx, project, tree)
 	if err != nil {
 		return OwnerWalk{}, err
 	}
-	return OwnerWalk{project: project, tree: tree, runs: runs}, nil
+	return OwnerWalk{project: project, tree: tree, held: held, runs: runs}, nil
+}
+
+// PastStops is the walk that passes over an architect whose stop holds. Such an architect answers nobody, also while a
+// start from before the stop is queued, which the stop refuses, and when it was stopped before it had a session.
+func (w OwnerWalk) PastStops() OwnerWalk {
+	runs := w.runs
+	w.runs = func(token claim.Token) bool {
+		c := w.held[token]
+		return runs(token) && (c == nil || !c.StopHolds())
+	}
+	return w
 }
 
 func (w OwnerWalk) Owner(issue Issue, fromParent bool) string {
@@ -204,4 +222,22 @@ func (w OwnerWalk) Owner(issue Issue, fromParent bool) string {
 
 func (w OwnerWalk) Architect(issue Issue, fromParent bool) (claim.Token, error) {
 	return OwningArchitect(w.project, w.tree, issue, fromParent, w.runs)
+}
+
+// AsksArchitectOf lists the issues whose workers ask the architect of issue while it runs: issue itself, and each issue
+// beneath it with no running architect of its own or between the two.
+func (w OwnerWalk) AsksArchitectOf(issue Issue) ([]string, error) {
+	architect, err := claim.NewToken(w.project, issue.Key, claim.RoleArchitect)
+	if err != nil {
+		return nil, fmt.Errorf("the issues that ask the architect of %s: %w", issue.Key, err)
+	}
+	runs := func(token claim.Token) bool { return token == architect || w.runs(token) }
+	var issues []string
+	for key, member := range w.tree {
+		if OwningIssue(w.project, w.tree, member, false, runs) == issue.Key {
+			issues = append(issues, key)
+		}
+	}
+	slices.Sort(issues)
+	return issues, nil
 }
