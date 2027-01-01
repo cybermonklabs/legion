@@ -31,10 +31,8 @@ jobs:
       vars.LEGION_BUILD_SERVICE == 'off')
     runs-on: ubuntu-24.04
     timeout-minutes: 6
-    # The plan decides once whether this run uses the build service, and the package workers and ci select
-    # their tests with that decision: a job reads the secret when it starts, so a secret set or deleted during
-    # the run would give the jobs different test lists. This job runs the pull request's ci-merge.py, so it
-    # gets no OIDC token.
+    # The plan decides once whether this run uses the build service: each job reads the secret as it starts.
+    # This job runs the pull request's ci-merge.py, so it gets no OIDC token.
     permissions:
       contents: read
     environment:
@@ -112,7 +110,6 @@ jobs:
       LEGION_PART_RESULT: ${{ needs.package-part.result }}
       LEGION_PACKAGE_PARTS: ${{ needs.prepare-packages.outputs.parts }}
       LEGION_RUN_BUILD_SERVICE: ${{ needs.prepare-packages.outputs.build-service }}
-      # True exactly where prepare-packages' `if` leaves out a ready pull request's required tests.
       LEGION_ONE_JOB: ${{ github.event_name == 'pull_request' && (!inputs.selection || inputs.selection == 'required') && needs.prepare-packages.result == 'skipped' }}
       LEGION_PACKAGE_TESTS: ${{ github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required') || '' }}
       LEGION_REPORT_SUFFIX: ${{ inputs.selection == 'larger' && '-larger' || '' }}
