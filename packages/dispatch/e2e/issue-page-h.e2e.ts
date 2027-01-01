@@ -45,6 +45,7 @@ import {
   putIssueState,
   putProjectDefaultRepository,
 } from "./api";
+import { designFindings } from "./design-audits";
 import { listOf, pickFromList } from "./filters";
 import { refuseChanges } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
@@ -519,6 +520,18 @@ test("every property with a value is visible in Details at every width @phone", 
         await expect(at, `${what} is not drawn in Details at ${width} px`).toBeVisible();
         await expectInsideSideways(page, at, `${what} at ${width} px`);
       }
+      await expect(
+        detailsRow(page, PROPERTY_LABELS.assignee).locator("[data-person-avatar]"),
+        `the Assignee row draws no avatar at ${width} px`
+      ).toBeVisible();
+      expect(
+        await designFindings(
+          page,
+          `aside[data-details] [data-details-property="${PROPERTY_LABELS.assignee}"]`,
+          "glued"
+        ),
+        `the Assignee row draws words with no room between them at ${width} px`
+      ).toEqual([]);
       await expect(
         repository,
         `the Repository row does not draw ${REPOSITORY} at ${width} px`
