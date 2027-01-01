@@ -396,13 +396,14 @@ describe("a not now", () => {
 });
 
 describe("a gap", () => {
-  test("R8: one gap_at is given once, and a newer one again", () => {
+  test("R8: one gap_at is given once, whichever page shows it again, and a newer or an older one is another", () => {
     const row = new Row().store("m1");
-    row.gapAt = 7;
-    row.run().answer("gap 7", "handled").push();
-    row.gapAt = 9;
-    row.push();
-    expect(row.given.filter((name) => name.startsWith("gap"))).toEqual(["gap 7", "gap 9"]);
+    for (const at of [7, 7, 9, 7, 5, 9]) {
+      row.gapAt = at;
+      row.push().answer(`gap ${at}`, "handled");
+    }
+    const gaps = row.given.filter((name) => name.startsWith("gap"));
+    expect(gaps).toEqual(["gap 7", "gap 9", "gap 5"]);
   });
 
   test("G1: it starts at the next free place, and comes again after a lost connection until it is saved", () => {
@@ -492,6 +493,15 @@ describe("a gap", () => {
     expect(row.wait(60 * SECOND).since()).toEqual([]);
     row.state = hold(row.state);
     expect(row.run().since()).toEqual(["gap 7"]);
+  });
+
+  test("a message that was held when it was shown comes again in the place of its number once another session had the role", () => {
+    const row = new Row().store("m1").run();
+    row.gapAt = 7;
+    row.store("m2", "m3").push().run().answer("m1", "handled").answer("gap 7", "handled");
+    row.answer("m3", "not-now").answer("m2", "not-now").since();
+    row.state = hold(drop(row.state));
+    expect(row.wait(5 * SECOND).since()).toEqual(["m1", "m2", "m3"]);
   });
 
   test("G3: an empty page brings it", () => {

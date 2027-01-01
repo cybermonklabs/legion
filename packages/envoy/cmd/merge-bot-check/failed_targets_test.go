@@ -416,7 +416,7 @@ func TestFailedTargetsIsIncompleteForATestThatCanReadUndeclaredState(t *testing.
 		{"the local tag", rule(`{"name":"tags","stringListValue":["local"]}`), "(local)"},
 		{"local = True", rule(`{"name":"tags","stringListValue":[]},{"name":"local","booleanValue":true}`), "(local = True)"},
 		{"requires-network", rule(`{"name":"tags","stringListValue":["requires-network"]}`), "(requires-network)"},
-		{"a server the job's tests share", rule(`{"name":"tags","stringListValue":["external","requires-network","job-service=postgres_pg_stat"]}`), "job-service=postgres_pg_stat"},
+		{"a server the job's tests share", rule(`{"name":"tags","stringListValue":["external","requires-network","job-service=postgres"]}`), "job-service=postgres"},
 		{"no rule of the target", `{"type":"RULE","rule":{"name":"//b:b_test","ruleClass":"sh_test"}}` + "\n", "no rule of //a:a_test was read"},
 		{"rules that are no JSON", "not json\n", "the failed targets' rules are not query JSON"},
 		{"no rules", "", "the failed targets' rules are unreadable"},

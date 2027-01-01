@@ -78,7 +78,7 @@ cleanup() {
   fi
   for issue in "$key" "$message_key"; do
     [[ -n "$issue" ]] || continue
-    send PATCH "/api/v1/issues/$issue" \
+    send PATCH "/api/v2/issues/$issue" \
       "$(jq -cn --arg s "$session" '{status: "done", actor: {kind: "session", id: $s}}')"
     [[ "$status" == 200 ]] ||
       printf 'graph-store.sh: could not close %s: HTTP %s\n' "$issue" "$status" >&2
@@ -245,7 +245,7 @@ jq -e '.send_status == 404 and .live == true' "$work/answering.json" >/dev/null 
   fail setup "refuse every send to $answering_session" "$(head -c 300 "$work/answering.json")"
 pass setup "the listener holds $loose_session and $mentioned_session (no role), $stopped_session (no role, stopped), $answering_session (no role, every send refused), and $holder_session and $second_holder_session (role $role)"
 
-send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
+send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
   '{project: $p, title: "Person and agent graph check", spec: "What the store holds of people and agents.", actor: {kind: "session", id: $s}}')"
 want_status 201 setup "create the issue"
 key="$(jq -er '.key' "$work/body")" || fail setup "create the issue" "no key: $(body)"
@@ -328,7 +328,7 @@ expect G4 "the raw actor id '$raw_actor' resolves to $person" "[\"$person_commen
 comment G5 "a comment that reaches nobody" agent "A note nobody is told about."
 readonly quiet_comment="$comment"
 
-request "person:$person" PATCH "/api/v1/issues/$key" \
+request "person:$person" PATCH "/api/v2/issues/$key" \
   "$(jq -cn --arg r "session:$loose_session" '{route: $r}')"
 want_status 200 G5 "route the issue to the session that claims no role"
 comment G5 "a comment on the routed issue" "person:$person" \
@@ -492,7 +492,7 @@ want_value G8 "a failed attempt earns no node" 0 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$dead_session'"
 
 claim_role G9 "$holder_session" ""
-request "person:$person" PATCH "/api/v1/issues/$key" \
+request "person:$person" PATCH "/api/v2/issues/$key" \
   "$(jq -cn --arg r "role:$role" '{route: $r}')"
 want_status 200 G9 "route the issue to the role"
 query G9 "read the event that routed $key to the role" \
@@ -568,11 +568,11 @@ want_value G9 "the first holder's part_of stands after its claim ended" "true|$r
    where from_kind = 'session' and from_id = '$holder_session' and kind = 'part_of'
      and to_kind = 'role' and to_id = '$role'"
 
-send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
+send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
   '{project: $p, title: "A message on a role-routed issue", spec: "What a message earns in the store.", actor: {kind: "session", id: $s}}')"
 want_status 201 G10 "create the issue the message is posted on"
 message_key="$(jq -er '.key' "$work/body")" || fail G10 "create the issue the message is posted on" "no key: $(body)"
-send PATCH "/api/v1/issues/$message_key" \
+send PATCH "/api/v2/issues/$message_key" \
   "$(jq -cn --arg r "role:$message_role" --arg s "$session" '{route: $r, actor: {kind: "session", id: $s}}')"
 want_status 200 G10 "route $message_key to a role only the message reaches"
 query G10 "read the event that routed $message_key" \
@@ -596,7 +596,7 @@ role_reached() {
 settles G10 "the outbox delivered the message to the role" "true" \
   "select coalesce((select (published_at is not null
                             and $(role_reached published_destinations "'$message_role'"))::text
-                     from events where id = $message_event), 'none')"
+                     from event_delivery where id = $message_event), 'none')"
 want_value G10 "the role and its page are nodes, made by the write that routed the issue" 2 \
   "select count(*) from graph_nodes
    where ((kind = 'role' and id = '$message_role') or (kind = 'page' and id = 'role/$message_role'))
@@ -747,7 +747,7 @@ readonly run_nodes="((t.from_kind = 'comment'
    or (t.from_kind = 'page' and t.from_id in ($pages_sql)))"
 
 first_naming() {
-  printf '%s' "(select min(n.id) from events n
+  printf '%s' "(select min(n.id) from event_delivery n
      where $(role_reached n.published_destinations "$1")
         or (n.type in ('issue.created', 'issue.updated', 'issue.closed')
             and n.payload->>'route' = 'role:' || $1)
@@ -757,7 +757,7 @@ first_naming() {
 }
 first_routed() {
   printf '%s' "($(role_reached "$1.published_destinations" "$2")
-     and not exists (select 1 from events n
+     and not exists (select 1 from event_delivery n
                      where n.id < $1.id and n.published_at = $1.published_at
                        and $(role_reached n.published_destinations "$2")))"
 }
@@ -790,7 +790,7 @@ tuples_carry G14 "every delivered_to tuple of this run carries the outbox's writ
           'no earlier than ' || greatest(c.created_at, e.created_at)::text as when_want
    from graph_tuples t
    join comments c on c.id::text = t.from_id
-   left join events e on e.id = t.source_event
+   left join event_delivery e on e.id = t.source_event
    cross join lateral (select
      (e.type like 'comment.%' and e.payload->>'id' = t.from_id
       and case t.to_kind when 'session' then 'notifications.agent.' || t.to_id = any(e.published_destinations)
@@ -826,7 +826,7 @@ tuples_carry G14 "every part_of tuple of this run's sessions and pages carries t
           t.at >= e.created_at as timely,
           'no earlier than ' || coalesce(e.created_at::text, 'its event') as when_want
    from graph_tuples t
-   left join events e on e.id = t.source_event
+   left join event_delivery e on e.id = t.source_event
    where t.kind = 'part_of' and $run_nodes"
 tuples_carry G14 "every held_by tuple of this run's roles, asserted or retracted, carries the outbox's writer and the event that resolved it" \
   "select format('role:%s held_by %s:%s%s', t.from_id, t.to_kind, t.to_id,
@@ -837,7 +837,7 @@ tuples_carry G14 "every held_by tuple of this run's roles, asserted or retracted
           t.at >= e.created_at as timely,
           'no earlier than ' || coalesce(e.created_at::text, 'its event') as when_want
    from graph_tuples t
-   left join events e on e.id = t.source_event
+   left join event_delivery e on e.id = t.source_event
    where t.kind = 'held_by' and $run_nodes"
 tuples_carry G14 "every alias_of tuple of this run's sessions carries the actor and the event of the write that proved it" \
   "select format('session:%s alias_of %s:%s', t.from_id, t.to_kind, t.to_id) as tuple,
@@ -878,7 +878,7 @@ for attribute in visibility state project; do
               when 'settle' then attempt.created_at::text || ', the time of the attempt'
               else 'no earlier than ' || coalesce(e.created_at::text, 'its event') end as when_want
      from graph_tuples t
-     left join events e on e.id = t.source_event
+     left join event_delivery e on e.id = t.source_event
      left join comments own on t.from_kind = 'comment' and own.id::text = t.from_id
      left join comments stored on e.type in ('comment.created', 'comment.answered')
        and stored.id::text = e.payload->>'id'

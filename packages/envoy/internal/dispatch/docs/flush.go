@@ -44,6 +44,14 @@ func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint
 	return point, read, s.drainReadPoint(room, rendering, point.seq), nil
 }
 
+func (s *Service) pointNow(room string, live *crdt.Doc) (roomPoint, pointRead, error) {
+	point, read, settles, err := s.atPoint(room, live, func(roomPoint, *crdt.ApplyView) {})
+	if settles {
+		s.scheduleSettle(room)
+	}
+	return point, read, err
+}
+
 func (s *Service) drainReadPoint(room string, rendering *roomRendering, seq uint64) (settles bool) {
 	s.commitHooks.readPointDrain(room)
 	_, before, after := rendering.drain(seq)
@@ -175,6 +183,10 @@ func (f *RoomFlush) outlivedDelete(deletes int64) bool {
 	return f.cursor.outlivedDelete(deletes)
 }
 
+func (f *RoomFlush) tookOthersAfter(version int64) bool {
+	return f.cursor.tookOthersAfter(version)
+}
+
 func (f *RoomFlush) storedContentChange() bool {
 	return f != nil && slices.Contains(f.changed, true)
 }
@@ -200,11 +212,11 @@ func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush,
 		}
 		return s.askCatchUpOn(flush.room, err, ErrRoomBehindHead)
 	}
-	if stored < len(updates) {
+	if len(stored) < len(updates) {
 		return fmt.Errorf("%w: room %s's document belongs to a closed issue, which refused %d of the %d updates this transaction flushed",
-			ErrIssueClosed, flush.room, len(updates)-stored, len(updates))
+			ErrIssueClosed, flush.room, len(updates)-len(stored), len(updates))
 	}
-	flush.appendedRun(taking, updates, first)
+	flush.appendedRun(taking, stored, first)
 	return nil
 }
 
@@ -230,9 +242,23 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 			landed:         class.landed,
 			admission:      class.admission,
 			instance:       class.instance,
+			othersMeasured: stored[index].othersMeasured,
+		}
+		if !stored[index].changed {
+			updates[index].unmeasuredCredit = class.unmeasuredCredit()
 		}
 	}
 	return updates, taking
+}
+
+func (class *queuedClass) unmeasuredCredit() *UpdateCredit {
+	if class.contentChanged {
+		return class.credit
+	}
+	if class.roomCredit == nil || !wroteTextOrBlock(class.update) {
+		return nil
+	}
+	return class.roomCredit
 }
 
 func (s *Service) unstoredClasses(room string, cursor *roomCursor, after, through uint64) (*roomState, shadowWindow, []*queuedClass) {
@@ -374,8 +400,10 @@ func (s *Service) repairClass(room string, cursor *roomCursor, update []byte) (u
 	if repair == nil {
 		return 0, false, errUnclassifiedRepair
 	}
+	changed, othersMeasured := repair.contentChanged, repair.othersMeasured
 	if window.shadow != nil && window.provisional(cursor, repair.seq) {
-		return repair.seq, window.shadow.measure(room, repair, window.repairs), nil
+		changed = window.shadow.measure(room, repair, window.repairs)
+		othersMeasured = min(othersMeasured, window.shadow.othersMeasured)
 	}
-	return repair.seq, repair.contentChanged, nil
+	return repair.seq, changed || cursor.tookOthersAfter(othersMeasured), nil
 }

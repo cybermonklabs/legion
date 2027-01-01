@@ -483,7 +483,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
       {stacked || mark === undefined ? null : <Mark mark={mark} moved={drawn.moved} />}
       {urgency.priority === undefined ? null : (
         <span
-          className="inline-flex shrink-0 md:-mx-2 md:ask-tight:-mr-1 md:not-first:ask-tight:-ml-1"
+          className="inline-flex shrink-0 md:-ml-2 md:not-first:ask-tight:-ml-1 md:not-has-[[data-priority-source]]:-mr-2 md:not-has-[[data-priority-source]]:ask-tight:-mr-1"
           data-ask-head-priority=""
           data-ask-priority=""
         >

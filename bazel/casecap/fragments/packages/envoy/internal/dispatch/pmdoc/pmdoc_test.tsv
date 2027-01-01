@@ -249,7 +249,6 @@
 ["TestFindHeadingMatchesTitleAcrossLevels"]	300
 ["TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun"]	300
 ["TestFindMarkSpansTextblocks"]	300
-["TestFindMarksMatchesFindMarkOnAnchorCorpus"]	300
 ["TestFindMarksMatchesFindMarkOnCorpus"]	300
 ["TestFindMarksMatchesFindMarkOnHandBuiltTrees"]	300
 ["TestFindMarksMatchesFindMarkOnRealSizeDocuments"]	300
@@ -273,12 +272,6 @@
 ["TestHardBreaksWeighAsTheirTextAndABlock"]	300
 ["TestHeavyBodiesCountedHelper"]	300
 ["TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne"]	300
-["TestIncrementalRenderCorpus"]	300
-["TestIncrementalRenderGuards"]	300
-["TestIncrementalRenderLayoutRecordsBlocksAndSize"]	300
-["TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument"]	300
-["TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures"]	300
-["TestIncrementalRenderReadsBlocksAsTheWholeRead"]	300
 ["TestIndentedCodeKeepsTheWhitespaceLinesTheEngineKeeps"]	300
 ["TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs"]	300
 ["TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs"]	300
@@ -418,14 +411,12 @@
 ["TestReadUnsharedTextOwnsItsString"]	300
 ["TestReadsInAViewEqualTheLockingReads"]	300
 ["TestReanchorReuseMatchesPerCall"]	300
-["TestReanchorReuseMatchesPerCallOnAnchorCorpus"]	300
 ["TestReferenceSpellingsThatReadBackRenderUnchanged"]	300
 ["TestReferencesInEveryValueRenderAndReadBackInBothParsers"]	300
 ["TestRefuseMisreadWriteReadsStoredSpansBackOnABudgetOfTheirOwn"]	300
 ["TestRenderAndReadBackLeaveTheirInputUntouched"]	300
 ["TestRenderAutolinkBackslash"]	300
 ["TestRenderBareURLLinkAsAutolinkLiteral"]	300
-["TestRenderBlocks"]	300
 ["TestRenderBoundsAbsurdTableSpans"]	300
 ["TestRenderDoesNotEscapeExplicitURLLinkLabel"]	300
 ["TestRenderEmphasisAndEmoji"]	300
@@ -500,10 +491,6 @@
 ["TestRenderWritesOneBlankLineBetweenTheItemsOfALooseList"]	300
 ["TestRenderWritesTableCellPipesAsTheBrowserEditorReadsThem"]	300
 ["TestRendererVersionGoldenHoldsTheCorpus"]	300
-["TestRenderingOutlineAnswersTheParsersRefusal"]	300
-["TestRenderingOutlineCountsTheByteOrderMark"]	300
-["TestRenderingOutlineCountsTheCallersBytes"]	300
-["TestRenderingOutlinePlacesHeadingsAndTypedBlocksAsTheParserDoes"]	300
 ["TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds"]	300
 ["TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems"]	300
 ["TestRetypeBlockKeepsTheBlockIdentityAndParagraphBody"]	300
@@ -556,7 +543,6 @@
 ["TestTableRowInsertPadsRowsToContainingTableWidth"]	300
 ["TestTableRowInsertRejectsRowsWiderThanContainingTable"]	300
 ["TestTableRowsColumnIsTheIndexDeleteTableColumnTakes"]	300
-["TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes"]	300
 ["TestTablesShareOneSpanBudgetInDocumentOrder"]	300
 ["TestTaskBoxQuotesAgree"]	300
 ["TestTaskFormInventory"]	300
@@ -642,7 +628,6 @@
 ["TestWriteBackKeepsABackslashBeforeWhiteSpaceInAFootnoteLabel"]	300
 ["TestWriteBackKeepsCarriageReturnsInLinksAndImages"]	300
 ["TestWrittenMarksDoesNotAliasABareURLsMarks"]	300
-["TestYTextRangesMatchesFrozenOnAnchorCorpus"]	300
 ["TestYTextRangesMatchesFrozenOnDocuments"]	300
 ["TestYTextRangesMatchesFrozenOnRefusals"]	300
 ["TestYattrToMarkNameDropsARecordMarksDigest"]	300

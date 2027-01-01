@@ -18,7 +18,7 @@ export function AskAvatar({ actor }: { actor: Actor }): ReactNode {
   return (
     <span
       aria-hidden="true"
-      className={`grid size-[20px] shrink-0 place-items-center text-xs font-semibold ${actor.kind === "session" ? "rounded-md" : "rounded-full"} ${tooltips ? `${surfaceMutedStrongBg} ${textSecondaryOnSurface}` : pageAvatar}`}
+      className={`grid size-[20px] shrink-0 place-content-center place-items-center overflow-hidden text-xs font-semibold whitespace-nowrap ${actor.kind === "session" ? "rounded-md" : "rounded-full"} ${tooltips ? `${surfaceMutedStrongBg} ${textSecondaryOnSurface}` : pageAvatar}`}
       data-ask-avatar=""
     >
       {actor.kind === "session" && text.label(actor).startsWith("session:") ? (

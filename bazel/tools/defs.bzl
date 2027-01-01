@@ -180,6 +180,7 @@ TOOLS = {
         "LEGION_TEST_OMP": "//bazel/tools:omp",
         "LEGION_TEST_OMP_ROW": "//bazel/tools:omp_row",
     }),
+    "oras": struct(path = ["//bazel/tools:oras"]),
     "patch": struct(path = ["@patch//:patch"]),
     "playwright_chromium": struct(
         dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium_linux_amd64//:fonts.conf"},
@@ -225,7 +226,6 @@ TOOLS = {
             "//bazel/postgres:postgres16",
         ],
     ),
-    "prepush_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:prepush_strace"}),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
     "pyyaml": struct(
         dirs = {"PYTHONPATH": "//bazel/tools:pyyaml_row"},

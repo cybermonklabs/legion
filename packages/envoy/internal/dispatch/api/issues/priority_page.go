@@ -12,8 +12,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,7 +39,7 @@ func priorityPageRequest(query url.Values, ids []string, none, some bool) (strin
 
 func (s *Server) servesPriorityPage(ctx context.Context) bool {
 	_, atCut := asof.CutFrom(ctx)
-	return !atCut && !s.PriorityPageOff
+	return !atCut && !s.Hooks.PriorityPageIsOff()
 }
 
 const (
@@ -56,7 +58,7 @@ type priorityPageCursor struct {
 }
 
 func priorityPageCursorOf(issue displaymodel.IssueSummary) string {
-	cursor := priorityPageCursor{Status: core.IssueStatusOutsidePlace, Rank: issue.Rank, CreatedAt: issue.CreatedAt.UTC(), Key: issue.Key}
+	cursor := priorityPageCursor{Status: issuekit.IssueStatusOutsidePlace, Rank: issue.Rank, CreatedAt: issue.CreatedAt.UTC(), Key: issue.Key}
 	if place := slices.Index(model.IssueStatuses, issue.Status); place >= 0 {
 		cursor.Status = place + 1
 	}
@@ -85,7 +87,7 @@ func parsePriorityPageCursor(values []string) (*priorityPageCursor, error) {
 	if err := json.Unmarshal(raw, &read); err != nil || read.Status == nil || read.Rank == nil || read.CreatedAt == nil || read.Key == nil || *read.Key == "" {
 		return nil, refusal
 	}
-	if *read.Status < 1 || *read.Status > core.IssueStatusOutsidePlace {
+	if *read.Status < 1 || *read.Status > issuekit.IssueStatusOutsidePlace {
 		return nil, refusal
 	}
 	if !text.Storable(*read.Rank) || !text.Storable(*read.Key) {
@@ -95,7 +97,7 @@ func parsePriorityPageCursor(values []string) (*priorityPageCursor, error) {
 }
 
 var (
-	priorityPageStatusOrder = core.IssueStatusOrderSQL("m.status", true)
+	priorityPageStatusOrder = issuekit.IssueStatusOrderSQL("m.status", true)
 	priorityPageOrder       = priorityPageStatusOrder + `, m.rank, m.created_at, m.issue_key`
 )
 
@@ -105,36 +107,45 @@ const (
 			and live.id = $1 and live.state = '` + prioritystore.StateLive + `')`
 )
 
-const priorityPageMatches = `
-		from priority_members m
-		where ` + priorityPageMembers + ` and ` + priorityPageLive
-
 type priorityListingTexts struct {
 	keys, atOffset, after, count string
 }
 
-var priorityListings = priorityListingTexts{
-	keys: priorityPageKeysQuery(""),
-	atOffset: priorityPageKeysQuery("") + `
+var (
+	priorityListings        = priorityListingTextsOf(func(string) string { return "" })
+	priorityListingsLimited = priorityListingTextsOf(func(viewer string) string {
+		return `
+		  and ` + access.ProjectClause(access.KeyProjectSQL("m.issue_key"), viewer)
+	})
+)
+
+func priorityListingTextsOf(seen func(viewer string) string) priorityListingTexts {
+	const matches = `
+		from priority_members m
+		where ` + priorityPageMembers + ` and ` + priorityPageLive
+	keys := func(terms string) string {
+		return `select m.issue_key` + matches + terms + `
+		order by ` + priorityPageOrder
+	}
+	return priorityListingTexts{
+		keys: keys(seen("$3")),
+		atOffset: keys(seen("$5")) + `
 		limit $3 offset $4`,
-	after: priorityPageKeysQuery(`
+		after: keys(seen("$8")+`
 		  and (`+priorityPageOrder+`) > ($4::integer, $5::text, $6::timestamptz, $7::text)`) + `
 		limit $3`,
-	count: `select count(*)` + priorityPageMatches,
-}
-
-func priorityPageKeysQuery(cursor string) string {
-	return `select m.issue_key` + priorityPageMatches + cursor + `
-		order by ` + priorityPageOrder
+		count: `select count(*)` + matches + seen("$3"),
+	}
 }
 
 func (s *Server) readPriorityPage(ctx context.Context, priority string, open bool, page *IssuePage) (issues []displaymodel.IssueSummary, total int, more bool, err error) {
-	query, arguments := priorityListings.atOffset, []any{priority, open, page.limit + 1, page.offset}
+	texts, viewerArgument := textsForViewer(ctx, priorityListings, priorityListingsLimited)
+	query, arguments := texts.atOffset, []any{priority, open, page.limit + 1, page.offset}
 	if after := page.after; after != nil {
-		query, arguments = priorityListings.after, []any{priority, open, page.limit + 1, after.Status, after.Rank, after.CreatedAt, after.Key}
+		query, arguments = texts.after, []any{priority, open, page.limit + 1, after.Status, after.Rank, after.CreatedAt, after.Key}
 	}
-	issues, err = s.ReadIssuePageByKeys(ctx, query, arguments, false, func(batch *pgx.Batch, keys []string) []string {
-		batch.Queue(priorityListings.count, priority, open).QueryRow(func(row pgx.Row) error { return row.Scan(&total) })
+	issues, err = s.ReadIssuePageByKeys(ctx, query, append(arguments, viewerArgument...), false, func(batch *pgx.Batch, keys []string) []string {
+		batch.Queue(texts.count, append([]any{priority, open}, viewerArgument...)...).QueryRow(func(row pgx.Row) error { return row.Scan(&total) })
 		if more = len(keys) > page.limit; more {
 			keys = keys[:page.limit]
 		}

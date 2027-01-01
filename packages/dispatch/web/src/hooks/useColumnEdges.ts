@@ -1,5 +1,6 @@
 import { createContext, type RefObject, useContext, useLayoutEffect, useState } from "react";
 
+import { remPixels } from "../lib/rem-pixels";
 import { SHELL_MAIN_INSET_STEPS } from "../theme/shell-classes";
 
 interface Edges {
@@ -85,10 +86,7 @@ export function useColumnEdges(
       let pageLeft = left;
       let pageRight = right;
       if (page) {
-        const gutter =
-          (SHELL_MAIN_INSET_STEPS *
-            parseFloat(getComputedStyle(document.documentElement).fontSize)) /
-          4;
+        const gutter = (SHELL_MAIN_INSET_STEPS * remPixels()) / 4;
         pageLeft = Math.max(box.left, left - gutter);
         pageRight = Math.min(box.right, right + gutter);
         for (const side of sides) {

@@ -249,8 +249,25 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{machineIDSetting: " "}); boot.MachineID != "" {
 			t.Errorf("%s blank: MachineID = %q, want none", machineIDSetting, boot.MachineID)
 		}
-		for _, id := range []string{"dispatch.*", `host"1`, "host\u200b1"} {
-			refusedWith(t, map[string]string{machineIDSetting: id}, machineIDSetting+" holds a wildcard")
+		for id, refusal := range map[string]string{
+			"dispatch.*":  " holds a wildcard",
+			`host"1`:      " holds a double quote",
+			"host\u200b1": " holds a double quote, a character that does not print",
+			"host%2e1":    " holds '%'",
+			"ci-repairs":  " makes the durable name listener-ci-repairs, which the CI repair reader owns",
+		} {
+			refusedWith(t, map[string]string{machineIDSetting: id}, machineIDSetting+refusal)
+		}
+		boot := resolveWith(t, map[string]string{roleDeliverySetting: "service", machineIDSetting: " a/b "})
+		if got, want := boot.RoleCaller.Subject, "envoy.roles.v1.send.dispatch.a/b"; got != want {
+			t.Errorf("%s: Dispatch asks the role service on %q, want %q", machineIDSetting, got, want)
+		}
+	},
+	roleDeliverySetting: func(t *testing.T) {
+		for value, want := range map[string]string{"": roleDeliveryListener, "listener": roleDeliveryListener, "service": roleDeliveryService} {
+			if boot := resolveWith(t, map[string]string{roleDeliverySetting: value, machineIDSetting: "dispatch"}); boot.RoleDelivery != want {
+				t.Errorf("%s=%q: RoleDelivery = %q, want %q", roleDeliverySetting, value, boot.RoleDelivery, want)
+			}
 		}
 	},
 })

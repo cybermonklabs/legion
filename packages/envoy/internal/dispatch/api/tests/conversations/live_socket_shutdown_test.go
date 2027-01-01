@@ -4,8 +4,10 @@ package conversations_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"sync"
 	"testing"
 
@@ -35,11 +37,11 @@ func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) 
 	type pageRun struct {
 		opened   int
 		failures []error
-		last     *gws.Conn
+		refused  bool
 	}
-	start, waited := make(chan struct{}), make(chan struct{})
-	waitReturned := sync.OnceFunc(func() { close(waited) })
-	defer waitReturned()
+	start, joined := make(chan struct{}), make(chan struct{})
+	joinReturned := sync.OnceFunc(func() { close(joined) })
+	defer joinReturned()
 	pagesCtx, cancelPages := context.WithCancel(context.Background())
 	var workers sync.WaitGroup
 	testcleanup.Add(t, func() {
@@ -59,63 +61,67 @@ func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) 
 			}
 			for last := false; !last && pagesCtx.Err() == nil; {
 				select {
-				case <-waited:
+				case <-joined:
 					last = true
 				default:
 				}
-				conn, release, err := dialLiveSocketAsAlice(pagesCtx, testserver.LiveSocketOfBuild(rig, "dev"))
+				conn, release, status, err := dialLiveSocketAsAlice(pagesCtx, testserver.LiveSocketOfBuild(rig, "dev"))
 				run.opened++
 				if run.opened == 1 {
 					dialed <- struct{}{}
 				}
-				if err != nil {
+				switch {
+				case last && err == nil:
+					release()
+					run.failures = append(run.failures, errors.New("a socket dialed once shutdown's join returned was upgraded; want 503 SHUTTING_DOWN"))
+				case last:
+					run.refused = status == http.StatusServiceUnavailable
+					if !run.refused {
+						run.failures = append(run.failures, fmt.Errorf("a socket dialed once shutdown's join returned: %w; want 503 SHUTTING_DOWN", err))
+					}
+				case err != nil && status != http.StatusServiceUnavailable:
 					run.failures = append(run.failures, err)
-					continue
-				}
-				if last {
-					conn.SetCloseHandler(func(int, string) error { return nil })
-					run.last = conn
-				}
-				if err := endsWithServiceRestart(conn); err != nil {
-					run.failures = append(run.failures, err)
-				}
-				if !last {
+				case err == nil:
+					if err := endsWithServiceRestart(conn); err != nil {
+						run.failures = append(run.failures, err)
+					}
 					release()
 				}
 			}
 		})
 	}
 
-	returned := make(chan struct{})
-	go func() {
-		core.LiveSocketSetWaitForTest(api.ServerLiveSocketsForTest(rig.Served))
-		close(returned)
-	}()
 	close(start)
 	for range pages {
-		testwait.Receive(t, "each page's first dial beside the shutdown's wait", dialed)
+		testwait.Receive(t, "each page's first dial before the signal", dialed)
 	}
 	rig.Stop()
-	testwait.Receive(t, "the shutdown's wait for the sockets to return after the signal", returned)
-	waitReturned()
+	returned := make(chan struct{})
+	go func() {
+		api.ServerBackgroundForTest(rig.Served).Stop()
+		api.ServerWaitBackgroundForTest(rig.Served)
+		close(returned)
+	}()
+	testwait.Receive(t, "shutdown's stop and join to return after the signal", returned)
+	joinReturned()
 
-	opened, last := 0, make([]*gws.Conn, 0, pages)
+	opened, refused := 0, 0
 	for range pages {
 		run := testwait.Receive(t, "each page's dials to end, every socket it opened ended by Dispatch", runs)
 		opened += run.opened
-		if run.last != nil {
-			last = append(last, run.last)
+		if run.refused {
+			refused++
 		}
 		for _, err := range run.failures {
 			t.Error(err)
 		}
 	}
-	t.Logf("%d sockets served at the signal; %d opened while Dispatch shut down, %d of them after its wait returned", pages, opened, len(last))
-	if len(last) != pages {
-		t.Fatalf("%d pages opened a socket after the wait returned, want every one (%d)", len(last), pages)
+	t.Logf("%d sockets served at the signal; %d dialed while Dispatch shut down, %d of them once its join returned", pages, opened, refused)
+	if refused != pages {
+		t.Fatalf("%d pages were refused 503 SHUTTING_DOWN once the join returned, want every one (%d)", refused, pages)
 	}
 	if open := core.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served)); len(open) != 0 {
-		t.Fatalf("%d sockets in the server's set after its wait returned", len(open))
+		t.Fatalf("%d sockets in the server's set after its join returned", len(open))
 	}
 	for i, client := range serving {
 		if code, _ := client.CloseCode(t); code != gws.CloseServiceRestart {
@@ -124,7 +130,7 @@ func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) 
 	}
 }
 
-func dialLiveSocketAsAlice(ctx context.Context, url string) (*gws.Conn, func(), error) {
+func dialLiveSocketAsAlice(ctx context.Context, url string) (*gws.Conn, func(), int, error) {
 	dialer := *gws.DefaultDialer
 	dialer.HandshakeTimeout = 0
 	stop := func() bool { return false }
@@ -139,16 +145,16 @@ func dialLiveSocketAsAlice(ctx context.Context, url string) (*gws.Conn, func(), 
 	conn, response, err := dialer.DialContext(ctx, url, apitest.AsUser("alice"))
 	if err != nil {
 		stop()
-		status := "no response"
+		status, code := "no response", 0
 		if response != nil {
-			status = response.Status
+			status, code = response.Status, response.StatusCode
 		}
-		return nil, nil, fmt.Errorf("open %s: %v (%s)", url, err, status)
+		return nil, nil, code, fmt.Errorf("open %s: %v (%s)", url, err, status)
 	}
 	return conn, func() {
 		stop()
 		_ = conn.Close()
-	}, nil
+	}, http.StatusSwitchingProtocols, nil
 }
 
 func endsWithServiceRestart(conn *gws.Conn) error {

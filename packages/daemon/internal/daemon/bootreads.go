@@ -7,10 +7,10 @@ import (
 	"os"
 
 	"github.com/sjawhar/envoy/pgdsn"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -29,7 +29,6 @@ type bootReads struct {
 	secrets                map[string]string
 	paneNatsUser           string
 	nats                   natsConnection
-	privateNameRules       *leakguard.RuleSet
 	instructions           []byte
 	planGuidance           []byte
 	variantInstructions    []variantInstructions
@@ -37,6 +36,7 @@ type bootReads struct {
 	tmux                   tmuxReads
 	sandbox                sandboxReads
 	warnings               []string
+	callerRecords          kubernetes.Interface
 }
 
 const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane presents, where each Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes"
@@ -79,11 +79,6 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	}
 	if r.secrets, err = readLaunchSecrets(cfg, lookup); err != nil {
 		return bootReads{}, err
-	}
-	if content, named := r.secrets[leakguard.RulesSecret]; named {
-		if r.privateNameRules, err = compilePrivateNameRules(cfg.PrivateNameRulesNamedBy, cfg.PrivateNameRulesFile, content); err != nil {
-			return bootReads{}, err
-		}
 	}
 	paneSeed := r.secrets[natsauth.SeedVariable]
 	if paneSeed != "" {
@@ -164,6 +159,11 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	}
 	if err != nil {
 		return bootReads{}, err
+	}
+	if cfg.CallerRecords != nil {
+		if r.callerRecords, err = callerRecordsClient(cfg); err != nil {
+			return bootReads{}, err
+		}
 	}
 	if r.tmux.unproven != nil {
 		warning := r.tmux.unproven.warning()

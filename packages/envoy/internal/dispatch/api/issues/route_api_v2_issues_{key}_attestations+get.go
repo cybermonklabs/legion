@@ -5,15 +5,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/attestations", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/attestations", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
 		Sight: core.SightPathForAPI,
 		Read:  core.ReadNoHistory,
-		Description: "Read the issue's named and unnamed attestations, ordered by generation, " +
+		Description: "Read the issue's named and unnamed attestations on /api/v1 or /api/v2, ordered by generation, " +
 			"attested task, attesting task, place, lowercase repository and pull request number, unnamed first. " +
 			"An unnamed record has null repo and pull_request. Each named pass counts only for the pull request " +
 			"whose head it attested. A fail or read from another source at an equal or newer attempt and entry " +
@@ -24,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).listIssueAttestations,
 		Resource: "attestations", Kind: core.KindReportForAPI,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.IssueAttestations{}},
-		Refusals:    []apicode.Refusal{core.IssueMissingRefusal},
+		Refusals:    []apicode.Refusal{documentkit.IssueMissingRefusal},
 		RefusalForm: core.RefusalProblem,
 	}
 })

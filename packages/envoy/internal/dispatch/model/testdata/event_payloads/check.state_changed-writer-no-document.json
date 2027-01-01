@@ -5,9 +5,7 @@
     "check_artifact_id": null,
     "repo": "acme/widgets",
     "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    "pull_requests": [
-      44
-    ],
+    "pull_requests": [44],
     "checks": [],
     "check": null,
     "check_version": null,

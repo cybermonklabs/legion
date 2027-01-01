@@ -218,7 +218,7 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.call(t, http.MethodPost, "/api/v1/priorities", `{"id":"stream-check","title":"Stream check"}`, http.StatusCreated)
-	p.call(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", "", http.StatusAccepted)
+	p.call(t, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/planner", "", http.StatusAccepted)
 	priority := waitForStreamCheckSettlement(t, database, "", "priority.updated")
 	if priority.attempts != 0 || priority.failure != nil {
 		t.Errorf("priority was not settled without a send: %+v", priority)
@@ -292,6 +292,16 @@ func streamCheckBus(t *testing.T, url string) (*natsgo.Conn, natsgo.JetStreamCon
 		t.Fatal(err)
 	}
 	return conn, js
+}
+
+func provisionStreamsBesideNotifications(t *testing.T, js natsgo.JetStreamContext) {
+	t.Helper()
+	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
+		t.Fatalf("provision private-projects bucket: %v", err)
+	}
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
+		t.Fatalf("provision CI evidence streams: %v", err)
+	}
 }
 
 func waitForStreamHealthAndMetric(t *testing.T, p *dispatchProcess, missing []string, gauge int) {
