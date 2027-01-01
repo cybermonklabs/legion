@@ -10,7 +10,7 @@ import { addressPreset } from "./address-preset";
 
 const INSET = "px-3 min-[761px]:px-6";
 const TABS = [1, 2, 3, 4, 5, 6, 7] as const;
-const ENTRIES = ["w-2/3", "w-1/2", "w-3/4", "w-1/3", "w-1/2"] as const;
+const ENTRIES = ["w-2/3", "w-1/2", "w-3/4", "w-1/3", "w-3/5"] as const;
 const ROWS = [
   ["w-1/3", "w-2/3"],
   ["w-1/2", "w-3/4"],
@@ -83,9 +83,8 @@ function FrameBars(): ReactNode {
           <div
             className={`w-[25vw] max-w-105 min-w-70 shrink-0 border-r p-3 max-lg:hidden ${pageLineBorder} ${pagePaneBg}`}
           >
-            {ENTRIES.map((width, entry) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: the frame's entries never change
-              <div className="flex h-8 items-center" key={entry}>
+            {ENTRIES.map((width) => (
+              <div className="flex h-8 items-center" key={width}>
                 <Skeleton className={width} />
               </div>
             ))}
@@ -93,9 +92,8 @@ function FrameBars(): ReactNode {
         ) : null}
         <div className={`min-w-0 flex-1 pt-3 ${INSET}`}>
           <div className="mx-auto max-w-250">
-            {ROWS.map(([title, words], row) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: the frame's rows never change
-              <div className="flex flex-col gap-2 pb-4 pl-6" key={row}>
+            {ROWS.map(([title, words]) => (
+              <div className="flex flex-col gap-2 pb-4 pl-6" key={`${title} ${words}`}>
                 <Skeleton className={title} />
                 <Skeleton className={words} />
               </div>
