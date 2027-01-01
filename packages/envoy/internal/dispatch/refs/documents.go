@@ -4,10 +4,16 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
+func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	return store.AsOwner(ctx, tx, store.OwnerWritesTextReferences, func(tx pgx.Tx) error { return forgetDocument(ctx, tx, artifactID) })
+}
+
+func forgetDocument(ctx context.Context, q Execer, artifactID string) error {
 	if _, err := q.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID); err != nil {
 		return fmt.Errorf("delete the references of the removed document %s: %w", artifactID, err)
 	}

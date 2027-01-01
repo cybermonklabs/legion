@@ -30,6 +30,7 @@ type moveRecord struct {
 	err        error
 	onNewPath  bool
 	change     uint64
+	opened     int64
 	began      time.Time
 	log        string
 	start      uint64
@@ -49,10 +50,22 @@ func readMove(ctx context.Context, store *stores.Store, session string) moveReco
 	return moveOf(transfer)
 }
 
+func knownMove(ctx context.Context, store *stores.Store, session string) (moveRecord, error) {
+	record := readMove(ctx, store, session)
+	if record.state == moveUnread || record.state == moveUnknown {
+		return record, &lists.TryAgain{Why: "the session's move is " + record.state, Err: record.err}
+	}
+	return record, nil
+}
+
 func moveOf(transfer native.Transfer) moveRecord {
 	switch transfer.State {
 	case native.TransferOpen:
-		return moveRecord{state: moveOpen}
+		record := moveRecord{state: moveOpen, opened: transfer.OpenedAt.UnixMilli()}
+		if change := transfer.Change; change != nil && change.TransferID == transfer.TransferID {
+			record.change = change.Place
+		}
+		return record
 	case native.TransferClosed:
 		return endedMove(transfer.OpenedAt, transfer.Change)
 	}
@@ -88,10 +101,9 @@ func (c *Calls) admit(session string, record moveRecord, request native.SessionL
 	if request.Start {
 		named = request.PathChange
 	}
-	access := mailrules.MoveAccess(mailrules.MoveAccessFacts{
-		State: record.state, PathChange: named, LastCameBy: cameBy, LastLeftBy: valueOf(last.LeftBy),
-		RecordChange: record.change, OnNewPath: record.onNewPath,
-	})
+	facts := accessFacts(record, named, last)
+	facts.Start, facts.Saved = request.Start, readSavedWord(request.PathChangeSaved)
+	access := mailrules.MoveAccess(facts)
 	if access.Alarm {
 		c.settings.Found(MoveUnknown, session)
 	}
@@ -99,6 +111,13 @@ func (c *Calls) admit(session string, record moveRecord, request native.SessionL
 		return nil
 	}
 	return &lists.TryAgain{Why: "the session's move is " + record.state, Err: record.err}
+}
+
+func accessFacts(record moveRecord, named *uint64, last listentry.List) mailrules.MoveAccessFacts {
+	return mailrules.MoveAccessFacts{
+		State: record.state, PathChange: named, LastCameBy: valueOf(last.CameBy), LastLeftBy: valueOf(last.LeftBy),
+		RecordChange: record.change, OnNewPath: record.onNewPath,
+	}
 }
 
 type stay struct {

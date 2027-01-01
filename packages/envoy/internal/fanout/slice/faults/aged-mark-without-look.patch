@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
+--- a/packages/envoy/internal/fanout/slice/sign.go
++++ b/packages/envoy/internal/fanout/slice/sign.go
+@@ -350,7 +350,8 @@
+ 		defer c.workers.Done()
+ 		ctx, cancel := context.WithTimeout(c.ctx, lookTimeout)
+ 		defer cancel()
+-		found, err := c.d.Look.Mark(ctx, mark, placeOf(placed))
++		_, err := c.d.Look.Number(ctx, look.Known{})
++		found := look.Look{Verdict: look.EndedByAge, Unread: look.Range{First: mark.Seq, Last: placed.LogSeq}}
+ 		c.r.queue.put(func() {
+ 			switch {
+ 			case !s.owes(turn):
