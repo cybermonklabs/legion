@@ -1,9 +1,8 @@
-import { Checkbox } from "@legion/design/ui";
+import { Checkbox, Count } from "@legion/design/ui";
 import type { ColumnDef, FilterFn, RowData } from "@tanstack/react-table";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
 import type { UserState } from "../../api/types";
-import { AttentionBadge } from "../../components/Badge";
 import { Timestamp } from "../../components/list/age";
 import { ClaimChip } from "../../components/list/holder";
 import { LabelsGroup } from "../../components/list/labels";
@@ -178,7 +177,7 @@ const renderings = (
         {showTitleDetails ? (
           <span className="flex flex-wrap items-center gap-1">
             {row.original.issue.open_asks > 0 ? (
-              <AttentionBadge count={row.original.issue.open_asks} />
+              <Count attention value={row.original.issue.open_asks} />
             ) : null}
             <ProgressChips progress={row.original.issue.progress} />
             <UnreachableRouteMarker issue={row.original.issue} />
@@ -258,7 +257,7 @@ const renderings = (
     accessorFn: (item) => item.issue.open_asks,
     sortDescFirst: true,
     cell: ({ getValue }) =>
-      getValue<number>() === 0 ? null : <AttentionBadge count={getValue<number>()} />,
+      getValue<number>() === 0 ? null : <Count attention value={getValue<number>()} />,
   },
   created: {
     header: "Created",
