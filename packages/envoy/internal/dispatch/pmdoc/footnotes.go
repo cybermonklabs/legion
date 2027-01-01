@@ -1,6 +1,8 @@
 package pmdoc
 
 import (
+	"bytes"
+	"math"
 	"math/bits"
 	"math/rand/v2"
 	"slices"
@@ -59,18 +61,31 @@ func CalledFootnoteLabels(block *Node) []string {
 func FootnoteDefinitionLabels(doc *Node) []string {
 	var defined []string
 	seen := map[string]struct{}{}
-	Walk(doc, func(node *Node) bool {
-		if node.Type != "footnote_definition" {
-			return true
-		}
-		label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get()
-		if _, repeated := seen[label]; ok && !repeated {
+	for _, label := range definitionLabels(doc) {
+		if _, repeated := seen[label]; !repeated {
 			seen[label] = struct{}{}
 			defined = append(defined, label)
 		}
+	}
+	return defined
+}
+
+func definitionLabels(doc *Node) []string {
+	var labels []string
+	Walk(doc, func(node *Node) bool {
+		if label, ok := definitionLabel(node); ok {
+			labels = append(labels, label)
+		}
 		return true
 	})
-	return defined
+	return labels
+}
+
+func definitionLabel(node *Node) (string, bool) {
+	if node.Type != "footnote_definition" {
+		return "", false
+	}
+	return attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get()
 }
 
 type FootnoteLabelKeys struct {
@@ -322,6 +337,36 @@ func FootnoteLabelKey(label string) string {
 	return keyer.key(label)
 }
 
+func footnoteMarkEnd(line []byte) int {
+	return util.FindClosure(line, '[', ']', false, false) //nolint:staticcheck // deprecated because it reads one line alone, and a footnote label ends on the line that it starts on.
+}
+
+func footnoteMarkKeys(markdown string) (keys []string) {
+	if !strings.Contains(markdown, "[^") {
+		return nil
+	}
+	source := []byte(markdown)
+	for at := 0; at+1 < len(source); at++ {
+		switch {
+		case source[at] == '\\':
+			at++
+		case source[at] == '[' && source[at+1] == '^':
+			label := source[at+2:]
+			if end := footnoteMarkEnd(label); end >= 0 && bytes.IndexByte(label[:end], '\n') < 0 {
+				keys = append(keys, FootnoteLabelKey(string(label[:end])))
+			}
+		}
+	}
+	return keys
+}
+
+func writtenLabelKey(label string) string {
+	var written strings.Builder
+	left := math.MaxInt
+	writeEscapedFootnoteLabel(&written, label, &left)
+	return FootnoteLabelKey(written.String())
+}
+
 var referenceLabelAttr = []byte("pmdoc-reference-label")
 
 func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc parser.Context) ast.Node {
@@ -334,7 +379,7 @@ func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc pa
 	if start+1 >= len(line) || line[opener] != '[' || line[start] != '^' {
 		return nil
 	}
-	closure := util.FindClosure(line[start+1:], '[', ']', false, false) //nolint:staticcheck // deprecated because it reads one line alone, and a footnote label ends on the line that it starts on.
+	closure := footnoteMarkEnd(line[start+1:])
 	if closure < 0 {
 		return nil
 	}

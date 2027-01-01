@@ -59,7 +59,7 @@ func readByAnEdit(t *testing.T, start *RenderedDocument, steps []editStep, kept 
 		}
 	}
 	edited = SettleDerived(start.Tree, edited, ReadBackBlock)
-	markdown, _, layout, err := RenderWithLayout(edited)
+	markdown, offsets, layout, err := RenderWithLayout(edited)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func readByAnEdit(t *testing.T, start *RenderedDocument, steps []editStep, kept 
 	if kept.proven == nil {
 		last = nil
 	}
-	if start.ReadChanges(edited, markdown, layout, start.RunsTo(edited), last).Known() {
+	if start.ReadChanges(&RenderedDocument{Tree: edited, Markdown: markdown, Offsets: offsets, Layout: layout}, start.RunsTo(edited), last).Known() {
 		return edited, read
 	}
 	if verdict, err := RefuseMisreadStored(start.Tree, start.Markdown, edited, markdown, kept); err != nil || verdict.Refusal != nil {
@@ -126,6 +126,19 @@ func TestAnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 		return step
 	}
 	row := func(at int) editStep { return grow(at, rows(1)) }
+	container := func(children int) string {
+		return ":::plan_task{#t1}\n" + paragraphs(children) + "The last child.\n:::\n\n"
+	}
+	child := func(at, place int) editStep {
+		return editStep{change: func(doc *Node) {
+			block := *doc.Children[at]
+			block.Children = slices.Insert(slices.Clone(block.Children), place, parsedDoc(t, "Added.\n").Children[0])
+			doc.Children[at] = &block
+		}, judged: true}
+	}
+	tableInPlaceOf := func(at, count int) editStep {
+		return editStep{change: func(doc *Node) { doc.Children[at] = parsedDoc(t, rows(count)).Children[0] }, judged: true}
+	}
 	cutSecondParagraph := editStep{change: func(doc *Node) {
 		list := *doc.Children[1]
 		first := *list.Children[0]
@@ -148,6 +161,18 @@ func TestAnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 		return steps
 	}
 	long := strings.Repeat("A long paragraph. ", 40) + "\n\n"
+	footnotesBehind := func(count int) string {
+		markdown := strings.Builder{}
+		markdown.WriteString(paragraphs(count) + "See")
+		for note := range 90 {
+			fmt.Fprintf(&markdown, "[^n%d]", note)
+		}
+		for note := range 90 {
+			fmt.Fprintf(&markdown, "\n\n[^n%d]: A.", note)
+		}
+		return markdown.String() + "\n"
+	}
+	footnotes := footnotesBehind(5)
 	for _, test := range []struct {
 		name, before string
 		steps        []editStep
@@ -161,14 +186,31 @@ func TestAnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 		{"a paragraph between two lists of one kind", items("-", 2) + items("*", 2) + paragraphs(36), []editStep{insert(1, "Added.\n")}, 1, false},
 		{"a paragraph deleted between them", items("-", 2) + "Between.\n\n" + items("-", 2) + paragraphs(36), []editStep{remove(1)}, 1, false},
 		{"a paragraph beside a long address", "[link](https://example.com/" + strings.Repeat("a", 1024) + ")\n\nEnd.\n", []editStep{insert(1, "New.\n")}, 1, false},
-		{"a row of a table that is most of the document", "Before.\n\n" + rows(400) + "After.\n", []editStep{row(1)}, 1, false},
-		{"a paragraph beside that table", "Before.\n\n" + rows(400) + "After.\n", []editStep{insert(2, "Added.\n")}, 1, false},
+		{"a row of a table that is most of the document", "Before.\n\n" + rows(400) + "After.\n", []editStep{row(1)}, 0, true},
+		{"a paragraph beside that table", "Before.\n\n" + rows(400) + "After.\n", []editStep{insert(2, "Added.\n")}, 0, true},
+		{"another table in the place of that table", "Before.\n\n" + rows(400) + "After.\n", []editStep{tableInPlaceOf(1, 300)}, 1, false},
+		{"a row of the table of a short document", "Before.\n\n" + rows(1), []editStep{row(1)}, 1, false},
+		{"a child of a container that is most of the document", "Before.\n\n" + container(400) + "After.\n", []editStep{child(1, 200)}, 0, true},
+		{"rows of that table and children of a container", "Before.\n\n" + rows(200) + container(200) + "After.\n", []editStep{row(1), child(2, 50), row(1), child(2, 150)}, 0, true},
+		{"a paragraph of a document with a footnote", paragraphs(40) + "See[^1].\n\n[^1]: There.\n", []editStep{insert(5, "Added.\n")}, 0, true},
+		{"a paragraph beside a reference to that footnote", paragraphs(40) + "See[^1].\n\n[^1]: There.\n", []editStep{insert(40, "Added.\n"), insert(41, "And[^1].\n")}, 0, true},
+		{"a footnote's definition that goes, and a paragraph", paragraphs(40) + "See.\n\n[^1]: There.\n", []editStep{remove(41), insert(5, "Added.\n")}, 2, false},
 		{"a row of a small table", paragraphs(40) + rows(5), []editStep{row(40)}, 0, true},
 		{"a long text in a short document", paragraphs(10), []editStep{insert(5, paragraphs(90))}, 0, true},
 		{"two long texts side by side", paragraphs(10), []editStep{insert(5, paragraphs(90)), insert(5, paragraphs(90))}, 0, true},
-		{"small changes and a large one", "Before.\n\n" + rows(40) + paragraphs(20), []editStep{insert(22, "Added.\n"), insert(12, "Added.\n"), row(1)}, 1, true},
+		{"small changes and a large one", "Before.\n\n" + rows(40) + paragraphs(20), []editStep{insert(22, "Added.\n"), insert(12, "Added.\n"), row(1)}, 0, true},
 		{"small changes that grow past half of the document", paragraphs(40), insertedEach(3), 3, true},
-		{"a large change and a small one", "Before.\n\n" + rows(40) + paragraphs(20), []editStep{row(1), insert(12, "Added.\n")}, 2, false},
+		{"a large change and a small one", "Before.\n\n" + rows(40) + paragraphs(20), []editStep{tableInPlaceOf(1, 30), insert(12, "Added.\n")}, 2, false},
+		{"a paragraph beside a container that begins and ends with a list", "Before.\n\n:::callout{#c1}\n- a\n\nMiddle.\n\n- b\n:::\n\n" + paragraphs(40), []editStep{insert(1, "Added.\n")}, 0, true},
+		{"a child of a container that is most of the document, beside code that shares its fence", "Before.\n\n::::callout{#c1}\n" + paragraphs(200) + "```\n:::\n```\n\nLast.\n::::\n\nAfter.\n", []editStep{child(1, 50)}, 1, false},
+		{"a paragraph of a short document with many footnotes", footnotes, []editStep{insert(1, "Added.\n")}, 0, true},
+		{"a paragraph beside the references to them", footnotes, []editStep{insert(5, "Added.\n")}, 1, false},
+		{"a paragraph beside the references to them, which are less than half of the document", footnotesBehind(45), []editStep{insert(45, "Added.\n")}, 0, true},
+		{"a paragraph beside the references to them, which are a little more than half", footnotesBehind(35), []editStep{insert(35, "Added.\n")}, 1, false},
+		{"a word beside the references to them", footnotes, []editStep{word(4)}, 1, false},
+		{"a paragraph of that document that comes to hold the mark of one", footnotes, []editStep{insert(1, "Added[^n1].\n")}, 0, true},
+		{"a callout of that document whose title holds it", footnotes, []editStep{insert(1, ":::callout{title=\"[^n1]\"}\nAdded.\n:::\n")}, 0, true},
+		{"a paragraph beside a callout whose title holds the mark of the only footnote", paragraphs(40) + ":::callout{#c1 title=\"[^1]\"}\nHere.\n:::\n\nSee[^1].\n\n[^1]: There.\n", []editStep{insert(40, "Added.\n"), insert(41, "Added.\n")}, 0, true},
 		{"a word in a large paragraph, then an item in a large list", "Before.\n\n" + long + paragraphs(5) + items("-", 32) + paragraphs(18), []editStep{word(1), item(7)}, 1, false},
 		{"a word in a paragraph, then an item in a list", paragraphs(40) + items("-", 5) + paragraphs(5), []editStep{word(3), item(40)}, 0, true},
 		{"an item in each of two lists", items("-", 31) + long + items("-", 65) + "End.\n", []editStep{item(0), item(2)}, 1, true},
@@ -192,6 +234,43 @@ func TestAnEditReadsNoMoreTextThanOneThatKnowsNothing(t *testing.T) {
 }
 
 //nolint:paralleltest // it counts the read-backs of the whole process (CountReadBacksForTest, CountPartReadsForTest).
+func TestAnOperationReadsNoDefinitionThatItsBlocksDoNotName(t *testing.T) {
+	const changes, notes = 250, 100
+	var markdown strings.Builder
+	markdown.WriteString(strings.Repeat("A short paragraph.\n\n", 3*changes+1))
+	for note := range notes {
+		fmt.Fprintf(&markdown, "[^f%d]: %s\n\n", note, strings.Repeat("A source of the note. ", 100))
+	}
+	start, ok := readWhole(t, "the document", parsedDoc(t, markdown.String()))
+	if !ok || !start.Layout.reading.Known() {
+		t.Fatal("the document does not read back as written")
+	}
+	readBeside := func(written string) int {
+		words := parsedDoc(t, written+"\n\n[^f1]: A source.\n").Children[0].Children
+		_, read := readByAnEdit(t, start, []editStep{{change: func(doc *Node) {
+			for index := range changes {
+				block := *doc.Children[3*index+1]
+				block.Children = cloneNode(&Node{Children: words}).Children
+				doc.Children[3*index+1] = &block
+			}
+			doc.Children = append(doc.Children, parsedDoc(t, "Added.\n").Children...)
+		}, judged: true}}, ReadBacksOf(start.Tree, start))
+		if len(read.whole) > 0 {
+			t.Fatalf("%q: the edit read whole texts of %v bytes back, want none", written, read.whole)
+		}
+		return read.bytes()
+	}
+
+	plain := readBeside("words")
+
+	for _, written := range []string{"[words](https://a.example/ \"[^x]\")", "words[^f1]"} {
+		if bytes, most := readBeside(written), plain+2*changes*(len(written)+len("\n\n[^f1]: x")); bytes > most {
+			t.Errorf("%d changes that each write %q read %d bytes back, want at most %d: the same changes without a mark read %d", changes, written, bytes, most, plain)
+		}
+	}
+}
+
+//nolint:paralleltest // it counts the read-backs of the whole process (CountReadBacksForTest, CountPartReadsForTest).
 func TestAnEditBesideABlockThatJoinsItsNeighbourReadsTheWholeText(t *testing.T) {
 	struck := Mark{Type: "strike_through"}
 	paragraphOf := func(id string, children ...*Node) *Node {
@@ -210,11 +289,11 @@ func TestAnEditBesideABlockThatJoinsItsNeighbourReadsTheWholeText(t *testing.T) 
 		if err := RefuseMisreadWrite(start.Tree, after, kept); err != nil {
 			return fmt.Sprintf("the operation is refused: %v", err), read
 		}
-		markdown, _, layout, err := RenderWithLayout(after)
+		markdown, offsets, layout, err := RenderWithLayout(after)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if start.ReadChanges(after, markdown, layout, start.RunsTo(after), kept).Known() {
+		if start.ReadChanges(&RenderedDocument{Tree: after, Markdown: markdown, Offsets: offsets, Layout: layout}, start.RunsTo(after), kept).Known() {
 			return "stored after the changed blocks alone: " + markdown, read
 		}
 		verdict, err := RefuseMisreadStored(start.Tree, start.Markdown, after, markdown, kept)
