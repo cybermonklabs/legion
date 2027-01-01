@@ -58,10 +58,10 @@ func legionStateNaming(legionProject string) string {
 // naming the post it delivers, which the listener keeps on the role's kept lane and hands to Legion
 // as the role's wake, and records the attempt queued, naming no session, no error and the kept
 // copy's envelope, with no resolve error. A role whose no-holder answer says that its project
-// answers is published for the role with no further check: the listener hands the publish to the
-// daemon of the role's newest stopped agent, naming that agent's session as its recipient, and the
-// attempt records that session, sent, with the publish's envelope, and that session's reply to
-// each attempt is taken. A role that is no Legion role keeps the listener's no-holder answer.
+// answers is published for the role too: the listener hands the publish to the daemon of the
+// role's newest stopped agent, naming that agent's session as its recipient, and the attempt
+// records that session, sent, with the publish's envelope, and that session's reply to each
+// attempt is taken. A role that is no Legion role keeps the listener's no-holder answer.
 //
 // Who may reach a role is one rule, judged before the listener is asked anything of the role
 // (roleReach, writerSeesProject), whether or not the role's no-holder answer would say that its
@@ -78,11 +78,13 @@ func legionStateNaming(legionProject string) string {
 // check let it write there, and gets the no-holder text for that role from a post on the public
 // TEST-1. Alice, a full member, writes every other row but where the row names another writer.
 //
-// A keep is only for a role of Legion's that Dispatch holds (keptForRole). In every project, with a
-// daemon or with none, a role of an issue Dispatch does not hold and a misspelt role of an issue it
-// holds, whose daemon recorded no claim of it, each fail at once with the listener's no-holder
-// answer and publish nothing, as does a controller of a project Dispatch does not hold; a role the
-// deployment defines is kept once the daemon recorded a claim of it on the issue. A token's project
+// A keep is only for a role of Legion's that Dispatch holds (unheldRoleTarget), whatever the role's
+// no-holder answer says of its project. In every project, with a daemon or with none, a role of an
+// issue Dispatch does not hold and a misspelt role of an issue it holds, whose daemon recorded no
+// claim of it, each fail at once with the listener's no-holder answer and publish nothing, as does
+// a controller of a project Dispatch does not hold, and as does a role of an issue Dispatch does not
+// hold whose no-holder answer says that its project answers; a role the deployment defines is kept
+// once the daemon recorded a claim of it on the issue. A token's project
 // part is held to one rule, for a workflow role and a controller alike: it is the token the daemon
 // of the role's project reports, the token of that daemon's own project setting, which need not be
 // its Dispatch project's key. A role and a controller whose token is that daemon's are kept. A
@@ -161,6 +163,11 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 		{
 			cause: "a role of an issue Dispatch does not hold, in a project with a daemon", role: "legion-test-test-9-reviewer",
 			daemon: naming("test"), want: failedAtTheRole, failure: "no holder for role legion-test-test-9-reviewer",
+		},
+		{
+			cause: "a role of an issue Dispatch does not hold, whose no-holder answer says that its project answers",
+			role:  "legion-test-test-9-reviewer", answering: true,
+			want: failedAtTheRole, failure: "no holder for role legion-test-test-9-reviewer",
 		},
 		{
 			cause: "a controller of a project Dispatch does not hold", role: "legion-acme-controller",
