@@ -379,6 +379,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		s.Log().Warn("dispatch: API document holds an element this build cannot read", "elements", elements)
 		return
 	}
+	if words, stored := StoredFaultWords(r, err); stored {
+		WriteError(w, r, apicode.DocSchema, words)
+		s.LogHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", err)
+		return
+	}
 	var ambiguousQuote *docs.ErrAnchorAmbiguous
 	if errors.As(err, &ambiguousQuote) {
 		writeAmbiguousTarget(w, r, ambiguousQuote.Error(), ambiguousQuote.Candidates)
@@ -704,6 +709,20 @@ func missingPreconditionText(missing *docs.ErrPreconditionMissing) string {
 		return text + " A list item has no token of its own."
 	}
 	return text + fmt.Sprintf(" Block %q has no token of its own.", missing.Block)
+}
+
+// StoredFaultWords are the words of the 409 DOC_SCHEMA that a request of /api/v2 gets where err comes
+// from a stored document outside the schema, whatever else err is. They name the block at fault.
+// /api/v1 keeps an answer of its own for each such error, so for it stored is false.
+func StoredFaultWords(r *http.Request, err error) (words string, stored bool) {
+	if RequestAPIVersion(r) != ApiV2 {
+		return "", false
+	}
+	outside := docs.StoredFault(err)
+	if outside == nil {
+		return "", false
+	}
+	return outside.NamingBlock(), true
 }
 
 func UnreadableDocumentWords(err error) string {

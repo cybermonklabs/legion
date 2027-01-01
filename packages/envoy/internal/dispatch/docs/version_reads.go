@@ -34,7 +34,7 @@ func StoredVersionError(err error) error {
 	if errors.Is(err, pmdoc.ErrUnknownElement) {
 		return newerContent(err)
 	}
-	return err
+	return StoredVersionFault(err)
 }
 
 var versionBlockIDNamespace = uuid.MustParse("3bd9c1cc-463e-4926-b80f-547a64560898")
