@@ -3,19 +3,26 @@
 package search_test
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -169,6 +176,7 @@ func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarks 
 
 func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
+	t.Run("result_page_plan_reuse", compareFilteredPagePlanReuse)
 	var untouchedOnce sync.Once
 	var untouchedMarks []filteredMarks
 	untouched := func(t *testing.T) []filteredMarks {
@@ -255,5 +263,205 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 			}
 			t.Logf("%d searches compared, %d marked %s without the added rows, %d differ with them", compared, marked, core.SearchCauseFilterBudget, differed)
 		})
+	}
+}
+
+type filteredPageStatement struct {
+	sql  string
+	args []any
+}
+
+type filteredPageCapture struct {
+	mu       sync.Mutex
+	settings map[*pgx.Conn][]filteredPageStatement
+	page     filteredPageStatement
+	applied  []filteredPageStatement
+}
+
+func (c *filteredPageCapture) record(conn *pgx.Conn, sql string, args []any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.settings == nil || c.page.sql != "" {
+		return
+	}
+	trimmed := strings.TrimSpace(sql)
+	lower := strings.ToLower(trimmed)
+	switch {
+	case lower == "begin" || strings.HasPrefix(lower, "begin "):
+		delete(c.settings, conn)
+	case strings.HasPrefix(lower, "set ") || strings.HasPrefix(lower, "select set_config("):
+		c.settings[conn] = append(c.settings[conn], filteredPageStatement{sql, slices.Clone(args)})
+	case strings.HasPrefix(trimmed, "with q as not materialized (") && strings.Contains(trimmed, "p.passage_score is null"):
+		c.page = filteredPageStatement{sql, slices.Clone(args)}
+		c.applied = slices.Clone(c.settings[conn])
+	}
+}
+
+func (c *filteredPageCapture) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	c.record(conn, data.SQL, data.Args)
+	return ctx
+}
+
+func (*filteredPageCapture) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *filteredPageCapture) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch == nil {
+		return ctx
+	}
+	for _, query := range data.Batch.QueuedQueries {
+		c.record(conn, query.SQL, query.Arguments)
+	}
+	return ctx
+}
+
+func (*filteredPageCapture) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (*filteredPageCapture) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
+
+type filteredPageMode struct {
+	name, setting string
+	generic       bool
+}
+
+func replayFilteredPage(t *testing.T, cfg *pgx.ConnConfig, settings []filteredPageStatement, page filteredPageStatement, mode filteredPageMode, round int) [][]any {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := pgx.ConnectConfig(ctx, cfg.Copy())
+	if err != nil {
+		t.Fatalf("%s: open a replay connection: %v", mode.name, err)
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("%s: begin the replay: %v", mode.name, err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	for _, setting := range settings {
+		if _, err := tx.Exec(ctx, setting.sql, setting.args...); err != nil {
+			t.Fatalf("%s: replay the original transaction setting: %v", mode.name, err)
+		}
+	}
+	if _, err := tx.Exec(ctx, "set local plan_cache_mode = "+mode.setting); err != nil {
+		t.Fatalf("%s: set the page plan mode: %v", mode.name, err)
+	}
+	args := page.args
+	if len(args) > 0 {
+		if _, ok := args[0].(pgx.QueryExecMode); ok {
+			args = args[1:]
+		}
+	}
+	prepared, err := tx.Prepare(ctx, "filtered_page", page.sql)
+	if err != nil || len(args) == 0 || len(prepared.ParamOIDs) != len(args) {
+		t.Fatalf("%s: prepare the original SQL with %d arguments: %v", mode.name, len(args), err)
+	}
+	placeholders := make([]string, len(args))
+	bindings := []any{pgx.QueryExecModeSimpleProtocol}
+	for i, arg := range args {
+		placeholders[i] = fmt.Sprintf("$%d", i+1)
+		encoded, err := conn.TypeMap().Encode(prepared.ParamOIDs[i], pgx.TextFormatCode, arg, nil)
+		if err != nil {
+			t.Fatalf("%s: encode page parameter %d: %v", mode.name, i+1, err)
+		}
+		if encoded == nil {
+			bindings = append(bindings, nil)
+		} else {
+			bindings = append(bindings, string(encoded))
+		}
+	}
+	execute := "execute filtered_page(" + strings.Join(placeholders, ",") + ")"
+	var measuredRows int
+	for _, sample := range []string{"first", "reuse"} {
+		var raw []byte
+		if err := tx.QueryRow(ctx, "explain (analyze, timing off, summary on, format json) "+execute, bindings...).Scan(&raw); err != nil {
+			t.Fatalf("%s %s: analyze the actual prepared page: %v", mode.name, sample, err)
+		}
+		var plans []struct {
+			Plan struct {
+				ActualRows float64 `json:"Actual Rows"`
+			} `json:"Plan"`
+			Planning  float64 `json:"Planning Time"`
+			Execution float64 `json:"Execution Time"`
+		}
+		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+			t.Fatalf("%s %s: expected one measured plan: %v", mode.name, sample, err)
+		}
+		plan := plans[0]
+		if n := plan.Plan.ActualRows; n < 1 || n != math.Trunc(n) || plan.Execution <= 0 || (sample == "first" && plan.Planning <= 0) {
+			t.Fatalf("%s %s: expected a nonempty page with positive measured time, got %+v", mode.name, sample, plan)
+		}
+		if measuredRows != 0 && measuredRows != int(plan.Plan.ActualRows) {
+			t.Fatalf("%s %s: plan row count changed from %d to %.0f", mode.name, sample, measuredRows, plan.Plan.ActualRows)
+		}
+		measuredRows = int(plan.Plan.ActualRows)
+		t.Logf("FILTERED PAGE REUSE round=%d mode=%s sample=%s plan_ms=%.6f exec_ms=%.6f rows=%d", round, mode.name, sample, plan.Planning, plan.Execution, measuredRows)
+	}
+	var genericPlans, customPlans int
+	if err := tx.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where name = 'filtered_page'`).Scan(&genericPlans, &customPlans); err != nil {
+		t.Fatalf("%s: read prepared-page plan counters: %v", mode.name, err)
+	}
+	if (mode.generic && (genericPlans != 2 || customPlans != 0)) || (!mode.generic && (genericPlans != 0 || customPlans != 2)) {
+		t.Fatalf("%s: expected two plans in the chosen mode: generic=%d custom=%d", mode.name, genericPlans, customPlans)
+	}
+	t.Logf("FILTERED PAGE REUSE COUNTS round=%d mode=%s generic=%d custom=%d", round, mode.name, genericPlans, customPlans)
+	rows, err := tx.Query(ctx, execute, bindings...)
+	if err != nil {
+		t.Fatalf("%s: replay the prepared page: %v", mode.name, err)
+	}
+	values, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([]any, error) { return row.Values() })
+	if err != nil || len(values) != measuredRows {
+		t.Fatalf("%s: read %d rows from the page whose plan measured %d: %v", mode.name, len(values), measuredRows, err)
+	}
+	return values
+}
+
+func compareFilteredPagePlanReuse(t *testing.T) {
+	t.Helper()
+	capture := &filteredPageCapture{}
+	database := storetest.OpenFilled(t, filteredBaseFilled(t))
+	database.Pool = storetest.Traced(t, database.Pool, capture, nil)
+	world := newFilteredWorldOnDatabase(t, database)
+	world.takeAdded(t)
+	cfg := database.Pool.Config().ConnConfig
+	modes := []filteredPageMode{{"custom", "force_custom_plan", false}, {"generic", "force_generic_plan", true}}
+	for _, kind := range filteredKinds {
+		for _, filter := range filteredFilters {
+			named := filter
+			named.set = func(p *core.SearchParameters) {
+				filter.set(p)
+				*core.SearchParametersProjectsForTest(p) = []string{filteredNear, filteredAdded}
+			}
+			for _, scope := range []struct {
+				name   string
+				filter filteredFilter
+			}{{"every", filter}, {"named", named}} {
+				t.Run(kind+"_"+filter.name+"_"+scope.name, func(t *testing.T) {
+					world.forgetSearches(t)
+					capture.mu.Lock()
+					capture.settings = make(map[*pgx.Conn][]filteredPageStatement)
+					capture.page = filteredPageStatement{}
+					capture.applied = nil
+					capture.mu.Unlock()
+					got := world.search(t, filteredSearchOf{kind: kind, filter: scope.filter, exact: 4})
+					if got.err != nil || len(got.answer.Results) == 0 {
+						t.Fatalf("capture the original filtered page: %d results, %v", len(got.answer.Results), got.err)
+					}
+					capture.mu.Lock()
+					page, settings := capture.page, capture.applied
+					capture.settings = nil
+					capture.mu.Unlock()
+					if page.sql == "" || len(settings) == 0 {
+						t.Fatal("the original search did not run a recognizable page with transaction settings")
+					}
+					t.Logf("FILTERED PAGE REUSE CAPTURE arguments=%d settings=%d", len(page.args), len(settings))
+					for round, order := range [][2]int{{0, 1}, {1, 0}, {0, 1}} {
+						first := replayFilteredPage(t, cfg, settings, page, modes[order[0]], round+1)
+						second := replayFilteredPage(t, cfg, settings, page, modes[order[1]], round+1)
+						if !reflect.DeepEqual(first, second) {
+							t.Fatalf("generic page changed the original query's rows in round %d (%d and %d rows)", round+1, len(first), len(second))
+						}
+						t.Logf("FILTERED PAGE REUSE PARITY round=%d rows=%d", round+1, len(first))
+					}
+				})
+			}
+		}
 	}
 }
