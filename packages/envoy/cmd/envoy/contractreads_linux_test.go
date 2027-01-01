@@ -133,14 +133,14 @@ func readsTracer(ts *testscript.TestScript, neg bool, args []string) {
 		ts.Fatalf("usage: tracer")
 	}
 	s := state(ts)
-	strace, given := os.LookupEnv("LEGION_PREPUSH_STRACE")
+	strace, given := os.LookupEnv("LEGION_STRACE")
 	switch {
 	case given && !filepath.IsAbs(strace):
-		ts.Fatalf("UNKNOWN: LEGION_PREPUSH_STRACE=%q is not an absolute path", strace)
+		ts.Fatalf("UNKNOWN: LEGION_STRACE=%q is not an absolute path", strace)
 	case !given:
 		var err error
 		if strace, err = exec.LookPath("strace"); err != nil {
-			ts.Fatalf("UNKNOWN: strace is not on PATH and LEGION_PREPUSH_STRACE is unset (%v), so no call can be traced", err)
+			ts.Fatalf("UNKNOWN: strace is not on PATH and LEGION_STRACE is unset (%v), so no call can be traced", err)
 		}
 	}
 	s.strace = strace
