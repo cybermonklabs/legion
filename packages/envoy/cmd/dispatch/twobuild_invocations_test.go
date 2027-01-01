@@ -68,6 +68,7 @@ func TestInvocationModeStaysFixedAcrossSupportingAndOlderBuilds(t *testing.T) {
 	var builds *twoBuilds
 	if _, fixed := os.LookupEnv(rollbackFloorBuildVariable); fixed {
 		builds = rollbackFloorPair(t)
+		builds.migrateLane(t, builds.executable)
 	} else {
 		build := openPreviousBuild(t)
 		if _, commit := twoBuildCurrentSource(t); build.commit != commit {
