@@ -412,3 +412,5 @@ export function useInboxOwnSend({
     },
   };
 }
+
+export type OwnSendHold = ReturnType<typeof useInboxOwnSend>;

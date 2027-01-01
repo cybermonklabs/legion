@@ -7,6 +7,7 @@ export function useListOpening({
   bulkBarRef,
   bulkBarShown,
   columns,
+  onOpen,
   paneRef,
   paneScroller,
   paneSelection,
@@ -14,11 +15,11 @@ export function useListOpening({
   phoneSearching,
   searchRef,
   setPhoneSearching,
-  setRowLeft,
 }: {
   bulkBarRef: RefObject<HTMLElement | null>;
   bulkBarShown: boolean;
   columns: boolean;
+  onOpen: () => void;
   paneRef: RefObject<HTMLDivElement | null>;
   paneScroller: () => HTMLElement | null;
   paneSelection: PaneSelection;
@@ -26,7 +27,6 @@ export function useListOpening({
   phoneSearching: boolean;
   searchRef: RefObject<HTMLInputElement | null>;
   setPhoneSearching: (open: boolean) => void;
-  setRowLeft: (left: boolean) => void;
 }) {
   const mode: InboxMode = columns
     ? "columns"
@@ -50,7 +50,7 @@ export function useListOpening({
   const landOnRow = useReadingViewLanding({
     columns,
     open: (id) => {
-      setRowLeft(false);
+      onOpen();
       paneSelection.open(id);
     },
     openId: paneSelection.paneId,

@@ -42,6 +42,14 @@ export function rowAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, ROW_SELECTOR);
 }
 
+export interface PhoneBarFocus {
+  element: HTMLElement;
+  selected: boolean;
+  place: Element;
+  row: string | undefined;
+  matchingControl: string | undefined;
+}
+
 export function useListFocus({
   bulkBarRef,
   byId,
@@ -82,13 +90,7 @@ export function useListFocus({
   paneRef: RefObject<HTMLDivElement | null>;
   paneScroller: () => HTMLElement | null;
   paneSelection: PaneSelection;
-  phoneBarFocus: RefObject<{
-    element: HTMLElement;
-    selected: boolean;
-    place: Element;
-    row: string | undefined;
-    matchingControl: string | undefined;
-  } | null>;
+  phoneBarFocus: RefObject<PhoneBarFocus | null>;
   presented: RefObject<readonly PlacedRow[]>;
   queryClient: QueryClient;
   readerTook: (id: string) => boolean;

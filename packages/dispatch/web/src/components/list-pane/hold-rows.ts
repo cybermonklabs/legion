@@ -4,7 +4,7 @@ import { LATER_GROUP_KEY } from "../../features/inbox/grouping";
 import { buildInboxPath, type InboxRoute } from "../../features/inbox/inbox-route";
 import { matchesInboxSearch } from "../../features/inbox/inbox-search";
 import { type InboxListRow, rowId } from "../../features/inbox/list-row";
-import type { useInboxOwnSend } from "./own-send-landing";
+import type { OwnSendHold } from "./own-send-landing";
 import type { PaneSelection } from "./pane-selection";
 import type { PlacedRow } from "./selection-place";
 import type { InboxMode } from "./useInboxLayout";
@@ -84,10 +84,7 @@ export function holdRows({
   inInbox: (id: string) => boolean;
   leavingNow: (id: string) => boolean;
   mode: InboxMode;
-  ownSend: Pick<
-    ReturnType<typeof useInboxOwnSend>,
-    "hasNewerPress" | "holdPastRead" | "leaving" | "reviewLanded"
-  >;
+  ownSend: Pick<OwnSendHold, "hasNewerPress" | "holdPastRead" | "leaving" | "reviewLanded">;
   paneSelection: PaneSelection;
   presented: RefObject<readonly PlacedRow[]>;
   presentedBands: RefObject<{

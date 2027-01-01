@@ -37,42 +37,22 @@ import {
   ShortRowFrame,
 } from "../../components/list/InboxRowFrame";
 import { ListFrame } from "../../components/list/ListFrame";
-import { holdRows } from "../../components/list-pane/hold-rows";
-import { changeEndAfterKeep } from "../../components/list-pane/keep-start";
-import { ListPaneFrame } from "../../components/list-pane/ListPaneFrame";
-import { useInboxOwnSend } from "../../components/list-pane/own-send-landing";
-import { usePaneSelection } from "../../components/list-pane/pane-selection";
-import {
-  PANE_SCROLLER_SELECTOR,
-  type ReadingViewTarget,
-} from "../../components/list-pane/ReadingView";
-import type { PlacedRow } from "../../components/list-pane/selection-place";
-import { useInboxHandOff } from "../../components/list-pane/useInboxHandOff";
 import {
   BAR_STEPS_LIST_WIDTH,
-  useInboxLayout,
-  usePhoneItem,
-} from "../../components/list-pane/useInboxLayout";
-import {
-  focusedRow,
+  ListPane,
+  type ListPaneState,
+  type OwnSendHold,
   PHONE_READING_STRIP,
-  rowAround,
-  useListFocus,
-} from "../../components/list-pane/useListFocus";
-import { useListKeys } from "../../components/list-pane/useListKeys";
-import { useListOpening } from "../../components/list-pane/useListOpening";
+  type PlacedRow,
+  type Placement,
+  type RowFacts,
+} from "../../components/list-pane";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
-import {
-  focusListStop,
-  landMarkedControl,
-  SelectionBar,
-  type SelectionOverflow,
-  useLastMarkedPlace,
-} from "../../components/SelectionBar";
+import { focusListStop, SelectionBar, type SelectionOverflow } from "../../components/SelectionBar";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
@@ -116,17 +96,10 @@ import {
 } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
-import {
-  DIALOG_SCOPE,
-  type KeyBinding,
-  type KeymapScope,
-  takesText,
-  useKeymap,
-} from "../shell/keymap";
+import { DIALOG_SCOPE, type KeyBinding, type KeymapScope, takesText } from "../shell/keymap";
 import { focusIsLoose } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useNearScreen } from "../shell/useQueriesOnScreen";
-import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import {
@@ -151,7 +124,7 @@ import { askOrdinals } from "./ask-name";
 import { InAskRowContext, useInboxWrites } from "./ask-writes";
 import { blockedOnYouCount, blockedOnYouText, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
-import { DismissControl, type RowDismiss } from "./DismissControl";
+import { DismissControl, type RowDismiss, RowDismissContext } from "./DismissControl";
 import {
   DONE_AGREE_SELECTOR,
   DONE_CHANGE_SELECTOR,
@@ -159,6 +132,7 @@ import {
   DoneActWords,
   DoneControl,
   type DoneView,
+  DoneViewContext,
   useDoneView,
 } from "./DoneControls";
 import { AnsweredCard } from "./DonePane";
@@ -184,9 +158,8 @@ import {
   sortRows,
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
-import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
-import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
+import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import {
   type AnsweredAsk,
@@ -202,7 +175,6 @@ import { ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
 import { listHoldsAsksOf } from "./one-read";
-import { ASK_OPTION_KEYS } from "./option-digits";
 import {
   AskAnswerWritesContext,
   AskClarificationWritesContext,
@@ -222,7 +194,7 @@ import {
   withRemembered,
 } from "./remembered-view";
 import { RowsLeftContext } from "./rows-left";
-import { ROW_SNOOZE_SELECTOR, SnoozePick } from "./SnoozeControl";
+import { BulkSnoozingContext, ROW_SNOOZE_SELECTOR, SnoozePick } from "./SnoozeControl";
 import { useNotedPresses } from "./second-press";
 import {
   EVERYONE_FILTER_VALUE,
@@ -354,9 +326,6 @@ const BULK_PICKER_SELECTOR = `[${BULK_PICKER_ATTRIBUTE}]`;
 
 const NO_ROWS_LEFT: ReadonlySet<string> = new Set();
 
-/** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
-const MARK_SELECTOR = '[role="checkbox"]';
-
 /** Show departure inside the held card so the notice does not move the rest of the drawer. */
 function DrawerRowLeftNotice({ id, show }: { id: string; show: InboxShow }): ReactNode {
   const rowsLeft = useContext(RowsLeftContext);
@@ -378,6 +347,35 @@ function DrawerRowLeftNotice({ id, show }: { id: string; show: InboxShow }): Rea
  * that thread's too: its mark checkbox, and Move to Inbox among its Actions, beside Copy
  * reference.
  */
+function RowLeftEnds({
+  columns,
+  rowLeft,
+  setRowLeft,
+}: {
+  columns: boolean;
+  rowLeft: boolean;
+  setRowLeft: (left: boolean) => void;
+}): null {
+  // The line speaks for the moment the reader is brought back to the list: their next key or
+  // press anywhere on the page ends it, and so does the window reaching the column's width,
+  // where the list it spoke of is no longer the one they see.
+  useEffect(() => {
+    if (!rowLeft) return;
+    if (columns) {
+      setRowLeft(false);
+      return;
+    }
+    const clear = () => setRowLeft(false);
+    document.addEventListener("keydown", clear, true);
+    document.addEventListener("pointerdown", clear, true);
+    return () => {
+      document.removeEventListener("keydown", clear, true);
+      document.removeEventListener("pointerdown", clear, true);
+    };
+  }, [columns, rowLeft, setRowLeft]);
+  return null;
+}
+
 function AnsweredShortRow({
   answered,
   group: groupKey,
@@ -677,6 +675,22 @@ function withHeld(
     banded = [...banded.slice(0, at + 1), row, ...banded.slice(at + 1)];
   }
   return banded;
+}
+
+interface DrawnBands {
+  readonly drawn: readonly { readonly band: InboxGroup; readonly rows: readonly InboxListRow[] }[];
+  readonly ordinals: ReturnType<typeof askOrdinals>;
+  readonly sectionDrawn: (row: InboxListRow) => InboxSection;
+}
+
+function inboxRowFacts(row: InboxListRow): RowFacts {
+  const answers = row.kind === "ask" && row.ask.kind !== "approval";
+  return {
+    answers,
+    copyOpens: row.kind === "ask",
+    options: answers ? (row.ask.options?.length ?? 0) : 0,
+    replies: row.kind === "thread",
+  };
 }
 
 /** `bands` with an empty band for each key of `kept` that none of them has, headed as the reader
@@ -1023,29 +1037,10 @@ function InboxBody({
     }
     navigate(restoredPath, { state });
   }, [entryState, explicitSearch, navigate, oldView, restoredFor, restoredPath]);
-  const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(pane);
   const handset = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const [phoneItemControlsHost, setPhoneItemControlsHost] = useState<HTMLSpanElement | null>(null);
   const [barItemControlsHost, setBarItemControlsHost] = useState<HTMLSpanElement | null>(null);
   const phoneOverflow = useRef<SelectionOverflow | null>(null);
-  /** The control of the phone's bars that holds the focus, noted by the document's `focusin`
-   *  (`followFocus`): one of the reading strip's (`PHONE_READING_STRIP`), one of the list's own
-   *  bar's (`PhoneInboxBar`), or an item control the selection bar holds in the strip's place
-   *  (`PHONE_ITEM_CONTROLS`). It keeps whether that control stood in the selection bar, the bar or
-   *  strip it stood in (`place`), the row the reading view showed, and which item control it is:
-   *  what the phone's hand-off between its bars (after the column's own, below `paneScroller`)
-   *  reads once the selection bar's coming or going has taken that control away, or hidden it,
-   *  with no focus event. That hand-off moves the focus only where the coming or going is the
-   *  reader's own act - a press or a key of theirs made in this Inbox is still armed
-   *  (`pressMadeIn`) - and leaves the focus on the body after any other, since a refetch or
-   *  another session's change can empty the selection under a reader who pressed nothing. */
-  const phoneBarFocus = useRef<{
-    element: HTMLElement;
-    selected: boolean;
-    place: Element;
-    row: string | undefined;
-    matchingControl: string | undefined;
-  } | null>(null);
   // On a phone the search box stands in the bar while it is open, and only Close search shuts
   // it: emptying the box keeps it, with the focus and the phone's keyboard in it. Inbox search
   // and `f` open it, and so does a search the address brings (a link, a reload, Back), read as
@@ -1105,18 +1100,7 @@ function InboxBody({
     clearPressed
   );
   const dismissedWindow = useRef<DismissedWindowHandle | null>(null);
-  /** This list's own part of the page, with its rows and the reading view: the bar's hand-off
-   *  looks for its target here (`usePaneSelection`'s `region`), so the drawer's list never
-   *  reaches into the page under it, and the Inbox's own hand-off owns the focus lost in it
-   *  (`useInboxHandOff`). */
-  const regionRef = useRef<HTMLElement>(null);
-  /** The reading column, where `h`, `o`, `y`, Enter and `1`-`9` act while it is on. Written by
-   *  `holdPane` below rather than handed to the wrapper, so the column's unmount is seen. */
-  const paneRef = useRef<HTMLDivElement | null>(null);
-  /** The column's scroller, the focus stop `l` moves the reader into, or null where no column
-   *  is rendered. */
-  const paneScroller = () =>
-    paneRef.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR) ?? null;
+  const handle = useRef<ListPaneState>(null);
   const adoptedInbox = useMotionHold(inbox.data, listRef);
   // The credential requests the Inbox lists above its asks: the section, the Blocked on you
   // control and the empty state all read this one answer.
@@ -1206,32 +1190,32 @@ function InboxBody({
     // every letter of it.
     changeFilter(keepingShownView({ ...filter, q: next === "" ? undefined : next }));
   };
-  const pageSearch: SearchBoxProps = {
-    hint: phonePage || tightHead ? undefined : "f",
+  const pageSearch = (list: ListPaneState): SearchBoxProps => ({
+    hint: list.phonePage || list.tightHead ? undefined : "f",
     label: "Search asks",
     onChange: typeQuery,
     placeholder: "Search",
     ref: searchRef,
     value: filter.q ?? "",
-  };
+  });
   const doneControl = <DoneControl done={done} onPress={toggleDone} />;
-  const headerLineOf = (controls?: ReactNode, insideColumns = false): ReactNode =>
-    insideColumns !== columns ? null : header.kind === "page" ? (
-      columns ? (
+  const headerLineOf = (list: ListPaneState, controls?: ReactNode): ReactNode =>
+    header.kind === "page" ? (
+      list.columns ? (
         <div
           className={
-            tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"
+            list.tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"
           }
           data-inbox-head=""
         >
           <h1 className="sr-only">Inbox</h1>
           {controls ?? (
-            <ControlRow search={pageSearch} searchGivesWay>
-              {(place) => (place === "lead" && !tightHead ? doneControl : null)}
+            <ControlRow search={pageSearch(list)} searchGivesWay>
+              {(place) => (place === "lead" && !list.tightHead ? doneControl : null)}
             </ControlRow>
           )}
         </div>
-      ) : phonePage ? null : (
+      ) : list.phonePage ? null : (
         <h1 className="sr-only">Inbox</h1>
       )
     ) : (
@@ -1300,23 +1284,6 @@ function InboxBody({
   /** Below 1280 px, whether the row the reader was reading left their Inbox on its own -
    *  withdrawn, resolved, answered elsewhere - so the list they are back at says so. */
   const [rowLeft, setRowLeft] = useState(false);
-  // The line speaks for the moment the reader is brought back to the list: their next key or
-  // press anywhere on the page ends it, and so does the window reaching the column's width,
-  // where the list it spoke of is no longer the one they see.
-  useEffect(() => {
-    if (!rowLeft) return;
-    if (columns) {
-      setRowLeft(false);
-      return;
-    }
-    const clear = () => setRowLeft(false);
-    document.addEventListener("keydown", clear, true);
-    document.addEventListener("pointerdown", clear, true);
-    return () => {
-      document.removeEventListener("keydown", clear, true);
-      document.removeEventListener("pointerdown", clear, true);
-    };
-  }, [columns, rowLeft]);
   /** The rows the reader can see, in the order they see them, as this list last rendered them:
    *  what the motion hold is read against, what the selection steps through, and the rows a
    *  write out may keep. Written on every render below, and read before that as the record of
@@ -1391,10 +1358,10 @@ function InboxBody({
   /** Whether an ask write keeps its row where the reader saw it (`heldRow`) and names that row
    *  to the list's anchor as leaving. An Inbox Send follows the live read during its write only
    *  while the reading pane or view keeps that row's form (`ownSend`). */
-  const askWriteOut = (id: string) =>
+  const askWriteOut = (id: string, own: OwnSendHold) =>
     assignsOut.has(id) ||
     handOnsOut.has(id) ||
-    (answersOut.has(id) && !ownSend.leaving(id)) ||
+    (answersOut.has(id) && !own.leaving(id)) ||
     declinesOut.has(id) ||
     clarificationsOut.has(id);
   /** Whether the reader's Assign to me or hand-on landed, rather than failed or stopped. Each
@@ -1427,15 +1394,7 @@ function InboxBody({
       (prioritiesOut.includes(issueKey) || prioritizedHere.current.has(issueKey))
     );
   };
-  // The row the reader's hand is on (focus or pointer), read from the DOM as last committed. When
-  // the server has dropped it (answered or resolved elsewhere) or handed its turn the other way
-  // (their own ask-back, an agent's note or reply), it is kept - `held` - where the reader last
-  // saw it, until their focus or pointer leaves it; `release` re-renders so the row is chosen
-  // afresh without it and takes its new place then.
-  const viewport = useRef<ViewportAnchor>(null);
-  const anchor = viewport.current?.interacted() ?? null;
   const [, setReleased] = useState(0);
-  const release = useCallback(() => setReleased((count) => count + 1), []);
   /** The rows a press of the reader's on a band's fold toggle is folding shut, for the commit that
    *  folds the band: the press takes them off the list, so the list's anchor frees their space
    *  (`leaving` below) rather than hold the row at the list's centre against their going. Only
@@ -1582,6 +1541,7 @@ function InboxBody({
     lastMarked,
     markRange,
     marked,
+    noteBarShown,
     onMark,
     selectAll,
     selectedAsks,
@@ -1624,7 +1584,7 @@ function InboxBody({
   // marks it ends at this render. A layout effect declared before the selection's own, so a
   // commit that takes a row away has its marks before the selection reads them
   // (`usePaneSelection`).
-  useLayoutEffect(() => {
+  const markWrites = () => {
     const live = new Set([...snoozeWrites.live, ...bulkSnoozing, ...assignsLive, ...handOnsLive]);
     for (const id of live) writtenHere.current.set(id, null);
     let ended = false;
@@ -1634,25 +1594,11 @@ function InboxBody({
       ended = true;
     }
     if (ended) setWritesEnded((count) => count + 1);
-  });
+  };
   const dismissedRowIndex = useCallback(
     (id: string) => presented.current.findIndex(({ row }) => rowId(row) === id),
     []
   );
-  const drawUndrawnRow = useCallback(
-    (id: string, land: (row: HTMLElement) => void): (() => void) => {
-      const index = dismissedRowIndex(id);
-      return index === -1
-        ? () => undefined
-        : (dismissedWindow.current?.drawRow(id, index, land) ?? (() => undefined));
-    },
-    [dismissedRowIndex]
-  );
-  /** Whether the reader's own answer to the row with this id has landed: their own send or a
-   *  decline (`ownSend.landed`), or an approval's Request changes, which the Inbox hands on at
-   *  the write's answer (`ownSend.reviewLanded`). What tells the column's hand-off that the item
-   *  in the pane went with that answer (`useInboxHandOff`). */
-  const answerRecorded = (id: string): boolean => ownSend.landed(id) || ownSend.reviewLanded(id);
   /** Whether the reader's own write took the row with this id out of the list - their answer,
    *  snooze, dismiss, Assign to me or hand-on - rather than the server on its own: what the
    *  selection reads (`usePaneSelection`). A write Dispatch refused or the reader stopped still
@@ -1661,21 +1607,19 @@ function InboxBody({
     writtenHere.current.has(id) ||
     bulkSnoozing.has(id) ||
     dismissedHere(id) ||
-    dismissWrite.pending.has(id) ||
-    (ownSend.landed(id) && ownSend.tookRow(id)) ||
-    ownSend.reviewLanded(id);
+    dismissWrite.pending.has(id);
   /** Whether a write of the reader's own is taking the row with this id out of the list, or took
-   *  it: their Send that takes its row (`ownSend.tookRow`), a Dismiss or a Move to Inbox, a Snooze
-   *  (`snoozeTakes`), an Assign to me, a hand-on, a question back or a Priority pick
-   *  (`priorityTakes`) while it is out or once it landed.
+   *  it: a Dismiss or a Move to Inbox, a Snooze (`snoozeTakes`), an Assign to me, a hand-on, a
+   *  question back or a Priority pick (`priorityTakes`) while it is out or once it landed.
+   *  `ListPane` adds their Send that takes its row and a reviewed row (`own.tookRow`,
+   *  `own.reviewLanded`).
    *  Unlike `leftByReader`, a write Dispatch refused or the reader stopped takes no row here, so
    *  another write's removal of that row is no act of the reader's; one that may have been made
    *  takes it only while its press is still theirs (`writeStillTakes`). They are the writes' part
-   *  of `readerTook` below, which is what the hand-offs accept for a removal. Each landing's mark
-   *  ends only after those hand-offs have read each commit (below them), so the commit that lets a
-   *  landed write's row go still reads that landing. */
+   *  of `ListPane`'s `readerTook`, which is what the hand-offs accept for a removal. Each landing's
+   *  mark ends only after those hand-offs have read each commit (`recordTakes`, in `afterSettle`),
+   *  so the commit that lets a landed write's row go still reads that landing. */
   const takenByReader = (id: string): boolean =>
-    ownSend.tookRow(id) ||
     dismissWrite.pending.has(id) ||
     dismissedHere(id) ||
     snoozeTakes(id) ||
@@ -1684,8 +1628,7 @@ function InboxBody({
     clarificationsOut.has(id) ||
     takeLanded(id) ||
     askBackLanded(id) ||
-    priorityTakes(id) ||
-    ownSend.reviewLanded(id);
+    priorityTakes(id);
   /** Whether a write of the reader's own that takes the row with this id - an Assign to me, a
    *  hand-on, an Answer or a decline, a question back, a Snooze of the row's own or the bar's, or
    *  a Priority pick of its issue - is out, landed, or ended leaving open whether it was made,
@@ -1705,25 +1648,6 @@ function InboxBody({
       ...(issueKey === undefined ? [] : pickPressesOf(writes, { field: "priority", issueKey })),
     ];
     return presses.some(pressStillReaders);
-  };
-  /** Whether the reader's act took the row with this id: a write of theirs took it
-   *  (`takenByReader`) or may have, under a press still theirs (`writeStillTakes`), or the column
-   *  kept it past the list for a change of its ask's answer, keeps it no longer, and their own act
-   *  ended that change under a press made after the keep began (`changeEndAfterKeep`, the rule
-   *  the landing on Change answer reads too). The start of the keep (`keepBegun`) is read only
-   *  once the column no longer shows the row. A press of theirs that was live before the keep
-   *  began - a Save another tab's read overtook - takes nothing when its write ends the change:
-   *  the row left by that other write.
-   *  The one cause every hand-off of the Inbox accepts for a removal, and what the reading view
-   *  reads to hand the view on (`usePaneSelection`). The selection is read only after it is drawn:
-   *  the hand-offs and the settling run after the commit. */
-  const readerTook = (id: string): boolean => {
-    if (takenByReader(id)) return true;
-    if (writeStillTakes(id)) return true;
-    if (paneSelection.retainedRow(id) !== undefined) return false;
-    const begun = paneSelection.keepBegun(id);
-    if (begun?.askId === undefined) return false;
-    return changeEndAfterKeep(begun, begun.askId) !== null;
   };
   /** Whether Dispatch refused the Snooze that `name` (`snoozedHere`) keeps for the row with this
    *  id: the row's own write, or the bar's pick. Both `snoozeTakes` and the names' end read it. */
@@ -1748,82 +1672,28 @@ function InboxBody({
     const askId = changedAskOf(row);
     return askId !== undefined && answerChangeUnderWay(askId);
   };
-  const paneSelection = usePaneSelection({
-    answerRecorded,
-    bulkSnoozing,
-    candidates,
-    // An ask's thread row in the Inbox, and in Done the ask's own row: its id moves when its
-    // dismissed thread goes back into the Inbox or into Done (`rowId`), so the row leaves Done
-    // while the ask stays in it.
-    changeUnderWay,
-    columns,
-    drawUndrawnRow,
-    filter,
-    focusUndrawnRow: (id) => {
-      const handle = dismissedWindow.current;
-      if (handle === null) return false;
-      const index = dismissedRowIndex(id);
-      if (index === -1) return false;
-      handle.focusRow(id, index, "center");
-      return true;
-    },
-    leftByReader,
-    readerTook,
-    listRef,
-    // The status line is for a row gone from the reader's Inbox, not one that only left this
-    // list's filter or section - a priority changed elsewhere, say - which is still there.
-    onOpenRowLeft: (id) => {
-      if (!inInbox(id)) setRowLeft(true);
-    },
-    openFoldedBand,
-    // The selection calls these from its effect or from `showing` below, after both hooks run.
-    ownSendLanded: (id) => ownSend.landed(id),
-    ownSendHeld: (row) => ownSend.held(row),
-    pane,
-    presented,
-    region: regionRef,
-    // Read focus before the row is dropped, while the column still holds it. Change answer has
-    // its own non-sticky hold so cancelling it releases the row, even when its box had focus.
-    // A draft keeps the row only while no press of the reader's is armed in the column: a Send's
-    // press stays armed while its write is out (`useHeldThroughAnswer`, `holdHandOff`), the send
-    // holds the words then, and a removal by another write in that window is no act of the
-    // reader's (`focusEmptyList`). A send Dispatch refused hands its words back with that press
-    // still armed, so its refusal keeps the row whatever press is armed: the box's own held send
-    // says so for a thread (`threadSendRefused`), and the Inbox's record of the refusal for an
-    // ask's Reply or Answer, whose words are the card's drafts (`askSendRefused`).
-    replyUnderWay: (row) =>
-      (row.kind === "thread" || row.kind === "answered") &&
-      ((!changeUnderWay(row) &&
-        focusInPane() &&
-        document.activeElement !== null &&
-        takesText(document.activeElement)) ||
-        (row.kind === "thread" && threadSendRefused(queryClient, row.thread)) ||
-        ((ownSend.askSendRefused(rowId(row)) ||
-          paneRef.current === null ||
-          !pressMadeIn(paneRef.current)) &&
-          (row.kind === "thread"
-            ? threadReplyWritten(queryClient, row.thread)
-            : askReplyWritten(row.answered.id)))),
-    rowsReady: restoredPath === undefined && !threadRowsPending,
-    snoozeRefused,
-    snoozing,
-    viewer,
-  });
-  const ownSend = useInboxOwnSend({
-    inInbox,
-    presented,
-    readsAdopted: adoptedInbox === inbox.data && !threads.adopting,
-    release,
-    renders,
-    retained: paneSelection.retained,
-    shownId: pane ? paneSelection.paneId : undefined,
-    threads: threads.rows,
-    // The page's own stop as it draws it when a form asks for it (`InboxOwnSend.viewStop`).
-    viewStop: () => {
-      const stop = paneScroller();
-      return stop === null ? listScroller.current : columns ? null : stop;
-    },
-  });
+  // Read focus before the row is dropped, while the column still holds it. Change answer has
+  // its own non-sticky hold so cancelling it releases the row, even when its box had focus.
+  // A draft keeps the row only while no press of the reader's is armed in the column: a Send's
+  // press stays armed while its write is out (`useHeldThroughAnswer`, `holdHandOff`), the send
+  // holds the words then, and a removal by another write in that window is no act of the
+  // reader's (`focusEmptyList`). A send Dispatch refused hands its words back with that press
+  // still armed, so its refusal keeps the row whatever press is armed: the box's own held send
+  // says so for a thread (`threadSendRefused`), and the Inbox's record of the refusal for an
+  // ask's Reply or Answer, whose words are the card's drafts (`askSendRefused`).
+  const replyUnderWay = (row: InboxListRow, list: ListPaneState): boolean =>
+    (row.kind === "thread" || row.kind === "answered") &&
+    ((!changeUnderWay(row) &&
+      list.focusInPane() &&
+      document.activeElement !== null &&
+      takesText(document.activeElement)) ||
+      (row.kind === "thread" && threadSendRefused(queryClient, row.thread)) ||
+      ((list.own.askSendRefused(rowId(row)) ||
+        list.refs.pane.current === null ||
+        !pressMadeIn(list.refs.pane.current)) &&
+        (row.kind === "thread"
+          ? threadReplyWritten(queryClient, row.thread)
+          : askReplyWritten(row.answered.id))));
   // After the selection has settled on this render (`usePaneSelection`'s effect runs first), a
   // write that had ended before this render was made has had its one render to take its row
   // out of the list as the reader's own move: its mark goes.
@@ -1831,45 +1701,17 @@ function InboxBody({
     for (const [askId, ended] of writtenHere.current) {
       if (ended !== null && ended < thisRender) writtenHere.current.delete(askId);
     }
-    ownSend.afterSelection();
   });
-  const { keysOnShownRow, landOnRow, mode, phoneReading } = useListOpening({
-    bulkBarRef,
-    bulkBarShown,
-    columns,
-    paneRef,
-    paneScroller,
-    paneSelection,
-    phonePage,
-    phoneSearching,
-    searchRef,
-    setPhoneSearching,
-    setRowLeft,
-  });
-  const { slot: openTiming, start: startOpenTiming } = useInboxOpenTiming(
-    paneSelection.paneId,
-    paneRef
-  );
-  const openRow = (id: string, event?: Event, target?: ReadingViewTarget) => {
-    startOpenTiming(id, event);
-    landOnRow(id, target);
-  };
-  const rowActions = useRef({ mark: markRow, open: openRow });
+  const rowActions = useRef({ mark: markRow });
   useLayoutEffect(() => {
-    rowActions.current = { mark: markRow, open: openRow };
+    rowActions.current = { mark: markRow };
   });
   const markShortRow = useCallback((id: string, range: boolean) => {
     rowActions.current.mark(id, range);
   }, []);
   const openShortRow = useCallback((id: string, event?: Event) => {
-    rowActions.current.open(id, event);
+    handle.current?.openRow(id, event);
   }, []);
-  /** Below 1280 px with no row open, the pick of the focused row, landing on `target` in its
-   *  reading view: what Enter, `1`-`9`, `y` and `h` do there. */
-  const openFocused = (target?: ReadingViewTarget, event?: Event) => {
-    const id = focusedRow()?.dataset.inboxRow;
-    if (id !== undefined) openRow(id, event, target);
-  };
   /** Keeps the row of `answered` at the place it has (`keptAt`), so a change of its answer saved
    *  from the ask's card moves no row (R4). */
   const keepPlace = (answered: AnsweredAsk) =>
@@ -1883,17 +1725,20 @@ function InboxBody({
    *  takes the focus once, unless the reader has moved it elsewhere while the ask is read. Where
    *  the form is already open, the press takes the reader into it and leaves its words. */
   const changeAnswer = (answered: AnsweredAsk, pressed: HTMLElement) => {
+    const list = handle.current;
+    const region = list?.refs.region;
+    const paneRef = list?.refs.pane;
     const open = answerChangeUnderWay(answered.id)
-      ? changeFormIn(regionRef.current, answered.id)
+      ? changeFormIn(region?.current ?? null, answered.id)
       : null;
     if (open !== null) {
       focusChangeForm(open);
       return;
     }
-    const fromRow = rowAround(pressed);
+    const fromRow = list?.rowAround(pressed) ?? null;
     changeWatch.start(
       true,
-      (into) => fromRow?.contains(into) === true || paneRef.current?.contains(into) === true
+      (into) => fromRow?.contains(into) === true || paneRef?.current?.contains(into) === true
     );
     keepPlace(answered);
     setChanging((current) => ({
@@ -1907,15 +1752,16 @@ function InboxBody({
         (document.activeElement === pressed ||
           focusIsLoose(fromRow) ||
           focusIsLoose(
-            regionRef.current?.querySelector(`[data-answer-card="${CSS.escape(answered.id)}"]`) ??
-              paneRef.current
+            region?.current?.querySelector(`[data-answer-card="${CSS.escape(answered.id)}"]`) ??
+              paneRef?.current ??
+              null
           )),
     }));
     const { queryKey } = askThreadQuery(answered.id);
     if (queryClient.getQueryState(queryKey)?.status === "error") {
       void queryClient.refetchQueries({ exact: true, queryKey });
     }
-    if (pane) openRow(rowId({ answered, kind: "answered" }));
+    if (pane) list?.openRow(rowId({ answered, kind: "answered" }));
   };
   const changeOwed = useCallback((press: number) => press > changeSpent.current, []);
   /** What Done hands the answered asks it draws (`DoneViewContext`); nothing outside Done. */
@@ -1926,33 +1772,15 @@ function InboxBody({
   );
   /** The Done control `selector` names on the row the keys act on: the row the column or the
    *  reading view shows, else the focused row; null where it draws none. */
-  const doneControlInHand = (selector: string): HTMLElement | null => {
-    const row = keysOnShownRow ? paneSelection.selectedRow() : focusedRow();
+  const doneControlInHand = (list: ListPaneState, selector: string): HTMLElement | null => {
+    const row = list.keysOnShownRow ? list.selectedRow() : list.focusedRow();
     return row?.querySelector<HTMLElement>(selector) ?? null;
   };
   /** Below 1280 px with no row open, whether the focused short row is a question its view's head
    *  draws a Snooze for: one the reader has not snoozed already. */
-  const focusedAskToSnooze = (): boolean => {
-    const row = handRow();
+  const focusedAskToSnooze = (list: ListPaneState): boolean => {
+    const row = list.handRow();
     return row?.kind === "ask" && !isSnoozed(row.ask);
-  };
-  const focusedOptionCount = (): number => {
-    const row = handRow();
-    return row?.kind === "ask" && row.ask.kind !== "approval" ? (row.ask.options?.length ?? 0) : 0;
-  };
-  // The reader's own Send waits for the server's read, and the selection's own settling hands it
-  // on when the row goes (`ownSend`). A decline, an approval's Approve, and an approval's Request
-  // changes hand it on here at the write's answer, and only while it is still the selected
-  // question: the list keeps the row where the reader saw it until the server decides their
-  // answer (`heldRow`), but a selection that moved on meanwhile - a row they walked off - must
-  // not be pulled back off the row it moved to. A Request changes names its row as reviewed
-  // (`ownSend.reviewLanded`), which is the mark its removal is read against; no own Send's mark
-  // is made for it, so the hand-off lands here rather than wait for that read.
-  const recordAnswered: AskAnswered = (id) => {
-    if (!ownSend.reviewLanded(id)) ownSend.markOtherAnswer(id);
-    if (keysOnShownRow && paneSelection.selectedNow.current === id) {
-      paneSelection.select(paneSelection.nextAfterSelected());
-    }
   };
   useLayoutEffect(
     () =>
@@ -1965,102 +1793,35 @@ function InboxBody({
       }),
     [writes]
   );
-  const answerDrawn = useRef(recordAnswered);
-  useLayoutEffect(() => {
-    answerDrawn.current = recordAnswered;
-  });
-  const answerDrawnRow: AskAnswered = useCallback((id) => answerDrawn.current(id), []);
-  const rows = () => [...(listRef.current?.querySelectorAll<HTMLElement>(ROW_SELECTOR) ?? [])];
-  const { noteFocus, dismissThread, pressHandlers } = useInboxHandOff({
-    byId,
-    dismissRows,
-    inboxRef: regionRef,
-    answerRecorded,
-    listScroller,
-    mode,
-    ownSendLeaving: (id) => ownSend.leaving(id),
-    paneRef,
-    paneScroller,
-    paneSelection,
-    rowFocusPending: () => dismissedWindow.current?.focusTarget() !== undefined,
-    rows,
-    readerTook,
-  });
-  const dismissDrawn = useRef(dismissThread);
-  useLayoutEffect(() => {
-    dismissDrawn.current = dismissThread;
-  });
   const rowDismiss = useMemo<RowDismiss>(
-    () => ({ dismiss: (row) => dismissDrawn.current(row), pending: dismissWrite.pending, show }),
+    () => ({
+      dismiss: (row) => handle.current?.dismissThread(row),
+      pending: dismissWrite.pending,
+      show,
+    }),
     [dismissWrite.pending, show]
   );
-  const {
-    armPaneKey,
-    armPhoneBarKey,
-    focusInList,
-    focusInPane,
-    forgetPaneReturn,
-    hand,
-    handRow,
-    holdPane,
-    inHand,
-    listedRow,
-    move,
-    paneIsBehind,
-    paneReturn,
-    paneWayBack,
-    rowFocus,
-    rowFocusPlace,
-  } = useListFocus({
-    bulkBarRef,
-    byId,
-    columns,
-    composing,
-    dismissedRowIndex,
-    dismissedWindow,
-    done,
-    keysOnShownRow,
-    listRef,
-    listScroller,
-    mode,
-    ownSend,
-    paneRef,
-    paneScroller,
-    paneSelection,
-    phoneBarFocus,
-    presented,
-    queryClient,
-    readerTook,
-    regionRef,
-    rows,
-    startOpenTiming,
-    tightHead,
-  });
-
   /** Shift changes a column's range immediately after selection; list mode waits for focus. */
-  const moveInRange = (delta: 1 | -1, event: Event) => {
-    const at = keysOnShownRow
-      ? paneSelection.selectedNow.current
-      : (dismissedWindow.current?.focusTarget() ?? focusedRow()?.dataset.inboxRow);
-    move(delta, event, (id) => {
+  const moveInRange = (list: ListPaneState, delta: 1 | -1, event: Event) => {
+    const at = list.keysOnShownRow
+      ? list.selectedNow.current
+      : (dismissedWindow.current?.focusTarget() ?? list.focusedRow()?.dataset.inboxRow);
+    list.move(delta, event, (id) => {
       if (id !== at && byId.has(id)) markRange(id, false);
     });
   };
-  /** What the keys act on, for the bindings' labels: the row the column is showing, or the row
-   *  holding the focus. */
-  const acted = keysOnShownRow ? "selected" : "focused";
   /** The row `x` marks, by its own `rowId`: asks and threads alike, since the bulk bar now offers
    *  each kind its own press. An answered ask of Done is marked only while it carries its
    *  dismissed thread, which the bar's Move to Inbox can take: nothing else acts on it. */
-  const markableRow = (): string | undefined => {
-    const row = handRow();
+  const markableRow = (list: ListPaneState): string | undefined => {
+    const row = list.handRow();
     if (row === undefined) return undefined;
     return row.kind === "answered" && row.answered.thread === undefined ? undefined : rowId(row);
   };
   /** The row `e` dismisses: the thread row in hand, as the route names it - its id and what the
    *  page drew in it. An Ask or an Approval row has no Dismiss at all (`dismissRow`). */
-  const dismissableRow = (): InboxDismissRow | undefined => {
-    const row = handRow();
+  const dismissableRow = (list: ListPaneState): InboxDismissRow | undefined => {
+    const row = list.handRow();
     return row === undefined ? undefined : dismissRow(row);
   };
   /** Records the reader's Assign to me or hand-on that landed (`takenHere`), each kind against
@@ -2072,7 +1833,7 @@ function InboxBody({
    *  pick's own read takes the row out of a priority filter at its press, before the column lets
    *  it go. A current read that lists the row ends its mark; an older read kept by `adoptedInbox`
    *  does not. */
-  useLayoutEffect(() => {
+  const recordTakes = (list: ListPaneState) => {
     for (const id of assignsOutBefore.current) {
       if (takeLanded(id)) takenHere.current.add(id);
     }
@@ -2084,8 +1845,7 @@ function InboxBody({
     for (const id of takenHere.current) {
       if (!drawsRow(id) || listsRow(id)) takenHere.current.delete(id);
     }
-    const shownIssue =
-      paneSelection.paneId === undefined ? undefined : issueOfRow(paneSelection.paneId);
+    const shownIssue = list.paneId === undefined ? undefined : issueOfRow(list.paneId);
     for (const issueKey of prioritizedHere.current) {
       const drawn =
         shownIssue === issueKey ||
@@ -2097,7 +1857,7 @@ function InboxBody({
     assignsOutBefore.current = assignsOut;
     handOnsOutBefore.current = handOnsOut;
     clarificationsOutBefore.current = clarificationsOut;
-  });
+  };
   // A press on a row's mark arms the phone's hand-off between its bars (below) while that hand-off
   // has a control of those bars noted (`phoneBarFocus`), as the selection bar arms one while it is
   // drawn (`SelectionBar`): with no bar drawn yet, nothing else arms for the mark whose tick brings
@@ -2108,9 +1868,14 @@ function InboxBody({
   // mount.
   useEffect(
     () =>
-      armAtRowMarks(
-        (mark) => phoneBarFocus.current !== null && regionRef.current?.contains(mark) === true
-      ),
+      armAtRowMarks((mark) => {
+        const list = handle.current;
+        return (
+          list !== null &&
+          list.phoneBarFocus.current !== null &&
+          list.refs.region.current?.contains(mark) === true
+        );
+      }),
     []
   );
   // The phone's hand-off between its bars (`phoneBarFocus`). On a phone the selection bar stands
@@ -2133,11 +1898,12 @@ function InboxBody({
   // such as a Reply still out - leaves the focus where the loss left it, on the body, and nothing
   // scrolls, as `components/focus-place.ts` answers every such loss. The note is dropped once the
   // page is no longer the phone's, or the reading view shows another row.
-  useLayoutEffect(() => {
+  const handPhoneBar = (list: ListPaneState) => {
+    const { phoneBarFocus } = list;
     const held = phoneBarFocus.current;
     if (held === null) return;
     const stillFocused = document.activeElement === held.element;
-    if (!phonePage || held.row !== paneRef.current?.dataset.inboxReadingRow) {
+    if (!list.phonePage || held.row !== list.refs.pane.current?.dataset.inboxReadingRow) {
       phoneBarFocus.current = null;
       return;
     }
@@ -2149,7 +1915,7 @@ function InboxBody({
       phoneBarFocus.current = null;
       return;
     }
-    const region = regionRef.current;
+    const region = list.refs.region.current;
     if (
       !bulkBarByReader() ||
       (!pressMadeIn(held.place) && (region === null || !pressMadeIn(region)))
@@ -2158,7 +1924,9 @@ function InboxBody({
       return;
     }
     const bar = bulkBarRef.current;
-    const destination = bulkBarShown ? bar : paneRef.current?.querySelector(PHONE_READING_STRIP);
+    const destination = bulkBarShown
+      ? bar
+      : list.refs.pane.current?.querySelector(PHONE_READING_STRIP);
     const match =
       held.matchingControl === undefined
         ? null
@@ -2166,7 +1934,7 @@ function InboxBody({
     // The item buttons appear in the commit after the bar supplies their portal host.
     if (
       bulkBarShown &&
-      phoneReading &&
+      list.phoneReading &&
       match == null &&
       held.matchingControl !== undefined &&
       phoneItemControlsHost === null
@@ -2176,282 +1944,245 @@ function InboxBody({
     phoneBarFocus.current = null;
     const target =
       match ??
-      (phoneReading ? paneScroller() : bar === null ? null : firstFocusableIn(bar, () => true));
+      (list.phoneReading
+        ? list.paneScroller()
+        : bar === null
+          ? null
+          : firstFocusableIn(bar, () => true));
     target?.focus({ preventScroll: true });
-  });
-  const { backApplies, cardHand, cardScope, keys, listKeys } = useListKeys({
-    BULK_PICKER_SELECTOR,
-    bulkBarShown,
-    composing,
-    done,
-    focusedOptionCount,
-    focusInList,
-    focusInPane,
-    hand,
-    handRow,
-    inbox,
-    inHand,
-    keymapScope,
-    keysOnShownRow,
-    landOnRow,
-    listRef,
-    mode,
-    move,
-    openFocused,
-    openPhoneSearch,
-    paneIsBehind,
-    paneRef,
-    paneReturn,
-    paneScroller,
-    paneSelection,
-    paneWayBack,
-    phonePage,
-    rowFocus,
-    rowFocusPlace,
-    rows,
-    scroller,
-    searchRef,
-    viewer,
-  });
+  };
   // The bar is reached through its own ref, which holds wherever the header draws it.
   const bulkPicker = () => bulkBarRef.current?.querySelector<HTMLElement>(BULK_PICKER_SELECTOR);
   // Which row `h` was pressed on, so Escape from the bulk picker - which sits above the bands and
   // has no row to fall back through - is one level out rather than a dead end.
   const pickerOrigin = useRef<string | null>(null);
-  const inboxKeys: KeyBinding[] = [
-    keys.next,
-    keys.previous,
-    keys.arrows,
-    ...keys.scroll,
-    keys.openRow,
-    {
-      // The short row has no option controls until its reading view opens.
-      effect: "moves the reader",
-      id: "open-option",
-      keys: ASK_OPTION_KEYS,
-      label: `Pick an option of the ${acted} ask`,
-      suppressRepeat: true,
-      run: (event) => {
-        const offered = ASK_OPTION_KEYS.slice(0, focusedOptionCount() + 1);
-        if (offered.some((key) => key === event.key)) {
-          openFocused({ key: event.key, kind: "option" }, event);
-        }
+  const inboxKeys = (list: ListPaneState): KeyBinding[] => {
+    const { keys, mode } = list;
+    /** What the keys act on, for the bindings' labels: the row the column is showing, or the row
+     *  holding the focus. */
+    const acted = list.keysOnShownRow ? "selected" : "focused";
+    return [
+      keys.next,
+      keys.previous,
+      keys.arrows,
+      ...keys.scroll,
+      keys.openRow,
+      keys.openOption,
+      keys.reply,
+      keys.open,
+      keys.copyRef,
+      {
+        // A message to one or more agents, from the page and from the drawer alike. In a text field
+        // the key types the letter, as every single-key binding does. The card in hand keeps its
+        // own `n`, Decline to answer: on the page its keys stand in the `ask` scope above this one,
+        // and in the drawer, where both stand in the dialog's scope, this one stands down for it.
+        effect: "moves the reader",
+        id: "compose",
+        keys: "n",
+        label: "Write a message to one or more agents",
+        run: () => onCompose(),
+        when: () =>
+          list.cardScope === "ask" || askCardActions(list.cardHand())?.decline === undefined,
       },
-      when: () => mode === "list" && focusedOptionCount() > 0,
-    },
-    keys.reply,
-    keys.open,
-    keys.copyRef,
-    {
-      // A message to one or more agents, from the page and from the drawer alike. In a text field
-      // the key types the letter, as every single-key binding does. The card in hand keeps its
-      // own `n`, Decline to answer: on the page its keys stand in the `ask` scope above this one,
-      // and in the drawer, where both stand in the dialog's scope, this one stands down for it.
-      effect: "moves the reader",
-      id: "compose",
-      keys: "n",
-      label: "Write a message to one or more agents",
-      run: () => onCompose(),
-      when: () => cardScope === "ask" || askCardActions(cardHand())?.decline === undefined,
-    },
-    keys.back,
-    keys.leaveReading,
-    keys.readPane,
-    {
-      // Marking walks the list with the row in hand, as `j`/`k` do, so it is no palette row. It
-      // ticks the row where the focus already is.
-      effect: "moves nothing",
-      id: "select",
-      keys: "x",
-      label: `Select or deselect the ${acted} row`,
-      palette: false,
-      run: () => {
-        const id = markableRow();
-        if (id === undefined) return;
-        // From a control of the phone's bars, the bar's coming or going is the reader's own act
-        // there (`armPhoneBarKey`).
-        armPhoneBarKey();
-        onMark(id);
+      keys.back,
+      keys.leaveReading,
+      keys.readPane,
+      {
+        // Marking walks the list with the row in hand, as `j`/`k` do, so it is no palette row. It
+        // ticks the row where the focus already is.
+        effect: "moves nothing",
+        id: "select",
+        keys: "x",
+        label: `Select or deselect the ${acted} row`,
+        palette: false,
+        run: () => {
+          const id = markableRow(list);
+          if (id === undefined) return;
+          // From a control of the phone's bars, the bar's coming or going is the reader's own act
+          // there (`armPhoneBarKey`).
+          list.armPhoneBarKey();
+          onMark(id);
+        },
+        when: () => markableRow(list) !== undefined,
       },
-      when: () => markableRow() !== undefined,
-    },
-    {
-      // The range from the anchor to the row in hand, as a shift-click on its checkbox takes it.
-      // It walks the list with the row in hand as `x` does, so it is no palette row either.
-      effect: "moves nothing",
-      id: "select-range",
-      keys: "Shift+X",
-      label: `Select or deselect the rows from the last one marked or unmarked without Shift to the ${acted} row`,
-      palette: false,
-      run: () => {
-        const id = markableRow();
-        if (id === undefined) return;
-        // As `x` arms from a control of the phone's bars (`armPhoneBarKey`).
-        armPhoneBarKey();
-        markRange(id, true);
+      {
+        // The range from the anchor to the row in hand, as a shift-click on its checkbox takes it.
+        // It walks the list with the row in hand as `x` does, so it is no palette row either.
+        effect: "moves nothing",
+        id: "select-range",
+        keys: "Shift+X",
+        label: `Select or deselect the rows from the last one marked or unmarked without Shift to the ${acted} row`,
+        palette: false,
+        run: () => {
+          const id = markableRow(list);
+          if (id === undefined) return;
+          // As `x` arms from a control of the phone's bars (`armPhoneBarKey`).
+          list.armPhoneBarKey();
+          markRange(id, true);
+        },
+        when: () => markableRow(list) !== undefined,
       },
-      when: () => markableRow() !== undefined,
-    },
-    {
-      effect: "moves the reader",
-      id: "next-in-range",
-      keys: "Shift+J",
-      label: "Next row, taking the range to it",
-      palette: false,
-      run: (event) => moveInRange(1, event),
-      when: () => markableRow() !== undefined,
-    },
-    {
-      effect: "moves the reader",
-      id: "previous-in-range",
-      keys: "Shift+K",
-      label: "Previous row, taking the range to it",
-      palette: false,
-      run: (event) => moveInRange(-1, event),
-      when: () => markableRow() !== undefined,
-    },
-    {
-      // The row goes, and the selection and the column with it to the next row.
-      effect: "moves the reader",
-      id: "dismiss",
-      keys: "e",
-      // The row goes out of the Inbox, and in Done back into it; the selection then moves to the
-      // next row, as it does after a snooze. An Ask or an Approval row has no Dismiss, so the key
-      // does nothing on one.
-      label: done ? `Move the ${acted} thread back to the Inbox` : `Dismiss the ${acted} thread`,
-      run: (event) => {
-        const named = dismissableRow();
-        if (named === undefined) return;
-        // From the column, the thread's going is the reader's own loss there (`armPaneKey`).
-        armPaneKey();
-        dismissThread(named, event.target);
+      {
+        effect: "moves the reader",
+        id: "next-in-range",
+        keys: "Shift+J",
+        label: "Next row, taking the range to it",
+        palette: false,
+        run: (event) => moveInRange(list, 1, event),
+        when: () => markableRow(list) !== undefined,
       },
-      // Not from inside an ask the reader is answering, the rule `h` holds to: the card's own
-      // controls are not the list's, and a typed `e` belongs to whatever holds the focus.
-      when: () => dismissableRow() !== undefined && (!keysOnShownRow || outsideAskCard()),
-    },
-    {
-      // Done's Agree on the row the keys act on (R3): one key marks the answer, and the same key
-      // takes the mark off.
-      effect: "moves nothing",
-      id: "agree",
-      keys: "a",
-      label: `Agree with the ${acted} row's answer, or take the mark off`,
-      run: () => doneControlInHand(DONE_AGREE_SELECTOR)?.click(),
-      when: () => doneControlInHand(DONE_AGREE_SELECTOR) !== null && outsideAskCard(),
-    },
-    {
-      // Done's Change answer on the row the keys act on (R4): the card's change form opens.
-      effect: "moves the reader",
-      id: "change-answer",
-      keys: "r",
-      label: `Change the ${acted} row's answer`,
-      run: () => doneControlInHand(DONE_CHANGE_SELECTOR)?.click(),
-      when: () => doneControlInHand(DONE_CHANGE_SELECTOR) !== null && outsideAskCard(),
-    },
-    {
-      effect: "moves the reader",
-      id: "snooze",
-      keys: "h",
-      // One key for both: with rows marked it is the whole selection, otherwise the row in hand.
-      label: "Snooze the focused ask, or every selected ask",
-      run: (event) => {
-        if (selectedAsks.length > 0) {
-          if (phoneReading) {
-            phoneOverflow.current?.focus(BULK_PICKER_SELECTOR);
-          } else {
-            bulkPicker()?.focus();
+      {
+        effect: "moves the reader",
+        id: "previous-in-range",
+        keys: "Shift+K",
+        label: "Previous row, taking the range to it",
+        palette: false,
+        run: (event) => moveInRange(list, -1, event),
+        when: () => markableRow(list) !== undefined,
+      },
+      {
+        // The row goes, and the selection and the column with it to the next row.
+        effect: "moves the reader",
+        id: "dismiss",
+        keys: "e",
+        // The row goes out of the Inbox, and in Done back into it; the selection then moves to the
+        // next row, as it does after a snooze. An Ask or an Approval row has no Dismiss, so the key
+        // does nothing on one.
+        label: done ? `Move the ${acted} thread back to the Inbox` : `Dismiss the ${acted} thread`,
+        run: (event) => {
+          const named = dismissableRow(list);
+          if (named === undefined) return;
+          // From the column, the thread's going is the reader's own loss there (`armPaneKey`).
+          list.armPaneKey();
+          list.dismissThread(named, event.target);
+        },
+        // Not from inside an ask the reader is answering, the rule `h` holds to: the card's own
+        // controls are not the list's, and a typed `e` belongs to whatever holds the focus.
+        when: () =>
+          dismissableRow(list) !== undefined && (!list.keysOnShownRow || outsideAskCard()),
+      },
+      {
+        // Done's Agree on the row the keys act on (R3): one key marks the answer, and the same key
+        // takes the mark off.
+        effect: "moves nothing",
+        id: "agree",
+        keys: "a",
+        label: `Agree with the ${acted} row's answer, or take the mark off`,
+        run: () => doneControlInHand(list, DONE_AGREE_SELECTOR)?.click(),
+        when: () => doneControlInHand(list, DONE_AGREE_SELECTOR) !== null && outsideAskCard(),
+      },
+      {
+        // Done's Change answer on the row the keys act on (R4): the card's change form opens.
+        effect: "moves the reader",
+        id: "change-answer",
+        keys: "r",
+        label: `Change the ${acted} row's answer`,
+        run: () => doneControlInHand(list, DONE_CHANGE_SELECTOR)?.click(),
+        when: () => doneControlInHand(list, DONE_CHANGE_SELECTOR) !== null && outsideAskCard(),
+      },
+      {
+        effect: "moves the reader",
+        id: "snooze",
+        keys: "h",
+        // One key for both: with rows marked it is the whole selection, otherwise the row in hand.
+        label: "Snooze the focused ask, or every selected ask",
+        run: (event) => {
+          if (selectedAsks.length > 0) {
+            if (list.phoneReading) {
+              phoneOverflow.current?.focus(BULK_PICKER_SELECTOR);
+            } else {
+              bulkPicker()?.focus();
+            }
+            return;
           }
-          return;
-        }
-        if (mode === "list") {
-          openFocused({ kind: "snooze" }, event);
-          return;
-        }
-        // The selected short row carries no Snooze of its own: the card in the reading column
-        // has one in its head band, for the row it is showing.
-        const snooze = inHand(ROW_SNOOZE_SELECTOR);
-        snooze?.focus();
+          if (mode === "list") {
+            list.openFocused({ kind: "snooze" }, event);
+            return;
+          }
+          // The selected short row carries no Snooze of its own: the card in the reading column
+          // has one in its head band, for the row it is showing.
+          const snooze = list.inHand(ROW_SNOOZE_SELECTOR);
+          snooze?.focus();
+        },
+        // The selection's key works from wherever marking leaves the reader - a row, the checkbox
+        // they just ticked, the bar - but not from inside an ask they are answering: an option
+        // radio takes no typed text, so the registry passes the key through, and the card's own
+        // controls are not the list's. The issue page withholds its writing keys the same way.
+        // Inside the column that rule covers the lone Snooze too, the card there being the
+        // column's own.
+        when: () =>
+          (selectedAsks.length > 0 && outsideAskCard()) ||
+          (mode === "list" && focusedAskToSnooze(list)) ||
+          (list.inHand(ROW_SNOOZE_SELECTOR) !== null && (!list.keysOnShownRow || outsideAskCard())),
       },
-      // The selection's key works from wherever marking leaves the reader - a row, the checkbox
-      // they just ticked, the bar - but not from inside an ask they are answering: an option
-      // radio takes no typed text, so the registry passes the key through, and the card's own
-      // controls are not the list's. The issue page withholds its writing keys the same way.
-      // Inside the column that rule covers the lone Snooze too, the card there being the
-      // column's own.
-      when: () =>
-        (selectedAsks.length > 0 && outsideAskCard()) ||
-        (mode === "list" && focusedAskToSnooze()) ||
-        (inHand(ROW_SNOOZE_SELECTOR) !== null && (!keysOnShownRow || outsideAskCard())),
-    },
-    {
-      // Plain keys otherwise belong to the open panel, not the Inbox behind it.
-      effect: "moves the reader",
-      id: "snooze-in-selection-actions",
-      inEditable: true,
-      keys: "h",
-      label: "Snooze every selected ask",
-      palette: false,
-      run: () => phoneOverflow.current?.focus(BULK_PICKER_SELECTOR),
-      when: () => {
-        const focus = document.activeElement;
-        return (
-          phoneReading &&
-          selectedAsks.length > 0 &&
-          focus !== null &&
-          !takesText(focus) &&
-          phoneOverflow.current?.contains(focus) === true
-        );
+      {
+        // Plain keys otherwise belong to the open panel, not the Inbox behind it.
+        effect: "moves the reader",
+        id: "snooze-in-selection-actions",
+        inEditable: true,
+        keys: "h",
+        label: "Snooze every selected ask",
+        palette: false,
+        run: () => phoneOverflow.current?.focus(BULK_PICKER_SELECTOR),
+        when: () => {
+          const focus = document.activeElement;
+          return (
+            list.phoneReading &&
+            selectedAsks.length > 0 &&
+            focus !== null &&
+            !takesText(focus) &&
+            phoneOverflow.current?.contains(focus) === true
+          );
+        },
       },
-    },
-    {
-      effect: "moves the reader",
-      id: "back-from-bulk",
-      inEditable: true,
-      keys: "Escape",
-      label: "Back to the list from the bulk snooze picker",
-      run: () => {
-        // In the reading view the view's scroller, where the bar's actions came from. Else the
-        // row `h` was pressed on, else the first row, passing over every row the bar's own
-        // Snooze write is over while that write is pending (`bulkSnoozing`, which the bar empties
-        // once the write settles, a refusal or a stop included). The list keeps such a row in its
-        // band only until the write lands, and its move into a folded Snoozed then is no press's
-        // doing (`causedByReader`), so a focus put on it would fall to the body. With no drawn
-        // row left that the bar's write is not taking away, the bar itself is the level out: it
-        // holds the count and the way to clear it.
-        (mode === "reading"
-          ? (paneScroller() ?? bulkBarRef.current)
-          : ([listedRow(pickerOrigin.current), ...rows()].find(
-              (row) => row !== null && !bulkSnoozing.has(row.dataset.inboxRow ?? "")
-            ) ?? bulkBarRef.current)
-        )?.focus();
+      {
+        effect: "moves the reader",
+        id: "back-from-bulk",
+        inEditable: true,
+        keys: "Escape",
+        label: "Back to the list from the bulk snooze picker",
+        run: () => {
+          // In the reading view the view's scroller, where the bar's actions came from. Else the
+          // row `h` was pressed on, else the first row, passing over every row the bar's own
+          // Snooze write is over while that write is pending (`bulkSnoozing`, which the bar empties
+          // once the write settles, a refusal or a stop included). The list keeps such a row in its
+          // band only until the write lands, and its move into a folded Snoozed then is no press's
+          // doing (`causedByReader`), so a focus put on it would fall to the body. With no drawn
+          // row left that the bar's write is not taking away, the bar itself is the level out: it
+          // holds the count and the way to clear it.
+          (mode === "reading"
+            ? (list.paneScroller() ?? bulkBarRef.current)
+            : ([list.listedRow(pickerOrigin.current), ...list.rows()].find(
+                (row) => row !== null && !bulkSnoozing.has(row.dataset.inboxRow ?? "")
+              ) ?? bulkBarRef.current)
+          )?.focus();
+        },
+        when: () => document.activeElement?.matches(BULK_PICKER_SELECTOR) === true,
       },
-      when: () => document.activeElement?.matches(BULK_PICKER_SELECTOR) === true,
-    },
-    {
-      // The bar goes with the selection, and the focus with it where the reader stood in it.
-      effect: "moves the reader",
-      id: "clear-selection",
-      keys: "Escape",
-      // Escape is one level out, and the selection is the outermost thing a row press made:
-      // `back` takes the reader off the row first, and this clears what they marked. It is
-      // offered exactly while the bar's Clear is, a pick in flight and a refusal the reader has
-      // since unticked the rows of included - the keyboard that raised them dismisses them. Not a
-      // palette row: in the palette Escape closes the palette, so the row would name a key that
-      // does something else there.
-      label: "Clear the selection",
-      palette: false,
-      run: clearSelection,
-      // A popover of the bar's takes Escape first: one press closes it, and dropping what the
-      // reader marked at the same time would be two undos for one key. So does every step
-      // nearer the reader - `back` from anywhere in a row or the column - so one press never
-      // both leaves where the reader is and drops what they marked.
-      when: () => !backApplies() && focusedRow() === null && bulkBarShown && !barOpen,
-    },
-    keys.search,
-    keys.leaveSearch,
-  ];
-  useKeymap(keymapScope, listKeys(inboxKeys));
+      {
+        // The bar goes with the selection, and the focus with it where the reader stood in it.
+        effect: "moves the reader",
+        id: "clear-selection",
+        keys: "Escape",
+        // Escape is one level out, and the selection is the outermost thing a row press made:
+        // `back` takes the reader off the row first, and this clears what they marked. It is
+        // offered exactly while the bar's Clear is, a pick in flight and a refusal the reader has
+        // since unticked the rows of included - the keyboard that raised them dismisses them. Not a
+        // palette row: in the palette Escape closes the palette, so the row would name a key that
+        // does something else there.
+        label: "Clear the selection",
+        palette: false,
+        run: clearSelection,
+        // A popover of the bar's takes Escape first: one press closes it, and dropping what the
+        // reader marked at the same time would be two undos for one key. So does every step
+        // nearer the reader - `back` from anywhere in a row or the column - so one press never
+        // both leaves where the reader is and drops what they marked.
+        when: () => !list.backApplies() && list.focusedRow() === null && bulkBarShown && !barOpen,
+      },
+      keys.search,
+      keys.leaveSearch,
+    ];
+  };
 
   /** The rows a Snooze of this view is taking, by id, each with the reads the list drew while its
    *  write was out and the write that named it, the row's own or the bar's: from the pick until the
@@ -2494,22 +2225,6 @@ function InboxBody({
    *  parked on it, and the write that takes it away would never land. */
   const leavingNow = (id: string): boolean =>
     dismissedHere(id) || snoozing.has(id) || bulkSnoozing.has(id) || snoozedHere.current.has(id);
-  // Below 1280 px with a row open, the page draws that row's reading view in the list's place and
-  // hides the list (`page`'s `readingView`), and a focus put in the hidden list falls to the
-  // page's body. So there the hand-off reads the open row alone, as the pane selection names it
-  // rather than as the page draws it: the commit that takes the open row off the list draws the
-  // list for that one commit, before the selection is handed on to the next row, whose view hides
-  // the list again in the commit after it. The open row is the one row; the view draws no mark of
-  // its own (`ReadingView`, `PhoneReadingView`: `x` marks the row there), so that row has no mark
-  // to land on; the view itself is that row for where the focus stands (`MarkedList`'s `row`),
-  // since it carries no row marker; and the view's scroller is the list's own stop. The open row
-  // is named as leaving only where a press of the reader's names it, as every row is
-  // (`leavingNow`), and that name stands until the selection is handed on from it
-  // (`openRowTaken`), so a landing the bar's press owes waits for the next row's view and lands on
-  // its scroller.
-  /** The row open in the reading view, by id, while the view stands in the list's place (`mode`
-   *  is `reading`), else undefined. */
-  const barOpenRow = mode === "reading" ? paneSelection.id : undefined;
   /** The open row whose name a press of the reader's made (`leavingNow`) and the names' effect
    *  below ended as the list let its row go, while the selection is still on it and the list does
    *  not draw it; else undefined. The hand-off's one row is the open row, so its name lasts until
@@ -2523,13 +2238,6 @@ function InboxBody({
    *  ends its name there (`leavingNow`), and a row the list draws again ends it here. Written by
    *  the names' effect only. */
   const openRowTaken = useRef<string | undefined>(undefined);
-  /** The listed row IDs: in Dismissed every loaded presented row, including rows its window has
-   *  not drawn, as its selection covers them; otherwise the DOM's drawn rows. Both the dismissal
-   *  names and the bar's order read this list. */
-  const listedRowIds = (): string[] =>
-    done
-      ? presented.current.map(({ row }) => rowId(row))
-      : rows().map((row) => row.dataset.inboxRow ?? "");
   // The names the hand-off reads, kept after every commit and before it reads them in that commit
   // (`useLastMarkedPlace`, below).
   //
@@ -2561,18 +2269,18 @@ function InboxBody({
   // The name ends at once where Dispatch refused the write that made it - the row's own, whose
   // refusal stays with the ask until its next press, or the bar's newest pick - since the
   // rollback has put the row's moment back and the row is staying.
-  useLayoutEffect(() => {
-    const open = barOpenRow;
+  const keepNames = (list: ListPaneState) => {
+    const open = list.readingRow;
     // Whether a press of the reader's names the open row as this commit begins, before the names
     // below can end.
     const named = open !== undefined && leavingNow(open);
-    const drawn = new Set(rows().map((row) => row.dataset.inboxRow ?? ""));
-    const listed = new Set(listedRowIds());
+    const drawn = new Set(list.rows().map((row) => row.dataset.inboxRow ?? ""));
+    const listed = new Set(list.listedIds());
     forgetDismissed((id) => listed.has(id));
     // A reviewed row keeps its name until the page no longer draws it, as a Dismiss Dispatch took
     // does: a read that has not dropped the row yet still draws it. The list's anchor reads this
     // name, the bar's hand-off does not.
-    ownSend.forgetReviewsOutside(drawn);
+    list.own.forgetReviewsOutside(drawn);
     if (adoptedInbox === inbox.data) readsDrawn.current = readsAnswered;
     const reads = readsDrawn.current;
     const names = snoozedHere.current;
@@ -2592,51 +2300,9 @@ function InboxBody({
       !drawn.has(open) &&
       (openRowTaken.current === open || (named && !leavingNow(open)));
     openRowTaken.current = taken ? open : undefined;
-  });
-  /** The reading view while it is drawn for the open row `id`, else null. */
-  const barReadingView = (id: string): HTMLElement | null => {
-    const view = paneRef.current;
-    return id === barOpenRow && view?.dataset.inboxReadingRow === id ? view : null;
   };
-  /** The list's own stop for the bar's hand-off: the reading view's scroller while a row is open
-   *  in it, else the list column. */
-  const barStop = (): HTMLElement | null =>
-    barOpenRow === undefined ? listScroller.current : paneScroller();
-  /** In the Dismissed view, which draws a window of its loaded rows, has the window draw the loaded
-   *  row `id` and lands on its mark once drawn (`MarkedList`'s `drawRow`): shown whole at its
-   *  nearest edge, with no scroll of the engine's own, as the hand-off lands a drawn mark. */
-  const drawDismissedRow = (id: string, onLand?: (mark: HTMLElement) => void): (() => void) =>
-    drawUndrawnRow(id, (row) => {
-      const mark = row.querySelector<HTMLElement>(MARK_SELECTOR);
-      if (mark !== null && landMarkedControl(mark, bulkBarRef.current)) onLand?.(mark);
-    });
-  // The bar's Snooze settles after the reading view and column have answered the commit.
-  useLayoutEffect(paneSelection.settleBarSnooze);
   // An earlier Dismiss refusal does not decide the landing of a later Snooze.
   const barAction = useRef<"dismiss" | "snooze" | null>(null);
-  const landAtPlace = useLastMarkedPlace({
-    // The Inbox's own bar, the one that covers its list for a landing: never the project List's,
-    // which the document draws under the drawer while List rows are marked.
-    bar: () => bulkBarRef.current,
-    // A listed row's mark is its own checkbox. The reading view draws none, so the open row there
-    // has no mark, and the landing is the view's scroller (`barStop`): the first checkbox in the
-    // view would be one of the question's own options.
-    control: (id) =>
-      barOpenRow === undefined
-        ? (listedRow(id)?.querySelector<HTMLElement>(MARK_SELECTOR) ?? null)
-        : null,
-    // Below the column's width with a row open, the window is not the list the reader sees: the
-    // reading view stands in its place, and its one row has no mark to land on.
-    drawRow: barOpenRow === undefined && done ? drawDismissedRow : undefined,
-    lastMarked,
-    leaving: (id) => leavingNow(id) || id === openRowTaken.current,
-    list: barStop,
-    order: () => (barOpenRow === undefined ? listedRowIds() : [barOpenRow]),
-    pressRefused: barAction.current === "dismiss" && dismissWrite.refusal !== undefined,
-    row: barOpenRow === undefined ? undefined : barReadingView,
-    shown: bulkBarShown,
-    takeHandOff: paneSelection.takeHandOff,
-  });
 
   // The bar's Snooze is held from its pick through the commit after its write's answer
   // (`useHeldThroughAnswer`), as a row's own Snooze is, and the hold keeps the armed hand-off of
@@ -2644,12 +2310,115 @@ function InboxBody({
   // with the rows it snoozed, is the reader's doing, and its hand-off lands the focus: at the
   // reading column's width the short rows draw no Snooze of their own to hold the pick.
   const bulkSnoozeHeld = useHeldThroughAnswer(bulkSnoozing.size !== 0);
-  const phoneItem = usePhoneItem(
-    (delta) => paneSelection.neighbour(delta) !== undefined,
-    move,
-    paneScroller
-  );
 
+  // Every thread this list draws - in the column or the reading view, and in a card of the
+  // drawer - draws its own Dismiss from here (`DismissControl`).
+  const inboxProviders = (
+    frame: ReactNode,
+    left: ReadonlySet<string>,
+    status: ReactNode
+  ): ReactNode => (
+    <RowDismissContext value={rowDismiss}>
+      <RowsLeftContext value={left}>
+        {/* Every Snooze this list draws - a row's, and the one in the column card's head band - is held while the
+          bar's own Snooze write is out over its ask (`SnoozeControl`). */}
+        <DoneViewContext value={doneView}>
+          <BulkSnoozingContext value={bulkSnoozing}>
+            {status}
+            {frame}
+          </BulkSnoozingContext>
+        </DoneViewContext>
+      </RowsLeftContext>
+    </RowDismissContext>
+  );
+  const listPane = {
+    acts: {
+      barSnoozing: bulkSnoozing,
+      // An ask's thread row in the Inbox, and in Done the ask's own row: its id moves when its
+      // dismissed thread goes back into the Inbox or into Done (`rowId`), so the row leaves Done
+      // while the ask stays in it.
+      changeUnderWay,
+      leftByReader,
+      replyUnderWay,
+      snoozeRefused,
+      snoozing,
+      takenByReader,
+      writeStillTakes,
+    },
+    address: { route: filter, viewer },
+    afterSettle: (list: ListPaneState) => {
+      recordTakes(list);
+      noteBarShown();
+      handPhoneBar(list);
+      keepNames(list);
+      // The bar's Snooze settles after the reading view and column have answered the commit.
+      list.settleBarSnooze();
+    },
+    beforeSettle: markWrites,
+    candidates,
+    composing,
+    dismissRows,
+    drawn: presented,
+    facts: inboxRowFacts,
+    handle,
+    hold: {
+      askWriteOut,
+      bands,
+      done,
+      filter,
+      groupBy,
+      heldUnder,
+      leavingNow,
+      presentedBands,
+      repliesOut,
+      takeLanded,
+      words,
+      writtenHere,
+    },
+    itemControlsHosts: { column: barItemControlsHost, phone: phoneItemControlsHost },
+    keymapScope,
+    keys: inboxKeys,
+    marks: {
+      bar: bulkBarRef,
+      lastMarked,
+      leaving: (id: string) => leavingNow(id) || id === openRowTaken.current,
+      picker: BULK_PICKER_SELECTOR,
+      pressRefused: () => barAction.current === "dismiss" && dismissWrite.refusal !== undefined,
+      shown: bulkBarShown,
+    },
+    onOpen: () => setRowLeft(false),
+    // The status line is for a row gone from the reader's Inbox, not one that only left this
+    // list's filter or section - a priority changed elsewhere, say - which is still there.
+    onOpenRowLeft: (id: string) => {
+      if (!inInbox(id)) setRowLeft(true);
+    },
+    openFoldedBand,
+    paneClassName:
+      show === "done" ? "[&_[data-ask-answer-result]+time]:whitespace-nowrap" : undefined,
+    readsAdopted: adoptedInbox === inbox.data && !threads.adopting,
+    ready: restoredPath === undefined && !threadRowsPending,
+    refs: { list: listRef, listScroller },
+    rowsById: byId,
+    scroller,
+    search: {
+      available: () => inbox.isSuccess && viewer !== undefined,
+      field: searchRef,
+      open: openPhoneSearch,
+      searching: phoneSearching,
+      setSearching: setPhoneSearching,
+    },
+    split: pane,
+    stillListed: inInbox,
+    undrawn: { indexOf: dismissedRowIndex, window: dismissedWindow, windowed: done },
+    viewport: (list: ListPaneState) => {
+      const unfolded = unfolding.current;
+      return {
+        arriving: unfolded === null ? undefined : (id: string) => unfolded.has(id),
+        leaving: (id: string) =>
+          leavingNow(id) || askWriteOut(id, list.own) || folding.current?.has(id) === true,
+      };
+    },
+  };
   const pending = inbox.isPending || whoAmI.isPending;
   if (pending || inbox.isError || viewer === undefined || place === undefined) {
     const message = pending ? (
@@ -2659,38 +2428,16 @@ function InboxBody({
     );
     return (
       <>
-        {headerLineOf()}
-        {columns ? frame(message, undefined, null, NO_ROWS_LEFT) : message}
+        <ListPane
+          {...listPane}
+          around={(_list, frame) => inboxProviders(frame, NO_ROWS_LEFT, null)}
+          head={(list) => headerLineOf(list)}
+          waiting={message}
+        />
         {!pending && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
   }
-
-  const { cardsLeft, handHeld, held, keptBands, layout, listQuery, replying } = holdRows({
-    anchor,
-    askWriteOut,
-    bands,
-    bulkSnoozing,
-    byId,
-    candidates,
-    done,
-    filter,
-    focusInPane,
-    groupBy,
-    heldUnder,
-    inInbox,
-    leavingNow,
-    mode,
-    ownSend,
-    paneSelection,
-    presented,
-    presentedBands,
-    repliesOut,
-    snoozing,
-    takeLanded,
-    words,
-    writtenHere,
-  });
 
   // The filtered agent as its asks wrote it (the title it stamped, its attribution), or only its
   // id when none of its asks is listed; either way its registry title names it when listed.
@@ -3176,10 +2923,10 @@ function InboxBody({
                 // The reader is handed on to the item after the last of the asks once Dispatch
                 // has taken them: the write's settling lands the hand-off (`settleBarSnooze`).
                 barAction.current = "snooze";
-                paneSelection.snoozeFromBar(selectedAsks, () => void snoozePick(until));
+                handle.current?.snoozeFromBar(selectedAsks, () => void snoozePick(until));
               }}
               onTriggerFocus={(from) => {
-                pickerOrigin.current = rowAround(from)?.dataset.inboxRow ?? null;
+                pickerOrigin.current = handle.current?.rowAround(from)?.dataset.inboxRow ?? null;
               }}
             />
           ),
@@ -3199,7 +2946,7 @@ function InboxBody({
               onClick={() => {
                 close?.();
                 barAction.current = "dismiss";
-                paneSelection.dismissFromBar(
+                handle.current?.dismissFromBar(
                   selectedThreads.map(({ id }) => id),
                   dismissPick
                 );
@@ -3210,7 +2957,7 @@ function InboxBody({
             </button>
           ),
         };
-  const selectionBar = (
+  const selectionBar = (list: ListPaneState) => (
     <SelectionBar
       barRef={bulkBarRef}
       count={spokenCount}
@@ -3220,21 +2967,21 @@ function InboxBody({
       // mark of its own. A control the bar's running action holds in one of them is its press's.
       marked={() =>
         [...marked].flatMap((id) =>
-          [listedRow(id), barReadingView(id)].filter(
+          [list.listedRow(id), list.readingView(id)].filter(
             (element): element is HTMLElement => element !== null
           )
         )
       }
       notice={snoozeRefusal}
       phone={
-        phonePage
+        list.phonePage
           ? {
-              lead: phoneReading,
+              lead: list.phoneReading,
               overflowAction: allRows ? undefined : { label: "Select all", run: selectAll },
-              overflowActions: phoneReading
+              overflowActions: list.phoneReading
                 ? [snoozeAction, dismissAction].flatMap((action) => action?.id ?? [])
                 : undefined,
-              overflowRef: phoneReading ? phoneOverflow : undefined,
+              overflowRef: list.phoneReading ? phoneOverflow : undefined,
             }
           : undefined
       }
@@ -3250,18 +2997,18 @@ function InboxBody({
       // Else the hand-off above lands by its own rule, and the list's own stop (`barStop`) is the
       // last place the focus can go.
       returnFocus={() =>
-        landAtPlace.land(paneSelection.takeHandOff()) ? null : focusListStop(barStop())
+        list.landAtPlace.land(list.takeHandOff()) ? null : focusListStop(list.ownStop())
       }
       // The Inbox's own property, which its list reads for its end room: never the List's.
       roomProperty={INBOX_SELECTION_BAR_TOP_PROPERTY}
       // The reading view for the open row, which no row marker names (`row` above): a control the
       // bar's Snooze holds in its head counts as the bar's press, as a marked row's does.
-      rows={landAtPlace.rows}
+      rows={list.landAtPlace.rows}
       size={BAR_SIZE}
       state={barState}
     >
       {(place) => {
-        if (place.at === "line") return barControls;
+        if (place.at === "line") return barControls(list);
         if (place.at === "overflow") {
           return [snoozeAction, dismissAction]
             .find((action) => action?.id === place.id)
@@ -3270,18 +3017,18 @@ function InboxBody({
         return (
           // Square corners make the whole 44×44 px box a touch target.
           <div className="flex shrink-0 items-center [&_button]:rounded-none">
-            <PhoneBackButton onBack={paneSelection.close} />
+            <PhoneBackButton onBack={list.close} />
             <span className="flex shrink-0 items-center" ref={setPhoneItemControlsHost} />
           </div>
         );
       }}
     </SelectionBar>
   );
-  const barControls = (
+  const barControls = (list: ListPaneState) => (
     <>
-      {phoneReading ? null : snoozeAction?.draw()}
-      {phoneReading ? null : dismissAction?.draw()}
-      {phonePage || allRows ? null : (
+      {list.phoneReading ? null : snoozeAction?.draw()}
+      {list.phoneReading ? null : dismissAction?.draw()}
+      {list.phonePage || allRows ? null : (
         <button
           className={BAR_CONTROL_CLASS}
           data-inbox-select-all=""
@@ -3291,7 +3038,7 @@ function InboxBody({
           Select all
         </button>
       )}
-      {phonePage ? (
+      {list.phonePage ? (
         <IconButton icon="close" label="Clear selection" onClick={clearSelection} />
       ) : (
         <button className={BAR_CONTROL_CLASS} onClick={clearSelection} type="button">
@@ -3321,10 +3068,10 @@ function InboxBody({
   // panel over the list, which holds Answered by you, the switch, Filter, Mark all read and View.
   // Opening it moves no row. The chips of a narrowed list stand in Filter, and the Options badge
   // counts them even with the panel closed.
-  const listControls = (
+  const listControls = (list: ListPaneState) => (
     <ControlRow
       actions={
-        tightHead
+        list.tightHead
           ? [{ checked: done, label: DONE_WORDS.name, onPress: toggleDone }, ...actions]
           : actions
       }
@@ -3335,15 +3082,17 @@ function InboxBody({
       main={{ icon: NEW_MESSAGE_GLYPH, label: "New message", onPress: onCompose }}
       narrowClearInMore
       narrowDisplayInMore
-      phone={phonePage ? { label: "Inbox options" } : undefined}
-      search={header.kind === "page" ? pageSearch : undefined}
+      phone={list.phonePage ? { label: "Inbox options" } : undefined}
+      search={header.kind === "page" ? pageSearch(list) : undefined}
       searchGivesWay={header.kind === "page"}
-      switch={tightHead ? undefined : inboxSwitch}
+      switch={list.tightHead ? undefined : inboxSwitch}
       trigger={{
         actionName: "Inbox filter",
         children: () => (
           <>
-            {tightHead && inboxSwitch !== undefined ? <SegmentedControl {...inboxSwitch} /> : null}
+            {list.tightHead && inboxSwitch !== undefined ? (
+              <SegmentedControl {...inboxSwitch} />
+            ) : null}
             {renderFilterControls()}
           </>
         ),
@@ -3365,7 +3114,7 @@ function InboxBody({
             onOpenSearch={openPhoneSearch}
             searching={phoneSearching}
           />
-        ) : tightHead ? (
+        ) : list.tightHead ? (
           <>
             {inboxSwitch === undefined ? null : (
               <BarAction
@@ -3381,27 +3130,29 @@ function InboxBody({
                 size="compact"
               />
             )}
-            {listWidth < BAR_STEPS_LIST_WIDTH ? null : (
+            {list.listWidth < BAR_STEPS_LIST_WIDTH ? null : (
               <span
                 className="flex shrink-0 items-center empty:hidden"
                 ref={setBarItemControlsHost}
               />
             )}
           </>
-        ) : header.kind === "page" && !tightHead ? (
+        ) : header.kind === "page" && !list.tightHead ? (
           doneControl
         ) : null
       }
     </ControlRow>
   );
-  const aboveList = (credentialElementTiming: string | undefined) => (
-    <div className={phonePage ? undefined : "space-y-4"}>
+  const aboveList = (list: ListPaneState) => (
+    <div className={list.phonePage ? undefined : "space-y-4"}>
       {}
-      {columns ? null : <div hidden={phonePage && bulkBarShown}>{listControls}</div>}
+      {list.columns ? null : (
+        <div hidden={list.phonePage && bulkBarShown}>{listControls(list)}</div>
+      )}
       {markAllFailure}
       <CredentialRequestsSection
         credentials={credentials}
-        elementTiming={credentialElementTiming}
+        elementTiming={credentialElementTiming(list)}
       />
     </div>
   );
@@ -3414,7 +3165,7 @@ function InboxBody({
   // where the reader is: a Dismiss pressed in the view's head is refused there. The selection bar
   // stands over the list on its own (`selectionBar`), so `h` with rows marked reaches its Snooze
   // from the view as well.
-  const notices = (rowsLeft: boolean) => (
+  const notices = (list: ListPaneState) => (
     <>
       {dismissWrite.refusal === undefined ? null : (
         <p className={`text-sm ${dangerText}`} data-inbox-dismiss-refused="" role="alert">
@@ -3457,111 +3208,52 @@ function InboxBody({
         data-inbox-row-left=""
         role="status"
       >
-        {rowLeft || rowsLeft ? ROW_LEFT_WORDS[show] : null}
+        {rowLeft || someLeft(list) ? ROW_LEFT_WORDS[show] : null}
       </p>
+      <RowLeftEnds columns={list.columns} rowLeft={rowLeft} setRowLeft={setRowLeft} />
     </>
   );
 
-  // Two columns from the split width, the reading column to the right of the list, each scrolling in
-  // itself inside the height the page gives them (`app.tsx` makes the Inbox page fill the
-  // viewport here). Below that width, a row the reader opened is read in place of the list
-  // and its header, under the view's own Inbox control, in a box that scrolls in itself for the
-  // same reason (`useInboxFillsViewport`); the list and the header stay mounted, hidden, so the
-  // reader comes back to them as they left them.
-  //
-  // One root, selection or none: the column is what appears and disappears beside the list,
-  // never the list itself. A selection empties for a commit whenever the selected row leaves
-  // the rendered bands - the reader's own bulk snooze of that row does it, before the effect
-  // above hands the selection on - and a root that changed shape there would have React
-  // unmount the whole list, taking the keyboard's focus, the bulk bar and every row's state
-  // with it and mounting a fresh one a commit later.
-  const page = (
-    listColumn: ReactNode,
-    subject: InboxListRow | undefined,
-    credentialElementTiming?: string
-  ): ReactNode => {
-    // A row the column or the reading view keeps for the reader's writing after it left their
-    // view - a thread whose reply is under way, a question whose answer they have typed, open
-    // or closed - is no row of the view's any more: the page says it left, and the row draws no
-    // control that needs it listed; so for a card of the drawer the hand holds after its row left
-    // (`cardsLeft`). A question their own answer or decline is taking out, still out
-    // (`ownSend.held`), leaves by their own act. A row a Reply of theirs is still out on is kept
-    // by that Send alone, and a Reply takes no row, so a row gone from the view meanwhile left by
-    // another write: the page says that too (`ownSend.replyOut`).
-    const subjectLeft =
-      subject !== undefined &&
-      !inInbox(rowId(subject)) &&
-      ((paneSelection.keptForWriting() && !(subject.kind === "ask" && ownSend.held(subject))) ||
-        ownSend.replyOut(rowId(subject)));
-    const left: ReadonlySet<string> = subjectLeft
-      ? new Set([...(cardsLeft ?? NO_ROWS_LEFT), rowId(subject)])
-      : (cardsLeft ?? NO_ROWS_LEFT);
-    // An answered row whose dismissed thread moved out of or into Done changes its id (`rowId`)
-    // while its ask stays listed under the other one: the row draws no control for the id it
-    // left, but the ask has not left the view, so the page says nothing left.
+  // A row the column or the reading view keeps for the reader's writing after it left their
+  // view - a thread whose reply is under way, a question whose answer they have typed, open
+  // or closed - is no row of the view's any more: the page says it left, and the row draws no
+  // control that needs it listed; so for a card of the drawer the hand holds after its row left
+  // (`cardsLeft`). A question their own answer or decline is taking out, still out
+  // (`ownSend.held`), leaves by their own act. A row a Reply of theirs is still out on is kept
+  // by that Send alone, and a Reply takes no row, so a row gone from the view meanwhile left by
+  // another write: the page says that too (`ownSend.replyOut`).
+  const subjectLeft = ({ keptForWriting, own, subject }: ListPaneState): boolean =>
+    subject !== undefined &&
+    !inInbox(rowId(subject)) &&
+    ((keptForWriting() && !(subject.kind === "ask" && own.held(subject))) ||
+      own.replyOut(rowId(subject)));
+  const rowsLeft = (list: ListPaneState): ReadonlySet<string> =>
+    list.subject !== undefined && subjectLeft(list)
+      ? new Set([...(list.cardsLeft ?? NO_ROWS_LEFT), rowId(list.subject)])
+      : (list.cardsLeft ?? NO_ROWS_LEFT);
+  // An answered row whose dismissed thread moved out of or into Done changes its id (`rowId`)
+  // while its ask stays listed under the other one: the row draws no control for the id it
+  // left, but the ask has not left the view, so the page says nothing left.
+  const someLeft = (list: ListPaneState): boolean => {
+    const { subject } = list;
     const askStillListed =
       subject?.kind === "answered" &&
       threads.rows.some(
         (row) => row.kind === "answered" && row.answered.id === subject.answered.id
       );
-    const someLeft = subjectLeft && !askStillListed;
-    const readingPane =
-      subject === undefined ? null : (
-        <ReadingPane
-          onAnswered={answerDrawnRow}
-          openTiming={
-            openTiming.current?.id === rowId(subject) ? openTiming.current.timing : undefined
-          }
-          row={subject}
-          viewer={viewer}
-        />
-      );
-    return frame(listColumn, subject, readingPane, left, { credentialElementTiming, someLeft });
+    return subjectLeft(list) && !askStillListed;
   };
-
-  function frame(
-    listColumn: ReactNode,
-    subject: InboxListRow | undefined,
-    readingPane: ReactNode,
-    left: ReadonlySet<string>,
-    loaded?: { credentialElementTiming: string | undefined; someLeft: boolean }
-  ): ReactNode {
-    return (
-      <ListPaneFrame
-        aboveList={loaded === undefined ? null : aboveList(loaded.credentialElementTiming)}
-        bar={loaded === undefined ? null : selectionBar}
-        barItemControlsHost={barItemControlsHost}
-        bulkBarShown={bulkBarShown}
-        bulkSnoozing={bulkSnoozing}
-        columns={columns}
-        doneView={doneView}
-        entryState={entryState}
-        forgetPaneReturn={forgetPaneReturn}
-        head={headerLineOf(loaded === undefined ? undefined : listControls, true)}
-        holdPane={holdPane}
-        left={left}
-        listColumn={listColumn}
-        listWidth={listWidth}
-        mode={mode}
-        noteFocus={noteFocus}
-        notices={loaded === undefined ? null : notices(loaded.someLeft)}
-        ownSend={ownSend}
-        paneSelection={paneSelection}
-        phoneItem={phoneItem}
-        phoneItemControlsHost={phoneItemControlsHost}
-        phonePage={phonePage}
-        pressHandlers={pressHandlers}
-        readingPane={readingPane}
-        regionRef={regionRef}
-        rowDismiss={rowDismiss}
-        setListWidth={setListWidth}
-        show={show}
-        status={loaded === undefined ? null : selectionStatus}
-        subject={subject}
-        tightHead={tightHead}
+  const readingPane = ({ answered, openTiming, subject }: ListPaneState): ReactNode =>
+    subject === undefined ? null : (
+      <ReadingPane
+        onAnswered={answered}
+        openTiming={
+          openTiming.current?.id === rowId(subject) ? openTiming.current.timing : undefined
+        }
+        row={subject}
+        viewer={viewer}
       />
     );
-  }
 
   // Done's own **Show more**: the next page of whichever of its two reads is behind, read from
   // that read's cursor or offset, rather than rows this page is holding back, held while that
@@ -3574,7 +3266,7 @@ function InboxBody({
       </Button>
     );
 
-  if (shown.length === 0 && held.length === 0) {
+  const emptyFacts = () => {
     const emptyMessage = emptyStateMessage({
       agent,
       agentTitle,
@@ -3607,8 +3299,26 @@ function InboxBody({
     // in place of the skeleton and the empty state, whatever that would have said: "Nothing needs
     // you" would tell a reader whose threads could not be read that nothing waits on them.
     const rowsPending = threadRowsPending || inbox.isPlaceholderData;
-    presented.current = [];
-    presentedBands.current = { headings: [], layout, query: listQuery };
+    return { emptyMessage, rowsPending };
+  };
+  // Only the supplementary section remains once every read has answered and no list content
+  // or pane is drawn. A refusal replaces the empty state, but never a pending skeleton.
+  const onlyCredentialSection = (list: ListPaneState): boolean => {
+    const { emptyMessage, rowsPending } = emptyFacts();
+    return (
+      !rowsPending &&
+      (threads.refused || emptyMessage === undefined) &&
+      list.subject === undefined &&
+      credentials.status !== "loading"
+    );
+  };
+  const listEmpty = (list: ListPaneState): boolean => shown.length === 0 && list.held.length === 0;
+  const credentialElementTiming = (list: ListPaneState): string | undefined =>
+    listEmpty(list) && onlyCredentialSection(list) && credentials.requests.length > 0
+      ? "inbox-content"
+      : undefined;
+  const emptyState = (list: ListPaneState): ReactNode => {
+    const { emptyMessage, rowsPending } = emptyFacts();
     const empty = (
       <ListFrame
         box={{
@@ -3648,72 +3358,74 @@ function InboxBody({
         {doneShowMore}
       </ListFrame>
     );
-    const emptySubject = paneSelection.showing([]);
-    // Only the supplementary section remains once every read has answered and no list content
-    // or pane is drawn. A refusal replaces the empty state, but never a pending skeleton.
-    const onlyCredentialSection =
-      !rowsPending &&
-      (threads.refused || emptyMessage === undefined) &&
-      emptySubject === undefined &&
-      credentials.status !== "loading";
-    const credentialElementTiming =
-      onlyCredentialSection && credentials.requests.length > 0 ? "inbox-content" : undefined;
-    const failureOnly = onlyCredentialSection && credentials.requests.length === 0;
+    const failureOnly = onlyCredentialSection(list) && credentials.requests.length === 0;
     return (
       <>
-        {headerLineOf(listControls)}
-        {page(
-          <IndependentReadTogether>{empty}</IndependentReadTogether>,
-          emptySubject,
-          credentialElementTiming
-        )}
+        <IndependentReadTogether>{empty}</IndependentReadTogether>
         {failureOnly && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
-  }
-
-  // Each held row is drawn in the band the reader saw it in, after the row it then followed.
-  // A band a write keeps its row in, or the hand keeps a moved or dropped row in, stays where
-  // it stood even when no other row is left (`keptBands`). An empty band has nothing to head.
-  const heldById = new Map(held.map((placed) => [rowId(placed.row), placed]));
-  const drawn = withHeldBands(bands, keptBands, presentedBands.current.headings)
-    .map((band) => {
-      const banded = withHeld(
-        band.rows.filter((row) => !heldById.has(rowId(row))),
-        held.flatMap((placed) => (placed.group === band.key ? [placed.row] : [])),
-        presented.current
-      );
-      return { band: { ...band, rows: banded }, rows: drawnIn(band.key, banded) };
-    })
-    .filter(({ band }) => band.rows.length > 0);
-  /** Which turn band a row is drawn in: a held row's is the one the reader saw it in. */
-  const sectionDrawn = (row: InboxListRow): InboxSection =>
-    heldById.get(rowId(row))?.section ?? sectionOf(row, place) ?? "human";
-  presented.current = drawn.flatMap(({ band, rows: visible }) =>
-    visible.map((row) => ({ group: band.key, row, section: sectionDrawn(row) }))
-  );
-  presentedBands.current = {
-    headings: drawn.map(({ band }) => ({ key: band.key, label: band.label })),
-    layout,
-    query: listQuery,
   };
-  // Every row the bands hold, a folded one's included: `?item=` naming a row the reader deferred
-  // opens that band rather than being read as an address this list cannot answer.
-  const listedRows: PlacedRow[] = drawn.flatMap(({ band }) =>
-    band.rows.map((row) => ({ group: band.key, row, section: sectionDrawn(row) }))
-  );
-  // Names are read off the rows as they render - band by band, top to bottom - so "ask 2 of 2"
-  // never sits above "ask 1 of 2", and a twin folded away leaves the row on screen with the
-  // short name rather than a count of something the reader cannot see.
-  const ordinals = askOrdinals(
-    presented.current.flatMap(({ row }) => (row.kind === "ask" ? [row.ask] : []))
-  );
-  const selectedRow = paneSelection.showing(listedRows);
 
-  const renderRow = (bandKey: string, row: InboxListRow): ReactNode => {
+  const placeBands = (list: ListPaneState): Placement<DrawnBands | undefined> => {
+    if (listEmpty(list)) {
+      presented.current = [];
+      presentedBands.current = { headings: [], layout: list.layout, query: list.listQuery };
+      return { bands: undefined, drawn: [], listed: [] };
+    }
+    // Each held row is drawn in the band the reader saw it in, after the row it then followed.
+    // A band a write keeps its row in, or the hand keeps a moved or dropped row in, stays where
+    // it stood even when no other row is left (`keptBands`). An empty band has nothing to head.
+    const heldById = new Map(list.held.map((placed) => [rowId(placed.row), placed]));
+    const drawn = withHeldBands(bands, list.keptBands, presentedBands.current.headings)
+      .map((band) => {
+        const banded = withHeld(
+          band.rows.filter((row) => !heldById.has(rowId(row))),
+          list.held.flatMap((placed) => (placed.group === band.key ? [placed.row] : [])),
+          presented.current
+        );
+        return { band: { ...band, rows: banded }, rows: drawnIn(band.key, banded) };
+      })
+      .filter(({ band }) => band.rows.length > 0);
+    /** Which turn band a row is drawn in: a held row's is the one the reader saw it in. */
+    const sectionDrawn = (row: InboxListRow): InboxSection =>
+      heldById.get(rowId(row))?.section ?? sectionOf(row, place) ?? "human";
+    presented.current = drawn.flatMap(({ band, rows: visible }) =>
+      visible.map((row) => ({ group: band.key, row, section: sectionDrawn(row) }))
+    );
+    presentedBands.current = {
+      headings: drawn.map(({ band }) => ({ key: band.key, label: band.label })),
+      layout: list.layout,
+      query: list.listQuery,
+    };
+    // Every row the bands hold, a folded one's included: `?item=` naming a row the reader deferred
+    // opens that band rather than being read as an address this list cannot answer.
+    const listedRows: PlacedRow[] = drawn.flatMap(({ band }) =>
+      band.rows.map((row) => ({ group: band.key, row, section: sectionDrawn(row) }))
+    );
+    // Names are read off the rows as they render - band by band, top to bottom - so "ask 2 of 2"
+    // never sits above "ask 1 of 2", and a twin folded away leaves the row on screen with the
+    // short name rather than a count of something the reader cannot see.
+    const ordinals = askOrdinals(
+      presented.current.flatMap(({ row }) => (row.kind === "ask" ? [row.ask] : []))
+    );
+    return {
+      bands: { drawn, ordinals, sectionDrawn },
+      drawn: presented.current,
+      listed: listedRows,
+    };
+  };
+
+  const renderRow = (
+    list: ListPaneState,
+    { ordinals, sectionDrawn }: DrawnBands,
+    bandKey: string,
+    row: InboxListRow
+  ): ReactNode => {
     const id = rowId(row);
     const section = sectionDrawn(row);
-    const onRelease = handHeld !== undefined && rowId(handHeld.row) === id ? release : undefined;
+    const onRelease =
+      list.handHeld !== undefined && rowId(list.handHeld.row) === id ? list.release : undefined;
     const shared = {
       group: bandKey,
       marked: marked.has(id),
@@ -3723,7 +3435,7 @@ function InboxBody({
       row,
       section,
     };
-    if (mode !== "cards") {
+    if (list.mode !== "cards") {
       const { ordinal, ...short } = shared;
       return (
         <InboxShortRow
@@ -3734,9 +3446,9 @@ function InboxBody({
           onSelect={openShortRow}
           ordinalIndex={ordinal?.index}
           ordinalTotal={ordinal?.total}
-          phone={phonePage}
-          selected={id === paneSelection.id}
-          titleOpensRow={mode !== "columns"}
+          phone={list.phonePage}
+          selected={id === list.id}
+          titleOpensRow={list.mode !== "columns"}
           viewer={viewer}
         />
       );
@@ -3749,7 +3461,7 @@ function InboxBody({
           ask={row.ask}
           drawerShow={show}
           key={id}
-          onAnswered={answerDrawnRow}
+          onAnswered={list.answered}
           onMark={markShortRow}
           ordinalIndex={ordinal?.index}
           ordinalTotal={ordinal?.total}
@@ -3795,15 +3507,14 @@ function InboxBody({
   // with the rows its fold takes away and comes with the rows its unfold draws, and the anchor
   // counts it with them (`ViewportAnchor`'s `trail`): its going or coming moves the toggle no more
   // than theirs does.
-  const unfolded = unfolding.current;
-  const list = (
+  const listColumn = (list: ListPaneState, drawnBands: DrawnBands): ReactNode => (
     <ListFrame
       box={{
         "aria-label": "Inbox list",
         className: `focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
-          mode === "columns"
+          list.mode === "columns"
             ? "-ml-6 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-6"
-            : phonePage
+            : list.phonePage
               ? ""
               : "pb-[var(--inbox-selection-bar-top,0px)]"
         }`,
@@ -3811,68 +3522,54 @@ function InboxBody({
         element: "section",
         marks: { [LIST_ATTRIBUTE]: "" },
         ref: listScroller,
-        style: mode === "columns" ? { overflowAnchor: "none" } : undefined,
+        style: list.mode === "columns" ? { overflowAnchor: "none" } : undefined,
       }}
     >
-      <ViewportAnchor
-        arriving={unfolded === null ? undefined : (id) => unfolded.has(id)}
-        className="space-y-4"
-        group="data-inbox-section"
-        item={ROW_ATTRIBUTE}
-        leaving={(id) =>
-          leavingNow(id) ||
-          askWriteOut(id) ||
-          ownSend.reviewLanded(id) ||
-          ownSend.leaving(id) ||
-          replying.has(id) ||
-          folding.current?.has(id) === true
-        }
-        ref={viewport}
-        rootRef={listRef}
-        scroller={mode === "columns" ? listScroller : scroller}
-      >
-        {threads.refused && !done ? <ThreadsRefused /> : null}
-        {done ? (
-          <DismissedWindow
-            box={mode === "columns" ? listScroller : scroller}
-            handle={dismissedWindow}
-            hidden={mode === "reading" && selectedRow !== undefined}
-            nextCursor={threads.nextCursor}
-            onNearEnd={threads.showMore}
-            rowHeight={mode === "cards" ? DISMISSED_CARD_ROW_PX : DISMISSED_SHORT_ROW_PX}
-            rows={drawn[0]?.rows ?? []}
-          >
-            {(row) => renderRow(ALL_GROUP_KEY, row)}
-          </DismissedWindow>
-        ) : (
-          <ul className="space-y-3">
-            {drawn.flatMap(({ band, rows: visible }, index) =>
-              groupItems({
-                folded: folded.has(band.key),
-                group:
-                  phonePage && handset && index === 0 && !folded.has(band.key)
-                    ? { ...band, label: undefined }
-                    : band,
-                held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
-                onShowMore: showMore,
-                onToggleFold: (key) => {
-                  if (folded.has(key)) {
-                    const drawnNow = new Set(visible.map((row) => rowId(row)));
-                    unfolding.current = new Set(
-                      band.rows.map((row) => rowId(row)).filter((id) => !drawnNow.has(id))
-                    );
-                  } else {
-                    folding.current = new Set(visible.map((row) => rowId(row)));
-                  }
-                  toggleFold(key);
-                },
-                rows: visible.map((row) => renderRow(band.key, row)),
-              })
-            )}
-          </ul>
-        )}
-        {doneShowMore}
-      </ViewportAnchor>
+      {list.viewportAnchor(
+        <>
+          {threads.refused && !done ? <ThreadsRefused /> : null}
+          {done ? (
+            <DismissedWindow
+              box={list.mode === "columns" ? listScroller : scroller}
+              handle={dismissedWindow}
+              hidden={list.mode === "reading" && list.subject !== undefined}
+              nextCursor={threads.nextCursor}
+              onNearEnd={threads.showMore}
+              rowHeight={list.mode === "cards" ? DISMISSED_CARD_ROW_PX : DISMISSED_SHORT_ROW_PX}
+              rows={drawnBands.drawn[0]?.rows ?? []}
+            >
+              {(row) => renderRow(list, drawnBands, ALL_GROUP_KEY, row)}
+            </DismissedWindow>
+          ) : (
+            <ul className="space-y-3">
+              {drawnBands.drawn.flatMap(({ band, rows: visible }, index) =>
+                groupItems({
+                  folded: folded.has(band.key),
+                  group:
+                    list.phonePage && handset && index === 0 && !folded.has(band.key)
+                      ? { ...band, label: undefined }
+                      : band,
+                  held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
+                  onShowMore: showMore,
+                  onToggleFold: (key) => {
+                    if (folded.has(key)) {
+                      const drawnNow = new Set(visible.map((row) => rowId(row)));
+                      unfolding.current = new Set(
+                        band.rows.map((row) => rowId(row)).filter((id) => !drawnNow.has(id))
+                      );
+                    } else {
+                      folding.current = new Set(visible.map((row) => rowId(row)));
+                    }
+                    toggleFold(key);
+                  },
+                  rows: visible.map((row) => renderRow(list, drawnBands, band.key, row)),
+                })
+              )}
+            </ul>
+          )}
+          {doneShowMore}
+        </>
+      )}
     </ListFrame>
   );
 
@@ -3881,9 +3578,22 @@ function InboxBody({
   // reading view is keeping for an unsent answer, and `showing` hands that one back from an
   // empty list too, so it keeps its column there: the reader's text is in it.
   return (
-    <>
-      {headerLineOf(listControls)}
-      {page(<IndependentReadTogether>{list}</IndependentReadTogether>, selectedRow)}
-    </>
+    <ListPane
+      {...listPane}
+      aboveList={aboveList}
+      around={(list, frame) => inboxProviders(frame, rowsLeft(list), selectionStatus)}
+      bar={selectionBar}
+      head={(list) => headerLineOf(list, listControls(list))}
+      list={(list, placed) =>
+        placed.bands === undefined ? (
+          emptyState(list)
+        ) : (
+          <IndependentReadTogether>{listColumn(list, placed.bands)}</IndependentReadTogether>
+        )
+      }
+      notices={notices}
+      pane={readingPane}
+      place={placeBands}
+    />
   );
 }
