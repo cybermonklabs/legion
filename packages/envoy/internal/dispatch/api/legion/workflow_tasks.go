@@ -45,6 +45,10 @@ type workflowAttemptRead struct {
 	Report     *core.RunReportRead `json:"report,omitempty"`
 }
 
+func previousDaemonTaskTake(r *http.Request) bool {
+	return r.UserAgent() == "legion-daemon/50.0.3" && r.Header.Get("Legion-Daemon-Contract") == "481"
+}
+
 func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
@@ -91,7 +95,17 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	if reader.ProvesProjectDaemon(project) {
 		answer.TaskWorkflow.ProjectFailureRoundFacts()
 	}
-	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project))
+	slots := answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project))
+	if reader.ProvesProjectDaemon(project) && previousDaemonTaskTake(r) {
+		for i := range slots {
+			slot := &slots[i]
+			held := answer.TaskWorkflow.Attempt(slot.Attempt)
+			if held != nil && reader.ProvesProjectDaemon(held.TeamProject) && answer.TaskWorkflow.LegacyTaskRetry(slot) != nil {
+				slot.Ready = true
+			}
+		}
+	}
+	answer.TaskWorkflow.Tasks = slots
 	if texttrees.Wanted(r) {
 		trees := texttrees.Built(true)
 		read := IssueWorkflowRead{
@@ -251,12 +265,14 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		}
 		appending = append(appending, event)
 		if returned, ok := answer.(taskReturnGrant); ok {
-			if _, err := tx.Exec(ctx, `insert into workflow_task_take_requests
-				(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt, return_digest, event_id)
-				values ($1, $2, $3, $4, $5, 0, $6, $7, $8)`, key, returned.requestID, returned.Task,
-				returned.TeamRun, writer.CallerProject.Key(), returned.Attempt, returned.digest, event.ID); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
+			if returned.requestID != "" {
+				if _, err := tx.Exec(ctx, `insert into workflow_task_take_requests
+					(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt, return_digest, event_id)
+					values ($1, $2, $3, $4, $5, 0, $6, $7, $8)`, key, returned.requestID, returned.Task,
+					returned.TeamRun, writer.CallerProject.Key(), returned.Attempt, returned.digest, event.ID); err != nil {
+					s.WriteHandlerError(w, r, err)
+					return
+				}
 			}
 			noticeCtx := legionkit.TaskDependencyContext(ctx, writer.CallerProject)
 			notices, err := legionkit.AppendTaskDependentNotices(noticeCtx, tx, s.Deps.Events, key, returned.noticeBasis)
@@ -347,7 +363,20 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, false, err
 		}
-		grant, changed, err := workflow.Take(ctx, tx, task, writer.CallerProject.Key(), input, authority, func() error {
+		var legacyRetry *report.TaskRetry
+		var noticeBasis workflowstore.TaskNoticeBasis
+		if held != nil && writer.ProvesProjectDaemon(held.TeamProject) && previousDaemonTaskTake(r) {
+			legacyRetry = workflow.LegacyTaskRetry(slot)
+			if legacyRetry != nil {
+				noticeBasis = workflow.TaskNoticeBasis()
+			}
+		}
+		grant, changed, err := workflow.Take(ctx, tx, task, writer.CallerProject.Key(), input, authority, legacyRetry, func() error {
+			if legacyRetry != nil {
+				if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, held); err != nil {
+					return err
+				}
+			}
 			if !workflow.Open && held != nil && held.TeamIssue != "" && held.TeamIssue != workflow.Issue {
 				// A closed source can recover a saved outside grant on its executing issue.
 				if latest := held.LatestLaunch(); latest != nil {
@@ -367,6 +396,9 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 				return nil, false, workflowstore.ErrTaskStale
 			}
 			return taskGrantWithNativePlan{grant}, true, nil
+		}
+		if err == nil && changed && legacyRetry != nil {
+			return taskReturnGrant{TaskGrant: grant, noticeBasis: noticeBasis}, true, nil
 		}
 		return grant, changed, err
 	})

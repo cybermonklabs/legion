@@ -147,6 +147,90 @@ func TestGroupedTaskReportsDoNotReturnWorkDuringDaemonOutage(t *testing.T) {
 	}
 }
 
+func TestGroupedTaskReturnSurvivesReplacingThePreviousDaemon(t *testing.T) {
+	t.Parallel()
+	for _, takeBeforeUpgrade := range []bool{false, true} {
+		name := "return_after_upgrade"
+		if takeBeforeUpgrade {
+			name = "take_before_upgrade"
+		}
+		t.Run(name, func(t *testing.T) {
+			setup := prepareGroupedReturn(t)
+			r, client := setup.rig, setup.client
+			head, pull := setup.join.Commit, setup.pull
+			tester := takeAttestationTask(r, client, "t", claim.RoleTester, head, 0, pull)
+			reviewer := takeAttestationTask(r, client, "r", claim.RoleReviewer, head, pull)
+			recordAttestationCheck(r, head, "fail")
+			check := awaitAttestationCheck(r, client, head, "no", "fail")
+			r.d.stop()
+
+			tested, err := tester.send(t, client, report.Facts{Summary: "Test found that A fails.", Commit: head, FailedTasks: []string{"a"}, Body: "{}"})
+			if err != nil || tested.ID == "" {
+				t.Fatalf("record the failed test: %+v (%v)", tested, err)
+			}
+			removeGroupedReportWakes(t, r, setup.provider, tested)
+			reviewed, err := reviewer.send(t, client, report.Facts{Summary: "Review found that A fails.", Commit: head, Verdict: "fail", FailedTasks: []string{"a"}, Body: "{}"})
+			if err != nil || reviewed.ID == "" {
+				t.Fatalf("record the failed review: %+v (%v)", reviewed, err)
+			}
+			view := readTypedPlan(t, client, r.key)
+			requireNoGroupedReturn(t, view, setup.a.Run, "before the previous daemon asks for work")
+			if observed := attestationAttempt(t, view, tester.start.Run); observed.CheckSerial != check.Serial {
+				t.Fatalf("the test settled at serial %d, want %d", observed.CheckSerial, check.Serial)
+			}
+			removeGroupedReportWakes(t, r, setup.provider, reviewed)
+
+			identity := sharedScratchBroker().withDaemonIdentity(nil)
+			transport, err := settledDispatch(t.Context(), r.cfg, func(key string) string {
+				value, _ := envValue(identity, key)
+				return value
+			}, quietLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			previous := dispatch.New(r.cfg.DispatchURL, 481, transport, dispatch.Release("50.0.3"))
+			ready := typedPlanSlot(t, readTypedPlan(t, previous, r.key), "a")
+			if !ready.Ready || ready.Attempt != setup.a.Run || ready.TeamRun == "" {
+				t.Fatalf("the previous daemon could not restart A: %+v", ready)
+			}
+			var expected string
+			if takeBeforeUpgrade {
+				grant, err := previous.TakeTask(t.Context(), r.key, ready.Key, dispatch.TaskTake{
+					TeamRun: ready.TeamRun, RequestID: "c6d4ece0-bdf7-4ea0-bf80-498088b4b399",
+					ReadinessRevision: ready.ReadinessRevision, DependencyInputs: ready.DependencyInputs,
+				})
+				if err != nil || grant.Attempt == "" || grant.Attempt == setup.a.Run {
+					t.Fatalf("the previous daemon's ordinary take gave %+v (%v)", grant, err)
+				}
+				expected = grant.Attempt
+				if replacement := typedPlanSlot(t, readTypedPlan(t, previous, r.key), "a"); replacement.Attempt != expected || !replacement.LaunchReady {
+					t.Fatalf("the previous daemon could not launch its new grant: %+v", replacement)
+				}
+			}
+
+			rebindHeldPorts(t, &r.cfg)
+			r.boot()
+			testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the replacement daemon's boot to recover the returned task", func() bool {
+				view = readTypedPlan(t, client, r.key)
+				slot := typedPlanSlot(t, view, "a")
+				return slot.Attempt != "" && slot.Attempt != setup.a.Run
+			})
+			for _, worker := range r.claims {
+				worker.reconnect()
+			}
+			worker := takeAttestationTask(r, client, "a", claim.RoleImplementer, r.repo.Head(t, "main"), 0)
+			view = readTypedPlan(t, client, r.key)
+			repair := attestationAttempt(t, view, worker.start.Run)
+			if groupedReturnAttempts(view) != 2 || repair.Previous != setup.a.Run || len(repair.Findings) != 2 ||
+				!slices.Contains(repair.Findings, tested.ID) || !slices.Contains(repair.Findings, reviewed.ID) ||
+				expected != "" && repair.ID != expected {
+				t.Fatalf("the upgrade did not keep exactly one return with both reports %s and %s: %+v", tested.ID, reviewed.ID, repair)
+			}
+			requireAttestationResult(t, view, "b", setup.b)
+		})
+	}
+}
+
 func removeGroupedReportWakes(t *testing.T, r *tasksRig, database *pgx.Conn, receipt report.Receipt) {
 	t.Helper()
 	ctx := testwait.Context(t)

@@ -71,7 +71,7 @@ func taskTeamMatches(savedRun, savedProject, run, project string) bool {
 }
 
 // Take grants one team the selected ready slot, or recovers its exact current grant.
-func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project string, take report.TaskTake, authority TaskAuthority, authorizeGrant func() error) (report.TaskGrant, bool, error) {
+func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project string, take report.TaskTake, authority TaskAuthority, legacyRetry *report.TaskRetry, authorizeGrant func() error) (report.TaskGrant, bool, error) {
 	slot, task := w.MatchTask(taskKey)
 	if slot == nil || task == nil || slot.Key != task.TaskKey() {
 		return report.TaskGrant{}, false, ErrTaskMissing
@@ -115,6 +115,16 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 		!taskAuthorityMatches(previous.Authority, authority)) {
 		return report.TaskGrant{}, false, fmt.Errorf("%w: held by team run %s", ErrTaskStale, previous.TeamRun)
 	}
+	if legacyRetry != nil {
+		take.Retry = legacyRetry
+		grant, err := w.RetryTask(ctx, tx, taskKey, project, take, func(*TaskAttempt, PlanTask) error {
+			return authorizeGrant()
+		})
+		if err != nil {
+			return report.TaskGrant{}, false, err
+		}
+		return grant, true, w.recordTaskTake(ctx, tx, project, take, grant)
+	}
 	if !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
@@ -146,9 +156,8 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if err != nil {
 		return report.TaskGrant{}, false, err
 	}
-	if _, err := tx.Exec(ctx, `insert into workflow_task_take_requests
-		(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt)
-		values ($1, $2, $3, $4, $5, $6, $7)`, w.Issue, take.RequestID, slot.Key, take.TeamRun, project, take.ReadinessRevision, id); err != nil {
+	grant := report.TaskGrant{Task: slot.Key, Attempt: id, TeamRun: take.TeamRun}
+	if err := w.recordTaskTake(ctx, tx, project, take, grant); err != nil {
 		return report.TaskGrant{}, false, err
 	}
 	if replacingUnreported {
@@ -159,7 +168,14 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if err := w.replaceReleasedMember(ctx, tx, slot.Key, id, inputs); err != nil {
 		return report.TaskGrant{}, false, err
 	}
-	return report.TaskGrant{Task: slot.Key, Attempt: id, TeamRun: take.TeamRun}, true, w.custodyChanged(ctx, tx, slot)
+	return grant, true, w.custodyChanged(ctx, tx, slot)
+}
+
+func (w *TaskWorkflow) recordTaskTake(ctx context.Context, tx pgx.Tx, project string, take report.TaskTake, grant report.TaskGrant) error {
+	_, err := tx.Exec(ctx, `insert into workflow_task_take_requests
+		(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt)
+		values ($1, $2, $3, $4, $5, $6, $7)`, w.Issue, take.RequestID, grant.Task, take.TeamRun, project, take.ReadinessRevision, grant.Attempt)
+	return err
 }
 
 // RestartTasksForRepository replaces unfinished attempts that use the issue's repository.

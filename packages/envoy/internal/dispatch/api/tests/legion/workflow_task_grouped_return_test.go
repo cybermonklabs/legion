@@ -134,6 +134,81 @@ func TestTwoUnnamedCheckFailuresReturnTheSoleAttestedAttemptOnceInEitherOrder(t 
 	}
 }
 
+func TestThePreviousDaemonCanTakeFailedWorkAfterItsChecksSettle(t *testing.T) {
+	t.Parallel()
+	const head = apitest.TaskWorkflowHead
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer"},
+		map[string]any{"id": "first", "role": "reviewer", "attests": []string{"work"}},
+		map[string]any{"id": "second", "role": "reviewer", "attests": []string{"work"}})
+	work := f.Take(t, "work", f.Team)
+	implementer := f.Worker(t, "session-legacy-return-implementer")
+	f.ReportFor(t, work, f.ConfirmAt(t, work, implementer, head), implementer,
+		report.Facts{Summary: "Published the work", Commit: head, Body: "{}"})
+	first := f.Take(t, "first", f.Team)
+	second := f.Take(t, "second", f.Team)
+	left := f.Worker(t, "session-legacy-return-first")
+	right := f.Worker(t, "session-legacy-return-second")
+	firstBinding := f.ConfirmAt(t, first, left, head)
+	secondBinding := f.ConfirmAt(t, second, right, head)
+	legacy := func(method, path string, caller testserver.TourCaller, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		request := f.RequestFor(t, method, path, caller, body)
+		request.Header.Set("User-Agent", "legion-daemon/50.0.3")
+		request.Header.Set("Legion-Daemon-Contract", "481")
+		return f.Serve(request)
+	}
+	legacySlot := func(caller testserver.TourCaller) workflowstore.TaskSlot {
+		t.Helper()
+		view := apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the previous daemon's workflow",
+			legacy(http.MethodGet, "/workflow", caller, nil), http.StatusOK))
+		return apitest.TaskSlotIn(t, view, "work")
+	}
+	firstFailure := f.ReportReview(t, first, firstBinding, left, "fail")
+	if slot := legacySlot(f.Daemon); slot.Ready || slot.Attempt != work {
+		t.Fatalf("the incomplete round offered a take or changed the held work: %+v", slot)
+	}
+	secondFailure := f.ReportReview(t, second, secondBinding, right, "fail")
+	current := f.Workflow(t)
+	if slot := apitest.TaskSlotIn(t, current, "work"); slot.Ready || slot.Attempt != work || len(current.FailureRounds) != 1 {
+		t.Fatalf("the current workflow did not retain the held attempt and one round for Return: %+v", current)
+	}
+	if slot := legacySlot(testserver.TourPerson("alice")); slot.Ready {
+		t.Fatalf("a person received the previous daemon's take readiness: %+v", slot)
+	}
+	ready := legacySlot(f.Daemon)
+	if !ready.Ready || ready.Attempt != work || ready.ReadinessRevision <= 0 {
+		t.Fatalf("the previous daemon cannot take the failed work after both checks settled: %+v", ready)
+	}
+	plain := apitest.TakeTaskBody(f.Team, uuid.NewString(), ready.ReadinessRevision)
+	apitest.RequireRefused(t, f.Call(t, http.MethodPost, "/tasks/work/take", f.Daemon, plain),
+		http.StatusConflict, "RUN_REPORT_CONFLICT")
+	wrongTeam := apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), ready.ReadinessRevision)
+	apitest.RequireRefused(t, legacy(http.MethodPost, "/tasks/work/take", f.Daemon, wrongTeam),
+		http.StatusConflict, "RUN_REPORT_CONFLICT")
+	body := apitest.TakeTaskBody(f.Team, uuid.NewString(), ready.ReadinessRevision)
+	take := func() report.TaskGrant {
+		t.Helper()
+		return apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "take with the previous daemon's request",
+			legacy(http.MethodPost, "/tasks/work/take", f.Daemon, body), http.StatusOK))
+	}
+	grant := take()
+	after := f.Workflow(t)
+	slot := apitest.TaskSlotIn(t, after, "work")
+	if grant.Attempt == "" || grant.Attempt == work || slot.Attempt != grant.Attempt || grant.TeamRun != f.Team ||
+		!slot.LaunchReady || taskAttemptCount(after, "work") != 2 {
+		t.Fatalf("the previous daemon's take did not select exactly one launchable replacement: grant %+v, slot %+v", grant, slot)
+	}
+	replacement := apitest.TaskAttemptIn(t, after, grant.Attempt)
+	if replacement.Previous != work || len(replacement.Findings) != 2 ||
+		!slices.Contains(replacement.Findings, firstFailure.ID) || !slices.Contains(replacement.Findings, secondFailure.ID) {
+		t.Fatalf("replacement %+v did not keep the failed attempt and both reports", replacement)
+	}
+	if replay := take(); replay != grant || taskAttemptCount(f.Workflow(t), "work") != 2 {
+		t.Fatalf("the same previous daemon take answered %+v, want the one saved grant %+v", replay, grant)
+	}
+}
+
 // T attests A, W attests A and B, R attests B and C, and S attests C. T's failure of A and R's failure
 // of B combine through W into one round, so neither A nor B returns while W or S is still open. After
 // S settles, A and B each return once with the reports that failed them, and unnamed C does not return.

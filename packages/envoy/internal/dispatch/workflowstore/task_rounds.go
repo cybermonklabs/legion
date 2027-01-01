@@ -491,6 +491,33 @@ func (w *TaskWorkflow) returnableAttempt(a *TaskAttempt) bool {
 		(w.Plan.TaskByKey(a.TaskKey) == nil || w.localInputsMatchPlan(a, *task))
 }
 
+// LegacyTaskRetry returns the current evidence for a settled failure that an earlier daemon can take.
+func (w *TaskWorkflow) LegacyTaskRetry(slot *TaskSlot) *report.TaskRetry {
+	source := w.Attempt(slot.Attempt)
+	if slot.Ready || w.heldForNextChange(slot) || !w.returnableAttempt(source) {
+		return nil
+	}
+	_, task := w.MatchTask(slot.Key)
+	if _, ready := w.DependencyInputs(*task); !ready {
+		return nil
+	}
+	for _, round := range w.FailureRounds {
+		if !slices.Contains(round.Failed, source.ID) || !w.roundInputsCurrent(round) {
+			continue
+		}
+		findings := w.roundFindings(round, source.ID)
+		ci := w.currentCIReturns(source)
+		if len(ci) == 0 && (len(findings) == 0 || slices.ContainsFunc(round.Members, func(id string) bool {
+			return !w.roundMemberSettled(round, w.Attempt(id))
+		})) {
+			continue
+		}
+		return &report.TaskRetry{Attempt: source.ID, Receipt: source.Report.ID, Inputs: source.Inputs,
+			Round: &round, Findings: findings, CI: ci}
+	}
+	return nil
+}
+
 func (w *TaskWorkflow) roundInputsCurrent(round TaskFailureRound) bool {
 	for _, id := range round.Inputs {
 		input := w.Attempt(id)
