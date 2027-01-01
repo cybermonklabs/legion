@@ -2,7 +2,7 @@ import { afterEach, expect, jest, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { ProtocolHandler } from "@nats-io/nats-core/internal";
 import { rightsTo } from "../../test/native/hub-bench";
-import { pathToken } from "../../test/native/path-token";
+import { NATIVE_CAPABLE, pathToken } from "../../test/native/path-token";
 import { endsBeforeConnect, fakeConnection, VIOLATION } from "../__tests__/nats-keeper-stand-ins";
 import {
   type BrokerNatsCredential,
@@ -10,22 +10,7 @@ import {
   keepNatsCredential,
   type NatsToken,
 } from "../nats-credential";
-import {
-  createTransportPath,
-  type NativePathCapabilities,
-  type PathNotice,
-  type TransportFactoryInput,
-} from "./transport-path";
-
-const capabilities: NativePathCapabilities = {
-  host: "claude",
-  durableRecords: true,
-  confirmsDurableWrites: true,
-  removalRequestsAndReports: true,
-  library: { roleMail: true, sessionMailR7ToR11: true },
-  listenerSocket: false,
-  codexTakeBackApproved: false,
-};
+import { createTransportPath, type PathNotice, type TransportFactoryInput } from "./transport-path";
 
 function snapshot(number: number, path: string, renewsAt = Date.now() + 3_600_000): NatsToken {
   return { ...pathToken(`token-${number}`, path), session: "ses_current", renewsAt };
@@ -47,7 +32,7 @@ test("a live native renewal with no path cannot trigger the credential keeper's 
   const fake = fakeConnection(() => {});
   const controller = createTransportPath({
     context: {},
-    capabilities,
+    capabilities: NATIVE_CAPABLE,
     firstConnectionStands: false,
     deliveryModes: { kind: "known", takes: ["aside"] },
     broker: {
@@ -111,7 +96,7 @@ test("a native outage in which the broker answers no redial is left to the libra
   const errors: unknown[] = [];
   const controller = createTransportPath({
     context: {},
-    capabilities,
+    capabilities: NATIVE_CAPABLE,
     firstConnectionStands: false,
     deliveryModes: { kind: "known", takes: ["aside"] },
     broker: {
@@ -171,7 +156,7 @@ test("a path change aborts an open token trade before waiting for the connection
   const paths: string[] = [];
   const controller = createTransportPath({
     context: {},
-    capabilities,
+    capabilities: NATIVE_CAPABLE,
     firstConnectionStands: false,
     deliveryModes: { kind: "known", takes: [] },
     broker: {
@@ -229,7 +214,7 @@ test("a start that fails ends the token trade that it left open", async () => {
   const failure = new Error("no library");
   const controller = createTransportPath({
     context: {},
-    capabilities,
+    capabilities: NATIVE_CAPABLE,
     firstConnectionStands: false,
     deliveryModes: { kind: "known", takes: [] },
     broker: {
@@ -293,7 +278,7 @@ async function nativeHost(...answers: readonly NatsToken[]) {
   const connection = { close: async () => {}, sendFrame: () => true, onOrder: () => {} };
   const controller = createTransportPath({
     context: {},
-    capabilities,
+    capabilities: NATIVE_CAPABLE,
     firstConnectionStands: false,
     deliveryModes: { kind: "known", takes: [] },
     broker: {
@@ -476,13 +461,29 @@ test("once the admitted token stands again, the next renewal brings the answer w
   await host.controller.close();
 });
 
-test("an admitted token is shown again by the next native connection, after an answer with no path closed the one it stood on", async () => {
+test("a second drop before the renewal asks again, although the admitted token stood in for the last answer", async () => {
+  const host = await nativeHost(snapshot(1, "native"), ofAnotherList(2), snapshot(3, "legacy"));
+  host.drops();
+  expect(endsBeforeConnect(() => host.show(host.first))).toBe(true);
+  await turn();
+  expect(host.show(host.first)).toBe(true);
+  host.first?.admitted();
+  host.stands();
+  host.drops();
+  expect(endsBeforeConnect(() => host.show(host.first))).toBe(true);
+  await turn();
+  expect(host.shown).toEqual(["token-1", "token-1"]);
+  expect(host.paths).toEqual(["native", "relay"]);
+  await host.controller.close();
+});
+
+async function secondNativeConnection(...answers: readonly NatsToken[]) {
   jest.useFakeTimers();
   const unread = snapshot(2, "");
   const host = await nativeHost(
     snapshot(1, "native"),
     { ...unread, token: { ...unread.token, pathProblem: "try_again" } },
-    ofAnotherList(3)
+    ...answers
   );
   host.drops();
   expect(endsBeforeConnect(() => host.show(host.first))).toBe(true);
@@ -491,8 +492,31 @@ test("an admitted token is shown again by the next native connection, after an a
   jest.advanceTimersByTime(30_000);
   await turn();
   expect(host.paths).toEqual(["native", "native"]);
-  expect(host.shown).toEqual(["token-1", "token-1"]);
   expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
+  return host;
+}
+
+test("an admitted token is shown again by the next native connection, after an answer with no path closed the one it stood on", async () => {
+  const host = await secondNativeConnection(ofAnotherList(3));
+  expect(host.shown).toEqual(["token-1", "token-1"]);
+  await host.controller.close();
+});
+
+test("a sign-in of a closed connection that ends late does not take the place of the newer token", async () => {
+  const host = await secondNativeConnection(snapshot(3, "native"), ofAnotherList(4));
+  host.first?.admitted();
+  host.drops();
+  await host.signIn();
+  expect(host.shown).toEqual(["token-1", "token-3", "token-3"]);
+  await host.controller.close();
+});
+
+test("a refusal that reaches a closed connection late takes no token from the one that stands", async () => {
+  const host = await secondNativeConnection(ofAnotherList(3), ofAnotherList(4));
+  host.first?.refused(ProtocolHandler.toError(VIOLATION));
+  host.drops();
+  await host.signIn();
+  expect(host.shown).toEqual(["token-1", "token-1", "token-1"]);
   await host.controller.close();
 });
 

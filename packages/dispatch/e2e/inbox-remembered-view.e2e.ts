@@ -399,7 +399,7 @@ test("Clear filters preserves the group and sort displayed by a shared Inbox lin
 });
 
 // SLOW(>=2s): below the split no row is picked, so only the filter keeps the shared address.
-test("removing a shared Inbox link's last chip does not bring the saved view back", async ({
+test("clearing a shared Inbox link's only narrowing does not bring the saved view back", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -433,9 +433,9 @@ test("removing a shared Inbox link's last chip does not bring the saved view bac
       await page.goto(link);
       await expect(inboxRow(page, mine.id)).toHaveAttribute("data-inbox-group", "P0");
       const panel = await openFilterFields(page);
-      const chip = panel.getByRole("button", { name: /^Remove .* filter$/ });
-      await chip.click();
-      await expect(chip).toHaveCount(0);
+      const clear = panel.getByRole("button", { exact: true, name: "Clear filters" });
+      await clear.click();
+      await expect(clear).toHaveCount(0);
       await page.keyboard.press("Escape");
       await expect(panel).toHaveCount(0);
       await hidePhoneOptions(page);
