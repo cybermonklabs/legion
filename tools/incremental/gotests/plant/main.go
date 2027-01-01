@@ -173,7 +173,7 @@ func run() error {
 	b.users = b.usersOf()
 	var picked []change
 	if chosen != "" {
-		if picked, err = picks(b.was, chosen, b.pkg); err != nil {
+		if picked, err = picks(b.was, b.trees[0], chosen, b.pkg); err != nil {
 			return err
 		}
 		for i := range picked {

@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -31,6 +32,7 @@ const (
 	unmethods = "a type without one of its methods"
 	plain     = "another first value of a variable that runs no code"
 	quiet     = "another first value of a variable whose first value does nothing else"
+	emptied   = "no first value any more for a variable whose first value does nothing else"
 	loud      = "another first value of a variable that counts for all"
 
 	effect  = "a first value that now has a side effect"
@@ -69,7 +71,7 @@ type pick struct {
 	For string `json:"for"`
 	// How is text, where Old in the first value of the variable Decl, or in the init function Decl, becomes New. Or it is init,
 	// blank or effect, where new code takes the value of the variable Decl away: an init function, a variable without a name, or
-	// the first value of another variable.
+	// the first value of another variable. Or it is edit, where Edits are made and Kind says what they are.
 	How  string `json:"how"`
 	Decl string `json:"decl"`
 	Old  string `json:"old"`
@@ -77,10 +79,42 @@ type pick struct {
 	// Reads is the variable that the tests read, where Decl is an init function.
 	Reads string `json:"reads"`
 	Why   string `json:"why"`
+	Kind  string `json:"kind"`
+	Edits []edit `json:"edits"`
+}
+
+// edit makes Old, which the file holds once, into New. File is a path from the top of a checkout that the program is told of.
+type edit struct {
+	File string `json:"file"`
+	Old  string `json:"old"`
+	New  string `json:"new"`
+}
+
+func (p pick) edit(root string) (change, error) {
+	c := change{kind: "picked: " + p.Kind, decl: p.Decl, more: map[string]string{}}
+	for _, e := range p.Edits {
+		c.file = filepath.Join(root, e.File)
+		text, held := c.more[c.file]
+		if !held {
+			data, err := os.ReadFile(c.file)
+			if err != nil {
+				return change{}, err
+			}
+			text = string(data)
+		}
+		if e.Old == "" || e.Old == e.New || strings.Count(text, e.Old) != 1 {
+			return change{}, fmt.Errorf("%s holds %q %d times, and it has to become something else at one place", e.File, e.Old, strings.Count(text, e.Old))
+		}
+		c.more[c.file] = strings.Replace(text, e.Old, e.New, 1)
+	}
+	if c.file == "" || p.Kind == "" {
+		return change{}, fmt.Errorf("the change of %s has no edit, or nobody says of what kind it is", p.Decl)
+	}
+	return c, nil
 }
 
 // picks reads the chosen changes for the package under test, one in a line.
-func picks(b *analysis.Binary, name, pkg string) ([]change, error) {
+func picks(b *analysis.Binary, root, name, pkg string) ([]change, error) {
 	data, err := os.ReadFile(name)
 	if err != nil {
 		return nil, err
@@ -101,7 +135,12 @@ func picks(b *analysis.Binary, name, pkg string) ([]change, error) {
 		if p.Why == "" {
 			return nil, fmt.Errorf("%s: no reason is given", line)
 		}
-		c, err := p.change(b, uses)
+		var c change
+		if p.How == "edit" {
+			c, err = p.edit(root)
+		} else {
+			c, err = p.change(b, uses)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -204,11 +243,23 @@ func (c change) write() (restore func() error, err error) {
 	if err != nil {
 		return nil, err
 	}
-	restore = func() error {
-		for name := range c.more {
-			_ = os.Remove(name)
+	held := map[string][]byte{c.file: before}
+	for name := range c.more {
+		if data, err := os.ReadFile(name); err == nil {
+			held[name] = data
 		}
-		return os.WriteFile(c.file, before, 0o644)
+	}
+	restore = func() error {
+		var errs []error
+		for name := range c.more {
+			if _, was := held[name]; !was {
+				_ = os.Remove(name)
+			}
+		}
+		for name, data := range held {
+			errs = append(errs, os.WriteFile(name, data, 0o644))
+		}
+		return errors.Join(errs...)
 	}
 	after := string(before[:c.at]) + c.text + string(before[c.until:])
 	if c.add != "" {
@@ -372,6 +423,24 @@ func (f finder) typ(s *ast.TypeSpec) []change {
 	return out
 }
 
+// without says what takes a first value away and leaves its type: an error becomes none, and a table, a slice or a struct an empty one.
+func without(v ast.Expr) (at, until token.Pos, text string, ok bool) {
+	v = ast.Unparen(v)
+	if u, isAddress := v.(*ast.UnaryExpr); isAddress && u.Op == token.AND {
+		v = ast.Unparen(u.X)
+	}
+	switch v := v.(type) {
+	case *ast.CompositeLit:
+		return v.Lbrace + 1, v.Rbrace, "", len(v.Elts) > 0
+	case *ast.CallExpr:
+		if s, isName := v.Fun.(*ast.SelectorExpr); isName && s.Sel.Name == "New" {
+			of, isPackage := s.X.(*ast.Ident)
+			return v.Pos(), v.End(), "error(nil)", isPackage && of.Name == "errors"
+		}
+	}
+	return 0, 0, "", false
+}
+
 func (f finder) values(tok token.Token, s *ast.ValueSpec) []change {
 	var out []change
 	for i, v := range s.Values {
@@ -389,6 +458,9 @@ func (f finder) values(tok token.Token, s *ast.ValueSpec) []change {
 			default:
 				kind = plain
 			}
+		}
+		if at, until, text, ok := without(v); ok && kind == quiet {
+			out = append(out, change{kind: emptied, decl: id, file: f.file, at: f.offset(at), until: f.offset(until), text: text})
 		}
 		var lit *ast.BasicLit
 		ast.Inspect(v, func(n ast.Node) bool {
