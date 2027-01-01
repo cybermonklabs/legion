@@ -25,7 +25,7 @@ var _ = apiasks.DeclarePicturePlanner(func(s *core.Server, ctx context.Context, 
 
 // planAskPictures gives each image upload on owner, in order, the picture its upload would store:
 // the address that the upload would get once the uploads before it are stored (as
-// FileUploadDestination assigns it, and NextArtifactSlug against every stored reference key),
+// fileUploadDestination assigns it, and NextArtifactSlug against every stored reference key),
 // captioned by its file name. An upload that the upload route would refuse is refused where that
 // route refuses it, with the code of the refusal's case (plannedUploadRefusal).
 func (s *Server) planAskPictures(ctx context.Context, q core.Queryer, owner core.Owner, uploads []askroutes.AskPictureUpload) ([]askroutes.AskPictureInput, error) {
@@ -86,7 +86,7 @@ func (s *Server) planEachAskPicture(ctx context.Context, q core.Queryer, owner c
 		if kind != "image" {
 			return nil, core.InputErrorf("uploads", apicode.InvalidInput, "%q must upload as a PNG, JPEG, GIF or WebP image", upload.Name)
 		}
-		destination, err := s.FileUploadDestination(ctx, q, target, input, kind, planned)
+		destination, err := s.fileUploadDestination(ctx, q, target, input, kind, planned)
 		if err != nil {
 			return nil, err
 		}
