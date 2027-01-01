@@ -132,7 +132,7 @@ func TestClaimedDefaultPlanRelaysTheProvenArchitectSession(t *testing.T) {
 		t.Fatalf("an unchecked default reached Dispatch before plan custody: %+v", got)
 	default:
 	}
-	const reason = "projects.LEGION.default_steps: task implementer has no testing or review task that attests it. Add a tester or reviewer step after it."
+	const reason = "projects.LEGION.default_steps: no task checks implementer. Add a task whose attests names implementer."
 	if notices := writtenNotices(t, st.Pool(), issue, "plan-not-taken"); len(notices) != 1 || notices[0].Reason != reason {
 		t.Fatalf("notices for the unchecked default = %+v, want one notice with %q", notices, reason)
 	}

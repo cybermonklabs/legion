@@ -143,7 +143,7 @@ func TestDefaultStepsRequireAttestation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := writeConfigFile(t, defaultStepsFile(tc.value))
-			const want = "projects.ACME.default_steps: task implementer has no testing or review task that attests it. Add a tester or reviewer step after it."
+			const want = "projects.ACME.default_steps: no task checks implementer. Add a task whose attests names implementer."
 			cfg, err := Load(path, noEnv)
 			if err != nil {
 				t.Fatalf("runtime load: %v", err)

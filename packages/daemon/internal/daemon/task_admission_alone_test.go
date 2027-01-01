@@ -109,7 +109,7 @@ func TestTheNativeSchedulerUsesDispatchReadinessForEachImplementation(t *testing
 	}
 }
 
-func TestNativeSchedulerOnlyContinuesTakenLegacyProduction(t *testing.T) {
+func TestNativeSchedulerOnlyContinuesLaunchedLegacyProduction(t *testing.T) {
 	t.Parallel()
 	const team = "our-team"
 	const untaken = "generated/production/1/default/untaken"
@@ -126,7 +126,8 @@ func TestNativeSchedulerOnlyContinuesTakenLegacyProduction(t *testing.T) {
 			{ID: "test-main", Key: "default/test-main", Ready: true},
 			{ID: retro, Key: retro, Role: "retro", Attempt: "retro", TeamRun: team, LaunchReady: true},
 		},
-		Attempts: []dispatch.WorkflowAttempt{{ID: "taken", TaskKey: taken, TeamRun: team, Current: true}},
+		Attempts: []dispatch.WorkflowAttempt{{ID: "taken", TaskKey: taken, TeamRun: team, Current: true,
+			Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: "held-worker"}}}},
 	}
 	want := []taskgraph.Action{
 		{Kind: taskgraph.Launch, Task: taken, Attempt: "taken"},
@@ -148,5 +149,42 @@ func TestNativeSchedulerOnlyContinuesTakenLegacyProduction(t *testing.T) {
 	}
 	if got := taskgraph.Decide(facts); !slices.Equal(got, want) {
 		t.Fatalf("native task actions after close = %+v, want %+v", got, want)
+	}
+}
+
+func TestUpgradeDoesNotFirstLaunchAnUnstartedLegacyProductionAttempt(t *testing.T) {
+	t.Parallel()
+	const team = "held-team"
+	const generated = "generated/production/1/default/delivered"
+	const taken = "taken-before-upgrade"
+	snapshot := dispatch.WorkflowSnapshot{
+		Issue: "LEGION-208", Project: "LEGION", Open: true, Labeled: true, Status: "in_progress",
+		Plan: &dispatch.WorkflowPlan{ID: "selected"},
+		Tasks: []dispatch.WorkflowTaskSlot{
+			{ID: generated, Key: generated, Role: "tester", Attempt: taken, TeamRun: team, LaunchReady: true},
+		},
+		Attempts: []dispatch.WorkflowAttempt{
+			{ID: taken, TaskKey: generated, TeamRun: team, Current: true,
+				Definition: dispatch.WorkflowTask{ID: generated, Role: "tester", Type: "production"}},
+		},
+	}
+	local := taskIssueFacts{admitted: true, generation: 1}
+	facts, _, _ := taskGraphInputs(snapshot, local, team, time.Time{})
+	if got := taskgraph.Decide(facts); len(got) != 0 {
+		t.Fatalf("the upgraded daemon scheduled work for the unstarted automatic tester: %+v", got)
+	}
+
+	local.stoppedBy = snapshot.Issue
+	facts, _, _ = taskGraphInputs(snapshot, local, team, time.Time{})
+	want := []taskgraph.Action{{Kind: taskgraph.Release, Task: generated, Attempt: taken}}
+	if got := taskgraph.Decide(facts); !slices.Equal(got, want) {
+		t.Fatalf("stopping the issue schedules %+v, want %+v", got, want)
+	}
+
+	if slots := taskSlots(snapshot); len(slots) != 1 || slots[0].Attempt != taken || slots[0].Ready || slots[0].LaunchReady {
+		t.Fatalf("the shared roster must keep custody without making the task ready: %+v", slots)
+	}
+	if !snapshot.Tasks[0].LaunchReady {
+		t.Fatal("the shared roster changed the original Dispatch snapshot")
 	}
 }

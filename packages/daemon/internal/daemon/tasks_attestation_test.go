@@ -855,7 +855,7 @@ func TestUncheckedDefaultUpgradeKeepsRunningWorkAndRecoversAfterConfigChange(t *
 	r.person(http.MethodPatch, "/api/v1/issues/"+fresh.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
 	awaitDispatchStatus(t, board.base, fresh.Key, "in_progress")
 	r.workerOf(fresh.Key, claim.RoleArchitect)
-	wantReason := "projects." + r.cfg.Project + ".default_steps: task implementer has no testing or review task that attests it. Add a tester or reviewer step after it."
+	wantReason := "projects." + r.cfg.Project + ".default_steps: no task checks implementer. Add a task whose attests names implementer."
 	notices := func() []record.Notice { return writtenNotices(t, pool, fresh.Key, "plan-not-taken") }
 	testwait.Eventually(t, "the refusal of the new issue's unchecked default", func() bool { return len(notices()) != 0 })
 	requireOneNotice := func() {

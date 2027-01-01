@@ -178,23 +178,24 @@ func TestArchitectPlanAttestsEachUnfinishedLocalProducer(t *testing.T) {
 		wantRefusal bool
 	}{
 		{name: "lone implementer", producer: work, wantRefusal: true},
+		{name: "only a self check", producer: PlanTask{ID: "work", Role: "implementer", Attests: []string{"work"}}, wantRefusal: true},
 		{name: "lone joiner", producer: join, wantRefusal: true},
 		{name: "testing attests", producer: work, check: PlanTask{ID: "check", Role: "tester", Attests: []string{"work"}}},
 		{name: "review attests", producer: join, check: PlanTask{ID: "check", Role: "reviewer", Attests: []string{"work"}}},
 		{name: "custom review", producer: work, check: PlanTask{ID: "check", Role: "audit", Type: "review", Attests: []string{"work"}}},
 		{name: "repository checker", producer: work, check: PlanTask{ID: "check", Role: "audit", Attests: []string{"work"}}},
 		{name: "repository role without a declared kind", producer: PlanTask{ID: "work", Role: "builder"}},
-		{name: "declared implementation", producer: work, check: PlanTask{ID: "check", Role: "audit", Type: "implementation", Attests: []string{"work"}}, wantRefusal: true},
-		{name: "declared joining", producer: work, check: PlanTask{ID: "check", Role: "audit", Type: "joining", Attests: []string{"work"}}, wantRefusal: true},
-		{name: "implementer named as checker", producer: work, check: PlanTask{ID: "check", Role: "implementer", Attests: []string{"work"}}, wantRefusal: true},
-		{name: "joiner named as checker", producer: work, check: PlanTask{ID: "check", Role: "joiner", Attests: []string{"work"}}, wantRefusal: true},
+		{name: "declared implementation", producer: work, check: PlanTask{ID: "check", Role: "audit", Type: "implementation", Attests: []string{"work"}}},
+		{name: "declared joining", producer: work, check: PlanTask{ID: "check", Role: "audit", Type: "joining", Attests: []string{"work"}}},
+		{name: "implementer named as checker", producer: work, check: PlanTask{ID: "check", Role: "implementer", Attests: []string{"work"}}},
+		{name: "joiner named as checker", producer: work, check: PlanTask{ID: "check", Role: "joiner", Attests: []string{"work"}}},
 		{name: "only a need", producer: work, check: PlanTask{ID: "check", Role: "tester", Needs: new([]string{"work"})}, wantRefusal: true},
-		{name: "acceptance", producer: work, check: PlanTask{ID: "check", Role: RoleAcceptance, Attests: []string{"work"}}, wantRefusal: true},
-		{name: "planning", producer: work, check: PlanTask{ID: "check", Role: "planner", Attests: []string{"work"}}, wantRefusal: true},
-		{name: "architect", producer: work, check: PlanTask{ID: "check", Role: "architect", Attests: []string{"work"}}, wantRefusal: true},
-		{name: "merger", producer: work, check: PlanTask{ID: "check", Role: "merger", Attests: []string{"work"}}, wantRefusal: true},
-		{name: "retro", producer: work, check: PlanTask{ID: "check", Role: "retro", Attests: []string{"work"}}, wantRefusal: true},
-		{name: "child checker", producer: work, check: PlanTask{ID: "check", Role: "tester", ChildIssue: "LEG-2", Attests: []string{"work"}}, wantRefusal: true},
+		{name: "acceptance", producer: work, check: PlanTask{ID: "check", Role: RoleAcceptance, Attests: []string{"work"}}},
+		{name: "planning", producer: work, check: PlanTask{ID: "check", Role: "planner", Attests: []string{"work"}}},
+		{name: "architect", producer: work, check: PlanTask{ID: "check", Role: "architect", Attests: []string{"work"}}},
+		{name: "merger", producer: work, check: PlanTask{ID: "check", Role: "merger", Attests: []string{"work"}}},
+		{name: "retro", producer: work, check: PlanTask{ID: "check", Role: "retro", Attests: []string{"work"}}},
+		{name: "child checker", producer: work, check: PlanTask{ID: "check", Role: "tester", ChildIssue: "LEG-2", Attests: []string{"work"}}},
 		{name: "another task", producer: work, check: PlanTask{ID: "check", Role: "reviewer", Attests: []string{"other"}}, wantRefusal: true},
 		{name: "architect only", group: "owner-alone", producer: work},
 		{name: "delegated", producer: child},
@@ -203,14 +204,14 @@ func TestArchitectPlanAttestsEachUnfinishedLocalProducer(t *testing.T) {
 			selected := &Plan{Group: tc.group, Tasks: []PlanTask{tc.producer}}
 			if tc.check.ID != "" {
 				selected.Tasks = append(selected.Tasks, tc.check)
+				if tc.check.ProducesWork() {
+					selected.Tasks = append(selected.Tasks, PlanTask{ID: "check-the-checker", Role: "reviewer", Attests: []string{"check"}})
+				}
 			}
 			err := ValidateArchitectPlanAttestations(nil, selected, nil, nil)
 			if tc.wantRefusal {
-				if !errors.Is(err, ErrPlanInput) || !strings.Contains(err.Error(), "task work has no independent attester") {
+				if !errors.Is(err, ErrPlanInput) || !strings.Contains(err.Error(), "no task checks work. Add a task whose attests names work.") {
 					t.Fatalf("selection returned %v, want refusal naming work", err)
-				}
-				if tc.check.ProducesWork() && !strings.Contains(err.Error(), "task check has no independent attester") {
-					t.Fatalf("selection returned %v, want refusal also naming check", err)
 				}
 			} else if err != nil {
 				t.Fatal(err)

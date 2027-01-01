@@ -368,13 +368,13 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
 			continue
 		}
 		reasons = append(reasons, fmt.Sprintf(
-			"task %s has no independent attester. Add a testing or review task whose attests names %s.", task.ID, task.ID))
+			"no task checks %s. Add a task whose attests names %s.", task.ID, task.ID))
 	}
 	if len(reasons) == 0 {
 		return nil
 	}
 	if omitted != 0 {
-		reasons = append(reasons, fmt.Sprintf("This answer names the first 20 tasks without attesters. It omits %d.", omitted))
+		reasons = append(reasons, fmt.Sprintf("This answer names the first 20 tasks without a check. It omits %d.", omitted))
 	}
 	return refusal(ErrPlanInput, "%s", strings.Join(reasons, " "))
 }
@@ -382,8 +382,8 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
 func planAttestations(plan *Plan) map[string]bool {
 	attested := make(map[string]bool)
 	for _, checker := range plan.Tasks {
-		if planAttester(checker) {
-			for _, id := range checker.Attests {
+		for _, id := range checker.Attests {
+			if id != checker.ID {
 				attested[id] = true
 			}
 		}
@@ -391,26 +391,10 @@ func planAttestations(plan *Plan) map[string]bool {
 	return attested
 }
 
-func planAttester(task PlanTask) bool {
-	if task.ChildIssue != "" || task.ProducesWork() {
-		return false
-	}
-	switch task.Role {
-	case RoleAcceptance, "architect", "planner", generatedMerger, generatedRetro:
-		return false
-	}
-	switch task.Type {
-	case "design", "planning", "production":
-		return false
-	}
-	// Dispatch may not know the kind of a repository role until launch.
-	return true
-}
-
 func (w *TaskWorkflow) cancelsRunningAttester(task string, cancellations map[string]string) bool {
 	for id := range cancellations {
 		checker := w.PlanTask(id)
-		if checker == nil || !planAttester(*checker) || !slices.Contains(checker.Attests, task) {
+		if checker == nil || checker.ID == task || !slices.Contains(checker.Attests, task) {
 			continue
 		}
 		slot := w.Slot(checker.TaskKey())
