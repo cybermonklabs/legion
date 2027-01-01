@@ -411,7 +411,8 @@ func raceBefore(t *testing.T, fake *fakeBuckets, store *codegraphbases.Store, bu
 // its record: when that bucket refuses the create, Record fails and writes nothing to the other
 // bucket. When only the other bucket refuses, the first bucket's record holds. Record fails when
 // neither bucket creates or returns a record, when the two buckets already hold different
-// commits, and when it is given one bucket and not the pair.
+// commits, where it returns the first bucket's record with the integrity error, and when it is
+// given one bucket and not the pair.
 func TestRecordNeedsOneBucketAndOneCommit(t *testing.T) {
 	t.Parallel()
 	first := attemptTarget(firstCommit, "cgb-full-1", "00000000-0000-4000-8000-000000000001")
@@ -464,8 +465,8 @@ func TestRecordNeedsOneBucketAndOneCommit(t *testing.T) {
 		fake.put(t, targetBuckets[regions[0]], first)
 		fake.put(t, targetBuckets[regions[1]], second)
 		got, err := Record(t.Context(), store, targetBuckets, targetRepo, targetEngine, attemptTarget(strings.Repeat("3", 40), "cgb-full-3", "00000000-0000-4000-8000-000000000003"))
-		if err == nil || !errors.Is(err, codegraphbases.ErrObjectIntegrity) {
-			t.Fatalf("Record = %+v, %v; want an integrity error", got, err)
+		if err == nil || !errors.Is(err, codegraphbases.ErrObjectIntegrity) || got.Commit != first.Commit {
+			t.Fatalf("Record = %+v, %v; want an integrity error with the first region's commit %s", got, err, first.Commit)
 		}
 	})
 }
@@ -555,7 +556,10 @@ func TestRecordLeavesOneTargetAcrossBucketOutages(t *testing.T) {
 
 // Review finding 3: after a create lost with HTTP 412, Record reads the record that holds. A
 // record that does not decode, in either bucket, is an integrity error, and a read-back that
-// fails is an error: Record returns no commit it did not see recorded.
+// fails is an error. Record returns no commit it did not see recorded: a lost create in the first
+// region's bucket returns no commit, and a lost create in the other bucket returns the record
+// that holds in the first region's bucket with the error (ruling 213 re-review), so the caller
+// can name the run's target.
 func TestRecordRefusesARecordItCannotReadAfterALostCreate(t *testing.T) {
 	t.Parallel()
 	first := attemptTarget(firstCommit, "cgb-full-1", "00000000-0000-4000-8000-000000000001")
@@ -571,6 +575,10 @@ func TestRecordRefusesARecordItCannotReadAfterALostCreate(t *testing.T) {
 		{name: "malformed record in the first region", region: regions[0], body: `{"extra":"a record that does not decode"}`, integrity: true},
 		{name: "unreadable record in the second region", region: regions[1]},
 	} {
+		held := Target{}
+		if tc.region != regions[0] {
+			held = first
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			fake, store := newFakeBuckets(t)
@@ -595,8 +603,8 @@ func TestRecordRefusesARecordItCannotReadAfterALostCreate(t *testing.T) {
 			if conflicts != 1 {
 				t.Fatalf("control: %s refused %d creates with HTTP 412, want 1", tc.region, conflicts)
 			}
-			if err == nil || got != (Target{}) {
-				t.Fatalf("Record after the %s create was lost = %+v, %v; want an error and no commit", tc.region, got, err)
+			if err == nil || got != held {
+				t.Fatalf("Record after the %s create was lost = %+v, %v; want an error and the first region's record %+v", tc.region, got, err, held)
 			}
 			if tc.integrity && !errors.Is(err, codegraphbases.ErrObjectIntegrity) {
 				t.Fatalf("Record after the %s create was lost to a record that does not decode = %v; want ErrObjectIntegrity", tc.region, err)
