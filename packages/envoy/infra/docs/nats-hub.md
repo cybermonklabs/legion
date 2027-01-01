@@ -1912,6 +1912,17 @@ user once, one after another, since a render that adds a deny changes the annota
 It replaces the VM of a `gcp:NatsHub` that has such a user once, with the outage above. A later
 change of `protectedConsumers` does the same.
 
+The release that protects the session watch's durable, `theorem-session-watch-wake` (`natsgrant.SessionWatchDurable`),
+adds a deny of its calls to each such user whose allow reaches them: a listener user's create, pull, acknowledgement, delete, pause and reset of it,
+and a daemon user's create, pull and acknowledgement.
+It changes no allow.
+Its upgrade restarts or replaces a hub that has such a user once, as above.
+A hand-written `permissions` user gets no deny from it, as it gets none for the other protected consumers:
+give one whose allow reaches the durable's calls, such as one that publishes `>`, an explicit deny of each.
+Also deny it the stream's bare create, `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS`, which names the consumer only in its body, so no name deny refuses it:
+through it such a user can replace the durable's configuration.
+A user that needs the bare create keeps that reach.
+
 ### The stream barriers' release
 
 The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit either stream barrier or either flow-control form of `envoy_context_records` without an explicit deny of each ([The hub's users](#the-hubs-users)).
@@ -2539,6 +2550,7 @@ Deny those calls in the user's own publish rules, or for every static user in `s
 `$JS.API.CONSUMER.>` and `$JS.ACK.>` deny every call on a reader, for a user that reads through no consumer.
 A user of a set that the component builds carries the denies of the readers where the hub sets `protectedConsumers`.
 A hub with no step asks for no such deny.
+`native` is a third step, for servers that start with it ([The layout of new servers](#the-layout-of-new-servers)); what the rest of this section says of a step is about the other two.
 
 Every store sits in `JETSTREAM` at the first hold, and the containment cut moves each into its store account; `envoy_merge_state` and `envoy_private_projects` move into `CISTATE` beside `envoy_ci_state`, and `envoy_consumer_repairs`, the claims of a session consumer's repair, into `STORE` beside `envoy_session_consumers`, where `CLIENTS` imports its key writes and calls but no create of its stream.
 From `CISTATE`, `CLIENTS` imports the private-projects bucket's key writes, which Dispatch makes, the `STREAM.INFO` and `STREAM.MSG.GET` calls of each listing of it, and the create and delete of the consumer that a listing makes where the stream's leader cannot read a key.
@@ -2614,6 +2626,7 @@ Each store account that holds a stream an edge listener creates consumers on exp
 `LEGACY` and `ROLECLAIMS` export no default-root prefix: their buckets' only watchers are the listeners and edge listeners, which at the cut watch under their own prefixes.
 So a consumer of `ENVOY_NOTIFICATIONS` that delivers to `_INBOX.notifications.<nuid>` reaches its client, and one that delivers to `_INBOX.<nuid>` reaches none: the server keeps its messages pending.
 A request's reply comes back through its service import's response under either prefix.
+theorem-session's watch needs no export either: it pulls its wake durable and looks up the private projects bucket by requests alone, and each answer comes back through the service import's response.
 The flow-control replies of a push consumer cross only beside its stream's create: `CLIENTS` imports `$JS.FC.<stream>.>` for each stream whose consumers it may create, and for no other.
 At each step the account that holds `ENVOY_CI_COPIES` also exports the stream's create and delete advisories, `$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES` and `$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES`, to `CLIENTS`, which the webhook listener host watches (`natsgrant.CICopyAdvisories`).
 
@@ -2627,6 +2640,64 @@ At the containment step the verifier judges `natslayout/reviewed`'s cut writer s
 From the first step on, each change of the file rolls the pods ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
 `envoy-infra step-read` runs first in each step's apply (`envoy-infra barrier-read` and `step-read`).
 A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture runs on a VM hub.
+
+#### The layout of new servers
+
+`accountLayout: native` is for a hub of its own, with new servers that hold the mail of sessions and roles, the role stores, fan-out's state, and the session records.
+The notification stream and the listeners stay on the servers with one of the other layouts.
+Never set it on a hub that has stores: nats-server keeps a stream under the name of its account, so a store in another account would not be found.
+
+Everybody connects through the auth service, whose user is the one user of the file, in nats-server's global account.
+The render refuses each other user, a right of that user beyond the auth service's own, and `accountLayoutEdgeMachines`.
+The component refuses `listener`, `tailnet` and `bucketProvisioning` here as at each step: the programs that they start have no place on these servers.
+The servers carry the tag `envoy-layout-native`, and an auth service whose release does not carry that layout refuses each sign-in there with `layout_unknown`.
+
+Four accounts have stores, and no program stands in them:
+
+| Account | Stores |
+| --- | --- |
+| `MAILBOXES` | `ENVOY_MAILBOXES`, `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` |
+| `ROLELEASES` | `KV_envoy_role_leases` |
+| `ROLESUCCESSION` | `KV_envoy_role_succession` |
+| `STORE` | `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_session_records`, `KV_envoy_role_outcomes` |
+
+Role mail stands in the four numbered streams alone.
+The role service's storage login can store mail in them there, and it cannot read or clear it yet: `natsgrant.RoleStorage` still names `ENVOY_ROLE_MAILBOXES`, which stands on no new server.
+Do not run the role service on such servers before that right names the four.
+
+Each of them also holds its operator user and a place for the login of its backup, `backup-<account>`, and has a reader account, `READER_<account>`.
+
+The logins stand in seven accounts without stores:
+
+| Account | Who stands there |
+| --- | --- |
+| `SESSION` | every session |
+| `CLIENTS` | `catchup-answer`, `role-service`, `fanout-answer`, Dispatch, the operator's `service`, the audit reader |
+| `CATCHUP_STORE` | `catchup-store` |
+| `ROLE` | `role-storage` |
+| `FANOUT` | `fanout`, the login with which fan-out stores |
+| `TOPOLOGY` | the job that makes the stores |
+| `STEPDOWN` | the login that moves a store's leader |
+
+A kind of login without a row has no place on these servers, and the auth service refuses it there.
+Nobody gets a right for repairs there from a maintenance stop, so `hold-census` has no place either.
+The operator's `service` only reads, and the operator's user of the account that holds a store of the role service deletes it by its name.
+
+What the read service and the role service send a session crosses from `CLIENTS` to `SESSION` as services that `SESSION` offers.
+nats-server carries no answer of its own through a service import, so nobody can have the server's answer to a question delivered to a session by naming one of these subjects as its reply address.
+What Dispatch sends a session for the live view crosses as streams: `agentstream.*.control`, `envoy.acp.*.open` and `envoy.acp.*.down.*`.
+A stream can carry an answer of the server, so a login of `CLIENTS` that may ask the server something can aim the answer at one of these.
+In `CLIENTS` no login may send a session's call, and only the login that answers a call may hear it or send at the session's address for the answer.
+The copies of a session's stored mail cross as a stream from `MAILBOXES`, where no program stands.
+A session can send no call that the server itself answers.
+
+A call on a store crosses by the name that the login's right gives it.
+An import of a call carries `share: true`, so the server's report on the call names the login that made it.
+The reports of each account with stores cross into `CLIENTS` as `envoy.audit.<account>`, with the account's name in lower case.
+The audit reader hears them with `--audit-subject 'envoy.audit.*'`.
+The question that it asks itself goes to `STORE`, so its own report comes as `envoy.audit.store`.
+
+A login that moves to another account of this layout needs a new name of the layout and a new login level, because servers and auth services of two releases run side by side while they are replaced.
 
 ### The held render
 
@@ -2658,10 +2729,10 @@ Each server reports the entry at `/varz`, as `metadata."envoy-file"`, and in its
 So a server that has not taken the file of now names another one.
 The entry changes with every change of the file.
 On a hub without a layout step it rolls no pod.
-A program that changes the text of the file writes the entry anew:
+A program that changes the text of the file writes the entry anew with `natslayout.WithFileEntry`:
 
-- On a hub without a layout step, with `natslayout.RenewFileEntry`, which keeps the name.
-- On a hub with one, with `natslayout.WithFileEntry` and the name that `hubfile.ConfigMapName` gives for the new text.
+- On a hub without a layout step, under the name of the ConfigMap that holds the file, which stays.
+- On a hub with one, under the name that `hubfile.ConfigMapName` gives for the new text.
   The ConfigMap's name holds the hash of the text there, and `infra/hubfile` refuses a new text under the old name.
 
 **Before the component writes the entry on a stack,** run a release that knows it everywhere the hub's file is read: `barrier-read`, `step-read` and the legacy-subjects gate.
@@ -2670,7 +2741,9 @@ An older release refuses a file with the entry.
 **To show that every server runs the accounts of the file,** a program calls `natsproof.Compare`, or `natsproof.Prove` to keep the result.
 `Prove` keeps it in the ConfigMap `envoy-deny-proofs`, under the key `layout`: the digest of the file's accounts.
 The key stands only while the last comparison passed.
-A refusal names each server, each account and the kind of what differs:
+Both also refuse a hub on which a store takes what a reader delivers, now or after the deploy, since the store then stores each message again without end.
+So the program gives them a look: the stores with the subjects that each takes after the deploy, and how to read each server's stores, such as `natscensus.ReadMonitoredStores`.
+A refusal names each server, each account and the kind of what differs, and each store with the number of its readers:
 
 - A server that names another file until the caller's time ends has not taken the file.
   Read its log for the refused reload.
@@ -2682,12 +2755,18 @@ A refusal names each server, each account and the kind of what differs:
   Run the comparison again.
 - "No second reading shows again" says that the caller's time ended while only one reading had shown a difference.
   Run the comparison again with more time.
+- "A store takes what a reader delivers" names each store and counts the readers, and names none of them, since a reader's name can hold that of a project.
+  `envoy-infra census readers` names them, and [Census readers](../README.md#census-readers) says what to do with each.
+  The error also says how many of them only the deploy's subjects take.
+- "Look for readers that a store takes" says why the last look at the stores does not count: a server was silent, not ready, or had started anew since it answered about its accounts.
+  A direct reader is known to one server alone, so a look without that server says nothing.
 - "The comparison takes no file with" names each form of the file that the comparison does not take.
   Another run does not help: change the file.
   It takes what the component renders, and mappings:
   - In an account: `exports`, `imports`, `users`, `mappings` and `jetstream: enabled`.
     `$SYS` may have `users` alone.
     The name of another account is `$G`, or has only the letters `A` to `Z` and `a` to `z`, digits, `_` and `-`.
+    NATS's own nats-server does not start with a file that declares `$G`, though the comparison takes it: see "The server's image" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart).
   - In an export: one subject, and `accounts` with at least one name, each of an account in the file.
     An account exports a subject once as a service and once as a stream at the most.
     An export of a service may have a `response_type` of `singleton` or `stream`, and a `response_threshold`.
@@ -2716,7 +2795,7 @@ At a commit of this repository, on Linux, name the absolute path of the finished
 NATS_SERVER_PROGRAM=/path/to/nats-server bazel run //packages/envoy/infra/serversbuild:serversbuild_natslive
 ```
 
-The test starts clusters of three servers of that program, on a file with the accounts of the newest `accountLayout`.
+The test starts clusters of three servers of that program, on a file with the accounts of `accountLayout: containment`.
 It compares them with the file in both ways: signed in to the hub, and at the monitoring ports as `envoy-infra accounts-compare` does.
 Each way has to pass servers that run the file, and to name each server that runs other accounts, both where one does and where all three do.
 
@@ -2731,6 +2810,7 @@ Each way has to pass servers that run the file, and to name each server that run
 
 `envoy-infra:index:AccountGate` fails an update in which a server of a clustered hub does not run the accounts of the hub's file.
 So a deploy that compares opens no store in a new account, and gives no store a new subject, before every server is shown to run that file.
+It fails that update too where a reader delivers to a subject that a store of its account takes, or will take once this deploy has made its stores.
 A hub with accounts shares neither its namespace nor the namespace of `compareJob` with another hub, also not with one without accounts, since the ConfigMap of the proof and the Job of the comparison have one name each.
 
 **The hub's own session listener does not run beside accounts.**
@@ -2750,7 +2830,7 @@ This refusal ends with the change that moves that stream to the new servers.
 |`fileConfigMapName`|The output `fileConfigMapName` of `gcp:ClusteredNatsHub`: the ConfigMap that this deploy gives the hub's servers.|
 |`rollPartition`|The partition at which a setting of the stack holds the StatefulSet's roll. Leave it out where none does.|
 |`compareJob`|Where and as whom the comparison runs: `namespace`, `serviceAccountName`, `image` with the `envoy-infra` of the plugin's release or a later one, pinned by digest, and `podLabels`.|
-|`storesJob`|The Job that makes the stores: `namespace`, `name` and `hash`. The hash changes with everything that this Job is told to make, and is not empty. Leave `storesJob` out where the stack has no such Job: then no Job is a reason to compare, and each other reason stays. In the deploy that names one again, the comparison runs.|
+|`storesJob`|The Job that makes the stores: `namespace`, `name`, `image` and `hash`. The image is the one that this Job runs, pinned by digest, and holds `/bin/sh` and the `envoy-infra` of the plugin's release or a later one. Its type calls `image` optional, since a state of an earlier release has none, but a preview refuses a `storesJob` without it. The hash changes with everything that this Job is told to make, and is not empty. Leave `storesJob` out where the stack has no such Job: then no Job is a reason to compare, and each other reason stays. In the deploy that names one again, the comparison runs.|
 
 **Place it between the hub and the stores.**
 It depends on the hub component, and the Job that makes the stores depends on it, as does whatever gives a store a new subject.
@@ -2803,6 +2883,22 @@ The Job finds them at the addresses of `serviceName` and among the peers that ea
 - Each server is of one start and on one file from its first answer to its last.
 
 - The status of the StatefulSet is of its last change, and counts no more pods than it declares servers.
+
+**It looks for a reader that delivers to a subject that a store of its account takes,** since that store then stores each message again without end.
+It takes the stores that are there, and their readers, from the servers.
+A server's answer counts only if `/healthz?js-meta-only=true` gives 200 before it and after it.
+Until a server has the newest list of the JetStream leader, its answer can lack a reader that it keeps in memory.
+It takes the stores to come from the image of `storesJob`: the container `stores` runs `envoy-infra topology list --json --webhook-intake` there before the comparison starts.
+So the list names the store of the webhook intake also on a hub that does not make it.
+So give `storesJob.image` the image that this deploy gives the Job, and not the one of before.
+That list names no account.
+So the look counts the subjects of a store in each account that has a store of that name, and in every account where none has one.
+A store that the deploy makes in another account while the old one still stands is not looked at in its new account.
+The notification stream is not in that list.
+In each account that has this stream, the look adds the subjects that the release of `compareJob.image` gives it.
+The list also leaves out stores such as the bucket `envoy_interests`, which the operator or a listener makes.
+The look counts such a store only in an account that has it already, so a deploy passes with a reader that delivers to one that is still to come.
+A change of `compareJob.image` alone starts no comparison, so give both images from one release.
 
 A server stays unseen that the StatefulSet does not count, that the Service leaves out and to which no declared server has a route.
 Only a list of the hub's pods would show it, and no account of the comparison has that right.
@@ -2867,8 +2963,19 @@ It serves no later file: the deploy that brings accounts again takes it away and
 |The ServiceAccount of `compareJob`, in the hub's namespace|`get` on the StatefulSet, on the Endpoints of `serviceName` and on the ConfigMaps of the volume that holds the hub's file. Name no ConfigMap in that right, since a name can change with the file.|
 |The pods of `compareJob`|A way to port 8222 of the hub's pods. `podLabels` gives them the labels that your network policy selects.|
 
-**When it fails,** its error names each server with what is wrong there, as [the comparison](#the-file-that-each-server-runs) does, and no subject and no client.
+**When it fails,** its error names each server with what is wrong there, and each store with the number of its readers, as [the comparison](#the-file-that-each-server-runs) does, and no subject and no client.
 Repair the server, and deploy again.
+For a reader, `envoy-infra census readers` of the release that you deploy names it, and [Census readers](../README.md#census-readers) says what to do.
+That command gives no result while JetStream still counts a server that has gone for good, though the comparison does not wait for such a server.
+So first take that server out of JetStream's group: `nats server cluster peer-remove <server>`.
+
+Two errors are about the list of the stores to come:
+
+- "Gave no list of them": the image of `storesJob` has no `envoy-infra`, or one that is older than `--webhook-intake`, or its `topology list` failed.
+  Run it in that image to see why: the deploy removes the comparison's Job, and the log with it.
+
+- "Gave a list without the subjects of each store": the `envoy-infra` in that image is older than the field `subjects` of that list.
+  Give the Job that makes the stores a later release.
 
 ### A file with accounts comes by a restart
 
@@ -3025,11 +3132,24 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-6`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
+An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-7`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
 The label also names the broker setting that a level needs.
 An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own.
 On each new connection it asks for the queue of each level that it offers, and keeps the one that the hub accepts.
+
+The session watch's level is the first whose record denies `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake`.
+It is the level before it with the calls of the session watch's durable consumer added,
+`theorem-session-watch-wake` on ENVOY_NOTIFICATIONS: its create, pull and acknowledgements are exempt for the `SessionWatch` grant alone,
+and its delete, pause and reset for no grant.
+An auth service that offers the session watch's level takes those calls from every other grant that it signs.
+A hub at a lower level can still sign in an auth service that offers only lower levels, which does not take them,
+so raise the hub to the session watch's level once every auth service that answers it offers that level.
+The order in which the session watch goes live, this raise included, is in [the auth service's README](../../cmd/cipherd/README.md).
+
+The watch's grant, `natsgrant.SessionWatch()`, is: create and read one named durable that filters `notifications.legion.wake`, plus a lookup of the private-projects list (STREAM.INFO and STREAM.MSG.GET on KV_envoy_private_projects), and nothing else.
+The lookup is there because a session whose token lists a private project is not suspended until the watch can read that project's private wakes.
+How the watch reads a key, and when its list is complete, is in [the auth service's README](../../cmd/cipherd/README.md).
 
 **Before you raise the level,** check these:
 
@@ -3106,11 +3226,15 @@ whose deny the lower level does not promise:
 - The listener's own list of the subjects of ENVOY_NOTIFICATIONS does not hold it.
 - No layout step of the hub needs the level.
 
-On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4, 5 or 6 to a level below 4 and for a step from any level to 0.
+For a level below the session watch's level, level 7, this must hold too: no auth service that answers the hub lists a `session-watch` entry in `BROKER_NATS_SERVICES`.
+Below that level the watch's durable loses its protection, which the checks of subject families do not see.
+
+On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4 or higher to a level below 4 and for a step from any level to 0.
 Never take one there.
+From level 7 to 6 it passes where no auth service lists a `session-watch` entry and no stored stream captures the subjects of the session watch's durable: level 6 lacks only the denies of that durable.
 From level 6 to 5 it passes: level 5 lacks only the denies of fan-out's 24 readers.
 From level 6 or 5 to 4 it passes too: level 4 also lacks the denies of Dispatch's consumer `delivery-pull-requests`.
-Take a step down from level 6 only while no fan-out service runs, since a client that signs in at a lower level may pull a reader's messages.
+Take a step from level 6 or higher to a level below 6 only while no fan-out service runs, since a client that signs in at a lower level may pull a reader's messages.
 From level 3 to 2 it passes, since both deny the same subjects.
 From level 3 or 2 to 1 it fails once the hub holds `envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes` or `envoy_role_groups`, the four stores whose keys level 2 denies and level 1 does not.
 Where the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply.
@@ -3189,6 +3313,8 @@ Otherwise take the first of these ways that applies:
    This way begins with the hub alone, since an auth service that offers the lower level too follows the hub.
    Take the auth service back after that only if its release does not offer the lower level.
    Sign-ins then fail until this second apply.
+   Below the session watch's level the check needs no `session-watch` entry, so stop the watch and remove its entry first.
+   A release from before the kind also refuses the whole of `BROKER_NATS_SERVICES` and does not start while the entry is there.
 
 3. Otherwise repair the fault in a new release of the auth service, and deploy that release.
 
