@@ -843,13 +843,35 @@ test("a subagent's own subagent in the background ends at the notice in the suba
   const states = () => view.last().subagents.map(({ title, state }) => `${title} ${state}`)
   expect(states()).toEqual(["child-g running", "grandchild-g running"])
   const notice = nestedParent.findLast((row) => says(row, GRANDCHILD_CALL))
-  view.work.child("a1086db7cc924ddaf", {
+  const told = {
     ...nestedChild[0],
     isMeta: true,
     message: notice?.["message"],
     timestamp: notice?.["timestamp"],
-  })
+  }
+  view.work.child("a1086db7cc924ddaf", told)
+  expect(states(), "after a prompt that quotes the notice").toEqual([
+    "child-g running",
+    "grandchild-g running",
+  ])
+  view.work.child("a1086db7cc924ddaf", { ...told, origin: notice?.["origin"] })
   expect(states()).toEqual(["child-g running", "grandchild-g completed"])
+})
+
+test("a nested subagent whose end was queued before its launch was read stays listed until that notice is delivered", () => {
+  const view = watching(Date.parse("2026-12-19T18:00:00.000Z"))
+  const queued = nestedParent.findLastIndex((row) => row["operation"] === "enqueue")
+  const delivered = nestedParent.findLastIndex((row) => row["type"] === "user")
+  view.feed(nestedParent.slice(0, queued + 1))
+  for (const row of nestedChild) view.work.child("a1086db7cc924ddaf", row)
+  const states = () => view.last().subagents.map(({ title, state }) => `${title} ${state}`)
+  expect(states()).toEqual(["child-g completed", "grandchild-g completed"])
+  view.feed(nestedParent.slice(queued + 1, delivered))
+  expect(states()).toContain("grandchild-g completed")
+  view.feed(nestedParent.slice(delivered))
+  expect(states()).toEqual(["grandchild-g completed"])
+  view.feed([{ ...nestedParent[delivered], message: { content: "Go on.", role: "user" } } as Row])
+  expect(states()).toEqual([])
 })
 
 test("a queued notice that Claude Code removes counts as delivered, so its row leaves at the next turn", () => {

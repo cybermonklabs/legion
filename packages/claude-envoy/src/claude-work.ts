@@ -42,6 +42,7 @@ interface NoticeEnd {
   readonly state: AgentStreamSubagentState
   readonly at: number | undefined
   readonly toolCount: number | undefined
+  readonly queued: boolean
 }
 
 const WATCHED_TOOLS = new Set([
@@ -504,7 +505,9 @@ export class ClaudeWork {
     const at = timeOf(row["timestamp"])
     if (row["type"] === "assistant") this.#assistant(row, at, true)
     const content = row["type"] === "user" ? fields(row["message"])?.["content"] : undefined
-    this.#notified(promptText(content) ?? "", at)
+    if (fields(row["origin"])?.["kind"] === "task-notification") {
+      this.#notified(promptText(content) ?? "", at)
+    }
     for (const block of Array.isArray(content) ? content : []) {
       const result = fields(block)
       const id = text(result?.["tool_use_id"])
@@ -536,6 +539,7 @@ export class ClaudeWork {
       if (end !== undefined) {
         this.#noticeEnds.delete(id)
         this.#noticeEnd(id, end)
+        this.#noticeTaken(id, end.queued)
       }
       for (const [agentId, useId] of this.#waiting) {
         if (useId === id && !this.#agents.has(agentId)) {
@@ -665,9 +669,12 @@ export class ClaudeWork {
             : this.#resumes.get(named)
       const state = NOTIFIED_ENDS.get(NOTIFIED_STATUS.exec(notification)?.[1]?.trim() ?? "")
       if (id === undefined && named !== undefined && state !== undefined) {
-        if (this.#noticeEnds.has(named)) continue
-        const end = { at, state, toolCount: notifiedToolCount(notification) }
-        rememberBoundedEntry(this.#noticeEnds, named, end, WORK_ROWS_MAX)
+        const end = this.#noticeEnds.get(named) ?? {
+          at,
+          state,
+          toolCount: notifiedToolCount(notification),
+        }
+        rememberBoundedEntry(this.#noticeEnds, named, { ...end, queued }, WORK_ROWS_MAX)
       }
       if (id === undefined || state === undefined || !this.#subagents.has(id)) continue
       const element = notification.split(NOTIFICATION_CLOSE, 1)[0] ?? notification
@@ -677,12 +684,16 @@ export class ClaudeWork {
         if (named !== undefined) rememberBounded(this.#notices, notice, WORK_ROWS_MAX)
         this.#noticeEnd(id, { at, state, toolCount: notifiedToolCount(notification) })
       }
-      if (queued) this.#subagents.queued(id)
-      else this.#subagents.delivered(id)
+      this.#noticeTaken(id, queued)
     }
   }
 
-  #noticeEnd(id: string, { at, state, toolCount }: NoticeEnd): void {
+  #noticeTaken(id: string, queued: boolean): void {
+    if (queued) this.#subagents.queued(id)
+    else this.#subagents.delivered(id)
+  }
+
+  #noticeEnd(id: string, { at, state, toolCount }: Omit<NoticeEnd, "queued">): void {
     if (state === "incomplete") rememberBounded(this.#halted, id, WORK_ROWS_MAX)
     const record = state === "incomplete" ? undefined : { at }
     this.#mark(this.#subagents.end(id, state, at, { toolCount }, record))
