@@ -1407,6 +1407,14 @@ func TestReads(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, pattern := range []string{
+		filepath.Join("..", "..", "..", "contracts", "globbed", "*.json"),
+		"../../../contracts/patterns/?.txt",
+	} {
+		if matches, err := filepath.Glob(pattern); err != nil || matches == nil {
+			t.Fatal(pattern, err)
+		}
+	}
 }
 '''
 # Non-test code of testdb that reads a file of its own testdata, from its own directory.
@@ -1850,6 +1858,9 @@ class ReplayClosureTest(unittest.TestCase):
             "a Join over lines with a comment": "packages/envoy/text/testdata/cases.json",
             "a literal in a package the replay runs no test of": "packages/contracts/seed.sql",
             "a .gitattributes above a named file": "packages/contracts/.gitattributes",
+            # Reviewer19718's R3-L3 of round 3: a pattern of filepath.Glob names the files that match it.
+            "a file a pattern of a Join matches": "packages/contracts/globbed/one.json",
+            "a file a pattern in one literal matches": "packages/contracts/patterns/a.txt",
         }
         for form, path in named.items():
             with self.subTest(form=form):
@@ -1861,7 +1872,7 @@ class ReplayClosureTest(unittest.TestCase):
         # the directory above record that the test's ".." names before it joins more.
         for path in ("packages/contracts/fixtures/other.json", "packages/contracts/notes/two.txt",
                      "packages/envoy/text/testdata/other.json", "packages/contracts/other/.gitattributes",
-                     "packages/daemon/internal/unrelated/testdata/golden.txt"):
+                     "packages/daemon/internal/unrelated/testdata/golden.txt", "packages/contracts/unglobbed/one.json"):
             with self.subTest(path=path):
                 self.assertSelectsNothing(reads, {path: "changed\n"})
 

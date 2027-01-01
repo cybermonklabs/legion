@@ -13,6 +13,7 @@ wait              in ci.yaml's ci job: when the tested merge needs a check, wait
 import collections
 import datetime
 import http.client
+import itertools
 import json
 import os
 import posixpath
@@ -173,6 +174,8 @@ GO_GAP = r"(?:\s|//[^\n]*\n|/\*.*?\*/)*"
 JOIN_ARGUMENT = re.compile(GO_GAP + GO_STRING + GO_GAP + "([,)])", re.S)
 GO_ESCAPE = re.compile(r"""\\(?:([abfnrtv\\'"])|([0-7]{3})|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))""")
 GO_ESCAPED = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, "'": 39, '"': 34}
+# The characters that make a path element a pattern of filepath.Match, as filepath.Glob reads it.
+GLOB_PATTERN = re.compile(r"[*?\[\\]")
 # The files and directories of a closure, and what it reads, as frozensets of repository paths: the
 # directories of its packages; the files it embeds or builds with (go.mod, go.sum, go.work, go.work.sum); the
 # directories of the packages whose tests the replay builds and runs; and the paths its Go files name, which
@@ -319,8 +322,15 @@ def named_paths(source):
 
 def named_path(name, directory):
     """The repository path that name, taken from directory, names. None for directory itself or a directory
-    above it, to which a test joins more before it reads a file, and for a path outside the repository."""
+    above it, to which a test joins more before it reads a file, and for a path outside the repository. A
+    pattern, such as filepath.Glob's, names the directory above its first element that holds a pattern
+    character (Reviewer19718's R3-L3); a string with one in its first element, such as "select * from
+    claims", names directory itself."""
     if not name or name.startswith("/") or "\0" in name:
+        return None
+    parts = name.split("/")
+    name = "/".join(itertools.takewhile(lambda part: not GLOB_PATTERN.search(part), parts))
+    if not name:
         return None
     path = posixpath.normpath(posixpath.join(directory, name))
     if path in (".", "..") or path.startswith("../") or path == directory or directory.startswith(path + "/"):
