@@ -683,6 +683,9 @@ func (s *Server) openIssueCreate(
 	`, []any{input.Project}, &opened.number, &opened.artifactID); err != nil {
 		return opened, err
 	}
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(fmt.Sprintf("%s-%d", input.Project, opened.number))); err != nil {
+		return opened, err
+	}
 	if err := lockFedProject(ctx, tx, input.Project); err != nil {
 		return opened, err
 	}
