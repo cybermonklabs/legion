@@ -114,14 +114,11 @@ func (u *unsavedConversations) tell(token claim.Token, unsaved shimwire.Launcher
 func (u *unsavedConversations) keep(ctx context.Context, issue string, token claim.Token, unsaved shimwire.LauncherUnsaved) (held bool, err error) {
 	slot, _ := token.Slot()
 	since := unsaved.Since.UTC()
-	row, err := record.NewOutboxRow(issue, record.Notice{Kind: record.MessageRefusedNotice, Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+	reason := fmt.Sprintf(
 		"The conversation of the %s of %s (agent %s) is not saved outside its pod. Each save since %s failed. The agent works on. "+
 			"If the pod ends before a save succeeds, the next agent starts without the turns since then. What the agent pushed is not affected. "+
 			"You get no other notice while this lasts. The error of the last save: %s",
-		slot, issue, token, since.Format(time.RFC3339), storetext.FarSideError(unsaved.Error))}, u.now().UTC())
-	if err != nil {
-		return false, err
-	}
+		slot, issue, token, since.Format(time.RFC3339), storetext.FarSideError(unsaved.Error))
 	u.keeping.Lock()
 	defer u.keeping.Unlock()
 	kept := false
@@ -140,12 +137,16 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 		if kept, err = u.records.MarkProcessed(ctx, tx, unsavedNoticeSource, event); err != nil || !kept {
 			return err
 		}
+		row, err := record.NewWorkerWarningRow(ctx, tx, u.records, token, issue, reason, u.now().UTC())
+		if err != nil {
+			return err
+		}
 		return u.records.Enqueue(ctx, tx, row)
 	}); err != nil {
 		return false, fmt.Errorf("keep the notice of the unsaved conversation of %s: %w", token, err)
 	}
 	if kept {
-		u.wake(issue, row.Kind)
+		u.wake(issue, record.OutboxKindNotice)
 	}
 	return held, nil
 }

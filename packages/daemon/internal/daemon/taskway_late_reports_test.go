@@ -25,7 +25,7 @@ func TestADaemonThatWasAwayTellsTheArchitectOnceOfAReportThatWaitsLong(t *testin
 	notices := func() []record.Notice { return noticesOfKind(t, st.Pool(), startTaskIssue, "message-refused") }
 	daemon := func() *taskwayRuns {
 		runs := newTaskwayRuns()
-		runs.refusals.tell = noticeKeeper(st)
+		runs.refusals.tellLate = lateNoticeKeeper(st)
 		return runs
 	}
 	runs := daemon()
@@ -55,7 +55,7 @@ func TestTheNoticeOfALateReportWaitsUntilTheDaemonHasStarted(t *testing.T) {
 		synctest.Wait()
 		told := make(chan string, 2)
 		runs.refusals.mu.Lock()
-		runs.refusals.tell = func(_ context.Context, _, key, _ string) error { told <- key; return nil }
+		runs.refusals.tellLate = func(_ context.Context, _, key, _ string, _ claim.Token) error { told <- key; return nil }
 		runs.refusals.mu.Unlock()
 		if key := <-told; key != "unanswered/r1" {
 			t.Errorf("the architect hears of %q, want the report r1", key)
