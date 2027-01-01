@@ -225,7 +225,11 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	if marks := apitest.ChangedByRunCount(t, database, graphstore.KindComment, thread, run.ID); marks != 0 {
 		t.Errorf("the comment whose thread was followed for the run states %d changed_by_run, want none: a follow changes no comment", marks)
 	}
-	if edges := apitest.DecodeBody[model.GraphReferences](t, apitest.ReferencesAt(t, handler, "from", issueRef+"/comment/"+thread, alice)).Edges; slices.ContainsFunc(
+	references := apitest.ReferencesAt(t, handler, "from", issueRef+"/comment/"+thread, alice)
+	if references.Code != http.StatusOK {
+		t.Fatalf("read the references of the comment whose thread is followed: status=%d body=%s", references.Code, references.Body.String())
+	}
+	if edges := apitest.DecodeBody[model.GraphReferences](t, references).Edges; slices.ContainsFunc(
 		edges, func(edge model.GraphEdge) bool { return edge.Kind == graphstore.TupleFollowedBy }) {
 		t.Errorf("the references of a comment whose thread is followed answer %+v, want no followed_by", edges)
 	}
