@@ -849,9 +849,7 @@ func plannedWithValues(args []any) []any {
 const edgesStatementTimeout = 120 * time.Second
 
 func foldsAnswers(query Query) bool {
-	return query.Kind == "comment" &&
-		(len(query.Kinds) == 0 || slices.Contains(query.Kinds, "replies_to")) &&
-		!slices.Contains(query.ExcludeKinds, "replies_to")
+	return query.Kind == "comment" && listsEdges(query, edgeRepliesTo)
 }
 
 // Node resolves the node a query addresses, for the person or session who the read acts for.

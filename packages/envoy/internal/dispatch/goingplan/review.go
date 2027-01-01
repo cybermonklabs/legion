@@ -175,6 +175,10 @@ func editRow(row Row, values map[string]json.RawMessage, earlier []Row) (Row, er
 	if err != nil {
 		return Row{}, err
 	}
+	_, named := values[blockersField]
+	if _, kept := values[keptBlockersField]; named && kept {
+		return Row{}, refusal("%q and %q name one field of this row", blockersField, keptBlockersField)
+	}
 	for shown, raw := range values {
 		key := IssueField(shown)
 		if _, known := args[key]; !known {

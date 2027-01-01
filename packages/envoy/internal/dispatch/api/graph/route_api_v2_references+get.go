@@ -18,7 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"kind takes either: needs for a blocked_by between issues and a depends_on between components, part_of for a " +
 			"child_of and for a document's attached_to, and replies_to for a comment's answers. Each edge comes once, under the " +
 			"name kind holds, and under the older one (blocked_by, depends_on, child_of, attached_to, answers) where kind holds " +
-			"both or is absent. dependency_kind=build or runtime " +
+			"both or is absent; a reply to the first comment of a thread comes as replies_to there, not as answers. " +
+			"dependency_kind=build or runtime " +
 			"keeps the depends_on edges of that kind alone, under either name, and each of them between components answers its " +
 			"kind as dependency_kind. With no kind, an ask's backlinks " +
 			"leave out its own replies and parts, and a document's, an ask's, a comment's or a message's leave out part_of. " +

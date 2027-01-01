@@ -42,6 +42,10 @@ func TestPlanArgumentReferencesKeepRenumberedAndResolvedBytes(t *testing.T) {
 	if want := `{"blocked_by":["DSP-7"],"issue":"DSP-17"}`; err != nil || string(edited.Arguments) != want {
 		t.Fatalf("edited from a row kept with needs = %s, %v; want %s", edited.Arguments, err, want)
 	}
+	both := map[string]json.RawMessage{"needs": json.RawMessage(`["DSP-2"]`), "blocked_by": json.RawMessage(`["DSP-3"]`)}
+	if _, err := editRow(e3Row("dispatch_issue_blocker_add", `{"issue":"DSP-17","blocked_by":["DSP-8"]}`), both, nil); err == nil || err.Error() != `"blocked_by" and "needs" name one field of this row` {
+		t.Fatalf("an edit that names the blockers by both words: %v", err)
+	}
 	if _, err := editRow(e3Row(issueUpdate, `{"issue":"DSP-17","labels":["kept"]}`), map[string]json.RawMessage{"labels": json.RawMessage(`[["$0"]]`)}, nil); err == nil || err.Error() != `"labels" cannot set a new symbolic dependency in a review` {
 		t.Fatalf("nested symbolic edit: %v", err)
 	}

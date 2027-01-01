@@ -148,6 +148,7 @@ func TestEachLinkIsAnsweredUnderTheNameItWasAskedBy(t *testing.T) {
 		api     = "from=dispatch://CORE/component/api"
 		root    = "to=dispatch://parent/comment/root"
 		middle  = "to=dispatch://parent/comment/middle"
+		reply   = "from=dispatch://parent/comment/middle"
 		leaf    = "from=dispatch://parent/comment/leaf"
 		onBlock = "from=dispatch://parent/comment/on block"
 	)
@@ -196,6 +197,8 @@ func TestEachLinkIsAnsweredUnderTheNameItWasAskedBy(t *testing.T) {
 
 		{node: root, v1: []string{"replies_to leaf", "replies_to middle", "replies_to on block"}, v2: []string{"replies_to leaf", "replies_to middle", "replies_to on block"}, direct: []string{"replies_to middle"}},
 		{node: root, kinds: "answers", v1: []string{"answers middle"}, v2: []string{"answers middle"}},
+		{node: root, kinds: "answers,replies_to", v1: []string{"replies_to leaf", "replies_to middle", "replies_to on block"}, v2: []string{"replies_to leaf", "replies_to middle", "replies_to on block"}, direct: []string{"replies_to middle"}},
+		{node: reply, kinds: "answers,replies_to", v1: []string{"replies_to root"}, v2: []string{"replies_to root"}},
 		{node: root, kinds: "replies_to", v1: []string{"replies_to leaf", "replies_to middle", "replies_to on block"}, v2: []string{"replies_to leaf", "replies_to middle", "replies_to on block"}, direct: []string{"replies_to middle"}},
 
 		{node: leaf, v1: []string{"answers middle", "replies_to root"}, v2: []string{"answers middle", "replies_to root"}, direct: []string{"answers middle"}},

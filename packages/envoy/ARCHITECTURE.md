@@ -757,8 +757,8 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A link of the reference graph that has two names (`blockwire.RenamedEdges`) is one link, and `graph_edges` may hold it under either, because builds that state the view either way run on one database.
   `internal/dispatch/refs` tells such a link by its name and the kinds of its two ends, and gives every caller the older name.
-  `/api/v1` answers that name, so this translation (`refs/edge_names.go`) goes when its routes go.
-  `/api/v2` answers the newer one to a request that names it and not the older one.
+  `/api/v1` answers that name, and `/api/v2` answers the newer one to a request that names it and not the older one.
+  This translation (`refs/edge_names.go`) goes once the routes of `/api/v1` are gone and `/api/v2` refuses the older names.
   A `block[]` attribute may share a name with the graph's own links only where the pairs of ends differ (`blockwire.NamesBlockEdges`).
 
 - With `DISPATCH_RECIPIENTS_AT_COMMIT=on` a write commits each event's static recipients and its mark in the event's transaction, so that the outbox and a keyed replay choose no recipient from later routing state.

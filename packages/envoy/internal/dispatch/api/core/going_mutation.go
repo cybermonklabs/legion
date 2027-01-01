@@ -114,7 +114,7 @@ func GoingIssueValues(issue model.Issue, fields []string) map[string]json.RawMes
 	values := make(map[string]json.RawMessage, len(fields))
 	for _, field := range fields {
 		var value any
-		switch field {
+		switch goingplan.IssueField(field) {
 		case "title":
 			value = issue.Title
 		case "status":
@@ -138,7 +138,7 @@ func GoingIssueValues(issue model.Issue, fields []string) map[string]json.RawMes
 			value = issue.DueDate
 		case "components":
 			value = issue.Components
-		case "blocked_by", "needs":
+		case "blocked_by":
 			value = append([]string{}, issue.BlockedBy...)
 		case "external_links":
 			value = append([]model.ExternalLink{}, issue.ExternalLinks...)
