@@ -1376,6 +1376,7 @@ issues.patchPriorityInput rank.after none
 issues.patchPriorityInput rank.before none
 issues.patchPriorityInput title none
 access.PatchPersonInput passkeys none decoded as null alone, else refused with 400 MEMBER_INPUT; holds no issue key
+access.PatchPersonInput registration none decoded as null, or as {"member_kind": full or restricted} alone, else refused with 400 MEMBER_INPUT; holds no issue key
 access.PatchProjectV2Input actor.act.agent none
 access.PatchProjectV2Input actor.act.run none
 access.PatchProjectV2Input actor.act.scopes[] none
