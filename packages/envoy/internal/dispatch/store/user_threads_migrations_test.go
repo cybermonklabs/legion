@@ -40,7 +40,10 @@ func insertReturningID(t *testing.T, store *Store, query string, args ...any) st
 func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	finishFixture := storeOrphanPhase(t, "fixture")
 	store := openMigratedTestStore(t, beforeUserThreads)
+	finishFixture()
+	finishSeed := storeOrphanPhase(t, "seed")
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name) values ('CORE', 'Core');
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -82,10 +85,16 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 		insert into comments (artifact_id, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Nice.')
 		returning id::text`, file)
 
+	finishSeed()
+	finishPrepare := storeOrphanPhase(t, "prepare")
 	nameADefaultAssigneeOnEveryProject(t, store)
+	finishPrepare()
+	finishReplay := storeOrphanPhase(t, "replay")
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	finishReplay()
+	defer storeOrphanPhase(t, "assertions")()
 
 	for _, want := range []struct{ thread, kind string }{{comment, "comment"}, {ask, "ask"}, {message, "message"}} {
 		row, ok := readUserThread(t, store, "alice", want.thread)
@@ -293,7 +302,10 @@ func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	finishFixture := storeOrphanPhase(t, "fixture")
 	store := openMigratedTestStore(t, beforeUserThreads)
+	finishFixture()
+	finishSeed := storeOrphanPhase(t, "seed")
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name) values ('CORE', 'Core');
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -312,10 +324,16 @@ func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
 	insertReturningID(t, store, `
 		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Deepest', $1)
 		returning id::text`, chain[64])
+	finishSeed()
+	finishPrepare := storeOrphanPhase(t, "prepare")
 	nameADefaultAssigneeOnEveryProject(t, store)
+	finishPrepare()
+	finishReplay := storeOrphanPhase(t, "replay")
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	finishReplay()
+	defer storeOrphanPhase(t, "assertions")()
 	if _, ok := readUserThread(t, store, "alice", chain[0]); ok {
 		t.Fatalf("the seed walked past 64 steps to the root")
 	}

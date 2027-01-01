@@ -820,7 +820,10 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 	for attempt := 1; attempt <= bootRaces; attempt++ {
 		t.Run(fmt.Sprintf("boot-race-%d", attempt), func(t *testing.T) {
 			ctx := context.Background()
+			finishFixture := storeOrphanPhase(t, "fixture")
 			first := openMigratedTestStore(t, 20261102233625)
+			finishFixture()
+			finishSetup := storeOrphanPhase(t, "invalid-index-and-connections")
 			leftover := leaveInvalidWindowOwner(t, first)
 			opened, err := Open(ctx, first.Pool.Config().ConnString())
 			if err != nil {
@@ -876,6 +879,8 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 					}
 				}()
 			}
+			finishSetup()
+			finishWait := storeOrphanPhase(t, "first-contention")
 			close(release)
 			if gate != nil {
 				testwait.Until(t, "both boots to poll for the migration key while the test holds it", func() (int, bool) {
@@ -912,7 +917,11 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 					t.Fatalf("end the older transaction: %v", err)
 				}
 			}
+			finishWait()
+			finishBoots := storeOrphanPhase(t, "both-boots-return")
 			receiveEveryRunnerMovingPastTheKeyPauses(t, first, fake, "both boots' migrate to return", boots)
+			finishBoots()
+			defer storeOrphanPhase(t, "assertions")()
 			checkRebuiltWindowOwner(t, first, leftover)
 			var records int
 			if err := first.Pool.QueryRow(ctx, "select count(*) from schema_migrations where version = $1", ownerMigration).Scan(&records); err != nil {
@@ -926,6 +935,13 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 				t.Errorf("migration lock leaked: %d advisory locks on the key after two boots", held)
 			}
 		})
+	}
+}
+
+func storeOrphanPhase(t *testing.T, phase string) func() {
+	started := time.Now()
+	return func() {
+		t.Logf("STORE_ORPHAN_PHASE case=%q phase=%s n=1 seconds=%.9f", t.Name(), phase, time.Since(started).Seconds())
 	}
 }
 

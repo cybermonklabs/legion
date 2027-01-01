@@ -13,7 +13,10 @@ const beforeDocCompactionOwed = 157
 func TestTheCompactionOwedMigrationNamesEveryDocumentOfMoreThanOneRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	finishFixture := storeOrphanPhase(t, "fixture")
 	store := openMigratedTestStore(t, beforeDocCompactionOwed)
+	finishFixture()
+	finishSeed := storeOrphanPhase(t, "seed")
 	documents := map[string]int{"none": 0, "one": 1, "two": 2, "three": 3}
 	ids := map[string]string{}
 	if _, err := store.Pool.Exec(ctx, `
@@ -41,10 +44,16 @@ func TestTheCompactionOwedMigrationNamesEveryDocumentOfMoreThanOneRow(t *testing
 		ids[slug] = id
 	}
 
+	finishSeed()
+	finishPrepare := storeOrphanPhase(t, "prepare")
 	nameADefaultAssigneeOnEveryProject(t, store)
+	finishPrepare()
+	finishReplay := storeOrphanPhase(t, "replay")
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through doc_compaction_owed: %v", err)
 	}
+	finishReplay()
+	defer storeOrphanPhase(t, "assertions")()
 
 	rows, err := store.Pool.Query(ctx, `select artifact_id::text from doc_compaction_owed`)
 	if err != nil {

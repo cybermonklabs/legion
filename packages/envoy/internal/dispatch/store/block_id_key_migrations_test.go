@@ -46,7 +46,10 @@ func writeAnchored(store *Store, table, document, blockID string) error {
 func TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	finishFixture := storeOrphanPhase(t, "fixture")
 	store := openMigratedTestStore(t, beforeBlockIDKey)
+	finishFixture()
+	finishSeed := storeOrphanPhase(t, "seed")
 	seedBlockIndexIssue(t, store)
 	document := insertReturningID(t, store, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
@@ -78,10 +81,16 @@ func TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit(t *testing.T) {
 		}
 	}
 
+	finishSeed()
+	finishPrepare := storeOrphanPhase(t, "prepare")
 	nameADefaultAssigneeOnEveryProject(t, store)
+	finishPrepare()
+	finishReplay := storeOrphanPhase(t, "replay")
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate over the rows main wrote: %v", err)
 	}
+	finishReplay()
+	defer storeOrphanPhase(t, "assertions")()
 
 	if err := writeAskBlock(store, document, incompressible); err != nil {
 		t.Fatalf("write the ask block of 3200 random hex characters: %v", err)
