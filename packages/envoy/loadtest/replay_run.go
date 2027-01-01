@@ -509,6 +509,7 @@ type replayActionState struct {
 	mu       sync.Mutex
 	lastSeq  *int64
 	editedAt json.RawMessage
+	answerAt json.RawMessage
 	token    string
 }
 
@@ -516,7 +517,10 @@ func (s *replayActionState) observe(body []byte) {
 	var r struct {
 		LastSeq  *int64          `json:"last_seq"`
 		EditedAt json.RawMessage `json:"edited_at"`
-		Token    string          `json:"token"`
+		Answer   *struct {
+			At json.RawMessage `json:"at"`
+		} `json:"answer"`
+		Token string `json:"token"`
 	}
 	if json.Unmarshal(body, &r) != nil {
 		return
@@ -531,6 +535,9 @@ func (s *replayActionState) observe(body []byte) {
 	}
 	if len(r.EditedAt) > 0 {
 		s.editedAt = r.EditedAt
+	}
+	if r.Answer != nil {
+		s.answerAt = r.Answer.At
 	}
 }
 
@@ -596,6 +603,10 @@ func renderBody(v any, local map[replayRef]string, state *replayActionState) any
 			return json.RawMessage("null")
 		}
 		return state.editedAt
+	case replayAnswerAt:
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		return state.answerAt
 	case replayDocToken:
 		state.mu.Lock()
 		defer state.mu.Unlock()

@@ -172,6 +172,13 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			t.Errorf("%s (%s): stored value changed on round trip", path, recorded.Type)
 		}
 	}
+	opening, common := reflect.TypeFor[AskOpenedEventPayload](), reflect.TypeFor[AskEventPayload]()
+	for _, name := range declaredMembers(common) {
+		if recordedMembers[opening][name] || recordedMembers[common][name] {
+			recordedMembers[opening][name] = true
+			recordedMembers[common][name] = true
+		}
+	}
 	for shape, members := range recordedMembers {
 		for _, name := range declaredMembers(shape) {
 			if !members[name] {

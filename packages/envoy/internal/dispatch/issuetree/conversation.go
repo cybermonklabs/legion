@@ -229,6 +229,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	coalesce(c.author, m.author, a.author, n.made_by), coalesce(c.edited_at, m.edited_at),
 	coalesce(n.attributes, '{}'::jsonb), coalesce(held.stated, '{}'::jsonb),
 	a.row_state, a.row_answer, a.node_answer, a.first_answered_at_text, a.resolution,
+	withdrawal.answer, withdrawal.at,
 	served.addresses, informed.addresses,
 	case when k.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `') then ` + graphstore.NodeRevisionSQL("k.kind", "k.id") + ` end,
 	case when k.kind = '` + graphstore.KindComment + `' and c.deleted_at is null then ` + refs.WordsRevisionSQL(refs.ItemComment, "c.id") + `
@@ -245,6 +246,13 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	left join messages m on m.id = (case when k.kind = 'message' then k.id end)::uuid
 	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Author, askrows.CreatedAt, askrows.Kind,
 	askrows.RowState, askrows.RowAnswer, askrows.NodeAnswer, askrows.FirstAnsweredAtText, askrows.Resolution) + ` a on a.id = (case when k.kind = 'ask' then k.id end)::uuid
+	left join lateral (
+		select e.payload->'withdrawn_answer' as answer, e.created_at as at
+		from events e
+		where e.type = 'ask.opened' and e.payload->>'id' = a.id::text
+			and e.created_at > '-infinity' and e.payload ? 'withdrawn_answer'
+		order by e.id desc limit 1
+	) withdrawal on true
 	left join lateral (
 		select ` + store.TupleWriterSQL("s") + ` as who, s.at from graph_tuples s
 		where n.state = '` + graphstore.StateGone + `' and s.from_kind = n.kind and s.from_id = n.id
@@ -530,12 +538,14 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 		var kind, id, text, supertag, state, visibility, aboveWords string
 		var madeAt *time.Time
 		var editedAt, removedAt, deletedAt *time.Time
-		var author, aboveAuthor, attributes, values, answer, nodeAnswer, resolution, removedBy, deletedBy []byte
+		var withdrawnAt *time.Time
+		var author, aboveAuthor, attributes, values, answer, nodeAnswer, resolution, withdrawnAnswer, removedBy, deletedBy []byte
 		var askState, firstAnswered, revision, wordsRevision, respondsKind, respondsID *string
 		var serves, informedBy []string
 		var on conversationAnchor
 		if err := rows.Scan(&position, &kind, &id, &text, &supertag, &state, &visibility, &madeAt, &author, &editedAt,
-			&attributes, &values, &askState, &answer, &nodeAnswer, &firstAnswered, &resolution, &serves, &informedBy, &revision, &wordsRevision, &aboveWords, &aboveAuthor,
+			&attributes, &values, &askState, &answer, &nodeAnswer, &firstAnswered, &resolution, &withdrawnAnswer, &withdrawnAt,
+			&serves, &informedBy, &revision, &wordsRevision, &aboveWords, &aboveAuthor,
 			&on.anchored, &on.quote, &on.issue, &on.project, &on.session, &on.slug, &on.kind, &on.primary, &on.seen, &on.gone,
 			&removedBy, &removedAt, &deletedAt, &deletedBy, &respondsKind, &respondsID); err != nil {
 			return nil, fmt.Errorf("read a conversation node of %s: %w", s.issue, err)
@@ -628,6 +638,19 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 				}
 				n.Resolution = &displaymodel.IssueTreeResolution{
 					Kind: closed.Kind, Reason: closed.Reason, By: closed.Actor, At: closed.At,
+				}
+			}
+			if withdrawnAt != nil {
+				var withdrawn model.AskAnswer
+				if err := json.Unmarshal(withdrawnAnswer, &withdrawn); err != nil {
+					return nil, fmt.Errorf("decode the withdrawn answer of ask %s: %w", id, err)
+				}
+				if withdrawn.Selected == nil {
+					withdrawn.Selected = []string{}
+				}
+				n.WithdrawnAnswer = &displaymodel.IssueTreeWithdrawnAnswer{
+					By: model.Actor{Kind: "user", ID: withdrawn.User, Act: withdrawn.Act},
+					At: withdrawn.At, WithdrawnAt: *withdrawnAt, Selected: withdrawn.Selected, Text: withdrawn.Text,
 				}
 			}
 		}

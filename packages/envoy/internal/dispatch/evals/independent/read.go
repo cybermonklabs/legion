@@ -99,13 +99,14 @@ func (p *population) readIssues(ctx context.Context, db Querier) error {
 type eventRow struct {
 	key, kind, actorKind, session, status, ask string
 	at                                         time.Time
+	withdrawn                                  bool
 }
 
 func (p *population) readEvents(ctx context.Context, db Querier) error {
 	rows, err := db.Query(ctx, `
 		select e.issue_key, e.created_at, e.type, coalesce(e.actor->>'kind', ''),
 			coalesce(e.actor->>'id', ''), coalesce(e.payload->>'status', ''),
-			coalesce(e.payload->>'id', '')
+			coalesce(e.payload->>'id', ''), coalesce(e.payload ? 'withdrawn_answer', false)
 		from events e
 		join issues i on i.key = e.issue_key
 		where i.project_key = $1
@@ -120,7 +121,7 @@ func (p *population) readEvents(ctx context.Context, db Querier) error {
 	for rows.Next() {
 		var one eventRow
 		if err := rows.Scan(&one.key, &one.at, &one.kind, &one.actorKind, &one.session,
-			&one.status, &one.ask); err != nil {
+			&one.status, &one.ask, &one.withdrawn); err != nil {
 			return fmt.Errorf("scan an event of %s: %w", p.project, err)
 		}
 		read = append(read, one)
@@ -209,20 +210,31 @@ type askTurn struct {
 
 func (p *population) takeAskTurns(read []eventRow, titles map[string]string) {
 	open := map[string]askTurn{}
+	askers := map[string]string{}
 	for _, one := range read {
 		if one.ask == "" {
 			continue
 		}
 		switch {
 		case slices.Contains(askOpenings, one.kind):
-			if _, already := open[one.ask]; already || one.actorKind != "session" {
+			if _, already := open[one.ask]; already {
 				continue
 			}
-			title, isLegion := parseSessionTitle(titles[one.session])
-			if !isLegion {
-				continue
+			var by string
+			switch {
+			case one.kind == "ask.opened" && one.withdrawn:
+				by = askers[one.ask]
+			case one.actorKind == "session":
+				if title, isLegion := parseSessionTitle(titles[one.session]); isLegion {
+					by = title.issue
+					if one.kind == "ask.opened" && askers[one.ask] == "" {
+						askers[one.ask] = by
+					}
+				}
 			}
-			open[one.ask] = askTurn{on: one.key, by: title.issue, stretch: span{from: one.at}}
+			if by != "" {
+				open[one.ask] = askTurn{on: one.key, by: by, stretch: span{from: one.at}}
+			}
 		case slices.Contains(askClosings, one.kind):
 			turn, waiting := open[one.ask]
 			if !waiting {

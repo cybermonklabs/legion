@@ -417,6 +417,9 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 		previousAnswer := child(payload, "previous_answer")
 		add(previousAnswer, "payload.previous_answer", "text", pmdoc.DisplayLatest)
 		selected(previousAnswer, "payload.previous_answer")
+		withdrawnAnswer := child(payload, "withdrawn_answer")
+		add(withdrawnAnswer, "payload.withdrawn_answer", "text", pmdoc.DisplayLatest)
+		selected(withdrawnAnswer, "payload.withdrawn_answer")
 	case "comment.created", "comment.edited", "suggestion.accepted", "suggestion.rejected":
 		add(payload, "payload", "body", pmdoc.DisplayBody)
 		add(child(payload, "suggestion"), "payload.suggestion", "replace_with", pmdoc.DisplayBody)

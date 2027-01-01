@@ -7,7 +7,9 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -66,6 +68,22 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 		}
 		return model.Event{IssueKey: issue, Type: eventType, Actor: actor, Payload: ask.AskEventPayload}
 	}
+	withdrawalEvent := func(id string) model.Event {
+		event := treeQuestion(alice, "", nil)
+		payload := event.Payload.(model.AskOpenedEventPayload)
+		payload.ID, payload.Author = id, asker
+		payload.WithdrawnAnswer = &model.AskAnswer{User: alice.ID, Selected: []string{"Ship"}}
+		event.Payload = payload
+		return event
+	}
+	unfollowedAsk := func(t *testing.T, database *store.Store) string {
+		t.Helper()
+		id := seedAsk(t, database, "T-1", asker, "Ship it?")
+		changeFollower(t, database, id, func(ctx context.Context, unsent *asks.Unsent, lock store.OwnerLock) (asks.Following, error) {
+			return asks.Unfollow(ctx, unsent, lock, id, asker.ID, asker, time.Now())
+		})
+		return id
+	}
 	commentEvent := func(eventType string, actor model.Actor, comment model.Comment) model.Event {
 		comment.IssueKey = issue
 		if comment.ID == "" {
@@ -103,15 +121,25 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			name:  "a withdrawal reaches the asker and claimant",
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
-				id := seedAsk(t, database, "T-1", asker, "Ship it?")
-				event := treeQuestion(alice, "", nil)
-				payload := event.Payload.(model.AskOpenedEventPayload)
-				payload.ID, payload.Author = id, asker
-				payload.WithdrawnAnswer = &model.AskAnswer{User: alice.ID, Selected: []string{"Ship"}}
-				event.Payload = payload
-				return event, ""
+				return withdrawalEvent(seedAsk(t, database, "T-1", asker, "Ship it?")), ""
 			},
 			want: []string{issueTopic + "ask.opened", claimantTopic, askerTopic},
+		},
+		{
+			name:  "an answer skips an asker who stopped following it",
+			claim: &claimant,
+			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
+				return askEvent("ask.answered", alice, unfollowedAsk(t, database)), ""
+			},
+			want: []string{issueTopic + "ask.answered", claimantTopic},
+		},
+		{
+			name:  "a withdrawal skips an asker who stopped following it",
+			claim: &claimant,
+			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
+				return withdrawalEvent(unfollowedAsk(t, database)), ""
+			},
+			want: []string{issueTopic + "ask.opened", claimantTopic},
 		},
 		{
 			name: "a withdrawal never reaches people credited on the spec as a new question",

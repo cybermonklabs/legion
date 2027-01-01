@@ -39,8 +39,9 @@ func TestAWithdrawalStartsAnotherWaitForTheOriginalAsker(t *testing.T) {
 	p.takeAskTurns([]eventRow{
 		{key: "INFRA-2", ask: "question", kind: "ask.opened", actorKind: "session", session: "asker", at: at(0)},
 		{key: "INFRA-2", ask: "question", kind: "ask.answered", actorKind: "user", session: "alice", at: at(1)},
-		{key: "INFRA-2", ask: "question", kind: "ask.opened", actorKind: "user", session: "alice", at: at(2)},
+		{key: "INFRA-2", ask: "question", kind: "ask.opened", actorKind: "user", session: "alice", withdrawn: true, at: at(2)},
 		{key: "INFRA-2", ask: "question", kind: "ask.answered", actorKind: "user", session: "alice", at: at(3)},
+		{key: "INFRA-2", ask: "question", kind: "ask.opened", actorKind: "user", session: "alice", at: at(4)},
 	}, map[string]string{"asker": "Legion implementer · INFRA-1"})
 	want := []askTurn{
 		{on: "INFRA-2", by: "INFRA-1", stretch: span{from: at(0), to: at(1)}},

@@ -53,6 +53,7 @@ const (
 	rkResolve       = "resolve"
 	rkAskOpen       = "ask-open"
 	rkAskAnswer     = "ask-answer"
+	rkAskWithdraw   = "ask-withdraw"
 	rkAskResolve    = "ask-resolve"
 	rkClaim         = "claim"
 	rkCommentDelete = "comment-delete"
@@ -230,6 +231,8 @@ type replayArg struct {
 }
 
 type replayPrevEditedAt struct{}
+
+type replayAnswerAt struct{}
 
 type replayDocToken struct{}
 
@@ -711,8 +714,9 @@ type rpAsk struct {
 	BlockArtifact *struct {
 		ID string `json:"id"`
 	} `json:"block_artifact"`
-	Answer     *replayAskAnswer `json:"answer"`
-	Resolution *struct {
+	Answer          *replayAskAnswer `json:"answer"`
+	WithdrawnAnswer *replayAskAnswer `json:"withdrawn_answer"`
+	Resolution      *struct {
 		Kind   string `json:"kind"`
 		Reason string `json:"reason"`
 	} `json:"resolution"`
@@ -1088,6 +1092,20 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		}
 		switch ev.Type {
 		case evAskOpened:
+			if a.WithdrawnAnswer != nil {
+				act.Kind = rkAskWithdraw
+				act.Doc = pl.askDoc[a.ID]
+				who := a.WithdrawnAnswer.User
+				if who == "" {
+					who = person
+				}
+				act.Stages = [][]*replayReq{
+					{{Method: "GET", Path: "/api/v2/asks/{id}", Params: askParams, Person: who}},
+					{{Method: "PUT", Path: "/api/v2/asks/{id}/state", Params: askParams, Person: who,
+						Body: map[string]any{"state": "open", "expected_answer_at": replayAnswerAt{}}}},
+				}
+				break
+			}
 			act.Kind = rkAskOpen
 			options := make([]any, 0, len(a.Options))
 			for _, o := range a.Options {
