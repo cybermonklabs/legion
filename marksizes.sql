@@ -1,4 +1,0 @@
-with marks as (select id, spec_vector, spec_vector_bytes from public.search_text_versions_spec), named as (select * from marks where spec_vector = 'version'), each as (select id, count(*) as n from marks group by id)
-select format('marked version %s; bytes of the spec''s vector: average %s, at 10, 50, 90 and 99 in 100 %s, largest %s; issues with a mark %s of %s; marks for each of them: average %s, most %s',
-  (select count(*) from named), (select round(avg(spec_vector_bytes)) from named), (select array_to_string(percentile_disc(array[0.1, 0.5, 0.9, 0.99]) within group (order by spec_vector_bytes), ' / ') from named), (select max(spec_vector_bytes) from named),
-  (select count(*) from each), (select count(distinct id) from public.search_text_versions where kind = 'issue'), (select round(avg(n), 1) from each), (select max(n) from each));
