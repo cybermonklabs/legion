@@ -310,7 +310,9 @@ alter table issues
 Write the release on a line of its own: Squawk reads plain text after `squawk-ignore` on its line as names of rules.
 Squawk does not read a `do` block or the body of a function, so write each removal as a statement of its own.
 The reviewer checks that the named release has already shipped.
-In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the newest published release that is at least a day older than the tested commit on the new schema, so a removal waits until the release that its waiver names is that old.
+In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts an older release on the new schema.
+It takes the newest published release that is at least a day older than the tested commit, or the one that `PREVIOUS_RELEASE_COMMIT` in `packages/envoy/scripts/dispatch-build-pins.txt` names where that one is newer.
+So a removal whose waiver names a younger release pins that release, and merges once production runs it.
 For a same-name view replacement, the waiver names a shipped release whose reads the view preserves.
 
 **A migration that adds or drops a table changes that table's line in `table_statements.txt`.**
