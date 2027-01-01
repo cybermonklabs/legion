@@ -183,6 +183,9 @@ func TestARootWithTaskAdmissionWaitsForTheChildrenItFiledBeforeItsGateOpened(t *
 				t.Fatalf("the root at its gate's opening, with an open child, stands at %s with %d children-first notices; want it at admitted, told to wait: %t",
 					root.Phase, told, tc.waits)
 			}
+			if tc.waits {
+				assertSlots(t, pool, nil)
+			}
 		})
 	}
 }
