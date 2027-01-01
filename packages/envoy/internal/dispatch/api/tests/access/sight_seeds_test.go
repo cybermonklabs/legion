@@ -256,12 +256,14 @@ func seedHiddenReportReads(t *testing.T, tour *testserver.RouteTour, f *testserv
 		prefix + "/launches/{number}": worker,
 		prefix + "/report":            worker,
 		prefix + "/reports/{receipt}": worker,
+		apitest.InternalReportReadRow: worker,
 	}
-	for _, route := range []string{prefix + "/report", prefix + "/reports/{receipt}"} {
+	for _, route := range []string{prefix + "/report", prefix + "/reports/{receipt}", apitest.InternalReportReadRow} {
 		f.WalkValues[route+" {key}"] = issue.Key
 		f.WalkValues[route+" {run}"] = reported
 	}
 	f.WalkValues[prefix+"/reports/{receipt} {receipt}"] = receipt.ID
+	f.WalkValues[apitest.InternalReportReadRow+" {receipt}"] = receipt.ID
 	f.WalkValues[prefix+"/launches/{number} {key}"] = issue.Key
 	f.WalkValues[prefix+"/launches/{number} {run}"] = launch
 	f.WalkValues[prefix+"/launches/{number} ?"] = "task=launch"
