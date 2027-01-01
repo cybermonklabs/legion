@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -69,6 +70,8 @@ func (j Job) object(hub Hub) *batchv1.Job {
 	}}
 }
 
+var notYetStarted = []string{"", "ContainerCreating", "PodInitializing"}
+
 var errJobBound = fmt.Errorf("no look within %s has found that the Job of the comparison has ended", jobBound)
 
 func (g gate) runJob(ctx context.Context) (digest string, err error) {
@@ -107,7 +110,7 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 			err = fmt.Errorf("remove %s: %w", at, failed)
 		}
 	}()
-	ended := batchv1.JobCondition{}
+	ended, trouble := batchv1.JobCondition{}, ""
 	err = g.until(bounded, func() (done bool, err error) {
 		now, err := jobs.Get(bounded, JobName, metav1.GetOptions{})
 		if err != nil {
@@ -117,6 +120,9 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 			return false, errors.New("another deploy replaced it")
 		}
 		ended, done = kubeclient.EndOf(now)
+		if pods, err := kubeclient.PodsOf(bounded, g.client, job); err == nil && len(pods) > 0 {
+			trouble = troubleOf(pods[0])
+		}
 		return done, nil
 	})
 	if err != nil {
@@ -130,7 +136,25 @@ func (g gate) runJob(ctx context.Context) (digest string, err error) {
 	if ended.Type == batchv1.JobComplete && digest != "" {
 		return digest, nil
 	}
-	return "", errors.New(cmp.Or(findings, fmt.Sprintf("%s ended as %s (%s) and printed no result", at, ended.Type, ended.Reason)))
+	return "", errors.New(cmp.Or(findings, fmt.Sprintf("%s ended as %s (%s) and printed no result%s", at, ended.Type, ended.Reason, trouble)))
+}
+
+func troubleOf(pod corev1.Pod) string {
+	for _, status := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
+		switch state := status.State; {
+		case state.Waiting != nil && !slices.Contains(notYetStarted, state.Waiting.Reason):
+			return fmt.Sprintf(". Its container %s does not start: %s", status.Name, state.Waiting.Reason)
+		case state.Terminated != nil && state.Terminated.ExitCode != 0:
+			return fmt.Sprintf(". Its container %s ended with the code %d: %s", status.Name, state.Terminated.ExitCode, state.Terminated.Reason)
+		}
+	}
+	return ""
+}
+
+func hasOutput(pod corev1.Pod) bool {
+	return !slices.ContainsFunc(pod.Status.ContainerStatuses, func(status corev1.ContainerStatus) bool {
+		return status.Name == container && status.State.Waiting != nil
+	})
 }
 
 func (g gate) logOf(ctx context.Context, job *batchv1.Job) (string, error) {
@@ -138,7 +162,7 @@ func (g gate) logOf(ctx context.Context, job *batchv1.Job) (string, error) {
 	if err != nil {
 		return "", kubeclient.WithoutAddress(err)
 	}
-	if len(pods) == 0 {
+	if !slices.ContainsFunc(pods, hasOutput) {
 		return "", nil
 	}
 	if len(pods) > 1 {
