@@ -418,29 +418,49 @@ func (h *heldRig) carriesOn(t *testing.T, s *side, when string) {
 
 func TestTheNextProxyCallRefusesAHoldNote(t *testing.T) {
 	t.Parallel()
+	checkNextAirlockCallAfterHoldNote(t)
+}
+
+func TestANotedHoldRefusesTheNextAirlockCallWithinTenSeconds(t *testing.T) {
+	t.Parallel()
+	checkNextAirlockCallAfterHoldNote(t)
+}
+
+func checkNextAirlockCallAfterHoldNote(t *testing.T) {
+	t.Helper()
+	const bound = 10 * time.Second
 	h := newHeldRig(t, metrics.New(), nil)
 	ada := &side{
 		who: "ada", placeholder: workerPlaceholder, value: workerValue,
 		grantID: testGrantID, open: h.client(workerPlaceholder),
 	}
 	h.served(t, ada.open, ada, "before the hold note")
+	cached, err := h.access.Person(projectaccess.CachedOnly(testwait.Context(t)), heldPerson)
+	if err != nil || cached.Held {
+		t.Fatalf("before the hold note, cached standing for %s: held = %t, error = %v; want a cached not-held answer", heldPerson, cached.Held, err)
+	}
 	h.dispatch.SetDown(true)
 
-	const bound = 10 * time.Second
-	ctx, cancel := context.WithTimeout(t.Context(), bound)
-	defer cancel()
 	notes := oauthstore.New(h.store.Pool)
-	if err := notes.EndLost(ctx, []wire.AccessLoss{{
+	note := wire.AccessLoss{
 		ID: "01a27f00-a000-7000-8000-000000000001", Person: heldPerson,
 		Held: true, RecordedAt: h.clock.read(),
-	}}); err != nil {
+	}
+	arrived := time.Now()
+	deadline := arrived.Add(bound)
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+	if err := notes.EndLost(ctx, []wire.AccessLoss{note}); err != nil {
 		t.Fatalf("apply the hold note: %v", err)
 	}
 
-	start := time.Now()
-	ada.open.Timeout = bound
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		t.Fatalf("applying the hold note used the entire %v budget for the next proxy request", bound)
+	}
+	ada.open.Timeout = remaining
 	h.refusedOnOpen(t, ada, http.StatusForbidden, "MEMBERSHIP_HELD", adaHeld, "after the hold note")
-	if elapsed := time.Since(start); elapsed > bound {
+	if elapsed := time.Since(arrived); elapsed > bound {
 		t.Errorf("next proxy request took %v after the note, want at most %v", elapsed, bound)
 	}
 }
