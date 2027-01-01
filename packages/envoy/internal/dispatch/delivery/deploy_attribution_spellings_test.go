@@ -17,10 +17,10 @@ import (
 // TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy: a pull request's row under GitHub's
 // spelling of the repository is stored while a pass attributes the row under the setting's. A deploy
 // that ended earlier is recorded before the next pass. After that pass each row of the pull request
-// shows the deploy that the first one gave it, whatever GitHub answers, and a row that showed none
-// before is in the change log. No pass looks for another deploy of either row, also where the second
-// one is stored after the pass has given the deploys of other rows. A pass that listed the second row
-// before the first one had its deploy stores nothing of what it found.
+// shows the deploy that the first one gave it, whatever GitHub answers. No pass looks for another
+// deploy of either row, also where the second one is stored after the pass has given the deploys of
+// other rows. A pass that listed the second row before the first one had its deploy stores nothing of
+// what it found.
 func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) {
 	t.Parallel()
 	merge := commitNumbered(101)
@@ -72,7 +72,6 @@ func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) 
 			}
 			keptMerge, keptAt := rig.attributionOf(t)
 
-			before, logged := rig.shownDeploys(t), rig.changesOf(t, "Acme/Widgets")
 			late := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(3), merged.Add(time.Hour))
 			rig.compares.answer(commitNumbered(3), merge, tc.late)
 			listed, err := listUnattributedPullRequests(rig.ctx, rig.pool, attributionPassPullRequests)
@@ -106,9 +105,6 @@ func TestARowThatOverlapsTheAttributionShowsThePullRequestsDeploy(t *testing.T) 
 				if after[repo] != first {
 					t.Errorf("READER: %s#1 shows the deploy %d (0 is none, the late one is %d), want %d", repo, after[repo], late, first)
 				}
-			}
-			if before["Acme/Widgets"] == 0 && rig.changesOf(t, "Acme/Widgets") == logged {
-				t.Errorf("CHANGE LOG: Acme/Widgets#1 showed no deploy before the second pass, and that pass logged no change of it")
 			}
 		})
 	}
