@@ -232,9 +232,11 @@ Keep the listener's webhook secrets set for the providers it handles so it can s
 | Listener | `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` | The two read addresses. |
 | Listener | `ENVOY_INTAKE_PUBSUB_REGION` | Google region for both work subscriptions, for example `us-west1`. |
 | Listener and resend command | `ENVOY_INTAKE_FAILED` | The failed queue's publish address for the listener and read address for the resend command. |
-| Listener | `ENVOY_INTAKE_IN_HAND_CI`, `ENVOY_INTAKE_IN_HAND_OTHER` | Positive limits on deliveries in hand. CI defaults to 8 and the other lane to 4. Pub/Sub CI decodes and handles at most 8 bodies at a time. |
+| Listener | `ENVOY_INTAKE_IN_HAND_CI`, `ENVOY_INTAKE_IN_HAND_OTHER` | Positive limits on deliveries in hand, including active handlers and deliveries awaiting acknowledgment, on either provider. CI defaults to 8 and the other lane to 4. |
 | Listener | `ENVOY_INTAKE_FAILURE_LIMIT` | Positive duration such as `90m`. Defaults to `12h` when unset. Empty, zero, negative and malformed values stop startup. |
 | Listener | `ENVOY_INTAKE_SET_ASIDE` | Delivery IDs separated by commas or whitespace. The listener moves those events into the failed queue without trying them. |
+
+The two lanes share a memory budget for decoded bodies. While a delivery waits for room, the reader renews its lease.
 
 On Google Cloud, use `pubsub://<project>/<topic>` for a publish address and `pubsub://<project>/<subscription>` for a read address.
 Create the continuous integration, other-event, and failed-event subscriptions before starting any writer to their topics.

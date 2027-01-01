@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue"
+	"golang.org/x/sync/semaphore"
 )
 
 const (
@@ -25,11 +27,10 @@ const (
 	maxDeliveryAge   = 7 * 24 * time.Hour
 )
 
-// Lane configures a queue, its in-hand limit and an optional smaller handler limit.
+// Lane configures a queue and its in-hand limit.
 type Lane struct {
-	Queue       queue.Queue
-	InHand      int
-	MaxHandlers int
+	Queue  queue.Queue
+	InHand int
 }
 
 // Config supplies the open routes, their signing secrets, and the listener's queues and observations.
@@ -52,6 +53,7 @@ type Config struct {
 type Reader struct {
 	config   Config
 	setAside map[string]struct{}
+	bodies   *semaphore.Weighted
 }
 
 // New binds the reader to its routes and queues. A nil queue disables that lane.
@@ -66,7 +68,7 @@ func New(config Config) *Reader {
 	for _, id := range config.SetAside {
 		setAside[id] = struct{}{}
 	}
-	return &Reader{config: config, setAside: setAside}
+	return &Reader{config: config, setAside: setAside, bodies: semaphore.NewWeighted(bodybudget.DefaultBodyBudget)}
 }
 
 // Run reads both enabled lanes until ctx is canceled and their in-hand deliveries are released.
@@ -98,10 +100,6 @@ type pendingTake struct {
 func (r *Reader) readLane(ctx context.Context, lane delivery.Lane, config Lane) {
 	inHand := max(1, config.InHand)
 	retries := newRetryState(inHand, r.config.FailureLimit)
-	var handlers chan struct{}
-	if config.MaxHandlers > 0 && config.MaxHandlers < inHand {
-		handlers = make(chan struct{}, config.MaxHandlers)
-	}
 	finished := make(chan struct{})
 	results := make(chan takeResult)
 	pending := make(map[uint64]pendingTake)
@@ -171,7 +169,7 @@ func (r *Reader) readLane(ctx context.Context, lane delivery.Lane, config Lane) 
 				go func() {
 					defer func() { finished <- struct{}{} }()
 					if admit {
-						r.handle(ctx, lane, retries, item, result.began, handlers, currentLimit == 1)
+						r.handle(ctx, lane, retries, item, result.began, currentLimit == 1)
 					} else if ctx.Err() != nil {
 						r.giveBack(ctx, lane, item, 0)
 					} else {
@@ -183,7 +181,7 @@ func (r *Reader) readLane(ctx context.Context, lane delivery.Lane, config Lane) 
 	}
 }
 
-func (r *Reader) handle(ctx context.Context, lane delivery.Lane, retries *retryState, item queue.Taken, taken time.Time, handlers chan struct{}, probe bool) {
+func (r *Reader) handle(ctx context.Context, lane delivery.Lane, retries *retryState, item queue.Taken, taken time.Time, probe bool) {
 	if ctx.Err() != nil {
 		r.giveBack(ctx, lane, item, 0)
 		return
@@ -196,7 +194,7 @@ func (r *Reader) handle(ctx context.Context, lane delivery.Lane, retries *retryS
 			r.giveBack(ctx, lane, item, firstPause)
 		}
 	}()
-	result := r.process(lease.ctx, lane, retries, item, handlers, probe)
+	result := r.process(lease.ctx, lane, retries, item, probe)
 	stopped = true
 	if !lease.stop() {
 		if result.id == "" {
@@ -226,20 +224,18 @@ type handlerResult struct {
 	setAside bool
 }
 
-func (r *Reader) process(ctx context.Context, lane delivery.Lane, retries *retryState, item queue.Taken, handlers chan struct{}, probe bool) (result handlerResult) {
-	if handlers != nil {
-		select {
-		case handlers <- struct{}{}:
-			defer func() { <-handlers }()
-		case <-ctx.Done():
-			return result
-		}
-	}
-	if ctx.Err() != nil || (handlers != nil && !probe && retries.limit() == 1) {
+func (r *Reader) process(ctx context.Context, lane delivery.Lane, retries *retryState, item queue.Taken, probe bool) (result handlerResult) {
+	if ctx.Err() != nil || (!probe && retries.limit() == 1) {
 		return result
 	}
 	message := item.Message()
-	stored, err := delivery.Read(message)
+	stored, release, err := delivery.ReadBudgeted(ctx, message, r.bodies)
+	if release != nil {
+		defer release()
+	}
+	if ctx.Err() != nil {
+		return result
+	}
 	var reason string
 	if err != nil {
 		reason = delivery.FailureUnreadable
@@ -249,7 +245,7 @@ func (r *Reader) process(ctx context.Context, lane delivery.Lane, retries *retry
 		result.id = delivery.LogID(exactID)
 		result.key = retryKey(stored, exactID, message.RetryGeneration())
 		reason = r.preflight(stored, exactID, result.id)
-		if reason == "" && ctx.Err() == nil && (handlers == nil || probe || retries.limit() != 1) {
+		if reason == "" && (probe || retries.limit() != 1) {
 			status, skipAccounting := r.dispatch(ctx, lane, stored, result.id)
 			if skipAccounting {
 				if ctx.Err() == nil && success(status) {

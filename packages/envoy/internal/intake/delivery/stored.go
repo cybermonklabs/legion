@@ -3,6 +3,7 @@ package delivery
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -16,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 )
 
 // Route identifies the webhook handler that receives the stored request.
@@ -276,6 +279,48 @@ func (s Stored) Message() Message {
 
 // Read reconstructs the request without changing the bytes or attributes a caller may need to forward.
 func Read(m Message) (Stored, error) {
+	return read(m, func(body io.Reader, limit int64) ([]byte, error) {
+		return io.ReadAll(io.LimitReader(body, limit+1))
+	})
+}
+
+// ReadBudgeted reserves space for the decoded body until the caller releases it.
+func ReadBudgeted(ctx context.Context, m Message, budget *semaphore.Weighted) (Stored, func(), error) {
+	var release func()
+	stored, err := read(m, func(body io.Reader, limit int64) ([]byte, error) {
+		// The last gzip trailer declares the decoded size. Check the actual body
+		// against it before handing the reserved buffer to the caller.
+		size := int64(binary.LittleEndian.Uint32(m.Data[len(m.Data)-4:]))
+		if size > limit {
+			return nil, errors.New("uncompressed body exceeds the route limit")
+		}
+		if err := budget.Acquire(ctx, size); err != nil {
+			return nil, err
+		}
+		release = func() { budget.Release(size) }
+		data := make([]byte, size)
+		if _, err := io.ReadFull(body, data); err != nil {
+			return nil, err
+		}
+		var extra [1]byte
+		if _, err := io.ReadFull(body, extra[:]); err != io.EOF {
+			if err == nil {
+				return nil, errors.New("uncompressed body exceeds its gzip size")
+			}
+			return nil, err
+		}
+		return data, nil
+	})
+	if err != nil {
+		if release != nil {
+			release()
+		}
+		return Stored{}, nil, err
+	}
+	return stored, release, nil
+}
+
+func read(m Message, decode func(io.Reader, int64) ([]byte, error)) (Stored, error) {
 	route := Route(m.Attributes[AttrRoute])
 	var limit int64
 	switch route {
@@ -290,7 +335,7 @@ func Read(m Message) (Stored, error) {
 	if err != nil || received.IsZero() {
 		return Stored{}, fmt.Errorf("%w: invalid received time", ErrUnreadable)
 	}
-	body, overflow, err := readBody(m.Data, limit)
+	body, overflow, err := readBody(m.Data, limit, decode)
 	if err != nil {
 		return Stored{}, fmt.Errorf("%w: %w", ErrUnreadable, err)
 	}
@@ -301,7 +346,7 @@ func Read(m Message) (Stored, error) {
 	return Stored{Route: route, Header: header, Body: body, Received: received.UTC()}, nil
 }
 
-func readBody(data []byte, limit int64) (body, overflow []byte, err error) {
+func readBody(data []byte, limit int64, decode func(io.Reader, int64) ([]byte, error)) (body, overflow []byte, err error) {
 	input := bytes.NewReader(data)
 	r, err := gzip.NewReader(input)
 	if err != nil {
@@ -327,7 +372,7 @@ func readBody(data []byte, limit int64) (body, overflow []byte, err error) {
 		}
 	}
 	r.Multistream(false)
-	body, err = io.ReadAll(io.LimitReader(r, limit+1))
+	body, err = decode(r, limit)
 	if err != nil {
 		return nil, nil, err
 	}

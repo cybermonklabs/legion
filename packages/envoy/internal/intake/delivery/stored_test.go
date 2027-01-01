@@ -3,6 +3,7 @@ package delivery
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/binary"
 	"errors"
 	"io"
 	"maps"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 )
 
 func TestStoredRoundTrip(t *testing.T) {
@@ -258,6 +261,22 @@ func TestReadBoundsDecompressionForEachRoute(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBudgetedReadRejectsABodyLargerThanItsGzipSize(t *testing.T) {
+	const size = 1024
+	data := gzipFixture(t, bytes.Repeat([]byte("x"), size))
+	binary.LittleEndian.PutUint32(data[len(data)-4:], size-1)
+	m := Message{Data: data, Attributes: map[string]string{"route": "github", "received": "2026-01-02T01:04:05Z"}}
+	budget := semaphore.NewWeighted(size)
+	got, release, err := ReadBudgeted(t.Context(), m, budget)
+	if !errors.Is(err, ErrUnreadable) || got.Body != nil || release != nil {
+		t.Fatalf("an incorrect gzip size returned %d body bytes and %v", len(got.Body), err)
+	}
+	if !budget.TryAcquire(size) {
+		t.Fatal("failed decode kept the body reservation")
+	}
+	budget.Release(size)
 }
 
 func gzipFixture(t *testing.T, body []byte) []byte {
