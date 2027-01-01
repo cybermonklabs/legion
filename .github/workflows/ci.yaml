@@ -869,6 +869,7 @@ jobs:
           keep_going=1
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             phases=(test)
+            bazel_flags+=(--notrack_incremental_state --discard_analysis_cache --nokeep_state_after_build)
             # A required run stops at its first failed build, since a full disk once kept one building for 48
             # minutes, but not at a failed test: the other selected tests still run in the time left, so a test
             # that fails on main hides no other test's result.
