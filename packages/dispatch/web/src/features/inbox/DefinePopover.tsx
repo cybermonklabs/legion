@@ -9,7 +9,7 @@ import type { Definition } from "../../api/types";
 import { floatLayer } from "../../components/float-layer";
 import { boxInSight } from "../../components/focus-place";
 import { PanelCard } from "../../components/PanelCard";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { pageHairBg, pageHairBorder } from "../../theme/classes";
@@ -325,7 +325,7 @@ export function DefinePopover({
         : "words"
   );
   const defining = `Defining “${words}”…`;
-  return (
+  const popup = (
     <PanelCard
       aria-label={`What “${words}” means`}
       anchor={anchor}
@@ -417,4 +417,5 @@ export function DefinePopover({
       )}
     </PanelCard>
   );
+  return <PagePalette>{popup}</PagePalette>;
 }

@@ -32,6 +32,7 @@ import {
 } from "../../components/focus-place";
 import { heldField, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { PagePalette } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
 import {
@@ -647,24 +648,31 @@ export function useArtifactUpload(
 
 export function ArtifactUploadRow({ upload }: { readonly upload: ArtifactUpload }): ReactNode {
   const ownRefusalId = useId();
-  if (upload.pendingFile !== null) return <ArtifactUploadStaging upload={upload} />;
   return (
-    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2">
-      <Button
-        data-acts-at-once=""
-        onClick={heldPress(false, upload.openPicker).onClick}
-        refused={upload.refusal === null ? undefined : { id: ownRefusalId, words: upload.refusal }}
-        variant="secondary-compact"
-      >
-        Upload
-      </Button>
-      {upload.refusal === null ? null : (
-        <span className={`text-xs ${textMutedOnSurface}`} id={ownRefusalId}>
-          {upload.refusal}
-        </span>
+    <PagePalette>
+      {upload.pendingFile !== null ? (
+        <ArtifactUploadStaging upload={upload} />
+      ) : (
+        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2">
+          <Button
+            data-acts-at-once=""
+            onClick={heldPress(false, upload.openPicker).onClick}
+            refused={
+              upload.refusal === null ? undefined : { id: ownRefusalId, words: upload.refusal }
+            }
+            variant="secondary-compact"
+          >
+            Upload
+          </Button>
+          {upload.refusal === null ? null : (
+            <span className={`text-xs ${textMutedOnSurface}`} id={ownRefusalId}>
+              {upload.refusal}
+            </span>
+          )}
+          <ArtifactUploadStatus upload={upload} />
+        </div>
       )}
-      <ArtifactUploadStatus upload={upload} />
-    </div>
+    </PagePalette>
   );
 }
 

@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import { Chip } from "../../components/Chip";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageFailedText, pageHairBorder } from "../../theme/classes";
 import {
@@ -107,20 +107,22 @@ export function RewriteInstructionsBox({
         {REWRITE_INSTRUCTIONS_WORDS.label}
       </label>
       {}
-      <GrowingTextarea
-        aria-describedby={notice === null ? undefined : `${id}-refusal`}
-        aria-invalid={(!running && refusal !== null) || undefined}
-        data-rewrite-instructions-field=""
-        id={`${id}-field`}
-        onChange={(event) => {
-          setRefusal(null);
-          onTextChange(event.target.value);
-        }}
-        onKeyDown={keyDown}
-        placeholder={REWRITE_INSTRUCTIONS_WORDS.placeholder}
-        ref={field}
-        value={text}
-      />
+      <PagePalette>
+        <GrowingTextarea
+          aria-describedby={notice === null ? undefined : `${id}-refusal`}
+          aria-invalid={(!running && refusal !== null) || undefined}
+          data-rewrite-instructions-field=""
+          id={`${id}-field`}
+          onChange={(event) => {
+            setRefusal(null);
+            onTextChange(event.target.value);
+          }}
+          onKeyDown={keyDown}
+          placeholder={REWRITE_INSTRUCTIONS_WORDS.placeholder}
+          ref={field}
+          value={text}
+        />
+      </PagePalette>
       <div className={`flex flex-wrap items-center gap-2 ${CLEARANCE_FOR_32}`}>
         {REWRITE_INSTRUCTIONS_WORDS.choices.map((choice) => (
           <Chip

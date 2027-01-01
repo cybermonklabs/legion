@@ -4,6 +4,7 @@ import type { ComponentProps, ComponentPropsWithoutRef, ReactNode } from "react"
 import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
+import { PagePalette } from "../../components/tooltips";
 import { DISCARD_LABEL } from "./write-words";
 
 export function KeptWriteNotice({
@@ -44,15 +45,17 @@ export function KeptWriteNotice({
   return (
     <div className={row} {...line}>
       <QueryError {...note} />
-      <Button
-        onClick={(event) => {
-          armHeldClick(event);
-          onDiscard();
-        }}
-        variant="secondary-compact"
-      >
-        {DISCARD_LABEL}
-      </Button>
+      <PagePalette>
+        <Button
+          onClick={(event) => {
+            armHeldClick(event);
+            onDiscard();
+          }}
+          variant="secondary-compact"
+        >
+          {DISCARD_LABEL}
+        </Button>
+      </PagePalette>
     </div>
   );
 }

@@ -74,15 +74,17 @@ export function PageWordsProvider({
 }): ReactNode {
   return (
     <SurfaceContext.Provider value={words}>
-      <TooltipsOff>
-        <PaletteScope name="page">{children}</PaletteScope>
-      </TooltipsOff>
+      <TooltipsOff>{children}</TooltipsOff>
     </SurfaceContext.Provider>
   );
 }
 
 export function useTooltips(): boolean {
   return useContext(SurfaceContext) === null;
+}
+
+export function PagePalette({ children }: { readonly children: ReactNode }): ReactNode {
+  return <PaletteScope name={useTooltips() ? null : "page"}>{children}</PaletteScope>;
 }
 
 export function usePageWords(): PageWords | null {

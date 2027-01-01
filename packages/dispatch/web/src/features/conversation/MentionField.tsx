@@ -22,7 +22,7 @@ import { createPortal } from "react-dom";
 
 import { heldField } from "../../components/held-press";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { type PopSide, popPlace } from "../../lib/pop-place";
 import { pageHairBorder, textPrimaryOnSurface } from "../../theme/classes";
@@ -376,42 +376,44 @@ export function MentionField({
       >
         {labelHidden ? null : <label htmlFor={fieldId}>{label}</label>}
         <div className={`${look ?? `mt-1 ${STARTS[start]}`} ${className ?? ""}`}>
-          <Textarea
-            {...(labelHidden ? { label } : { id: fieldId })}
-            aria-activedescendant={picker.activeId}
-            aria-controls={open ? listboxId : undefined}
-            aria-describedby={describedBy?.join(" ") || undefined}
-            {...heldField(held)}
-            focusShownBy={look === undefined ? "outline" : "container"}
-            maxLength={maxLength}
-            onChange={(event) => changed(event.target.value, event.target.selectionStart)}
-            onDrop={onDrop}
-            onBlur={(event) => {
-              setFocused(false);
-              if (datePopup.current?.contains(event.relatedTarget)) return;
-              if (dateRequest !== undefined) closeDatePicker();
-              onBlur?.();
-            }}
-            onFocus={(event: SyntheticEvent<HTMLTextAreaElement>) => {
-              setCaret(event.currentTarget.selectionStart);
-              setFocused(true);
-              onFocus?.();
-            }}
-            onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
-              onKeyDown?.(event);
-              if (listKeys) textareaListNewline(event, event.currentTarget, newlineKey);
-            }}
-            onPaste={onPaste}
-            onSelect={(event: SyntheticEvent<HTMLTextAreaElement>) =>
-              setCaret(event.currentTarget.selectionStart)
-            }
-            placeholder={placeholder}
-            readOnly={readOnly || held}
-            ref={bodyFieldRef}
-            value={body}
-            {...textareaDataAttributes}
-            {...(askAnswer ? { "data-ask-answer": "" } : {})}
-          />
+          <PagePalette>
+            <Textarea
+              {...(labelHidden ? { label } : { id: fieldId })}
+              aria-activedescendant={picker.activeId}
+              aria-controls={open ? listboxId : undefined}
+              aria-describedby={describedBy?.join(" ") || undefined}
+              {...heldField(held)}
+              focusShownBy={look === undefined ? "outline" : "container"}
+              maxLength={maxLength}
+              onChange={(event) => changed(event.target.value, event.target.selectionStart)}
+              onDrop={onDrop}
+              onBlur={(event) => {
+                setFocused(false);
+                if (datePopup.current?.contains(event.relatedTarget)) return;
+                if (dateRequest !== undefined) closeDatePicker();
+                onBlur?.();
+              }}
+              onFocus={(event: SyntheticEvent<HTMLTextAreaElement>) => {
+                setCaret(event.currentTarget.selectionStart);
+                setFocused(true);
+                onFocus?.();
+              }}
+              onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
+                onKeyDown?.(event);
+                if (listKeys) textareaListNewline(event, event.currentTarget, newlineKey);
+              }}
+              onPaste={onPaste}
+              onSelect={(event: SyntheticEvent<HTMLTextAreaElement>) =>
+                setCaret(event.currentTarget.selectionStart)
+              }
+              placeholder={placeholder}
+              readOnly={readOnly || held}
+              ref={bodyFieldRef}
+              value={body}
+              {...textareaDataAttributes}
+              {...(askAnswer ? { "data-ask-answer": "" } : {})}
+            />
+          </PagePalette>
         </div>
       </div>
       {parties.length === 0 ? null : (
