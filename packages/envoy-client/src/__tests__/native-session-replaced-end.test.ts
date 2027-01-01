@@ -62,22 +62,28 @@ describe("SU18: the ends of a replaced session", () => {
 describe("SU18: the connection of a replaced session", () => {
   const lost = (times: number): readonly Fault[] => Array(times).fill({ request: "lost" });
 
-  async function endedWith(before: readonly Fault[], after: readonly Fault[]) {
+  async function endedWith(before: readonly Fault[], after: readonly Fault[], rightsEndAt?: number) {
     const bench = new Bench();
     bench.service.plan("list", ...before);
     const opening = bench.opening();
     const connections: NatsConnection[] = [];
+    let hasRights = true;
     const mail = openSessionMail({
       ...opening,
       signIn: async (signal) => {
         const signedIn = await opening.signIn(signal);
         connections.push(signedIn.connection);
-        return signedIn;
+        return hasRights ? signedIn : { ...signedIn, rights: undefined };
       },
     });
     await bench.run(100);
     bench.service.plan("list", ...after);
     const from = bench.clock.now();
+    if (rightsEndAt !== undefined)
+      bench.clock.setTimer(rightsEndAt, () => {
+        hasRights = false;
+        bench.rights([]);
+      });
     const ended = mail.end(5_000, "replaced").then(() => bench.clock.now() - from);
     await bench.run(5_000);
     expect(await ended).toBeLessThanOrEqual(2_000);
@@ -110,5 +116,16 @@ describe("SU18: the connection of a replaced session", () => {
     await bench.run(5_000);
     expect(lastList(bench)).toMatchObject({ end: true });
     expect(isOpen()).toBe(false);
+  });
+
+  test("it closes at once without rights, and the host hears of them only while its end waits", async () => {
+    for (const [at, notices] of [
+      [1_000, [{ kind: "no-rights" }]],
+      [5_500, []],
+    ] as const) {
+      const { bench, isOpen } = await endedWith([], lost(100), at);
+      await bench.run(1_000);
+      expect([bench.notices, isOpen()]).toEqual([[...notices], false]);
+    }
   });
 });

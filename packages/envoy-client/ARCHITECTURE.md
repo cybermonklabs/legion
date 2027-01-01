@@ -1415,6 +1415,8 @@ Once the receipts are answered, the two ends have two seconds, and a sign-in tha
 Until both ends are answered the connection stays for 30 seconds at most, and the ends go again with growing pauses.
 It stays as long for a sign-in that was out: if the service takes that one after the ends, the session has a list and a presence again, and its mail would not come to the next one.
 So both ends go once more, the one of the list with the name from that late answer.
+Without rights no end can go, so the connection closes as soon as a sign-in states none, or with the stop where that one still waits.
+The host hears `no-rights` only while the stop waits, since this session is over for it afterwards.
 
 ### The connection of a session
 
