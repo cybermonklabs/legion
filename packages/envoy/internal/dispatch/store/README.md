@@ -22,7 +22,7 @@ It keeps the sequence number of a graph fact in the comparison unless its predic
 
 **A migration that makes a table, a partition or a view gives it a class.**
 Add its entry to `RowSecurityClasses` in [`row_security_classes.go`](row_security_classes.go): whose rows it holds, and which row gives each of them its project.
-`TestEveryTableIsClassedForRowSecurity` compares the list with the tables, partitions and views that a migrated database holds in `public` and no extension owns, and plans a join of each keyed table that is not a view to each parent and target that its entry names.
+`TestEveryTableIsClassedForRowSecurity` compares the list with the tables, partitions and views that a migrated database holds outside PostgreSQL's own schemas and no extension owns, and plans a join of each keyed table that is not a view to each parent and target that its entry names.
 `TestTheDatabaseHoldsWhatTheGeneratorRenders` compares each generated function, and each generated `create or replace trigger`, with the one that a migrated database holds.
 The triggers of a table are made from its entry.
 After a change of an entry, write them with `go test ./internal/dispatch/store -run '^TestContentRowSecurityMigrationMatchesRegistry$' -update-content-row-security`.
@@ -201,12 +201,27 @@ It fails too while that calibration measured another baseline than the newest of
 `store_calibration_test` refuses such a set too, because the required check `ci` runs only the small tests of the packages that a change touches, and a new baseline touches this package and not that of `coldmigration_test`.
 `calibration_test` makes the same check for a change of `calibration.json` alone, which touches the package of the calibration and not this one.
 `ci` does not run `coldmigration_test` for a new migration, because a count above the bound would then stop every author of one.
-A calibration times the migration in three CI jobs, each on a runner of its own, with the race detector on as in the store's tests; the job with the lowest 20 s figure counts.
+A calibration times the migration in three CI jobs, each on a runner of its own, with the race detector on as in the store's tests (`cmd/coldmigration/calibration.workflow.yaml`); the job with the lowest 20 s figure counts.
+The jobs run on `ubuntu-24.04`, the runner of the job `ci`, also while `ci` sends those tests to the build service.
+The correction gives each record the pace of `ci`, and `ciOverReference` is that of its slower place.
+No test target runs a calibration, because it replays every migration file, and its time grows with each one.
 The n s figure is the lower of B × n / T and B + (n − T) / c: the set as built takes B blocks in T s, and c is the time that one more block takes, from a replay of the whole set without its baselines, or of its newest 300 files where those cost more.
-A new baseline needs a new calibration, and so does a change of the runner or of the tests' PostgreSQL that makes `coldmigration_test` run longer for the same migrations on the same machine, by more than two runs differ anyway.
+Both T and c count for a machine as slow as those of `ci`, because other work on a machine makes each block slower: one set took 7.72 s to 10.35 s on three machines with the same processor and the same count of CPUs.
+The reference is a replay on the busiest machine that a calibration met, at a load average of 112: 1,241,008 blocks in 26.65 s, on which the set as built took 10.35 s for 1,037,501 blocks (`reference` in `cmd/coldmigration/calibration/calibration.go`).
+Each read of a record corrects its T and c with the ratio `ciOverReference` (`LoadFactor` in the same file), so a new ratio changes the bound in force with no new calibration.
+The replay runs no baseline, so a new baseline does not change this correction; but it grows with each migration, so files whose blocks cost another time than those before them move the correction too.
+No later record replaces the reference, and the command never writes the ratio, which is 1 or more.
+Measure the ratio again, before the next cut, after a change of the runner or of the tests' PostgreSQL that changes the time of a block, or when `ci` moves these tests to another class of machine.
+A new calibration does not show such a change, because the correction divides by the record's own time for a block.
+For that, read the time of the case in every `ci` run of a span of days that really ran it, and in the failed runs too, because they are `ci` under load.
+The ratio of one run is its time, less 0.4 s for the copy and the test, over the time of the reference for the same count of blocks.
+Take that time from the record in force: its T, less c for each block that the run's set lacks, or plus c for each that it has more, both times the reference's time for a block over that of the record's own replay.
+For each class of machine, take the ratio that 95 of 100 runs do not pass; the higher of these, and at least 1, is `ciOverReference`.
+The highest ratio is no measure of `ci`, because it only grows with each run that is read.
+A new baseline needs a new calibration.
 A change that only adds migrations needs none.
 A cut is due when the count in the log of `coldmigration_test` reaches the 12 s figure, which the log gives too: above the bound, `coldmigration_test` fails in `main`'s own run (`.github/workflows/main-cache.yaml`) for each change that reaches the store, and a cut can have to wait for a deploy.
-A baseline takes many blocks of its own, a large part of them for its grants, one for each column, so a cut gains little until many files stand after the newest baseline.
+A baseline takes many blocks of its own, so a cut gains little until many files stand after the newest baseline.
 
 **An empty database starts from the newest baseline.**
 A baseline is one schema file in place of the older files that it names.
@@ -223,10 +238,11 @@ Each run first fetches `main` and the release tags from `origin`, because an old
 A baseline covers only files that every deployed database ran, because a file that one of them still lacks can need an edit, and the baseline would keep the result of the older text.
 So the source of a cut is the newest commit of `main` whose files all of them record, and a file that merged late with a low number stays out of it until a release ran it.
 The proof of a new baseline compares it with the texts of that commit, and does not see an edit that a covered file got on `main` later.
+So each later run on the branch names the covered files in which `main` changed a statement after that commit, and a change that alters the schema or the rows of a new database needs a new cut.
 A baseline carries the rights that its files give.
 `pg_dump` writes each row policy, and each `GRANT` and `REVOKE` on an object in the database that a clean server shows, with the exceptions below.
-The baseline repeats from the files what no dump holds, such as the statements that make the roles `dispatch_reader`, `dispatch_app` and `dispatch_row_limited` where the server has none, the one that lets the server's role act as `dispatch_app`, those that revoke rights from the first two, the one of `20261224031500_role_statement_timeout` that gives the server's role its `statement_timeout` in the database, the one of `20261230125920_one_process_maintenance` that gives the database its `max_parallel_maintenance_workers` (from the first cut that covers that file), and those of `20261130131125_pull_request_texts` that refuse a database whose encoding is not `UTF8` or whose collation folds ASCII letters in another way than `C`.
-Those that make a role, with the other statements of the same entries of `guards`, come before the baseline's first object; after its data, indexes, triggers and policies come the others, then the dumped rights, and last the block of `20261229060001_check_scope_trigger_owners`.
+The baseline repeats from the files what no dump holds, such as the statements that make the roles `dispatch_reader`, `dispatch_app` and `dispatch_row_limited` where the server has none, the one that lets the server's role act as `dispatch_app`, those that revoke rights from these roles, the one of `20261224031500_role_statement_timeout` that gives the server's role its `statement_timeout` in the database, the one of `20261230125920_one_process_maintenance` that gives the database its `max_parallel_maintenance_workers` (from the first cut that covers that file), and those of `20261130131125_pull_request_texts` that refuse a database whose encoding is not `UTF8` or whose collation folds ASCII letters in another way than `C`.
+Those that make a role, with the other statements of the same entries of `guards`, come before the baseline's first object; after its data, indexes, triggers and policies come the others, then the dumped rights, and last the blocks of `20261229060001_check_scope_trigger_owners` and `20261230112931_search_upkeep_function_owners`.
 So the two that revoke the rights of `dispatch_reader` on the tables and sequences of schema `public` run after every object and before the dumped rights, because a default right that names this schema opens each table to the role as it is made.
 Where default rights that name this schema (`IN SCHEMA public`) already open its tables to `dispatch_reader`, therefore, a table that a covered file makes after `20261224052013_dispatch_reader_columns` keeps the right that they give in a database that the files built, and lacks it in one that the baseline built.
 The grants of `20261225163000_request_roles` to `dispatch_app` on all tables and all sequences run before the baseline's first object, so the only tables of Dispatch that they reach are `schema_migrations` and `index_build_declarations`, whose rights the baseline's dump does not hold: the cut leaves those two tables out of it, because the runner makes them.
@@ -236,12 +252,26 @@ Of the statements that neither `guards` nor `dumpedBlocks` declares, the cut the
 Add a kind to `carried` where `pg_dump` writes its work, or else declare the statement in `guards`, which makes the baseline repeat it.
 In `guards`, an entry with `afterRights` runs after the dumped rights; of the others, one that names a `role` runs before the baseline's first object, and one that names none after the baseline's objects and before those rights.
 The proof refuses a baseline that does not repeat a statement which `guards` declares for one of its files.
-The block of `20261229060001_check_scope_trigger_owners`, which refuses a server where another role holds `EXECUTE` on a trigger function of schema `public`, or `PUBLIC` holds it on one of the block's own twelve, stands last in the baseline that the cut writes, after the dumped rights: before them its own functions are still open to `PUBLIC`.
-So it judges the end state: where a later covered file opens one of its twelve functions, or gives a role any trigger function of schema `public`, the baseline refuses every empty database, and the proof fails.
+Those two blocks refuse a server where another role holds `EXECUTE` on a trigger function of schema `public`, or `PUBLIC` holds it on one of the block's own functions.
+They stand last in the baseline that the cut writes, after the dumped rights: before them these functions are still open to `PUBLIC`.
+So they judge the end state: where a later covered file opens one of their functions, or gives a role any trigger function of schema `public`, the baseline refuses every empty database, and the proof fails.
 Declare a block in `dumpedBlocks` instead where the dump holds all of its work and a repeat would do harm: the block of `20261228210345_dispatch_reader_task_workflow_columns` could give back a right that a later covered file takes.
 A statement that the cut's parser cannot read, such as a form that PostgreSQL 18 brought, passes only where `guards` or `dumpedBlocks` declares it, or where it begins with `ALTER TABLE`, `CREATE FUNCTION` or `CREATE OR REPLACE FUNCTION`.
 An undeclared `GRANT` outside a block passes only in the forms `ON TABLE`, with or without that word, `ON SCHEMA` and `ON FUNCTION`, never on `schema_migrations` or `index_build_declarations`, and only to roles that the baseline makes: `pg_dump` writes no grant that gives an owner what it holds by default, and the role that the cut runs as owns every object that the files make, so such a grant to it would be lost.
-An undeclared `REVOKE` outside a block passes only as `REVOKE … ON FUNCTION … FROM PUBLIC`.
+An undeclared `REVOKE` outside a block passes only on named tables, columns of tables or functions, from `PUBLIC` or roles that the baseline makes, and without `GRANT OPTION FOR` or `CASCADE`.
+One from a role on a function must also give the function's arguments, because the cut cannot follow a function by its name alone.
+The cut refuses an undeclared function or procedure whose text holds the word `REVOKE`, because a migration that calls it takes a right away unseen.
+`pg_dump` writes the rights that a role has, and never one that a file took away, so on a server whose default rights open new objects to the role, the baseline would leave the object open.
+The cut therefore repeats each such `REVOKE` after the baseline's objects and before the dumped rights, so a right that a later file gives back stays (`cmd/baseline/revokes.go`).
+It leaves `PUBLIC` out of one on a function, because the dump writes that itself.
+It follows a later rename of the object or the column, and leaves out an object that a later file drops.
+Where a `DO` block holds the name of such an object, in capitals or not, and the words `DROP`, `RENAME` or `SET SCHEMA`, the cut refuses and asks for a decision: `guards` if the object still has that name after the block, else `dumpedBlocks`, with a new migration that repeats the `REVOKE` where the block only gave the object another name or schema.
+It does not follow `SET SCHEMA` or `DROP SCHEMA` outside a block, or an object that goes with another one through `CASCADE`: the first replay of the baseline then fails, or, where a later file makes an object of the same name, the baseline repeats one `REVOKE` too many.
+Three more objects can be gone in the same way: a partition that goes with its parent, the sequence of a serial column that goes with its table, and a column that an `ALTER TABLE` drops in a form that the parser cannot read.
+Where the first replay then stops with `does not exist`, declare the `REVOKE` in `dumpedBlocks` and not in `guards`, which would repeat it too, also if the command names `guards`.
+Then add its file to the list in `TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt`, and to the names after `roles` in that test's call of `declaredForNothing`, because the cut does not ask for this declaration.
+The proof refuses a baseline that lacks one of these statements.
+`pg_dump` writes one `GRANT` for each column; the cut writes the columns of one table with the same right and role as one statement, in the order of the dump, because each statement costs a new database blocks.
 `pg_dump` writes nothing that a file does in `information_schema`.
 Outside a block the cut refuses each undeclared `GRANT` and `REVOKE` on this schema, or on an object that the statement names with this schema, but it can take another statement that acts on an object there, such as `CREATE TABLE` or `CREATE POLICY`, and the baseline then lacks its work.
 Inside a `DO` block that neither `guards` nor `dumpedBlocks` declares, the cut takes one form of `GRANT`: `GRANT SELECT (<columns>) ON <table> TO <role>;`, to one role that the baseline makes, named in small letters and without quotes.
@@ -255,7 +285,7 @@ It looks for nothing else in a block, so before the replay it misses, among othe
 
 - a comment that a block puts on an extension or an object that belongs to one, on a role, on a database or on a built-in object;
 
-- whatever a function does that a file makes and then calls;
+- whatever a function does that a file makes and then calls, but for a `REVOKE` in its text;
 
 - a block that changes nothing and only refuses some servers;
 
@@ -509,9 +539,9 @@ Kubernetes marks a rollout as failed at the Deployment's progress deadline but t
 
 A read-only token can carry a cut, the past time that its reads answer as of (`internal/dispatch/asof`).
 Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes: the pool asks its decorators first (`Conn.CheckContext`), and the cut decorator answers `asof.RefusedAtCutError`.
-`Acquire`, `AcquireFunc`, `AcquireJudged`, `ReadSnapshot`, `TakeReadSnapshot`, `ImportSnapshot`, `ImportSnapshotWithin`, `Listener`, `Dedicated`, `CopyFrom`, `BeginSet`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, and a transaction's `Conn` and `LargeObjects` panic with it.
+`Acquire`, `AcquireFunc`, `AcquireJudged`, `ReadSnapshot`, `TakeReadSnapshot`, `ImportSnapshot`, `ImportSnapshotWithin`, `ImportSnapshotAtOnce`, `Listener`, `Dedicated`, `CopyFrom`, `BeginSet`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, and a transaction's `Conn` and `LargeObjects` panic with it.
 The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send through the shared pool's decorators.
-At a cut, `asof.BeginImport` opens the one transaction that reads another transaction's snapshot, for a helper connection of a search ([How a search reads the vectors](#how-a-search-reads-the-vectors)).
+At a cut, two functions open a transaction that reads another transaction's snapshot: `asof.BeginImport` for a helper connection of a search ([How a search reads the vectors](#how-a-search-reads-the-vectors)), and `asof.BeginImportAtOnce` for the second connection of a search by meaning.
 `SET TRANSACTION SNAPSHOT` takes no parameter, so keep the check of the snapshot id's form in `ImportSnapshot`, which keeps any other text out of the statement.
 
 [Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) gives the compatibility rules for the other shared surfaces.
@@ -520,15 +550,12 @@ At a cut, `asof.BeginImport` opens the one transaction that reads another transa
 Each line says in one sentence what its table holds, and no two tables hold the same thing.
 Before you add a table, look in that file for one that already holds it.
 If two tables hold one thing, merge them ([Merging two tables](#merging-two-tables)).
-A new table's line names the nearest table and why that one cannot hold this, or the table that it replaces.
-The change that drops the replaced table gives that line a nearest one in its place.
-A table that will go says what ends it and which issue deletes it.
-`TestEveryTableStatesWhatItHolds` compares the file with the schema; the head of the file gives the form of a line.
+The head of the file gives the form of a line, and `TestEveryTableStatesWhatItHolds` compares the file with the schema.
 The test compares words, so only a reader can see that two sentences mean one thing.
 
 **A migration drops a table that the key fill walks only while no row of `key_fills` has a `started_at`, or once the table's own row has a `done_at`.**
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
-In the first case the migration also deletes the table's row there ([Key fill](#key-fill)).
+In the first case the migration also ends the table's row there ([Key fill](#key-fill)).
 From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
 
 **A migration that adds a column or a table grants the read role the columns it may read.**
@@ -867,32 +894,59 @@ For each partial event index serving a shadow, keep a predicate the shadow's con
 Two tables that hold the same stored values become one over three releases.
 Below, "old" is the table that goes, "new" is the one that stays, and two builds can write at each step.
 Triggers keep the two tables equal, and never the program, so the new build has one way to write from the first release on.
-Every write takes the row in old first and the row in new after it, so two builds cannot wait for each other.
+Every write, and every delete of a parent row, takes the row in old first and the row in new after it, so two builds do not wait for each other, but for the saves that step 7 names.
 
 **In the first release, the new build reads and writes new alone.**
+New has each foreign key that old has, with the same action on a delete.
 Its migration takes these steps in one transaction and in this order:
 
-1. Lock both tables in `share row exclusive` mode with `nowait`.
+1. Lock both tables, and each parent table that the migration touches, in `share row exclusive` mode with `nowait` ([The locks of a merge](#the-locks-of-a-merge)).
    Writers wait until the commit.
 
 2. Copy the values from old to new.
    For each pair that differs, the header of the migration names the rule that decides.
+   Then give old each item of its kind that only new has: an item with a row in new alone makes the function of step 6 fail, and with it each later write of that item.
+   If old cannot hold such a row, the two tables cannot become one in this form.
    If old numbers its own rows, new numbers them again in the same order, and a column of new keeps old's number until the third release: the triggers and the comparisons match rows by that column.
 
 3. Compare the two tables in both directions.
-   Raise an exception if a row is missing or a value differs, unless a rule in the header covers it or the owner of the deployment accepted the loss.
+   Raise an exception if an item has a row in one table alone: no rule covers that.
+   Raise one too if a value differs, unless a rule in the header covers it or the owner of the deployment accepted the loss.
 
 4. Make a trigger on each table, `after insert or update of <value columns> or delete`, that makes the same change in the other one.
    It does nothing if the other one has the change already.
+   PostgreSQL looks only at the columns that a statement names: where a `before` trigger of the table sets a value column, name also the columns whose update makes it do that.
 
-5. Make a trigger on new, before insert, that first takes the row in old: `insert into old … on conflict (key) do update set key = old.key`.
-   That one statement makes the row or locks the one that exists.
-   While it runs, a setting of the transaction tells the trigger of step 4 on old to do nothing.
+5. Make a trigger on new, before insert, that first locks the row in old or makes it, and never updates it:
+
+   ```sql
+   for i in 1..100 loop
+     perform from <old> where <key> = new.<key> for update;
+     exit when found;
+     insert into <old> (…) values (…) on conflict (<key>) do nothing;
+     exit when found;
+     if i = 100 then raise exception 'the row % comes and goes', new.<key>; end if;
+   end loop;
+   ```
+
+   With `on conflict … do update`, step 4 writes the row a second time in the same transaction, and PostgreSQL then checks its foreign keys again: the save waits for the parent row while a delete of that parent waits for the save.
+   While the trigger runs, a setting of the transaction tells the trigger of step 4 on old to do nothing.
 
 6. Make a function that the new build asks before each write whether the item exists.
    It locks the row in old, `for update`, and answers yes.
    If old has no row, it looks at new: it answers no if new has none either, and starts again if new has one, because that row appeared a moment ago.
    After 100 tries it raises an exception, because the two tables differ.
+
+7. Make a trigger on each parent of the two tables whose delete changes their rows, `before delete` for each row, that locks those rows in old, `for update` and in the order of the older build.
+   For a parent that only new has, it finds the rows of old through new.
+   PostgreSQL runs the actions of the foreign keys after it, in the order of the names of their triggers, which end in numbers that it gives out itself.
+   So without this step the delete can take new before old, and deadlock with a save.
+   Making the trigger locks the parent in `share row exclusive` mode: for a busy parent, such as `issues` or `comments`, it is a migration of its own, before this one.
+   A save that needs the parent again after it holds a row still deadlocks with the delete of that parent, as it does without a merge: one that writes a row twice, deletes a row and inserts it again, or adds another row of the same parent.
+   Such a save locks the parent first.
+
+The functions of steps 4 to 7 run as their owner ([Background index builds](#background-index-builds), "A trigger function that keeps something for everybody runs as its owner").
+Otherwise they miss each row that a row policy hides from the writer, and the tables differ or the builds deadlock.
 
 Steps 4 to 6 come after the comparison.
 A trigger that exists before the copy writes a wrong copy back over the true value, and the comparison then finds no difference.
@@ -914,8 +968,23 @@ Three kinds of tables need more:
 
 - If several rows of old fall on one row of new, the function locks all of them, in the order of the older build, and each trigger changes only the columns that come from its own table.
 
-- If the copy is too large for one migration, an earlier release makes new, with the trigger from old to new, and a job copies in batches.
-  The migration of the first release then locks both tables and starts at the comparison.
+- If old is so large that the copy or the comparison would hold writers for seconds, copy it in batches ([A large old table](#a-large-old-table)).
+
+- If a trigger on new would cost too much, because new is large and always written, take the form with one trigger ([A new table that gets no trigger](#a-new-table-that-gets-no-trigger)).
+
+**One lock can stand in place of steps 5 and 6.**
+Each of the two tables gets a trigger `before insert or update or delete` for each statement, which takes one advisory lock until the end of the transaction.
+The first write of a transaction then waits for every other writer before it locks a row, in the older build too, and the new build calls no function first.
+Take this form only if all of this holds:
+
+- The tables get few writes, in short transactions, because every writer waits for every other one.
+
+- No transaction locks a row of these tables with a read, such as `for update`, before its first write to them.
+
+- No foreign key deletes or changes a row of these tables when its parent goes.
+  Such a delete holds the parent and waits for the advisory lock, while a save holds that lock and waits for the parent.
+
+- Each transaction that takes another lock as well takes the two in the same order, and a test keeps that order true.
 
 Two rules come from the project keys of the rows, which Dispatch itself changes in both tables when an item moves to another project:
 
@@ -929,21 +998,44 @@ Two rules come from the project keys of the rows, which Dispatch itself changes 
 
 **The second release comes once production cannot go back to a build that reads old.**
 The oldest build that it may go back to is `ROLLBACK_FLOOR_COMMIT` in [`dispatch-build-pins.txt`](../../../scripts/dispatch-build-pins.txt).
-The migration compares the tables for the last time and moves each foreign key from old to new.
-Then it replaces the triggers with one that refuses an insert or an update of a value on old, `before insert or update of <value columns>`, and the function with one that always answers yes.
-From then on old falls behind, so the build of the first release must not ask it any more, and a process of an older build that still runs gets an error instead of losing its write.
+Before it, point each function of the database that writes old to new: the migration makes old refuse that write too, and with it the act that called the function.
+The migration compares the tables for the last time, moves each foreign key that names old to new, and drops each foreign key that old itself has, with the trigger of step 7.
+The delete of a parent row still reaches new through the foreign keys that new has since the first release; on old it would be a write, and be refused.
+To drop a foreign key takes `ACCESS EXCLUSIVE` on old and on the parent table, so for a busy parent, such as `issues` or `comments`, that drop is a migration of its own, before this one.
+Only once old has no foreign key, the migration replaces the function of step 6 with one that always answers yes, and the triggers with one that refuses every insert, every update of a value and every delete on old:
+
+```sql
+create trigger <name> before insert or update of <value columns> or delete on old
+  for each statement execute function <refuse>();
+```
+
+It runs for each statement, because a trigger for each row does not run where old has no such row, and the write would be lost in silence.
+
+If old still takes one column, such as a mark of owed work, that trigger is too strict: PostgreSQL runs a statement trigger `before insert` also for an insert with `on conflict` that only updates a row.
+Take two triggers then, which let each mark through and refuse each value:
+
+```sql
+create trigger <name> before update of <value columns> or delete on old
+  for each statement execute function <refuse>();
+create trigger <name>_insert before insert on old
+  for each row when (new.<value> is not null) execute function <refuse>();
+```
+
+From then on old falls behind, and the rows of a deleted parent stay in it until the third release, so the build of the first release must not ask it any more, and a process of an older build that still runs gets an error instead of losing its write.
 The program does not touch old any more.
 It still locks the row in new before it reads a value from it, because the build of the first release runs beside it.
 
-**The third release comes once production cannot go back to a build that names old.**
+**The third release comes once production cannot go back to a build that reads or writes old, or that asks the function of step 6.**
+A build that only names old in a list, such as `RowSecurityClasses`, does no harm, unless the key fill walks old ([Rolling releases](#rolling-releases), "A migration drops a table that the key fill walks only while").
 Its migration drops old, the function, and the column with old's number.
 It compares nothing, because old has fallen behind since the second release.
 
 **Race the writes of your own tables in this form before you build it.**
 Let a dozen connections of both builds write the same few items at once, some that have a row and some that have none yet.
-Each build writes as an upsert, as a read with an update after it, as a delete, and as a delete with an insert after it in one transaction.
+Each build writes as an upsert, as a read with an update after it, as a delete, and as a delete with an insert after it in one transaction, and some transactions delete a parent row.
+A writer that does one of the things in step 7 locks the parent first, because without that lock it deadlocks for a reason that is not the merge.
 At the end both tables hold what the last write of each item left, and each added one counts.
-Without the trigger of step 5, without the lock on the row in old, or with an update or a delete where old has no row, the builds deadlock.
+Without the trigger of step 5 or of step 7, without the lock on the row in old, or with an update or a delete where old has no row, the builds deadlock.
 Without the lock on the row in new, writes are lost.
 With triggers that ignore a delete, the function of step 6 finds that the tables differ.
 Then, in each release, move an item that has a row in old to another project, and read both rows after it.
@@ -951,6 +1043,107 @@ Then, in each release, move an item that has a row in old to another project, an
 **Values that a trigger cannot keep equal, such as the text of a document, move in one cutover.**
 The migration moves and compares the values, and the database refuses every later write of an older build to the old place.
 Production cannot go back to such a build, so the owner of the deployment agrees before anybody builds the cutover.
+
+#### A new table that gets no trigger
+
+`graph_tuples` is large and gets writes of every kind all the time.
+A trigger there runs on each of them, and adding it takes a lock that stops those writes.
+Without it, one trigger on old works in one direction, and the releases are these:
+
+| Release | The new build writes | It reads | The trigger on old |
+| --- | --- | --- | --- |
+| 1, with the copy and the comparison | old alone | new alone | writes new at the commit, for both builds |
+| 2, once production cannot go back to a build that reads old | new alone | new alone | stays, for a build of the first release that still runs |
+| 3, once production cannot go back to a build that writes old | new alone | new alone | goes with the table |
+
+- The trigger compares the times of the two records, and the later one wins.
+  Otherwise a late write of the older build takes a newer value away.
+
+- Each act writes a row in old, the opposite act too: an unfollow writes a row that says "no".
+  If it only deleted a row, no trigger would end what a build of the second release wrote.
+
+- New has the value only from the commit on.
+  A program that reads it again in the same transaction first runs `set constraints <trigger> immediate`.
+
+#### A large old table
+
+Steps 2 and 3 of the first release hold both tables while they copy and compare.
+Where a write would wait for seconds, use this order instead.
+Only the trigger from new to old waits for the comparison, because only that one can write a wrong copy back over the true value.
+
+1. A short migration makes new and puts the trigger on old.
+   After each insert, update and delete it writes the whole row to new, and not only the column that changed, so a row that is not copied yet gets there whole.
+
+2. A release pass (`cmd/dispatch/release_passes.go`) copies in batches, in the order of the key, each batch in its own transaction.
+   It first takes the lock that each save of these rows takes, such as `refs.LockItemOwner` or `lockArtifactOwner` of package `docs`: otherwise a save of several rows can deadlock with the batch.
+   Then it locks the rows of the batch in old, `for share`, and inserts with `on conflict do nothing`: otherwise a row that somebody deletes meanwhile comes back in new.
+
+3. The pass compares in batches, without a lock.
+   One statement reads the same keys in both tables, so both are of one moment, and it looks for rows that only old has, rows that only new has, and values that differ.
+   It does not use the function of the trigger, and a difference stops the release.
+
+4. The last transaction of the pass locks new, and adds the trigger from new to old with steps 5 and 6 of the first release.
+   The triggers of step 7 stand before it.
+
+5. No process of the new build answers before the pass is done.
+   Until then only the older build writes, and it writes old.
+
+The pass writes down how far it came, so it can stop and go on at any batch, and that record goes with the third release.
+
+#### A view with the old name
+
+The old name can become a view on new.
+Then the values have one place from that moment on, nothing keeps two places equal, and no release refuses a write.
+Take this form only if all of this holds, and test it with the previous release and with the build that production can go back to:
+
+- New can hold each row of old, and an older build reads old by no `ctid` or `xmin`, copies nothing into it with `COPY`, and does not lock the whole table.
+
+- The view is a plain one on one table, with a condition that shows only the rows of old, if an older build writes with `on conflict`.
+  Through an `instead of` trigger PostgreSQL finds no unique index for that.
+
+- The view has `security_invoker`, and each role that reads the old name has the right to every column that the view names.
+  One missing right closes the whole view to the role.
+
+- The defaults of the columns are the same.
+  A number that new gives by itself has no default in the view, so that the sequence of new numbers the row.
+
+- No key fill writes old after the change, because the fill finds its rows by `ctid`.
+  The migration refuses unless every step of the fill is done, or no step has ever started, and in the second case it also takes old out of the fill.
+  It does not ask for a paused fill, because a new database runs every migration with the fill not paused.
+  The row of old stays in `key_fills` with its `done_at`, because an older build adds a missing row again at each start (`NameKeyFillSteps`).
+
+- The foreign keys, indexes and triggers of old stand on new before the change, each trigger with a condition for the rows of old.
+  A job outside this repository that builds an index on old stops at a view, so it goes first.
+
+An empty table moves in one migration, which copies, compares, drops and makes the view.
+A table with rows takes these steps:
+
+1. A trigger copies each new write of old into new, and a pass copies the older rows and compares them, as for [a large old table](#a-large-old-table).
+   The pass does nothing once the old name is a view: a build that production goes back to runs its passes again, and would copy each row a second time.
+
+2. Each transaction that was open when the last copied row was committed ends before the view comes, because it would read none of the copied rows and get no error.
+   The pass waits for them after its comparison and finds them in `pg_locks` (`virtualxid`, `ExclusiveLock`), which every login can read; `pg_stat_activity` hides the start of other logins' transactions.
+
+3. One migration for each table refuses unless the pass has finished, locks old, new and each parent with `nowait`, compares what can change, drops old and makes the view.
+
+4. The view goes once no older build, no job of the deployment and no login that reads through `dispatch_reader` names it.
+
+#### The locks of a merge
+
+A change to a foreign key locks its parent table too.
+Each parent that a migration touches therefore belongs in the `nowait` locks at its start, in the mode of this table:
+
+| The migration | Lock on the parent |
+| --- | --- |
+| adds a foreign key, also one that is `not valid` | `share row exclusive` |
+| makes a trigger on the parent | `share row exclusive` |
+| drops a foreign key, or a table that has one | `access exclusive` |
+
+Without it, the migration waits for the parent while it holds the other tables, and deadlocks with a request that took the parent first.
+With it, the migration fails at once, and the runner tries it again.
+
+Run `analyze` only on a table that got rows.
+On an empty table it records that there are none, and PostgreSQL can then leave out the index that a query needs, also once rows come.
 
 ## Row security
 
@@ -1066,6 +1259,7 @@ Begin a transaction that needs a setting before its first statement with `Pool.B
 Its savepoints keep those refusals.
 `ImportSnapshot` opens a Snapshot of the view that another transaction exported, and imports it in the message of the begin.
 `ImportSnapshotWithin` also bounds the wait for its connection and sends settings in that message.
+`ImportSnapshotAtOnce` takes only a connection that is free at once.
 `ReadSnapshot` shares its begin and commit round trips with its first and last batches, judging all their items before either batch is sent.
 Its middle batches and rows have the same refusals.
 Where a request's viewer is resolved in the snapshot, the first batch takes a round trip of its own.
@@ -1361,7 +1555,9 @@ Run it as the login that owns `search_items`: for a login that may not vacuum th
 
 One background job of the server (`search.RunKeyFill`) fills the keys of rows stored before their table had key columns.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes its batches and the progress that `key_fills` holds.
-A release that takes a step out of the fill deletes the step's row in a migration, because every row without a `done_at` keeps the fill from being done.
+A release that takes a step out of the fill ends the step's row in a migration: it sets `done_at`, inserts the row where there is none, and leaves `started_at` empty.
+Every row without a `done_at` keeps the fill from being done, and an older server adds a missing row again at each start (`NameKeyFillSteps`), so the migration does not delete the row.
+A `started_at` would say that the fill has begun.
 
 `key_fill_control` holds one row: `paused` says whether that job may run, `duty` and `wal_bytes_per_second` give its pace, and `watched_until` says how long somebody watches it.
 Its migration makes the row: paused on a database where `projects`, `issues`, `events` or `agent_sessions` holds a row, and not paused on a new one.

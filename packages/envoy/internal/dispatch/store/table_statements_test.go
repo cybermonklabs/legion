@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/statements"
 )
 
@@ -27,36 +26,6 @@ var tableWords = statements.Words{
 	Nearest:  `"nearest <table>: <why>"`,
 }
 
-type statedRelation struct {
-	Name            string
-	View, Partition bool
-}
-
-func (relation statedRelation) holdsRows() bool {
-	return relation.Name != "" && !relation.View && !relation.Partition
-}
-
-func readStatedRelations(t *testing.T, database *Store) map[string]statedRelation {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
-		select case when n.nspname = 'public' then '' else n.nspname || '.' end || c.relname, c.relkind in ('v', 'm'), c.relispartition
-		from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and c.relkind in ('r', 'p', 'v', 'm', 'f')
-			and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')`)
-	if err != nil {
-		t.Fatalf("read the tables and views of the schema: %v", err)
-	}
-	read, err := pgx.CollectRows(rows, pgx.RowToStructByPos[statedRelation])
-	if err != nil {
-		t.Fatalf("read the tables and views of the schema: %v", err)
-	}
-	relations := make(map[string]statedRelation, len(read))
-	for _, relation := range read {
-		relations[relation.Name] = relation
-	}
-	return relations
-}
-
 func TestEveryTableStatesWhatItHolds(t *testing.T) {
 	t.Parallel()
 	stated, err := os.ReadFile("table_statements.txt")
@@ -74,7 +43,7 @@ func TestEveryTableStatesWhatItHolds(t *testing.T) {
 		t.Errorf("control, a table added to %s: no refusal", standingTablesPath)
 	}
 	database := openTestStore(t)
-	for _, problem := range tableRefusals(string(stated), string(standing), readStatedRelations(t, database)) {
+	for _, problem := range tableRefusals(string(stated), string(standing), readCatalogRelations(t, database)) {
 		t.Error(problem)
 	}
 	if t.Failed() {
@@ -84,7 +53,7 @@ func TestEveryTableStatesWhatItHolds(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `create table aaa_second_posts (id bigint)`); err != nil {
 		t.Fatal(err)
 	}
-	problems := tableRefusals(string(stated), string(standing), readStatedRelations(t, database))
+	problems := tableRefusals(string(stated), string(standing), readCatalogRelations(t, database))
 	if len(problems) != 1 || !strings.Contains(problems[0], "aaa_second_posts has no line") {
 		t.Errorf("control, a table with no statement: %q, want it named alone", problems)
 	}
@@ -92,9 +61,9 @@ func TestEveryTableStatesWhatItHolds(t *testing.T) {
 
 func TestOnlyATableWithRowsOfItsOwnHasAStatement(t *testing.T) {
 	t.Parallel()
-	relations := map[string]statedRelation{
+	relations := map[string]catalogRelation{
 		"list":  {Name: "list", View: true},
-		"part":  {Name: "part", Partition: true},
+		"part":  {Name: "part", PartitionOf: "posts"},
 		"posts": {Name: "posts"},
 	}
 	const posts = "posts text | the posts"
@@ -115,7 +84,7 @@ func standingTablesRefusal(standing []byte) string {
 	return statements.StandingRefusal(standingTablesPath, standingTablesSum, standing, tableWords)
 }
 
-func tableRefusals(stated, standing string, relations map[string]statedRelation) []string {
+func tableRefusals(stated, standing string, relations map[string]catalogRelation) []string {
 	read, problems := statements.Read(tableStatementsPath, stated)
 	set := statements.Set{Words: tableWords, Stated: read, Standing: statements.Lines(standing), Concepts: statements.Concepts}
 	for name, relation := range relations {

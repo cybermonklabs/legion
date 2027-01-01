@@ -6,9 +6,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
-// RowSecurityClass says whose rows a relation of schema public holds, and so which row security it
+// RowSecurityClass says whose rows a relation of the database holds, and so which row security it
 // takes.
 type RowSecurityClass string
 
@@ -684,7 +686,7 @@ var roleProjects, namedRoleProjects = func() (from, RowSecurityParent) {
 
 var nodeItemOf = slices.Concat(itemRowsOf("kind", "id", lateItems{tables: []string{"issues", "artifacts", "comments", "asks", "messages"}}),
 	from{lateRowOf("projects", "p.key = t.project_key")}, roleProjects,
-	from{rowOf("projects", "t.kind = 'artifact' and p.key = substring(t.id from '^([A-Z][A-Z0-9]{1,9})(?:-[0-9]+)?/')")},
+	from{rowOf("projects", "t.kind = 'artifact' and p.key = substring(t.id from '^("+keyshape.ProjectKeyShape+")(?:-[0-9]+)?/')")},
 )
 
 const carriedPass = `t.carried_from is not null and p.check_artifact_id = t.check_artifact_id and p.check_block_id = t.check_block_id` +
@@ -746,7 +748,7 @@ var unknownSource = fmt.Sprintf("(t.from_kind not in (%s) or t.from_kind = 'sess
 
 func quotedList(values []string) string { return "'" + strings.Join(values, "', '") + "'" }
 
-// RowSecurityClasses is the class of every table, partition and view of schema public, and where
+// RowSecurityClasses is the class of every table, partition and view of the database, and where
 // each table's rows take their project from. FillKeys and CopyKeys are made from it.
 // TestEveryTableIsClassedForRowSecurity compares it with the catalog of a migrated database, so a
 // migration that makes a relation adds its entry here.
@@ -1000,10 +1002,11 @@ var RowSecurityClasses = RowSecurityList{
 	"delivery_settings":                    {Class: RowSecurityServer, Holds: "the repositories that deliveries leave out", Requests: true},
 	"doc_compaction_owed":                  {Class: RowSecurityServer, Holds: "a document that a worker owes a compaction", Requests: true},
 	"doc_settlements_pending":              {Class: RowSecurityServer, Holds: "a document whose settlement is owed, and who last edited it", Requests: true},
+	"document_scope_questions":             {Class: RowSecurityServer, Holds: "a document, and the asks that its questions lead to", Surface: "content"},
 	"dpop_proofs":                          {Class: RowSecurityServer, Holds: "a request's URL"},
-	"event_recipients":                     {Class: RowSecurityServer, Holds: "the sessions and the roles that an event goes to. No request reads or writes it yet: the first one that does needs the keys of the event and of the addressee here, a trigger and a policy"},
-	"event_recipients_catch_up":            {Class: RowSecurityServer, Holds: "the last event that the pass over older events has read. No request reads or writes it yet"},
-	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. No request reads or writes it yet: the first one that does needs the keys of the event here, a trigger and a policy"},
+	"event_recipients":                     {Class: RowSecurityServer, Holds: "the sessions and the roles that an event goes to. Before a request reads or writes it under row security, it needs the keys of the event and of the addressee here, a trigger and a policy", Requests: true},
+	"event_recipients_catch_up":            {Class: RowSecurityServer, Holds: "the last event that the pass over older events has read", Requests: true},
+	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. Before a request reads or writes it under row security, it needs the keys of the event here, a trigger and a policy", Requests: true},
 	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the kind of its failure", Requests: true},
 	"github_read_claims":                   {Class: RowSecurityServer, Holds: "a repository", Requests: true},
 	"github_reader_proofs":                 {Class: RowSecurityServer, Holds: "a repository and a person", Requests: true},

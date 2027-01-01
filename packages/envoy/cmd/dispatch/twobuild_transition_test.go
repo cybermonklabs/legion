@@ -269,7 +269,9 @@ func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testin
 // beside what the page types, until the page connects again. A page that knows the link writes
 // there, before and after. A page that does not know it stands beside those of the two builds,
 // since the previous release can know the link. This build serves alone: the rule is its own, and
-// what the previous release's page sends stands in the files of that build.
+// what the previous release's page sends stands in the files of that build. A page that creates more
+// than this build is left out, since a build that serves alone holds it read-only whatever the
+// document holds.
 func TestAPageThatWouldDropAPicturesLinkIsReadOnlyWhereTheDocumentHoldsOneAsItConnects(t *testing.T) {
 	t.Parallel()
 	builds := &twoBuilds{dispatchPair: newPair(t), build: openPreviousBuild(t)}
@@ -294,6 +296,10 @@ func TestAPageThatWouldDropAPicturesLinkIsReadOnlyWhereTheDocumentHoldsOneAsItCo
 	}
 	var pages []openPage
 	for _, side := range append(sides, older) {
+		if side.page.creatable > sides[1].page.creatable {
+			t.Logf("the page of the %s creates more than this build, so it is left out", side.name)
+			continue
+		}
 		_, artifactID := createDocument(t, current, project, "A document that takes a linked picture under a page of the "+side.name, transitionRender)
 		pages = append(pages, openPage{side: side, artifactID: artifactID, editor: openPageEditor(t, current, artifactID, side.page, transitionRender)})
 		appendParagraph(t, current, artifactID, linked)

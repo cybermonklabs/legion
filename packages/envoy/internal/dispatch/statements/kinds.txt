@@ -43,19 +43,19 @@ link/affects link | the work of an issue changes a component
 link/alias_of link | a session acts for a person, as its token proved
 link/anchored_to link | a question or a comment stands at a place in the text of a document
 link/answered_by link | a question got its answer from this person
-link/answers link | a comment answers one certain comment of its thread
-link/attached_to link | a document belongs to an issue
+link/answers link | a comment answers one certain comment of its thread | until replies_to holds its links, then INFRA-10503 deletes it | into link/replies_to
+link/attached_to link | a document belongs to an issue | until part_of holds its links, then INFRA-10503 deletes it | into link/part_of
 link/attests link | a task of a plan vouches for the work of another task
 link/attribute_of link | a field belongs to the type of node that can have it
 link/authored_by link | a thing was written by this person or session
-link/blocked_by link | an issue cannot go on before another issue is done
+link/blocked_by link | an issue cannot go on before another issue is done | until needs holds its links, then INFRA-10503 deletes it | into link/needs
 link/changed_by_run link | a thing was changed by this run of the command bar
-link/child_of link | an issue is a part of the work of a larger issue
+link/child_of link | an issue is a part of the work of a larger issue | until part_of holds its links, then INFRA-10503 deletes it | into link/part_of
 link/constrained_by link | a requirement, or a kind of analysis, must obey an outside standard or measurement
 link/copied_from link | a question in a document has its words from a question that was asked elsewhere
 link/decided_by link | a question or a decision was settled by this person or session
-link/delivered_to link | a comment, a question or a message reached this session or role
-link/depends_on link | a component needs another component to work
+link/delivered_to link | a comment, a question or a message reached this session or role | until every answer takes it from the record of deliveries, then INFRA-10505 deletes it
+link/depends_on link | a component needs another component to work | until needs holds its links, then INFRA-10503 deletes it | into link/needs
 link/followed_by link | a question sends its news to this session
 link/from_ask link | a decision came out of the answer to this question
 link/has_kind link | an analysis is of this kind of analysis
@@ -79,7 +79,7 @@ link/serves link | a task of a plan, or a check, is there for the sake of this r
 link/shaped link | a question or a decision changed what this block says
 link/triggered_by link | an analysis was made because of an earlier one
 node/ask text | a question to a person, with its options, its answer and its state
-node/ask_block text | one part of a question: its words, an option or the answer
+node/ask_block text | one part of a question: its words, an option or the answer | until every part of a text is a block, then INFRA-10504 deletes it | into node/block
 node/attestation judgement | the newest word of a task that checks another task's work, for the work as a whole: pass, fail or only read
 node/attestation_run judgement | the word that one run gave about another task's work, kept after later runs gave theirs
 node/attribute node | one field that the nodes of a type can have, with the form of its values
@@ -87,7 +87,7 @@ node/block text | one part of a document, such as a paragraph, a heading or a ta
 node/callout text | a part of a document that stands out as a note or a warning | kind block
 node/check text | how to find out whether a requirement is met: what to run, and what must come out
 node/comment text | what somebody wrote about an issue, a document or a question, or a change of words that they propose
-node/comment_block text | one part of a comment
+node/comment_block text | one part of a comment | until every part of a text is a block, then INFRA-10504 deletes it | into node/block
 node/component node | one part of the architecture of a repository, with the paths of its code
 node/conclusion judgement | why the code and its specification differ, and which of the two is wrong | kind block
 node/constraint observation | a standard or a measurement from outside that a requirement must obey, with where it is found
@@ -100,11 +100,11 @@ node/handoff text | what one phase of an issue's work hands to the next
 node/interaction event | one run of the command bar: what a person asked of it, and how it ended
 node/issue node | a piece of work, with its title, its status and who has it
 node/lens judgement | one analysis of a thing from one point of view, with its verdict
-node/lens_block text | one finding of an analysis, or a part of it
+node/lens_block text | one finding of an analysis, or a part of it | until every part of a text is a block, then INFRA-10504 deletes it | into node/block
 node/lens_kind node | a point of view from which things can be analysed, such as the ways in which a plan can fail
-node/message text | what somebody wrote to a project, a session or a role
-node/message_block text | one part of a message
-node/page node | the place where everything for one role, or for one session without a role, stands together
+node/message text | what somebody wrote to a project, a session or a role | until the messages are comments, then INFRA-9373 deletes it | into node/comment
+node/message_block text | one part of a message | until the messages are comments, then INFRA-10495 deletes it | into node/block
+node/page node | the place where everything for one role, or for one session without a role, stands together | until a role and a session are their own page, then INFRA-10503 deletes it | into node/role, node/session
 node/person actor | a person who can sign in
 node/plan text | the plan of an issue as the Legion daemon took it, from which the runs of its steps come
 node/plan_role setting | a role that the plan of an issue defines for its tasks, with its model and its instructions | kind block
