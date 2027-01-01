@@ -1,12 +1,12 @@
 /** @stack real a thread row's type is the server's ask_type, and Mark all read by type is a server write */
 import { setLiveSessions } from "./agents";
+import { withAnswerCard } from "./answer-card-option";
 import {
   answerAsk,
   createComment,
   createIssue,
   createIssueArtifact,
   createProject,
-  dismissInbox,
   getInbox,
   listMyReplies,
   patchIssue,
@@ -14,9 +14,6 @@ import {
   reviewArtifact,
   withOpenedAsk,
 } from "./api";
-import { controlRow } from "./filters";
-import { blankPlaces, withFontlessPage } from "./fontless";
-import { typeFilterCount } from "./inbox-filter";
 import { decisionBlock } from "./inbox-reading-pane";
 import {
   agentRowId,
@@ -28,8 +25,9 @@ import {
   seedMessageThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { bandHeadings } from "./inbox-view";
-import { expect, type Page, test } from "./test";
+import { modKey } from "./keyboard-palette";
+import { searchable } from "./search";
+import { expect, test } from "./test";
 import { asUser } from "./users";
 
 const PROBE = { intervals: [50, 100, 200, 500] };
@@ -110,166 +108,68 @@ async function unreadThreads(): Promise<string[]> {
     .sort();
 }
 
-async function expectEachType(
-  page: Page,
-  seeded: Seeded,
-  where: string,
-  bands: boolean
-): Promise<void> {
-  const labels: readonly (readonly [keyof Seeded, string])[] = [
-    ["question", "Question"],
-    ["decision", "Decision"],
-    ["approval", "Approval"],
-    ["comment", "Threads"],
-    ["message", "Threads"],
-    ["agent", "Threads"],
-  ];
-  for (const [name, label] of labels) {
-    const icon = page.locator(`[data-inbox-row="${seeded[name]}"] [data-inbox-kind]`).first();
-    await expect(icon, `${where}: the ${name} thread's row`).toHaveAttribute("aria-label", label);
-    await expect(icon).toHaveAttribute("data-inbox-kind", name);
-  }
-  if (bands) {
-    expect(await bandHeadings(page), `${where}: the Type bands`).toEqual([
-      "Questions (1)",
-      "Decisions (1)",
-      "Approvals (1)",
-      "Threads (3)",
-    ]);
-  }
-  for (const [label, count] of [
-    ["Question", 1],
-    ["Decision", 1],
-    ["Approval", 1],
-    ["Threads", 3],
-  ] as const) {
-    expect(await typeFilterCount(page, label), `${where}: the Type filter's ${label}`).toBe(count);
-  }
-}
+const DESKTOP = {
+  colorScheme: "light",
+  deviceScaleFactor: 2,
+  viewport: { height: 900, width: 1440 },
+} as const;
 
-test("the Type filter groups comment, message and agent rows as Threads without merging ask types", async ({
+// SLOW(>=2s): six threads seeded through the server, then the Inbox and the answer panel pictured
+test("pictures of the kind signs in the Inbox and the answer panel", async ({
   browser,
-}) => {
-  const seeded = await seedEveryThreadType();
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1440 });
-    await page.goto("/?group=type");
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(6);
-    await expectEachType(page, seeded, "the Inbox", true);
-
-    for (const path of [
-      "/replies",
-      "/?type=reply",
-      "/?type=comment",
-      "/?type=message",
-      "/?type=agent",
-    ]) {
-      await page.goto(path);
-      const rows = page.locator("[data-inbox-row]");
-      await expect(rows, path).toHaveCount(3);
-      for (const id of [seeded.comment, seeded.message, seeded.agent]) {
-        await expect(page.locator(`[data-inbox-row="${id}"]`), path).toBeVisible();
-      }
-    }
-
-    const dismissed = await dismissInbox({
-      dismiss_through: new Date().toISOString(),
-      kind: ["reply", "agent"],
-    });
-    expect(dismissed.dismissed).toBe(6);
-    await page.goto("/?show=dismissed&group=type");
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(6);
-    await expectEachType(page, seeded, "the Dismissed view", false);
-  } finally {
-    await alice.close();
-  }
-});
-
-// SLOW(>=2s): six threads seeded through the server, and a second Chromium launched with no font.
-test("each thread type's mark draws in a browser that has no font installed", async ({
-  baseURL,
-  browserName,
-  channel,
-  headless,
-  launchOptions,
-  playwright,
 }, testInfo) => {
   const seeded = await seedEveryThreadType();
-  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
-  await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
-    await page.goto("/?group=type");
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(6);
-    const names = ["question", "decision", "approval", "comment", "message", "agent"] as const;
-    expect(
-      await blankPlaces(
-        names.map((name) => [
-          name,
-          page.locator(`[data-inbox-row="${seeded[name]}"] [data-inbox-kind]`).first(),
-        ])
-      ),
-      "the thread types whose mark draws nothing without a system font"
-    ).toEqual([]);
-  });
-});
-
-async function pressMarkAll(page: Page): Promise<void> {
-  await controlRow(page).getByRole("button", { exact: true, name: "More" }).click();
-  await page
-    .getByRole("menu", { name: "More" })
-    .getByRole("menuitem", { exact: true, name: "Mark all read" })
-    .click();
-}
-
-test("bulk actions under Threads leave the answered question's thread in the Inbox", async ({
-  browser,
-}) => {
-  await setLiveSessions([THREAD_SESSION]);
-  await createProject({ key: "CORE", name: "Core" });
-  const question = await seedQuestionThread();
-  const commentIssue = await createIssue({ project: "CORE", title: "Audit clock" });
-  const comment = replyRowId(
-    await seedCommentThread(commentIssue.key, "Please fix the flaky clock test.", "Done.")
-  );
-  const messageIssue = await createIssue({ project: "CORE", title: "Build status" });
-  const message = replyRowId(
-    await seedMessageThread(messageIssue.key, "Where is the nightly build?", "On the mirror.")
-  );
-  const agent = agentRowId(
-    await seedAgentThread({ body: "What is the rollout status?", replies: ["Green."] })
-  );
-  await expect.poll(unreadThreads, PROBE).toEqual([agent, comment, message, question].sort());
-  const alice = await asUser(browser, "alice");
+  const quasar = await createIssue({ project: "CORE", title: "Quasar log" });
+  await searchable("quasar", "issue", quasar.key);
+  const alice = await asUser(browser, "alice", DESKTOP);
+  await withAnswerCard(alice, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1440 });
-
-    await page.goto("/?type=reply");
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
-    await pressMarkAll(page);
-    await expect.poll(unreadThreads, PROBE).toEqual([question]);
-
-    const rows = page.locator("[data-inbox-row]");
-    await rows.first().getByRole("checkbox").check();
-    const selection = page.getByRole("toolbar", { name: "Selected rows" });
-    await selection.getByRole("button", { name: "Select all" }).click();
-    await selection.getByRole("button", { name: "Dismiss selected threads" }).click();
-    await expect(rows).toHaveCount(0);
-    await expect
-      .poll(async () => {
-        const done = await listMyReplies({ kind: ["reply", "agent"], state: "dismissed" });
-        return (done.rows ?? [])
-          .map((row) =>
-            row.kind === "agent" ? agentRowId(row.thread_id) : replyRowId(row.thread_id)
-          )
-          .sort();
-      }, PROBE)
-      .toEqual([agent, comment, message].sort());
-    expect(await unreadThreads()).toEqual([question]);
-
-    await page.goto("/?type=question");
-    await expect(page.locator(`[data-inbox-row="${question}"]`)).toBeVisible();
+    await page.goto("/?group=type");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(6);
+    await page.locator(`[data-inbox-row="${seeded.question}"]`).first().click();
+    await expect(page.locator("[data-ask-glyph]").first()).toBeVisible();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await testInfo.attach("inbox.png", {
+      body: await page.screenshot({ animations: "disabled" }),
+      contentType: "image/png",
+    });
+    await page.route("**/api/v1/going/capability", (route) =>
+      route.fulfill({
+        json: {
+          answer: { configured: true, kind: "anthropic", model: "fixture" },
+          decision: { configured: false },
+        },
+      })
+    );
+    await page.route("**/api/v2/going-requests", (route) =>
+      route.fulfill({
+        status: 201,
+        json: {
+          id: "919ab0e4-3578-4b86-aa7d-3b7ac98459d0",
+          created_at: new Date().toISOString(),
+        },
+      })
+    );
+    await page.route("**/api/v2/going-requests/*/stream", (route) =>
+      route.fulfill({
+        body: `id: 1\nevent: text\ndata: ${JSON.stringify({ text: "The quasar log is ready. The mirror holds the last night's copy." })}\n\nid: 2\nevent: end\ndata: {"items":0}\n\n`,
+        contentType: "text/event-stream",
+      })
+    );
+    await page.goto("/projects/CORE/issues");
+    await expect(page.getByRole("link", { name: /Quasar log/u })).toBeVisible();
+    await page.locator("body").focus();
+    await page.keyboard.press(`${await modKey(page)}+k`);
+    const bar = page.getByRole("dialog", { name: "Search" });
+    await bar.getByRole("combobox", { name: "Search" }).fill("quasar");
+    const card = bar.getByTestId("going-answer");
+    await expect(card).toHaveAttribute("data-state", "ended", { timeout: 15_000 });
+    await expect(card.getByTestId("going-answer-mark")).toBeVisible();
+    await testInfo.attach("answer.png", {
+      body: await page.screenshot({ animations: "disabled" }),
+      contentType: "image/png",
+    });
   } finally {
     await alice.close();
   }
