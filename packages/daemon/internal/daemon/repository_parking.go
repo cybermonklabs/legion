@@ -17,7 +17,6 @@ type readStreak struct {
 	parked   bool
 	tried    time.Time
 	retries  int
-	owed     bool
 	woken    bool
 	wokeOnce bool
 }
@@ -26,7 +25,7 @@ func (s *readStreak) nextTry(bounds repositoryReadBounds) (time.Time, bool) {
 	switch {
 	case s.woken:
 		return s.tried, true
-	case s.retries < bounds.parkedTries || s.owed:
+	case s.retries < bounds.parkedTries:
 		return s.tried.Add(bounds.parkedRetry), true
 	}
 	return time.Time{}, false
@@ -116,6 +115,22 @@ func (r *repositories) parkedLocked(name ghrepo.Repository) bool {
 	return r.parkedStreakLocked(name) != nil
 }
 
+func (r *repositories) rereadsParked() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, repo := range r.live {
+		if served, _ := r.servedEntryLocked(repo); r.parkedLocked(served) {
+			return true
+		}
+	}
+	for _, pair := range r.renames.Pairs() {
+		if r.parkedLocked(pair.From) || r.parkedLocked(pair.To) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *repositories) mayRead(name ghrepo.Repository, work bool, now time.Time, bounds repositoryReadBounds) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -123,21 +138,15 @@ func (r *repositories) mayRead(name ghrepo.Repository, work bool, now time.Time,
 	if streak == nil {
 		return true
 	}
-	due := !now.Before(streak.tried.Add(bounds.parkedRetry))
-	withinTries := streak.retries < bounds.parkedTries
 	switch {
 	case streak.woken:
 		streak.woken = false
-	case due && withinTries:
+	case !now.Before(streak.tried.Add(bounds.parkedRetry)) && streak.retries < bounds.parkedTries:
 		streak.retries++
-	case due && (work || streak.owed), work && withinTries:
-	case work:
-		streak.owed = true
-		return false
-	default:
+	case !work:
 		return false
 	}
-	streak.tried, streak.owed = now, false
+	streak.tried = now
 	return true
 }
 
@@ -252,8 +261,8 @@ func (w *workflowRuntime) readEnded(apps appInstallations, answer nameAnswer) {
 	parked, woken := w.repositories.readEnded(under, failed, apps.implement.answered || apps.review.answered, now, bounds.rereads)
 	if parked {
 		w.log.Warn("workflow: GitHub failed the daemon's reads of a repository past the retry ladder's re-reads, so the daemon's timers take the stored answer; "+
-			"it is read again once each parked retry for the parked tries, for new work that needs it (an issue, a spawn or a follow; "+
-			"past the parked tries, once each parked retry), on GitHub's next answer for another repository of its owner, and at the daemon's start",
+			"it is read again once each parked retry for the parked tries, for each piece of new work that needs it (an issue, a spawn or a follow), "+
+			"on GitHub's next answer for another repository of its owner, and at the daemon's start",
 			"repo", under.String(), "reason", readError, "rereads", bounds.rereads, "nextTry", now.Add(bounds.parkedRetry),
 			"parkedRetry", bounds.parkedRetry.String(), "parkedTries", bounds.parkedTries)
 	}

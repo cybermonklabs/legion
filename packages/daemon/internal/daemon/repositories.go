@@ -678,7 +678,11 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	for {
 		now := clockNow()
 		bad := w.badAnswers()
-		reread.stand(len(bad) != 0, now, retry)
+		if len(bad) != 0 || !w.repositories.rereadsParked() {
+			reread.stand(len(bad) != 0, now, retry)
+		} else {
+			reread.due = time.Time{}
+		}
 		parkedAt := w.repositories.nextParkedTry(w.reads())
 		unread := append(w.recoveringReasons(), w.unreadReasons()...)
 		recovery.stand(len(unread) != 0, now, retry)

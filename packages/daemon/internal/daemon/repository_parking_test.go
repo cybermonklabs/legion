@@ -35,7 +35,7 @@ func readRepo(w *workflowRuntime, repo string) func(ctx context.Context) {
 	return func(ctx context.Context) { _, _ = w.prepareLive(ctx, name, w.onceRecordedBranches(ctx)) }
 }
 
-func TestAFailedReadParksPastItsRereadsAndIsTriedOnceEachRetryThenOnceEachRetryForNewWork(t *testing.T) {
+func TestAFailedReadParksPastItsRereadsAndIsTriedOnceEachRetryThenOnlyForNewWork(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	clock := clocktest.New(refresherEpoch)
@@ -83,20 +83,13 @@ func TestAFailedReadParksPastItsRereadsAndIsTriedOnceEachRetryThenOnceEachRetryF
 	read(forNewWork(ctx))
 	read(forNewWork(ctx))
 	read(ctx)
-	expect(bounds.rereads+2+bounds.parkedTries, "two reads for new work and one of the timers past the parked tries: the first goes out")
-	clock.Advance(bounds.parkedRetry - time.Second)
-	read(ctx)
-	expect(bounds.rereads+2+bounds.parkedTries, "a read of the timers a second before the try owed to the second read for new work")
-	clock.Advance(time.Second)
-	read(ctx)
-	read(ctx)
-	expect(bounds.rereads+3+bounds.parkedTries, "two reads of the timers once the try owed to the new work is due")
+	expect(bounds.rereads+3+bounds.parkedTries, "two reads for new work and one of the timers past the parked tries: each read for new work goes out")
 	clock.Advance(5 * bounds.parkedRetry)
 	read(ctx)
-	expect(bounds.rereads+3+bounds.parkedTries, "a read of the timers with no new work owed")
+	expect(bounds.rereads+3+bounds.parkedTries, "a read of the timers with no new work, five parked retries later")
 	installs.setFailing(nil, zetaImplement)
 	read(forNewWork(ctx))
-	expect(bounds.rereads+4+bounds.parkedTries, "a read for new work a parked retry later")
+	expect(bounds.rereads+4+bounds.parkedTries, "a read for new work once GitHub answers")
 	if entry := w.repositories.entryOf("zeta/tools"); entry.readError != "" || !entry.served() || !recordsOn(w, "zeta/tools") {
 		t.Fatalf("zeta/tools = %+v once GitHub answered the read for new work, want it served and recorded on", entry)
 	}
@@ -282,7 +275,7 @@ func TestAParkedLiveRepositoryIsReadForANewIssueBeforeItsParkedRetry(t *testing.
 	}
 }
 
-func TestARepositoryParkedPastItsTriesIsReadForTheNextIssueSpawnOrFollowAtMostOnceEachRetry(t *testing.T) {
+func TestARepositoryParkedPastItsTriesIsReadAtOnceForTheNextIssueSpawnOrFollow(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-3664"
 	for _, tc := range []struct {
@@ -310,7 +303,7 @@ func TestARepositoryParkedPastItsTriesIsReadForTheNextIssueSpawnOrFollowAtMostOn
 		for _, soon := range []bool{false, true} {
 			when := "a retry past the last try"
 			if soon {
-				when = "at the last try"
+				when = "right after the last try"
 			}
 			t.Run(tc.name+" "+when, func(t *testing.T) {
 				t.Parallel()
@@ -339,22 +332,12 @@ func TestARepositoryParkedPastItsTriesIsReadForTheNextIssueSpawnOrFollowAtMostOn
 				installs.setFailing(nil, zetaImplement)
 				if !soon {
 					refresher.Set(refresher.Now().Add(bounds.parkedRetry))
-					if err := tc.trigger(t, w, client); err != nil {
-						t.Fatalf("the %s a retry past the last try: %v", tc.name, err)
-					}
-					testwait.Eventually(t, "the "+tc.name+"'s one read of zeta/tools, which GitHub answers", func() bool {
-						return installs.reads(zetaImplement) == tried+1 && w.repositories.entryOf("zeta/tools").served()
-					})
-					return
 				}
-				_ = tc.trigger(t, w, client)
-				refresher.run(t, bounds.parkedRetry-time.Second)
-				if got := installs.reads(zetaImplement); got != tried {
-					t.Fatalf("%d reads of zeta/tools within a retry of its last try, want %d: the %s's read waits for the retry", got, tried, tc.name)
+				if err := tc.trigger(t, w, client); err != nil {
+					t.Fatalf("the %s %s: %v", tc.name, when, err)
 				}
-				refresher.run(t, time.Second)
-				testwait.Eventually(t, "the read of zeta/tools owed to the "+tc.name+", which GitHub answers, a retry after the last try", func() bool {
-					return installs.reads(zetaImplement) > tried && w.repositories.entryOf("zeta/tools").served()
+				testwait.Eventually(t, "the "+tc.name+"'s one read of zeta/tools, at once, which GitHub answers", func() bool {
+					return installs.reads(zetaImplement) == tried+1 && w.repositories.entryOf("zeta/tools").served()
 				})
 				if tc.name == "issue" {
 					testwait.Eventually(t, key+" recorded on zeta/tools once GitHub answered", func() bool {

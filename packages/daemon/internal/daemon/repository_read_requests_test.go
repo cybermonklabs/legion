@@ -18,15 +18,16 @@ import (
 type repositoryRequests struct{ total, charged int }
 
 var mainRepositoryRequests = map[string]repositoryRequests{
-	"steady hour":                                          {total: 6, charged: 2},
-	"GitHub fails 2 h":                                     {total: 70, charged: 2},
-	"GitHub fails 25 h, then a new issue":                  {total: 622, charged: 2},
-	"a name read fails 2 h":                                {total: 54, charged: 18},
-	"an unread repository fails 2 h":                       {total: 43, charged: 3},
-	"an unread repository fails 25 h, then a new issue":    {total: 319, charged: 3},
-	"an App is not installed 2 h":                          {total: 38, charged: 2},
-	"a start while GitHub fails, 1 h":                      {total: 40, charged: 0},
-	"the issue reconcile retries an unread repository 2 h": {total: 73, charged: 3},
+	"steady hour":                                            {total: 6, charged: 2},
+	"GitHub fails 2 h":                                       {total: 70, charged: 2},
+	"GitHub fails 25 h, then a new issue":                    {total: 622, charged: 2},
+	"a name read fails 2 h":                                  {total: 54, charged: 18},
+	"an unread repository fails 2 h":                         {total: 43, charged: 3},
+	"an unread repository fails 25 h, then a new issue":      {total: 319, charged: 3},
+	"an App is not installed 2 h":                            {total: 38, charged: 2},
+	"a start while GitHub fails, 1 h":                        {total: 40, charged: 0},
+	"the issue reconcile retries an unread repository 2 h":   {total: 73, charged: 3},
+	"a repository fails 30 min while another has failed 1 h": {total: 14, charged: 0},
 }
 
 type requestHarness struct {
@@ -198,12 +199,19 @@ func TestTheRepositoryReadsSendNoMoreGitHubRequestsThanMainOnEachPath(t *testing
 			h.installs.setMissing(false, "review zeta/tools")
 			h.refresher.run(t, time.Hour)
 		}, served: []string{"acme/widgets", "zeta/tools"}},
-		{name: "a repository fails 30 min while another has failed 1 h", run: func(t *testing.T, h *requestHarness) {
+		{name: "a repository fails 30 min while another has failed 1 h", before: func(h *requestHarness) {
 			h.installs.setFailing(errors.New("GitHub answered 502"), "implement zeta/tools")
+		}, run: func(t *testing.T, h *requestHarness) {
 			h.refresher.run(t, time.Hour)
 			h.countFromNow()
+			before := h.installs.reads("implement acme/widgets")
 			h.installs.setFailing(errors.New("GitHub answered 502"), "implement acme/widgets")
+			h.client.show(issue("LEGION-3674", "acme/widgets", "todo", true, "", 1))
+			_, _ = h.w.issueLaunchRepository(t.Context(), "LEGION-3674")
 			h.refresher.run(t, 30*time.Minute)
+			if got := h.installs.reads("implement acme/widgets") - before; got < 2 {
+				t.Fatalf("%d reads of acme/widgets in the 30 min it failed, want the spawn's read and the re-reads of its failure", got)
+			}
 		}},
 		{name: "the issue reconcile retries an unread repository 2 h", native: true, run: func(t *testing.T, h *requestHarness) {
 			ancestorFails := func(failing map[string]error) {
