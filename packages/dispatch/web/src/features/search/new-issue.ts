@@ -1,6 +1,7 @@
 import type { Issue, NewIssueSettings } from "@legion/contracts";
 import { api, type WriteMethod } from "../../api/client";
-import type { Attempt, Writes } from "../writes/write-store";
+import type { Attempt } from "../writes/write-entry";
+import type { Writes } from "../writes/write-store";
 import { press, type UnconfirmedWrite, unconfirmedWrite } from "./offer";
 
 function firstCriterion(words: string): string {
