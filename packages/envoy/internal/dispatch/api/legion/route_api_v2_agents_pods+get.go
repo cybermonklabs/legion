@@ -8,11 +8,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
+// AgentPodsRead is the read class of the pods. A route that answers them only for some requests holds
+// those requests to it.
+var AgentPodsRead = core.ReadEntry{Writes: core.ReadWritesStateForAPI, AsOf: core.AsOfNoHistoryForAPI, WriteNote: "Records demand in podview_metric_cache and, when a refresh is due, leases it through podview_metric_refreshes and stores the result in podview_metric_cache."}
+
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/agents/pods", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
 		Sight:       core.SightOpenOnlyForAPI,
-		Read:        core.ReadEntry{Writes: core.ReadWritesStateForAPI, AsOf: core.AsOfNoHistoryForAPI, WriteNote: "Records demand in podview_metric_cache and, when a refresh is due, leases it through podview_metric_refreshes and stores the result in podview_metric_cache."},
+		Read:        AgentPodsRead,
 		Description: agentPodsDescription,
 		Handler:     (&Server{Server: s}).listAgentPods,
 		Resource:    "pods", Kind: core.KindCollectionForAPI,

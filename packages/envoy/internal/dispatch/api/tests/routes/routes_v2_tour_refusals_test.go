@@ -46,7 +46,9 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
 	},
 	"GET /api/v2/agents": {
-		{Name: "an after outside the order of session_id", Change: refusalQuery("after", "ses_tour"), Code: apicode.InvalidQuery},
+		{Name: "an after outside the order of session_id", Change: refusalAfterInTheOrderOfHeartbeats, Code: apicode.InvalidQuery},
+		{Name: "the pods of no named session", Change: refusalQuery("include", "pod"), Code: apicode.InvalidQuery},
+		{Name: "an empty id", Change: refusalQuery("ids", ""), Code: apicode.InvalidQuery},
 	},
 	"GET /api/v2/agents/{session_id}/answers": {
 		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
@@ -512,6 +514,11 @@ func refusalQuery(name, value string) func(*testing.T, *testserver.RouteTour, te
 		request.Query = apitest.WithQueryValue(request.Query, name, value)
 		return request
 	}
+}
+
+func refusalAfterInTheOrderOfHeartbeats(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	request.Query = apitest.WithQueryValue(apitest.WithQueryValue(request.Query, "sort", "-last_seen"), "after", "ses_tour")
+	return request
 }
 
 func refusalReversedWindow(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
