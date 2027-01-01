@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2016,SC2329
+# shellcheck disable=SC2016,SC2030,SC2031,SC2329
 set -euo pipefail
 
 usage() {
