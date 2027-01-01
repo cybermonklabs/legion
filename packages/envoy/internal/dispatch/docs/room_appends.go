@@ -168,6 +168,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		if err != nil {
 			return nil, fmt.Errorf("acquire document append connection: %w", err)
 		}
+		slog.Warn("PROBE an append takes its connection", "room", room)
 		return conn, nil
 	})
 	if err != nil {
@@ -180,7 +181,10 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			p.noted(room, stored)
 		}
 	}()
-	defer release()
+	defer func() {
+		release()
+		slog.Warn("PROBE an append gave its connection back", "room", room)
+	}()
 
 	tx := &countedTx{Tx: &roomTx{roomConn: conn.Conn()}}
 	open := false
