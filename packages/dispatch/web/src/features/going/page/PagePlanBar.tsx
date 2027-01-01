@@ -8,6 +8,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
+import type { ValueEdits } from "../plan-card/call-values";
 import type { RunPhase } from "../plan-card/PlanCard";
 import { Spinner } from "../plan-card/plan-parts";
 import {
@@ -36,6 +37,7 @@ export interface PageBarModel {
   readonly undo: (() => void) | undefined;
   readonly undone: UndoAnswer | undefined;
   readonly ticks: Ticks;
+  readonly values: ValueEdits;
 }
 
 function Waiting({ model }: { readonly model: PageBarModel }): ReactNode {
@@ -46,7 +48,7 @@ function Waiting({ model }: { readonly model: PageBarModel }): ReactNode {
   const refused =
     busy && model.busy !== "approve"
       ? "Dispatch is answering."
-      : (approveHeld(rows, model.ticks, model.edits) ??
+      : (approveHeld(rows, model.ticks, model.edits, model.values) ??
         (model.readable
           ? undefined
           : model.pressedEarly

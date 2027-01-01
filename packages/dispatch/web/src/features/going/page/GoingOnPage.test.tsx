@@ -9,7 +9,7 @@ import { api } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
 import { forgetOpenAsk, openGoingRun, openRunAsked } from "../open-ask";
 import { keepAtSide, resetPanel } from "../panel/panel-store";
-import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
+import { changePlan, changeRun, issueCall, planRow } from "../plan-card/plan-fixture";
 import { choicePlan } from "../plan-card/plan-review";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { keepChoices, keepRun, keptRuns, resetKeptRun } from "../plan-card/run-store";
@@ -310,6 +310,28 @@ test("the page bar holds Approve until the plan can be read, as the card does", 
   open = showPage({ draws: "DEMO-15", run: changeRun({ plan: waitingPlan() }) });
   await waitFor(() => screen.getByTestId("going-page-bar"));
   const button = screen.getByRole("button", { name: /Approve/u });
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  await userEvent.setup().click(button);
+  expect(open.sent).toHaveLength(0);
+});
+
+test("the page bar holds Approve with the card's words while an edited call value of another row does not fit its type", async () => {
+  const plan = changePlan([planRow(0), { ...issueCall, row: 1 }]);
+  act(() => {
+    keepChoices("run-1", {
+      edits: {},
+      notKept: [],
+      on: choicePlan(plan),
+      ticks: {},
+      values: { 1: { priority: "" } },
+    });
+  });
+  open = showPage({ draws: "DEMO-15", run: changeRun({ plan }) });
+  await waitFor(() => screen.getByTestId("going-page-bar"));
+  const button = screen.getByRole("button", { name: /Approve/u });
+  await waitFor(() => {
+    expect(button).toHaveAccessibleDescription("Priority needs a whole number.");
+  });
   expect(button).toHaveAttribute("aria-disabled", "true");
   await userEvent.setup().click(button);
   expect(open.sent).toHaveLength(0);
