@@ -25,16 +25,20 @@ type blockIndexSeams struct {
 	afterBlockBatch      func(artifactID string, last bool) error
 }
 
-func (seams *blockIndexSeams) afterWrite(artifactID string, writes int) error {
-	if seams.afterBlockIndexWrite != nil {
-		return seams.afterBlockIndexWrite(artifactID, writes)
+func (seams *blockIndexSeams) afterWrite(artifactID string, result batchResult, err error) (batchResult, error) {
+	if seams.afterBlockIndexWrite != nil && err == nil && result.wrote() {
+		if err := seams.afterBlockIndexWrite(artifactID, result.writes); err != nil {
+			return batchResult{}, err
+		}
 	}
-	return nil
+	return result, err
 }
 
-func (seams *blockIndexSeams) afterBatch(artifactID string, last bool) error {
+func (seams *blockIndexSeams) afterBatch(artifactID string, result batchResult) (batchResult, error) {
 	if seams.afterBlockBatch != nil {
-		return seams.afterBlockBatch(artifactID, last)
+		if err := seams.afterBlockBatch(artifactID, result.outcome == batchLast); err != nil {
+			return batchResult{}, err
+		}
 	}
-	return nil
+	return result, nil
 }

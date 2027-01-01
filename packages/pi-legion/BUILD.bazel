@@ -539,6 +539,7 @@ bun_test(
         "//packages/dispatch:pg_url",
         "//packages/pi-legion/scripts/skill-scenarios/run-names:run-fields.ts",
         "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:bounded_docker_runner",
         "@bubblewrap//:bwrap",
     ],
     deadline = 60,
@@ -711,20 +712,6 @@ filegroup(
         "test/prebuilt.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
-)
-
-filegroup(
-    name = "reads_run_names",
-    srcs = _SCENARIO_CONTRACTS + [
-        ".env.test",
-        "bunfig.toml",
-        "scripts/skill-scenarios/test-limit.ts",
-        "scripts/skill-scenarios/testdata/owner-cases.json",
-        "test-timeout-preload.ts",
-        "test/omp-logs.ts",
-        "tsconfig.json",
-    ],
-    visibility = ["//packages/pi-legion/scripts/skill-scenarios/run-names:__pkg__"],
 )
 
 filegroup(

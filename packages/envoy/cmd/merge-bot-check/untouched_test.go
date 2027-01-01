@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,7 +55,7 @@ func runUntouched(t *testing.T, r untouchedRecord) (int, string) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"untouched", "--from-file", path}, &stdout, &stderr)
+	code := run(t.Context(), []string{"untouched", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
 	return code, stdout.String() + stderr.String()
 }
 
@@ -115,7 +117,7 @@ func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 			r.Jobs = append(r.Jobs, runJob{Name: "pr-title", Status: "in_progress", CheckRunURL: checkRunURL("15")})
 		}, 1, "unknown"},
 		{"no job was read", func(r *untouchedRecord) { r.Jobs = nil }, 3, "enumerated nothing"},
-		{"ci-ok's own job is not among them", func(r *untouchedRecord) { r.Self = 99 }, 3, "is not among"},
+		{"the check ID does not identify the aggregate", func(r *untouchedRecord) { r.Self = 11 }, 3, "not uniquely the configured verdict job"},
 		{"the change lists no file", func(r *untouchedRecord) { r.Change.Files = nil }, 3, "lists no file"},
 		{"a listed file was not read", func(r *untouchedRecord) { delete(r.FailedTargets, "11") }, 3, "was not read"},
 	} {
@@ -167,6 +169,44 @@ func TestUntouchedStagingKeepsTheStagingVerdictsRule(t *testing.T) {
 	if code, text := runUntouched(t, r); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, text)
 	}
+}
+
+func TestUntouchedBindsTheAttemptBeforeReadingJobs(t *testing.T) {
+	const runPath = "/repos/acme/widgets/actions/runs/100/attempts/1"
+	config := writeAuditActions(t, `{"workflow":"ci.yaml","verdictJob":"ci-ok","failedTargetsStep":"Judge this leg"}`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != runPath {
+			t.Errorf("unexpected request %s", r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"id":100,"run_attempt":1,"event":"merge_group","path":".github/workflows/unrelated.yml"}`)
+	}))
+	defer server.Close()
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"untouched", "--actions-config", config, "--repo", "acme/widgets", "--run", "100", "--self", "1", "--base", "fixture", "--github-api", server.URL}, &stdout, &stderr)
+	checkResult(t, fixtureCase{"wrong-workflow", 3, "run 100 needs attempt 1 of .github/workflows/ci.yaml"}, code, stdout.String()+stderr.String())
+}
+
+func TestUntouchedCanRecordTheHistoricalSelector(t *testing.T) {
+	r := untouchedFixture()
+	input, output := filepath.Join(t.TempDir(), "old.json"), filepath.Join(t.TempDir(), "new.json")
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(input, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := writeAuditActions(t, `{"workflow":"ci.yaml","verdictJob":"ci-ok","failedTargetsStep":"Judge this leg"}`)
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"untouched", "--from-file", input, "--actions-config", config, "--record", output}, &stdout, &stderr)
+	const witness = "//a:a_test (FAILED): the group's change does not reach it"
+	checkResult(t, fixtureCase{"old", 0, witness}, code, stdout.String()+stderr.String())
+	stdout.Reset()
+	stderr.Reset()
+	code = run(t.Context(), []string{"untouched", "--from-file", output}, &stdout, &stderr)
+	checkResult(t, fixtureCase{"new", 0, witness}, code, stdout.String()+stderr.String())
 }
 
 func TestDiffChangeListsEveryChangedPath(t *testing.T) {

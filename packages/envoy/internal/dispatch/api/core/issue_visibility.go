@@ -20,6 +20,14 @@ func (p *IssueKeyProjection) Issue(issue *model.Issue) {
 	p.Lists = append(p.Lists, &issue.BlockedBy, &issue.Needs, &issue.UnmetBlockers)
 }
 
+// WithholdPriorities empties the strategic priorities of an issue for a limited member: a priority belongs to no project, so no project
+// of theirs shows it. The revision goes too, since it would tell that there is a priority.
+func WithholdPriorities(ctx context.Context, advances *[]model.IssueAdvance, revision *int64) {
+	if _, limited := RestrictedPersonViewer(ctx); limited {
+		*advances, *revision = []model.IssueAdvance{}, 0
+	}
+}
+
 func (p IssueKeyProjection) Keys() []string {
 	var keys []string
 	for _, field := range p.Fields {
