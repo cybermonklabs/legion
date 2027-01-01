@@ -7,7 +7,6 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from http.server import HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,21 +14,14 @@ from measure_test import FakeClock
 
 import quality_score
 from quality_run import read_saved_run, write_saved_run
-from quality_run_test import SearchHandler
+from quality_run_test import search_server
 from quality_set import read_set
 from quality_set_test import ISSUE, ITEM, agent, data, held_out
-from stand_in_dispatch import serving
 
 MEASUREMENT = {"model": "synthetic-model", "deployment": "synthetic-deployment", "timeout_ms": 60000}
 
 
 class CandidateMeasurementTest(unittest.TestCase):
-    def _search_server(self, answers):
-        """Serve SearchHandler on 127.0.0.1 with answers until the test ends."""
-        server = HTTPServer(("127.0.0.1", 0), SearchHandler)
-        server.requests, server.answers = [], answers
-        return serving(self, server)
-
     def test_tuning_filters_before_calls_judging_sampling_and_metrics(self):
         import quality_judge
         import score_set
@@ -49,7 +41,7 @@ class CandidateMeasurementTest(unittest.TestCase):
         source.write_bytes(payload)
         bearer.write_text("synthetic-token", encoding="utf-8")
         hits = [{"id": "ACME-1", "kind": "issue"}, {"id": "ACME-2", "kind": "issue"}]
-        server = self._search_server([(200, {"items": hits}), (200, {"items": hits})])
+        server = search_server(self, [(200, {"items": hits}), (200, {"items": hits})])
         candidate_queries = []
 
         def candidate(query, project, documents):
@@ -127,7 +119,7 @@ class CandidateMeasurementTest(unittest.TestCase):
         hits = [{"kind": "issue", "id": f"ACME-{number}", "rank": number,
                  "owner": {"key": f"ACME-{number}", "title": "PRIVATE_TITLE_SENTINEL"},
                  "snippet": "PRIVATE_SNIPPET_SENTINEL"} for number in (1, 2, 3)]
-        server = self._search_server([(200, {"items": hits}) for _ in cases])
+        server = search_server(self, [(200, {"items": hits}) for _ in cases])
         clock, calls = FakeClock(), []
         attempts = iter(cases)
 
@@ -425,7 +417,7 @@ class CandidateMeasurementTest(unittest.TestCase):
             calls.append((query, project, documents))
             return [2, 0, 3, 1]
 
-        server = self._search_server([(200, {"items": hits, "took_ms": 7, "caller_context": private["context"],
+        server = search_server(self, [(200, {"items": hits, "took_ms": 7, "caller_context": private["context"],
                                              "judge_context": private["judge"]})])
         with patch.dict(os.environ, no_proxy="127.0.0.1"):
             live = run_set(set_path, f"http://127.0.0.1:{server.server_port}", bearer, "full", 0,
@@ -488,7 +480,7 @@ class CandidateMeasurementTest(unittest.TestCase):
             ("retry", "full", [(503, failed_body), (200, {"items": hits})],
              [("parcel delivery", "ACME", hits)], [1, 0]),
         )
-        server = self._search_server([])
+        server = search_server(self, [])
         for name, mode, answers, expected_calls, positions in cases:
             with self.subTest(search=name), patch.dict(os.environ, no_proxy="127.0.0.1"):
                 calls = []
@@ -565,7 +557,7 @@ class CandidateMeasurementTest(unittest.TestCase):
                 {"Authorization": private}, io.BytesIO(private.encode()))),
             ("http_exception", http.client.HTTPException(private)),
         )
-        server = self._search_server([])
+        server = search_server(self, [])
         for name, error in errors:
             with self.subTest(error=name), patch.dict(os.environ, no_proxy="127.0.0.1"):
                 calls = []
