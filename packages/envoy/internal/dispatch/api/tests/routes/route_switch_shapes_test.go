@@ -57,8 +57,6 @@ func (shape switchedShape) inTheLists() bool {
 	return shape.method == http.MethodGet && going.GoingAgentReadRoute(pattern) || going.GoingWriteRoute(shape.method, pattern)
 }
 
-// row is the route of the shape: its entries are the rows that the server serves today, and its own
-// query and body hold what the entries read and the fields that name the case and its target.
 func (shape switchedShape) row(s *core.Server) core.RouteRow {
 	row := core.RouteRowForTest{
 		Method: shape.method, Pattern: shape.address, Versions: core.OnlyV2ForAPI,
@@ -122,8 +120,6 @@ func (shape switchedShape) row(s *core.Server) core.RouteRow {
 	return row
 }
 
-// switchedShapes is each shape of an address under which the design puts several kinds: where its
-// segments stand, which of them name a thing, and where the request names its case.
 func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switchedShape {
 	t.Helper()
 	issue, comments := "/api/v2/issues/"+rig.issue, "/api/v2/issues/"+rig.issue+"/comments"

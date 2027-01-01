@@ -3,7 +3,6 @@
 package rest_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,9 +14,8 @@ import (
 )
 
 type lateComment struct {
-	Issue string          `json:"issue"`
-	Body  string          `json:"body"`
-	Actor json.RawMessage `json:"actor"`
+	core.CommentInput
+	Issue string `json:"issue"`
 }
 
 // A route with cases reads the body before it knows the case, and still asks at the body's end
