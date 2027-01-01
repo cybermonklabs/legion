@@ -135,11 +135,17 @@ class Builds:
         return done, time.monotonic() - began
 
 
+# The versions of a line of Lake's log that `decided` can read. Version 3 says also where a kept entry was and who wrote it.
+DECISIONS = (2, 3)
+
+
 def decided(log):
     """What Lake compiled, with why, as its log says."""
     ran = {}
     for line in log.read_text().splitlines() if log.exists() else []:
         row = json.loads(line)
+        if row.get("v") not in DECISIONS:
+            sys.exit(f"{log} has a line of version {row.get('v')}, and only {DECISIONS} can be read, so nobody knows what Lake compiled")
         if row["record"] == "decision" and row["verdict"] == "compile":
             why = row["rule"] if row["question"] is None else f"{row['question']}: {row['old']} → {row['new']}"
             ran[row["module"].replace("«", "").replace("»", "")] = why
