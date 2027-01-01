@@ -1,10 +1,14 @@
+-- replaces: 20261230080000_search_items_unwritten.up.sql sha256:1af389aec8c233972fba23dc157218eba0856b0cb5f36d4164937b49ddf2d45a
+-- That first text wrote the indexes out itself. A database that ran it has them written out already,
+-- and its search_items_moved stands where it started, so nothing there needs clearing.
+--
 -- Rows whose text a bm25 index of search_items may still hold in its memory. pg_textsearch 1.5.1
 -- scores such a row by its exact length and a written one by its rounded length, so the one keyword
 -- list scores these rows by their text. A save notes its rows in its own transaction. The notes come
 -- from triggers, so a server of an earlier release writes them too. An update that leaves every row on
 -- its page and every indexed column as it is puts nothing into an index, and is not noted. A key fill
--- that moves rows leaves no note and moves a sequence on. The job "search index compaction" writes the
--- indexes out, at once where the sequence moved, and then clears the notes.
+-- that moves rows leaves no note and moves a sequence on. A job of the worker writes the indexes out,
+-- at once where the sequence moved, and then clears the notes.
 --
 -- create trigger waits for the open saves of search_items, and each later save waits behind it. A
 -- person's change of the owner or the project of a document, an ask, a comment or a message can save
@@ -68,33 +72,8 @@ create trigger search_items_unwritten_insert after insert on public.search_items
 create trigger search_items_unwritten_update after update on public.search_items
   referencing new table as saved for each statement execute function public.note_search_items_unwritten();
 
--- The triggers hold back every other save until this commits, so no row stays in a memory without a
--- note. By its default a bm25 index ends a write-out with a join of its segments, which can take more
--- than a minute. So an index that joins gets the option 'manual' for its write-out, and then its own
--- option back. The change of an option stops no save and no search.
-do $$
-declare
-  one record;
-begin
-  for one in
-    select format('%I.%I', n.nspname, c.relname) as name, o.option_value as compaction,
-           coalesce(lower(o.option_value), 'inline') = 'inline' as joins
-      from pg_index i
-      join pg_class c on c.oid = i.indexrelid
-      join pg_namespace n on n.oid = c.relnamespace
-      join pg_am a on a.oid = c.relam
-      left join lateral pg_options_to_table(c.reloptions) o on o.option_name = 'compaction'
-     where i.indrelid = 'public.search_items'::regclass and a.amname = 'bm25' and i.indisready and i.indislive
-  loop
-    if one.joins then
-      execute format('alter index %s set (compaction = manual)', one.name);
-    end if;
-    execute 'select bm25_spill_index($1)' using one.name;
-    if one.joins and one.compaction is null then
-      execute format('alter index %s reset (compaction)', one.name);
-    elsif one.joins then
-      execute format('alter index %s set (compaction = %L)', one.name, one.compaction);
-    end if;
-  end loop;
-end
-$$;
+-- A row saved before this has no note, and an index can still hold it in its memory. So this moves the
+-- sequence on, and the first pass of each later worker process writes the indexes out. A write-out here
+-- would wait, index after index, for the searches that read it, with every save waiting behind it, and
+-- lock_timeout ends no such wait.
+select nextval('public.search_items_moved');
