@@ -432,6 +432,7 @@ func editCall(row Row, values map[string]json.RawMessage) (Row, error) {
 		if SameValue(current, raw) {
 			continue
 		}
+		row.CallKey = ""
 		if len(valueRefs(call.Body[member], row.Needs)) != 0 {
 			return Row{}, refusal("%q is bound to a change of this plan", member)
 		}

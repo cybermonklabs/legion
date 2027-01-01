@@ -101,7 +101,7 @@ func TestMarkCarriedSaysWhatBecameOfEachRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := built.Version
-	if err := MarkCarried(&built, plan, from, nil); err != nil {
+	if err := MarkCarried(&built, plan, from, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	type mark struct{ unknown, changed bool }
