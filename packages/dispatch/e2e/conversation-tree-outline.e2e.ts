@@ -1251,6 +1251,16 @@ test("tree-label-place: long words keep their label at the right of the first li
           expect(label.y, `${id}: the label stands under the words`).toBeGreaterThanOrEqual(
             words.y + words.height - 1
           );
+          const ends = await row.evaluate((element) => {
+            const end = (part: string) =>
+              element.querySelector(`[data-tree-label] ${part}`)?.getBoundingClientRect().right;
+            return { act: end('[data-tree-act="reject"]'), kind: end("[data-node-tag]") };
+          });
+          if (ends.act !== undefined) {
+            expect(ends.act, `${id}: its buttons end the label`).toBeGreaterThanOrEqual(
+              ends.kind ?? Number.POSITIVE_INFINITY
+            );
+          }
         }
       }
       const postRow = rowOf(page, seeded.post);
@@ -1264,16 +1274,27 @@ test("tree-label-place: long words keep their label at the right of the first li
     const rule = rowOf(page, nodeRow(seeded.rule.address));
     await expect(question).toHaveAccessibleName(/ question Open/);
     await expect(rule).toHaveAccessibleName(/(?<! statement) requirement Accept/);
-    const state = await boxIn(question, "[data-node-state]");
+    const within = (part: Locator) =>
+      part.evaluate((element) => {
+        const own = element.getBoundingClientRect();
+        const frame = element.closest("[data-tree-row]")?.getBoundingClientRect() ?? new DOMRect();
+        return {
+          left: own.left - frame.left,
+          right: own.right - frame.left,
+          top: own.top - frame.top,
+        };
+      });
+    const state = question.locator("[data-node-state]");
+    const before = await within(state);
     await question.locator("[data-ask-answer]").click();
     const button = question.locator('[data-control="split-button"]');
     await expect(button).toBeVisible();
-    await expect(question.locator("[data-node-state]")).toBeVisible();
-    expect(await boxIn(question, "[data-node-state]"), "the state did not move").toEqual(state);
+    await expect(state).toBeVisible();
+    expect(await within(state), "the state did not move").toEqual(before);
     expect(
-      (await boxIn(question, '[data-control="split-button"]')).x,
+      (await within(button)).left,
       "the Answer button stands clear of the state"
-    ).toBeGreaterThan(state.x + state.width);
+    ).toBeGreaterThan(before.right);
 
     const refusal =
       "Dispatch refused the change, since somebody changed the same words before you.";
