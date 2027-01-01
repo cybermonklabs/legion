@@ -3794,6 +3794,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   While the index stands behind the newest version, coverage, an issue's decisions, an approval request's answer and the issue tree name the document in `index_owed`, a reference's target carries `index_owed` beside its name, and a recorded result counts for a check only by the words of the stored version.
   The pass that completes such an index appends `references.published`, also where it has no link to publish, and an open page then reads those answers again.
 
+- The server writes the search windows of a document in batches too, by rules of their own (`writeSourceWindows` in `internal/dispatch/docs/window_source.go`).
+  Each batch writes or deletes at most 2,000 windows in a commit of its own under the owner's lock, and every write comes before the first delete, so a search between two batches still finds the text that stands.
+  The document stays owed its windows (`windows_owed_at` in its `document_block_versions` row) until the last batch.
+  No batch looks again at what an earlier one wrote, so each one also writes that row, and a pass that finds the row written by another one stops and leaves the document owed.
+
 - A bullet or ordered list keeps its row of the block index where only its marker changed (`HoldsBlockText` in `internal/dispatch/refs/blocks.go`), since the renderer alternates the markers of lists that follow one another, so one new list changes those of every list below it.
   So the stored `text_sha256` of a list can be the sum of its text with the other marker, and a reader that finds a block by that sum compares through `HoldsBlockText` or `FirstMarkerSum`.
 

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -174,7 +175,7 @@ func (f *fixture) mixedWrites(t *testing.T, issue model.Issue) map[itemID]itemSt
 	}
 	tx := begin(t, f, pgx.ReadCommitted)
 	must(t, store.LockOwners(t.Context(), tx, store.IssueOwner(issue.Key)))
-	must(t, refs.WriteDocumentWindows(t.Context(), tx, issue.PrimaryArtifactID, md, offsets))
+	must(t, refsindex.WriteDocumentWindows(t.Context(), tx, issue.PrimaryArtifactID, md, offsets))
 	must(t, tx.Commit(t.Context()))
 	name := textAt(t, f, `select name from artifacts where id=$1`, issue.PrimaryArtifactID)
 	var input []itemblocks.WindowBlock

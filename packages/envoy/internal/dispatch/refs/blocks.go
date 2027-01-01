@@ -1304,38 +1304,12 @@ func scanBlockEmbeddingStates(rows pgx.Rows, kind, ownerKey string) (map[string]
 
 // EmbeddedTextVersion is the version of the text Dispatch embeds for meaning search: an issue's
 // title and the head of its spec (issue_embedding_text), and the windows of blocks this file
-// writes (WriteDocumentWindows and the windows of comments, messages and asks). Today one text is
+// writes (DocumentWindows and the windows of comments, messages and asks). Today one text is
 // embedded, version 1. A search's record names it beside the embedder's identity as the vector set
 // that answered (api's search record), and it is an input of the search's pipeline version
 // (api's searchPipelineInputs), so a change of the embedded text changes the version a record
 // names.
 const EmbeddedTextVersion = 1
-
-// WriteDocumentWindows writes the windows of document artifactID's blocks in the caller's
-// transaction, which holds the document's owner, and stamps the state those blocks are in
-// beside them, so the window arm can tell these windows from ones an older build left behind:
-// blocks are the document's blocks in document order, each parent before its children, and
-// markdown the text they index into. The owner key of a document's windows is its artifact id,
-// and the context of each is the document's own title and the heading above the window
-// (itemblocks.DocumentWindows).
-//
-// Its statement, which the last batch of DocumentWindows shares, alone says for which version a
-// document's windows stand. A version write records the blocks and marks the document owed the
-// windows that stand for them, which the block-index tick's window arm writes in batches
-// (BlockIndexing.Queue, docs.windowDocument), windowing the stored latest version's markdown - the
-// text the version write indexed - a tick behind that write.
-//
-// The title the windows embed is read before the first write, so the transaction takes its
-// transaction id at that write and holds it only to the commit.
-func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown string, blocks []pmdoc.BlockOffset) error {
-	title, err := documentTitle(ctx, tx, artifactID)
-	if err != nil {
-		return err
-	}
-	windows := NewDocumentWindows(artifactID, markdown, blocks)
-	windows.plan(title)
-	return windows.writeLast(ctx, tx)
-}
 
 // documentWindowBatch is the most windows that DocumentWindows writes or deletes in one transaction, which holds
 // the document's owner. The first write of a window takes about 0.2 ms.
@@ -1343,7 +1317,13 @@ const documentWindowBatch = 2000
 
 // DocumentWindows writes the windows of one read of a document in transactions of a bounded size, so that neither
 // the blocks the document has nor those it lost decide how long its owner is held. The last batch alone stamps the
-// version and clears the marker, so a document whose windows were begun and not ended stays owed them.
+// state the blocks are in, so the window arm can tell these windows from ones an older build left behind, and clears
+// the marker, so a document whose windows were begun and not ended stays owed them.
+//
+// The blocks are the document's in document order, each parent before its children, and the markdown is the text they
+// index into. The context of each window is the document's own title and the heading above it
+// (itemblocks.DocumentWindows). Each batch reads the title before its first write, so a transaction takes its
+// transaction id at that write and holds it only to the commit.
 //
 // No batch looks again at what an earlier one wrote. So the caller checks under each lock that the document stands as
 // it was read and that its document_block_versions row is the one that the batch before left: each batch writes that
@@ -1525,7 +1505,7 @@ func documentBlockTexts(markdown string, nodes versionNodes) []itemblocks.Window
 // queries are updates: an item's clears the marker that listed it on the kind's state row and
 // returns the state that row holds (clearItemWindowsOwed), and a document's clears the same
 // marker on document_block_versions and returns the version its blocks are indexed at
-// (WriteDocumentWindows). The query numbers its parameters from $5 and passes their values in
+// (DocumentWindows). The query numbers its parameters from $5 and passes their values in
 // args, since writeWindows holds $1 to $4.
 type blockState struct {
 	query string
@@ -1542,11 +1522,11 @@ type blockState struct {
 // One statement writes every window, sent with its locks before it and the delete of the owner's
 // queued windows after it, once the first lock's lift has run (store.WriteBatch.Send), so a document
 // of fifty windows costs two round trips, and the marker that listed the owner is settled with the
-// write, an item's and a document's alike (clearItemWindowsOwed, WriteDocumentWindows). The owner's
+// write, an item's and a document's alike (clearItemWindowsOwed, DocumentWindows). The owner's
 // slot (takeWindowSlot) goes before the rows (lockWindows), the order that the embedder and the
 // activation of search upkeep take them in. These are the last statements of the transaction that
 // sends them, and everything they write was decided before the locks, so the transaction takes its
-// transaction id here and holds it only to the commit (WriteDocumentWindows, WriteItemWindows).
+// transaction id here and holds it only to the commit (DocumentWindows, WriteItemWindows).
 //
 // The state query, the stamp of what it returns and the delete are common table expressions, and
 // Postgres runs a data-modifying one exactly once and to completion whether or not the select reads
@@ -1707,7 +1687,7 @@ const documentBlockState = `coalesce(v.version::text, '')`
 // that end without a new version set it (docs.oweDocumentWindows), rebuild-refs reaches it through the re-index, and
 // migration 20261108070100 set it once for every document whose windows were already stale
 // when the column arrived. The one statement that writes a document's windows clears it,
-// beside the stamp of the version those windows were written from (WriteDocumentWindows,
+// beside the stamp of the version those windows were written from (DocumentWindows,
 // writeWindows), so the clear and the windows cannot come apart; that statement's own
 // `dropped` is the only delete of a window row in the server beside DocumentWindows' batches, which
 // leave the marker standing, and a route that removes one otherwise marks its owner here, or this
@@ -1749,7 +1729,7 @@ func DocumentsOwedWindows(ctx context.Context, q store.Queryer, after string, li
 //     carries a spec.md whose markdown is empty, so the index holds no row of
 //     document_blocks for it to be found by. The arm windows such a document to no window,
 //     which deletes whatever windows a version that did hold blocks left behind and clears
-//     the marker in the one statement (WriteDocumentWindows, writeWindows). The semi-join
+//     the marker in the one statement (DocumentWindows, writeWindows). The semi-join
 //     this replaced dropped it, and since that statement is the only one that clears the
 //     marker, the row stayed marked for ever: an entry in the partial index that every later
 //     pass paid a probe for and no pass could ever remove (INFRA-988).
