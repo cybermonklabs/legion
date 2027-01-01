@@ -225,7 +225,6 @@ snapshot_adopt() {
       die "up: the copy's records on the snapshot's disk came back incomplete"
     record=$RUN_DIR/tmp/run-records-copy.json
     tar -xOf "$file" "${COPY_DIR#/work/}/copy.json" >"$record" || die "up: the copy's records hold no copy.json"
-    [ -n "${OPT[tree-fill-wait]+set}" ] || copy_ready_named up "$record"
     runner_put "$file" /work/run-records.tar
     runner_exec tar -C /work -xf /work/run-records.tar || die "up: unpacking the copy's records in the runner failed"
     json=$(tar -xOf "$file" "${STAGE_LOG_DIR#/work/}/run-records.json") || die "up: the copy's records hold no run-records.json"
