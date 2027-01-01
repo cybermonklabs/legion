@@ -1124,6 +1124,7 @@ The four share one module, which pins their dependency versions, and one image; 
   One poll after the exit deadline, so that the API's join can pass its agent work first, shutdown passes every join that has not returned: one WARN names the step it waits at, each kind of the API's work still running with its count, and the connections in use.
   A request still in flight then keeps the rest of the stop grace, so a write that waits on a lock commits and answers, and the process exits once the last such request has ended.
   The process then deregisters, unless the database's last probe got no answer, and exits without closing the pool, since that work can still hold a connection.
+  Shutdown joins the saves of parked document edits, those that came before one they build on, after the sockets' handlers: a handler does not wait for such a save, and can start one until it ends.
   Shutdown joins the merge bot before closing the pools.
   Its CI record reads, including a cold reader's bind, end on the caller's context; an abandoned read-only NATS invocation may finish later, but cannot install its reader or run database work.
   No test refuses a bare `go` statement in these packages, so a reviewer checks each new goroutine for its owner.
