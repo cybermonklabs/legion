@@ -81,21 +81,21 @@ func wantRoundPodEnd(t *testing.T, rig *podUpdateRig, by string) {
 
 func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 	t.Parallel()
-	heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
+	launchingUnanswered := podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
 	for _, tc := range []struct {
 		name  string
 		roles []podUpdateRole
 		at    time.Time
 	}{
 		{
-			name: "before the bound with every member answered or passed over",
+			name: "with every member answered or released",
 			roles: []podUpdateRole{answeredThenSuspended(claim.RoleTester),
 				podlessMember(claim.RoleReviewer, supervise.StateQueued, false)},
 			at: podUpdateStart,
 		},
 		{
 			name:  "with a launching member and no time limit",
-			roles: []podUpdateRole{heldAsk, answeredThenSuspended(claim.RoleTester)},
+			roles: []podUpdateRole{launchingUnanswered, answeredThenSuspended(claim.RoleTester)},
 			at:    podUpdateBound,
 		},
 		{
@@ -336,10 +336,9 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 	const launching = claim.RoleTester
 	var (
 		releasedAfterItsAsk = podlessMember(claim.RoleReviewer, supervise.StateQueued, false)
-		heldAsk             = podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
+		launchingUnanswered = podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
 	)
 	launchTurn := podUpdateBound.Add(time.Minute)
-	pastTheBound := pacedUntil(launchTurn)
 	for _, tc := range []struct {
 		name             string
 		members          []podUpdateRole
@@ -350,26 +349,26 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 		byIssue          bool
 	}{
 		{
-			name:     "before the bound",
+			name:     "with its members answered or released",
 			members:  []podUpdateRole{answeredThenSuspended(claim.RoleImplementer), releasedAfterItsAsk},
 			resumeAt: podUpdateStart,
 		},
 		{
-			name:     "past the bound",
-			members:  []podUpdateRole{heldAsk},
+			name:     "with a launching member and no time limit",
+			members:  []podUpdateRole{launchingUnanswered},
 			resumeAt: podUpdateBound.Add(time.Minute),
 		},
 		{
-			name:     "resumed before the bound and launched by the wake pacing after it",
+			name:     "launched by the wake pacing after the replacement by issue",
 			members:  []podUpdateRole{answeredThenSuspended(claim.RoleImplementer)},
-			resumeAt: podUpdateStart, pace: pastTheBound, byIssue: true,
+			resumeAt: podUpdateStart, pace: pacedUntil(launchTurn), byIssue: true,
 		},
 		{
 			// A due pod update asks no role, so a launching member's unanswered ask holds nothing: the sweep
 			// replaces the pod by issue while the launch waits for its turn, as in the case above.
 			name:     "a launching member's unanswered ask holds nothing while the launch waits for its turn",
-			members:  []podUpdateRole{heldAsk},
-			resumeAt: podUpdateStart, pace: pastTheBound, byIssue: true,
+			members:  []podUpdateRole{launchingUnanswered},
+			resumeAt: podUpdateStart, pace: pacedUntil(launchTurn), byIssue: true,
 		},
 		{
 			name:     "two launches at once",
