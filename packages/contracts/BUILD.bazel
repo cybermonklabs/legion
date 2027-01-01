@@ -24,9 +24,11 @@ _GO_READS = [
 _GENERATED = [
     "dist/**",
     "schemas/dispatch-openapi.json",
+    "schemas/dispatch-openapi-internal.json",
     "schemas/dispatch-openapi-test-hooks.json",
     "schemas/dispatch-openapi-v2.json",
     "src/dispatch-api.generated.ts",
+    "src/dispatch-api-internal.generated.ts",
     "src/dispatch-api-test-hooks.generated.ts",
     "src/dispatch-api-v2.generated.ts",
 ]
@@ -187,6 +189,7 @@ filegroup(
     name = "api_documents",
     srcs = glob([
         "schemas/dispatch-openapi/**",
+        "schemas/dispatch-openapi-internal/**",
         "schemas/dispatch-openapi-test-hooks/**",
         "schemas/dispatch-openapi-v2/**",
     ]) + [
