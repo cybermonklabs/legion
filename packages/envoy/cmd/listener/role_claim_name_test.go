@@ -162,7 +162,7 @@ func TestAMessageForARoleTooLongToClaimIsRefusedOnlyWhileNobodyHoldsIt(t *testin
 	t.Run("nobody holds it, and its message comes on the role's own subject", func(t *testing.T) {
 		role := tooLong("d")
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "long-role-lane")
-		if _, _, _, live := resolveCoreRoleHolder(*rig.deps.delivery, item, role, item.Topic); live {
+		if _, _, _, live := resolveCoreRoleHolder(*rig.deps.delivery, item, role, item.Topic, 1); live {
 			t.Fatalf("control: a role of %d bytes that nobody claimed has a live holder", len(role))
 		}
 		assertNothingKept(t, client, role)

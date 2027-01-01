@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A Retry pressed without a connection, under an Inbox thread that could not load or a picked document that could not open, now holds the focus until the read lands and then hands it on in the pane. Before, the focus fell to the page.
+time: 2026-12-31T09:20:09Z
+custom:
+  Issue: INFRA-6758
