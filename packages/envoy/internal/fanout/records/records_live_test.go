@@ -4,7 +4,6 @@ package records_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -210,10 +209,9 @@ func TestLiveASliceStartsFromTheEntriesDownToItsPlace(t *testing.T) {
 			t.Errorf("from place %d the slice starts from %v %v, want %v", place, got, err, want)
 		}
 	}
-	r.list(bare)
-	_, err := entries(seqs[3])
-	var unread *records.UnreadError
-	if !errors.As(err, &unread) || !slices.Equal(unread.Unread(), []string{bare}) {
-		t.Errorf("with a list in the log alone: %v, want %s as unread", err, bare)
+	want := []string{first, line(3), fmt.Sprintf("%s %d after 0", bare, r.list(bare))}
+	slices.Sort(want)
+	if got, err := entries(seqs[3]); err != nil || !slices.Equal(got, want) {
+		t.Errorf("with a list in the log alone the slice starts from %v %v, want %v", got, err, want)
 	}
 }
