@@ -67,25 +67,7 @@ func refusedPublish(t *testing.T, conn *nats.Conn) {
 
 func slowConsumer(t *testing.T, conn *nats.Conn) {
 	t.Helper()
-	subject := conn.NewInbox()
-	sub, err := conn.SubscribeSync(subject)
-	if err != nil {
-		t.Fatalf("subscribe the slow consumer: %v", err)
-	}
-	if err := sub.SetPendingLimits(1, -1); err != nil {
-		t.Fatalf("limit the slow consumer: %v", err)
-	}
-	for range 3 {
-		if err := conn.Publish(subject, nil); err != nil {
-			t.Fatalf("publish past the slow consumer's limit: %v", err)
-		}
-	}
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush past the slow consumer's limit: %v", err)
-	}
-	if last := conn.LastError(); !errors.Is(last, nats.ErrSlowConsumer) {
-		t.Fatalf("the connection's last error is %v, want the slow consumer's", last)
-	}
+	testnats.SlowConsumer(t, conn)
 }
 
 func brokenHeaders(t *testing.T, conn *nats.Conn) {
