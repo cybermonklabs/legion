@@ -1,10 +1,10 @@
 # nats-hub-proofs-go-in-a-preview: Pulumi runs the hook in a preview too.
 # package: ./infra/gcp/
-# must fail: TestAccountGateCompareRegistersAHookThatEndsAnUpdate
+# must fail: TestAccountGateCompareRegistersHooksThatEndADeploy
 --- a/packages/envoy/infra/gcp/clusteredhub_proofs.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_proofs.go
 @@ -23,7 +23,7 @@
- 			return fmt.Errorf("the kubeconfig of %s is not known, so the proof of its accounts cannot be taken away", name)
+ 			return fmt.Errorf("the kubeconfig of %s is not known, so the proof of its accounts cannot be taken away", urn)
  		}
  		return accountgate.Withdraw(ctx.Context(), text, namespace, clock.Real())
 -	}, nil)
