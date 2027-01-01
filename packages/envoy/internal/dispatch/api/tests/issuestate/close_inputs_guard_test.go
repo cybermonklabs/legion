@@ -38,28 +38,28 @@ func TestEveryWriteOfACloseCheckInputOwesTheRefusedCloseAWake(t *testing.T) {
 	if len(sites) == 0 {
 		t.Fatalf("UNKNOWN: the scan found no Go write of the close view's tables %v", inputs)
 	}
-	if !sites["branch_commits delivery/branch.go:writeBranchCommit"] {
+	if !sites["branch_commits delivery/branch.go:writeBranchCommit"].owes {
 		t.Fatalf("control: the scan does not see writeBranchCommit call store.OweCloseInputs; it found %v", sites)
 	}
 	t.Logf("the close check's inputs, from the close view: %v", inputs)
 	for _, key := range slices.Sorted(mapKeys(sites)) {
 		_, exempt := closeInputWriteReasons[key]
-		if !sites[key] && !exempt {
+		if !sites[key].owes && !exempt {
 			t.Errorf("%s writes an input of the close check and calls no store.OweCloseInputs: call it in the write's transaction, or name the write in closeInputWriteReasons with the reason it changes no input that a refused close reads", key)
 		}
 	}
 	if t.Failed() {
 		for _, key := range slices.Sorted(mapKeys(sites)) {
-			t.Logf("site %s owes=%t", key, sites[key])
+			t.Logf("site %s owes=%t %s", key, sites[key].owes, sites[key].why)
 		}
 	}
 	for _, key := range slices.Sorted(mapKeys(closeInputWriteReasons)) {
-		owes, found := sites[key]
+		site, found := sites[key]
 		switch {
 		case !found:
 			t.Errorf("closeInputWriteReasons names %s, which writes no input of the close check now: remove it", key)
-		case owes:
-			t.Errorf("closeInputWriteReasons names %s, which calls store.OweCloseInputs: remove it", key)
+		case site.owes:
+			t.Errorf("closeInputWriteReasons names %s, which calls store.OweCloseInputs (%s): remove it", key, site.why)
 		}
 	}
 }
@@ -143,11 +143,11 @@ func closeViewTables(t *testing.T) []string {
 }
 
 // closeInputWriteSites scans the Go files of Dispatch under root that a serving build compiles,
-// and returns each write of an input table as "<table> <path>:<function>", true where that function
-// calls store.OweCloseInputs or a function that calls it. A write held in a package-level const or
+// and returns each write of an input table as "<table> <path>:<function>", owing where that function
+// calls store.OweCloseInputs or a function that calls it, or where each of its callers owes. A write held in a package-level const or
 // var, or built by a function that returns only a string, is a write of each function that names
 // it, through any number of such names.
-func closeInputWriteSites(t *testing.T, root string, inputs []string) map[string]bool {
+func closeInputWriteSites(t *testing.T, root string, inputs []string) map[string]closeInputSite {
 	t.Helper()
 	type file struct {
 		path string
@@ -331,27 +331,73 @@ func closeInputWriteSites(t *testing.T, root string, inputs []string) map[string
 			changed = changed || len(tables) != before
 		}
 	}
-	// A call owes when it names store.OweCloseInputs, a function that owes, or a method that owes
-	// and whose name no other method has.
-	owing := map[string]bool{"store\x00OweCloseInputs": true}
+	// A function owes when it names store.OweCloseInputs, a function that owes, or a method that owes
+	// and whose name no other method has. via holds the name through which each one owes.
+	unique := func(key string) bool {
+		return !strings.HasPrefix(key, "\x00") || methods[strings.TrimPrefix(key, "\x00")] == 1
+	}
+	functions := map[string]bool{}
+	for _, u := range units {
+		if !u.holder {
+			functions[u.key] = true
+		}
+	}
+	via := map[string]string{"store\x00OweCloseInputs": ""}
 	for changed := true; changed; {
 		changed = false
 		for _, u := range units {
-			if u.holder || owing[u.key] {
+			if _, owes := via[u.key]; owes || u.holder || !unique(u.key) {
 				continue
 			}
-			if strings.HasPrefix(u.key, "\x00") && methods[strings.TrimPrefix(u.key, "\x00")] > 1 {
-				continue
-			}
-			for name := range u.names {
-				if owing[name] && name != u.key {
-					owing[u.key], changed = true, true
+			for _, name := range slices.Sorted(mapKeys(u.names)) {
+				if _, owes := via[name]; owes && name != u.key {
+					via[u.key], changed = name, true
 					break
 				}
 			}
 		}
 	}
-	sites := map[string]bool{}
+	chain := func(key string) string {
+		var hops []string
+		for name := via[key]; name != "" && len(hops) < 8; name = via[name] {
+			hops = append(hops, strings.ReplaceAll(strings.TrimPrefix(name, "\x00"), "\x00", "."))
+		}
+		return strings.Join(hops, " -> ")
+	}
+	// A function that does not owe is covered when it has callers and each of them owes or is covered:
+	// its write runs only where a caller owes. A method whose name another method has, and a function
+	// that only a holder names, have no callers here.
+	callers := map[string][]string{}
+	for _, u := range units {
+		if u.holder {
+			continue
+		}
+		for name := range u.names {
+			if name != u.key && functions[name] && unique(name) {
+				callers[name] = append(callers[name], u.key)
+			}
+		}
+	}
+	covered := map[string]bool{}
+	for key := range via {
+		covered[key] = true
+	}
+	for changed := true; changed; {
+		changed = false
+		for key, from := range callers {
+			if covered[key] {
+				continue
+			}
+			every := true
+			for _, caller := range from {
+				every = every && covered[caller]
+			}
+			if every {
+				covered[key], changed = true, true
+			}
+		}
+	}
+	sites := map[string]closeInputSite{}
 	for _, u := range units {
 		if u.holder {
 			continue
@@ -365,15 +411,28 @@ func closeInputWriteSites(t *testing.T, root string, inputs []string) map[string
 				tables[table] = true
 			}
 		}
-		owes := false
-		for name := range u.names {
-			owes = owes || owing[name]
+		site := closeInputSite{}
+		if _, owes := via[u.key]; owes && unique(u.key) {
+			site = closeInputSite{owes: true, why: "calls " + chain(u.key)}
+		} else if covered[u.key] && unique(u.key) {
+			var names []string
+			for _, caller := range slices.Sorted(slices.Values(callers[u.key])) {
+				names = append(names, strings.ReplaceAll(strings.TrimPrefix(caller, "\x00"), "\x00", "."))
+			}
+			site = closeInputSite{owes: true, why: "each caller owes: " + strings.Join(slices.Compact(names), ", ")}
 		}
 		for table := range tables {
-			sites[table+" "+u.file+":"+u.name] = owes
+			sites[table+" "+u.file+":"+u.name] = site
 		}
 	}
 	return sites
+}
+
+// closeInputSite says whether a write of a close check input owes a close-inputs mark, and how: the
+// functions through which it calls store.OweCloseInputs, or the callers that each owe.
+type closeInputSite struct {
+	owes bool
+	why  string
 }
 
 // closeInputsModule is the import path of the directory that closeInputWriteSites scans.

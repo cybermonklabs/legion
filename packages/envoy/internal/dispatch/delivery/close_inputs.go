@@ -16,6 +16,12 @@ import (
 // named before the write (store.OweCloseInputs). A write of a pull request's stored head calls it
 // in its own transaction.
 func owePullRequestInputs(ctx context.Context, tx pgx.Tx, repo string, numbers []int, issues ...*string) error {
+	return store.RunWrite(ctx, tx, oweClosePullInputs(ctx, repo, numbers, issues...))
+}
+
+// oweClosePullInputs is owePullRequestInputs as a step of a write batch, for a caller that sends
+// the mark with its own statements.
+func oweClosePullInputs(ctx context.Context, repo string, numbers []int, issues ...*string) func(*store.WriteBatch) error {
 	changed := store.CloseInputs{Input: model.CloseInputPullRequest}
 	for _, number := range numbers {
 		changed.PullRepos = append(changed.PullRepos, strings.ToLower(repo))
@@ -26,7 +32,7 @@ func owePullRequestInputs(ctx context.Context, tx pgx.Tx, repo string, numbers [
 			changed.Issues = append(changed.Issues, *issue)
 		}
 	}
-	return store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, changed))
+	return store.OweCloseInputs(ctx, changed)
 }
 
 // execHeadWrite runs sql, a write of the stored head of pull request number of repo, as

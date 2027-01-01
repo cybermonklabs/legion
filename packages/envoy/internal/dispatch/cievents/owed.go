@@ -51,15 +51,22 @@ func MarkOwed(ctx context.Context, tx pgx.Tx, applied []Applied) error {
 			evidenceRepos, evidenceSHAs); err != nil {
 			return fmt.Errorf("cievents: advance canonical evidence generations: %w", err)
 		}
-		if err := store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputCIEvidence, Repos: evidenceRepos, Commits: evidenceSHAs})); err != nil {
-			return fmt.Errorf("cievents: %w", err)
-		}
 	}
 	if len(repos) > 0 {
 		if _, err := tx.Exec(ctx, `select check_states_owe_commit(h.repo, h.sha) from unnest($1::text[], $2::text[]) as h (repo, sha)`,
 			repos, shas); err != nil {
 			return fmt.Errorf("cievents: mark the check states owed at the heads the batch changed: %w", err)
 		}
+	}
+	// A refused close reads the evidence at each head, and whether a receipt or the lane leaves it
+	// unanswered (ci_receipt_uncovered, ci_lane_serving): a change of either owes the closes that read
+	// the head a close-inputs mark, and a change of the lane owes each refused close one.
+	owed := store.CloseInputs{Input: model.CloseInputCIEvidence, Everywhere: lane}
+	for _, pair := range [][2][]string{{evidenceRepos, evidenceSHAs}, {repos, shas}} {
+		owed.Repos, owed.Commits = append(owed.Repos, pair[0]...), append(owed.Commits, pair[1]...)
+	}
+	if err := store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, owed)); err != nil {
+		return fmt.Errorf("cievents: %w", err)
 	}
 	if lane {
 		return MarkOpenHeadsOwed(ctx, tx)

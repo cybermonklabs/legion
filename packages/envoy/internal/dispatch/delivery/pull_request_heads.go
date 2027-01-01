@@ -751,12 +751,16 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		`, head.Repo, head.Number, head.EventAt); err != nil {
 			return headWritten{}, err
 		}
-	} else if applied && head.AttributionComplete {
-		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
-			return headWritten{}, err
-		}
 	}
-	if err := owePullRequestInputs(ctx, tx, head.Repo, []int{head.Number}, left); err != nil {
+	// The delivery row's issue and the close-inputs mark go in one batch: the attribution move's xid
+	// window allows them one statement (TestXidWindowAttributionMoveRecorded).
+	follows := !(head.Reopened && head.EventAt != nil) && applied && head.AttributionComplete
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		if follows {
+			b.Queue("write the delivery row's issue", followHeadIssue, head.Repo, head.Number, head.IssueKey)
+		}
+		return oweClosePullInputs(ctx, head.Repo, []int{head.Number}, left)(b)
+	}); err != nil {
 		return headWritten{}, err
 	}
 	return written, nil

@@ -15,7 +15,8 @@ import (
 //     merge commit or a check result at one of the commits;
 //   - RepoWide: each issue in one of these repositories, or with a pull request in one;
 //   - PullRepos and PullNumbers, where PullRepos[i] holds PullNumbers[i]: each issue that a pull
-//     request is attributed to, and each issue whose external links name it.
+//     request is attributed to, and each issue whose external links name it;
+//   - Everywhere: each issue, for a write that every close reads, as the CI lane's state.
 type CloseInputs struct {
 	Input       string
 	Projects    []string
@@ -27,10 +28,11 @@ type CloseInputs struct {
 	RepoWide    []string
 	PullRepos   []string
 	PullNumbers []int
+	Everywhere  bool
 }
 
 func (c CloseInputs) empty() bool {
-	return len(c.Projects) == 0 && len(c.Issues) == 0 && len(c.Subtrees) == 0 && len(c.Artifacts) == 0 &&
+	return !c.Everywhere && len(c.Projects) == 0 && len(c.Issues) == 0 && len(c.Subtrees) == 0 && len(c.Artifacts) == 0 &&
 		len(c.Commits) == 0 && len(c.RepoWide) == 0 && len(c.PullNumbers) == 0
 }
 
@@ -77,7 +79,7 @@ func OweCloseInputs(ctx context.Context, changed CloseInputs) func(*WriteBatch) 
 		}
 		b.Queue("owe a close-inputs mark of "+changed.Input+" to the refused closes it reaches", oweCloseInputsStatement,
 			changed.Input, closing, changed.Projects, changed.Issues, changed.Subtrees, changed.Artifacts, changed.Repos,
-			changed.Commits, changed.RepoWide, changed.PullRepos, changed.PullNumbers, CloseRefusedCodes)
+			changed.Commits, changed.RepoWide, changed.PullRepos, changed.PullNumbers, CloseRefusedCodes, changed.Everywhere)
 		return nil
 	}
 }
@@ -105,7 +107,8 @@ const oweCloseInputsStatement = `
 		insert into check_states_owed (issue_key, close_input)
 		select refused.key, $1
 		from refused
-		where refused.project_key = any($3::text[])
+		where $13::boolean
+			or refused.project_key = any($3::text[])
 			or refused.key = any($4::text[])
 			or (cardinality($5::text[]) > 0 and refused.key in (select key from subtree))
 			or (cardinality($6::text[]) > 0 and exists (select 1 from artifacts a
