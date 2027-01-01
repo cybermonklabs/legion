@@ -10967,6 +10967,8 @@ describe("envoy OMP extension", () => {
         reply(`${nextInbox}.repeat`, "done")
       );
       await settle();
+      natsState.published.push({ subject: `notifications.role.${role}`, data: new TextEncoder().encode(manifest) });
+      await settle();
       requireOneStoredCopy();
       expect(relayed.map(({ session }) => session)).toEqual([
         "ses_delivery",
