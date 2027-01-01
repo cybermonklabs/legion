@@ -10,7 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(openTaskRow)
+
+func openTaskRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/tasks/{task}/release/open", Caller: core.CallerRule{Kind: core.CallerTaskReleaseForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI, OutsideTeam: core.OutsideTeamWithAttempt, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
@@ -27,4 +29,4 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,
 			core.ProjectNotCoveredRefusal, core.IssueClosedRefusal},
 	}
-})
+}

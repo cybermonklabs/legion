@@ -153,6 +153,10 @@ var v2CreateCalls = map[string]createCall{
 			}, "alice")
 		},
 	},
+	"POST /api/internal/issues/{key}/tasks/{task}/release":                {postCall: noObject},
+	"POST /api/internal/issues/{key}/runs/{run}/launches/{number}/end":    {postCall: noObject},
+	"POST /api/internal/issues/{key}/runs/{run}/reports/{receipt}/settle": {postCall: noObject},
+
 	"POST /api/v2/artifacts/{id}/restores":                             {postCall: noObject},
 	"POST /api/v2/agents/{session_id}/interrupts":                      {postCall: noObject},
 	"POST /api/v2/search-records/{id}/opened-hits":                     {postCall: noObject},

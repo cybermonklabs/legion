@@ -12,7 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(admissionBlocksRow)
+
+func admissionBlocksRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/legion/admission-blocks", Caller: core.CallerRule{Kind: core.CallerUnscopedForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:    core.SightOpenOnlyForAPI,
@@ -26,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		RefusalForm: core.RefusalProblem,
 	}
-})
+}
 
 type legionAdmissionBlocksResponse struct {
 	Projects []legion.AdmissionBlock `json:"projects" nullable:"false"`

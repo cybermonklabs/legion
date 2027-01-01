@@ -78,7 +78,7 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 			tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 			for index := group; index < len(steps); index += heldGroups {
 				step := steps[index]
-				t.Run(step.NameMethod(), func(t *testing.T) { holdStep(t, tour, rows[step.Route()], step) })
+				t.Run(step.NameMethod(), func(t *testing.T) { holdStep(t, tour, tour.StepRoute(t, step), step) })
 			}
 			for index := group; index < len(refused); index += heldGroups {
 				name := refused[index]

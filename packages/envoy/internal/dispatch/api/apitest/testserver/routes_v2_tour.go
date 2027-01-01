@@ -37,6 +37,7 @@ type TourStep struct {
 	Method            string
 	Pattern           string
 	Internal          bool
+	Case              string
 	Name              string
 	Setup             func(t *testing.T, tour *RouteTour) TourRequest
 	SetupIsolated     func(t *testing.T) (*RouteTour, TourRequest)
@@ -173,9 +174,24 @@ func (tour *RouteTour) Serve(sending *http.Request) *httptest.ResponseRecorder {
 	return response
 }
 
+// StepRoute is the route of the step's request. For a step that names a case, it has the rules of the
+// case's entry at the address, the query and the body of the route.
 func (tour *RouteTour) StepRoute(t *testing.T, step TourStep) core.ApiRouteForTest {
 	t.Helper()
-	return tour.requireRoute(t, step.Route())
+	route := tour.requireRoute(t, step.Route())
+	if step.Case == "" {
+		return route
+	}
+	for _, entry := range route.Entries {
+		if entry.Name == step.Case && !entry.DryRun {
+			answering := entry.Route
+			answering.Method, answering.Pattern, answering.Query, answering.Body = route.Method, route.Pattern, route.Query, route.Body
+			answering.Shape.NoETag = route.Shape.NoETag
+			return answering
+		}
+	}
+	t.Fatalf("%s has no case %q", step.Route(), step.Case)
+	return route
 }
 
 // Toured says that the route tour walks the route: a bound one of version 2, but for the second address

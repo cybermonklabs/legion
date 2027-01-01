@@ -11,7 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(issuePlanRow)
+
+func issuePlanRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: core.CallerRule{Kind: core.CallerIssuePlanForAPI, Record: "a plan"}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI, OwnerRules: []store.OwnerRule{store.OwnerAttributesTaskPulls},
@@ -96,4 +98,4 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		RefusalForm: core.RefusalProblem,
 	}
-})
+}

@@ -21,6 +21,12 @@ type PlanRecordInput struct {
 	report.PlanWrite
 }
 
+// NamedPlanInput is a plan write that names the plan in its body.
+type NamedPlanInput struct {
+	ID string `json:"id" required:"true"`
+	PlanRecordInput
+}
+
 func planTaskDefinition(task report.PlanTaskInput) workflowstore.PlanTask {
 	return workflowstore.PlanTask{
 		ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,

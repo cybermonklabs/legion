@@ -6,7 +6,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(mergeGroupsRow)
+
+func mergeGroupsRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/merge-bot/groups", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:    core.SightOpenOnlyForAPI,
@@ -25,4 +27,4 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: mergeBotGroupsV2{}, Also: []core.RouteAnswer{{Status: http.StatusNotFound}}},
 		Refusals: mergeBotDayRefusals,
 	}
-})
+}

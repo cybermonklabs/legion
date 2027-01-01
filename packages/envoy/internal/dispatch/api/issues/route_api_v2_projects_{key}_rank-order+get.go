@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
@@ -13,7 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(projectRankOrderRow)
+
+func projectRankOrderRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/rank-order", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:      core.SightPathForAPI,
@@ -33,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: projectRankOrderUnread{}}}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
 	}
-})
+}
 
 type projectRankOrderAnswer struct {
 	Project  string   `json:"project"`
@@ -61,26 +64,8 @@ func (s *Server) getProjectRankOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	// The policy on issues does not hold the keys that the owner reads, so the project is held to the grants of the
-	// snapshot that they are read in: the gate read an earlier one.
-	ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
-	if err == nil && !access.SeesEveryRow(viewer) && !viewer.Reads(key) {
-		err = core.ErrProjectNotFound()
-	}
+	ctx, order, err := s.projectRankOrder(ctx, tx, key)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if _, err := s.LoadProject(ctx, tx, key); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	var order deliveryrank.ProjectOrder
-	if err := store.AsOwner(ctx, tx, store.OwnerReadsProjectRankOrder, func(tx pgx.Tx) error {
-		var err error
-		order, err = deliveryrank.ReadProjectOrder(ctx, tx, key)
-		return err
-	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -93,4 +78,26 @@ func (s *Server) getProjectRankOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, projectRankOrderAnswer{Project: key, Revision: order.Revision, Keys: order.Keys})
+}
+
+func (s *Server) projectRankOrder(ctx context.Context, tx pgx.Tx, key string) (context.Context, deliveryrank.ProjectOrder, error) {
+	// The policy on issues does not hold the keys that the owner reads, so the project is held to the grants of the
+	// snapshot that they are read in: the gate read an earlier one.
+	ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
+	if err == nil && !access.SeesEveryRow(viewer) && !viewer.Reads(key) {
+		err = core.ErrProjectNotFound()
+	}
+	if err != nil {
+		return ctx, deliveryrank.ProjectOrder{}, err
+	}
+	if _, err := s.LoadProject(ctx, tx, key); err != nil {
+		return ctx, deliveryrank.ProjectOrder{}, err
+	}
+	var order deliveryrank.ProjectOrder
+	err = store.AsOwner(ctx, tx, store.OwnerReadsProjectRankOrder, func(tx pgx.Tx) error {
+		var err error
+		order, err = deliveryrank.ReadProjectOrder(ctx, tx, key)
+		return err
+	})
+	return ctx, order, err
 }

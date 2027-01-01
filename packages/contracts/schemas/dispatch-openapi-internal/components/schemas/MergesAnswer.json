@@ -1,0 +1,90 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bot_runs": {
+      "description": "For shadow.",
+      "items": {
+        "$ref": "#/components/schemas/MergeBotRunV2"
+      },
+      "type": "array"
+    },
+    "changes": {
+      "description": "For design_gate_changes and workflow_changes.",
+      "items": {
+        "$ref": "#/components/schemas/IssueChange"
+      },
+      "type": "array"
+    },
+    "diagnostics": {
+      "description": "For shadow.",
+      "items": {
+        "$ref": "#/components/schemas/MergeBotShadowDiagnosticV2"
+      },
+      "type": "array"
+    },
+    "entries": {
+      "description": "For journal.",
+      "items": {
+        "$ref": "#/components/schemas/MergeBotJournalEntryV2"
+      },
+      "type": "array"
+    },
+    "events": {
+      "description": "For decisions.",
+      "items": {
+        "$ref": "#/components/schemas/MergeWindowDecisionEventV2"
+      },
+      "type": "array"
+    },
+    "failures": {
+      "description": "For shadow.",
+      "items": {
+        "$ref": "#/components/schemas/MergeBotShadowFailureV2"
+      },
+      "type": "array"
+    },
+    "groups": {
+      "description": "For groups and shadow.",
+      "items": {
+        "$ref": "#/components/schemas/MergeBotGroupV2"
+      },
+      "type": "array"
+    },
+    "outcomes": {
+      "description": "For shadow.",
+      "items": {
+        "$ref": "#/components/schemas/MergeBotOutcomeV2"
+      },
+      "type": "array"
+    },
+    "queue_reads": {
+      "description": "For shadow.",
+      "items": {
+        "$ref": "#/components/schemas/MergeBotQueueReadV2"
+      },
+      "type": "array"
+    },
+    "runs": {
+      "description": "For shadow.",
+      "items": {
+        "$ref": "#/components/schemas/MergeBotShadowRunV2"
+      },
+      "type": "array"
+    },
+    "stagings": {
+      "description": "For staging.",
+      "items": {
+        "$ref": "#/components/schemas/MergeBotStagingV2"
+      },
+      "type": "array"
+    },
+    "writes": {
+      "description": "For labels.",
+      "items": {
+        "$ref": "#/components/schemas/MergeWindowLabelWriteV2"
+      },
+      "type": "array"
+    }
+  },
+  "type": "object"
+}

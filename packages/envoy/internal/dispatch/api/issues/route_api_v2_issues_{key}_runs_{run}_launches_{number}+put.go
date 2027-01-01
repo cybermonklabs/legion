@@ -10,7 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(bindLaunchRow)
+
+func bindLaunchRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}", Caller: core.CallerRule{Kind: core.CallerReportDaemonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI, OutsideTeam: core.OutsideTeamOfRun,
@@ -36,4 +38,4 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal}...),
 		RefusalForm: core.RefusalProblem,
 	}
-})
+}
