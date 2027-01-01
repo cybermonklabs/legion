@@ -643,6 +643,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueProject},
 		Calls: ownerCalls(`select * from public.dispatch_read_project_rank_revisions(array['CAT'])`),
 	},
+	"dispatch_meaning_owners_queued": {
+		Rows: []string{`insert into public.meaning_vectors_owner_repairs (id, kind, owner_id)
+			overriding system value values (900000001, 'message_block', 'message/` + catalogueMessageID + `') on conflict do nothing`},
+		Calls: ownerCalls(`select public.dispatch_meaning_owners_queued('message_block')`),
+	},
 	"dispatch_message_search_keys": {
 		Rows:  []string{catalogueProject, catalogueMessages},
 		Calls: ownerCalls(`select * from public.dispatch_message_search_keys('catalogueword'::tsquery, null, 10)`),
