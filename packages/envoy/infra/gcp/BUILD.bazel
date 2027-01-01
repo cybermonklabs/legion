@@ -57,6 +57,7 @@ go_library(
         "eventstore_backup.go",
         "eventstore_keeper.go",
         "eventstore_kube.go",
+        "listener_alarms.go",
         "nats_credential.go",
         "natshub.go",
         "natshub_protected.go",
@@ -97,7 +98,10 @@ go_library(
         "//packages/envoy/natsversion",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/compute",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/container",
+        "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/logging",
+        "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/monitoring",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/organizations",
+        "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/projects",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/secretmanager",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/serviceaccount",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/servicenetworking",
@@ -132,6 +136,8 @@ go_library(
         "@org_golang_x_net//idna",
     ],
 )
+
+_STATIC_USER_CASES = ["TestNoStaticUserReachesFanout"]
 
 go_test(
     name = "gcp_test",
@@ -223,11 +229,13 @@ go_test(
         "eventstore_test.go",
         "export_test.go",
         "fetch_key_test.go",
+        "listener_alarms_test.go",
         "listener_grace_test.go",
         "listener_seed_env_test.go",
         "natshub_callout_test.go",
         "natshub_clickhouse_test.go",
         "natshub_dispatch_durables_test.go",
+        "natshub_listener_alarms_test.go",
         "natshub_listener_test.go",
         "natshub_protected_test.go",
         "natshub_refusals_test.go",
@@ -244,6 +252,10 @@ go_test(
         "tailnet_service_test.go",
         "user_kind_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_STATIC_USER_CASES),
+    ],  # keep
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch",  # keep
@@ -561,14 +573,15 @@ build_test(
 
 # keep
 go_test_part(
-    name = "gcp_control_test",
+    name = "gcp_static_user_test",
+    size = "small",
     of = "gcp_test",
     args = [
         "-test.run",
-        anchored(["TestNoStaticUserReachesFanout"]),
+        anchored(_STATIC_USER_CASES),
     ],
     shared = True,
-    tags = ["manual"],
+    tags = [],
 )
 
 # keep
@@ -578,12 +591,12 @@ go_control_run_test(
     timeout = "short",
     env = _PROGRAMS_ENV,
     filter = "TestNoStaticUserReachesFanout",
-    library = ":gcp",
+    library = "//packages/envoy/infra/core",
     message = "fanout-static-user: CLIENTS: static/example-watcher: a static user may change what fan-out keeps",
     patch = "faults/static-user-without-denies.patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":gcp_control_test",
+    test = ":gcp_static_user_test",
 )
 
 # keep
@@ -598,7 +611,7 @@ go_control_run_test(
     patch = "faults/step-down-refused.patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":gcp_control_test",
+    test = ":gcp_static_user_test",
 )
 
 # keep
