@@ -1,0 +1,14 @@
+# nats-calls-closed-value-drops-an-unfinished-name: beside closed names only those of the last request stay unfinished.
+# package: ./internal/catchup/calls/
+# must fail: TestAClosedValueTakesNoNameAndTheListIsStored
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -248,7 +248,7 @@
+ 		left[each.Session] = true
+ 	}
+ 	if replaced.ClosedAt != nil {
+-		for _, name := range slices.Concat(standing, names) {
++		for _, name := range names {
+ 			left[name] = true
+ 		}
+ 	}
