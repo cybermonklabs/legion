@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -117,8 +118,7 @@ func (target ArtifactTarget) AtSlug(slug string) (where string, args []any) {
 }
 
 type JsonArtifactUpload struct {
-	Name         string                  `json:"name" required:"true"`
-	Content      *string                 `json:"content"`
+	documents.ArtifactUpload
 	Primary      json.RawMessage         `json:"primary"`
 	Summary      string                  `json:"summary"`
 	Actor        *model.Actor            `json:"actor"`
@@ -624,6 +624,11 @@ func (s *Server) storeArtifact(
 		if destination, err = s.lockUploadDestination(ctx, tx, target, input, kind, newDocument); err != nil || kind != "doc" {
 			return err
 		}
+		if !destination.created {
+			if err := ClaimDocument(tx, destination.artifact); err != nil {
+				return err
+			}
+		}
 		return s.RequirePlanDocumentWrite(r, tx, destination.uploaded(target, kind), actor)
 	})
 	if err != nil {
@@ -791,6 +796,7 @@ func (s *Server) storeArtifact(
 			r.Context(), tx, RouteName(r.Context()), *target.IssueKey, actor, adviceAsks{}, *destination.issueStatus, "", false,
 		)
 	}
+	s.PublishFirst(r.Context(), ledger, published...)
 	var responsePayload any
 	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		responsePayload, err = answer(ctx, tx, artifact, version)
@@ -815,7 +821,6 @@ func (s *Server) storeArtifact(
 	if kind == "doc" {
 		s.Deps.Docs.ScheduleSettlement(artifact.ID)
 	}
-	s.Publish(r.Context(), AppendedEvents(published...)...)
 	var blocks *displaymodel.DocumentBlocks
 	if kind == "doc" {
 		blocks = documentBlocksFor(documentReadBack, documentMarkdown)
@@ -1888,6 +1893,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 			return mutation.Keep(ctx, tx, nil, http.StatusOK)
 		}
 	}
+	s.PublishFirst(r.Context(), ledger, published...)
 	if err := ledger.CommitReading(r.Context(), keep); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1896,7 +1902,6 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	if edit.Applied > 0 {
 		s.Deps.Docs.ScheduleSettlement(artifact.ID)
 	}
-	s.Publish(r.Context(), AppendedEvents(published...)...)
 	responsePayload.LostOps = lostOps(ledger, artifact.ID)
 	blocks := &displaymodel.EditBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),

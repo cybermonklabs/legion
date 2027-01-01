@@ -28,7 +28,8 @@ type Edit struct {
 	// QuestionMarkdown says that the block of the ask takes the question as Markdown.
 	QuestionMarkdown bool
 	// Deletes is the count of deletes of the block's document that the editor read, or nil.
-	Deletes *int64
+	Deletes       *int64
+	WordsRevision *string
 	// Rewrite is the rewording by a model that the edit writes.
 	Rewrite *model.AskRewriteEdit
 }
@@ -74,6 +75,11 @@ func (a *Asks) reword(ctx context.Context, askID string, edit Edit, editor Edito
 		}
 		if err := RefuseEdit(current.Ask, edit, editor); err != nil {
 			return err
+		}
+		if edit.WordsRevision != nil {
+			if err := refs.RefuseChangedWords(joined, tx, refs.ItemAsk, askID, *edit.WordsRevision); err != nil {
+				return err
+			}
 		}
 		reworded.Ask, event, err = a.rewordHeld(joined, tx, ledger, lock, current.Ask, edit, editor.of(current.Ask))
 		reworded.Previous = current.Ask.Previous()

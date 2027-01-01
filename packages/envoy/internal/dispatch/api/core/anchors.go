@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -103,6 +104,20 @@ func (s *Server) preflightAskAnchor(ctx context.Context, q Queryer, owner Owner,
 		return readRetiredDocumentRefusal(ctx, q, artifact, artifact.Name)
 	}
 	return nil
+}
+
+func (s *Server) claimAnchorDocument(ctx context.Context, tx pgx.Tx, owner Owner, input *model.AnchorInput) error {
+	if input == nil {
+		return nil
+	}
+	artifact, err := s.anchorDocument(ctx, tx, owner, input)
+	if refused := (*apicode.Refused)(nil); errors.As(err, &refused) || errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return ClaimDocument(tx, artifact)
 }
 
 func (s *Server) anchorDocument(ctx context.Context, q Queryer, owner Owner, input *model.AnchorInput) (model.Artifact, error) {

@@ -1,7 +1,7 @@
 import type { TextExtent } from "@legion/contracts/code-ranges";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button } from "@legion/design/ui";
-import { type FormEvent, type MouseEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type MouseEvent, type ReactNode, type Ref, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, DisplayTree } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
@@ -391,6 +391,7 @@ interface CardButtonProps {
   readonly onClick: (event: MouseEvent<HTMLElement>) => void;
   readonly palette: CardPalette;
   readonly pending?: boolean;
+  readonly ref?: Ref<HTMLButtonElement>;
   readonly refused?: string | undefined;
   readonly type?: "button" | "submit";
 }
@@ -403,6 +404,7 @@ function CardButton({
   onClick,
   palette,
   pending = false,
+  ref,
   refused,
   type = "button",
 }: CardButtonProps): ReactNode {
@@ -413,6 +415,7 @@ function CardButton({
         aria-expanded={expanded}
         onClick={onClick}
         pending={pending}
+        ref={ref}
         type={type}
         {...refusedFor(refused)}
         {...face}
@@ -434,6 +437,7 @@ function CardButton({
       onKeyDown={(event) => {
         if (event.repeat && event.key === "Enter") event.preventDefault();
       }}
+      ref={ref}
       type={type}
       {...marks?.pageChrome}
     >
@@ -465,13 +469,13 @@ function DecisionActs({
     field.write("");
     setChanging(false);
   };
-  const { acts, cancel, formLeft } = useChangeCancel<HTMLDivElement>(close);
+  const { cancel, formLeft, opener } = useChangeCancel(close);
   const refused = (body: string) => {
     field.write(fieldAfterChangeError(field.now(), body));
     setChanging(true);
   };
   return (
-    <div className="space-y-2" ref={acts}>
+    <div className="space-y-2">
       <div className="flex gap-2">
         {keep === undefined ? null : (
           <CardButton
@@ -494,6 +498,7 @@ function DecisionActs({
             marks={marks}
             onClick={() => (changing ? close() : setChanging(true))}
             palette={palette}
+            ref={opener}
           >
             {DECISION_ACT_WORDS.change}
           </CardButton>
@@ -618,7 +623,7 @@ function ChangeForm({
   onDone: () => void;
   onSend: () => void;
   palette: CardPalette;
-  ref: ChangeCancel<HTMLDivElement>["formLeft"];
+  ref: ChangeCancel["formLeft"];
 }): ReactNode {
   const { stopped } = DECISION_ACT_WORDS;
   const tones = TONES[palette];

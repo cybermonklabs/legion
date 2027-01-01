@@ -73,6 +73,13 @@
         "null",
         "string"
       ]
+    },
+    "words_revision": {
+      "description": "The revision of the ask's words that the reword was made over, as the conversation tree read's words_revision or the answer of the last reword gave it. A reword that names another one than the ask has now is refused 409 NODE_CHANGED and stores nothing; one that names none is written over whatever the ask holds. A hand-on takes none.",
+      "type": [
+        "null",
+        "string"
+      ]
     }
   },
   "type": "object"

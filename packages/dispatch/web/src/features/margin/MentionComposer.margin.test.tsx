@@ -488,6 +488,13 @@ const MARK_ANCHOR = {
   quote: "jumps over the lazy dog",
 };
 
+const CELLS_ANCHOR = {
+  apart: true,
+  artifact: specArtifact.id,
+  mark_id: "m-1",
+  quote: "yes\nno",
+} as const;
+
 const ANCHOR_MISSING = new ApiError(409, {
   code: "ANCHOR_MISSING",
   error: "anchor mark is not in the document",
@@ -511,12 +518,18 @@ function BindDocument({ bridge }: { bridge: DocumentBridge }): ReactNode {
   );
 }
 
-function ComposeOnMark({ kind }: { kind: ComposerKind }): ReactNode {
+function ComposeOnMark({
+  anchor,
+  kind,
+}: {
+  anchor: ComposerAnchor;
+  kind: ComposerKind;
+}): ReactNode {
   const { composeForMark } = useMargin();
   return (
     <button
       onClick={() => {
-        void composeForMark({ anchor: MARK_ANCHOR, kind }).catch(() => {});
+        void composeForMark({ anchor, kind }).catch(() => {});
       }}
       type="button"
     >
@@ -528,7 +541,8 @@ function ComposeOnMark({ kind }: { kind: ComposerKind }): ReactNode {
 function renderMarginCompose(
   bridge: DocumentBridge,
   kind: ComposerKind = "comment",
-  bindOnPress = false
+  bindOnPress = false,
+  anchor: ComposerAnchor = MARK_ANCHOR
 ) {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -555,7 +569,7 @@ function renderMarginCompose(
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           {bindOnPress ? <BindDocument bridge={bridge} /> : <RegisterDocument bridge={bridge} />}
-          <ComposeOnMark kind={kind} />
+          <ComposeOnMark anchor={anchor} kind={kind} />
           <Margin />
         </MarginProvider>
       </QueryClientProvider>
@@ -590,7 +604,7 @@ async function sendMarginAsk(user: UserEvent, question: string): Promise<HTMLEle
 
 test("the margin marks the words again and sends once more, under a key of its own, when the server refuses the anchor", async () => {
   const user = userEvent.setup();
-  const remarked: [string, string, string, RecordMarkPlacement | undefined][] = [];
+  const remarked: [string, string, string, RecordMarkPlacement | "apart" | undefined][] = [];
   const bridge = stubDocumentBridge(specArtifact.id, {
     remarkMark(markId, kind, quote, placement) {
       remarked.push([markId, kind, quote, placement]);
@@ -620,6 +634,34 @@ test("the margin marks the words again and sends once more, under a key of its o
     expect(createComment.mock.calls[1]?.[1].body).toBe("Please revise.");
     const keys = createComment.mock.calls.map((call) => call[2].key);
     expect(keys[0]).not.toBe(keys[1]);
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+test("a comment on several cells whose mark is gone is not looked for by its words, and keeps its draft", async () => {
+  const user = userEvent.setup();
+  const placements: unknown[] = [];
+  const bridge = stubDocumentBridge(specArtifact.id, {
+    remarkMark(_markId, _kind, _quote, placement) {
+      placements.push(placement);
+      return { refused: "unplaceable" };
+    },
+  });
+  const createComment = spyOn(api, "createComment").mockRejectedValue(ANCHOR_MISSING);
+  const view = renderMarginCompose(bridge, "comment", false, CELLS_ANCHOR);
+
+  try {
+    const composer = await sendMarginComment(user, "Please revise.");
+    await within(composer).findByText(/no longer where you selected it/);
+    expect(placements).toEqual(["apart"]);
+    expect(createComment.mock.calls.map(([, { anchor }]) => anchor)).toEqual([
+      { artifact: CELLS_ANCHOR.artifact, mark_id: CELLS_ANCHOR.mark_id },
+    ]);
+    expect(within(composer).getByLabelText<HTMLTextAreaElement>("Comment").value).toBe(
+      "Please revise."
+    );
   } finally {
     view.unmount();
     createComment.mockRestore();
