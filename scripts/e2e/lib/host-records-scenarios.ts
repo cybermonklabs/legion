@@ -767,7 +767,12 @@ export class Scenarios {
       assert.equal(matching(await next.file("transcript"), next.id, backlog).length, 0);
       await host.start(true);
       await this.shown(host, backlog);
-    } else await this.shown(host, backlog);
+    } else {
+      await this.shown(host, backlog);
+      const later = marker("follow-later");
+      await this.relay.publish(host.id, later, {}, topic);
+      await this.shown(host, later);
+    }
     await next.capture("follows-after");
   }
   async take(host: Host, words: string, person = false): Promise<Json> {
