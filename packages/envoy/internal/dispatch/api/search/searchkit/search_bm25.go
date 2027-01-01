@@ -984,6 +984,7 @@ func (s *Server) ReadSearchEngineOf(ctx context.Context, querier searchQuerier, 
 	if len(projects) == 0 || credential == nil {
 		return ReadSearchEngine(ctx, querier, parameters.Text)
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	var engine searchEngine
 	if err := querier.QueryRow(ctx, searchEngineAndKeysReadingSQL, parameters.Text, projects, credential).
 		Scan(&engine.ranked, &engine.conditions, &engine.phrase, &engine.or, &engine.exclude, &engine.nodes, &engine.keysAlone); err != nil {

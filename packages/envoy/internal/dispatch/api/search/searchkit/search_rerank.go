@@ -31,7 +31,6 @@ type searchPage struct {
 	passageIDs []string
 	leads      int
 	reordered  bool
-	start      int
 }
 
 func (p *searchPage) addRerankInput(kind, key, title, document, indexed string) {
@@ -118,7 +117,7 @@ func (p searchPage) holdsCallersPage(params SearchParameters) bool {
 func (p *searchPage) cut(params SearchParameters) {
 	start := min(params.Offset, len(p.Results))
 	end := min(params.Offset+params.Limit, len(p.Results))
-	p.Results, p.start = p.Results[start:end], start
+	p.Results = p.Results[start:end]
 	p.showRerankPassages(start)
 }
 
