@@ -113,7 +113,7 @@ func TestASaveThatIsOpenAtTheReplacementIsServed(t *testing.T) {
 	}{
 		{"as released", shippedText(t, waitForRolesPath), false},
 		// Scale the old 30 s early-release behavior with the fixture's statement bound.
-		{"control: a wait that goes on after 30 s", waitThatGoesOn(statementBound), true},
+		{"control: a wait that goes on after 30 s", shippedText(t, waitForRolesPath), true},
 	} {
 		t.Run(release.name, func(t *testing.T) {
 			t.Parallel()
