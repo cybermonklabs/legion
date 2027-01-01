@@ -139,6 +139,29 @@ wal_ceiling() {
   echo "WAL ceiling: the failure arm wrote $failure bytes of WAL, at most $wal_ceiling_bytes"
 }
 
+census_settled() {
+  local work=$1 group=$2 signalled=$3 arm intended verified
+  if [[ -n $signalled ]]; then
+    echo 'census: a signal stopped the run, so it lists again every second until its deadline'
+    return 1
+  fi
+  if [[ -n $group ]] && kill -0 -- "-$group" 2>/dev/null; then
+    echo "census: the test's process group $group still runs, so it lists again every second until its deadline"
+    return 1
+  fi
+  for arm in pass failure; do
+    [[ -e $work/$arm/intended-container ]] || continue
+    intended='' verified=''
+    IFS= read -r intended 2>/dev/null <"$work/$arm/intended-container" || true
+    IFS= read -r verified 2>/dev/null <"$work/$arm/container" || true
+    if [[ -z $intended || $verified != "$intended" ]]; then
+      echo "census: the $arm arm's start recorded no verified container ${intended:-(no readable name)}, so a create may still be in flight and it lists again every second until its deadline"
+      return 1
+    fi
+  done
+  echo "census: each start recorded its verified container and the test's process group has ended, so no create is in flight and one listing covers the census"
+}
+
 sample_rows() {
   local bridge password rows
   bridge=$(sed -n 's/^bridge_address=\([0-9a-f.:][0-9a-f.:]*\)$/\1/p' "$SKEW_ARM_EVIDENCE/postgres-limits.txt" 2>/dev/null) &&

@@ -630,6 +630,46 @@ listed=$(
   $(<"$sampler/timeout.args") == "--foreground -k 1 5 $sampler/bin/docker ps "* ]] ||
   { echo 'list_arm_containers did not list by the arm prefix at LEGION_TEST_DOCKER_HOST within 5 s' >&2; cat "$sampler/docker.args" "$sampler/timeout.args" >&2; exit 1; }
 echo 'list_arm_containers: lists every container under the arm prefix at LEGION_TEST_DOCKER_HOST within 5 s'
+census=$work/census
+mkdir -p "$census/pass" "$census/failure"
+settled() {
+  (
+    # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
+    source "$live_go"
+    census_settled "$census" "$1" "$2"
+  ) >"$census/out" && settled=yes || settled=no
+}
+census_is() {
+  [[ $settled == "$1" && $(<"$census/out") == "$2" ]] || { printf 'census_settled, %s: said %s, want %s\n' "$3" "$settled" "$1" >&2; cat "$census/out" >&2; exit 1; }
+}
+one_listing="census: each start recorded its verified container and the test's process group has ended, so no create is in flight and one listing covers the census"
+settled '' ''
+census_is yes "$one_listing" 'no arm started'
+printf 'skew-live-fixture-pass-0badc0de\n' >"$census/pass/intended-container"
+settled '' ''
+census_is no "census: the pass arm's start recorded no verified container skew-live-fixture-pass-0badc0de, so a create may still be in flight and it lists again every second until its deadline" \
+  'a start that named its container and verified none'
+cp "$census/pass/intended-container" "$census/pass/container"
+printf 'skew-live-fixture-failure-0badc0de\n' >"$census/failure/intended-container"
+printf 'skew-live-fixture-failure-feedface\n' >"$census/failure/container"
+settled '' ''
+census_is no "census: the failure arm's start recorded no verified container skew-live-fixture-failure-0badc0de, so a create may still be in flight and it lists again every second until its deadline" \
+  'a verified container of another name'
+cp "$census/failure/intended-container" "$census/failure/container"
+settled '' ''
+census_is yes "$one_listing" 'both arms verified the containers they named'
+settled '' 1767225600000000
+census_is no 'census: a signal stopped the run, so it lists again every second until its deadline' 'a signal'
+setsid sleep 60 &
+held=$!
+kill -0 -- "-$held" 2>/dev/null || { echo "the fixture process group $held did not start" >&2; exit 1; }
+settled "$held" ''
+census_is no "census: the test's process group $held still runs, so it lists again every second until its deadline" 'a live test process group'
+kill -- "-$held"
+wait "$held" 2>/dev/null || true
+settled "$held" ''
+census_is yes "$one_listing" 'the same process group after it ended'
+echo "census_settled: one listing only when no signal came, the test's process group has ended and each arm that named its container verified it; else the listings every second"
 
 # Each pack's Go modules: the commit's go.work files and the go.mod and go.sum of each module it uses,
 # fetched by module-proxy.sh with the real go, from a local stand-in for the module proxy.

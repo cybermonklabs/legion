@@ -13,6 +13,9 @@ evidence=$(realpath -m "${TEST_UNDECLARED_OUTPUTS_DIR:?}")
 cgroup_root=/sys/fs/cgroup
 test_cgroup=$net_cgroup
 docker_cgroup=${test_cgroup%/tests}/dockerd
+here=$(cd "$(dirname "$0")" && pwd -P)
+# shellcheck source=/dev/null # daemon-dispatch-skew-live-go.sh, beside this script
+source "$here/daemon-dispatch-skew-live-go.sh"
 
 step() {
   local stamp line
@@ -98,7 +101,7 @@ census_budget() {
 }
 
 final_census() {
-  local end=$1 cli prefix=skew-live-${work##*.}- listed name status listings=0 began=$SECONDS rc=0 seen='' arm intended='' budget
+  local end=$1 cli prefix=skew-live-${work##*.}- listed name status listings=0 began=$SECONDS rc=0 seen='' arm intended='' budget once=false
   if [[ ! -s $work/docker-cli ]]; then
     if [[ -d $work/pass || -d $work/failure ]]; then
       echo "final container census of $prefix*: UNKNOWN (the run recorded no Docker CLI)"
@@ -119,6 +122,7 @@ final_census() {
     fi
   done
   echo "intended containers:${intended:- none}"
+  if census_settled "$work" "$group" "$interrupted_at"; then once=true; fi
   while true; do
     if ! census_budget "$end" 2000; then
       ((listings == 0)) || break
@@ -143,6 +147,7 @@ final_census() {
         echo "listing $listings: could not remove leftover container $name"
       fi
     done <<<"$listed"
+    [[ $once == false ]] || break
     ((${EPOCHREALTIME//[!0-9]/} + 2300000 < end)) || break
     sleep 1
   done
@@ -322,9 +327,6 @@ printf 'process cgroup %s; LEGION_TEST_NET_CGROUP %s; recorded, no verdict\n' "$
 trap 'interrupted=true' INT TERM HUP
 interrupted=false sampler=''
 
-here=$(cd "$(dirname "$0")" && pwd -P)
-# shellcheck source=/dev/null # daemon-dispatch-skew-live-go.sh, beside this script
-source "$here/daemon-dispatch-skew-live-go.sh"
 work=${SKEW_WORK:?}
 step tools-ready
 mkdir -p "$work/home"

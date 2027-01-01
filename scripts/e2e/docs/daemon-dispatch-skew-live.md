@@ -53,6 +53,8 @@ It checks that `wal_floor` accepts a pass arm of at least 10485760 bytes of WAL 
 It checks that `relay_script_output` passes each step line of a running stand-in script on to the test log and `timing.txt` before the script goes on, goes on after SIGTERM until the script ends, and keeps every line in the script log, the last one without a newline too;
 with `timing.txt` a directory, it still prints each step line to the test log, names each step it could not write, and exits 1.
 It checks that `check_build_record` accepts a fixture binary beside its record and refuses a changed binary by its sha256 and a record of another commit, as [the build script's page](daemon-dispatch-skew-build.md) describes.
+It checks that `census_settled`, which decides whether [the census at exit](#at-exit) lists once, says yes when no arm started, when both arms recorded as `container` the names they recorded as `intended-container`, and for a test process group that has ended;
+it says no, with the reason, for an arm that recorded no `container`, a `container` of another name, a signal, and a `setsid` process group that still runs.
 The launcher passes `keep_go_output` the script's `test-binary.exit`, `test-binary.json` and `test-binary.stderr.log`, and calls `failure_arm_rejected` with the name `test-binary`, so it reads the script's `test-binary.exit` and `test-binary.json`;
 `//scripts:daemon_dispatch_skew_test` runs `failure_arm_rejected` with that name on the skew script's own files.
 
@@ -246,12 +248,15 @@ A failed step makes a run that had not failed exit 1, and a run that had already
    a name of another form, or one it cannot read, is UNKNOWN and fails the run.
    `final-census.txt` starts with `intended containers: <names>`, or `intended containers: none` when no arm reached its start.
    The launcher then lists every container whose name starts with the run's prefix `skew-live-<random>-`, stopped ones included, and removes each one whose name has the form of an arm's container by that exact name.
-   It lists again every second, so a container whose create was still in flight when the run stopped, and that Docker finishes within the census, is found too.
+   `skew-postgres start` makes one create, and records the name again as `container` in the private directory only after that create returned and the start was verified.
+   So when no signal came, the test's process group has ended and each arm that recorded a name also recorded that name as `container`, no create can still be in flight:
+   the launcher then lists once, and `final-census.txt` says so in the line after the intended containers.
+   Otherwise that line names the reason, and the launcher lists again every second, so a container whose create was still in flight when the run stopped, and that Docker finishes within the census, is found too.
    Each listing has 2 s and each removal 3 s, less when the census deadline is nearer:
    a call gets the time left before that deadline less 1.1 s, which covers the 1 s between its SIGTERM and its SIGKILL, so no call runs past the deadline.
    A removal that would get less than 0.2 s is not tried.
    The census stops listing when less than 2.3 s is left, which is a 1 s pause and the shortest listing with its grace;
-   so without a signal it lists for about 13 of its 15 s.
+   so when it lists every second without a signal, it lists for about 13 of its 15 s.
    When the pause runs long, the next listing would get less than 0.2 s, and the census also stops there:
    the listings before it already covered the census.
    Only a first listing that would get less than 0.2 s is UNKNOWN (`no time left in the census budget`).
