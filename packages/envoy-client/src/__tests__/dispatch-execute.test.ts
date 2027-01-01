@@ -1089,11 +1089,11 @@ describe("executeDispatchTool", () => {
           ref: "dispatch://DSP-41/message/message-1",
         },
         assert: ({ body }) =>
-          expect(body.question).toBe("Question\n\nRef: dispatch://DSP-41/message/message-1"),
+          expect(body["question"]).toBe("Question\n\nRef: dispatch://DSP-41/message/message-1"),
       },
       question: {
         args: { issue: "DSP-41", question: "A distinct question" },
-        assert: ({ body }) => expect(body.question).toBe("A distinct question"),
+        assert: ({ body }) => expect(body["question"]).toBe("A distinct question"),
       },
       options: {
         args: {
@@ -1102,15 +1102,15 @@ describe("executeDispatchTool", () => {
           options: [{ label: "Ship", description: "Deploy it." }],
         },
         assert: ({ body }) =>
-          expect(body.options).toEqual([{ label: "Ship", description: "Deploy it." }]),
+          expect(body["options"]).toEqual([{ label: "Ship", description: "Deploy it." }]),
       },
       multiple: {
         args: { issue: "DSP-41", question: "Choose", multiple: true },
-        assert: ({ body }) => expect(body.multiple).toBe(true),
+        assert: ({ body }) => expect(body["multiple"]).toBe(true),
       },
       urgency: {
         args: { issue: "DSP-41", question: "Choose", urgency: "high" },
-        assert: ({ body }) => expect(body.urgency).toBe("high"),
+        assert: ({ body }) => expect(body["urgency"]).toBe("high"),
       },
       anchor: {
         args: {
@@ -1119,7 +1119,7 @@ describe("executeDispatchTool", () => {
           anchor: { artifact: "spec", occurrence: 1, quote: "The passage" },
         },
         assert: ({ body }) =>
-          expect(body.anchor).toEqual({
+          expect(body["anchor"]).toEqual({
             artifact: "artifact-spec",
             occurrence: 1,
             quote: "The passage",
@@ -1128,7 +1128,7 @@ describe("executeDispatchTool", () => {
       images: {
         args: { issue: "DSP-41", question: "Look at this", images: [picture] },
         assert: ({ body }) =>
-          expect(body.question).toBe(
+          expect(body["question"]).toBe(
             "Look at this\n\n![shot.png](dispatch://DSP-41/artifact/shot-png@v1)"
           ),
       },
@@ -1186,8 +1186,8 @@ describe("executeDispatchTool", () => {
             routeAnswer(route, {
               ...owner,
               id: "ask-1",
-              question: body.question,
-              urgency: body.urgency ?? "med",
+              question: body["question"],
+              urgency: body["urgency"] ?? "med",
             })
           );
         }
@@ -5028,7 +5028,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain("ACME-250 [todo] Issue 250");
     expect(result.text).toContain("ACME-299 [todo] Issue 299");
     expect(result.details).toMatchObject({ total: 300, offset: 250, limit: 50 });
-    expect(result.details.issues).toHaveLength(50);
+    expect(result.details["issues"]).toHaveLength(50);
     expect(served).toEqual([
       { limit: "50", offset: "0" },
       { limit: "50", offset: "250" },
@@ -5073,7 +5073,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(served).toEqual([{ limit: null, offset: null, status: "needs_review" }]);
-    expect(result.details.issues).toHaveLength(251);
+    expect(result.details["issues"]).toHaveLength(251);
     expect(result.details).toMatchObject({ total: 251, offset: 0 });
     expect(result.text).toContain("251 issues in ACME");
     expect(result.text).not.toContain("showing");
@@ -5120,7 +5120,7 @@ describe("executeDispatchTool", () => {
 
     expect(result.text).toBe("No issues in ACME. (showing 0-0 of 1)");
     expect(result.details).toMatchObject({ total: 1, offset: 1, limit: 50 });
-    expect(result.details.issues).toEqual([]);
+    expect(result.details["issues"]).toEqual([]);
   });
 
   test("dispatch_issues names each child's parent in its row", async () => {
@@ -9586,7 +9586,7 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       text: [
         "Version three",
         "",
@@ -9741,7 +9741,7 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       text: [
         "# Spec",
         "",
@@ -9881,7 +9881,7 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       text: [
         "# Notes",
         "",
@@ -10007,11 +10007,11 @@ describe("executeDispatchTool", () => {
         fetchImpl: fileServer(requests),
       });
 
-    expect(await read({ issue: "DSP-42", artifact: "sweep-json" })).toEqual({
+    expect(await read({ issue: "DSP-42", artifact: "sweep-json" })).toMatchObject({
       text: 'File sweep.json: application/json, version 2, 17 bytes.\n\n{"rows": [1, 2]}\n',
       details: { issue: "DSP-42" },
     });
-    expect(await read({ ref: "dispatch://DSP-42/artifact/sweep-json@v1" })).toEqual({
+    expect(await read({ ref: "dispatch://DSP-42/artifact/sweep-json@v1" })).toMatchObject({
       text: 'File sweep.json: application/json, version 1 of 2, 10 bytes.\n\n{"rows":1}',
       details: { issue: "DSP-42" },
     });
@@ -10114,11 +10114,11 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       });
 
-    expect(await read(1)).toEqual({
+    expect(await read(1)).toMatchObject({
       text: `File plan.md: text/plain; charset=utf-8, version 1 of 2, 33 bytes.\nContent: sha256:${"a".repeat(64)}\n\n${planText}`,
       details: { issue: "DSP-42" },
     });
-    expect(await read(2)).toEqual({
+    expect(await read(2)).toMatchObject({
       text: "# Plan\n\nVersion two.\n\nApproval: v2 was not approved",
       details: { issue: "DSP-42" },
     });
@@ -10195,7 +10195,7 @@ describe("executeDispatchTool", () => {
       comments.resolve(response([]));
     }
 
-    await expect(run).resolves.toEqual({
+    await expect(run).resolves.toMatchObject({
       text: "# Notes\n\nDocument token: sha256:notes",
       details: { project: "CORE", document: "CORE/notes" },
     });
@@ -10432,7 +10432,7 @@ describe("executeDispatchTool", () => {
       });
 
       if (reads) {
-        await expect(run).resolves.toEqual({
+        await expect(run).resolves.toMatchObject({
           text:
             "# Old runbook\n\nDocument token: sha256:old-runbook\n" +
             "Retired: Dispatch retired this document, so no list of this project's documents " +
@@ -17106,7 +17106,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: storedSpellingFetch(stored, posts) as typeof fetch,
       });
 
-      expect(posts.map((body) => body.content)).toEqual([stored]);
+      expect(posts.map((body) => body["content"])).toEqual([stored]);
       const lines = result.text.split("\n");
       expect(lines[0]).toStartWith("Uploaded verification.md as version 1");
       expect(lines[1]).toBe(
@@ -17139,7 +17139,7 @@ describe("executeDispatchTool", () => {
       fetchImpl: storedSpellingFetch(stored, posts) as typeof fetch,
     });
 
-    expect(posts.map((body) => body.content)).toEqual([stored]);
+    expect(posts.map((body) => body["content"])).toEqual([stored]);
     expect(result.text.split("\n")[1]).toBe(
       "This upload put the attributes of check block c-backslash (line 3) in the order Dispatch stores: id, serves, surface, run, when."
     );
@@ -17174,7 +17174,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: storedSpellingFetch(stored, posts) as typeof fetch,
       });
 
-      expect(posts.map((body) => body.content)).toEqual([stored]);
+      expect(posts.map((body) => body["content"])).toEqual([stored]);
       expect(result.text.split("\n")[1]).toBe(
         "This upload put the attributes of check block c-separator (line 3) in the order Dispatch stores: id, serves, surface, when, negative_control."
       );

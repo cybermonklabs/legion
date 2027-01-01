@@ -1302,6 +1302,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		err = m.StartTaskProcessWithRecoveryNotice(starting, startBinding, recoverNotice, confirm, prepare)
 	}
+	if outsideTask && errors.Is(err, supervise.ErrLaunchesRanOut) {
+		err = errors.Join(err, w.noticeTaskLaunchFailure(ctx, m.View().Claim, launch))
+	}
 	if errors.Is(err, supervise.ErrStopHolds) {
 		return nil
 	}

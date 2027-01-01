@@ -136,6 +136,16 @@ func TestTwoUnnamedCheckFailuresReturnTheSoleAttestedAttemptOnceInEitherOrder(t 
 
 func TestThePreviousDaemonCanTakeFailedWorkAfterItsChecksSettle(t *testing.T) {
 	t.Parallel()
+	t.Run("both reviews fail", func(t *testing.T) {
+		assertPreviousDaemonTakesAfterReviews(t, "fail")
+	})
+	t.Run("only the last review fails", func(t *testing.T) {
+		assertPreviousDaemonTakesAfterReviews(t, "pass")
+	})
+}
+
+func assertPreviousDaemonTakesAfterReviews(t *testing.T, firstVerdict string) {
+	t.Helper()
 	const head = apitest.TaskWorkflowHead
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "work", "role": "implementer"},
@@ -153,10 +163,7 @@ func TestThePreviousDaemonCanTakeFailedWorkAfterItsChecksSettle(t *testing.T) {
 	secondBinding := f.ConfirmAt(t, second, right, head)
 	legacy := func(method, path string, caller testserver.TourCaller, body any) *httptest.ResponseRecorder {
 		t.Helper()
-		request := f.RequestFor(t, method, path, caller, body)
-		request.Header.Set("User-Agent", "legion-daemon/50.0.3")
-		request.Header.Set("Legion-Daemon-Contract", "481")
-		return f.Serve(request)
+		return previousTaskDaemonRequest(t, f.TaskWorkflowRig, method, path, caller, body)
 	}
 	legacySlot := func(caller testserver.TourCaller) workflowstore.TaskSlot {
 		t.Helper()
@@ -164,7 +171,7 @@ func TestThePreviousDaemonCanTakeFailedWorkAfterItsChecksSettle(t *testing.T) {
 			legacy(http.MethodGet, "/workflow", caller, nil), http.StatusOK))
 		return apitest.TaskSlotIn(t, view, "work")
 	}
-	firstFailure := f.ReportReview(t, first, firstBinding, left, "fail")
+	firstReport := f.ReportReview(t, first, firstBinding, left, firstVerdict)
 	if slot := legacySlot(f.Daemon); slot.Ready || slot.Attempt != work {
 		t.Fatalf("the incomplete round offered a take or changed the held work: %+v", slot)
 	}
@@ -200,9 +207,13 @@ func TestThePreviousDaemonCanTakeFailedWorkAfterItsChecksSettle(t *testing.T) {
 		t.Fatalf("the previous daemon's take did not select exactly one launchable replacement: grant %+v, slot %+v", grant, slot)
 	}
 	replacement := apitest.TaskAttemptIn(t, after, grant.Attempt)
-	if replacement.Previous != work || len(replacement.Findings) != 2 ||
-		!slices.Contains(replacement.Findings, firstFailure.ID) || !slices.Contains(replacement.Findings, secondFailure.ID) {
-		t.Fatalf("replacement %+v did not keep the failed attempt and both reports", replacement)
+	findings := []string{secondFailure.ID}
+	if firstVerdict == "fail" {
+		findings = append(findings, firstReport.ID)
+	}
+	slices.Sort(findings)
+	if replacement.Previous != work || !slices.Equal(replacement.Findings, findings) {
+		t.Fatalf("replacement %+v did not keep the failed attempt and findings %v", replacement, findings)
 	}
 	if replay := take(); replay != grant || taskAttemptCount(f.Workflow(t), "work") != 2 {
 		t.Fatalf("the same previous daemon take answered %+v, want the one saved grant %+v", replay, grant)
@@ -626,6 +637,25 @@ func TestOnlyTheOutsideHolderReturnsItsFailedSourceTask(t *testing.T) {
 		requireTaskHeld(t, daemonTaskWorkflow(t, source), "work", outside, "after refusing the source daemon")
 	}
 
+	api.ServerDepsForTest(source.Served).AllowOmittedArchitectSession = true
+	ordinaryPath := "/tasks/" + url.PathEscape(key) + "/take"
+	var status string
+	if err := source.Database.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, source.Issue.Key).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	apitest.SeedExec(t, source.Database, "park the source while keeping custody", `update issues set status = 'backlog' where key = $1`, source.Issue.Key)
+	parked := apitest.OutsideTaskTakeBody(taker.Issue.Key, outsideTeam, take.ReadinessRevision, "acme/source", "implementer")
+	apitest.RequireRefused(t, previousTaskDaemonRequest(t, source, http.MethodPost, ordinaryPath, taker.Daemon, parked),
+		http.StatusConflict, "RUN_REPORT_CONFLICT")
+	requireTaskHeld(t, daemonTaskWorkflow(t, source), "work", outside, "while the source was parked")
+	apitest.SeedExec(t, source.Database, "resume the source for its holder's Return", `update issues set status = $2 where key = $1`, source.Issue.Key, status)
+
+	withoutArchitect := apitest.OutsideTaskTakeBody(taker.Issue.Key, outsideTeam, take.ReadinessRevision, "acme/source", "implementer")
+	delete(withoutArchitect, "architect_session")
+	apitest.RequireRefused(t, previousTaskDaemonRequest(t, source, http.MethodPost, ordinaryPath, taker.Daemon, withoutArchitect),
+		http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+	requireTaskHeld(t, daemonTaskWorkflow(t, source), "work", outside, "after the previous daemon omitted its architect")
+
 	path := "/tasks/" + url.PathEscape(key) + "/take?return=true"
 	granted := apitest.WantStatus(t, "the outside holder's daemon returns its work", source.Call(t, http.MethodPost, path, taker.Daemon, take), http.StatusOK)
 	grant := apitest.DecodeBody[report.TaskGrant](t, granted)
@@ -639,6 +669,14 @@ func TestOnlyTheOutsideHolderReturnsItsFailedSourceTask(t *testing.T) {
 	if replay := source.Call(t, http.MethodPost, path, taker.Daemon, take); replay.Code != granted.Code || replay.Body.String() != granted.Body.String() {
 		t.Fatalf("the holder's return did not replay its saved answer: %d %s", replay.Code, replay.Body)
 	}
+}
+
+func previousTaskDaemonRequest(t *testing.T, rig testserver.TaskWorkflowRig, method, path string, caller testserver.TourCaller, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	request := rig.RequestFor(t, method, path, caller, body)
+	request.Header.Set("User-Agent", "legion-daemon/50.0.3")
+	request.Header.Set("Legion-Daemon-Contract", "481")
+	return rig.Serve(request)
 }
 
 func daemonTaskWorkflow(t *testing.T, rig testserver.TaskWorkflowRig) workflowstore.TaskWorkflow {

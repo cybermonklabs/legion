@@ -311,6 +311,13 @@ func TestTaskTesterUsesTheBranchCheckOfItsNeededJoin(t *testing.T) {
 	if got.PassStands || got.TestedCommit != headJ || got.CheckSerial != published.Serial {
 		t.Fatalf("tester = %+v, want the joined pull failure at %s and serial %d", got, headJ, published.Serial)
 	}
+	next := takeReturnedTask(t, f.TaskWorkflowRig, "a", "", a, []string{receipt.ID})
+	after := f.Workflow(t)
+	replacement := apitest.TaskAttemptIn(t, after, next)
+	if replacement.Previous != a.Run || !slices.Equal(replacement.Findings, []string{receipt.ID}) ||
+		taskAttemptCount(after, "a") != 2 || apitest.TaskSlotIn(t, after, "b").Attempt != b.Run || taskAttemptCount(after, "b") != 1 {
+		t.Fatalf("joined tester's finding did not return only a: replacement %+v, b %+v", replacement, apitest.TaskSlotIn(t, after, "b"))
+	}
 }
 
 func TestTaskTesterKeepsItsAttestedPullBesideAForeignNeededJoin(t *testing.T) {

@@ -254,6 +254,11 @@ func TestArchitectPlanCanOmitTheAttesterOfUnchangedFinishedWork(t *testing.T) {
 		changed     bool
 		adopted     bool
 		transferred bool
+		cancelled   bool
+		held        bool
+		neededLater bool
+		recorded    string
+		merges      *bool
 		wantRefusal bool
 	}{
 		{name: "no standing report", wantRefusal: true},
@@ -268,8 +273,18 @@ func TestArchitectPlanCanOmitTheAttesterOfUnchangedFinishedWork(t *testing.T) {
 		{name: "transfer of unfinished work", transferred: true, wantRefusal: true},
 		{name: "included in an unfinished merge", reported: true, included: true, wantRefusal: true},
 		{name: "included in a finished merge", reported: true, included: true, joined: true},
+		{name: "released work recorded as an implementation owes its own merge", reported: true, recorded: "implementation", wantRefusal: true},
+		{name: "held work recorded as an implementation with proof of its own merge", reported: true, held: true, recorded: "implementation", merges: new(true), ready: new(true)},
+		{name: "work recorded as an implementation that merges with nothing", reported: true, recorded: "implementation", merges: new(false)},
+		{name: "work recorded as testing", reported: true, recorded: "testing"},
+		{name: "held work recorded as an implementation that a new producer needs", reported: true, held: true, recorded: "implementation", neededLater: true, wantRefusal: true},
+		{name: "cancelled work recorded as an implementation", reported: true, held: true, recorded: "implementation", cancelled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			work := work
+			if tc.recorded != "" {
+				work.Role, work.Merges = "client-generator", tc.merges
+			}
 			previous := &Plan{ID: "plan", Issue: "LEG-1", Document: &PlanDocument{ArtifactID: "document", Version: 1},
 				Tasks: []PlanTask{work, check}}
 			selected := &Plan{ID: previous.ID, Issue: previous.Issue, Document: &PlanDocument{ArtifactID: "document", Version: 2},
@@ -294,13 +309,22 @@ func TestArchitectPlanCanOmitTheAttesterOfUnchangedFinishedWork(t *testing.T) {
 				previous.Tasks = append(previous.Tasks, join, joinCheck)
 				selected.Tasks = append(selected.Tasks, join, joinCheck)
 			}
-			slot := TaskSlot{ID: work.ID, Key: previous.Tasks[0].TaskKey(), CompletedWithoutCommit: tc.completed, DeliveryReady: tc.ready}
+			if tc.neededLater {
+				selected.Tasks = append(selected.Tasks,
+					PlanTask{ID: "bundle", BlockID: "LEG-1/plan-md#bundle@1", Role: "implementer", Merges: new(false), Needs: new([]string{"work"})},
+					PlanTask{ID: "check-bundle", Role: "reviewer", Attests: []string{"bundle"}})
+			}
+			slot := TaskSlot{ID: work.ID, Key: previous.Tasks[0].TaskKey(), CompletedWithoutCommit: tc.completed, DeliveryReady: tc.ready,
+				Cancelled: tc.cancelled}
+			if tc.held {
+				slot.Attempt = "written"
+			}
 			prior := &TaskWorkflow{Plan: previous, byTaskKey: map[string]taskSlotState{slot.Key: {index: 0}},
 				byAttempt: make(map[string]taskAttemptState)}
 			prior.Issue = previous.Issue
 			if tc.reported {
 				prior.Attempts = []TaskAttempt{{ID: "written", TaskKey: slot.Key, Definition: report.AttemptPlanTask(work),
-					PassStands: true, Delivered: tc.delivered}}
+					RoleType: tc.recorded, PassStands: true, Delivered: tc.delivered}}
 				prior.byTaskKey[slot.Key] = taskSlotState{index: 0, resultAttempt: "written"}
 				prior.byAttempt["written"] = taskAttemptState{index: 0}
 			}

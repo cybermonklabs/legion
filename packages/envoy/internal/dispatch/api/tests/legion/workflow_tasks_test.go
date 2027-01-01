@@ -307,6 +307,28 @@ func TestTaskFailureRoundCapturesOnlyConfirmedChecks(t *testing.T) {
 		rig.Issue.Key); count != 2 {
 		t.Fatalf("want exactly one replacement for the original work, got %d attempts total", count)
 	}
+
+	freshBinding := rig.Confirm(t, grant.Attempt, team, worker)
+	apitest.WantStatus(t, "report the repaired work at its new revision", rig.Submit(t, grant.Attempt, freshBinding, worker,
+		report.Facts{Summary: "Fixed both findings", Commit: apitest.LifecycleNextHead, Body: "{}"}), http.StatusOK)
+	ready := apitest.TaskSlotIn(t, daemonTaskWorkflow(t, rig), "prepared")
+	if !ready.Ready || ready.Attempt != prepared {
+		t.Fatalf("the reviewer prepared before the failure cannot take the repaired work: %+v", ready)
+	}
+	replacement := rig.Take(t, "prepared", team)
+	if replacement == prepared {
+		t.Fatal("the reviewer recovered the attempt bound to the original work")
+	}
+	reviewer := rig.Worker(t, "session-recovered-prepared-reviewer")
+	reviewBinding := rig.Confirm(t, replacement, team, reviewer)
+	apitest.WantStatus(t, "report the replacement review of the repaired work",
+		rig.Submit(t, replacement, reviewBinding, reviewer,
+			report.Facts{Summary: "Reviewed the repair", Verdict: "pass", Commit: apitest.LifecycleNextHead, Body: "{}"}), http.StatusOK)
+	bound := apitest.TaskAttemptIn(t, daemonTaskWorkflow(t, rig), replacement)
+	if !slices.Equal(bound.Inputs, []workflowstore.AttemptInput{{Attempt: grant.Attempt, Attests: true}}) ||
+		bound.Report == nil || bound.Report.Commit != apitest.LifecycleNextHead || bound.Decision != report.TaskPass {
+		t.Fatalf("the replacement reviewer did not confirm on the repaired input: %+v", bound)
+	}
 }
 
 func TestTaskReturnWithNoFailedAttemptStillReplaysItsRefusal(t *testing.T) {
