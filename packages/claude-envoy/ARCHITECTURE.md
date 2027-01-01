@@ -60,7 +60,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The server then stops when its input closes, as after the pane's own SIGTERM, since Claude Code held the other end.
 
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, what a Stop told a person is read only through pi-shared's `src/stop-told.ts`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
-  Claude Code holds a message that waits for the running turn in memory alone, so it has no effect yet: its frame stays open until a request has carried the message and its row is on disk, or a Stop withdraws it.
+  Claude Code holds a message that waits for the running turn in memory alone, so it has no effect yet: its frame stays open until a request has carried the message and its row is on disk, a Stop withdraws it, or no one can say whether it showed.
   A repeat of that open frame takes its words from Dispatch's copy of the attempt (`readAttempt` in pi-shared's `src/stop-told.ts`), since Dispatch accepts an attempt once.
   A session without host records keeps them in `turns/<session>.json` (`waiting`) instead.
   Such a session's mod also remembers each event that it wrote in Claude Code's own store, and the server answers a card `done` once its line is in the transcript.
@@ -548,6 +548,14 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A failed write in a process that lives adds no line, since that process knows that the message was not shown.
   On the native path that holds for a card after a `/clear` too: the harness keeps the cards that it has begun and not shown for every session of the process (`knowsHandOver`).
   Where the mod that took a message is gone, no one knows whether it showed, so it comes again with the line in the same process as well.
+  The same holds where a living mod gave no answer within 30 s (`SHOW_TIMEOUT_MS`), and where Claude Code took the message as a prompt and no line of it came within 2 s (`MessageUnsure` in `src/mod-session.ts`).
+  After those 30 s the host first asks the mod whether it still has the message (`forRepeat`).
+  A message that the mod still follows stays with it, and a repeat joins that first copy.
+  A write that Claude Code never answered is let go, so the rows behind it go on (`underWay` in `hooks/mod-writer.ts`).
+  Claude Code has no call that takes such a write or a prompt back, so the first copy can still come after the repeat, without the line.
+  A prompt that leaves no line a second time stays open until the process ends: another plugin can change a prompt's words, and each repeat would show them once more (`goesBackUnseen`).
+  A row that goes back although a quote or an earlier line of it can stand comes with the line too (`mayStand`).
+  A message that a Stop has ended does not come back in this way, and a command is not sent again.
   A Codex session saves a `hand-over` for a side question only, because the records of its takes decide about each card.
   A comparison of a row with a message's words leaves the line out (`spokenWords` in `src/taken-lines.ts`), because Claude Code can still hold the copy without it.
 
