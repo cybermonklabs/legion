@@ -332,7 +332,6 @@ pull_request_former_heads link repositories
 pull_request_heads link repositories
 pull_request_link_reads link repositories
 pull_request_moves_owed server repositories
-pull_request_moves_retained server repositories
 pull_request_reads_owed link repositories
 pull_request_reviews link repositories
 pull_request_serving_window_checks open repositories

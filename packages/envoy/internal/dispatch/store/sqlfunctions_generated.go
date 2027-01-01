@@ -219,7 +219,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"pull_request_heads_unread_write":                      {},
 	"pull_request_move_settle":                             {},
 	"pull_request_moves_owe":                               {},
-	"pull_request_moves_retain":                            {},
+	"pull_request_moves_owed_gone":                         {},
 	"pull_request_window_checks_cause":                     {},
 	"qualified_need_track_legacy_instance":                 {},
 	"question_document_bump":                               {},

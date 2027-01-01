@@ -184,30 +184,48 @@ func listDueParentPullRequests(ctx context.Context, pool *store.Pool, readBefore
 	return heads, nil
 }
 
+// owedMovesQuery lists each owed move. A move owed again (owed_again, oweMovesAgain) is not live:
+// its check uses stored evidence alone and asks GitHub nothing.
 const owedMovesQuery = `
-	with debts as (
-		select repo, number, revision, true as live from pull_request_moves_owed
-		union all
-		select repo, number, revision, false as live from pull_request_moves_retained
-	), owed as (
-		select repo, number, max(revision) as revision, bool_or(live) as live
-		from debts group by repo, number
-	)
-	select o.repo, o.number, o.revision, o.live, target.repo,
+	select o.repo, o.number, o.revision, not o.owed_again, target.repo,
 		coalesce(s.repo, h.repo, ''), coalesce(s.xmin::text, h.xmin::text, '')
-	from owed o
+	from pull_request_moves_owed o
 	left join pull_request_heads h on h.repo = o.repo and h.number = o.number
 	cross join lateral (select pull_request_heads_moves_to(h.repo, h.number, h.url, h.read_via) as repo) target
 	left join pull_request_heads s on lower(s.repo) = lower(target.repo) and s.number = o.number
 	order by o.repo, o.number`
 
+// settleMoveQuery ends the debts of a move up to the revision its check saw. Each delete of an owed
+// move this build makes goes through it, which leaves the receipt of oweMovesAgain
+// (pull_request_moves_owed_gone).
 const settleMoveQuery = `select pull_request_move_settle($1, $2, $3)`
+
+// movesOwedAgainPass is the pass of release_pass_receipts whose row records that the moves pass owed
+// the move of each eligible row again (oweMovesAgain), and by which build. A delete of an owed move
+// that this build's settle did not make takes it away (pull_request_moves_owed_gone).
+const movesOwedAgainPass = "parent-pull-request-moves-owed-again"
+
+// oweMovesAgainQuery writes the pass's receipt and owes again, with owed_again set, the move of each
+// row pull_request_heads_moves_to names that no debt holds, in one statement. A process of the same
+// build that runs it at once waits for the first's receipt and owes nothing.
+const oweMovesAgainQuery = `
+	with receipt as (
+		insert into release_pass_receipts (pass, build) values ($1, $2)
+		on conflict do nothing
+		returning 1
+	)
+	insert into pull_request_moves_owed (repo, number, owed_again)
+	select h.repo, h.number, true from receipt, pull_request_heads h
+	where pull_request_heads_moves_to(h.repo, h.number, h.url, h.read_via) is not null
+	on conflict (repo, number) do nothing`
 
 type parentRowCandidate struct {
 	repo, urlRepo, observedRepo, observedVersion string
 	number                                       int
 	revision                                     int64
-	live                                         bool
+	// live is false for a move owed again (owed_again), which the pass checks from stored
+	// evidence alone, with no GitHub request.
+	live bool
 }
 
 func installedForEvents(ctx context.Context, client *githubapp.Client, owner, repo string) (bool, error) {
@@ -227,6 +245,9 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, bool, erro
 		r.logger().Info("dispatch delivery: the parent pull requests move waits for the fleet to serve one build",
 			"build", r.buildCommit)
 		return 0, false, nil
+	}
+	if err := r.oweMovesAgain(ctx); err != nil {
+		return 0, true, err
 	}
 	rows, err := r.pool.Query(ctx, owedMovesQuery)
 	if err != nil {
@@ -302,6 +323,26 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, bool, erro
 		}
 	}
 	return moved, true, nil
+}
+
+// oweMovesAgain owes again, once, the move of each eligible row (oweMovesAgainQuery). The build before
+// deletes owed moves that this build still makes, and once every live process serves this build no
+// process of it is left to delete them again. After a rollback it deletes them again, which takes
+// the receipt away (pull_request_moves_owed_gone), and the next uniform pass owes them again.
+func (r *Reconcile) oweMovesAgain(ctx context.Context) error {
+	var done bool
+	if err := r.pool.QueryRow(ctx, `select exists (select from release_pass_receipts where pass = $1)`, movesOwedAgainPass).Scan(&done); err != nil {
+		return fmt.Errorf("read whether the moves of the parent pull requests were owed again: %w", err)
+	}
+	if done {
+		return nil
+	}
+	owed, err := r.pool.Exec(ctx, oweMovesAgainQuery, movesOwedAgainPass, r.buildCommit)
+	if err != nil {
+		return fmt.Errorf("owe the moves of the parent pull requests again: %w", err)
+	}
+	r.logger().Info("dispatch delivery: the parent pull requests move owes its rows again", "rows", owed.RowsAffected(), "build", r.buildCommit)
+	return nil
 }
 
 func (r *Reconcile) settleMove(ctx context.Context, row parentRowCandidate) {
@@ -453,8 +494,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, f
 			if !row.live {
 				return false, nil
 			}
-			if _, err := tx.Exec(ctx, `delete from pull_request_moves_owed where repo = $1 and number = $2 and revision <= $3`,
-				row.repo, row.number, row.revision); err != nil {
+			if _, err := tx.Exec(ctx, settleMoveQuery, row.repo, row.number, row.revision); err != nil {
 				return false, failed(err)
 			}
 			if err := tx.Commit(ctx); err != nil {

@@ -173,8 +173,7 @@ func TestRule21KeepsMainGitHubReadEligibility(t *testing.T) {
 		pulls[fmt.Sprintf("%s#%d", parentRepo, row.number)] = payload
 	}
 	var owesMove bool
-	if err := pool.QueryRow(ctx, `select exists (select from pull_request_moves_owed)
-		or exists (select from pull_request_moves_retained)`).Scan(&owesMove); err != nil || owesMove {
+	if err := pool.QueryRow(ctx, `select exists (select from pull_request_moves_owed)`).Scan(&owesMove); err != nil || owesMove {
 		t.Fatalf("fixture has a queued move: %v (%v), want none", owesMove, err)
 	}
 

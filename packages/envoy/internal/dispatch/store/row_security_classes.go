@@ -1060,7 +1060,6 @@ var RowSecurityClasses = RowSecurityList{
 	"pull_request_commit_read_heads":       {Class: RowSecurityServer, Holds: "a repository and a pull request", Requests: true},
 	"pull_request_deploys":                 {Class: RowSecurityServer, Holds: "a repository and a pull request, until the table is dropped", Requests: true},
 	"pull_request_moves_owed":              {Class: RowSecurityServer, Holds: "a repository and a pull request", Requests: true},
-	"pull_request_moves_retained":          {Class: RowSecurityServer, Holds: "a repository and a pull request"},
 	"pull_request_texts":                   {Class: RowSecurityServer, Holds: "a pull request's title, body and commit messages, until the table is dropped"},
 	"push_deliveries":                      {Class: RowSecurityServer, Holds: "an ask, a person and a device's endpoint", Requests: true},
 	"push_subscriptions":                   {Class: RowSecurityServer, Holds: "a person's device, with its endpoint and keys", Requests: true},

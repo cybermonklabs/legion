@@ -191,7 +191,6 @@ const tables = [
   "pull_request_commit_read_heads",
   "pull_request_link_reads",
   "pull_request_moves_owed",
-  "pull_request_moves_retained",
   "pull_request_reads_owed",
   "pull_request_reviews",
   "pull_request_window_checks",

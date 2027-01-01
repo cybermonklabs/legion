@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-const pullRequestMovesOwedMigration = 20261222142001
+const pullRequestMovesOwedMigration, pullRequestMovesOwedAgainMigration = 20261222142001, 20261229152700
 
 func recordedClient(t *testing.T, fake *fakeGitHub) (*githubapp.Client, func() []string) {
 	t.Helper()
@@ -61,9 +61,21 @@ func rowVersions(t *testing.T, ctx context.Context, pool *store.Pool) map[string
 	return versions
 }
 
+// owedMoves lists the live owed moves, which a write owed.
 func owedMoves(t *testing.T, ctx context.Context, pool *store.Pool) []string {
 	t.Helper()
-	rows, err := pool.Query(ctx, `select repo || '#' || number from pull_request_moves_owed order by repo, number`)
+	return movesOwed(t, ctx, pool, false)
+}
+
+// owedAgainMoves lists the moves the moves pass owed again (oweMovesAgain).
+func owedAgainMoves(t *testing.T, ctx context.Context, pool *store.Pool) []string {
+	t.Helper()
+	return movesOwed(t, ctx, pool, true)
+}
+
+func movesOwed(t *testing.T, ctx context.Context, pool *store.Pool, again bool) []string {
+	t.Helper()
+	rows, err := pool.Query(ctx, `select repo || '#' || number from pull_request_moves_owed where owed_again = $1 order by repo, number`, again)
 	if err != nil {
 		t.Errorf("read the owed moves: %v", err)
 		return nil
@@ -230,11 +242,14 @@ func TestTheMigrationOwesTheMoveOfEachRowStoredBeforeIt(t *testing.T) {
 	for _, statement := range []string{
 		`drop table pull_request_moves_owed`,
 		`drop function pull_request_moves_owe() cascade`,
+		`drop function pull_request_moves_owed_gone()`,
+		`drop function pull_request_move_settle(text, integer, bigint)`,
 		`drop function pull_request_heads_moves_to(text, integer, text, text)`,
-		fmt.Sprintf(`delete from schema_migrations where version = %d`, pullRequestMovesOwedMigration),
+		fmt.Sprintf(`delete from schema_migrations where version in (%d, %d)`, pullRequestMovesOwedMigration, pullRequestMovesOwedAgainMigration),
 	} {
 		if _, err := pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("put the database back to before migration %d (%s): %v", pullRequestMovesOwedMigration, statement, err)
+			t.Fatalf("put the database back to before migrations %d and %d (%s): %v",
+				pullRequestMovesOwedMigration, pullRequestMovesOwedAgainMigration, statement, err)
 		}
 	}
 	readAt := time.Now().Add(-10 * time.Minute)
@@ -252,6 +267,9 @@ func TestTheMigrationOwesTheMoveOfEachRowStoredBeforeIt(t *testing.T) {
 	if got, want := owedMoves(t, ctx, pool), []string{forkRepo + "#51", forkRepo + "#52"}; !slices.Equal(got, want) {
 		t.Errorf("the migration owes the moves of %v, want %v", got, want)
 	}
+	if got := owedAgainMoves(t, ctx, pool); len(got) != 0 {
+		t.Errorf("the migrations owe the moves of %v again, want none: only the moves pass owes a move again", got)
+	}
 	var body string
 	if err := pool.QueryRow(ctx, `select prosrc from pg_proc where proname = 'pull_request_heads_moves_to'`).Scan(&body); err != nil {
 		t.Fatalf("read pull_request_heads_moves_to: %v", err)
@@ -261,61 +279,101 @@ func TestTheMigrationOwesTheMoveOfEachRowStoredBeforeIt(t *testing.T) {
 	}
 }
 
-func TestTheMigrationRetainsOnlyEligibleMovesTheOlderBuildSettled(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	database, err := store.Open(ctx, storetest.Empty(t))
+func movesOwedAgainReceipts(t *testing.T, ctx context.Context, pool *store.Pool) []string {
+	t.Helper()
+	rows, err := pool.Query(ctx, `select build from release_pass_receipts where pass = $1 order by build`, movesOwedAgainPass)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read the receipts of %s: %v", movesOwedAgainPass, err)
 	}
-	pool := database.Pool
-	t.Cleanup(pool.Close)
-	storetest.WithTestDeadline(t, database)
+	builds, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the receipts of %s: %v", movesOwedAgainPass, err)
+	}
+	return builds
+}
 
-	const previous, migration = 20261229152106, 20261229152700
-	if err := storetest.MigrateThrough(ctx, database, previous); err != nil {
-		t.Fatalf("migrate to before the retain trigger: %v", err)
-	}
+func TestTheMovesPassOwesEligibleMovesAgainOnceUnderItsReceipt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
 	const settled, stillOwed, ineligible = 51, 52, 53
 	readAt := time.Now().Add(-10 * time.Minute)
 	storeForkKeyedRow(t, ctx, pool, settled, parentURL(settled), "open", "", readAt)
 	storeForkKeyedRow(t, ctx, pool, stillOwed, parentURL(stillOwed), "open", "", readAt)
 	storeForkKeyedRow(t, ctx, pool, ineligible, forkURL(ineligible), "open", "", readAt)
-	if tag, err := pool.Exec(ctx, `delete from pull_request_moves_owed where repo = $1 and number = $2`, forkRepo, settled); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("control: the older build settled %d moves (%v), want 1", tag.RowsAffected(), err)
+	olderBuildSettles := func(number int) {
+		t.Helper()
+		if tag, err := pool.Exec(ctx, `delete from pull_request_moves_owed where repo = $1 and number = $2`, forkRepo, number); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("control: the older build settled %d moves of %s#%d (%v), want 1", tag.RowsAffected(), forkRepo, number, err)
+		}
 	}
+	olderBuildSettles(settled)
+	key := func(number int) string { return fmt.Sprintf("%s#%d", forkRepo, number) }
+	const thisBuild = "1111111111111111111111111111111111111111"
+	reconcile := NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).ServesBuild(thisBuild)
+	oweAgain := func() {
+		t.Helper()
+		if err := reconcile.oweMovesAgain(ctx); err != nil {
+			t.Fatalf("owe the moves again: %v", err)
+		}
+	}
+	check := func(step string, live, again, receipts []string) {
+		t.Helper()
+		if got := owedMoves(t, ctx, pool); !slices.Equal(got, live) {
+			t.Errorf("%s: the live owed moves are %v, want %v", step, got, live)
+		}
+		if got := owedAgainMoves(t, ctx, pool); !slices.Equal(got, again) {
+			t.Errorf("%s: the moves owed again are %v, want %v", step, got, again)
+		}
+		if got := movesOwedAgainReceipts(t, ctx, pool); !slices.Equal(got, receipts) {
+			t.Errorf("%s: the receipts of %s name %v, want %v", step, movesOwedAgainPass, got, receipts)
+		}
+	}
+	check("control: before the pass", []string{key(stillOwed)}, nil, nil)
 
-	if err := storetest.MigrateThrough(ctx, database, migration); err != nil {
-		t.Fatalf("migrate through the retain trigger: %v", err)
+	oweAgain()
+	check("the first pass", []string{key(stillOwed)}, []string{key(settled)}, []string{thisBuild})
+
+	var revision int64
+	if err := pool.QueryRow(ctx, `select revision from pull_request_moves_owed where repo = $1 and number = $2`, forkRepo, settled).Scan(&revision); err != nil {
+		t.Fatal(err)
 	}
-	rows, err := pool.Query(ctx, `select repo || '#' || number || '@' || revision from pull_request_moves_retained order by repo, number`)
-	if err != nil {
-		t.Fatalf("read the retained moves: %v", err)
+	if _, err := pool.Exec(ctx, settleMoveQuery, forkRepo, settled, revision); err != nil {
+		t.Fatalf("settle %s: %v", key(settled), err)
 	}
-	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the retained moves: %v", err)
+	oweAgain()
+	check("this build's settle keeps the receipt, and the next pass owes nothing again", []string{key(stillOwed)}, nil, []string{thisBuild})
+
+	olderBuildSettles(stillOwed)
+	check("a delete by the build before takes the receipt away", nil, nil, nil)
+	oweAgain()
+	check("the pass after the build before's delete", nil, []string{key(settled), key(stillOwed)}, []string{thisBuild})
+
+	if _, err := pool.Exec(ctx, `update pull_request_heads set url = $3 where repo = $1 and number = $2`,
+		forkRepo, stillOwed, fmt.Sprintf("https://github.com/UPSTREAM/Widgets/pull/%d", stillOwed)); err != nil {
+		t.Fatalf("owe the move of %s by a write: %v", key(stillOwed), err)
 	}
-	if want := []string{fmt.Sprintf("%s#%d@0", forkRepo, settled)}; !slices.Equal(got, want) {
-		t.Errorf("the migration retains %v, want %v", got, want)
-	}
+	check("a write owes its move live again", []string{key(stillOwed)}, []string{key(settled)}, []string{thisBuild})
 }
 
-func TestTheRetainMoveTriggerHasNoPublicExecuteGrant(t *testing.T) {
+func TestTheMovesOwedGoneTriggerHasNoPublicExecuteGrantAndNamesThePass(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	var publicExecute bool
+	var body string
 	if err := pool.QueryRow(ctx, `
 		select exists (
 			select from pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
 			where a.grantee = 0 and a.privilege_type = 'EXECUTE'
-		)
-		from pg_catalog.pg_proc p where p.oid = 'public.pull_request_moves_retain()'::regprocedure
-	`).Scan(&publicExecute); err != nil {
-		t.Fatalf("read the retain-move trigger function's privileges: %v", err)
+		), p.prosrc
+		from pg_catalog.pg_proc p where p.oid = 'public.pull_request_moves_owed_gone()'::regprocedure
+	`).Scan(&publicExecute, &body); err != nil {
+		t.Fatalf("read the owed-move delete trigger function: %v", err)
 	}
 	if publicExecute {
-		t.Error("PUBLIC can execute pull_request_moves_retain")
+		t.Error("PUBLIC can execute pull_request_moves_owed_gone")
+	}
+	if !strings.Contains(body, "'"+movesOwedAgainPass+"'") {
+		t.Errorf("pull_request_moves_owed_gone takes away no receipt of %s: %s", movesOwedAgainPass, body)
 	}
 }
 
@@ -418,10 +476,8 @@ func TestASettledParentMoveWaitsForVerifiedStoredEvidenceWithoutGitHubReads(t *t
 	} else if moved != 0 || len(sent()) != 0 {
 		t.Fatalf("the historical pass moved %d rows and sent %q, want no move and no GitHub request", moved, sent())
 	}
-	var retained bool
-	if err := r.pool.QueryRow(r.ctx, `select exists (select from pull_request_moves_retained where repo = $1 and number = $2)`,
-		forkRepo, number).Scan(&retained); err != nil || !retained {
-		t.Fatalf("the move remains retained = %t, error %v, want true", retained, err)
+	if got, want := owedAgainMoves(t, r.ctx, r.pool), []string{fmt.Sprintf("%s#%d", forkRepo, number)}; !slices.Equal(got, want) {
+		t.Fatalf("the moves owed again are %v, want %v", got, want)
 	}
 
 	r.seed(p, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, pullRepoID: writerBaseID})
@@ -493,6 +549,9 @@ func TestHistoricalInstalledParentMovesWaitForOneBuildAndUseStoredEvidence(t *te
 	if got := owedMoves(t, ctx, pool); len(got) != 0 {
 		t.Errorf("the mixed fleet added %v to the original move queue, want it empty", got)
 	}
+	if got := owedAgainMoves(t, ctx, pool); len(got) != 0 {
+		t.Errorf("the mixed fleet owed the moves of %v again, want none until one build serves", got)
+	}
 
 	olderLeaves()
 	if err := first.ReadParentPullRequests(ctx, now.Add(5*time.Minute)); err != nil {
@@ -518,6 +577,9 @@ func TestHistoricalInstalledParentMovesWaitForOneBuildAndUseStoredEvidence(t *te
 	}
 	if got := owedMoves(t, ctx, pool); len(got) != 0 {
 		t.Fatalf("after the uniform pass the moves of %v are still owed, want none", got)
+	}
+	if got, want := owedAgainMoves(t, ctx, pool), []string{fmt.Sprintf("%s#%d", forkRepo, refused)}; !slices.Equal(got, want) {
+		t.Errorf("after the uniform pass the moves owed again are %v, want the unverified %v alone", got, want)
 	}
 
 	client, sent = recordedClient(t, fake)
@@ -729,11 +791,7 @@ func TestHistoricalInstalledParentMovesLeaveUnverifiedRowsOwedWithoutCalls(t *te
 		t.Errorf("control: %s#%d = %+v (held %v), want it moved under its installed parent", parentRepo, first, row, held)
 	}
 	var remaining int
-	if err := pool.QueryRow(ctx, `select count(*) from (
-		select repo, number from pull_request_moves_owed
-		union
-		select repo, number from pull_request_moves_retained
-	) as debts`).Scan(&remaining); err != nil {
+	if err := pool.QueryRow(ctx, `select count(*) from pull_request_moves_owed`).Scan(&remaining); err != nil {
 		t.Fatalf("count the moves still owed: %v", err)
 	}
 	if remaining != rows-1 {
