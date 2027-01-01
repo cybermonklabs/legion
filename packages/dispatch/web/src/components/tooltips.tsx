@@ -70,11 +70,11 @@ export function PageWordsProvider({
   words,
 }: {
   children: ReactNode;
-  words: PageWords;
+  words: PageWords | null;
 }): ReactNode {
   return (
     <SurfaceContext.Provider value={words}>
-      <TooltipsOff>{children}</TooltipsOff>
+      <TooltipsOff off={words !== null}>{children}</TooltipsOff>
     </SurfaceContext.Provider>
   );
 }

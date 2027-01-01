@@ -5,6 +5,7 @@ import type { IssuePageFrame } from "../issue/issue-frame";
 import { TODAYS_FRAME } from "../issue/TodaysIssueFrame";
 import { openedOnNewPage } from "../refs/page-routes";
 import { useIssuePageChoice } from "./choice";
+import { NoTooltips } from "./NoTooltips";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import type { IssuePageChoice } from "./stored-choice";
 
@@ -31,7 +32,9 @@ export function IssuePage(): ReactNode {
   const drawn = useDeferredValue(choice);
   return (
     <FollowingReaderActsProvider choice={drawn}>
-      <OneIssuePage {...FRAMES[drawn]} />
+      <NoTooltips off={drawn === "outline"}>
+        <OneIssuePage {...FRAMES[drawn]} />
+      </NoTooltips>
     </FollowingReaderActsProvider>
   );
 }
