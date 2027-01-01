@@ -15,6 +15,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).listMyReviews(arg0, arg1)
 	},
-	Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
-	Shape: core.RouteShape{Status: http.StatusOK, Response: MyReviewsRead{}, Params: core.MyHistoryQuery{}},
+	Successor: core.SuccessorIs(http.MethodGet, "/answers"),
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: MyReviewsRead{}, Params: core.MyHistoryQuery{}},
 })

@@ -17,7 +17,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).listArtifactReviews(arg0, arg1)
 	},
-	Successor: core.SuccessorIs(http.MethodGet, "/artifacts/{id}/reviews"),
+	Successor: core.SuccessorIs(http.MethodGet, "/answers?artifact={id}"),
 	ID:        &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: []documentkit.ArtifactReviewRead{}},
