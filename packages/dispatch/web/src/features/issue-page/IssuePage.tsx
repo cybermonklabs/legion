@@ -24,7 +24,11 @@ const FRAMES: Readonly<Record<IssuePageChoice, IssuePageFrame>> = {
     Frame: lazy(importNewFrame),
     TabRow: lazy(() => importNewFrame().then((frame) => ({ default: frame.NewIssueTabs }))),
     OverPanels: lazy(() => importNewFrame().then((frame) => ({ default: frame.ChildrenSection }))),
-    body: { [DOCUMENT_SCROLL_ATTRIBUTE]: "" },
+    body: {
+      attributes: { [DOCUMENT_SCROLL_ATTRIBUTE]: "" },
+      // biome-ignore lint/plugin: main's existing end room for the issue frame, moved from main into the body column
+      className: "pb-32 xl:pb-6",
+    },
     contentsInSheet: true,
     dashboard: "new",
     detailsHoldHistory: true,

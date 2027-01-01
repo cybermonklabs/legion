@@ -268,5 +268,6 @@ test.each([
     drawAt(1440, at);
     const body = await screen.findByTestId("issue-body");
     expect(body.hasAttribute(DOCUMENT_SCROLL_ATTRIBUTE)).toBe(holds);
+    expect(body.classList.contains("xl:pb-6")).toBe(holds);
   }
 );

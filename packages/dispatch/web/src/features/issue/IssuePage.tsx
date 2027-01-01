@@ -492,9 +492,9 @@ function IssueDetail({
         <Frame beside={beside} head={head} over={over} route={route} />
         <div className={`flex min-w-0 ${fills ? "min-h-0 flex-1" : "items-start"}`}>
           <div
-            className={`min-w-0 flex-1 ${inset} ${fills ? "flex min-h-0 flex-col" : ""}`}
+            className={`min-w-0 flex-1 ${inset} ${fills ? "flex min-h-0 flex-col" : (body?.className ?? "")}`}
             data-testid="issue-body"
-            {...(fills ? {} : body)}
+            {...(fills ? {} : body?.attributes)}
           >
             {children}
           </div>

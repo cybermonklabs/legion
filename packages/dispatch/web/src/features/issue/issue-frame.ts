@@ -35,7 +35,10 @@ export interface IssuePageFrame {
   /** What stands between the tabs and the panels. */
   readonly OverPanels?: ComponentType<IssueOverPanelsProps>;
   readonly TabRow: ComponentType<IssueTabRowProps>;
-  readonly body?: Readonly<Record<string, string>>;
+  readonly body?: {
+    readonly attributes: Readonly<Record<string, string>>;
+    readonly className: string;
+  };
   /** The tab row offers the list of the conversation as a sheet where the window is narrow. */
   readonly contentsInSheet?: boolean;
   readonly dashboard: DashboardPage;
