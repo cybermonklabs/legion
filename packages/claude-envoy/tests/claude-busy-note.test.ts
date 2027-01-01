@@ -1749,7 +1749,7 @@ test.each([
   "a message whose terminal is killed %s is in the conversation once, and says there that it may be a repeat: %p",
   async (_, isRepeat, point) => {
     useRowGuard(30_000)
-    const { clock, passes } = heldClock({ holdsLooks: true })
+    const { clock, passes, timers } = heldClock({ holdsLooks: true })
     const at = await conversation()
     const killed = new AbortController()
     const kills = (): Promise<never> => {
@@ -1762,6 +1762,7 @@ test.each([
     const first = await startMod({
       version,
       clock,
+      timers,
       killed: killed.signal,
       append: kills,
       async submit({ text }, { enters }) {
@@ -1794,6 +1795,7 @@ test.each([
     const second = await startMod({
       version,
       clock,
+      timers,
       beside: first,
       async submit({ text }, { enters }) {
         const uuid = crypto.randomUUID()

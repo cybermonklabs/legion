@@ -99,12 +99,20 @@ export interface StartedModLink extends ModLink {
   readonly onGivenUp: (listener: () => void) => void
 }
 
+export interface ModLinkTimers {
+  readonly setTimeout: typeof setTimeout
+  readonly clearTimeout: typeof clearTimeout
+  readonly setInterval: typeof setInterval
+  readonly clearInterval: typeof clearInterval
+}
+
 export interface ModLinkOptions {
   readonly sessionId: string
   readonly env: Readonly<Record<string, string | undefined>>
   readonly handoffFile?: string
   readonly warn?: (text: string) => void
   readonly attribute?: (row: ModRowAttribution) => Promise<ModRowAttributionAnswer>
+  readonly timers?: ModLinkTimers
 }
 
 interface PendingRequest {
@@ -310,9 +318,10 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
   const connectedListeners: (() => void)[] = []
   const givenUpListeners: (() => void)[] = []
   const holdMs = shorterInterval(options.env, MOD_POLL_HOLD_VARIABLE, MOD_POLL_HOLD_MS, warn)
+  const timers: ModLinkTimers = options.timers ?? globalThis
   const seat = createModSeat(() => {
     for (const listener of givenUpListeners) listener()
-  })
+  }, timers.clearTimeout)
   const refusedMods = new Set<string>()
   let turnEndedAt = Number.NEGATIVE_INFINITY
   let closed = false
@@ -336,7 +345,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     for (const [id, { call, settle, taker, timer }] of pending) {
       if (taker !== gone) continue
       pending.delete(id)
-      clearTimeout(timer)
+      timers.clearTimeout(timer)
       settle.reject(new ModRequestGoneError(`the mod that took ${call} is gone`))
     }
   }
@@ -358,7 +367,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     const [poll] = polls
     if (poll === undefined || queued.length === 0 || apartSince !== undefined) return
     polls.delete(poll)
-    clearTimeout(poll.timer)
+    timers.clearTimeout(poll.timer)
     poll.answer(takeQueued())
   }
 
@@ -446,7 +455,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
 
   const readsSoon = (): void => {
     if (nextRead !== undefined || !isHeldBack()) return
-    nextRead = setTimeout(() => {
+    nextRead = timers.setTimeout(() => {
       void inTurn(async () => {
         nextRead = undefined
         if (!isHeldBack()) return
@@ -608,7 +617,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
         const waiting = pending.get(result.id)
         if (waiting === undefined) continue
         pending.delete(result.id)
-        clearTimeout(waiting.timer)
+        timers.clearTimeout(waiting.timer)
         if (result.ok) waiting.settle.resolve(result.value)
         else waiting.settle.reject(new Error(`the mod could not ${waiting.call}: ${result.error}`))
       }
@@ -634,7 +643,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     const afterTurn = Date.now() - turnEndedAt < TURN_END_MS
     const poll: HeldPoll = {
       answer,
-      timer: setTimeout(
+      timer: timers.setTimeout(
         () => {
           polls.delete(poll)
           answer([])
@@ -646,7 +655,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     polls.add(poll)
     readsSoon()
     response.on("close", () => {
-      if (polls.delete(poll)) clearTimeout(poll.timer)
+      if (polls.delete(poll)) timers.clearTimeout(poll.timer)
     })
   }
 
@@ -657,7 +666,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
         else answerJson(response, 500, { error: "the mod link failed" })
       })
     })
-  const timer = setInterval(() => {
+  const timer = timers.setInterval(() => {
     if (seat.missedTwoLooks()) givesUpGone()
     void look()
   }, holdMs)
@@ -666,19 +675,19 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
   const close = async (): Promise<void> => {
     if (closed) return
     closed = true
-    clearInterval(timer)
-    clearTimeout(nextRead)
+    timers.clearInterval(timer)
+    timers.clearTimeout(nextRead)
     for (const request of queued) {
       const waiting = pending.get(request.id)
       if (waiting === undefined) continue
-      clearTimeout(waiting.timer)
+      timers.clearTimeout(waiting.timer)
       waiting.settle.reject(
         new ModRequestNotSentError("the mod link closed before the request was sent"),
       )
       pending.delete(request.id)
     }
     for (const waiting of pending.values()) {
-      clearTimeout(waiting.timer)
+      timers.clearTimeout(waiting.timer)
       waiting.settle.reject(
         new ModRequestUnansweredError("the mod link closed before the mod answered"),
       )
@@ -718,7 +727,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       const id = randomUUID()
       const settle = Promise.withResolvers<ModResultValue>()
       const request = { id, call, args } as ModRequest
-      const timer = setTimeout(() => {
+      const timer = timers.setTimeout(() => {
         pending.delete(id)
         const waiting = queued.indexOf(request)
         if (waiting !== -1) queued.splice(waiting, 1)

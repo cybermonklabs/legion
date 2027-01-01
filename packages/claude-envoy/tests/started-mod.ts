@@ -30,6 +30,7 @@ import {
   MOD_APART_READ_MS,
   MOD_POLL_HOLD_VARIABLE,
   type ModLinkOptions,
+  type ModLinkTimers,
   type StartedModLink,
   startModLink,
 } from "../src/mod-link"
@@ -127,38 +128,32 @@ export function heldClock({ holdsLooks = false }: { readonly holdsLooks?: boolea
   let now = Date.now()
   let waits: readonly HeldWait[] = []
   const looks = new Map<unknown, HeldLook>()
-  const {
-    clearInterval: stops,
-    clearTimeout: drops,
-    setInterval: starts,
-    setTimeout: waitsFor,
-  } = globalThis
-  const mocks = [
-    spyOn(Date, "now").mockImplementation(() => now),
-    spyOn(globalThis, "setInterval").mockImplementation(((look: () => void, ms?: number) => {
-      if (!holdsLooks || ms !== MOD_POLL_HOLD_MS) return starts(look, ms)
-      const timer = starts(() => undefined, ms)
+  const time = spyOn(Date, "now").mockImplementation(() => now)
+  onTestFinished(() => {
+    time.mockRestore()
+  })
+  const timers: ModLinkTimers = {
+    setInterval: ((look: () => void, ms?: number) => {
+      if (!holdsLooks || ms !== MOD_POLL_HOLD_MS) return setInterval(look, ms)
+      const timer = setInterval(() => undefined, ms)
       looks.set(timer, { look, every: ms, due: now + ms })
       return timer
-    }) as unknown as typeof setInterval),
-    spyOn(globalThis, "clearInterval").mockImplementation((timer) => {
+    }) as unknown as typeof setInterval,
+    clearInterval: (timer) => {
       looks.delete(timer)
-      if (typeof timer !== "string") stops(timer)
-    }),
-    spyOn(globalThis, "setTimeout").mockImplementation(((look: () => void, ms?: number) => {
-      if (!holdsLooks || ms !== MOD_APART_READ_MS) return waitsFor(look, ms)
-      const timer = waitsFor(() => undefined, ms)
+      if (typeof timer !== "string") clearInterval(timer)
+    },
+    setTimeout: ((look: () => void, ms?: number) => {
+      if (!holdsLooks || ms !== MOD_APART_READ_MS) return setTimeout(look, ms)
+      const timer = setTimeout(() => undefined, ms)
       looks.set(timer, { look, due: now + ms })
       return timer
-    }) as unknown as typeof setTimeout),
-    spyOn(globalThis, "clearTimeout").mockImplementation((timer) => {
+    }) as unknown as typeof setTimeout,
+    clearTimeout: (timer) => {
       looks.delete(timer)
-      if (typeof timer !== "string") drops(timer)
-    }),
-  ]
-  onTestFinished(() => {
-    for (const mock of mocks) mock.mockRestore()
-  })
+      if (typeof timer !== "string") clearTimeout(timer)
+    },
+  }
   const clock: EngineInterface["clock"] = {
     sleep(ms, { signal } = {}) {
       const { promise, resolve, reject } = Promise.withResolvers<void>()
@@ -181,6 +176,7 @@ export function heldClock({ holdsLooks = false }: { readonly holdsLooks?: boolea
   }
   return {
     clock,
+    timers,
     waiting: (): number => waits.length,
     looksSoon: (): boolean => [...looks.values()].some(({ every }) => every === undefined),
     passes(ms: number): void {
@@ -281,7 +277,7 @@ interface ClaudeHooks {
   readonly run: (pattern: string, e: unknown) => Promise<unknown>
 }
 
-interface ModRig extends Pick<ModLinkOptions, "attribute" | "warn"> {
+interface ModRig extends Pick<ModLinkOptions, "attribute" | "timers" | "warn"> {
   readonly beside?: { readonly directory: string; readonly server: StartedModLink }
   readonly killed?: AbortSignal
   readonly holdMs?: number
@@ -305,6 +301,7 @@ export async function startMod({
   messages = () => Promise.reject(new Error("no call of this test")),
   observe = () => undefined,
   attribute,
+  timers,
   warn,
   beside,
   killed,
@@ -326,6 +323,7 @@ export async function startMod({
       env: { XDG_RUNTIME_DIR: directory, [MOD_POLL_HOLD_VARIABLE]: String(holdMs) },
       handoffFile: file,
       ...(attribute === undefined ? {} : { attribute }),
+      ...(timers === undefined ? {} : { timers }),
       ...(warn === undefined ? {} : { warn }),
     })
     servers.push(started)
