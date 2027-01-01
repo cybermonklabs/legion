@@ -277,13 +277,15 @@ func (h keeperSawFailure) WithGroup(name string) slog.Handler {
 	return h
 }
 
-func TestTheKeeperRetriesAControllerWhoseLaunchesRanOut(t *testing.T) {
+// A controller whose claim fails for a cause no failure budget counts, here a system prompt too large to launch, is
+// retried by the keeper on fresh budgets. A failure budget that runs out does not fail the controller: its launch is
+// held and launched again (TestTheKeeperLeavesAControllerHeldPastItsBudgetToTheHold).
+func TestTheKeeperRetriesAControllerThatFailedForACauseNoBudgetCounts(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	rt := fake.NewRuntime()
-	refused := errors.New("the cluster refused the Sandbox")
-	rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
+	rt.ScriptSpawn(fake.SpawnResult{Err: &runtime.PromptTooLarge{Role: claim.RoleController, Bytes: 1 << 20, Frame: 1 << 21}})
 	o := fakeRuntime(rt, &built{})
 	clock := &hourClock{}
 	o.orphanSweep, o.controllerRetry, o.clock = 50*time.Millisecond, 200*time.Millisecond, clock
@@ -300,12 +302,12 @@ func TestTheKeeperRetriesAControllerWhoseLaunchesRanOut(t *testing.T) {
 	testwait.Eventually(t, "the controller's refused launches to fail its claim", func() bool {
 		return failedAt.Load() >= 0
 	})
-	if spawns := failedAt.Load(); spawns != int64(cfg.LaunchFailureLimit) {
-		t.Fatalf("the controller's claim failed after %d launches, want %d refused", spawns, cfg.LaunchFailureLimit)
+	if spawns := failedAt.Load(); spawns != 1 {
+		t.Fatalf("the controller's claim failed after %d launches, want the 1 refused for its system prompt", spawns)
 	}
 	testwait.Eventually(t, "the keeper to retry the failed controller on fresh budgets", func() bool {
 		c := d.claim(token)
-		return controllerSpawns(rt, token) == cfg.LaunchFailureLimit+1 && claimHeldIn(c, supervise.StateLaunching, nil) &&
+		return controllerSpawns(rt, token) == 2 && claimHeldIn(c, supervise.StateLaunching, nil) &&
 			c.Budgets.LaunchFailures == 0
 	})
 }
