@@ -208,40 +208,48 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		want := madeLines()
 		afterRedelivery := slices.Index(want, "made stream KV_envoy_webhook_redelivery") + 1
 		want = slices.Insert(want, afterRedelivery, "made stream "+handledStream)
-		end, bounded := testwait.GiveUpAt(t)
-		took := false
-		for forcing := 1; !took; forcing++ {
-			if bounded && !time.Now().Before(end) {
-				t.Fatalf("no forcing took before the test's deadline; %d missed", forcing-1)
+		t.Run("forcing_1", func(t *testing.T) {
+			stats := &testnats.RouteStatsHold{}
+			h := newHubWithRoutes(t, bin, false, stats)
+			i := h.follower(t)
+			var server struct {
+				ID string `json:"server_id"`
 			}
-			passed := t.Run(fmt.Sprintf("forcing_%d", forcing), func(t *testing.T) {
-				h := newHub(t, bin, false)
-				i := h.follower(t)
-				h.reloadPoolSize(t, i, poolSize)
-				continueAfter := h.stop(t, i)
-				require.NotEqual(t, fmt.Sprintf("n%d", i+1), h.metaLeader(t, (i+1)%len(h.monitors)), "member n%d leads after its reload", i+1)
-				var answered time.Time
-				applied := h.topologyThrough(t, slices.Delete(slices.Clone(h.urls), i, i+1), func(line string) {
-					if answered.IsZero() && strings.Contains(line, offline+"; applying again until") {
-						answered = time.Now()
-						continueAfter(hold)
-					}
-				}, "apply", user("topology"), "--webhook-intake")
-				waited := time.Since(answered)
-				if !strings.Contains(applied.stderr, "error code 10005)") {
-					t.Logf("forcing %d missed: apply met no 10005 answer and exited %d, as when member n%d's STATSZ reaches the meta leader between the reset and the stop", forcing, applied.exit, i+1)
-					applied.want(t, 0, want...)
-					return
-				}
-				took = true
-				applied.want(t, 0, want...)
-				require.False(t, answered.IsZero(), "apply logged no wait on its peer-offline answer")
-				require.GreaterOrEqual(t, waited, hold, "apply was taken %s after its first peer-offline answer, before member n%d continued", waited, i+1)
+			require.NoError(t, h.monitor(i, "/varz", &server))
+			require.NotEmpty(t, server.ID)
+			stats.Hold(server.ID)
+			h.reloadPoolSize(t, i, poolSize)
+			testwait.Until(t, "the reloaded follower's STATSZ held on both routes", func() (int, bool) {
+				n := stats.Held()
+				return n, n == len(h.members)-1
 			})
-			if !passed {
-				return
+			t.Logf("held member n%d's STATSZ to both peers after its route pool re-registered", i+1)
+			type statsRelease struct {
+				routes int
+				err    error
 			}
-		}
+			resumed := make(chan statsRelease, 1)
+			continueAfter := h.stop(t, i, func() {
+				routes, err := stats.Release()
+				t.Logf("released member n%d's STATSZ on %d routes", i+1, routes)
+				resumed <- statsRelease{routes, err}
+			})
+			require.NotEqual(t, fmt.Sprintf("n%d", i+1), h.metaLeader(t, (i+1)%len(h.monitors)), "member n%d leads after its reload", i+1)
+			var answered time.Time
+			applied := h.topologyThrough(t, slices.Delete(slices.Clone(h.urls), i, i+1), func(line string) {
+				if answered.IsZero() && strings.Contains(line, offline+"; applying again until") {
+					answered = time.Now()
+					continueAfter(hold)
+				}
+			}, "apply", user("topology"), "--webhook-intake")
+			waited := time.Since(answered)
+			applied.want(t, 0, want...)
+			require.False(t, answered.IsZero(), "apply logged no wait on its peer-offline answer")
+			require.GreaterOrEqual(t, waited, hold, "apply was taken %s after its first peer-offline answer, before member n%d continued", waited, i+1)
+			release := testwait.Receive(t, "the resumed follower's real STATSZ forwarded", resumed)
+			require.NoError(t, release.err)
+			require.Equal(t, len(h.members)-1, release.routes)
+		})
 	})
 
 	for _, control := range []struct {
@@ -653,7 +661,7 @@ func stepAdmissionRecovers(t *testing.T, h *hub) {
 }
 
 func controlNoTopology(t *testing.T, bin binaries) {
-	h := newHubWithoutLog(t, bin, natsgrant.Topology(), false)
+	h := newHubWithoutLog(t, bin, natsgrant.Topology(), false, nil)
 	h.startCallout(t, true)
 	admin := h.open(t, user("admin"))
 	testwait.Until(t, "no streams before apply", func() ([]string, bool) {

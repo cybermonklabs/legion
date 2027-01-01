@@ -105,14 +105,19 @@ type hub struct {
 
 func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	t.Helper()
-	h := newHubWithoutLog(t, bin, natsgrant.Topology(), cutConsumerCreate)
+	return newHubWithRoutes(t, bin, cutConsumerCreate, nil)
+}
+
+func newHubWithRoutes(t *testing.T, bin binaries, cutConsumerCreate bool, stats *testnats.RouteStatsHold) *hub {
+	t.Helper()
+	h := newHubWithoutLog(t, bin, natsgrant.Topology(), cutConsumerCreate, stats)
 	h.open(t, user("admin")).api(t, "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS", nats.StreamConfig{
 		Name: "ENVOY_NOTIFICATIONS", Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20,
 	}, nil)
 	return h
 }
 
-func newHubWithoutLog(t *testing.T, bin binaries, topologyGrant natsgrant.Permissions, cutConsumerCreate bool) *hub {
+func newHubWithoutLog(t *testing.T, bin binaries, topologyGrant natsgrant.Permissions, cutConsumerCreate bool, stats *testnats.RouteStatsHold) *hub {
 	t.Helper()
 	h := &hub{bin: bin, dir: t.TempDir(), seeds: map[string]string{}, tokens: map[string]string{}, ctx: testwait.Context(t)}
 	h.http = &http.Client{Transport: &http.Transport{}}
@@ -172,9 +177,16 @@ func newHubWithoutLog(t *testing.T, bin binaries, topologyGrant natsgrant.Permis
 		}
 		h.urls, h.monitors, h.confs, h.members = nil, nil, nil, nil
 		address := func(port int) string { return net.JoinHostPort(host, strconv.Itoa(port)) }
-		var routes []string
+		var routes, routeConfig []string
 		for i := range 3 {
-			routes = append(routes, strconv.Quote("nats-route://"+address(ports[3*i+1])))
+			route := "nats-route://" + address(ports[3*i+1])
+			cfg := ""
+			if stats != nil {
+				route = testnats.StartRouteStatsRelay(t, route, stats)
+				cfg = fmt.Sprintf("  advertise: %q\n  compression: off\n", strings.TrimPrefix(route, "nats-route://"))
+			}
+			routes = append(routes, strconv.Quote(route))
+			routeConfig = append(routeConfig, cfg)
 		}
 		attempt := filepath.Join(h.dir, rand.Text())
 		for i := range 3 {
@@ -189,9 +201,9 @@ cluster {
   listen: %q
   no_advertise: true
   routes: [ %s ]
-}
+%s}
 %s`, i+1, address(ports[3*i]), address(ports[3*i+2]), filepath.Join(dir, "store"),
-				int64(testnats.LargeFileStoreLimit), address(ports[3*i+1]), strings.Join(routes, ", "), authConf)
+				int64(testnats.LargeFileStoreLimit), address(ports[3*i+1]), strings.Join(routes, ", "), routeConfig[i], authConf)
 			path := filepath.Join(dir, "nats.conf")
 			require.NoError(t, os.WriteFile(path, []byte(conf), 0o600))
 			h.confs = append(h.confs, path)
@@ -347,7 +359,7 @@ func (h *hub) follower(t *testing.T) int {
 	return -1
 }
 
-func (h *hub) stop(t *testing.T, i int) (continueAfter func(time.Duration)) {
+func (h *hub) stop(t *testing.T, i int, afterContinue func()) (continueAfter func(time.Duration)) {
 	t.Helper()
 	process := h.members[i].Cmd.Process
 	require.NoError(t, process.Signal(syscall.SIGSTOP))
@@ -360,6 +372,7 @@ func (h *hub) stop(t *testing.T, i int) (continueAfter func(time.Duration)) {
 				return
 			}
 			t.Logf("$ kill -CONT <member n%d>", i+1)
+			afterContinue()
 		})
 	}
 	var mu sync.Mutex
@@ -603,7 +616,8 @@ func (h *hub) reloadPoolSize(t *testing.T, i, size int) {
 		require.NoError(t, err)
 		before[member] = rids
 	}
-	h.reload(t, i, "cluster {\n", fmt.Sprintf("cluster {\n  pool_size: %d\n", size))
+	// Changing metadata tells the broker to broadcast a fresh STATSZ on reload.
+	h.reload(t, i, "cluster {\n", fmt.Sprintf("server_metadata: { test: \"pool_reload\" }\ncluster {\n  pool_size: %d\n", size))
 	for member := range before {
 		testwait.Until(t, fmt.Sprintf("member n%d's %d pooled routes to n%d registered again", member+1, size, i+1), func() (string, bool) {
 			rids, err := pooled(member)

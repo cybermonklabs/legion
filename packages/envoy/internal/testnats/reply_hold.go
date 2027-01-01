@@ -2,6 +2,9 @@ package testnats
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net"
@@ -9,9 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type ReplyHold struct {
@@ -20,6 +26,8 @@ type ReplyHold struct {
 	url           string
 	rewrite       map[string]func([]byte) []byte
 	beforeRequest func(string)
+	routeStats    *RouteStatsHold
+	routeDeadline time.Time
 
 	mu          sync.Mutex
 	prefix      string
@@ -50,7 +58,7 @@ func (r *HeldReplies) Flushed() <-chan struct{} { return r.flushed }
 
 func StartReplyHold(t testing.TB, target string) *ReplyHold {
 	t.Helper()
-	return startReplyHold(t, target, nil, nil)
+	return startReplyHold(t, target, nil, nil, nil)
 }
 
 // StartReplyRewrite relays real requests. The optional beforeRequest hook runs before forwarding
@@ -58,10 +66,10 @@ func StartReplyHold(t testing.TB, target string) *ReplyHold {
 // nil to preserve it. NATS headers pass through unchanged.
 func StartReplyRewrite(t testing.TB, target string, rewrite map[string]func([]byte) []byte, beforeRequest func(string)) string {
 	t.Helper()
-	return startReplyHold(t, target, maps.Clone(rewrite), beforeRequest).URL()
+	return startReplyHold(t, target, maps.Clone(rewrite), beforeRequest, nil).URL()
 }
 
-func startReplyHold(t testing.TB, target string, rewrite map[string]func([]byte) []byte, beforeRequest func(string)) *ReplyHold {
+func startReplyHold(t testing.TB, target string, rewrite map[string]func([]byte) []byte, beforeRequest func(string), routeStats *RouteStatsHold) *ReplyHold {
 	t.Helper()
 	server, err := url.Parse(target)
 	if err != nil || server.Host == "" {
@@ -79,7 +87,11 @@ func startReplyHold(t testing.TB, target string, rewrite map[string]func([]byte)
 		url:           relayed.String(),
 		rewrite:       rewrite,
 		beforeRequest: beforeRequest,
+		routeStats:    routeStats,
 		conns:         map[net.Conn]struct{}{},
+	}
+	if routeStats != nil {
+		h.routeDeadline, _ = testwait.GiveUpAt(t)
 	}
 	t.Cleanup(h.close)
 	go h.serve()
@@ -294,6 +306,12 @@ func (h *ReplyHold) relay(client net.Conn) {
 		delete(h.conns, server)
 		h.mu.Unlock()
 	}()
+	if h.routeStats != nil {
+		_ = client.SetDeadline(h.routeDeadline)
+		_ = server.SetDeadline(h.routeDeadline)
+		h.routeStats.relay(client, server)
+		return
+	}
 	conn := &flushes{}
 	go h.down(conn, server, client)
 	lines := bufio.NewReader(client)
@@ -402,5 +420,136 @@ func ReadMessage(lines *bufio.Reader, withPayload ...string) (line, payload []by
 
 func (h *ReplyHold) close() {
 	_ = h.listener.Close()
-	h.Drop()
+	h.Cut()
+}
+
+// RouteStatsHold keeps the latest real STATSZ from one NATS server on each route while
+// letting the other traffic through. The cluster must advertise the relayed addresses
+// and disable route compression so ReadMessage can read complete operations.
+type RouteStatsHold struct {
+	mu      sync.Mutex
+	subject string
+	held    map[net.Conn]heldRouteStats
+}
+
+type heldRouteStats struct {
+	peer  string
+	frame []byte
+}
+
+func StartRouteStatsRelay(t testing.TB, target string, stats *RouteStatsHold) string {
+	t.Helper()
+	return startReplyHold(t, target, nil, nil, stats).URL()
+}
+
+func (h *RouteStatsHold) Hold(serverID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.subject = "$SYS.SERVER." + serverID + ".STATSZ"
+	h.held = make(map[net.Conn]heldRouteStats)
+}
+
+func (h *RouteStatsHold) Held() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	peers := make(map[string]struct{}, len(h.held))
+	for _, frame := range h.held {
+		if frame.peer != "" {
+			peers[frame.peer] = struct{}{}
+		}
+	}
+	return len(peers)
+}
+
+func (h *RouteStatsHold) Release() (int, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	released := 0
+	var failures []error
+	for dst, frame := range h.held {
+		if _, err := dst.Write(frame.frame); err != nil {
+			failures = append(failures, err)
+		} else {
+			released++
+		}
+	}
+	h.subject, h.held = "", nil
+	return released, errors.Join(failures...)
+}
+
+func (h *RouteStatsHold) relay(client, server net.Conn) {
+	var dialing, listening atomic.Pointer[string]
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		h.copyRoute(server, client, "CONNECT", &dialing, &listening)
+		_ = server.Close()
+	})
+	h.copyRoute(client, server, "INFO", &listening, &dialing)
+	_ = client.Close()
+	wg.Wait()
+}
+
+func (h *RouteStatsHold) copyRoute(dst, src net.Conn, handshake string, own, other *atomic.Pointer[string]) {
+	defer func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		delete(h.held, dst)
+	}()
+	reader := bufio.NewReader(src)
+	for {
+		line, payload, fields, err := ReadMessage(reader, "RMSG", "HMSG", "LMSG")
+		if err != nil {
+			return
+		}
+		if own.Load() == nil && fields[0] == handshake {
+			_, body, _ := bytes.Cut(bytes.TrimSpace(line), []byte(" "))
+			var info struct {
+				Dialing   string `json:"name"`
+				Listening string `json:"server_id"`
+			}
+			if json.Unmarshal(body, &info) == nil {
+				id := info.Listening
+				if handshake == "CONNECT" {
+					id = info.Dialing
+				}
+				if id != "" {
+					own.Store(&id)
+				}
+			}
+		}
+		if err := h.writeRouteFrame(dst, other.Load(), fields, line, payload); err != nil {
+			return
+		}
+	}
+}
+
+func (h *RouteStatsHold) writeRouteFrame(dst net.Conn, peer *string, fields []string, line, payload []byte) error {
+	frame := append(line, payload...)
+	if len(payload) == 0 {
+		_, err := dst.Write(frame)
+		return err
+	}
+	// A pooled route includes the account in the operation. A route pinned to the
+	// system account carries the subject as its first argument.
+	subject := fields[1]
+	if subject == "$SYS" {
+		subject = fields[2]
+	}
+	if !strings.HasPrefix(subject, "$SYS.SERVER.") || !strings.HasSuffix(subject, ".STATSZ") {
+		_, err := dst.Write(frame)
+		return err
+	}
+	// Once Hold returns, any earlier write of a STATSZ has finished.
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if subject != h.subject {
+		_, err := dst.Write(frame)
+		return err
+	}
+	held := heldRouteStats{frame: frame}
+	if peer != nil {
+		held.peer = *peer
+	}
+	h.held[dst] = held
+	return nil
 }
