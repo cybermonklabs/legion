@@ -101,10 +101,6 @@ const models: Record<string, Model> = {
       answeredAt: timestamp("/answeredAt", true),
     },
   },
-  WaitAnswer: {
-    places: [...inState("/issues/*/waitingOn"), changedValue],
-    fields: { answeredAt: timestamp("/answeredAt", true) },
-  },
   WaitDetail: {
     places: [...inState("/issues/*/waitingOn"), changedValue],
     fields: {
