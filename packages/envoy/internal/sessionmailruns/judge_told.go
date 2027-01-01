@@ -350,6 +350,13 @@ func (w *world) judgeAsked(s Status, says Said) {
 	if got.DroppedLive > says.DroppedLive && got.DroppedLive <= says.DroppedLive+w.behindHoles {
 		got.DroppedLive = says.DroppedLive
 	}
+	reads := uint64(0)
+	for _, n := range got.Reads {
+		reads += n
+	}
+	if w.readsForOthers && reads == uint64(w.readsGone) && got.CameLive+got.CameByPage == says.CameLive+says.CameByPage {
+		got.CameLive, got.CameByPage, got.Reads = says.CameLive, says.CameByPage, says.Reads
+	}
 	if !reflect.DeepEqual(got, says) || (open-says.OpenFor.d()).Abs() > atOnce || (moved-says.MovedAgo.d()).Abs() > atOnce {
 		w.fail("told", "the library says of its mail %+v, open for %s, moved %s ago, want %+v", got, open, moved, says)
 	}

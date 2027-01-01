@@ -119,6 +119,69 @@ describe("rule 8: a refusal goes only under the number at which the present read
     expect(currentReceipt(rig).places.get(session)?.seq).toBe(3n);
   });
 
+  test("a message that a page shows again at the number of a copy out of line holds the place until its refusal is answered", () => {
+    const rig = idle();
+    saveAll(rig);
+    comes(rig, numbered([1, "W"])).word("W", "handled");
+    ack(rig);
+    comes(rig, numbered([2, "X"])).word("X", "never");
+    comes(rig, { ...numbered([2, "X"]), before: 0n });
+    const shows = shown(3, [
+      [2, "X"],
+      [3, "Y"],
+    ]);
+    reconnect(rig).answer("mail", shows).word("Y", "handled");
+    const places = () =>
+      rig
+        .calls("receipt")
+        .map(({ request }) =>
+          request.verb === "receipt" ? request.request.places.get(session)?.seq : undefined
+        );
+    expect(places().filter((seq) => seq !== undefined && seq > 1n)).toEqual([]);
+    rig.answer("refuse", { status: "refused" });
+    while (rig.state.attempts.some(({ kind }) => kind === "receipt")) ack(rig);
+    rig.advance(rig.now + 1_000);
+    expect(places().at(-1)).toBe(3n);
+  });
+
+  for (const isBefore of [true, false])
+    test(`a late number that a page has since given to another message holds no place, never ${isBefore ? "before" : "after"} the page`, () => {
+      const rig = idle();
+      saveAll(rig);
+      comes(rig, { ...numbered([2, "X"]), before: 0n });
+      comes(rig, numbered([1, "X"]));
+      if (isBefore) rig.word("X", "never");
+      const before = refused(rig).length;
+      const shows = shown(1, [[1, "Y"]]);
+      reconnect(rig).answer("mail", shows);
+      if (!isBefore) rig.word("X", "never");
+      rig.word("Y", "handled");
+      if (rig.state.attempts.some(({ kind }) => kind === "receipt")) ack(rig);
+      rig.advance(rig.now + 1_000);
+      expect(refused(rig)).toHaveLength(before);
+      expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
+    });
+
+  for (const isBefore of [true, false])
+    test(`a number that a page gave to another message in a mailbox that came back holds no place, never ${isBefore ? "before" : "after"} the page`, () => {
+      const rig = opened();
+      goesTo(rig, "m3").answer("mail", shown(5, [[5, "X"]], "m3"));
+      if (isBefore) rig.word("X", "never");
+      const before = refused(rig).length;
+      const shows = shown(2, [[2, "Y"]]);
+      goesTo(rig, "m1").answer("mail", shows);
+      if (!isBefore) rig.word("X", "never");
+      rig.word("Y", "handled");
+      for (const until = rig.now + 3_600_000; rig.now < until; rig.advance(rig.now + 30_000)) {
+        const isOut = (what: string) => rig.state.attempts.some(({ kind }) => kind === what);
+        if (isOut("mail")) rig.answer("mail", shows);
+        if (isOut("receipt")) ack(rig);
+      }
+      expect(refused(rig)).toHaveLength(before);
+      expect(currentReceipt(rig).places.get(session)?.seq).toBe(2n);
+      expect(rig.acts.filter(({ kind }) => kind === "line" || kind === "tell")).toEqual([]);
+    });
+
   test("while the pages have not reached the message in another mailbox, nothing goes", () => {
     const rig = goesTo(opened(), "m3").answer("mail", shown(1, [[1, "Y"]], "m3", true));
     rig.word("X", "never").advance(rig.now + 20_000);
