@@ -57,14 +57,16 @@ const (
 	specPoll   = 500 * time.Millisecond
 	// specAlways refuses every merge call of a member.
 	specAlways = 1 << 30
-	// The bounds of "about a minute" between an UNKNOWN answer, or a 405, and the next merge call.
+	// specMinuteLow is the shortest wait that reads as a one-minute wait. Spec v190 has none after
+	// GitHub's UNKNOWN, so a merge call that long after it waited on GitHub's conflict result.
+	// specMinuteHigh bounds each look for a merge call.
 	specMinuteLow  = 50 * time.Second
 	specMinuteHigh = 150 * time.Second
 	// specFastSetting has a test process's bot tick each second (mergebot.FastIntervals). The
-	// harness sets it on each run; it must not shorten the spec's one-minute waits.
+	// harness sets it on each run; it must not skip the landing's wait for the git worker's answer.
 	specFastSetting = "DISPATCH_TEST_MERGE_BOT_FAST"
 	// specFastControl is the source control of 1c's fast check (init).
-	specFastControl = "rehearsal-1c-fast-unknown-merges-at-once"
+	specFastControl = "rehearsal-1c-fast-merges-without-the-git-answer"
 	// specMainRecordSeed is the text of main's failure document as the flaky case seeds it.
 	specMainRecordSeed = "Failures on main, seeded by the merge bot's spec rehearsal."
 	// specOwner is the only person of a run: the assignee of each issue and the project's default
@@ -116,11 +118,13 @@ var rehearsalSpecFaults = map[string]struct {
 }
 
 func init() {
-	// Under the fast setting, the landing makes the merge call of a member whose conflict answer is
-	// UNKNOWN at once, as a landing whose one-minute wait the fast setting shortened would. 1c's
-	// fast check must then fail on a measured gap below specMinuteLow, not on "no gap measured".
-	// Without t-landing-wait the landing waits for such a member in landingMemberReady's case of an
-	// unread fact (land.go), so the control answers ready before that case.
+	// Under the fast setting, the landing makes the merge call of a member whose conflict fact it has
+	// not read, as a landing whose wait for the git worker's answer the fast setting skipped would.
+	// 1c's checks of that wait must then fail: the call comes with no clean answer of Dispatch's git
+	// worker for the member's head at the current main before it. The landing waits for such a member
+	// in landingMemberReady's case of an unread fact (land.go), so the control answers ready before
+	// that case. Where readiness holds no answer of the git worker (before t-readiness-git-worker,
+	// #20657), that unread fact is GitHub's UNKNOWN.
 	runtimeControls[specFastControl] = runtimeControl{"rehearsal-1c", "i-unknown", "server", []runtimeMutation{{runtimeBot + "land.go",
 		"\tcase !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact != LeftOutFactIssueResults:",
 		"\tcase !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactMergeable && b.Intervals == FastIntervals():\n\t\treturn checks, nil, nil\n" +
@@ -349,16 +353,19 @@ type specCase1c struct {
 	conflict   bool
 }
 
-// TestMergeBotRehearsal1cUnknownAndRefusedMerges is rehearsal 1c, plan task t-landing-wait (1) to
-// (4) and (7): for the next unit of a landing, UNKNOWN is a reason to wait a minute and then call
-// the merge; a 405 while UNKNOWN gets one more call a minute later; a second refusal makes the
-// member leave as not ready, with its reason told to its owner (R8) and in the log, while the
-// others merge from the same staging, each with its tested change, and nothing is
-// staged again. GitHub's CONFLICTING is no condition: git's own check against the current main
-// decides before each call, so CONFLICTING with a clean git result gets the merge call, and a real
-// git conflict makes the member leave before any call while the others merge. A later member's
-// UNKNOWN holds no earlier unit. The harness's fast setting does not shorten the minute waits.
-// Times come from the stand-in's record of GitHub calls.
+// TestMergeBotRehearsal1cUnknownAndRefusedMerges is rehearsal 1c under spec v190's "Readiness
+// facts": Dispatch's git worker decides the conflict with main, and the bot does not use GitHub's
+// own conflict result. So for the next unit of a landing, GitHub's UNKNOWN is never clean and never
+// a reason to wait: the merge call comes after the git worker answers that the member's head merges
+// with the current main without a conflict, with no one-minute wait after the UNKNOWN. A 405 gets one
+// more call; a second refusal makes the member leave as not ready, with its reason told to its
+// owner (R8) and in the log, while the others merge from the same staging, each with its tested
+// change, and nothing is staged again. GitHub's CONFLICTING is no condition: git's own check
+// against the current main decides, so CONFLICTING with a clean git result gets the merge call, and
+// a real git conflict makes the member leave before any call while the others merge. A later
+// member's UNKNOWN holds no earlier unit. The harness's fast setting does not skip the wait for the
+// git worker's answer. Times come from the stand-in's record of GitHub calls and the harness's
+// record of the git worker's calls.
 func TestMergeBotRehearsal1cUnknownAndRefusedMerges(t *testing.T) {
 	t.Parallel()
 	for _, c := range []specCase1c{
@@ -433,35 +440,27 @@ func specRehearsal1c(t *testing.T, fault string, c specCase1c) {
 	refusal := []string{`not mergeable`, `\b405\b`}
 	switch c.name {
 	case "i-unknown":
+		mainAt := r.mainAfter(1)
 		put, ok := r.awaitPut(2, 1, planted, specMinuteHigh)
-		gap := put.At.Sub(planted)
-		h.expect("merge-call-about-a-minute-after-unknown", check, []string{specFastControl}, ok && gap >= specMinuteLow && gap <= specMinuteHigh,
-			map[string]any{"unknown_served_at": planted, "merge_call": put, "found": ok, "gap": gap.String()})
-		gaps := map[string]time.Duration{}
-		if ok {
-			gaps["merge call after UNKNOWN"] = gap
-		}
-		r.expectFastWaits(check, gaps)
+		h.expect("merge-call-after-the-git-workers-clean-answer", check, []string{specFastControl}, ok && r.gitCleanBefore(head, mainAt, put.At),
+			map[string]any{"unknown_served_at": planted, "merge_call": put, "found": ok, "main": mainAt, "git_answers": r.gitAnswers(head, mainAt)})
+		h.expect("no-minute-wait-after-githubs-unknown", check, nil, ok && put.At.Sub(planted) < specMinuteLow,
+			map[string]any{"unknown_served_at": planted, "merge_call": put, "found": ok, "gap": put.At.Sub(planted).String()})
+		r.expectGitWaits(check, head, mainAt, planted, specFound(put, ok))
 		r.wait(specThen(ok, 3*time.Minute), func() bool { return r.took(2) && r.took(3) })
 		p2, p3 := r.pull(2), r.pull(3)
 		h.expect("member-2-then-3-land", check, nil, p2.Merged && p3.Merged && !p3.MergedAt.Before(p2.MergedAt), []runtimePull{p2, p3})
 	case "ii-unknown-405-once", "iii-unknown-405-twice":
+		mainAt := r.mainAfter(1)
 		call1, ok1 := r.awaitPut(2, 1, planted, specMinuteHigh)
-		gap1 := call1.At.Sub(planted)
-		h.expect("first-call-about-a-minute-after-unknown", check, nil, ok1 && call1.Status == http.StatusMethodNotAllowed && gap1 >= specMinuteLow && gap1 <= specMinuteHigh,
-			map[string]any{"unknown_served_at": planted, "merge_call": call1, "found": ok1, "gap": gap1.String()})
+		h.expect("first-call-after-the-git-workers-clean-answer", check, nil, ok1 && call1.Status == http.StatusMethodNotAllowed && r.gitCleanBefore(head, mainAt, call1.At),
+			map[string]any{"unknown_served_at": planted, "merge_call": call1, "found": ok1, "main": mainAt, "git_answers": r.gitAnswers(head, mainAt)})
+		h.expect("no-minute-wait-after-githubs-unknown", check, nil, ok1 && call1.At.Sub(planted) < specMinuteLow,
+			map[string]any{"unknown_served_at": planted, "merge_call": call1, "found": ok1, "gap": call1.At.Sub(planted).String()})
 		call2, ok2 := r.awaitPut(2, 2, call1.At, specMinuteHigh)
-		gap2 := call2.At.Sub(call1.At)
-		h.expect("second-call-about-a-minute-after-the-405", check, nil, ok1 && ok2 && gap2 >= specMinuteLow && gap2 <= specMinuteHigh,
-			map[string]any{"first_call": call1, "second_call": call2, "found": ok2, "gap": gap2.String()})
-		gaps := map[string]time.Duration{}
-		if ok1 {
-			gaps["first merge call after UNKNOWN"] = gap1
-		}
-		if ok1 && ok2 {
-			gaps["second merge call after the 405"] = gap2
-		}
-		r.expectFastWaits(check, gaps)
+		h.expect("second-call-after-the-405", check, nil, ok1 && ok2 && call2.At.After(call1.At),
+			map[string]any{"first_call": call1, "second_call": call2, "found": ok2})
+		r.expectGitWaits(check, head, mainAt, planted, append(specFound(call1, ok1), specFound(call2, ok1 && ok2)...))
 		if c.name == "ii-unknown-405-once" {
 			r.wait(specThen(ok2, 3*time.Minute), func() bool { return r.took(2) && r.took(3) })
 			h.expect("member-2-merges-at-the-second-call", check, nil, ok2 && call2.Status == http.StatusOK && r.pull(2).Merged,
@@ -521,28 +520,114 @@ func specRehearsal1c(t *testing.T, fault string, c specCase1c) {
 	}
 }
 
-// expectFastWaits checks that the run's Dispatch had the fast setting on, and that each wait the
-// rehearsal measured, from an UNKNOWN answer or a 405 to the next merge call, is still about a
-// minute: the setting shortens the bot's ticks, not the spec's waits. A run that measured no wait
-// fails, and says that it could not see one.
-func (r *specRun) expectFastWaits(check string, measured map[string]time.Duration) {
+// expectGitWaits checks that the run's Dispatch had the fast setting on, and that each merge call
+// of the member came after Dispatch's git worker answered that its head merges with mainAt, the
+// current main, without a conflict (spec v190 "Readiness facts"): the setting shortens the bot's
+// ticks, not its wait for the git worker's answer. It measures that wait, from GitHub's UNKNOWN at
+// unknown to the window's question, and each call's time after it. A run with no merge call fails,
+// and says that it saw no call to time.
+func (r *specRun) expectGitWaits(check, head, mainAt string, unknown time.Time, calls []runtimeHTTP) {
 	fast, set := specEnv(r.h.process, specFastSetting)
+	asked, clean := r.gitClean(head, mainAt)
 	gaps := map[string]string{}
-	var short []string
-	for name, gap := range measured {
-		gaps[name] = gap.String()
-		if gap < specMinuteLow {
-			short = append(short, fmt.Sprintf("%s: %s, below %s", name, gap, specMinuteLow))
+	var without []string
+	for k, call := range calls {
+		name := fmt.Sprintf("merge call %d", k+1)
+		if !clean || call.At.Before(asked) {
+			without = append(without, fmt.Sprintf("%s at %s: no clean answer of the git worker for %s at main %s before it", name, call.At.Format(time.RFC3339Nano), head, mainAt))
+			continue
+		}
+		gaps[name+" after the git worker's clean answer"] = call.At.Sub(asked).String()
+	}
+	observed := map[string]any{specFastSetting: fast, "set": set, "gaps": gaps, "git_answers": r.gitAnswers(head, mainAt)}
+	if clean {
+		observed["git_question_after_unknown"] = asked.Sub(unknown).String()
+	}
+	if len(calls) == 0 {
+		observed["gaps"] = fmt.Sprintf("no gap measured: no merge call came within %s after the UNKNOWN answer, so this run saw no call to time", specMinuteHigh)
+	}
+	if len(without) > 0 {
+		observed["without_the_git_answer"] = without
+	}
+	r.h.expect("fast-setting-waits-for-the-git-workers-answer", check, []string{specFastControl}, set && fast == "1" && len(calls) > 0 && len(without) == 0, observed)
+}
+
+// specGitAnswer is one answer of Dispatch's git worker, from the harness's record of its calls. At
+// is when the window asked; the record holds a call once its answer came.
+type specGitAnswer struct {
+	At                                    time.Time
+	Base, Below, Head, Protected, Verdict string
+}
+
+// gitAnswers is each answer of Dispatch's git worker for head at base, in the order the window
+// asked.
+func (r *specRun) gitAnswers(head, base string) []specGitAnswer {
+	var out []specGitAnswer
+	for _, call := range r.h.workerRecorder.all() {
+		if call.Method != http.MethodPost || call.Status != http.StatusOK || !strings.HasSuffix(strings.SplitN(call.URL, "?", 2)[0], "/v1/conflicts") {
+			continue
+		}
+		var request struct {
+			Base string `json:"base"`
+		}
+		var response struct {
+			Answers []struct {
+				Question struct{ Below, Head, Protected string } `json:"question"`
+				Verdict  string                                  `json:"verdict"`
+			} `json:"answers"`
+		}
+		if base == "" || json.Unmarshal([]byte(call.Body), &request) != nil || request.Base != base || json.Unmarshal([]byte(call.Answer), &response) != nil {
+			continue
+		}
+		for _, a := range response.Answers {
+			if a.Question.Head == head {
+				out = append(out, specGitAnswer{At: call.At, Base: base, Below: a.Question.Below, Head: head, Protected: a.Question.Protected, Verdict: a.Verdict})
+			}
 		}
 	}
-	observed := map[string]any{specFastSetting: fast, "set": set, "gaps": gaps}
-	if len(measured) == 0 {
-		observed["gaps"] = fmt.Sprintf("no gap measured: no merge call came within %s after the UNKNOWN answer or the 405, so this run saw no wait to time", specMinuteHigh)
+	return out
+}
+
+// gitClean is when the window first asked Dispatch's git worker whether head merges with the head
+// of the default branch at base, of a question it answered clean: head landed on base, with base
+// itself protected. False where no such answer came.
+func (r *specRun) gitClean(head, base string) (time.Time, bool) {
+	for _, a := range r.gitAnswers(head, base) {
+		if a.Protected == base && a.Verdict == "clean" {
+			return a.At, true
+		}
 	}
-	if len(short) > 0 {
-		observed["shortened"] = short
+	return time.Time{}, false
+}
+
+// gitCleanBefore is whether the window asked the git worker of head at base before at, and it
+// answered clean (gitClean).
+func (r *specRun) gitCleanBefore(head, base string, at time.Time) bool {
+	asked, clean := r.gitClean(head, base)
+	return clean && !asked.After(at)
+}
+
+// mainAfter is the commit that GitHub's merge of number made main, from the answer of its merge
+// call that merged; "" before.
+func (r *specRun) mainAfter(number int) string {
+	for _, call := range r.puts(number) {
+		var answer struct {
+			Merged bool   `json:"merged"`
+			SHA    string `json:"sha"`
+		}
+		if call.Status == http.StatusOK && json.Unmarshal([]byte(call.Answer), &answer) == nil && answer.Merged {
+			return answer.SHA
+		}
 	}
-	r.h.expect("fast-setting-does-not-shorten-the-minute-waits", check, []string{specFastControl}, set && fast == "1" && len(measured) > 0 && len(short) == 0, observed)
+	return ""
+}
+
+// specFound is call alone where it came, else nothing.
+func specFound(call runtimeHTTP, came bool) []runtimeHTTP {
+	if !came {
+		return nil
+	}
+	return []runtimeHTTP{call}
 }
 
 // expectReason checks that number's reason for leaving, a text that one of patterns matches, reaches
