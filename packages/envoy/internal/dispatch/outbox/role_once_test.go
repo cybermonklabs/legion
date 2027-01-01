@@ -285,8 +285,8 @@ func (p *oncePrograms) answerLostAndRoleGivenUp(t *testing.T) {
 		requireShownOnce(t, p.shown(t, reader), comment)
 		copies := p.shown(t, holder)
 		requireShownOnce(t, copies, comment)
-		if key := "envoy.role.forward.publish." + comment + ":role:" + issue.role + ":steer"; copies[0].DedupeKey != key {
-			t.Errorf("the copy for the issue's role goes under %q, want the mention's key %q", copies[0].DedupeKey, key)
+		if strings.Contains(copies[0].DedupeKey, comment) {
+			t.Errorf("the copy for the issue's role goes under the mention's key %q, so its session could not take the mention later", copies[0].DedupeKey)
 		}
 	})
 }
