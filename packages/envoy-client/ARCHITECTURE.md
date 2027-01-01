@@ -919,8 +919,17 @@ After an answer with a lower place that repeat waits with the place, and only a 
 A gap is known by its `gap_id` alone, and a receipt names it by the session and that id.
 So the host hears of a new id however like an older gap it is, and the receipt of a gap that was joined with a later loss ends nothing of the joined one.
 A page with `gaps_full` has no room for a gap that belongs to it, so it can end below the number that its read named and still be the page of that read: it is taken in, another read stays owed, and it never counts as the page past the gaps.
-While the service's record of losses is full, a list that would add one is `unavailable`, and no mail comes before that list is stored.
-The library does not read the page of a full record meanwhile, though that page alone would let the host confirm losses and make room.
+While the service's record of losses is full, a list that would add one is `unavailable` with `gaps_full`, and no mail comes before that list is stored.
+So a refusal with that word starts one read beside the owed list, and no other `unavailable` does (`session-full-record.ts`).
+The next such read waits for the next such refusal, and each wait that the service names holds it.
+An ordinary page that answers it while the sign-in is owed counts for nothing, since the host may not see a copy before that, and the first read after the sign-in brings those copies.
+A page that says `gaps_full` itself brings its gaps alone, whatever its read went out for: it moves no number, no place and no replaced mailbox, and it is no first page.
+It ends the other tries of its read all the same, so the page of an older one counts for nothing after it.
+The host gets these gaps also before the first page, and the receipt for the saved ones names nothing beside them, under the mailbox and the log of that page.
+The place of a handled copy still waits for the first page, or the service could not see that it passes a copy which was hidden until then.
+An ordinary page shows itself which gaps are left, so from then on they go with the other receipts.
+Once another mailbox is the present one they wait for its first page, and then go with its receipts.
+An own loss on a flagged page has `followsSlept` unless this connection's sign-in is stored and no recovery is open: until then the topics of the host's record may have collected no mail.
 After a recovery one read is owed until its page has come, also where nothing is unread: that page alone can show that no gap is left, and a quiet session gets no other occasion for it.
 
 The list of topics (`follows.ts`, with `list-answer.ts` for what an answer changes, and `list-save.ts` for what a `save` does) keeps the agent's changes until the service has answered them and the host has saved that answer.
@@ -1147,6 +1156,7 @@ With three sign-ins out, the end can still name an older list, since a `no_list`
 From the host's word on a heartbeat owes no sign-in either, or the end would go out at once and leave behind the receipts that wait for the first page.
 
 A receipt and a refusal wait for the first page of the connection and for no list, since they speak of the mailbox and not of the topics.
+Only the receipt for the gaps of a full record goes before that page.
 The end of the list waits for the roles of the program as well, so that the end of the presence goes out in the same moment and no regular heartbeat goes between the two.
 Every end begins with that wait, also that of a program that only stops, and the event `roles-ended` is the end of it.
 After a lost connection the end of the presence can leave just before that of the list.
@@ -1210,14 +1220,39 @@ A change that a waiting `save` answers or ends is none any more, so it ends neit
 Nor does a saved word of the service while a newer one about its topic waits for the `save`, since the list could not name it.
 A program that stops states its rights no more, and the end of a session names its list without a new token.
 
-What a list from elsewhere left out is a loss in `projectRecord`, which the host saves whole and only the library reads (`project-record.ts`, `session-projects.ts`).
-A loss ends with the first list under the program's own rights, and one of a project that those rights lack stays open.
+A project that the session has lost is heard of in three ways: by the service's own word (`project_removed`), by a sign-in whose rights lack a project of the last rights, and by the `lacks` of a list (`lost-projects.ts`).
+From then on the library drops what it holds of the project and gives nothing of it, and the host puts off each copy that it has not shown (`project-gone`).
+A word acts from its copy alone only above the first list stored under the present rights, since an older one can speak of a right that has come back since.
+It acts also where the copy itself is dropped, because 16 messages are open or a page waits for its turn.
+A word in a page that counts for nothing acts for the moment only: the first page brings it again, and one that does not come again counts once that page is read to its end.
+
+Each word is saved open in `projectRecord`, and a sign-in of its own then asks whether the project is still gone.
+Only a list under a token that was asked for after that save settles the word (the debt `fresh` in `follows.ts`): an older token can be from before the removal.
+A word waits beside a newer one of its project that has no such token yet.
+The receipt passes the word only once the record with it is saved, so a crash leaves it in the mailbox or in the record.
+A settled word stays in the record as closed for 72 hours, so a start that reads it again does nothing for it.
+
+What an event takes away leaves the row without an end, so the receipt stops below the first copy that the host has not handled.
+Mail given again leaves in the same way, also where a page brings it while its project is lost, and it holds the receipt of its stretch.
+Once the words are settled, a page from the confirmed place brings what the present rights still name, and the receipt goes on from there (`readLeftOut`).
+
+Without a `projectRecord` from the host nothing tells a start which projects the session had.
+Then a word and a sign-in take the project away all the same, for as long as the program runs, and its return comes as `mail-may-be-missing`, without times.
+Nothing is saved there, so the word is confirmed at once.
+
+The service refuses a token while another connection of the session holds another list of projects.
+The dial ends at the first such refusal, the host hears `sign-in-refused` once until a sign-in stands, and the next tries wait 5, 10, 20 and then every 30 seconds (`mail-dial.ts`).
+A standing connection whose own redial is refused like that says nothing of it, and the host hears `mail-silent`.
+
+Each loss stands in `projectRecord`, which the host saves whole and only the library reads (`project-record.ts`, `session-projects.ts`).
+The record also holds the projects of the last rights and the words of the service, and each change of it goes into the write of the list or the page that told of it.
+A loss ends with the first list under the program's own rights, and one of a project that those rights lack, or about which a word is still open, stays open.
 The rights at the time of the service's answer decide that, also where that list waits for the host's topics and the rights change meanwhile.
 The rights of a person or of the public name no projects, so there such a list ends every loss, because `lacks` names only projects that the caller may see.
 A record of more than 64 KiB gives up the names of its open losses, and the host then hears of one loss without a name.
-The record holds only what a `lacks` told: a project that the service takes away by its own word (`project_removed`) never comes into it, so no list ends that.
 A loss goes into the same `save` as the list that told of it, and its end into the same `save` as its notice, so a stop in between loses neither and tells nothing twice.
-A loss begins at the last time at which the session's list surely stood: the newest confirmation of this run, or else the `listConfirmedAt` that the host gave at the start.
+A loss begins at the time of the word, or at the first list whose rights lack the project.
+One that a `lacks` told begins at the last time at which the session's list surely stood: the newest confirmation of this run, or else the `listConfirmedAt` that the host gave at the start.
 That start is fixed when the loss is first heard, and no later confirmation narrows it.
 A host without a confirmation gives the time at which it found its record lost, or at which it first opened this mail, and mail can be missing from before that time too.
 The library hands such a time back unchanged and says nothing of the doubt, so the host saves the doubt in the write that saves the time, and knows the time again by its value.
@@ -1312,12 +1347,16 @@ Such a word counts only if its call went out after the last one that counted, si
 A page that names no mailbox, or that leaves some out (`more_mailboxes`), takes none away.
 A mailbox that is no longer named is dropped with what waits of it: its session has its mail itself again, or nothing of it is left.
 What the host has open of it stays open, and a message of it that the host puts off then is gone.
-Where a page of another mailbox has gone over the same message, nobody holds it any more, though that mailbox counts it as read.
+One that is named again begins at the place that the service has for it.
+A page does not say for which mailbox its wait is, so the next read goes at once where a mailbox comes or goes.
+
+A message that lies in two mailboxes can lose the copy that waits for the host when its mailbox goes.
+Then nobody holds the message any more, though the other mailbox counts it as read.
 So before each read the library looks for such messages in all mailboxes, and where it finds one it reads all mail again from the places (`readLeftOut`).
 One such reading is enough, since each copy of its page goes into the row or is finished or refused.
 A session that ends does not, since it leaves its waiting mail to the next program.
-One that is named again begins at the place that the service has for it.
-A page does not say for which mailbox its wait is, so the next read goes at once where a mailbox comes or goes.
+Nor does one in which the loss of a project is open, since a sign-in is still to say which of that mail comes.
+A word that a project is taken away counts as held, since it waits for the host's save and not for a page.
 
 One read goes for all mailboxes, with a number for each whose reading stands.
 One receipt goes for all places.
@@ -1355,6 +1394,38 @@ It stays as long for a sign-in that was out: if the service takes that one after
 So both ends go once more, the one of the list with the name from that late answer.
 Without rights no end can go, so the connection closes as soon as a sign-in states none, or with the stop where that one still waits.
 The host hears `no-rights` only while the stop waits, since this session is over for it afterwards.
+
+### Mail given again
+
+An operator can give handled messages again, and a server can bring a copy late that the session was told to be lost.
+Both come in `given_again` of a page, beside the ordinary copies, and each carries the time at which it was given (`given-again.ts`).
+A message counts once for each such time: that pair is its key, so it goes to the host although its ordinary copy is known, handled or still open.
+It stands outside the row (`session-again.ts`).
+It is given where the ordinary mail has nothing to give, it takes one of the 16 calls of the host, and no place, number or refusal changes by it.
+One that the host puts off comes again after five seconds and holds back nothing else.
+One that this host cannot be shown is finished without a word to anybody, since its sender has had an answer before.
+
+What was given at one time out of one mailbox is a stretch, for which the service keeps one number.
+A receipt names the last copy of a stretch before the first one that is not finished, among those that pages have brought.
+So a finished copy waits for each lower one, or a crash would lose what the host has put off.
+A message that leaves the memory unfinished, as at a lost connection, goes on holding its stretch.
+The page of a later read ends that: it brings the message again, or it names a higher copy of the stretch without it, and then the service has passed it over.
+The pair of a finished message stays known while the program runs, without its text, so another number of it is confirmed and not shown.
+
+Two things start a read for such mail (`owed`):
+
+- The flag `given_again` of a heartbeat, where nothing of it is known or something has left the memory.
+  Else the flag says only what the host already has.
+
+- The answer to a receipt that named some of it.
+  The read goes out after that answer, because one that was out before can bring the same copies once more: those are passed over by the number that the receipt has confirmed.
+
+Both wait for what each read waits for: a free call of the host, the sign-in, and the wait that the service has named.
+A receipt for such mail goes at once, but after an answer with a lower place it waits with that place.
+A stretch ends where its mailbox is no longer read, and with another `mailbox_id`: then no receipt names it, and a page can begin it again.
+The ids that a replaced session passes on at its end name what was given again too, as the message's id, a space and its time, where no answered receipt covers it.
+The next host saves them as they are, and answers `handled-before` to a message with that id and time, also in a later program.
+For the bound of the calls a page counts as progress where a stretch has gone further, and not where each page names a new time.
 
 ### The connection of a session
 
@@ -1431,6 +1502,7 @@ A longer order that no start stands for and no walk met has not been played.
 The host saves three things, and each of them is one write:
 
 - What it was given and has handled goes to disk by its id, with the newest `status().listConfirmedAt`, before the host answers `handled`: a message and one that cannot be read by the message's id, and a gap by its `gap_id`.
+  A message with `givenAgain` goes there by its id and `givenAt` together.
 
 - The news of a `save` goes to disk whole, before its promise resolves.
 
@@ -1445,7 +1517,7 @@ A start has one order:
 
 3. The first page is read after that, from the place that the service has for the session.
 
-4. Receipts go out after that page.
+4. Receipts go out after that page, but for the one that makes room in a full record of losses.
 
 A connection that takes the place of a lost one begins with the page, and one under other rights begins with the list.
 
@@ -1457,6 +1529,7 @@ This is what the library promises about one message:
 | The host has answered `not-now` | It comes again, after five seconds at the earliest |
 | The program starts again | It comes again if the service has not taken its receipt, so the host looks for its `message_id` in the record and answers `handled-before` |
 | New rights bring a message that the old ones hid | It comes late, after newer ones |
+| An operator gives a message again, or a server brings it late | It comes with `givenAgain`, once for each `givenAt`, in no order with the ordinary mail |
 | The message cannot be read | It comes as `unreadable`, without its content |
 | Mail can be missing | A `gap` says so, and it comes again until the host has answered that it is handled; one that a list brings comes in a `save` instead, and once that is saved it is told |
 

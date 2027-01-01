@@ -84,6 +84,7 @@ import {
   COMMAND_NOT_RUN,
   changesAnsweredWords,
   changesSilentWords,
+  ciEventWords,
   GIVEN_AGAIN,
   gapWords,
   HANDLED_ELSEWHERE,
@@ -341,6 +342,12 @@ function sharedNews(given: GapGiven): string | undefined {
   return kind === "lost" ? JSON.stringify([session, mailbox_id]) : undefined;
 }
 
+function bodyOf(given: MessageGiven): string {
+  if (given.kind === "copy" || given.ciWithoutText === undefined) return given.mail.body;
+  const { payload, ...envelope } = given.envelope;
+  return JSON.stringify({ ...envelope, payload_summary: ciEventWords(given.ciWithoutText) });
+}
+
 function mailOf(given: MessageGiven): Mail {
   const { mail } = given;
   const copy = {
@@ -348,7 +355,7 @@ function mailOf(given: MessageGiven): Mail {
     digest: mail.publication_digest,
     subject: mail.origin_subject,
     project: mail.origin_project,
-    body: mail.body,
+    body: bodyOf(given),
   };
   return given.kind === "copy"
     ? {
@@ -1086,9 +1093,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const held = await heldBy(identity);
     const { handOvers, native } = held.current;
     const isNamed =
-      mail.givenAt === undefined &&
-      native.messageIds.has(mail.id) &&
-      (held.by === undefined || held.isUnfinished === true);
+      mail.givenAt === undefined
+        ? native.messageIds.has(mail.id) && (held.by === undefined || held.isUnfinished === true)
+        : native.messageIds.has(`${mail.id} ${mail.givenAt}`);
     const by = isNamed ? "name" : held.by;
     const mayHaveBeenSeen =
       mail.givenAt === undefined &&

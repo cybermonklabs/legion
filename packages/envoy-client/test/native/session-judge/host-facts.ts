@@ -106,7 +106,7 @@ export function restartFacts(facts: Facts, { at, isAsked, topics }: Host, now: n
     gapsAtChange,
     stands: begins(NOTHING.stands, CONNECTION, now),
     slept: { ...NOTHING.slept, isLost: isAsked },
-    lacking: { open: lacking.saved, saved: lacking.saved, due: [] },
+    lacking: { ...lacking, open: lacking.saved, due: [] },
     logHeard: at?.logId,
     holdsList: at !== undefined,
     ownList:

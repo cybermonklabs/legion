@@ -15,7 +15,7 @@ import {
 import { bearerCredential } from "../bearer";
 import { executeDispatchTool } from "../dispatch-execute";
 import { DispatchServiceError } from "../dispatch-http";
-import type { RoleNotice } from "../native/host";
+import type { CiWithoutText, RoleNotice } from "../native/host";
 import { readRoleCopy } from "../native/read-copy";
 import type { TopicChange } from "../native/session-news";
 import type { SessionMailNotice } from "../native/session-state";
@@ -53,7 +53,6 @@ import {
   World,
 } from "./session-mail-host-test-fixtures";
 import {
-  type CiWithoutText,
   COMMAND_NOT_RUN,
   ciEventWords,
   FOLLOWS_GONE,
@@ -454,6 +453,23 @@ describe("what the agent reads on native", () => {
     },
   ])("a CI event without its text says which event it is, and why: $says", ({ event, says }) => {
     expect(ciEventWords(event)).toBe(`CI event ${says}. Look it up on GitHub.`);
+  });
+
+  test("the agent reads which CI event has no text, and nothing of its reference", async () => {
+    const world = new World();
+    const process = await world.start();
+    const topic = "notifications.github.acme.widgets.ci.status.failure";
+    const { mail, envelope, ...item } = message("ci", "CI copy reference");
+    const reference = { ...envelope, source: "envoy", topic, payload: '{"raw_stream":"CI_RAW"}' };
+    const ciWithoutText = ciEvent({ kind: "status", action: "failure", check: "unit" }, "ended");
+    await process.handle({
+      ...item,
+      mail: { ...mail, origin_subject: topic, body: JSON.stringify(reference) },
+      envelope: reference,
+      ciWithoutText,
+    });
+    expect(world.read).toEqual([expect.stringContaining(ciEventWords(ciWithoutText))]);
+    expect(world.read[0]).not.toMatch(/CI copy reference|CI_RAW/);
   });
 
   test("a role's gap names the role, and its content nowhere", async () => {
@@ -2838,6 +2854,19 @@ describe("a message that an operator gives again", () => {
     givenAt,
   });
   const shown = `${GIVEN_AGAIN}\nhello`;
+
+  test("does not show where the session before had handled it, also in a later program", async () => {
+    const world = new World(replaced());
+    const start = { handledBefore: [`m-1 ${T0}`], endedHere: ["old-a"] };
+    for (const setup of [start, {}]) {
+      const process = await world.start(setup);
+      expect(await process.handle({ ...again(T0), from: "old-a" })).toBe("handled-before");
+      expect(world.read).toEqual([]);
+    }
+    const process = await world.start();
+    await process.handle({ ...again(T0 + 1), from: "old-a" });
+    expect(world.read).toEqual([shown]);
+  });
 
   test("shows once for each time that he gives it, at whichever write the process ends", async () => {
     const clean = new World();
