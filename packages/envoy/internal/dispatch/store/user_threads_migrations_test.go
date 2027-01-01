@@ -220,10 +220,6 @@ func TestUserThreadsNameTheRootOfALongMessageThread(t *testing.T) {
 	if row, ok := readUserThread(t, store, "alice", chain[0]); !ok || row.kind != "message" {
 		t.Fatalf("the row of the root = %+v (found %v), want a message thread", row, ok)
 	}
-	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate to the live trigger: %v", err)
-	}
 	insertReturningID(t, store, `
 		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Again', $1)
 		returning id::text`, chain[64])
