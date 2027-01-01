@@ -93,7 +93,13 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.dataTable,
   ],
   "project Board": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
-  "Agents page": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
+  "Agents page": [
+    CONTROL.controlRow,
+    CONTROL.searchBox,
+    CONTROL.panelTrigger,
+    CONTROL.chip,
+    CONTROL.displayMenu,
+  ],
   "search bar": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
   "Artifacts tab": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.barAction, CONTROL.moreMenu],
   "priorities page": [
@@ -1200,7 +1206,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
     case "project Board":
       return ['search-box "Search issues"', 'panel-trigger "Filter"'];
     case "Agents page":
-      return ['search-box "Search agents"', 'panel-trigger "Filter"'];
+      return ['search-box "Search agents"', 'panel-trigger "Filter"', 'display-menu "View"'];
     case "search bar":
       return ['search-box "Search"', 'panel-trigger "Filter"'];
     case "Artifacts tab":

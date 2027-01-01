@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -355,12 +356,12 @@ func readPastOwnRowsClock(t *testing.T, m *Machine, list listUnderTest, stall *s
 }
 
 // requireOwnRowsClockInsideListWindow fails t unless the list's clock for its reader's own rows
-// (listOwnRowsBound) ends at least 500 ms inside the time Dispatch gives a list
-// (dispatchListWindow).
+// (listOwnRowsBound), with its reads of the stored answers (listStoredBound), ends at least 500 ms
+// inside the time Dispatch gives a list (dispatchListWindow).
 func requireOwnRowsClockInsideListWindow(t *testing.T) {
 	t.Helper()
-	if listOwnRowsBound > dispatchListWindow-500*time.Millisecond {
-		t.Fatalf("listOwnRowsBound is %s; want at most %s, inside the %s Dispatch gives a list", listOwnRowsBound, dispatchListWindow-500*time.Millisecond, dispatchListWindow)
+	if ends := listOwnRowsBound + listStoredBound; ends > dispatchListWindow-500*time.Millisecond {
+		t.Fatalf("the clocks of a list's own rows end after %s; want at most %s, inside the %s Dispatch gives a list", ends, dispatchListWindow-500*time.Millisecond, dispatchListWindow)
 	}
 }
 
@@ -430,6 +431,66 @@ func listMemo(t *testing.T, list context.Context) *accessMemo {
 		t.Fatal("withAccessMemo put no memo on the list's context: a list's rows share no question")
 	}
 	return memo
+}
+
+// slowKept is a store whose reads of the kept project answers end only with their time. late counts those
+// that began with time left although over was set. A test sets over before it moves the clock: the rows
+// that the clock lets go begin at once, and while as many wait as a list reads at once no other can begin.
+type slowKept struct {
+	*store.Store
+	began chan struct{}
+	over  atomic.Bool
+	late  atomic.Int32
+}
+
+func (s *slowKept) KeptProjectStanding(ctx context.Context, _, _ string) (store.ProjectStanding, bool, error) {
+	if s.over.Load() && ctx.Err() == nil {
+		s.late.Add(1)
+	}
+	s.began <- struct{}{}
+	<-ctx.Done()
+	return store.ProjectStanding{}, false, ctx.Err()
+}
+
+// TestASlowDatabaseHoldsAListForOneBoundInAll is a list of more rows than it reads at once, each of a
+// project of its own, while Dispatch answers for no project and the database is slow to give the answers
+// that the broker kept. Once the list's clocks have ended no row waits for the database any more, and the
+// list leaves each row off as one without an answer.
+func TestASlowDatabaseHoldsAListForOneBoundInAll(t *testing.T) {
+	t.Parallel()
+	for _, c := range listsUnderTest {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			m, _, _, dispatch := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
+			reasons := make([]string, listRowsAtOnce+1)
+			for i := range reasons {
+				reasons[i] = fmt.Sprintf("SLOW%d-1: rotate the slow key", i)
+			}
+			c.seedRows(t, m, reasons)
+			slow := &slowKept{Store: m.Store, began: make(chan struct{}, len(reasons))}
+			m.Projects = newKeptProcess(dispatch, slow).client
+			dispatch.SetProjectsDown(true)
+			capture, fake := captureRecords(m), clocktest.New(time.Now())
+			m.Clock = fake
+			ctx, ends := t.Context(), fake.Now().Add(listOwnRowsBound+listStoredBound)
+			answered := onItsOwn(func() ([]string, error) { return c.read(ctx, m) })
+			for range listRowsAtOnce {
+				testwait.Receive(t, "a row to read the answer that the broker kept", slow.began)
+			}
+			slow.over.Store(true)
+			fake.Set(ends)
+			got := testwait.Receive(t, "the list to answer once its clocks have ended", answered)
+			if got.err != nil || len(got.value) != 0 {
+				t.Errorf("the list = %v, %v; want no row, since nobody can say whether its reader may see one", got.value, got.err)
+			}
+			if lines := linesOf(capture, rowUnansweredMessage); len(lines) != len(reasons) {
+				t.Errorf("the log names %d rows without an answer; want all %d", len(lines), len(reasons))
+			}
+			if late := slow.late.Load(); late != 0 {
+				t.Errorf("%d rows began to wait for the database after the list's clocks had ended; want none", late)
+			}
+		})
+	}
 }
 
 // TestARowWaitingOnAnotherRowsQuestionHoldsNoSlot: on one list's memo, under its 3 s clock, 20

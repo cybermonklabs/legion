@@ -998,7 +998,7 @@ test("End and End after Home reach the end of the Threads list at once at every 
     const page = await alice.newPage();
     const scroller = page.locator("[data-issue-threads-scroller]");
     const jumpTo = page.getByRole("button", { name: /^Jump to latest/u });
-    const jumpBox = page.locator("[data-issue-threads-jump]");
+    const jumpBox = page.getByTestId("jump-to-latest");
     for (const [width, height] of [
       [390, 844],
       [800, 600],
@@ -1492,10 +1492,10 @@ test("on a phone a row tapped while it stood whole above Jump to latest comes ba
         const top = opened?.getBoundingClientRect().top ?? element.getBoundingClientRect().top;
         element.scrollTop += top - element.getBoundingClientRect().top;
       }, replyRowId(threadId));
-      await expect(page.locator("[data-issue-threads-jump]")).toBeVisible();
+      await expect(page.getByTestId("jump-to-latest")).toBeVisible();
       const before = await place();
       const at = await row(page, threadId).boundingBox();
-      const foot = await page.locator("[data-issue-threads-jump]").boundingBox();
+      const foot = await page.getByTestId("jump-to-latest").boundingBox();
       expect(
         at !== null && foot !== null && at.y >= 0 && at.y + at.height <= foot.y,
         `the 15th row stands whole above Jump to latest before the tap, at ${JSON.stringify(before)}`
@@ -1658,7 +1658,7 @@ async function backFromAddress(
   await nextFrames(page);
   return row(page, threadId).evaluate((element) => {
     const at = element.getBoundingClientRect();
-    const jump = document.querySelector("[data-issue-threads-jump]");
+    const jump = document.querySelector('[data-testid="jump-to-latest"]');
     return {
       bottom: Math.round(at.bottom),
       foot: Math.round(jump === null ? window.innerHeight : jump.getBoundingClientRect().top),
@@ -1787,7 +1787,7 @@ async function inTheListsView(page: Page, threadId: string): Promise<string> {
   return row(page, threadId).evaluate((element) => {
     const at = element.getBoundingClientRect();
     const list = element.closest("[data-issue-threads-scroller]")?.getBoundingClientRect();
-    const jump = document.querySelector("[data-issue-threads-jump]")?.getBoundingClientRect();
+    const jump = document.querySelector('[data-testid="jump-to-latest"]')?.getBoundingClientRect();
     const client = document.documentElement.clientHeight;
     const top = Math.max(0, list?.top ?? 0);
     const bottom = Math.min(jump?.top ?? client, list?.bottom ?? client, client);
@@ -1880,7 +1880,7 @@ test("on a phone the back arrow after four presses on Previous, from the 5th row
     const page = await alice.newPage();
     await page.setViewportSize({ height: 664, width: 390 });
     const scroller = page.locator("[data-issue-threads-scroller]");
-    const jump = page.locator("[data-issue-threads-jump]");
+    const jump = page.getByTestId("jump-to-latest");
     const [first, fifth] = [nth(newest, 0), nth(newest, 4)];
     await page.goto(threadsAt(key));
     await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);

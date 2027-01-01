@@ -46,7 +46,7 @@ import { useWrapWhenFull } from "./wrap-when-full";
 
 const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${CLEARANCE_FOR_32}`;
 
-export type FilterTriggerProps = Omit<ViewPanelOptions, "label">;
+export type FilterTriggerProps = Omit<ViewPanelOptions, "label"> & { readonly count?: number };
 
 export interface FilterFields {
   readonly actionName?: string;

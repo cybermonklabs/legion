@@ -23,15 +23,15 @@ import (
 	"github.com/sjawhar/envoy/natsproof"
 )
 
-// Before a deploy writes the hub's StatefulSet, both proofs go and all else of the ConfigMap stays. A
+// Before a deploy writes the hub's StatefulSet, the proof goes and all else of the ConfigMap stays. A
 // ConfigMap that is not there holds no proof. A refusal names the ConfigMap and the rights that it needs.
-func TestAccountGateCompareWithdrawsBothProofsOfAHub(t *testing.T) {
+func TestAccountGateCompareWithdrawsTheProofOfAHub(t *testing.T) {
 	t.Parallel()
 	kube := accountgatetest.NewKube(t)
 	withdraw := func() error {
 		return accountgate.Withdraw(testwait.Context(t), kube.Kubeconfig, accountgatetest.Namespace, clock.Real())
 	}
-	standing := map[string]string{natsproof.LayoutKey: "example", natsproof.ApartKey: "example", "other": "kept"}
+	standing := map[string]string{natsproof.LayoutKey: "example", "other": "kept"}
 	kube.SetProofs(accountgatetest.Namespace, standing)
 	require.NoError(t, withdraw())
 	require.Equal(t, map[string]string{"other": "kept"}, kube.Proofs(accountgatetest.Namespace))
@@ -49,11 +49,11 @@ func TestAccountGateCompareWithdrawsBothProofsOfAHub(t *testing.T) {
 	require.Nil(t, kube.Proofs(accountgatetest.Namespace))
 }
 
-// Another program that writes the ConfigMap at the same time does not keep the proofs there.
+// Another program that writes the ConfigMap at the same time does not keep the proof there.
 func TestAccountGateCompareWithdrawalOutlastsAnotherWriter(t *testing.T) {
 	t.Parallel()
 	kube := accountgatetest.NewKube(t)
-	kube.SetProofs(accountgatetest.Namespace, map[string]string{natsproof.LayoutKey: "example", natsproof.ApartKey: "example", "other": "kept"})
+	kube.SetProofs(accountgatetest.Namespace, map[string]string{natsproof.LayoutKey: "example", "other": "kept"})
 	kube.RaceProofs(2)
 	require.NoError(t, accountgate.Withdraw(testwait.Context(t), kube.Kubeconfig, accountgatetest.Namespace, clock.Real()))
 	require.Equal(t, map[string]string{"other": "kept"}, kube.Proofs(accountgatetest.Namespace))
@@ -85,7 +85,7 @@ func (s *stack) compareAsJob(extra ...string) (code int, stdout, stderr string) 
 	s.t.Helper()
 	args := append([]string{"--namespace", accountgatetest.Namespace, "--statefulset", accountgatetest.StatefulSet, "--service", accountgatetest.Service}, extra...)
 	var out, diagnostic bytes.Buffer
-	code = accountgate.Command(testwait.Context(s.t), args, &out, &diagnostic, s.OpenAsJob)
+	code = s.Command(testwait.Context(s.t), args, &out, &diagnostic)
 	accountgatetest.RequireNoPrivate(s.t, out.String()+diagnostic.String())
 	return code, out.String(), diagnostic.String()
 }
@@ -113,7 +113,8 @@ func TestAccountGateCompareCommandReadsTheServersAndSignsInNowhere(t *testing.T)
 	require.Contains(t, stderr, accountgatetest.Members[1])
 	require.Contains(t, stderr, "EXAMPLE_NEW")
 
-	code, _, stderr = s.compareAsJob("--monitor-port", "1", "--timeout", shortLimit.String())
+	s.Readings = 1
+	code, _, stderr = s.compareAsJob("--monitor-port", "1")
 	require.Equal(t, 1, code)
 	require.Contains(t, stderr, "did not answer")
 	require.Equal(t, before, s.Connections(), "the connections that the servers have taken")
