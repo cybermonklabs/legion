@@ -1,5 +1,17 @@
+["TestAFailedHoldNoteRollsBackTheHoldAndTheSessionEnd"]	300
+["TestASignInOfAnotherAccountAsksWhileItHoldsTheRow"]	300
+["TestASignInRecordsItsHostedDomainAndReleasesAHold"]	300
+["TestBootPeopleCountsEachRowAndTheDomainsFullMembersRecord"]	300
 ["TestBrowserPrincipalABindingStandsUntilAnotherSignInWritesTheAddress"]	300
 ["TestBrowserPrincipalTheSignInEpochCountsEverySignInWriteAndNeverMovesBack"]	300
+["TestClaimOverdueConfirmationTakesEachDueRowOnceLongestDueFirst"]	300
+["TestClaimSignedOutHolderTakesTheLongestUncheckedSignedOutRowFirst"]	300
+["TestEndJudgedEndsInEachMode"]	300
+["TestEndSubjectWritesOnlyForTheTokenTheRefreshRead"]	300
+["TestForgetSignedOutForgetsOnlyTheSignOutItRead"]	300
+["TestJudgedWritesLeaveANewerSignInWithTheSameToken"]	300
+["TestLockForShareOrdersAMintAndAnotherAccountsSignIn"]	300
+["TestMembershipTellsATokenThatDoesNotOpenFromNoToken"]	300
 ["TestPeopleTableRefusesAnEmailThatIsNotLowercase"]	300
 ["TestPgPeopleStoreEndsTheSessionsOfAConcurrentFirstSignIn"]	300
 ["TestPgPeopleStoreEndsTheSessionsOfAnAddressAnotherGoogleAccountSignsInTo"]	300
@@ -13,6 +25,8 @@
 ["TestRefreshTokenSealOpensASealMadeUnderEitherKey"]	300
 ["TestRefreshTokenSealOpensAStoredV1Value"]	300
 ["TestRefreshTokenSealRefusesAValueSealedUnderNoKeyOfTheSet"]	300
+["TestReleaseOverdueConfirmationDoesNotUndoANewerClaim"]	300
+["TestReleaseWaitsForAnUncommittedClaim"]	300
 ["TestRetireKeepsASignInRecordedSinceTheRead"]	300
 ["TestRetirePlainRefreshTokensLeavesATokenThePoolDidNotRevoke"]	300
 ["TestRetirePlainRefreshTokensRetiresATokenStoredAfterTheLastBoot"]	300
@@ -20,3 +34,5 @@
 ["TestSafePersonNameDropsInvisibleFormatCharacters"]	300
 ["TestSignInPersistsAndKeepsProviderName"]	300
 ["TestSignInSanitizesProviderName"]	300
+["TestSignInThatHoldsTheEarlierAccountQueuesTheSameHold"]	300
+["TestTheSignOutWritesApplyOnlyToTheSignInTheyRead"]	300

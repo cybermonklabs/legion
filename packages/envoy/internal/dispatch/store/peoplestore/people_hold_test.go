@@ -280,7 +280,6 @@ func TestEndJudgedEndsInEachMode(t *testing.T) {
 func TestSignInThatHoldsTheEarlierAccountQueuesTheSameHold(t *testing.T) {
 	t.Parallel()
 	requirePeopleDatabase(t)
-	ctx := t.Context()
 	database := storetest.Open(t)
 	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
 	const email = "reissued@example.com"
