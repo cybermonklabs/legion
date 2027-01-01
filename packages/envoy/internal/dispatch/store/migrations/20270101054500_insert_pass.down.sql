@@ -1,4 +1,5 @@
--- Lets each insert of an event, a document, a comment or a message look for rows that name it, as before.
+-- Lets each insert of a document, a comment or a message look for rows that named it before, as it did. Each insert of an
+-- event calls its function again, which passes nothing on.
 set local lock_timeout = '500ms';
 lock table "public"."events",
   "public"."artifacts",

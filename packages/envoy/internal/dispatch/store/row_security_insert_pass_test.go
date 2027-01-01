@@ -97,13 +97,13 @@ func TestABroadcastToAnAgentOfAPrivateProjectIsClosedToOthers(t *testing.T) {
 // migration. The control compares them before the down file runs.
 func TestTheInsertPassGoesDownToWhatStoodBefore(t *testing.T) {
 	t.Parallel()
-	const version = 20261231090000
+	const version = 20270101054500
 	held := func(database *Store) []string {
 		return readNames(t, database.Pool, `select pg_get_functiondef(p.oid) || pg_get_triggerdef(g.oid)
 			from pg_trigger g join pg_proc p on p.oid = g.tgfoid
 			where g.tgname like 'zz\_row\_security\_propagate%' and g.tgrelid = any(array['artifacts', 'comments', 'events', 'messages']::regclass[]) order by 1`)
 	}
-	stood, database := held(openMigratedTestStore(t, version-1)), openMigratedTestStore(t, version)
+	stood, database := held(openMigratedTestStore(t, migrationBefore(t, version))), openMigratedTestStore(t, version)
 	if len(stood) != len(insertPassTables) {
 		t.Fatalf("%d propagations stood before the migration, want one of each of %v", len(stood), insertPassTables)
 	}
