@@ -20,10 +20,18 @@ import {
 } from "./check-in-write";
 import { DEFAULT_PROMPT, MORE_HOURS, NEW_CHECK_IN_HOURS, scheduleWords } from "./words";
 
-function MenuRow({ children, onPress }: { children: string; onPress: () => void }): ReactNode {
+function MenuRow({
+  children,
+  onPress,
+  pending,
+}: {
+  children: string;
+  onPress: () => void;
+  pending: boolean;
+}): ReactNode {
   return (
     <span className="flex px-2">
-      <TextButton onClick={onPress} role="menuitem" tone="inherit">
+      <TextButton onClick={onPress} pending={pending} role="menuitem" tone="inherit">
         {children}
       </TextButton>
     </span>
@@ -128,7 +136,10 @@ export function CheckInMoreSection({
         role="group"
       >
         <SectionHead>The check-in is in another thread</SectionHead>
-        <MenuRow onPress={() => write.mutate({ change: { thread_id: threadId }, kind: "move" })}>
+        <MenuRow
+          onPress={() => write.mutate({ change: { thread_id: threadId }, kind: "move" })}
+          pending={write.isPending}
+        >
           Move it here
         </MenuRow>
         {failure}
@@ -145,7 +156,9 @@ export function CheckInMoreSection({
         data-check-in-more="choose"
         role="group"
       >
-        <MenuRow onPress={onChooseAgent}>Get a check-in…</MenuRow>
+        <MenuRow onPress={onChooseAgent} pending={write.isPending}>
+          Get a check-in…
+        </MenuRow>
       </span>
     );
   }
@@ -156,7 +169,11 @@ export function CheckInMoreSection({
     <span aria-label={label} className="flex flex-col" data-check-in-more="create" role="group">
       <SectionHead>{label}</SectionHead>
       {MORE_HOURS.map((hours) => (
-        <MenuRow key={hours} onPress={() => write.mutate(createAct(threadId, newest.id, hours))}>
+        <MenuRow
+          key={hours}
+          onPress={() => write.mutate(createAct(threadId, newest.id, hours))}
+          pending={write.isPending}
+        >
           {scheduleWords(hours)}
         </MenuRow>
       ))}
