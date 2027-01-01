@@ -74,7 +74,7 @@ func (m *manager) runInHome(ctx context.Context, command roleCommand, active *ch
 	case ending:
 		return context.Canceled
 	}
-	return awaitRoleCommand(ctx, command, func() error {
+	return m.awaitRoleCommand(ctx, command, func() error {
 		_ = json.NewEncoder(line).Encode(homeCommand{Argv: command.Argv, Env: command.Env, Directory: command.Directory})
 		raw, _ := io.ReadAll(line)
 		for _, output := range outputs {
