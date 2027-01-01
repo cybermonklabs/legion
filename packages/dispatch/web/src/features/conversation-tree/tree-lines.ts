@@ -472,7 +472,15 @@ export function createRequest(
   switch (line.kind) {
     case "post":
       return {
-        body: { body: text, ...place, ...responds },
+        body: {
+          body: text,
+          ...(under.includes("/comment/")
+            ? { under: `dispatch://${issueKey}` }
+            : respondsTo === undefined
+              ? place
+              : { under: respondsTo }),
+          ...responds,
+        },
         method: "POST",
         path: `/api/v2/issues/${issue}/comments`,
       };

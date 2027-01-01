@@ -612,7 +612,7 @@ function ReadersTree({
   leaveOpen.current = () => {
     if (editingRow !== undefined) leaveRow(editingRow);
   };
-  useEffect(() => () => leaveOpen.current(), []);
+  useEffect(() => () => undefined, []);
 
   const mayEdit = useCallback(
     (row: TreeRow): boolean => {

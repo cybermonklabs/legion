@@ -51,6 +51,6 @@ export interface CrumbLine {
 }
 
 export function crumbLine(trail: readonly Crumb[], opened: boolean): CrumbLine {
-  if (opened || trail.length <= 4) return { between: [], first: trail, near: [] };
+  if (opened || trail.length <= 5) return { between: [], first: trail, near: [] };
   return { between: trail.slice(2, -2), first: trail.slice(0, 2), near: trail.slice(-2) };
 }
