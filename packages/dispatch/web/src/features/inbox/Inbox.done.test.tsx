@@ -252,6 +252,25 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
   }
 });
 
+test("Done's short row of an answered ask draws the kind mark of its ask", async () => {
+  const restoreViewport = besideTheColumn();
+  doneReads({
+    answers: () => answersPage([answerEntry({ at: "2026-10-08T04:00:00Z" })]),
+    dismissed: [],
+  });
+  restores.push(spyOn(api, "listAgents").mockResolvedValue([]));
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    expect(row("ask-1").querySelector("[data-inbox-kind]")?.getAttribute("data-inbox-kind")).toBe(
+      "question"
+    );
+  } finally {
+    unmount();
+    restoreViewport();
+  }
+});
+
 test("Answered by keeps the answers an agent made through the reader's approve token, as its Filter row says", async () => {
   const user = userEvent.setup();
   const restoreViewport = besideTheColumn();

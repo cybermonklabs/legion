@@ -416,7 +416,9 @@ function AnsweredShortRow({
             ) : (
               <span className="min-w-0 grow truncate text-sm">{question}</span>
             );
-          default:
+          case "approval":
+          case "end":
+          case "kind":
             return shortRowMark(row, part);
         }
       }}
@@ -1058,7 +1060,7 @@ function InboxBody({
   const { askCounts, inbox, ownAsks, waitingOn } = useInboxAsks(filter.assignees, viewer);
   /** Which of the reader's two lists is showing: their Inbox, or Done - what they have dismissed
    *  out of it and the asks they answered. Reading a thread alone does not dismiss it. */
-  const show: InboxShow = filter.show ?? "inbox";
+  const show: InboxShow = filter.show === "done" ? "done" : "inbox";
   const done = show === "done";
   /** Done's **Answered by**: what the address chose, and nothing outside Done. */
   const answeredByChosen: readonly InboxAnsweredBy[] = done ? (filter.answeredBy ?? []) : [];
@@ -1432,11 +1434,13 @@ function InboxBody({
           ),
     [adoptedInbox, agent]
   );
+  /** Whether the list is Blocked on you: the section the address can name. */
+  const needsYou = filter.section === "needs-you";
   const askRows = useMemo(
     (): InboxListRow[] =>
       done
         ? []
-        : (filter.section === "needs-you" ? waitingOnHuman(fromAgent) : fromAgent).map((ask) => {
+        : (needsYou ? waitingOnHuman(fromAgent) : fromAgent).map((ask) => {
             let row = askListRows.get(ask);
             if (row === undefined) {
               row = { ask, kind: "ask" };
@@ -1444,7 +1448,7 @@ function InboxBody({
             }
             return row;
           }),
-    [done, filter.section, fromAgent]
+    [done, fromAgent, needsYou]
   );
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
   const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
