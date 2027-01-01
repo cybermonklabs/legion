@@ -94,10 +94,12 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 		})
 	}
 	for _, person := range []string{"in", "none"} {
-		t.Run("select comment thread page of person="+person+" by the people its comments name", func(t *testing.T) {
-			assertPlanAvoidsSequentialRelation(t, ctx, tx, conversationkit.CommentThreadPageQueryForTest, "item_person_mentions",
-				append((threadpage.Page{Limit: 20}).Args("TEST-1"), "", person, "legion-daemon:TEST")...)
-		})
+		for _, relation := range []string{"item_person_mentions", "user_threads"} {
+			t.Run("select comment thread page of person="+person+" by "+relation, func(t *testing.T) {
+				assertPlanAvoidsSequentialRelation(t, ctx, tx, conversationkit.CommentThreadPageQueryForTest, relation,
+					append((threadpage.Page{Limit: 20}).Args("TEST-1"), "", person, "legion-daemon:TEST")...)
+			})
+		}
 	}
 }
 

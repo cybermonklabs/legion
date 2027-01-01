@@ -262,13 +262,17 @@ func TestCommentThreadPagesOfPeopleAndOfNoPersonSplitTheThreads(t *testing.T) {
 		agents = append([]string{create(fmt.Sprintf("New agent comment %d", i), "", nil, 11+i)}, agents...)
 	}
 	apitest.SeedPeople(t, db, apitest.MentionBob)
+	apitest.SeedExec(t, db, "a person who may not see the project", `insert into people (email, member_kind) values ($1, 'restricted')
+		on conflict (email) do update set member_kind = excluded.member_kind`, apitest.MentionCarol)
 	named := create("An agent's root that a reply names a person in", "", nil, 36)
-	naming := create("[@Bob](dispatch://person/"+apitest.MentionBob+"), the replay reads the last checkpoint.", "",
+	naming := create("[@Carol](dispatch://person/"+apitest.MentionCarol+"), the replay reads the last checkpoint.", "",
 		map[string]any{"reply_to": named, "actor": replier}, 37)
-	var recorded bool
-	if err := db.Pool.QueryRow(t.Context(), `select exists (select from item_person_mentions where comment_id = $1::uuid and login = $2)`,
-		naming, apitest.MentionBob).Scan(&recorded); err != nil || !recorded {
-		t.Fatalf("the fixture decides nothing: the agent's reply names %s, recorded %t (%v)", apitest.MentionBob, recorded, err)
+	var recorded, enrolled bool
+	if err := db.Pool.QueryRow(t.Context(), `select exists (select from item_person_mentions where comment_id = $1::uuid and login = $2),
+		exists (select from user_threads where thread_id = $3::uuid)`, naming, apitest.MentionCarol, named).Scan(&recorded, &enrolled); err != nil ||
+		!recorded || enrolled {
+		t.Fatalf("the fixture decides nothing: the agent's reply names %s, kept %t, in an Inbox %t (%v), want true and false",
+			apitest.MentionCarol, recorded, enrolled, err)
 	}
 	mentioning := create("An agent's root that a reply mentions an agent in", "", nil, 38)
 	mention := create("@agent-replier, is the replay done?", "", map[string]any{
@@ -285,11 +289,25 @@ func TestCommentThreadPagesOfPeopleAndOfNoPersonSplitTheThreads(t *testing.T) {
 	for i := range 21 {
 		notices = append([]string{create(fmt.Sprintf("The nightly sweep's notice %d", i), "", map[string]any{"actor": daemon}, 40+i)}, notices...)
 	}
-	people := []string{named, quoted, anchored, answered, person}
+	early := create("An agent's root that a reply named a person in before names were kept", "", nil, 61)
+	earlyNaming := create("[@Bob](dispatch://person/"+apitest.MentionBob+"), the replay reads the last checkpoint.", "",
+		map[string]any{"reply_to": early, "actor": replier}, 62)
+	apitest.SeedExec(t, db, "a name written before names were kept", `with forgotten as (
+		delete from item_person_mentions where comment_id = $1::uuid
+	) insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at, last_reply_id)
+		select $2, c.reply_to, 'comment', i.project_key, c.issue_key, c.created_at - interval '1 microsecond', c.created_at, c.id
+		from comments c join issues i on i.key = c.issue_key where c.id = $1::uuid
+		on conflict (login, thread_id) do nothing`, earlyNaming, apitest.MentionBob)
+	if err := db.Pool.QueryRow(t.Context(), `select exists (select from item_person_mentions where comment_id = $1::uuid),
+		exists (select from user_threads where thread_id = $2::uuid and login = $3 and kind = 'comment')`,
+		earlyNaming, early, apitest.MentionBob).Scan(&recorded, &enrolled); err != nil || recorded || !enrolled {
+		t.Fatalf("the fixture decides nothing: the early name is kept %t and in the Inbox %t (%v), want false and true", recorded, enrolled, err)
+	}
+	people := []string{early, named, quoted, anchored, answered, person}
 	agents = append(append([]string{mentioning}, agents...), ownedID, unanchored, block)
 	requirePageIDs(t, h, target, "comments", "&person=in", 2, people...)
 	requirePageIDs(t, h, target, "comments", "&person=none", 20, agents...)
-	requirePageIDs(t, h, target, "comments", "", 20, slices.Concat(notices, []string{mentioning, named}, agents[1:], people[1:])...)
+	requirePageIDs(t, h, target, "comments", "", 20, slices.Concat([]string{early}, notices, []string{mentioning, named}, agents[1:], people[2:])...)
 	apitest.DeleteThreadComment(t, h, quoted, "")
 	requirePageIDs(t, h, target, "comments", "&person=in", 2, people...)
 	requirePageIDs(t, h, target, "comments", "&person=none", 20, agents...)
