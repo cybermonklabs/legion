@@ -268,9 +268,6 @@ The check reports `action_required` for the unread judgment, which the queue cap
 On a public repository, issue-link advice must read the same for a pull request of a private project's issue whose rank is read as for one with no issue, because the check is public.
 
 A conflict with a pull request of higher rank that holds nothing, such as one that is not ready, a draft, one the merge bot does not take at its head while its required checks run, or one that no read can make a holder, such as a fork that the merge bot does not take, is information only, and does not hold.
-The information shows such a conflict only where the other pull request has a public Dispatch issue, in any repository, so the information line names only pull requests with a public Dispatch issue.
-On a public repository, the information compares ranks as if an issue of a private project were no issue: for the pull request it judges, for the other pull request, and for a rank that a layer above lends.
-Where an issue's project turns private, the next pass posts the check again without that conflict.
 A landing with no recorded commit gives no information question.
 A pull request in the merge queue, or one that is no draft in a group that the merge bot tests, shows no such conflict, since its line says that it is queued or in its group.
 In a stack, the information is of the landing run that the window judges; where the window does not judge the run, as where the layers show different stacks, the check shows none.

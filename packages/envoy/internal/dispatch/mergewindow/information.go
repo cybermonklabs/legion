@@ -178,37 +178,10 @@ func (w *window) informs(i, x, q int, ranks []int) bool {
 		return false
 	case !w.trunkKnown[q] || w.trunk[q] != w.s.DefaultBranch || !p.Draft && (w.queued(q) || QueuePlaceUnread(*p)):
 		return false
-	case !publicIssue(p.Rank) || !w.informationOutranks(q, ranks):
+	case !w.outranks(q, ranks):
 		return false
 	}
 	return !w.landsThroughHead(i, q)
-}
-
-func publicIssue(r DeliveryRank) bool {
-	return r.Known && r.HasIssue && !r.Ranked.Own.Private
-}
-
-func (w *window) informationRank(j int) DeliveryRank {
-	r := w.prs[j].Rank
-	switch {
-	case w.s.Private || !r.Known || !r.HasIssue:
-		return r
-	case r.Ranked.Own.Private:
-		return DeliveryRank{Known: true}
-	case r.Ranked.Effective.Private:
-		r.Ranked.Effective = r.Ranked.Own
-	}
-	return r
-}
-
-func (w *window) informationOutranks(q int, places []int) bool {
-	return slices.ContainsFunc(w.sources[q].holds, func(s int) bool {
-		above := w.informationRank(s)
-		return above.Known && !slices.ContainsFunc(places, func(r int) bool {
-			place := w.informationRank(r)
-			return !place.Known || compareEffective(above, place) != Above
-		})
-	})
 }
 
 func (w *window) eachInformation(i int) iter.Seq[question] {
