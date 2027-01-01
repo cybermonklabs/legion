@@ -12,7 +12,7 @@ ln -sf "$SERVERS/envoy-listener" "$B/envoy-listener"
 servers=()
 for build in $BUILDS; do servers+=(-server "$build=$SERVERS/$build/envoy-dispatch"); done
 password=$(jq -Rrs 'rtrimstr("\n") | @uri' "$DATABASE_PASSWORD_FILE")
-printf 'postgres://%s:%s@%s:%s/%s?sslmode=%s' "${DATABASE_USER:-dispatch}" "$password" "$DATABASE_HOST" "${DATABASE_PORT:-5432}" "${DATABASE_NAME:-dispatch}" "${DATABASE_SSLMODE:-disable}" >"$W/clone"
+printf 'postgres://%s:%s@%s:%s/%s?sslmode=%s' "${DATABASE_USER:-dispatch}" "$password" "$DATABASE_HOST" "${DATABASE_PORT:-5432}" "${DATABASE_NAME:-dispatch}" "${DATABASE_SSLMODE:-require}" >"$W/clone"
 unset password
 
 step "services"

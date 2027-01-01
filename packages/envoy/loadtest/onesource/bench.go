@@ -2,6 +2,7 @@ package onesource
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,16 +13,15 @@ import (
 
 // Bench measures each list and each write on one server that nobody else uses, behind a tap.
 type Bench struct {
-	Client   *Client
-	Tap      *Tap
-	DB       *pgx.Conn
-	Direct   *Direct
-	Times    Times
-	Runs     int
-	Restart  func(context.Context) error
-	Handover time.Duration
+	Client  *Client
+	Tap     *Tap
+	DB      *pgx.Conn
+	Direct  *Direct
+	Times   Times
+	Runs    int
+	Restart func(context.Context) error
 
-	idle map[string]bool
+	idle map[string]Sent
 }
 
 const (
@@ -34,10 +34,10 @@ const (
 
 // Listen watches what the server sends while nobody asks it for anything.
 func (b *Bench) Listen(ctx context.Context, window time.Duration) error {
-	b.idle = map[string]bool{}
+	b.idle = map[string]Sent{}
 	var err error
 	for _, sent := range b.Tap.During(func() { err = pause(ctx, window) }) {
-		b.idle[sent.text] = true
+		b.idle[sent.text] = sent
 	}
 	return err
 }
@@ -143,7 +143,7 @@ func (b *Bench) seeOnce(ctx context.Context, one Asked) (seen Seen, whole bool, 
 }
 
 func (b *Bench) own(sent []Sent) []Sent {
-	return slices.DeleteFunc(sent, func(s Sent) bool { return b.idle[s.text] })
+	return slices.DeleteFunc(sent, func(s Sent) bool { _, idle := b.idle[s.text]; return idle })
 }
 
 func (n Node) mostRows(table string) (most float64) {
@@ -315,8 +315,9 @@ func Counted(ctx context.Context, db *pgx.Conn, ids []int64) (map[string]Use, er
 }
 
 // Writes measures each write for one issue. Each is timed as a request, up to its answer, which
-// comes after its commit. Its pages come from the counters of the whole database, since explain
-// leaves out what a trigger reads at the end of a transaction. So nothing else may run meanwhile.
+// comes after its commit. Its pages come from what PostgreSQL counts for every statement of the
+// database, since explain leaves out what a trigger reads at the end of a transaction. What the server
+// sends without a request does not count, and the median leaves a burst out.
 func (b *Bench) Writes(ctx context.Context, shop *Shop, writes []Write, item string, largest bool) ([]Item, error) {
 	type ready struct {
 		write Write
@@ -335,57 +336,66 @@ func (b *Bench) Writes(ctx context.Context, shop *Shop, writes []Write, item str
 		}
 		all = append(all, ready{write, calls[warmRuns+1:], byID(explained)})
 	}
-	if err := pause(ctx, b.Handover); err != nil {
-		return nil, err
+	quiet, err := b.Tap.Explain(ctx, slices.Collect(maps.Values(b.idle)))
+	if err != nil {
+		return nil, Fail("the plans of what the server sends without a request", err)
 	}
-	quiet, err := b.counted(ctx, func() error { return nil })
+	idle := byID(quiet)
+	before, err := b.counted(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var items []Item
 	for _, one := range all {
-		var times []float64
-		gained, err := b.counted(ctx, func() error {
-			for _, call := range one.calls {
-				answer, err := b.Client.Do(ctx, call)
-				if err != nil {
-					return Fail(one.write.Name, err)
-				}
-				times = append(times, milliseconds(answer.Took))
-				shop.Made(call, answer)
+		var times, pages []float64
+		for _, call := range one.calls {
+			answer, err := b.Client.Do(ctx, call)
+			if err != nil {
+				return nil, Fail(one.write.Name, err)
 			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
+			shop.Made(call, answer)
+			now, err := b.counted(ctx)
+			if err != nil {
+				return nil, err
+			}
+			times, pages, before = append(times, milliseconds(answer.Took)), append(pages, gained(before, now, idle)), now
 		}
 		median := Median(times)
 		items = append(items, Item{
 			Subject: string(one.write.Name), Item: item, Largest: largest, Runs: len(times), Limit: writeLimits.P95, Median: median, Request: median,
-			Pages: max(0, gained-quiet) / float64(len(times)), Plans: one.plans,
+			Pages: Median(pages), Plans: one.plans,
 		})
 	}
 	return items, nil
 }
 
-func (b *Bench) counted(ctx context.Context, do func() error) (float64, error) {
-	before, err := b.touched(ctx)
+func (b *Bench) counted(ctx context.Context) (map[string]Use, error) {
+	rows, err := b.DB.Query(ctx, `select queryid::text, sum(calls)::float8, sum(shared_blks_hit + shared_blks_read)::float8
+		from pg_stat_statements(false) where toplevel and queryid is not null and dbid = (select oid from pg_database where datname = current_database()) group by 1`)
 	if err != nil {
-		return 0, err
+		return nil, Fail("pg_stat_statements", err)
 	}
-	if err := do(); err != nil {
-		return 0, err
+	all := map[string]Use{}
+	var id string
+	var use Use
+	if _, err := pgx.ForEachRow(rows, []any{&id, &use.Calls, &use.Pages}, func() error {
+		all[id] = use
+		return nil
+	}); err != nil {
+		return nil, Fail("pg_stat_statements", err)
 	}
-	if err := pause(ctx, b.Handover); err != nil {
-		return 0, err
-	}
-	after, err := b.touched(ctx)
-	return after - before, err
+	return all, nil
 }
 
-func (b *Bench) touched(ctx context.Context) (pages float64, err error) {
-	if err = b.DB.QueryRow(ctx, `select (blks_hit + blks_read)::float8 from pg_stat_database where datname = current_database()`).Scan(&pages); err != nil {
-		return 0, Fail("the counters of the database", err)
+func gained(before, now map[string]Use, idle map[string]Plan) (pages float64) {
+	for id, use := range now {
+		if _, without := idle[id]; without {
+			continue
+		}
+		if was := before[id]; was.Calls <= use.Calls {
+			use.Pages -= was.Pages
+		}
+		pages += use.Pages
 	}
-	return pages, nil
+	return pages
 }

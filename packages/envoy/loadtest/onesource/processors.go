@@ -169,6 +169,7 @@ type hourLine struct {
 	OriginalHours int       `json:"original_hours"`
 	HeadHours     int       `json:"head_hours"`
 	FirstHour     Word      `json:"first_hour"`
+	Whole         bool      `json:"whole"`
 	PlanChanged   bool      `json:"plan_changed"`
 }
 
@@ -195,7 +196,7 @@ func hoursOf(logs [][]byte) (map[string]Hour, *hourLine, error) {
 	err := eachLine(logs, func(line hourLine) {
 		switch line.What {
 		case hourCounts:
-			hours[placeOf(line.Half, line.Build, line.Place)] = Hour{Build: string(line.Build), From: line.From, To: line.To, clone: line.Clone}
+			hours[placeOf(line.Half, line.Build, line.Place)] = Hour{Build: string(line.Build), From: line.From, To: line.To, clone: line.Clone, holes: !line.Whole}
 		case processorsLater:
 			needs = &line
 		}
@@ -246,7 +247,9 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 			if len(minutes.All) > 0 && (minutes.Clone == "" || minutes.Clone != hour.clone) {
 				return nil, Refuse("the minutes are those of another clone than the hours of the log")
 			}
-			log.gaps(half, Word(build), place, hour.use(minutes.All))
+			if !hour.holes {
+				log.gaps(half, Word(build), place, hour.use(minutes.All))
+			}
 			out = append(out, hour)
 		}
 		return out, nil

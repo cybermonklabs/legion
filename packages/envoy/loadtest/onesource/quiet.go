@@ -295,6 +295,7 @@ type Log struct {
 	mu  sync.Mutex
 	w   io.Writer
 	now func() time.Time
+	err error
 }
 
 // NewLog writes to w and reads the time from now.
@@ -314,7 +315,7 @@ func (l *Log) Say(what Word, fields ...Field) {
 	line.WriteString("}\n")
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	_, _ = io.WriteString(l.w, line.String())
+	l.write(line.String())
 }
 
 // Step writes the line by which the Job that makes the clones follows a half. That Job reads no
@@ -330,7 +331,22 @@ func (l *Log) Step(run Word, state State, took time.Duration, exit int) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	_, _ = io.WriteString(l.w, line+"\n")
+	l.write(line + "\n")
+}
+
+func (l *Log) write(line string) {
+	_, err := io.WriteString(l.w, line)
+	l.err = errors.Join(l.err, err)
+}
+
+// Whole gives err, or where a line of the log was not written that failure: nobody can read such a result.
+func (l *Log) Whole(err error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.err != nil {
+		return Fail("writing the log", l.err)
+	}
+	return err
 }
 
 func quoted(text string) string {

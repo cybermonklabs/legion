@@ -3,11 +3,13 @@ package onesource_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -274,6 +276,20 @@ func TestTheProcessorsAreNotJudgedWithoutALogThatComesToTheEndOfPartTwo(t *testi
 			args = append(args, "-clone-minutes", file)
 		}
 		return onesource.RunLists(t.Context(), flag.NewFlagSet("one-source-lists", flag.ContinueOnError), (*flag.FlagSet).Parse, onesource.Also{}, args, io.Discard)
+	}
+	broke := regexp.MustCompile(`("build":"graph","place":1,.*"whole":)true`).ReplaceAllString(whole, "${1}false")
+	if broke == whole {
+		t.Fatal("the log names no whole hour of the head")
+	}
+	if err := os.WriteFile(log, []byte(broke), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var unmet onesource.Unmet
+	if err := judge("second=" + half(0, end)); !errors.As(err, &unmet) || unmet.Status != onesource.NotJudged {
+		t.Errorf("an hour that broke off is judged by its processors: %v", err)
+	}
+	if err := os.WriteFile(log, []byte(whole), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if err := judge("second=" + half(0, middle)); err == nil {
 		t.Error("minutes that end within the hour are enough")

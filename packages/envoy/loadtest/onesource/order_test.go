@@ -33,6 +33,7 @@ type world struct {
 	dies    string
 	fails   string
 	silent  bool
+	smaller map[onesource.Build]*onesource.Met
 	rows    map[onesource.Build]int64
 	medians map[onesource.Build]float64
 	pages   map[onesource.Build]float64
@@ -129,7 +130,7 @@ func (w *world) Serve(context.Context) error { return w.act("serve", 0) }
 func (w *world) Faults(context.Context) (int64, error) { return w.faults, w.act("faults", 0) }
 
 func (w *world) Alone(_ context.Context, build onesource.Build) ([]onesource.Item, error) {
-	item := onesource.Item{Subject: onesource.ControlSubject, Item: "INFRA-1", Runs: 30, Rows: 100, Pages: 100, Median: 5, Request: 6, Limit: 300}
+	item := onesource.Item{Subject: onesource.ControlSubject, Item: "INFRA-1", Runs: 30, Rows: 100, Pages: 100, Median: 5, Request: 6, Limit: 300, Smaller: w.smaller[build]}
 	if rows, ok := w.rows[build]; ok {
 		item.Rows = rows
 	}
@@ -763,6 +764,9 @@ func TestTheControlOnASmallDatabaseIsJudgedByItsPages(t *testing.T) {
 
 func TestARunEndsWithTheStatusOfWhatDidNotPass(t *testing.T) {
 	t.Parallel()
+	small := func(build onesource.Build) map[onesource.Build]*onesource.Met {
+		return map[onesource.Build]*onesource.Met{build: {Rows: 5502, Largest: 9537}}
+	}
 	for name, c := range map[string]struct {
 		change  func(*world, *onesource.Options)
 		exit    int
@@ -786,6 +790,12 @@ func TestARunEndsWithTheStatusOfWhatDidNotPass(t *testing.T) {
 		"an item ran 29 times": {func(w *world, _ *onesource.Options) {
 			w.runs = map[onesource.Build]int{"original": 29, "graph": 29, "deletes": 29}
 		}, onesource.NotJudged, []string{"an item ran fewer than 30 times"}},
+		"a write met a small issue": {func(w *world, _ *onesource.Options) { w.smaller = small(onesource.Original) }, onesource.NotJudged, []string{"no write met an item as large as the largest"}},
+		"a write of the head met a small issue": {func(w *world, _ *onesource.Options) { w.smaller = small(onesource.Graph) },
+			onesource.NotJudged, []string{"no write met an item as large as the largest"}},
+		"a write met a small issue, where the copy has no second large one": {func(w *world, o *onesource.Options) {
+			w.smaller, o.SmallerPlaces = small(onesource.Graph), true
+		}, 0, nil},
 		"the later build ran it more often": {func(w *world, _ *onesource.Options) { w.runs = map[onesource.Build]int{"deletes": 31} },
 			onesource.NotJudged, []string{"part 3 compared not every item"}},
 		"a failure counts more than what nobody judged": {func(w *world, _ *onesource.Options) { w.pages[onesource.Deletes], w.blunt = 111, true },
@@ -809,6 +819,9 @@ func TestARunEndsWithTheStatusOfWhatDidNotPass(t *testing.T) {
 			}
 			if !strings.Contains(out, line) {
 				t.Errorf("the log lacks %q", line)
+			}
+			if named := strings.Contains(out, `"rows":5502,"largest_rows":9537`); named != (w.smaller != nil) {
+				t.Errorf("the log names both sizes: %v", named)
 			}
 			acts := len(w.acts)
 			again, err, _ := w.run(t, options)

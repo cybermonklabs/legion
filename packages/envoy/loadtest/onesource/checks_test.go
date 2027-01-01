@@ -3,6 +3,7 @@ package onesource_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"io"
 	"maps"
@@ -27,7 +28,9 @@ func TestACloneThatIsNoFairPlaceIsRefusedBeforeAServerStarts(t *testing.T) {
 	logs := map[string]string{}
 	for name := range onesource.SilentLogs {
 		var setting string
-		if err := conn.QueryRow(ctx, `select setting from pg_settings where name = $1`, name).Scan(&setting); err != nil {
+		if err := conn.QueryRow(ctx, `select setting from pg_settings where name = $1`, name).Scan(&setting); errors.Is(err, pgx.ErrNoRows) {
+			continue
+		} else if err != nil {
 			t.Fatal(err)
 		}
 		logs[name] = setting
@@ -54,6 +57,55 @@ func TestACloneThatIsNoFairPlaceIsRefusedBeforeAServerStarts(t *testing.T) {
 		}
 		if err == nil || !regexp.MustCompile(c.says).MatchString(err.Error()) {
 			t.Errorf("%s: %v; want %q", c.name, err, c.says)
+		}
+	}
+}
+
+func TestAMaskedCopyIsRefusedWhileItsLogCouldHoldARow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connected(t)
+	set := func(name, value string) {
+		if _, err := conn.Exec(ctx, `select set_config($1, $2, false)`, name, value); err != nil {
+			t.Skip("the test may not set the log of the database: ", err)
+		}
+	}
+	ready := func(logs map[string]string) string {
+		if err := (onesource.Expected{Bare: true, Logs: logs}).Ready(ctx, onesource.NewLog(io.Discard, time.Now), conn); err != nil {
+			return err.Error()
+		}
+		return ""
+	}
+	if _, err := conn.Exec(ctx, `load 'auto_explain'`); err != nil {
+		t.Skip("the test may not load a module: ", err)
+	}
+	for _, of := range []struct {
+		where string
+		logs  map[string]string
+		loud  map[string]string
+	}{
+		{"on Cloud SQL", onesource.SilentLogs, map[string]string{"log_min_messages": "info"}},
+		{"on a server of our own", onesource.SilentServer, map[string]string{"log_parameter_max_length": "-1", "log_parameter_max_length_on_error": "-1"}},
+	} {
+		for name, silent := range of.logs {
+			if name != "pgaudit.log" {
+				set(name, silent)
+			}
+		}
+		if said := ready(of.logs); said != "" {
+			t.Errorf("%s, a log that holds no row: %s", of.where, said)
+		}
+		maps.Copy(of.loud, map[string]string{
+			"log_error_verbosity": "default", "log_min_error_statement": "error",
+			"log_statement": "mod", "log_min_duration_statement": "1000", "log_min_duration_sample": "1000", "log_transaction_sample_rate": "0.1",
+			"debug_print_parse": "on", "debug_print_rewritten": "on", "debug_print_plan": "on", "auto_explain.log_min_duration": "0",
+		})
+		for name, loud := range of.loud {
+			set(name, loud)
+			if said := ready(of.logs); said != "the database's log has another "+name+" than the terms for masked data ask" {
+				t.Errorf("%s, with %s = %s: %q", of.where, name, loud, said)
+			}
+			set(name, of.logs[name])
 		}
 	}
 }
@@ -290,7 +342,9 @@ func TestTheCommandOfTheValuesRefusesInputsThatCannotRun(t *testing.T) {
 		}
 		return path
 	}
-	copied := []string{"-database-file", file("copy", "postgres://a-planted-word@127.0.0.1:1/nowhere")}
+	copied := []string{"-database-file", file("copy", "postgres://a-planted-word@127.0.0.1:1/nowhere?sslmode=disable")}
+	perhaps := []string{"-database-file", file("perhaps", "postgres://a-planted-word@127.0.0.1:1/nowhere?sslmode=prefer")}
+	hidden := []string{"-database-file", file("hidden", "postgres://a-planted-word@127.0.0.1:1/nowhere?sslmode=require")}
 	servers := []string{"-server", "older=/a", "-server", "head=/b"}
 	common := []string{"-dir", dir, "-environment-file", file("environment", "DISPATCH_AGENT_TOKEN=a-planted-word")}
 	for _, c := range []struct {
@@ -304,8 +358,11 @@ func TestTheCommandOfTheValuesRefusesInputsThatCannotRun(t *testing.T) {
 		{"no copy", slices.Concat(common, servers), "-database-file is required"},
 		{"no address in the file", slices.Concat(common, servers, []string{"-database-file", file("none", "a-planted-word")}), "holds no address"},
 		{"two short answers", slices.Concat(copied, common, servers, []string{"-short-answers", "2"}), "-short-answers is 0 or at least 3"},
-		{"a long wait on a masked copy", slices.Concat(copied, common, servers, []string{"-masked", "-longest", "2001ms"}), "-longest is at most 2s"},
+		{"a long wait on a masked copy", slices.Concat(hidden, common, servers, []string{"-masked", "-longest", "2001ms"}), "-longest is at most 2s"},
+		{"a masked copy that is read in the open", slices.Concat(copied, common, servers, []string{"-masked"}), "a masked copy is read over an encrypted connection alone"},
+		{"a masked copy that may be read in the open", slices.Concat(perhaps, common, servers, []string{"-masked"}), "a masked copy is read over an encrypted connection alone"},
 		{"a copy that does not answer", slices.Concat(copied, common, servers), "connecting to the"},
+		{"a masked copy that does not answer", slices.Concat(hidden, common, servers, []string{"-masked"}), "connecting to the"},
 	} {
 		fs := flag.NewFlagSet("values-kept", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
@@ -347,7 +404,9 @@ func TestTheListsCommandRefusesInputsThatCannotRun(t *testing.T) {
 		{"a cluster without a script", append(whole, "-cluster-file", file("cluster", `{"namespace": "a-planted-word"}`)), "-cluster-file lacks script"},
 		{"masked clones in the cluster whose size nobody checks", append(whole, "-masked", "-expect-shared-buffers", "9", "-expect-effective-cache-size", "9", "-expect-machine", "a-planted-word", "-cluster-file", file("sized", `{}`)), "masked clones need"},
 		{"masked clones of unknown size", append(whole, "-masked", "-expect-shared-buffers", "9", "-expect-machine", "a-planted-word", "-cluster-file", file("keyed", `{"machine_key": "tier"}`)), "masked clones need"},
-		{"masked clones of known size", append(whole, "-masked", "-expect-shared-buffers", "9", "-expect-effective-cache-size", "9", "-expect-machine", "a-planted-word", "-cluster-file", file("all", `{"machine_key": "tier"}`)), "-cluster-file lacks script"},
+		{"masked clones of known size", append(whole, "-masked", "-expect-shared-buffers", "9", "-expect-effective-cache-size", "9", "-expect-machine", "a-planted-word", "-cluster-file", file("all", `{"machine_key": "tier", "sslmode": "require"}`)), "-cluster-file lacks script"},
+		{"masked clones that are read in the open", append(whole, append(servers, "-masked", "-half", "1")...), "a masked copy is read over an encrypted connection alone"},
+		{"masked clones in the cluster that are read in the open", append(whole, "-masked", "-expect-shared-buffers", "9", "-expect-effective-cache-size", "9", "-expect-machine", "a-planted-word", "-cluster-file", file("open", `{"machine_key": "tier", "sslmode": "prefer"}`)), "a masked copy is read over an encrypted connection alone"},
 		{"too few runs of each item on masked clones", append(whole, "-masked", "-runs", "29"), "-runs is at least 30"},
 		{"a cluster with a word that nobody knows", append(whole, "-cluster-file", file("other", `{"a-planted-word": 1}`)), "the file of -cluster-file"},
 		{"an attendant without a token", []string{"-dir", dir, "-attend", dir, "-environment-file", environment}, "holds no token of the agents"},

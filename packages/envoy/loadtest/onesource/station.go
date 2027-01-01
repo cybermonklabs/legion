@@ -29,7 +29,6 @@ type Station struct {
 	Agent    string
 	Runs     int
 	Idle     time.Duration
-	Handover time.Duration
 	Deferred time.Duration
 	Now      func() time.Time
 	Family   func(method, path string) string
@@ -45,7 +44,7 @@ type Chosen struct {
 	Reader string
 	Times  Times
 	Asked  []Asked
-	Issues []string
+	Stock  Stock
 }
 
 const (
@@ -208,7 +207,7 @@ func (s *Station) open(ctx context.Context, build Build) (_ *opened, err error) 
 	if err != nil {
 		return nil, err
 	}
-	o := &opened{tap: tap, Bench: &Bench{Tap: tap, DB: db, Runs: s.Runs, Handover: s.Handover}}
+	o := &opened{tap: tap, Bench: &Bench{Tap: tap, DB: db, Runs: s.Runs}}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, o.close(ctx))
@@ -238,6 +237,12 @@ func (s *Station) open(ctx context.Context, build Build) (_ *opened, err error) 
 		if s.chosen, err = choose(ctx, db, o.Client, s.Now()); err != nil {
 			return nil, err
 		}
+		for _, one := range []struct {
+			what   Word
+			places Places
+		}{{"issues", s.chosen.Stock.Issues}, {"documents", s.chosen.Stock.Documents}} {
+			s.Log.Say("where the writes go", Name("to", one.what), Count("many", len(one.places.IDs)), Count("rows_of_the_first", one.places.Rows), Count("rows_of_the_largest", one.places.Largest))
+		}
 	}
 	o.Times = s.chosen.Times
 	if err := o.Listen(ctx, s.Idle); err != nil {
@@ -249,11 +254,7 @@ func (s *Station) open(ctx context.Context, build Build) (_ *opened, err error) 
 	if o.Direct, err = o.direct(ctx, s.chosen); err != nil {
 		return nil, err
 	}
-	taken := make([]string, 0, len(s.chosen.Asked))
-	for _, one := range s.chosen.Asked {
-		taken = append(taken, one.Target.ID)
-	}
-	o.shop, err = OpenShop(ctx, db, o.Client, s.chosen.Reader, taken)
+	o.shop, err = OpenShop(ctx, db, o.Client, s.chosen.Reader, s.chosen.Stock)
 	return o, err
 }
 
@@ -265,7 +266,7 @@ func choose(ctx context.Context, db *pgx.Conn, client *Client, now time.Time) (*
 	if len(readers) == 0 {
 		return nil, Refuse("nobody on this copy has signed in and written a comment")
 	}
-	chosen := &Chosen{Reader: readers[0]}
+	chosen, taken := &Chosen{Reader: readers[0]}, []string{}
 	if chosen.Times, err = ReadTimes(ctx, db, now); err != nil {
 		return nil, err
 	}
@@ -279,9 +280,11 @@ func choose(ctx context.Context, db *pgx.Conn, client *Client, now time.Time) (*
 		}
 		for _, target := range targets {
 			chosen.Asked = append(chosen.Asked, Asked{list, target})
+			taken = append(taken, target.ID)
 		}
 	}
-	return chosen, nil
+	chosen.Stock, err = Stocked(ctx, db, taken)
+	return chosen, err
 }
 
 func (o *opened) direct(ctx context.Context, chosen *Chosen) (*Direct, error) {
@@ -359,6 +362,15 @@ func (s *Station) Alone(ctx context.Context, build Build) (items []Item, err err
 		if err != nil {
 			return nil, err
 		}
+		for i, write := range writes {
+			switch {
+			case place > 0 || write.Once:
+			case write.Name == writeOnDocument:
+				written[i].Smaller = s.chosen.Stock.Documents.smaller()
+			default:
+				written[i].Smaller = s.chosen.Stock.Issues.smaller()
+			}
+		}
 		items = append(items, written...)
 	}
 	o.shop.Issues = all
@@ -410,46 +422,101 @@ func overRuns(sent []Sent, often int) []Sent {
 	return out
 }
 
-func (s *Station) innerSent(ctx context.Context, build Build, o *opened) (map[Word][]Sent, error) {
-	var err error
+// Newer is the statement by which a server asks, while it writes a short answer, whether the person
+// has asked for a newer one. It gives an empty value as long as the answer goes on, and no row once the
+// server has removed it.
+type Newer struct {
+	sent Sent
+	run  string
+}
+
+// NewerIn finds the statement among those that a server sent again and again for this run.
+func NewerIn(sent []Sent, run string) (Newer, error) {
+	sent = slices.DeleteFunc(slices.Clone(sent), func(one Sent) bool { return !one.names(run) })
+	if len(sent) != 1 {
+		return Newer{}, Refuse("the server asks in another way for a newer short answer than the program knows")
+	}
+	return Newer{sent[0], run}, nil
+}
+
+func (n Newer) of(run string) Sent { return n.sent.instead(n.run, run) }
+
+// Ask asks for this run and times it. A run that has ended meanwhile shows nothing.
+func (n Newer) Ask(ctx context.Context, direct *Direct, run string) (time.Duration, error) {
+	value, rows, took, err := direct.First(ctx, n.of(run))
+	switch {
+	case err != nil:
+		return took, err
+	case rows != 1:
+		return took, Refuse("the short answer that a server asks for is gone")
+	case value != "":
+		return took, ErrLeftOut
+	}
+	return took, nil
+}
+
+func (s *Station) innerSent(ctx context.Context, build Build, o *opened) (newer Newer, passes []Sent, err error) {
+	var run string
 	running := o.Tap.During(func() {
-		if _, err = o.Client.Do(ctx, post(o.shop.someone(), "/api/v2/going-requests", map[string]string{"words": plainWords})); err == nil {
+		if run, _, err = o.shop.going(ctx); err == nil {
 			err = pause(ctx, runWatched)
 		}
 	})
+	if err == nil {
+		newer, err = NewerIn(overRuns(running, oftenInARun), run)
+	}
 	if err != nil {
-		return nil, Fail(newerAnswer, err)
+		return newer, nil, Fail(newerAnswer, err)
 	}
 	worker, err := s.Serve(ctx, build, "worker", o.tap.DSN())
 	if err != nil {
-		return nil, err
+		return newer, nil, err
 	}
 	passing := o.Tap.During(func() { err = pause(ctx, workerWatched) })
 	if err := errors.Join(err, worker.Stop()); err != nil {
-		return nil, err
+		return newer, nil, err
 	}
-	found := map[Word][]Sent{newerAnswer: overRuns(running, oftenInARun), overduePass: overRuns(passing, 1)}
-	for _, name := range []Word{newerAnswer, overduePass} {
-		if len(found[name]) == 0 {
-			return nil, Refuse("the server did not send " + name)
-		}
+	if passes = overRuns(passing, 1); len(passes) == 0 {
+		return newer, nil, Refuse("the server did not send " + overduePass)
 	}
-	return found, nil
+	return newer, passes, nil
 }
 
 func (s *Station) inner(ctx context.Context, build Build, o *opened) ([]Item, error) {
-	found, err := s.innerSent(ctx, build, o)
+	newer, passes, err := s.innerSent(ctx, build, o)
 	if err != nil {
 		return nil, err
 	}
 	var items []Item
-	for _, name := range []Word{newerAnswer, overduePass} {
+	replay := func(name Word, sent []Sent) error {
 		item := Item{Subject: string(name), Item: "all", Largest: true, Runs: o.Runs, Limit: readLimits.P95}
-		if err := o.Replay(ctx, &item, found[name]); err != nil {
-			return nil, err
+		if err := o.Replay(ctx, &item, sent); err != nil {
+			return err
 		}
 		item.Request = item.Median
 		items = append(items, item)
+		return nil
 	}
-	return items, nil
+	if err := o.whileItGoes(ctx, newer, func(run string) error { items = nil; return replay(newerAnswer, []Sent{newer.of(run)}) }); err != nil {
+		return nil, err
+	}
+	return items, replay(overduePass, passes)
+}
+
+const goingTries = 5
+
+func (o *opened) whileItGoes(ctx context.Context, newer Newer, do func(run string) error) error {
+	for range goingTries {
+		run, _, err := o.shop.going(ctx)
+		if err != nil {
+			return err
+		}
+		if err := do(run); err != nil {
+			return err
+		}
+		if _, err = newer.Ask(ctx, o.Direct, run); !errors.Is(err, ErrLeftOut) {
+			return err
+		}
+	}
+	return Refuse("no short answer went on for as long as the program measured " + newerAnswer)
 }

@@ -56,11 +56,6 @@ func (in *keptInputs) flags(fs *flag.FlagSet) {
 
 const longestWait = 2 * time.Second
 
-// SilentServer are the settings of the log of a masked copy on a PostgreSQL of our own.
-var SilentServer = map[string]string{
-	"log_error_verbosity": "terse", "log_min_error_statement": "panic", "log_parameter_max_length": "0", "log_parameter_max_length_on_error": "0",
-}
-
 func (in *keptInputs) keep(log *Log, names map[string]bool) (*Keep, error) {
 	if in.dir == "" {
 		return nil, Refuse("-dir is required")
@@ -96,6 +91,9 @@ func (in *keptInputs) keep(log *Log, names map[string]bool) (*Keep, error) {
 		if keep.Longest > longestWait {
 			return nil, Refuse("-longest is at most 2s with -masked")
 		}
+		if err := encrypted(station.Database); err != nil {
+			return nil, err
+		}
 		keep.Expected.Logs = SilentServer
 	}
 	if in.reader != "" {
@@ -107,13 +105,14 @@ func (in *keptInputs) keep(log *Log, names map[string]bool) (*Keep, error) {
 }
 
 // RunKept is loadgen values-kept. names are the keys that it may print.
-func RunKept(ctx context.Context, fs *flag.FlagSet, parse func(*flag.FlagSet, []string) error, names map[string]bool, args []string, out io.Writer) error {
+func RunKept(ctx context.Context, fs *flag.FlagSet, parse func(*flag.FlagSet, []string) error, names map[string]bool, args []string, out io.Writer) (err error) {
+	log := NewLog(out, time.Now)
+	defer func() { err = log.Whole(err) }()
 	var in keptInputs
 	in.flags(fs)
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	log := NewLog(out, time.Now)
 	if in.server != "" {
 		stopping, err := in.stopping(log)
 		if err != nil {

@@ -170,6 +170,26 @@ func TestPartThreeNamesAnItemThatIsClearlyDearer(t *testing.T) {
 	}
 }
 
+func TestAnItemIsComparedOnlyWhereBothBuildsDidTheSame(t *testing.T) {
+	t.Parallel()
+	same := onesource.Item{Subject: "a list", Item: "#1", Runs: 30, Rows: 7, Pages: 100, Median: 5, Planned: 1}
+	for want, change := range map[string]func(*onesource.Item){
+		"": func(*onesource.Item) {},
+		"the two builds return another number of rows for it":                                    func(i *onesource.Item) { i.Rows = 8 },
+		"the two builds ran it another number of times":                                          func(i *onesource.Item) { i.Runs = 29 },
+		"one of the two builds writes where the other one reads, and nobody measured that write": func(i *onesource.Item) { i.Planned = 0 },
+	} {
+		later := same
+		change(&later)
+		for _, pair := range [][2]onesource.Item{{same, later}, {later, same}} {
+			losses, left, compared := onesource.Compare(pair[:1], pair[1:])
+			if want == "" && (compared != 1 || len(left) != 0) || want != "" && (compared != 0 || len(left) != 1 || string(left[0].Why) != want) || len(losses) != 0 {
+				t.Errorf("%+v against %+v: %d compared, left out %+v, losses %+v; want %q", pair[0], pair[1], compared, left, losses, want)
+			}
+		}
+	}
+}
+
 func TestAListHasClearlyFewerRowsOverATenthFewerOnTheSameItems(t *testing.T) {
 	t.Parallel()
 	item := func(subject, id string, rows int64) onesource.Item {

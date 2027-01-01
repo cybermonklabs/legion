@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -145,10 +146,11 @@ type Result struct {
 	Narrow          []Number        `json:"narrow,omitempty"`
 	Middle          []Loss          `json:"middle,omitempty"`
 
-	Runs        int      `json:"runs"`
-	ControlGone []string `json:"control_gone_indexes,omitempty"`
-	Exit        int      `json:"exit"`
-	NotPassed   []string `json:"not_passed,omitempty"`
+	Runs        int            `json:"runs"`
+	Smaller     map[string]Met `json:"smaller,omitempty"`
+	ControlGone []string       `json:"control_gone_indexes,omitempty"`
+	Exit        int            `json:"exit"`
+	NotPassed   []string       `json:"not_passed,omitempty"`
 
 	Middles  map[Word]map[string]float64 `json:"middles_ms,omitempty"`
 	Shares   map[Word]map[string]float64 `json:"pass_shares,omitempty"`
@@ -170,8 +172,9 @@ type Options struct {
 	MinutesWithin time.Duration
 	Pause         func(ctx context.Context, long time.Duration) error
 
-	Head         Build
-	JudgeByPages bool
+	Head          Build
+	JudgeByPages  bool
+	SmallerPlaces bool
 }
 
 const (
@@ -231,7 +234,7 @@ const (
 // Error gives the first reason.
 func (u Unmet) Error() string { return string(u.why) }
 
-func (r *Result) judge(skipped bool) {
+func (r *Result) judge(options Options) {
 	add := func(status int, why Word) {
 		if r.NotPassed = append(r.NotPassed, string(why)); r.Exit != PartFailed {
 			r.Exit = status
@@ -256,7 +259,7 @@ func (r *Result) judge(skipped bool) {
 		} else {
 			add(NotJudged, "part 3 compared not every item")
 		}
-	case r.PartThree != partMeasured && !skipped:
+	case r.PartThree != partMeasured && !options.SkipDeletion:
 		add(NotJudged, "part 3 did not run")
 	}
 	if !r.ControlPassed {
@@ -264,6 +267,9 @@ func (r *Result) judge(skipped bool) {
 	}
 	if r.Runs < runsLeast {
 		add(NotJudged, "an item ran fewer than 30 times")
+	}
+	if len(r.Smaller) > 0 && !options.SmallerPlaces {
+		add(NotJudged, "no write met an item as large as the largest")
 	}
 }
 
@@ -510,7 +516,8 @@ func (r *run) secondMeasures(ctx context.Context, half *SecondHalf) error {
 	if first.counts() {
 		firstItems = first.Items
 	}
-	result.Fewer, result.Runs = Fewer(firstItems, atOneAge), fewestRuns(atOneAge)
+	result.Fewer, result.Runs = Fewer(firstItems, atOneAge), math.MaxInt
+	result.holds(atOneAge)
 
 	var originalFirst Hour
 	var original []Hour
@@ -666,7 +673,7 @@ func (r *run) secondMeasures(ctx context.Context, half *SecondHalf) error {
 		if ofHead, err = r.alone(ctx, head, "the head under test"); err != nil {
 			return err
 		}
-		result.Runs = min(result.Runs, fewestRuns(ofHead))
+		result.holds(ofHead)
 		of := func(items []Item) (out []Item) {
 			for _, item := range items {
 				if slices.Contains(result.Fewer, item.Subject) {
@@ -699,19 +706,32 @@ func (r *run) secondMeasures(ctx context.Context, half *SecondHalf) error {
 		return err
 	}
 	result.Hours, result.StepHours = r.used(), r.steps
-	result.judge(r.options.SkipDeletion)
+	result.judge(r.options)
 	r.sayEnd(result)
 	return nil
 }
 
-func fewestRuns(items []Item) int {
+func (r *Result) holds(items []Item) {
 	if len(items) == 0 {
-		return 0
+		r.Runs = 0
 	}
-	return slices.MinFunc(items, func(a, b Item) int { return a.Runs - b.Runs }).Runs
+	for _, item := range items {
+		r.Runs = min(r.Runs, item.Runs)
+		if item.Smaller == nil {
+			continue
+		}
+		if r.Smaller == nil {
+			r.Smaller = map[string]Met{}
+		}
+		r.Smaller[item.Subject] = *item.Smaller
+	}
 }
 
 func (r *run) sayEnd(result *Result) {
+	for _, subject := range slices.Sorted(maps.Keys(result.Smaller)) {
+		met := result.Smaller[subject]
+		r.log.Say("a write met a smaller place than the largest", Name("subject", Word(subject)), Count("rows", float64(met.Rows)), Count("largest_rows", float64(met.Largest)))
+	}
 	r.log.Say("the second half is measured", Yes("part_two_passed", result.PartTwoPassed), Name("part_three", Word(result.PartThree)),
 		Yes("part_three_passed", result.PartThreePassed), Name("control", Word(result.Control)), Yes("control_passed", result.ControlPassed), Count("hours", result.Hours),
 		Count("runs", result.Runs), Count("exit", result.Exit), Name("not_passed", Word(strings.Join(result.NotPassed, "; "))), Name("processors", "not judged by this call"))
@@ -793,7 +813,7 @@ func (r *run) partThree(ctx context.Context, head Build, hours []Hour, before []
 	var compared int
 	result.Losses, result.LeftOut, compared = Compare(before, after)
 	result.PartThree, *reference = partMeasured, after
-	result.Runs = min(result.Runs, fewestRuns(after))
+	result.holds(after)
 	result.PartThreePassed = compared > 0 && len(result.Losses) == 0 && len(result.LeftOut) == 0 && len(result.GoneInPlans) == 0
 	r.log.Say("part 3 counts only where part 2 passed, by the processors too", Yes("part_two_passed", result.PartTwoPassed), Count("compared", compared), Count("losses", len(result.Losses)),
 		Count("left_out", len(result.LeftOut)), Yes("pass", result.PartThreePassed))
@@ -901,7 +921,7 @@ func (r *run) alone(ctx context.Context, build Build, what Word) ([]Item, error)
 		return nil, Fail("each list and each write alone, "+what, err)
 	}
 	for _, item := range items {
-		r.log.Say("alone", Name("build", Word(build)), Name("subject", Word(item.Subject)), Placed("item", item.Item), Yes("largest", item.Largest), Count("runs", item.Runs),
+		r.log.Say("alone", Name("build", Word(build)), Name("subject", Word(item.Subject)), Placed("item", item.Item), Yes("largest", item.Largest), Yes("smaller", item.Smaller != nil), Count("runs", item.Runs), Count("writes_only_planned", item.Planned),
 			Count("rows", item.Rows), Count("pages", item.Pages), Count("median_ms", item.Median), Count("request_ms", item.Request))
 	}
 	return items, nil

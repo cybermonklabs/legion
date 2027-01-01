@@ -24,7 +24,7 @@ type known struct {
 	statements map[string][]string
 	fixed      []Sent
 	like       Sent
-	newer      []Sent
+	newer      Newer
 	asked      []Asked
 	families   map[string]string
 }
@@ -81,18 +81,18 @@ func (s *Station) learn(ctx context.Context, build Build) (_ *known, err error) 
 		note(write.Name, sent, byID(explained))
 		belongs(write.Name, calls[0])
 	}
-	inner, err := s.innerSent(ctx, build, o)
+	newer, passes, err := s.innerSent(ctx, build, o)
 	if err != nil {
 		return nil, err
 	}
-	for name, sent := range inner {
+	for name, sent := range map[Word][]Sent{newerAnswer: {newer.sent}, overduePass: passes} {
 		explained, err := o.Tap.Explain(ctx, sent)
 		if err != nil {
 			return nil, Fail(name, err)
 		}
 		note(name, sent, byID(explained))
 	}
-	k.newer = inner[newerAnswer]
+	k.newer = newer
 	if _, err := o.shop.Clean(ctx); err != nil {
 		s.Log.Say("some of what the writes made is left", Failure("why", err))
 	}
@@ -130,16 +130,28 @@ func pattern(items int) []int {
 
 type lending chan *Direct
 
-func (l lending) ask(ctx context.Context, sent Sent) (time.Duration, error) {
+func (l lending) ask(ctx context.Context, do func(*Direct) error) (time.Duration, error) {
 	began := time.Now()
 	select {
 	case direct := <-l:
 		defer func() { l <- direct }()
-		_, _, err := direct.Ask(ctx, sent)
+		err := do(direct)
 		return time.Since(began), err
 	case <-ctx.Done():
 		return time.Since(began), Fail("a statement", ctx.Err())
 	}
+}
+
+func (n Newer) pace(shop *Shop, direct lending, every time.Duration) Pace {
+	return Pace{Name: newerAnswer, Limits: readLimits, Every: every, Ready: func(context.Context) (Timed, error) {
+		return func(ctx context.Context) (time.Duration, error) {
+			run, _, err := shop.going(ctx)
+			if err != nil {
+				return 0, err
+			}
+			return direct.ask(ctx, func(d *Direct) error { _, err := n.Ask(ctx, d, run); return err })
+		}, nil
+	}}
 }
 
 const lent = 4
@@ -165,11 +177,7 @@ func (s *Station) Hour(ctx context.Context, build Build, name, base string, load
 	}
 	defer func() { _ = db.Close(context.WithoutCancel(ctx)) }()
 	client := NewClient(base, s.Agent, s.people())
-	taken := make([]string, 0, len(k.asked))
-	for _, one := range k.asked {
-		taken = append(taken, one.Target.ID)
-	}
-	shop, err := OpenShop(ctx, db, client, s.chosen.Reader, taken)
+	shop, err := OpenShop(ctx, db, client, s.chosen.Reader, s.chosen.Stock)
 	if err != nil {
 		return Hour{}, err
 	}
@@ -261,7 +269,9 @@ func (s *Station) paces(k *known, client *Client, shop *Shop, direct lending, st
 		}
 	}
 	statement := func(sent Sent) Timed {
-		return func(ctx context.Context) (time.Duration, error) { return direct.ask(ctx, sent) }
+		return func(ctx context.Context) (time.Duration, error) {
+			return direct.ask(ctx, func(d *Direct) error { _, _, err := d.Ask(ctx, sent); return err })
+		}
 	}
 	for _, list := range Lists(s.chosen.Reader) {
 		var items []Asked
@@ -283,12 +293,7 @@ func (s *Station) paces(k *known, client *Client, shop *Shop, direct lending, st
 			return request(one.List.Request(one.Target, s.chosen.Times)), nil
 		}})
 	}
-	turn := 0
-	paces = append(paces, Pace{Name: newerAnswer, Limits: readLimits, Every: pacing.List, Ready: func(context.Context) (Timed, error) {
-		sent := k.newer[turn%len(k.newer)]
-		turn++
-		return statement(sent), nil
-	}})
+	paces = append(paces, k.newer.pace(shop, direct, pacing.Write))
 	for _, write := range Writes() {
 		paces = append(paces, Pace{Name: write.Name, Limits: writeLimits, Every: pacing.Write, Ready: func(ctx context.Context) (Timed, error) {
 			calls, err := write.Make(ctx, shop, 1)

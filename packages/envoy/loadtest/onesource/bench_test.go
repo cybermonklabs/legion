@@ -3,6 +3,7 @@ package onesource_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,6 +24,8 @@ type keeper struct {
 	kept   map[string][]int
 	starts int
 	stale  int
+	posts  int
+	bursts int
 }
 
 func (k *keeper) start(ctx context.Context) error {
@@ -84,10 +87,13 @@ func (k *keeper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if r.Method == http.MethodPost {
-		_, err := k.conn.Exec(r.Context(), `insert into `+strings.TrimPrefix(r.URL.Path, "/")+` values (1)`)
-		if err == nil {
-			_, err = k.conn.Exec(r.Context(), `select pg_stat_force_next_flush()`)
+		if k.posts++; k.posts == k.bursts {
+			if _, err := k.conn.Exec(r.Context(), `select count(filler) from notes`); err != nil {
+				fail(err)
+				return
+			}
 		}
+		_, err := k.conn.Exec(r.Context(), `insert into `+strings.TrimPrefix(r.URL.Path, "/")+` values (1)`)
 		fail(err)
 		return
 	}
@@ -141,7 +147,7 @@ func opened(t *testing.T, stale int) (*onesource.Bench, *keeper) {
 		tap.Close()
 		_ = owner.Close(ctx)
 	})
-	return &onesource.Bench{Client: onesource.NewClient(address.URL, "", &signin.People{}), Tap: tap, DB: owner, Runs: 3, Restart: server.start, Handover: 50 * time.Millisecond}, server
+	return &onesource.Bench{Client: onesource.NewClient(address.URL, "", &signin.People{}), Tap: tap, DB: owner, Runs: 3, Restart: server.start}, server
 }
 
 func notes(kept string) onesource.Asked {
@@ -283,7 +289,18 @@ func TestAListThatIsNoRouteIsReadAsTheServerReads(t *testing.T) {
 func TestAWriteCountsThePagesThatATriggerReadsAtItsEnd(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	bench, _ := opened(t, 0)
+	bench, server := opened(t, 0)
+	if err := onesource.Named(ctx, bench.DB); err != nil {
+		t.Skip("PostgreSQL counts no statements here: ", err)
+	}
+	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
+	mustExec(t, bench.DB, `drop index notes_pkey cascade`)
+	server.bursts = 5
+	ticked := make(chan error, 1)
+	time.AfterFunc(50*time.Millisecond, func() { ticked <- server.tick(ctx) })
+	if err := errors.Join(bench.Listen(ctx, 300*time.Millisecond), <-ticked); err != nil {
+		t.Fatal(err)
+	}
 	var pages float64
 	if err := bench.DB.QueryRow(ctx, `select (pg_relation_size('notes') / current_setting('block_size')::int)::float8`).Scan(&pages); err != nil {
 		t.Fatal(err)
@@ -301,7 +318,7 @@ func TestAWriteCountsThePagesThatATriggerReadsAtItsEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 2 || items[0].Pages > pages/4 || items[1].Pages < pages || items[1].Pages > pages*3/2 {
+	if len(items) != 2 || items[0].Pages > pages/10 || items[1].Pages < pages || items[1].Pages > pages*3/2 {
 		t.Errorf("%v pages for a plain row and %v for one whose trigger reads the %v pages of the notes", items[0].Pages, items[1].Pages, pages)
 	}
 	for _, item := range items {

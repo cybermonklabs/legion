@@ -426,11 +426,19 @@ func Median(values []float64) float64 {
 	return (sorted[middle-1] + sorted[middle]) / 2
 }
 
+// Met is the size of the place that a write met, where it is clearly smaller than the largest one, and the
+// size of that one: the comments and questions of an issue or a document.
+type Met struct {
+	Rows    int64 `json:"rows"`
+	Largest int64 `json:"largest"`
+}
+
 // Item is one list or write alone, for one of its items.
 type Item struct {
 	Subject string          `json:"subject"`
 	Item    string          `json:"item"`
 	Largest bool            `json:"largest,omitempty"`
+	Smaller *Met            `json:"smaller,omitempty"`
 	Runs    int             `json:"runs"`
 	Rows    int64           `json:"rows"`
 	Pages   float64         `json:"pages"`
@@ -458,6 +466,7 @@ const (
 	missing   Word = "one of the two builds has no result for it"
 	otherRows Word = "the two builds return another number of rows for it"
 	otherRuns Word = "the two builds ran it another number of times"
+	otherPlan Word = "one of the two builds writes where the other one reads, and nobody measured that write"
 )
 
 // Compare gives each item that reads over a tenth and over ten pages more with the later build, or
@@ -492,12 +501,19 @@ func compare(before, after []Item, pages bool) (losses, left []Loss, compared in
 	for _, b := range before {
 		a := later[key{b.Subject, b.Item}]
 		loss := Loss{Subject: b.Subject, Item: b.Item, Before: b.Pages, After: a.Pages, MedianBefore: b.Median, MedianAfter: a.Median}
-		if a.Runs > 0 && b.Runs > 0 && (a.Rows != b.Rows || a.Runs != b.Runs) {
-			if loss.Why = otherRows; a.Rows == b.Rows {
+		if a.Runs > 0 && b.Runs > 0 {
+			switch {
+			case a.Rows != b.Rows:
+				loss.Why = otherRows
+			case a.Runs != b.Runs:
 				loss.Why = otherRuns
+			case a.Planned != b.Planned:
+				loss.Why = otherPlan
 			}
-			left = append(left, loss)
-			continue
+			if loss.Why != "" {
+				left = append(left, loss)
+				continue
+			}
 		}
 		compared++
 		switch {

@@ -2,6 +2,7 @@ package onesource
 
 import (
 	"context"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Expected is what a clone has to show before its first server starts.
@@ -20,8 +22,29 @@ type Expected struct {
 	Bare                     bool
 }
 
-// SilentLogs are the settings of a masked copy on Cloud SQL.
-var SilentLogs = map[string]string{"log_min_messages": "log", "log_min_error_statement": "panic", "log_error_verbosity": "terse"}
+// SilentLogs are the settings of the log of a masked copy on Cloud SQL.
+var SilentLogs = silent(map[string]string{"log_min_messages": "log"})
+
+// SilentServer are the settings of the log of a masked copy on a PostgreSQL of our own.
+var SilentServer = silent(map[string]string{"log_parameter_max_length": "0", "log_parameter_max_length_on_error": "0"})
+
+func silent(more map[string]string) map[string]string {
+	all := map[string]string{
+		"log_error_verbosity": "terse", "log_min_error_statement": "panic",
+		"log_statement": "none", "log_min_duration_statement": "-1", "log_min_duration_sample": "-1", "log_transaction_sample_rate": "0",
+		"debug_print_parse": "off", "debug_print_rewritten": "off", "debug_print_plan": "off",
+		"auto_explain.log_min_duration": "-1", "pgaudit.log": "none",
+	}
+	maps.Copy(all, more)
+	return all
+}
+
+func encrypted(config *pgx.ConnConfig) error {
+	if config.TLSConfig == nil || slices.ContainsFunc(config.Fallbacks, func(f *pgconn.FallbackConfig) bool { return f.TLSConfig == nil }) {
+		return Refuse("a masked copy is read over an encrypted connection alone: sslmode is require, verify-ca or verify-full")
+	}
+	return nil
+}
 
 const (
 	sizeAtLeast   = 0.9
@@ -45,7 +68,8 @@ func (e Expected) Ready(ctx context.Context, log *Log, db *pgx.Conn) error {
 		return Fail("the settings of the clone", err)
 	}
 	for name, want := range e.Logs {
-		if settings[name] != want {
+		have, there := settings[name]
+		if ofAModule := strings.Contains(name, "."); have != want && (there || !ofAModule) {
 			return Refuse("the database's log has another " + Word(name) + " than the terms for masked data ask")
 		}
 	}

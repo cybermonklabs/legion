@@ -11,10 +11,20 @@ umask 077
 NATS=$LEGION_TEST_NATS_URL
 mkdir -p "$B" "$L" "$OUT"
 root=$(git rev-parse --show-toplevel)
-dsn() { python3 -c 'import os,sys
-from urllib.parse import urlsplit,urlunsplit
-print(urlunsplit(urlsplit(os.environ["LEGION_TEST_PG_DSN"])._replace(path="/"+sys.argv[1])))' "$1"; }
-sql() { PGOPTIONS='-c statement_timeout=0' psql -X -q -v ON_ERROR_STOP=1 "$@"; }
+python3 -I - "$W" <<'END'
+import os, sys
+from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
+
+at = urlsplit(os.environ["LEGION_TEST_PG_DSN"])
+login = {"host": at.hostname, "port": at.port, "user": unquote(at.username or ""), "password": unquote(at.password or ""), **dict(parse_qsl(at.query))}
+with open(f"{sys.argv[1]}/services.conf", "w") as out:
+    for service, database in {"server": at.path[1:], "first": "first_half", "second": "second_half"}.items():
+        print(f"[{service}]", f"dbname={database}", *(f"{k}={v}" for k, v in login.items() if v), sep="\n", file=out)
+for clone in ("first", "second"):
+    with open(f"{sys.argv[1]}/{clone}", "w") as out:
+        print(urlunsplit(at._replace(path=f"/{clone}_half")), file=out)
+END
+sql() { PGSERVICEFILE="$W/services.conf" PGOPTIONS='-c statement_timeout=0' psql -X -q -v ON_ERROR_STOP=1 -d "service=$1" "${@:2}"; }
 # shellcheck source=packages/envoy/loadtest/onesource/services.sh
 source "$root/packages/envoy/loadtest/onesource/services.sh"
 
@@ -48,25 +58,23 @@ while read -r sum name; do
   rm "$W/part"
 done <"$W/SHA256SUMS" | tar -C "$W" -xf -
 step "restore"
-sql -c "create database first_half" "$LEGION_TEST_PG_DSN"
-sql -f "$W/before-restore.sql" "$(dsn first_half)"
+sql server -c "create database first_half"
+sql first -f "$W/before-restore.sql"
 pg_restore -l "$W/dump" | grep -v 'COMMENT - EXTENSION' >"$W/list"
-pg_restore -j "$JOBS" --exit-on-error --no-owner -L "$W/list" -d "$(dsn first_half)" "$W/dump"
+PGSERVICEFILE="$W/services.conf" pg_restore -j "$JOBS" --exit-on-error --no-owner -L "$W/list" -d service=first "$W/dump"
 rm -rf "$W/dump"
-sql -f "$W/after-restore.sql" "$(dsn first_half)"
-sql -c "delete from going_requests" -c "create extension if not exists pg_stat_statements" "$(dsn first_half)"
-dsn first_half >"$W/first"
-dsn second_half >"$W/second"
+sql first -f "$W/after-restore.sql"
+sql first -c "delete from going_requests" -c "create extension if not exists pg_stat_statements"
 if [ -n "${MIX:-}" ]; then
   step "the record and the credentials of the load"
   cp "$root/packages/envoy/loadtest/testdata/mix/$MIX" "$W/mix.json"
   "$B/loadgen" seeded-copy -pg-file "$W/first" -out "$W/copy" -credentials "$W/credentials"
 fi
-sql -c "vacuum (analyze)" "$(dsn first_half)"
+sql first -c "vacuum (analyze)"
 if [ "$PROGRAM" = one-source-lists ]; then
-  sql -c "create database second_half template first_half" "$LEGION_TEST_PG_DSN"
-  settings=$(sql -At -c "select format('alter database second_half set %I = %L;', split_part(s, '=', 1), substr(s, strpos(s, '=') + 1)) from pg_db_role_setting r, unnest(r.setconfig) s, pg_database d where r.setrole = 0 and d.oid = r.setdatabase and d.datname = 'first_half'" "$LEGION_TEST_PG_DSN")
-  sql -c "$settings" "$LEGION_TEST_PG_DSN"
+  sql server -c "create database second_half template first_half"
+  settings=$(sql server -At -c "select format('alter database second_half set %I = %L;', split_part(s, '=', 1), substr(s, strpos(s, '=') + 1)) from pg_db_role_setting r, unnest(r.setconfig) s, pg_database d where r.setrole = 0 and d.oid = r.setdatabase and d.datname = 'first_half'")
+  sql server -c "$settings"
 fi
 
 step "services"

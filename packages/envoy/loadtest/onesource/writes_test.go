@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/loadtest/onesource"
 	"github.com/sjawhar/envoy/loadtest/signin"
@@ -25,6 +27,8 @@ type board struct {
 	word     string
 	refuses  string
 	touched  []string
+	opened   []string
+	going    func(id string)
 }
 
 func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -33,6 +37,8 @@ func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Actor struct{ ID string }
 		Ops   []struct{ Find, With string }
+
+		Status string
 	}
 	if r.ContentLength > 0 {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -51,6 +57,9 @@ func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case b.refuses != "" && strings.HasSuffix(r.Method+" "+r.URL.Path, b.refuses):
 		answer(http.StatusInternalServerError, "")
+	case kind == "issues" && r.Method == http.MethodPatch && body.Status == "todo":
+		b.opened = append(b.opened, id)
+		answer(http.StatusOK, id)
 	case kind == "issues" && last == "comments", kind == "artifacts" && last == "comments":
 		id := made()
 		b.comments[id], b.touched = who, append(b.touched, parts[3])
@@ -60,7 +69,11 @@ func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.open[id], b.touched = true, append(b.touched, parts[3])
 		answer(http.StatusCreated, id)
 	case last == "going-requests":
-		answer(http.StatusCreated, made())
+		id := made()
+		if b.going != nil {
+			b.going(id)
+		}
+		answer(http.StatusCreated, id)
 	case last == "going-runs":
 		id := made()
 		b.runs[id] = who
@@ -131,6 +144,157 @@ func TestTheWritesAnswerAndLeaveNothingBehind(t *testing.T) {
 	for _, place := range b.touched {
 		if !slices.Contains([]string{"ONE-1", "ONE-2", "a-document"}, place) {
 			t.Errorf("a write went to %s, which is none of the shop's", place)
+		}
+	}
+}
+
+func placed(t *testing.T) *pgx.Conn {
+	t.Helper()
+	conn := connected(t)
+	mustExec(t, conn, `alter table public.comments rename to gone_1; alter table public.asks rename to gone_2; alter table public.issues rename to gone_3; alter table public.artifacts rename to gone_4; alter table public.projects rename to gone_5;
+		create table public.projects (key text, visibility text); create table public.issues (key text, project_key text, status text);
+		create table public.comments (issue_key text, artifact_id uuid); create table public.asks (issue_key text, artifact_id uuid);
+		create table public.artifacts (id uuid, issue_key text, project_key text, name text, created_at timestamptz default now());
+		insert into public.projects values ('ONE', 'public'), ('HID', 'private');
+		insert into public.issues values ('ONE-1', 'ONE', 'todo'), ('ONE-2', 'ONE', 'in_progress'), ('ONE-3', 'ONE', 'done'), ('ONE-4', 'ONE', 'todo'), ('ONE-5', 'ONE', 'todo'), ('HID-1', 'HID', 'todo');
+		insert into public.comments (issue_key) select key from (values ('ONE-1', 6), ('ONE-3', 50), ('ONE-4', 2), ('HID-1', 40)) x(key, many), generate_series(1, many);
+		insert into public.asks (issue_key) select key from (values ('ONE-1', 4), ('ONE-2', 9), ('ONE-4', 1)) x(key, many), generate_series(1, many);
+		insert into public.artifacts (id, issue_key, project_key, name) values ('`+loose+`', null, 'ONE', 'loose'), ('`+another+`', null, 'ONE', 'another'), (gen_random_uuid(), 'ONE-1', 'ONE', 'bound'),
+			(gen_random_uuid(), null, 'HID', 'hidden'), (gen_random_uuid(), null, 'ONE', 'measures-10253.md');
+		insert into public.comments (artifact_id) select id from public.artifacts a join (values ('loose', 8), ('another', 5), ('bound', 20), ('hidden', 30), ('measures-10253.md', 500)) x(name, many) using (name), generate_series(1, many)`)
+	return conn
+}
+
+const (
+	loose   = "0197c5a4-1111-7abc-8def-0123456789ab"
+	another = "0197c5a4-2222-7abc-8def-0123456789ab"
+)
+
+func TestTheWritesGoToTheLargestPlacesThatNoListTakes(t *testing.T) {
+	t.Parallel()
+	conn := placed(t)
+	for _, c := range []struct {
+		name              string
+		taken             []string
+		issues, documents onesource.Places
+		smaller           [2]*onesource.Met
+	}{
+		{"no list takes one", nil, onesource.Places{IDs: []string{"ONE-1", "ONE-2", "ONE-4"}, Rows: 10, Largest: 10}, onesource.Places{IDs: []string{loose, another}, Rows: 8, Largest: 8}, [2]*onesource.Met{}},
+		{"the lists take the largest, and the next one has nine tenths of it", []string{"ONE-1", loose}, onesource.Places{IDs: []string{"ONE-2", "ONE-4"}, Rows: 9, Largest: 10},
+			onesource.Places{IDs: []string{another}, Rows: 5, Largest: 8}, [2]*onesource.Met{nil, {Rows: 5, Largest: 8}}},
+		{"the lists take both large ones and each document", []string{"ONE-1", "ONE-2", loose, another}, onesource.Places{IDs: []string{"ONE-4"}, Rows: 3, Largest: 10}, onesource.Places{Largest: 8}, [2]*onesource.Met{{Rows: 3, Largest: 10}, {Largest: 8}}},
+	} {
+		stock, err := onesource.Stocked(t.Context(), conn, c.taken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := stock.Issues; !slices.Equal(got.IDs, c.issues.IDs) || got.Rows != c.issues.Rows || got.Largest != c.issues.Largest || !reflect.DeepEqual(onesource.Smaller(got), c.smaller[0]) {
+			t.Errorf("%s: the issues are %+v; want %+v", c.name, got, c.issues)
+		}
+		if got := stock.Documents; !slices.Equal(got.IDs, c.documents.IDs) || got.Rows != c.documents.Rows || got.Largest != c.documents.Largest || !reflect.DeepEqual(onesource.Smaller(got), c.smaller[1]) {
+			t.Errorf("%s: the documents are %+v; want %+v", c.name, got, c.documents)
+		}
+	}
+	if _, err := onesource.Stocked(t.Context(), conn, []string{"ONE-1", "ONE-2", "ONE-4"}); err == nil || !strings.Contains(err.Error(), "no open issue for the writes") {
+		t.Errorf("with no issue left: %v", err)
+	}
+}
+
+func TestEachBuildWritesToTheSamePlaces(t *testing.T) {
+	t.Parallel()
+	conn := placed(t)
+	b := &board{}
+	client := shopOn(t, b).Client
+	stock := onesource.Stock{Issues: onesource.Places{IDs: []string{"ONE-3", "ONE-4"}}, Documents: onesource.Places{IDs: []string{another}}}
+	shop, err := onesource.OpenShop(t.Context(), conn, client, "someone@here.invalid", stock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(shop.Issues, stock.Issues.IDs) || !slices.Equal(shop.Documents, stock.Documents.IDs) || !slices.Equal(b.opened, []string{"ONE-3"}) {
+		t.Errorf("the shop writes to %v and %v after it opened %v; want what was chosen, with the closed issue open again", shop.Issues, shop.Documents, b.opened)
+	}
+	b.refuses = "/ONE-3"
+	if _, err := onesource.OpenShop(t.Context(), conn, client, "someone@here.invalid", stock); err == nil || !strings.Contains(err.Error(), "opening an issue for the writes again") {
+		t.Errorf("an issue that does not open again: %v", err)
+	}
+	stock.Documents.IDs = nil
+	b.refuses = ""
+	if shop, err = onesource.OpenShop(t.Context(), conn, client, "someone@here.invalid", stock); err != nil || len(shop.Documents) != 1 || shop.Documents[0] != shop.Marked {
+		t.Errorf("with no document left the shop writes to %v, %v; want its own", shop.Documents, err)
+	}
+}
+
+func TestANewerShortAnswerIsAskedForWhileTheAnswerGoesOn(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	conn := connected(t)
+	mustExec(t, conn, `alter table public.going_requests rename to gone_1; create table public.going_requests (id uuid primary key, code text not null)`)
+	for _, statement := range []string{`select code from going_requests r where r.id = $1`, `select code from going_requests r where r.id = $1::text::uuid`} {
+		tap, err := onesource.OpenTap(ctx, conn.Config().Copy())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tap.Close()
+		server, err := pgx.Connect(ctx, tap.DSN())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = server.Close(ctx) }()
+		first := uuid.NewString()
+		sent := tap.During(func() {
+			mustExec(t, server, `select count(*) from going_requests where code <> $1`, "x")
+			mustExec(t, server, statement, first)
+		})
+		newer, err := onesource.NewerIn(sent, first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, other := range map[string][]onesource.Sent{"no statement names the run": sent[:1], "two statements name it": append(slices.Clone(sent), sent...)} {
+			if _, err := onesource.NewerIn(other, first); err == nil {
+				t.Errorf("%s, and the program takes one", name)
+			}
+		}
+		direct, err := tap.Direct(ctx, sent[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer direct.Close(ctx)
+		b := &board{}
+		shop := shopOn(t, b)
+		timed, err := onesource.NewerPace(newer, shop, direct).Ready(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		insert := func(code string) func(string) {
+			return func(id string) { mustExec(t, conn, `insert into going_requests values ($1, $2)`, id, code) }
+		}
+		for name, c := range map[string]struct {
+			going func(string)
+			says  string
+		}{
+			"the answer goes on":      {insert(""), ""},
+			"the answer has ended":    {insert("stopped"), onesource.ErrLeftOut.Error()},
+			"the answer is not there": {nil, "the short answer that a server asks for is gone"},
+		} {
+			b.going = c.going
+			took, err := timed(ctx)
+			if c.says == "" && (err != nil || took <= 0) || c.says != "" && (err == nil || err.Error() != c.says) {
+				t.Errorf("%s: %s, %v; want %q", name, took, err, c.says)
+			}
+		}
+
+		for _, ends := range []int{2, 5} {
+			b.going = insert("")
+			tries := 0
+			err := onesource.WhileItGoes(ctx, newer, shop, direct, func(run string) error {
+				if tries++; tries <= ends {
+					mustExec(t, conn, `update going_requests set code = 'done' where id = $1`, run)
+				}
+				return nil
+			})
+			if ends == 2 && (err != nil || tries != 3) || ends == 5 && (err == nil || tries != 5) {
+				t.Errorf("with %d answers that end too early the program tries %d times and ends with %v", ends, tries, err)
+			}
 		}
 	}
 }

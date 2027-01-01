@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -197,6 +200,58 @@ func TestAnItemIsNamedByItsPlaceAndItsID(t *testing.T) {
 			t.Errorf("%q is printed as %q, %v; want %q", name, line.Item, err, want)
 		}
 	}
+}
+
+type full struct{ lines int }
+
+func (f *full) Write(p []byte) (int, error) {
+	if f.lines--; f.lines < 0 {
+		return 0, errors.New("a-planted-word")
+	}
+	return len(p), nil
+}
+
+func TestALogThatLostALineIsNoResult(t *testing.T) {
+	t.Parallel()
+	for lines, good := range map[int]bool{2: true, 1: false, 0: false} {
+		log := onesource.NewLog(&full{lines}, time.Now)
+		log.Say("a line")
+		log.Step("i10253-1", onesource.Ended, time.Second, 0)
+		for _, was := range []error{nil, onesource.Unmet{Status: onesource.PartFailed}} {
+			err := log.Whole(was)
+			if good && !errors.Is(err, was) || !good && (err == nil || errors.As(err, new(onesource.Unmet)) || strings.Contains(err.Error(), "planted")) {
+				t.Errorf("with room for %d of 2 lines a run that ended with %v ends with %v", lines, was, err)
+			}
+		}
+	}
+	lists := func(w io.Writer) error {
+		return onesource.RunLists(t.Context(), flag.NewFlagSet("a", flag.ContinueOnError), (*flag.FlagSet).Parse, onesource.Also{}, listsThatEnded(t), w)
+	}
+	if err := lists(io.Discard); err != nil {
+		t.Errorf("a half that has ended: %v", err)
+	}
+	if err := lists(&full{}); err == nil || !strings.HasPrefix(err.Error(), "writing the log") {
+		t.Errorf("the same with a log that nobody can write to: %v", err)
+	}
+}
+
+func listsThatEnded(t *testing.T) []string {
+	t.Helper()
+	dir, ended := t.TempDir(), time.Now()
+	file := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	record, program := filepath.Join(dir, "record"), file("program", "a server")
+	half := onesource.Record{First: &onesource.FirstHalf{Ended: &ended}, Second: &onesource.SecondHalf{Ended: &ended, Result: &onesource.Result{}}}
+	if err := onesource.InFile(record).Write(t.Context(), half); err != nil {
+		t.Fatal(err)
+	}
+	return []string{"-clone-file", file("clone", "postgres://127.0.0.1:1/nowhere"), "-environment-file", file("environment", "DISPATCH_AGENT_TOKEN=a"), "-dir", dir,
+		"-head", "fill", "-skip-deletion", "-server", "original=" + program, "-server", "before=" + program, "-server", "fill=" + program, "-record", record}
 }
 
 func TestAStepLineHoldsItsFixedFieldsAlone(t *testing.T) {

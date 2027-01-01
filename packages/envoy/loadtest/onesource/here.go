@@ -157,15 +157,14 @@ func (s *Station) writeBeside(ctx context.Context, client *Client, every time.Du
 		return Waits{}, Fail("connecting to the database", err)
 	}
 	defer func() { _ = db.Close(context.WithoutCancel(ctx)) }()
-	var taken []string
-	reader := ownSession + "@measures.invalid"
-	if s.chosen != nil {
-		reader = s.chosen.Reader
-		for _, one := range s.chosen.Asked {
-			taken = append(taken, one.Target.ID)
+	chosen := s.chosen
+	if chosen == nil {
+		chosen = &Chosen{Reader: ownSession + "@measures.invalid"}
+		if chosen.Stock, err = Stocked(ctx, db, nil); err != nil {
+			return Waits{}, err
 		}
 	}
-	shop, err := OpenShop(ctx, db, client, reader, taken)
+	shop, err := OpenShop(ctx, db, client, chosen.Reader, chosen.Stock)
 	if err != nil {
 		return Waits{}, err
 	}

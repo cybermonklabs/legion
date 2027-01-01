@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 
@@ -46,9 +47,69 @@ const (
 	probed     = "PROBEA"
 )
 
-// OpenShop finds the issues and the document that the writes go to: open ones, never an item of a
-// list. The people and the session are the program's own, in the domain of a person of the copy.
-func OpenShop(ctx context.Context, db *pgx.Conn, client *Client, reader string, taken []string) (*Shop, error) {
+// Places are issues or documents by size, with the comments and questions of the first one and those
+// of the largest one that there is.
+type Places struct {
+	IDs           []string
+	Rows, Largest int64
+}
+
+func (p Places) smaller() *Met {
+	if float64(p.Rows) < sizeAtLeast*float64(p.Largest) {
+		return &Met{p.Rows, p.Largest}
+	}
+	return nil
+}
+
+// Stock is where the writes go. Each build of a clone takes the same.
+type Stock struct{ Issues, Documents Places }
+
+const inStock = `with counted as materialized (select %[1]s as id, count(*) as rows from (select %[1]s from comments union all select %[1]s from asks) x where %[1]s is not null group by 1),
+	sized as materialized (select n.id::text as id, n.rows from counted n %[2]s)
+	select coalesce(s.id, ''), coalesce(s.rows, 0), coalesce(l.most, 0) from (select max(rows) as most from sized) l
+	left join lateral (select id, rows from sized where id <> all($1) order by rows desc, id limit %[3]d) s on true order by 2 desc, 1`
+
+// Stocked finds the issues and the documents for the writes: open ones that everybody sees, and never
+// one of taken, the items of the lists. A write leaves rows behind, so it would change the list that the
+// next build is asked for.
+func Stocked(ctx context.Context, db *pgx.Conn, taken []string) (stock Stock, err error) {
+	for _, one := range []struct {
+		to   *Places
+		what Word
+		sql  string
+	}{
+		{&stock.Issues, "the issues for the writes", fmt.Sprintf(inStock, "issue_key", `join issues i on i.key = n.id join projects p on p.key = i.project_key
+			where i.status in ('todo', 'in_progress') and p.visibility = 'public'`, 40)},
+		{&stock.Documents, "the documents for the writes", fmt.Sprintf(inStock, "artifact_id", `join artifacts a on a.id = n.id join projects p on p.key = a.project_key
+			where a.issue_key is null and p.visibility = 'public' and a.name <> '`+markedName+`'`, 10)},
+	} {
+		rows, err := db.Query(ctx, one.sql, append([]string{""}, taken...))
+		if err != nil {
+			return stock, Fail(one.what, err)
+		}
+		var id string
+		var many int64
+		if _, err := pgx.ForEachRow(rows, []any{&id, &many, &one.to.Largest}, func() error {
+			if len(one.to.IDs) == 0 {
+				one.to.Rows = many
+			}
+			if id != "" {
+				one.to.IDs = append(one.to.IDs, id)
+			}
+			return nil
+		}); err != nil {
+			return stock, Fail(one.what, err)
+		}
+	}
+	if len(stock.Issues.IDs) == 0 {
+		return stock, Refuse("no open issue for the writes")
+	}
+	return stock, nil
+}
+
+// OpenShop makes ready what the writes need. The people and the session are the program's own, in the
+// domain of a person of the copy. It opens an issue again that somebody has closed.
+func OpenShop(ctx context.Context, db *pgx.Conn, client *Client, reader string, stock Stock) (*Shop, error) {
 	domain := reader[strings.LastIndexByte(reader, '@')+1:]
 	if domain == reader {
 		domain = "measures.invalid"
@@ -57,20 +118,18 @@ func OpenShop(ctx context.Context, db *pgx.Conn, client *Client, reader string, 
 	for i := range ownPeople {
 		s.People = append(s.People, fmt.Sprintf("measures-10253-%d@%s", i, domain))
 	}
-	var err error
-	if s.Issues, err = column(ctx, db, `select i.key from issues i join projects p on p.key = i.project_key join comments c on c.issue_key = i.key
-		where i.status in ('todo', 'in_progress') and p.visibility = 'public' and i.key <> all($1) group by 1 order by count(*) desc, 1 limit 40`, taken); err != nil {
+	closed, err := column(ctx, db, `select key from issues where key = any($1) and status not in ('todo', 'in_progress')`, stock.Issues.IDs)
+	if err != nil {
 		return nil, Fail("the issues for the writes", err)
 	}
-	if len(s.Issues) == 0 {
-		return nil, Refuse("no open issue for the writes")
+	for _, key := range closed {
+		if _, err := client.Do(ctx, Call{Method: http.MethodPatch, Path: "/api/v1/issues/" + key, Person: s.Person, Body: map[string]string{"status": "todo"}}); err != nil {
+			return nil, Fail("opening an issue for the writes again", err)
+		}
 	}
+	s.Issues, s.Documents = slices.Clone(stock.Issues.IDs), slices.Clone(stock.Documents.IDs)
 	if s.Marked, err = s.marked(ctx, db); err != nil {
 		return nil, Fail("the document with many marks", err)
-	}
-	if s.Documents, err = column(ctx, db, `select a.id::text from artifacts a join projects p on p.key = a.project_key join comments c on c.artifact_id = a.id
-		where a.issue_key is null and p.visibility = 'public' and a.id::text <> all($1) group by 1 order by count(*) desc, 1 limit 10`, append(taken, s.Marked)); err != nil {
-		return nil, Fail("the documents for the writes", err)
 	}
 	if len(s.Documents) == 0 {
 		s.Documents = []string{s.Marked}
@@ -130,10 +189,9 @@ func (s *Shop) marked(ctx context.Context, db *pgx.Conn) (string, error) {
 func (s *Shop) Answered(ctx context.Context, n int) ([]Target, error) {
 	var targets []Target
 	for i := range n {
-		person := s.someone()
-		id, err := s.made(ctx, post(person, "/api/v2/going-requests", map[string]string{"words": plainWords}))
+		id, person, err := s.going(ctx)
 		if err != nil {
-			return nil, Fail("a short answer", err)
+			return nil, err
 		}
 		if _, err := s.Client.Do(ctx, get(person, "/api/v2/going-requests/"+id+"/stream")); err != nil {
 			return nil, Fail("the stream of a short answer", err)
@@ -141,6 +199,14 @@ func (s *Shop) Answered(ctx context.Context, n int) ([]Target, error) {
 		targets = append(targets, Target{Place: fmt.Sprintf("#%d", i+1), ID: "", run: id, Who: person, Largest: i == 0})
 	}
 	return targets, nil
+}
+
+func (s *Shop) going(ctx context.Context) (id, person string, err error) {
+	person = s.someone()
+	if id, err = s.made(ctx, post(person, "/api/v2/going-requests", map[string]string{"words": plainWords})); err != nil {
+		return "", "", Fail("a short answer", err)
+	}
+	return id, person, nil
 }
 
 const (
@@ -344,6 +410,7 @@ func after(make func(*Shop, context.Context) (string, error), first, then func(s
 
 const (
 	writeShortAnswer Word = "a short answer that is asked for"
+	writeOnDocument  Word = "a comment on a document"
 	writeSave        Word = "the save of a document with many marks"
 )
 
@@ -356,7 +423,7 @@ func Writes() []Write {
 	return []Write{
 		{"a comment by a person", false, "", always(func(s *Shop) Call { return post(s.Person, onIssue(s.issue(), "comments"), body()) })},
 		{"a comment by an agent", false, "", always(func(s *Shop) Call { return post("", onIssue(s.issue(), "comments"), s.agent(body())) })},
-		{"a comment on a document", true, "", always(func(s *Shop) Call { return post(s.Person, onDocument(s.document(), "comments"), body()) })},
+		{writeOnDocument, true, "", always(func(s *Shop) Call { return post(s.Person, onDocument(s.document(), "comments"), body()) })},
 		{"a reply to a comment", false, "", each(func(ctx context.Context, s *Shop) (Call, error) {
 			key := s.issue()
 			id, err := s.made(ctx, post(s.Person, onIssue(key, "comments"), body()))

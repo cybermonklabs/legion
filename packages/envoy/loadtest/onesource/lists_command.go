@@ -54,26 +54,27 @@ func (in *serversInputs) flags(fs *flag.FlagSet, servers string) {
 	fs.StringVar(&in.token, "agent-token-file", "", "a file with the token by which agents sign in; without it the token is the one of -environment-file")
 	fs.StringVar(&in.dir, "dir", "", "a directory for the logs of the servers and the records of each five minutes; both stay there (required)")
 	fs.DurationVar(&in.deferred, "deferred-within", 20*time.Second, "how long after its first answer a server may take to say that it leaves the old versions of documents alone")
-	fs.DurationVar(&in.indexed, "index-within", 4*time.Hour, "how long a build may take to give each old question and comment the index of its blocks, before anybody reads or measures")
+	fs.DurationVar(&in.indexed, "index-within", 2*time.Hour, "how long a build may take to give each old question and comment the index of its blocks, before anybody reads or measures")
 	fs.DurationVar(&in.settle, "settle-within", 4*time.Hour, "how long the last release before pull request 3 may take to copy the old messages")
 }
 
 type listsInputs struct {
 	serversInputs
-	clones, ids, copies, steps       places
-	record, load                     string
-	attend, cluster                  string
-	runs, half                       int
-	idle, handover, warm, hour, five time.Duration
-	list, write, writing, ready      time.Duration
-	processors                       float64
-	head                             string
-	pages, skip, masked              bool
-	expected                         Expected
-	line                             string
-	logs, minutes                    places
-	early                            string
-	earlyWithin                      time.Duration
+	clones, ids, copies, steps  places
+	record, load                string
+	attend, cluster             string
+	runs, half                  int
+	idle, warm, hour, five      time.Duration
+	list, write, writing, ready time.Duration
+	processors                  float64
+	head                        string
+	pages, skip, masked         bool
+	smaller                     bool
+	expected                    Expected
+	line                        string
+	logs, minutes               places
+	early                       string
+	earlyWithin                 time.Duration
 }
 
 func (in *listsInputs) flags(fs *flag.FlagSet) {
@@ -97,6 +98,7 @@ func (in *listsInputs) flags(fs *flag.FlagSet) {
 	fs.StringVar(&in.head, "head", string(Graph), "the build that part 2 judges: graph, or fill for a trial before that build is there")
 	fs.BoolVar(&in.skip, "skip-deletion", false, "leave part 3 out, where the build that deletes is not there")
 	fs.BoolVar(&in.pages, "judge-control-by-pages", false, "on a database so small that every time keeps its limit, judge the control by its pages")
+	fs.BoolVar(&in.smaller, "smaller-places", false, "on a copy that holds each issue once, where the lists take the largest: let the writes meet a clearly smaller issue or document, and name both sizes")
 	fs.DurationVar(&in.warm, "warm", 10*time.Minute, "the warm-up before each hour of the load")
 	fs.DurationVar(&in.hour, "hour", time.Hour, "the length of an hour of the load, shorter in a trial")
 	fs.DurationVar(&in.five, "record-every", 5*time.Minute, "the length of one record in an hour")
@@ -104,7 +106,6 @@ func (in *listsInputs) flags(fs *flag.FlagSet) {
 	fs.DurationVar(&in.write, "write-every", 10*time.Second, "the time from one write of a kind to the next, beside the load")
 	fs.DurationVar(&in.writing, "migration-write-every", 100*time.Millisecond, "the pause between two writes beside a migration")
 	fs.DurationVar(&in.idle, "idle", 65*time.Second, "how long a server is watched before anybody asks it, to tell its own statements from those of a request")
-	fs.DurationVar(&in.handover, "handover", 11*time.Second, "how long PostgreSQL may keep a connection's counters to itself")
 	fs.Float64Var(&in.processors, "processors", float64(runtime.NumCPU()), "the processors of the database, of which the report gives the share of a background pass")
 	fs.BoolVar(&in.masked, "masked", false, "the clones hold masked rows of production: stop unless the database's log keeps every row out")
 	fs.StringVar(&in.expected.Machine, "expect-machine", "", "the machine that a clone should have")
@@ -234,7 +235,7 @@ func (in *listsInputs) measuring(log *Log, needed []Build) (*Station, error) {
 			return nil, Refuse("-server is missing for the build " + Word(build))
 		}
 	}
-	station.Runs, station.Idle, station.Handover = in.runs, in.idle, in.handover
+	station.Runs, station.Idle = in.runs, in.idle
 	return station, nil
 }
 
@@ -272,6 +273,11 @@ func (in *listsInputs) here(log *Log) (*Here, error) {
 		if here.Clones[i], err = pgx.ParseConfig(address); err != nil {
 			return nil, Refuse("a -clone-file holds no address of a database")
 		}
+		if in.masked {
+			if err := encrypted(here.Clones[i]); err != nil {
+				return nil, err
+			}
+		}
 		if i < len(in.ids) {
 			here.IDs[i] = in.ids[i]
 		}
@@ -301,6 +307,15 @@ func (in *listsInputs) there(log *Log, out io.Writer, also Also) (*There, error)
 	}
 	if in.masked && (there.MachineKey == "" || in.expected.Machine == "" || in.expected.SharedBuffers == 0 || in.expected.CacheSize == 0) {
 		return nil, Refuse("masked clones need -expect-machine, -expect-shared-buffers, -expect-effective-cache-size and machine_key in -cluster-file")
+	}
+	if in.masked {
+		config, err := reach("a", "a", "a", "a", there.SSLMode)
+		if err != nil {
+			return nil, err
+		}
+		if err := encrypted(config); err != nil {
+			return nil, err
+		}
 	}
 	if err := there.complete(in.needed()); err != nil {
 		return nil, err
@@ -402,14 +417,16 @@ type Also struct {
 }
 
 // RunLists is loadgen one-source-lists.
-func RunLists(ctx context.Context, fs *flag.FlagSet, parse func(*flag.FlagSet, []string) error, also Also, args []string, out io.Writer) error {
+func RunLists(ctx context.Context, fs *flag.FlagSet, parse func(*flag.FlagSet, []string) error, also Also, args []string, out io.Writer) (err error) {
+	log := NewLog(out, time.Now)
+	defer func() { err = log.Whole(err) }()
 	var in listsInputs
 	in.flags(fs)
 	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if len(in.logs)+len(in.minutes) > 0 {
-		return in.processorsLater(NewLog(out, time.Now))
+		return in.processorsLater(log)
 	}
 	expected, err := stepHours(in.steps)
 	if err != nil {
@@ -418,7 +435,6 @@ func RunLists(ctx context.Context, fs *flag.FlagSet, parse func(*flag.FlagSet, [
 	if err := in.checked(); err != nil {
 		return err
 	}
-	log := NewLog(out, time.Now)
 	if in.attend != "" {
 		station, err := in.measuring(log, nil)
 		if err != nil {
@@ -429,7 +445,7 @@ func RunLists(ctx context.Context, fs *flag.FlagSet, parse func(*flag.FlagSet, [
 	}
 	options := Options{
 		Runs: [2]Word{Word(in.line + "-1"), Word(in.line + "-2")}, Half: in.half, LoadHours: (in.warm + in.hour).Hours(),
-		SkipDeletion: in.skip, Head: Build(in.head), JudgeByPages: in.pages, Expected: expected,
+		SkipDeletion: in.skip, Head: Build(in.head), JudgeByPages: in.pages, SmallerPlaces: in.smaller, Expected: expected,
 		MinutesWithin: in.earlyWithin,
 	}
 	if in.cluster != "" {

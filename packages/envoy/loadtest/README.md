@@ -969,6 +969,25 @@ What stands behind the script's name goes to the program.
 `loadgen seeded-copy` writes the *copy.json* and the credentials that such a load needs, since `loadgen copy` multiplies no database on the same machine.
 `loadgen one-source-lists -h` gives its inputs.
 
+It ends with 0 only if each part passed.
+It ends with 3 where a part failed, and with 4 where no part failed and something was not judged, such as part 3 without hours left or an item with fewer than 30 runs.
+Another error ends it with 1.
+0 says nothing of the processors of the database, which a call of its own judges.
+
+`-copy-id` is the id of the copy of production from which a clone was made: the second half does not start on a clone of another one.
+`-clone-id` is only the name that `-load-file` takes.
+
+A write leaves rows behind, also a deleted comment.
+So the writes go to the largest open issue, and the largest document of no issue, that no list measures, and each build writes to the same.
+Where such a place has under nine tenths of the comments and questions of the largest one, the program names both sizes and the run is not judged.
+`-smaller-places` lets it pass on a copy that holds each issue once.
+
+The pages of a write are those that `pg_stat_statements` counted for every statement from the request to its answer, since `explain` leaves out what a trigger reads at the end of a transaction.
+What the server sends without a request does not count, and the median of the calls leaves a burst out.
+
+Before anybody measures or reads, each build gives each old question, comment and message the index of its blocks.
+The program waits for that, at most `-index-within`.
+
 An hour breaks off where the load ends early, where too many requests miss their turn, or where the database forgot a counted statement because its `pg_stat_statements.max` is too low.
 The log then says why, and the hour runs again; a broken hour of the later build also fails part 2.
 
@@ -992,6 +1011,7 @@ It compares each column that a table has before and after, and each column that 
 One changed row of that copy has to be named, or the run fails.
 An answer that somebody gives during the migration has to be in the row and in the graph.
 While it runs, it holds the lease under which a server deletes the runs of the command bar that are older than a week.
+A column that the migration deletes is compared as it was with the graph, and a deleted column with values that nobody compares fails the run.
 A saved row is a fingerprint of each field, so its output holds no value either.
 A copy can be migrated only once, so each run needs a fresh one; `PROGRAM=values-kept onesource/stored.sh` makes one from a stored dump of made-up rows.
 `onesource/on_clone.sh` runs it in a Job of its own on a masked copy on another server, and then prints no line of a log, since one can hold a text of a row.
@@ -999,6 +1019,8 @@ With `-stops-on` it shows instead, each in a new small database, that the last b
 
 Both programs start each server with `DISPATCH_VERSION_PASS=off` and `DISPATCH_FILE_SEARCH=all`, as the copies of the load test expect it.
 In the cluster `up` needs both, each with a `--dispatch-env` of its own.
+
+With `-masked` each program starts only where the log of the database can hold no text of a row, and only over an encrypted connection.
 
 ## The GitHub fake and the results check
 

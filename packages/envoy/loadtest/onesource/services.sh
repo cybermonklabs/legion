@@ -7,7 +7,16 @@ pids=()
 start() {
   local name=$1
   shift
-  env -i "$@" >>"$L/$name.log" 2>&1 </dev/null &
+  (
+    given=()
+    while [[ $1 == *=* ]]; do
+      given+=("$1")
+      shift
+    done
+    while read -r one; do unset "$one"; done < <(compgen -e)
+    export "${given[@]}"
+    exec "$@"
+  ) >>"$L/$name.log" 2>&1 </dev/null &
   pids+=($!)
 }
 ended() {
@@ -28,6 +37,7 @@ within() {
 }
 
 services() {
+  [[ $NATS != *@* ]] || { echo "NATS holds a login, which the arguments of a program would show"; return 1; }
   mkdir -p "$W/home" "$W/tmp" "$W/web" "$W/certs"
   "$B/fixturebuckets" -url "$NATS"
   token=$(secret) agent=$(secret)

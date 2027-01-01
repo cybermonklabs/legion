@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
@@ -661,17 +662,50 @@ const ownList = "own_list"
 
 // Ask runs the statement, kept prepared, and gives its number of rows.
 func (d *Direct) Ask(ctx context.Context, sent Sent) (rows int64, took time.Duration, err error) {
+	_, rows, took, err = d.First(ctx, sent)
+	return rows, took, err
+}
+
+// First is Ask with the first value of the first row.
+func (d *Direct) First(ctx context.Context, sent Sent) (value string, rows int64, took time.Duration, err error) {
 	name, known := d.ready[sent.text]
 	if !known {
 		name = fmt.Sprint(ownList, "_", len(d.ready))
 		if _, err := d.conn.Prepare(ctx, name, sent.text, sent.types); err != nil {
-			return 0, 0, err
+			return "", 0, 0, err
 		}
 		d.ready[sent.text] = name
 	}
 	began := time.Now()
 	result := d.conn.ExecPrepared(ctx, name, sent.values, sent.formats, nil).Read()
-	return int64(len(result.Rows)), time.Since(began), result.Err
+	took = time.Since(began)
+	if len(result.Rows) > 0 && len(result.Rows[0]) > 0 {
+		value = string(result.Rows[0][0])
+	}
+	return value, int64(len(result.Rows)), took, result.Err
+}
+
+func (s Sent) names(id string) bool {
+	return slices.ContainsFunc(s.values, func(value []byte) bool { return isID(value, id) })
+}
+
+func isID(value []byte, id string) bool {
+	parsed, err := uuid.Parse(id)
+	return err == nil && (string(value) == id || bytes.Equal(value, parsed[:]))
+}
+
+func (s Sent) instead(was, id string) Sent {
+	s.values = slices.Clone(s.values)
+	for i, value := range s.values {
+		if !isID(value, was) {
+			continue
+		}
+		if s.values[i] = []byte(id); len(value) == len(uuid.UUID{}) {
+			parsed := uuid.MustParse(id)
+			s.values[i] = parsed[:]
+		}
+	}
+	return s
 }
 
 // Close ends the connection.

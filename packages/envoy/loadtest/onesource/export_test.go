@@ -100,6 +100,21 @@ func MarksOf(m *Marks, raw string) []mark {
 	return marks
 }
 
+// NewerPace is the pace at which an hour asks for a newer short answer.
+func NewerPace(n Newer, shop *Shop, direct *Direct) Pace {
+	lend := make(lending, 1)
+	lend <- direct
+	return n.pace(shop, lend, time.Second)
+}
+
+// WhileItGoes does something while a short answer goes on.
+func WhileItGoes(ctx context.Context, n Newer, shop *Shop, direct *Direct, do func(run string) error) error {
+	return (&opened{Bench: &Bench{Direct: direct}, shop: shop}).whileItGoes(ctx, n, do)
+}
+
+// Smaller gives both sizes where the first of the places is clearly smaller than the largest.
+func Smaller(p Places) *Met { return p.smaller() }
+
 // SharesIn gives the share of each pass in an hour, and the numbers that a limit judges beside it.
 func SharesIn(b *Beside, uses map[string]Use, long time.Duration) (map[string]float64, []Number) {
 	numbers, _, _, shares := b.numbers(nil, uses, long)
