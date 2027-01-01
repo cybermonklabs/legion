@@ -492,11 +492,9 @@ if TMPDIR=$work bash "$module_files" "$work/modules.pack" "$mod_commit" "$tree" 
 fi
 grep -F "wrong root tree for $mod_commit" "$work/other-tree.err"
 [[ ! -e $work/otherfiles ]] || { echo 'the module files of a pack of another commit or tree were written' >&2; exit 1; }
-# The go command runs only as an absolute path to an executable file named go: a name that a shell
-# builtin could take, a relative path, or a file of another name is refused before the pack is read.
 cp "$work/gowrap/bin/go" "$work/gowrap/bin/not-go"
 for bad_go in source go "$work/gowrap/bin/not-go" "$work/absent/bin/go"; do
-  if TMPDIR=$work bash "$module_files" "$work/good.pack" "$commit" "$tree" "$work/badgofiles" "$bad_go" "$import_pack" 2>"$work/bad-go.err"; then
+  if TMPDIR=$work bash "$module_files" "$work/absent.pack" "$commit" "$tree" "$work/badgofiles" "$bad_go" "$import_pack" 2>"$work/bad-go.err"; then
     echo "the module files were read with the go command '$bad_go'" >&2
     exit 1
   fi
