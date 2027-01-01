@@ -480,33 +480,41 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 		t.Fatalf("write the delivery: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		with written as (
-			insert into events (issue_key, seq, type, actor, payload, notify) values
-				('CORE-1', 1, 'message.created', '{"kind":"user","id":"alice"}',
-				 jsonb_build_object('id', $1::text, 'target', 'role:sizer'), false),
-				('CORE-1', 2, 'ask.opened', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $2::text), false),
-				('CORE-1', 3, 'ask.answered', '{"kind":"user","id":"bob"}', jsonb_build_object('id', $2::text), false),
-				('CORE-1', 4, 'ask.edited', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $2::text), false),
-				('CORE-1', 5, 'ask.resolved', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $2::text), false),
-				('CORE-1', 6, 'ask.asked_of', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $2::text), false),
-				('CORE-1', 7, 'ask.follower_added', '{"kind":"session","id":"ses_sized"}',
-				 jsonb_build_object('ask_id', $2::text, 'session_id', 'ses_sized'), false),
-				-- The removal of an untouched scratch document by a release before this one, whose row
-				-- went with it and whose node the release or the orphan sweep states gone.
-				('CORE-1', 8, 'artifact.removed', '{"kind":"user","id":"alice"}',
-				 jsonb_build_object('artifact', jsonb_build_object('id', $3::text)), false),
-				-- An artifact.removed of the document as this build's delete appends one, whose row
-				-- stays: nothing states its node gone, and the term artifact_removed does not count it.
-				('CORE-1', 9, 'artifact.removed', '{"kind":"user","id":"alice"}',
-				 jsonb_build_object('artifact', jsonb_build_object('id', $4::text)), false),
-				-- A settlement's flag of a block of the spec that fails the strict read.
-				('CORE-1', 10, 'block.invalid', '{"kind":"user","id":"alice"}',
-				 jsonb_build_object('artifact_id', $4::text, 'block_id', 'box'), false)
-			returning id
-		)
-		insert into event_delivery_state (id, published_at) select id, now() from written
+		insert into events (issue_key, seq, type, actor, payload, notify) values
+			('CORE-1', 1, 'message.created', '{"kind":"user","id":"alice"}',
+			 jsonb_build_object('id', $1::text, 'target', 'role:sizer'), false),
+			('CORE-1', 2, 'ask.opened', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $2::text), false),
+			('CORE-1', 3, 'ask.answered', '{"kind":"user","id":"bob"}', jsonb_build_object('id', $2::text), false),
+			('CORE-1', 4, 'ask.edited', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $2::text), false),
+			('CORE-1', 5, 'ask.resolved', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $2::text), false),
+			('CORE-1', 6, 'ask.asked_of', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $2::text), false),
+			('CORE-1', 7, 'ask.follower_added', '{"kind":"session","id":"ses_sized"}',
+			 jsonb_build_object('ask_id', $2::text, 'session_id', 'ses_sized'), false),
+			-- The removal of an untouched scratch document by a release before this one, whose row
+			-- went with it and whose node the release or the orphan sweep states gone.
+			('CORE-1', 8, 'artifact.removed', '{"kind":"user","id":"alice"}',
+			 jsonb_build_object('artifact', jsonb_build_object('id', $3::text)), false),
+			-- An artifact.removed of the document as this build's delete appends one, whose row
+			-- stays: nothing states its node gone, and the term artifact_removed does not count it.
+			('CORE-1', 9, 'artifact.removed', '{"kind":"user","id":"alice"}',
+			 jsonb_build_object('artifact', jsonb_build_object('id', $4::text)), false),
+			-- A settlement's flag of a block of the spec that fails the strict read.
+			('CORE-1', 10, 'block.invalid', '{"kind":"user","id":"alice"}',
+			 jsonb_build_object('artifact_id', $4::text, 'block_id', 'box'), false)
 	`, message, "6a0e5d4c-3b2a-4f19-8e7d-6c5b4a392817", "7b1f6e5d-4c3b-4a20-9f8e-7d6c5b4a3928", document); err != nil {
 		t.Fatalf("write the events: %v", err)
+	}
+	deliveries, err := store.EventDeliveryRelation(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A schema from before the view event_delivery keeps the time in events itself.
+	publish := `update event_delivery_state set published_at = now()`
+	if deliveries == "events" {
+		publish = `update events set published_at = now()`
+	}
+	if _, err := database.Pool.Exec(ctx, publish); err != nil {
+		t.Fatalf("publish the events: %v", err)
 	}
 	// The comment's comment.created, as the API appends one for a person's comment on a document:
 	// owned by the document and notifying, so the outbox delivers it to the route of the issue the

@@ -380,7 +380,7 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 }
 
 // An earlier event of T-1 that the outbox cannot read owes nothing, as the spec says, and so holds
-// no later copy of a mention: a row whose published_destinations holds a null, which the batch
+// no later copy of a mention: one whose state's published_destinations holds a null, which the batch
 // reads and cannot publish, and a row that fails the batch's scan - a created_at of infinity,
 // which no time.Time holds, as an operator's write or a restore can leave one. Each is backed off
 // with the read's failure, and the record writes it owing nothing ('{}') as of T-1's last_seq as
@@ -393,11 +393,13 @@ func TestAnEventTheOutboxCannotReadOwesNothing(t *testing.T) {
 	}{
 		{
 			name:       "its published_destinations holds a null: read, and not publishable",
-			unreadable: `published_destinations = array[null]::text[]`, failure: "published_destinations holds a null",
+			unreadable: `update event_delivery_state set published_destinations = array[null]::text[] where id = $1`,
+			failure:    "published_destinations holds a null",
 		},
 		{
 			name:       "its created_at is infinity: the row does not scan",
-			unreadable: `created_at = 'infinity'`, failure: "cannot scan Infinity",
+			unreadable: `update events set created_at = 'infinity' where id = $1`,
+			failure:    "cannot scan Infinity",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -406,7 +408,7 @@ func TestAnEventTheOutboxCannotReadOwesNothing(t *testing.T) {
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			earlier, comment, _ := earlierEventAndComment(t, database, broker)
-			if _, err := database.Pool.Exec(ctx, `update events set `+tc.unreadable+` where id = $1`, earlier.ID); err != nil {
+			if _, err := database.Pool.Exec(ctx, tc.unreadable, earlier.ID); err != nil {
 				t.Fatalf("make the earlier event unreadable: %v", err)
 			}
 			s1 := contracts.LegacyAgentSubject("s1")

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -276,23 +275,11 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 	if columns := readerReads(); columns != 0 {
 		t.Fatalf("rollback left dispatch_reader the read of %d of an event's xmin and ctid", columns)
 	}
-	for _, file := range []string{"20261229085819_event_delivery_state.up.sql", "20261229085820_event_delivery_record.up.sql", deliveryInsertScheduleMigration, "20261230035500_dispatch_reader_event_row_version.up.sql", "20261230085000_delivery_trigger_functions_closed.up.sql", "20261230085001_delivery_trigger_owners.up.sql"} {
-		body, err := fs.ReadFile(store.Migrations(), "migrations/"+file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := storetest.RunScript(t.Context(), database.Pool, string(body)); err != nil {
-			t.Fatalf("reapply %s: %v", file, err)
-		}
+	if err := storetest.MigrateOlderEvents(t.Context(), database); err != nil {
+		t.Fatalf("migrate the rolled-back database again: %v", err)
 	}
 	if columns := readerReads(); columns != 2 {
 		t.Fatalf("the reapplied schema gives dispatch_reader %d of an event's xmin and ctid, want both", columns)
-	}
-	if err := facts.CopyDeliveryState(t.Context(), database.Pool); err != nil {
-		t.Fatal(err)
-	}
-	if err := database.Migrate(t.Context()); err != nil {
-		t.Fatalf("reapply the end of the mirror: %v", err)
 	}
 	if committedEvent(t, database, id) != before {
 		t.Fatal("schema rollback and reapply changed the event")
@@ -464,10 +451,7 @@ func TestDeliveryStateRollbackLocksBeforeComparingInWriterOrder(t *testing.T) {
 	}
 }
 
-const (
-	deliveryInsertScheduleMigration = "20261229191607_event_delivery_insert_schedule.up.sql"
-	deliveryStateOnlyDown           = "20270101062520_event_delivery_state_only.down.sql"
-)
+const deliveryStateOnlyDown = "20270101062520_event_delivery_state_only.down.sql"
 
 func TestDeliveryStateInsertSchedulesEachStateShape(t *testing.T) {
 	t.Parallel()

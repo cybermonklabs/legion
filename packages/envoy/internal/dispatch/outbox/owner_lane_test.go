@@ -342,13 +342,15 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	}}
 	deps := Deps{Store: database, Publisher: publisher}
 	holder := holding(t, deps).instance
-	before := eventUpdates(t, database)
+	statesBefore, eventRowsBefore := deliveryUpdates(t, database)
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holder); err != nil {
 		t.Fatalf("scan the batch: %v", err)
 	}
 
-	if written := eventUpdates(t, database) - before; written != 3 {
-		t.Fatalf("the batch updated events %d times for its 3 events, want one write each; the outbox logged:\n%s", written, logged.String())
+	states, eventRows := deliveryUpdates(t, database)
+	if recorded, rewritten := states-statesBefore, eventRows-eventRowsBefore; recorded != 3 || rewritten != 0 {
+		t.Fatalf("the batch updated event_delivery_state %d times and events %d times for its 3 events, want one record each and no write of an event; the outbox logged:\n%s",
+			recorded, rewritten, logged.String())
 	}
 	reached := []string{contracts.LegacyDispatchIssueSubject("T-2", denied.Type), contracts.DispatchIssueSubject("TT", "T-2", denied.Type)}
 	attempts, failure, destinations := eventState(t, database, denied.ID)
