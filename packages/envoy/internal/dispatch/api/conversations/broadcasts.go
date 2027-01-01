@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -135,6 +136,15 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	ctx, _, err := s.ViewerAfterWait(r.Context())
+	if err == nil {
+		visibility, err = s.AgentRosterVisibility(ctx, visible, false)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	maps.DeleteFunc(sessions, func(sessionID string, _ dispatchenvoy.Session) bool { return !visibility.Seen[sessionID] })
 	targets := resolveBroadcastTargets(requested, delivery, sessions)
 	recipients := make([]BroadcastTarget, 0, len(targets))
 	excluded := make([]core.BroadcastExclusion, 0)

@@ -12,7 +12,10 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -22,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -42,8 +46,13 @@ type broadcastAccessRig struct {
 
 func newBroadcastAccessRig(t *testing.T, intercepts ...func(http.ResponseWriter, *http.Request) bool) broadcastAccessRig {
 	t.Helper()
+	return newBroadcastAccessRigAt(t, nil, intercepts...)
+}
+
+func newBroadcastAccessRigAt(t *testing.T, at clock.Clock, intercepts ...func(http.ResponseWriter, *http.Request) bool) broadcastAccessRig {
+	t.Helper()
 	listener, _ := apitest.NewBroadcastListener(t, broadcastAccessSessions, intercepts...)
-	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, Clock: at})
 	rig := broadcastAccessRig{handler: handler, database: database, deps: deps}
 	apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	apitest.CreateInteractionIssue(t, handler, "YARD", "Yard review", "Review the yard.")
@@ -329,6 +338,62 @@ func TestASendReadsNoSessionItsSenderDoesNotSee(t *testing.T) {
 		!slices.Contains(read(), "vaulted") {
 		t.Errorf("a send by a person who sees VAULT: status=%d body=%s after reads of %v, want 503 ENVOY_UNAVAILABLE from the session's read",
 			control.Code, control.Body.String(), read())
+	}
+}
+
+// TestASendLeavesOutASessionLostDuringItsRead holds the listener's answer while the sender stops seeing
+// the session, since a read of a silent session takes long enough for that. The server's clock is held
+// too, so the wait here ends no read.
+func TestASendLeavesOutASessionLostDuringItsRead(t *testing.T) {
+	t.Parallel()
+	sends := []struct{ what, login, session, delivery string }{
+		{"to a session that begins to work on a hidden project", apitest.UnlistedPerson, "planner", "btw"},
+		{"in a mode that such a session does not take", apitest.UnlistedPerson, "planner", "aside"},
+		{"by a sender who is taken off the session's project", apitest.ListedPerson, "vaulted", "btw"},
+	}
+	arrived := make(chan struct{}, len(sends))
+	released, release := apitest.HeldUntilReleased(t)
+	rig := newBroadcastAccessRigAt(t, clocktest.Held(), func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+			select {
+			case arrived <- struct{}{}:
+			default:
+			}
+			<-released
+		}
+		return false
+	})
+	testserver.MakeMessageProjectPrivate(t, rig.deps)
+	send := func(login, session, delivery string) *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, rig.handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{
+			"body": "Anyone?", "delivery": delivery, "session_ids": []string{session},
+		}, login, session+"-lost-"+delivery)
+	}
+
+	answers := make([]*httptest.ResponseRecorder, len(sends))
+	var served sync.WaitGroup
+	for index, sent := range sends {
+		served.Go(func() { answers[index] = send(sent.login, sent.session, sent.delivery) })
+	}
+	for range sends {
+		testwait.Receive(t, "the next send to wait for the listener", arrived)
+	}
+	rig.place(t, "planner", "VAULT")
+	apitest.AccessWrite(t, rig.database, "take the sender off VAULT", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, "VAULT", access.PrincipalPerson, apitest.ListedPerson, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	release()
+	served.Wait()
+
+	for index, sent := range sends {
+		missing := send(sent.login, "ghost", sent.delivery)
+		for _, difference := range apitest.AnswerDifferences(answers[index], missing, strings.NewReplacer("ghost", sent.session)) {
+			t.Errorf("a send %s %s", sent.what, difference)
+		}
+	}
+	if broadcasts, messages := broadcastCount(t, rig.handler), apitest.CountMessages(t, rig.database); broadcasts != 0 || messages != 0 {
+		t.Errorf("the sends wrote %d broadcasts and %d messages, want nothing written", broadcasts, messages)
 	}
 }
 
