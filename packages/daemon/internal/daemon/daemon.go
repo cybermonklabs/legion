@@ -506,6 +506,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	s.reportCapabilities()
 	if workflow != nil {
 		workflow.taskIssues.beforeSnapshot = o.beforeTaskSnapshot
+		if o.taskQueue != nil {
+			o.taskQueue(workflow.taskIssues)
+		}
 		workflow.logCapabilities = func() { s.reportCapabilities() }
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		workflow.noteRepositoryCachesOf(s.runtime)

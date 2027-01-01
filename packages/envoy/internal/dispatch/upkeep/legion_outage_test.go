@@ -14,8 +14,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -157,9 +158,9 @@ func daemonWriter(t *testing.T, f *fixture) func(t *testing.T, method, path stri
 	caller := ciphertokentest.NewCaller(t)
 	broker.Says(token, ciphertoken.Introspection{
 		Active: true, Session: fixtureDaemonOfUP, Person: "alice",
-		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"UP"},
-		Scope: ciphertoken.ScopeLegionStatus, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
-		ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{"UP"},
+		Scope: cipheroauth.ScopeLegionStatus, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
+		ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 	})
 	account := filepath.Join(t.TempDir(), "account-token")
 	must(t, os.WriteFile(account, []byte("upkeep-fixture-account-token"), 0600))
