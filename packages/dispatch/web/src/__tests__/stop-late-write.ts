@@ -55,7 +55,7 @@ export function sentRequest(
   };
 }
 
-export interface MockedWrite {
+interface MockedWrite {
   mockRejectedValue(value: unknown): unknown;
 }
 

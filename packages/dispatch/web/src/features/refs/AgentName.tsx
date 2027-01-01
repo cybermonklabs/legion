@@ -114,9 +114,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
 }
 
 export interface AgentText {
-  readonly cached: Pick<AgentText, "author" | "label" | "sessionShown" | "sessionText"> & {
-    byline(actor: Actor): string;
-  };
+  readonly cached: Pick<AgentText, "author" | "label" | "sessionShown" | "sessionText">;
   readonly generation: unknown;
   author(actor: Actor | undefined): string;
   label(actor: Actor): string;
@@ -245,10 +243,6 @@ function useCachedLabels(registry: RegistryTitles): AgentText["cached"] {
             ? ""
             : labelText({ actor }, registry)
           : authorName(actor, registry, page),
-      byline: (actor) =>
-        isSessionActor(actor)
-          ? `${drawnSessionName({ actor }, registry, page).name}${resolveAgent({ actor }, registry).attribution}`
-          : labelText({ actor }, registry),
       label: (actor) => labelText({ actor }, registry),
       sessionShown: (sessionId, storedTitle) =>
         drawnSessionName({ sessionId, storedTitle }, registry, page).name,

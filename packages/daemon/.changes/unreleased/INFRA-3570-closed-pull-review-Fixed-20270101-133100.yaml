@@ -1,7 +1,0 @@
-kind: Fixed
-body: >-
-  A planned review whose pull request was closed without a merge no longer starts an agent on it.
-  The review waits, and the architect gets one notice that names the pull request and the task.
-time: 2027-01-01T13:31:00Z
-custom:
-  Issue: INFRA-3570

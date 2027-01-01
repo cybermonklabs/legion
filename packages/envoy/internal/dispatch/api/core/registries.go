@@ -21,7 +21,6 @@ type RouteRef struct {
 	Module string `json:"-" dispatch:"private"`
 	Row    bool   `json:"-" dispatch:"private"`
 	Index  int    `json:"-" dispatch:"private"`
-	Entry  bool   `json:"-" dispatch:"private"`
 }
 
 // HandlerKey names the handler of a v1legacy declaration whose handler a module serves: the

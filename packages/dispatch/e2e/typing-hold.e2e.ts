@@ -319,17 +319,12 @@ async function fallBehind(page: Page, transport: DocumentTransport): Promise<voi
   await admitReadOnly(page, transport);
 }
 
-// Once the older process is gone, the server's next check closes the page's read-only connection, and
-// the page comes back writable and without the line. So the process goes after the press, and before
-// the loaded page reaches the server.
-async function reloadByTheLine(page: Page, transport: DocumentTransport): Promise<void> {
+async function reloadByTheLine(page: Page): Promise<void> {
+  await sql(`delete from server_processes where instance = '${olderProcess}'`);
   await page.unroute("**/api/v2/dashboard-builds");
-  transport.hold();
   const loaded = page.waitForEvent("load");
   await heldLine(page).getByRole("button", { name: "Reload" }).click();
   await loaded;
-  await sql(`delete from server_processes where instance = '${olderProcess}'`);
-  await transport.release();
 }
 
 const CAUSES: readonly {
@@ -366,8 +361,8 @@ const CAUSES: readonly {
     name: "it was admitted read-only",
   },
   {
-    after: async (page, { artifactId, transport }) => {
-      await reloadByTheLine(page, transport);
+    after: async (page, { artifactId }) => {
+      await reloadByTheLine(page);
       await typesOnInTheText(page, artifactId, "Last line. Typed.");
     },
     come: (page, { transport }) => fallBehind(page, transport),
@@ -962,7 +957,7 @@ test("a person who reloads by the line in a row of an issue's page reads why the
     await fallBehind(page, transport);
     await page.keyboard.press("c");
     await expectLine(page, lineWords.retired);
-    await reloadByTheLine(page, transport);
+    await reloadByTheLine(page);
     const row = nodeRow(page, blockNode(seeded.slug, "note")).first();
     await expect(row).toBeVisible();
     await expect(documentEditor(page)).toHaveCount(0);

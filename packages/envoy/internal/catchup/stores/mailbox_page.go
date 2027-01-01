@@ -2,7 +2,6 @@ package stores
 
 import (
 	"context"
-	"errors"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -29,17 +28,16 @@ func (s *Store) OpenMailboxPage(before Identity) *MailboxPage {
 func (p *MailboxPage) Identity() Identity { return p.before }
 
 // Read asks the leader once for the entry at seq. What it returns counts only once Close has agreed. MissingNumber
-// tells the error of a number that is not there, which proves no loss. An entry with a broken header comes together with
-// bus.ErrBrokenHeader.
+// tells the error of a number that is not there, which proves no loss.
 func (p *MailboxPage) Read(ctx context.Context, seq uint64) (bus.StreamValue, error) {
 	got, err := bus.ReadExactValue(ctx, p.store.api, native.MailboxStream, seq)
-	if err != nil && !errors.Is(err, bus.ErrBrokenHeader) {
+	if err != nil {
 		return bus.StreamValue{}, err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.highest = max(p.highest, seq)
-	return got.Value, err
+	return got.Value, nil
 }
 
 // Close reads the identity again. It fails if the identity or the connection is another one, if the last number went

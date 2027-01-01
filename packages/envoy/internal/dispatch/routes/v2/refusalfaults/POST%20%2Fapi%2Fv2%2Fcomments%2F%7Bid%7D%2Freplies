@@ -1,6 +1,0 @@
-DECISION_BLOCK_IN_BODY decision block in a body
-INVALID_COMMENT comment input invalid
-MENTION_INPUT mentions invalid
-NOT_FOUND document of the comment's anchor missing
-POST_DELETED post deleted
-REPLY_FORBIDDEN reply from a caller that may not answer the attempt

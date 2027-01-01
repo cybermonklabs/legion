@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -101,7 +100,7 @@ func (s *Server) answerRelated(w http.ResponseWriter, r *http.Request, request R
 		Trees:         texttrees.Wanted(r),
 		Viewer:        fixedRelatedViewer(viewer),
 	})
-	routing.WriteJSON(w, http.StatusOK, suggestions)
+	core.WriteJSON(w, http.StatusOK, suggestions)
 }
 
 func (s *Server) requireProjectIssue(r *http.Request, project, key string) error {

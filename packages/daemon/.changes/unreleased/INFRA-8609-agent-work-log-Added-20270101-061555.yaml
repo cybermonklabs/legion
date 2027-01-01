@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  The log of an agent's pod says when a turn of an agent that the launcher runs begins and ends, and
-  which kinds of tools it calls: `<role>: agent_start`, `<role>: tool_execution_start <kind of tool>` and
-  `<role>: agent_end <reason>`. An agent that the worker shim runs has lines with the same first words, and
-  with the name of the tool in place of its kind.
-time: 2027-01-01T06:15:55Z
-custom:
-  Issue: INFRA-8609

@@ -5,7 +5,6 @@ go_library(
     name = "verify",
     srcs = [
         "coverage.go",
-        "native_rules.go",
         "rules.go",
         "verify.go",
     ],
@@ -32,7 +31,6 @@ go_test(
         "lease_watch_test.go",
         "live_routes_test.go",
         "native_buckets_test.go",
-        "native_rules_test.go",
         "scan_test.go",
         "verify_test.go",
         "writer_accounts_test.go",

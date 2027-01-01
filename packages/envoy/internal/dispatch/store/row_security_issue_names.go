@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package store
 
 import (
@@ -9,6 +7,10 @@ import (
 )
 
 var issueNameTables = []string{"issue_facts", "issue_filings"}
+
+func namesNoIssue(column string) string {
+	return "nullif(t." + column + ", '') is not null and " + noneOf(from{rowOf("issues", "p.key = t."+column)})
+}
 
 // beforeIssueNames gives the classes of a stage that runs before a stamp marks a row for the name of an issue that
 // nobody stores.

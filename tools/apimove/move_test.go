@@ -340,8 +340,7 @@ func present(p Panel) (string, int) {
 	if err != nil {
 		t.Fatalf("plan rewrites: %v", err)
 	}
-	root := censusFixtureRoot(t)
-	writeCensusFixture(t, root, censusFixtureFile, "")
+	root := filepath.Join(t.TempDir(), "internal", "dispatch", "api")
 	output, err := rw.prepare(root)
 	if err != nil {
 		t.Fatalf("prepare rewritten packages: %v", err)
@@ -498,7 +497,6 @@ func (s *server) limit() int {
 	}
 	l.ctx.BuildTags = []string{"testhooks"}
 	rw.ctx = l.ctx
-	writeCensusFixture(t, root, censusFixtureFile, "")
 	output, err := rw.prepare(root)
 	if err != nil {
 		t.Fatalf("prepare rewritten packages: %v", err)
@@ -735,7 +733,6 @@ func Boot(c *core.Server) (*server, int) {
 		t.Fatalf("plan rewrites: %v", err)
 	}
 	rw.ctx = l.ctx
-	writeCensusFixture(t, root, censusFixtureFile, "")
 	output, err := rw.prepare(root)
 	if err != nil {
 		t.Fatalf("prepare rewritten packages: %v", err)
@@ -859,7 +856,6 @@ var _ *server = started
 		t.Fatalf("plan rewrites: %v", err)
 	}
 	rw.ctx = l.ctx
-	writeCensusFixture(t, root, censusFixtureFile, "")
 	output, err := rw.prepare(root)
 	if err != nil {
 		t.Fatalf("prepare rewritten packages: %v", err)

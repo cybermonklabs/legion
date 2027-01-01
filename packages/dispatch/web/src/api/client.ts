@@ -2628,8 +2628,7 @@ export class DispatchApiClient {
     return this.remove("/api/v2/me/push-subscriptions/{id}", { id }, bounds);
   }
 
-  logout({ sent }: Pick<WriteBounds, "sent"> = {}): Promise<{ ok: true }> {
-    sent?.({ method: "POST", path: "/auth/logout" });
+  logout(): Promise<{ ok: true }> {
     return this.json<{ ok: true }>("/auth/logout", { method: "POST" });
   }
 

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
@@ -62,7 +61,7 @@ func markedTargetUnseen(ctx context.Context, q core.Queryer, path core.PathValue
 	case "ask", "thread":
 		return askUnseen(ctx, q, path, viewer)
 	case "document":
-		found, sees, err := core.ReadSightRow(ctx, q, routing.ProjectPathArtifact, path, viewer)
+		found, sees, err := core.ReadSightRow(ctx, q, core.ProjectPathArtifact, path, viewer)
 		return found && !sees, err
 	case "issue":
 		return issueMissingOrUnseen(ctx, q, path, viewer)
@@ -141,7 +140,7 @@ func MarkedByID(handler, missing http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func missingAskAnswer(ids routing.IDRoute) http.HandlerFunc {
+func missingAskAnswer(ids core.IdRoute) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, ids.NotFound, askroutes.NoAsk(r.PathValue("id")).Message)
 	}

@@ -129,29 +129,6 @@ func TestLandReadsTheCommitsTreeParentsCommitterDateAndMessage(t *testing.T) {
 	}
 }
 
-func TestMainFailureOwnerReadsThePackageAtTheLandedCommit(t *testing.T) {
-	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query()
-		if r.URL.Path != "/repos/acme/widgets/commits" || query.Get("sha") != head ||
-			query.Get("path") != "some/package" || query.Get("per_page") != "1" {
-			t.Errorf("commit history request = %s", r.URL)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		_, _ = fmt.Fprintf(w, `[{"sha":%q}]`, other)
-	})
-	reads, ok := any(mergebotgithub.New(client)).(interface {
-		LastPackageCommit(context.Context, string, string, string) (string, error)
-	})
-	if !ok {
-		t.Fatal("the merge bot cannot identify the last change to a failed target's package")
-	}
-	got, err := reads.LastPackageCommit(t.Context(), repo, head, "some/package")
-	if err != nil || got != other {
-		t.Fatalf("last package commit = %q, %v; want %q", got, err, other)
-	}
-}
-
 func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 	var bodies []map[string]any
 	status := http.StatusOK
@@ -187,8 +164,7 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 	if commit, err := writes.SquashMerge(t.Context(), repo, 7, head, message, false); err != nil || commit != other {
 		t.Fatalf("squash merge = %q, %v", commit, err)
 	}
-	stackMessage := "Train-Run: build:01940000-0000-7000-8000-000000000001/1\nTrain-Member: #7 " + head + "\nTrain-Member: #8 " + other
-	request, err := writes.MergeStack(t.Context(), repo, 8, head, stackMessage, false)
+	request, err := writes.MergeStack(t.Context(), repo, 8, head, false)
 	if err != nil || request != "request-1" {
 		t.Fatalf("stack merge = %q, %v", request, err)
 	}
@@ -199,17 +175,19 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 		t.Fatalf("merge request bodies %v, want the squash merge's and the stack merge's", bodies)
 	}
 	for i, body := range bodies {
-		wantMessage := []string{message, stackMessage}[i]
-		if body["commit_message"] != wantMessage {
-			t.Fatalf("merge body %v, want commit_message %q", body, wantMessage)
+		keys := 2
+		if i == 0 {
+			keys = 3
+			if body["commit_message"] != message {
+				t.Fatalf("squash merge body %v, want commit_message %q", body, message)
+			}
 		}
-		if _, action := body["merge_action"]; action || body["merge_method"] != "squash" || body["sha"] != head || len(body) != 3 {
-			t.Fatalf("merge request body %v, want squash pinned to %s, three keys and no merge_action", body, head)
+		if _, action := body["merge_action"]; action || body["merge_method"] != "squash" || body["sha"] != head || len(body) != keys {
+			t.Fatalf("merge request body %v, want squash pinned to %s, %d keys and no merge_action", body, head, keys)
 		}
 	}
 	status = http.StatusMethodNotAllowed
 	var refusal *mergebot.MergeRefusal
-	var notSent *mergebot.MergeNotSent
 	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); !errors.As(err, &refusal) {
 		t.Fatalf("a 405 = %v, want a refusal", err)
 	}
@@ -217,18 +195,14 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 		t.Fatalf("a squash merge with no message sent %v, want no commit_message", bodies[len(bodies)-1])
 	}
 	status = http.StatusBadGateway
-	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); err == nil || errors.As(err, &refusal) || errors.As(err, &notSent) {
+	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); err == nil || errors.As(err, &refusal) {
 		t.Fatalf("a 502 = %v, want an error of unknown outcome", err)
 	}
 }
 
-func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
+func TestLandWritesTakeAnEndedGrantsProxyAnswerAsUnknown(t *testing.T) {
 	status := http.StatusProxyAuthRequired
-	forwarded := "false"
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if status == http.StatusProxyAuthRequired && forwarded != "" {
-			w.Header().Set("Cipher-Proxy-Forwarded", forwarded)
-		}
 		w.WriteHeader(status)
 		if status == http.StatusProxyAuthRequired {
 			_, _ = fmt.Fprint(w, `{"code":"GRANT_NOT_LIVE","message":"the grant this tunnel was opened with has ended"}`)
@@ -239,26 +213,17 @@ func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 	writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
 	merges := map[string]func() error{
 		"squash merge": func() error { _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); return err },
-		"stack merge":  func() error { _, err := writes.MergeStack(t.Context(), repo, 8, head, "", false); return err },
+		"stack merge":  func() error { _, err := writes.MergeStack(t.Context(), repo, 8, head, false); return err },
 	}
 	for name, merge := range merges {
 		var refusal *mergebot.MergeRefusal
-		var notSent *mergebot.MergeNotSent
 		status = http.StatusProxyAuthRequired
-		if err := merge(); !errors.As(err, &notSent) || errors.As(err, &refusal) {
-			t.Fatalf("%s answered 407 GRANT_NOT_LIVE = %v; want a request never sent", name, err)
+		if err := merge(); err == nil || errors.As(err, &refusal) {
+			t.Fatalf("%s answered 407 GRANT_NOT_LIVE = %v; want an error of unknown outcome", name, err)
 		}
 		status = http.StatusMethodNotAllowed
-		if err := merge(); !errors.As(err, &refusal) || errors.As(err, &notSent) {
+		if err := merge(); !errors.As(err, &refusal) {
 			t.Fatalf("%s answered 405 = %v; want a refusal", name, err)
-		}
-	}
-	status = http.StatusProxyAuthRequired
-	for _, forwarded = range []string{"unknown", "true", ""} {
-		var refusal *mergebot.MergeRefusal
-		var notSent *mergebot.MergeNotSent
-		if err := merges["squash merge"](); err == nil || errors.As(err, &notSent) || errors.As(err, &refusal) {
-			t.Errorf("direct 407 with Cipher-Proxy-Forwarded %q = %v; want unknown outcome", forwarded, err)
 		}
 	}
 }
@@ -289,7 +254,7 @@ func TestLandWritesTakeAStackCallThatNeverReachedGitHubAsNotSent(t *testing.T) {
 		_, _ = fmt.Fprint(w, `{"message":"Required status check \"merge-bot\" is expected."}`)
 	}
 	stack := func(writes mergebotgithub.LandWrites) error {
-		_, err := writes.MergeStack(t.Context(), repo, 8, head, "", false)
+		_, err := writes.MergeStack(t.Context(), repo, 8, head, false)
 		return err
 	}
 	var notSent *mergebot.MergeNotSent

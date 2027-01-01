@@ -322,11 +322,7 @@ func TestCloseKillsAProcessThatWillNotEnd(t *testing.T) {
 	}
 	start := time.Now()
 	c.Close()
-	took := time.Since(start)
-	if took < 300*time.Millisecond+DefaultExitGrace {
-		t.Errorf("Close took %s; want the process given %s after SIGTERM before the kill", took, DefaultExitGrace)
-	}
-	if took > 300*time.Millisecond+DefaultExitGrace+abortWait+5*time.Second {
+	if took := time.Since(start); took > 300*time.Millisecond+procgroup.StopGraceNow()+abortWait+5*time.Second {
 		t.Errorf("Close took %s", took)
 	}
 	select {

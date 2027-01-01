@@ -106,6 +106,7 @@ export async function walkKeptRefusals({
   retriesOnPage = true,
   sent,
   steps,
+  stopped = doubt,
   toldAloud = true,
 }: {
   readonly client: QueryClient;
@@ -117,6 +118,7 @@ export async function walkKeptRefusals({
     readonly mockImplementation: (answer: () => Promise<never>) => unknown;
   };
   readonly steps: readonly KeptStep[];
+  readonly stopped?: string;
   readonly toldAloud?: boolean;
 }): Promise<void> {
   const pending = () => screen.getByTestId("pending-writes");
@@ -141,7 +143,7 @@ export async function walkKeptRefusals({
     const said = page().textContent ?? "";
     const listed = within(pending()).getByRole("listitem").textContent ?? "";
     if (end === "stopped") {
-      expect(said, step).toContain(doubt);
+      expect(said, step).toContain(stopped);
     } else {
       expect(said, step).toContain(answer.message);
       if (unsure) expect(said, step).toContain(`${doubt} Dispatch's last answer: `);

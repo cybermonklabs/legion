@@ -392,7 +392,6 @@ func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) 
 		reason, ownReadiness, state string
 	}{
 		{"beyond_size", "", "ready"},
-		{"cooling_down", "", "ready"},
 		{"waits_for_cap", "", "not ready"},
 		{"stack_not_proven", "", "unknown"},
 		{"stack_not_proven", "ready", "ready"},

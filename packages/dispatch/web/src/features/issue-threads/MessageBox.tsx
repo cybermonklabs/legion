@@ -1,7 +1,7 @@
 import type { CreateMessageInput } from "@legion/contracts";
 import { Button, GrowingTextarea } from "@legion/design/ui";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
-import { hashKey, type MutationKey } from "@tanstack/react-query";
+import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../api/client";
@@ -11,7 +11,6 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { resetTextareaHistory, useTextareaHistory } from "../../hooks/textarea-history";
 import { useSending } from "../../hooks/useSending";
-import { ownWords } from "../../lib/own-words";
 import { pageComposer, pageFailedText, pageLineField } from "../../theme/classes";
 import { composerNameOf } from "../conversation/composer-names";
 import { deliveryCapabilities, deliveryModesOf } from "../conversation/delivery";
@@ -27,11 +26,9 @@ import {
 } from "../refs/agent-registry";
 import { partyOfAddress } from "../refs/party-mention";
 import { roleHolders } from "../refs/role-holders";
-import { useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
+import { ownWords, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../threads/thread-message-write";
-import { retryCanHelp, stoppedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { REPLY_SEND_WORDS, SEND_KIND_WORDS } from "../writes/write-words";
 import { MESSAGE_WORDS } from "./message-words";
 
 export interface MessageAddress {
@@ -113,9 +110,6 @@ export function MessageBox({
     },
     write: (press, bounds) => api.createMessage(issueKey, press.input, bounds),
   });
-  const { made, what } =
-    write.variables?.input.in_reply_to === undefined ? SEND_KIND_WORDS.message : REPLY_SEND_WORDS;
-  const doubted = stoppedNote(write, what, made);
   useEffect(() => {
     if (autoFocus) field.current?.focus();
   }, [autoFocus]);
@@ -127,9 +121,7 @@ export function MessageBox({
   const empty = ownWords(body).trim() === "";
   const send = () => {
     if (empty || sendHeld() || address === undefined) return;
-    const press = { body, input: messageInput(words, address) };
-    if (write.isError && hashKey([press]) === hashKey([write.variables])) write.retry();
-    else write.mutate(press);
+    write.mutate({ body, input: messageInput(words, address) });
   };
   return (
     <form
@@ -187,30 +179,27 @@ export function MessageBox({
       ) : null}
       {write.isError && !sending ? (
         <p className={`flex flex-wrap items-center gap-2 text-sm ${pageFailedText}`} role="alert">
-          {doubted === undefined && write.error instanceof ApiError ? (
+          {write.error instanceof ApiError ? (
             <span data-author-text="">{write.error.message}</span>
           ) : (
             <span data-page-chrome="">
-              {doubted ??
-                (address?.inReplyTo === undefined
-                  ? MESSAGE_WORDS.message_not_sent
-                  : MESSAGE_WORDS.reply_not_sent)}
+              {address?.inReplyTo === undefined
+                ? MESSAGE_WORDS.message_not_sent
+                : MESSAGE_WORDS.reply_not_sent}
             </span>
           )}
-          {retryCanHelp(write.error) ? (
-            <Button
-              data-page-chrome=""
-              onClick={
-                heldPress(held, () => {
-                  if (!sendingNow()) write.retry();
-                }).onClick
-              }
-              pending={held}
-              variant="link"
-            >
-              {MESSAGE_WORDS.retry}
-            </Button>
-          ) : null}
+          <Button
+            data-page-chrome=""
+            onClick={
+              heldPress(held, () => {
+                if (!sendingNow()) write.retry();
+              }).onClick
+            }
+            pending={held}
+            variant="link"
+          >
+            {MESSAGE_WORDS.retry}
+          </Button>
         </p>
       ) : null}
     </form>

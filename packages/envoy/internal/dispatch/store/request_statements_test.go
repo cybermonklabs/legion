@@ -4,7 +4,6 @@ package store
 
 import (
 	"context"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"slices"
 	"strings"
 	"testing"
@@ -22,7 +21,7 @@ func TestTheObserverSeesExactlyTheStatementsThatRunAsTheRequestRole(t *testing.T
 		seen = append(seen, sql)
 		given[sql] = args
 	}
-	ctx := WithOwnerRules(WithViewer(context.Background(), Viewer{Open: true}), "POST /probe", []ownerrule.Rule{probeRule})
+	ctx := WithOwnerRules(WithViewer(context.Background(), Viewer{Open: true}), "POST /probe", []OwnerRule{probeRule})
 
 	ranAs := map[string]string{}
 	ask := func(label string) string { return `select current_user::text /* ` + label + ` */` }

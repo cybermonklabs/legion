@@ -90,7 +90,6 @@ var runtimeOwned = func() map[string]bool {
 		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true, claudeRuntimeVariable: true,
 		claudelaunch.SessionVariable: true, ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
 		launcher.TestPGVariable:          true,
-		launcher.ProbeAddressVariable:    true,
 		runtime.SessionExclusiveVariable: true,
 		runtime.SystemPromptArmsVariable: true,
 	}

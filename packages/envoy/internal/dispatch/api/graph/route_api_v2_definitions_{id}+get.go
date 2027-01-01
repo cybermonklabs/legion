@@ -7,13 +7,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/definitions/{id}", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight: routing.SightOwn,
+		Method: http.MethodGet, Pattern: "/definitions/{id}", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOwnForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "One of the caller's own definitions (POST /definitions). It is defining until the model finishes, " +
 			"then defined or failed. The asking session's answer appears once it comes. Another person's definition " +
@@ -23,13 +22,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"attempt starts. The end frame carries {}: read the JSON for the completed result. The stream ends with no end " +
 			"frame once the credential that opened it no longer resolves.",
 		Handler:  (&Server{Server: s}).getDefinition,
-		Resource: "definitions", Kind: routing.KindItem, Key: "{id}",
+		Resource: "definitions", Kind: core.KindItemForAPI, Key: "{id}",
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: graphkit.DefinitionRead{},
 			Opaque:             "a request accepting text/event-stream gets the draft, as event:/data: frames and not one JSON body",
 			OpaqueContentTypes: []string{draftstream.MediaType},
 		},
-		IDs:      &routing.IDRoute{Reason: "a definition's id: a uuid of one person's definition, of no kind a prefix resolves"},
+		IDs:      &core.IdRoute{Reason: "a definition's id: a uuid of one person's definition, of no kind a prefix resolves"},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, definitionMissingRefusal},
 	}
 })

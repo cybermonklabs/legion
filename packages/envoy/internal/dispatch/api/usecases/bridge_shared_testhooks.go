@@ -17,6 +17,8 @@ var CallerHeaderValueForTest = callerHeaderValue
 
 var DocumentRowOfForTest = documentRowOf
 
+var GoingStepsForTest = goingSteps
+
 const MaintenanceLeaseForTest = maintenanceLease
 
 var MaintenancePassForTest = maintenancePass
@@ -30,3 +32,5 @@ var KeptNamesReadableQueryForTest = keptNamesReadableQuery
 var KeptPlacesOfForTest = keptPlacesOf
 
 var UndecodableRoutesForTest = UndecodableRoutes
+
+var WithStepActorForTest = withStepActor

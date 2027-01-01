@@ -252,9 +252,13 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 				t.Fatalf("control at offset %s must find a full page in meaning search: %+v", offset, base)
 			}
 			calls := 0
-			api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Second, Client: rerankForTest(func(ctx context.Context, q string, input []rerank.Input) ([]int, error) {
+			api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Second, Client: rerankForTest(func(_ context.Context, _ string, input []rerank.Input) ([]int, error) {
 				calls++
-				return rerank.KeptOrder{}.Rerank(ctx, q, input)
+				order := make([]int, len(input))
+				for i := range order {
+					order[i] = i
+				}
+				return order, nil
 			})}
 			got := apitest.SearchResponse(t, handler, query)
 			api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{}

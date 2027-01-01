@@ -95,8 +95,15 @@ import type { RefPickerWords } from "../refs/ref-picker";
 import { textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
-import { endedWithoutVerdict, retryEffect, SendInterruptedError } from "../writes/keyed-write";
-import { KEY_HOURS, lastAnswerText, type SEND_KIND_WORDS } from "../writes/write-words";
+import {
+  endedWithoutVerdict,
+  retryEffect,
+  SendExpiredError,
+  SendInterruptedError,
+  SendStoppedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
+import { KEY_HOURS, lastAnswerText, SEND_KIND_WORDS } from "../writes/write-words";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
 import { ComposerAskSettings } from "./ComposerAskSettings";
@@ -197,7 +204,6 @@ import { useUnsentReply } from "./reply-delivery";
 import {
   type Address,
   addressWords,
-  doubtedSendNote,
   heldSeeds,
   KeptEditNotHeldError,
   KeptEditUncheckedError,
@@ -208,6 +214,7 @@ import {
   type SentRequest,
   type StatementAnchor,
   sendKind,
+  sendMethod,
   unedited,
   waitsBesideComment,
 } from "./send-request";
@@ -288,6 +295,11 @@ function keptCheckLine(refusal: Error): string {
     : KEPT_EDIT_WORDS.stopped;
 }
 
+function stoppedSendNote(stopped: SendStoppedError, request: SentRequest): string {
+  const words = SEND_KIND_WORDS[sendKind(request)];
+  return stoppedWriteNote(words.what, words.made, { method: sendMethod(request), stopped });
+}
+
 function refusalMessage(
   refusal: Error,
   request: SentRequest | undefined,
@@ -298,9 +310,12 @@ function refusalMessage(
   if (anchorMissing && anchorRefusal !== undefined && anchorRefusal.markId === anchor?.mark_id) {
     return anchorRefusal.text;
   }
-  if (request !== undefined && !(refusal instanceof SendMovedError)) {
-    const doubted = doubtedSendNote(refusal, request);
-    if (doubted !== undefined) return doubted;
+  if (
+    request !== undefined &&
+    refusal instanceof SendStoppedError &&
+    !(refusal instanceof SendMovedError)
+  ) {
+    return stoppedSendNote(refusal, request);
   }
   return anchorMissing ||
     refusal instanceof SendMovedError ||
@@ -348,17 +363,23 @@ export interface OutlineAnswers {
   readonly late: string;
   readonly refusals: ComposerWords["refusals"];
   readonly refused: Readonly<Record<OutlineRefusalCode | "other", string>>;
-  readonly stopped: OutlineDoubtWords & {
+  readonly stopped: {
+    readonly expired: string;
     readonly interrupted: Readonly<Record<keyof typeof SEND_KIND_WORDS, string>>;
     readonly moved: Readonly<
       Record<keyof typeof SEND_KIND_WORDS, { readonly after: string; readonly before: string }>
     >;
+    readonly unconfirmed: { readonly after: string; readonly before: string };
   };
   readonly upload: {
     readonly gone: string;
     readonly other: string;
     readonly refused: Readonly<Record<OutlineUploadRefusalCode, string>>;
-    readonly stopped: OutlineDoubtWords;
+    readonly stopped: {
+      readonly doubted: string;
+      readonly expired: string;
+      readonly unconfirmed: { readonly after: string; readonly before: string };
+    };
   };
 }
 
@@ -372,21 +393,6 @@ function isOutlineRefusalCode(code: string | undefined): code is OutlineRefusalC
   return OUTLINE_REFUSAL_CODES.some((known) => known === code);
 }
 
-interface OutlineDoubtWords {
-  readonly doubted: string;
-  readonly expired: string;
-  readonly unconfirmed: { readonly after: string; readonly before: string };
-}
-
-function outlineDoubt(ending: Error, { doubted, expired, unconfirmed }: OutlineDoubtWords): string {
-  const said = {
-    expired,
-    once: `${unconfirmed.before}${KEY_HOURS}${unconfirmed.after}`,
-    twice: doubted,
-  }[retryEffect(ending)];
-  return ending instanceof ApiError ? `${said} ${lastAnswerText(ending.message)}` : said;
-}
-
 function outlineRefusalMessage(
   refusal: Error,
   request: SentRequest | undefined,
@@ -396,11 +402,16 @@ function outlineRefusalMessage(
     const { after, before } = answers.stopped.moved[sendKind(refusal.stopped)];
     return `${before}${addressWords(refusal.stopped, "to")}${after}`;
   }
-  const doubtedEdit = request?.edit === undefined ? undefined : doubtedSendNote(refusal, request);
-  if (doubtedEdit !== undefined) return doubtedEdit;
+  if (request?.edit !== undefined && refusal instanceof SendStoppedError) {
+    return stoppedSendNote(refusal, request);
+  }
+  if (refusal instanceof SendExpiredError) return answers.stopped.expired;
   if (request !== undefined && refusal instanceof SendInterruptedError)
     return answers.stopped.interrupted[sendKind(request)];
-  if (endedWithoutVerdict(refusal)) return outlineDoubt(refusal, answers.stopped);
+  if (refusal instanceof SendStoppedError) {
+    const { after, before } = answers.stopped.unconfirmed;
+    return `${before}${KEY_HOURS}${after}`;
+  }
   if (refusal instanceof ApiError && isOutlineRefusalCode(refusal.code)) {
     return answers.refused[refusal.code];
   }
@@ -408,7 +419,15 @@ function outlineRefusalMessage(
 }
 
 function outlineUploadMessage(error: Error | null, words: OutlineAnswers["upload"]): string {
-  if (error !== null && endedWithoutVerdict(error)) return outlineDoubt(error, words.stopped);
+  if (error !== null && endedWithoutVerdict(error)) {
+    const { doubted, expired, unconfirmed } = words.stopped;
+    const said = {
+      expired,
+      once: `${unconfirmed.before}${KEY_HOURS}${unconfirmed.after}`,
+      twice: doubted,
+    }[retryEffect(error)];
+    return error instanceof ApiError ? `${said} ${lastAnswerText(error.message)}` : said;
+  }
   if (
     error instanceof ApiError &&
     (error.code === "PRECONDITION_FAILED" || error.code === "PRECONDITION_REQUIRED")

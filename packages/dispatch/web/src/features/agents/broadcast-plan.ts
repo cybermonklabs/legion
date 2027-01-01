@@ -5,10 +5,9 @@ import {
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { Agent, MessageDeliveryMode } from "../../api/types";
-import { ownWords } from "../../lib/own-words";
 import { deliveryCapabilities, MODE_LABELS } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
-import type { Unseen } from "../writes/keyed-write";
+import { ownWords } from "../threads/quote-reply";
 
 export interface BroadcastExclusionPlan {
   readonly agent: Agent | undefined;
@@ -121,14 +120,15 @@ function restoredBroadcastPlan(
   return { excluded, recipients: [...restored.session_ids], unchecked };
 }
 
+export interface ComposedBroadcast {
+  readonly input: BroadcastRequest;
+  readonly key: string;
+  readonly plan: BroadcastPlan;
+}
+
 export interface RestoredBroadcast {
   readonly input: BroadcastRequest;
   readonly key: string;
-  readonly unseen?: Unseen | undefined;
-}
-
-export interface ComposedBroadcast extends RestoredBroadcast {
-  readonly plan: BroadcastPlan;
 }
 
 export function composedBroadcast(
@@ -143,7 +143,11 @@ export function composedBroadcast(
 ): ComposedBroadcast {
   const { delivery, draft, restored, selected, sendKey } = composition;
   if (restored !== null) {
-    return { ...restored, plan: restoredBroadcastPlan(restored.input, selected, roster) };
+    return {
+      input: restored.input,
+      key: restored.key,
+      plan: restoredBroadcastPlan(restored.input, selected, roster),
+    };
   }
   const plan = broadcastPlan(selected, roster, delivery);
   return {

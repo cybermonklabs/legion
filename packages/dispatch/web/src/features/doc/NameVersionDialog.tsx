@@ -10,7 +10,7 @@ import {
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AppDialog } from "../shell/AppDialog";
-import { doubtedNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 
 const BLANK_REFUSAL = "The new version needs a summary of what changed.";
 
@@ -77,8 +77,11 @@ export function NameVersionDialog({
       </Field>
       {error === null ? null : (
         <p className={`text-sm ${dangerText}`} role="alert">
-          {doubtedNote(error, "the new version", "made", "Saving it again names a new version.") ??
-            "Could not name this version. Try again."}
+          {error instanceof SendStoppedError
+            ? stoppedWriteNote("the new version", "made", {
+                anew: "Saving it again names a new version.",
+              })
+            : "Could not name this version. Try again."}
         </p>
       )}
       <div className="flex items-center justify-end gap-2">

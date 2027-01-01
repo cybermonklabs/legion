@@ -188,7 +188,7 @@ func (r replaced) finished(now int64) (finished, butForQuestions bool, err error
 		return true, true, nil
 	}
 	numbers, err := forms.Numbers(r.Session, r.At.Record)
-	if err != nil || !r.Passed || numbers.MoveLost != 0 {
+	if err != nil || !r.Passed {
 		return false, false, err
 	}
 	facts := r.arrival()

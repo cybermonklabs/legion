@@ -10,13 +10,13 @@ import type {
 import { componentsWritten } from "../../api/write-events";
 import { predictTree } from "../architecture/logic/architecture-model";
 import type { IssueStatus } from "../project/board-model";
-import { doubtedNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
 export interface IssueComponentsWrite {
   error: string | null;
   pending: boolean;
-  stopped: Error | undefined;
+  stopped: boolean;
   submit: (input: IssueComponentsInput) => Promise<boolean>;
 }
 
@@ -101,16 +101,17 @@ export function useIssueComponents(
         queryClient.invalidateQueries({ queryKey: ["issue"] }),
       ]),
   });
-  const doubted = doubtedNote(
-    mutation.error,
-    `the components of ${issue.key}`,
-    "saved",
-    "They are read again from Dispatch, and saving them again sends a new write."
-  );
   return {
-    error: doubted ?? mutation.error?.message ?? null,
+    error:
+      mutation.error === null
+        ? null
+        : mutation.error instanceof SendStoppedError
+          ? stoppedWriteNote(`the components of ${issue.key}`, "saved", {
+              anew: "They are read again from Dispatch, and saving them again sends a new write.",
+            })
+          : mutation.error.message,
     pending: mutation.isPending,
-    stopped: doubted === undefined ? undefined : (mutation.error ?? undefined),
+    stopped: mutation.error instanceof SendStoppedError,
     submit: async (input) => {
       try {
         await mutation.mutateAsync(input);

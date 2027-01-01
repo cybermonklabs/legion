@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The browser row that scrolls the new issue page's head away before it presses s, p and e waits until the page has landed on the question that waits on the reader. On a slow run the landing came after the row's scroll by script and brought the page back, so the row failed now and then. A reader's own wheel, key, press or touch stops the landing, and the page itself does not change.
-time: 2027-01-01T12:42:47Z
-custom:
-  Issue: INFRA-6758

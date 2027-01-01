@@ -202,7 +202,7 @@ func seedApprovedThreeAndEleven(t *testing.T, ctx context.Context, pool *store.P
 		}
 		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": fmt.Sprint(head.Number),
 			"head_sha": head.HeadSHA, "head_ref": head.HeadRef, "base_ref": head.BaseRef, "draft": "false"})
-		seedWindowObservation(t, ctx, pool, head.Number, head.HeadSHA)
+		seedWriterApproval(t, ctx, pool, head.Number, "alice", head.HeadSHA)
 	}
 }
 
@@ -849,10 +849,11 @@ func (w *eventWindowTest) requireDecision(stage string, wantPass, wantUnread boo
 			continue
 		}
 		f := p.Facts
-		success := slices.Contains(f.SuccessfulChecks, windowStatusName)
-		if unread := slices.Contains(f.Unread, mergewindow.UnreadChecks); success != wantPass || unread != wantUnread {
+		_, unsuccessful := mergewindow.FirstUnsuccessfulCheck(mergewindow.PullRequest{
+			SuccessfulChecks: f.SuccessfulChecks, CheckRuns: f.CheckRuns}, []string{windowStatusName}, nil)
+		if unread := slices.Contains(f.Unread, mergewindow.UnreadChecks); !unsuccessful != wantPass || unread != wantUnread {
 			w.t.Errorf("%s: merge reads successful=%t unread=%t (successful checks %v), want %t/%t",
-				stage, success, unread, f.SuccessfulChecks, wantPass, wantUnread)
+				stage, !unsuccessful, unread, f.SuccessfulChecks, wantPass, wantUnread)
 		}
 		return
 	}

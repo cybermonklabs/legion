@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -24,7 +23,7 @@ func (s *Server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
 	settings, err := delivery.GetSettings(r.Context(), s.Deps.Store.Pool)
 	if err != nil {
 		if errors.Is(err, delivery.ErrNoSettings) {
-			routing.WriteJSON(w, http.StatusOK, nil)
+			core.WriteJSON(w, http.StatusOK, nil)
 			return
 		}
 		s.WriteHandlerError(w, r, err)
@@ -46,7 +45,7 @@ func (s *Server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
 			settings.LastError = new("The last delivery reconcile failed.")
 		}
 	}
-	routing.WriteJSON(w, http.StatusOK, settings)
+	core.WriteJSON(w, http.StatusOK, settings)
 }
 
 type deliverySettingsInput struct {
@@ -169,7 +168,7 @@ func (s *Server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, settings)
+	core.WriteJSON(w, http.StatusOK, settings)
 }
 
 func optionalJobName(name *string) *string {

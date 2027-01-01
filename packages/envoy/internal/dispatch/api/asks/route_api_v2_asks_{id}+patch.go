@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -45,7 +44,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: displaymodel.AskEditV2{},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.WordsChangedBody{}}},
 		},
-		Authorities: append(routing.AnyoneChanges("question", "options", "multiple", "urgency", "delete_count", "words_revision"), askAskedOfAuthority),
+		Authorities: []core.AuthorityRuleForAPI{askAskedOfAuthority},
 		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
 		WritesContent: true,
 		IDs:           v2AskIDs(),

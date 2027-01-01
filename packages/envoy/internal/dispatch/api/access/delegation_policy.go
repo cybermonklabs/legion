@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // DelegationPolicyFaults returns one fault for each route of table whose grant to a delegation-only
@@ -31,7 +30,7 @@ func delegationFault(route core.ApiRoute) string {
 		return ""
 	case route.DelegationRead && (operation != "" || state != ""):
 		return "mixes a computation read with a write"
-	case route.DelegationRead && (route.Method != http.MethodPost || (route.Kind != routing.KindComputation && !route.StoresNothing)):
+	case route.DelegationRead && (route.Method != http.MethodPost || (route.Kind != core.KindComputation && !route.StoresNothing)):
 		return "states a computation read but is no POST computation that stores nothing"
 	case !route.DelegationRead && DelegationMembers(operation) == nil:
 		return "names no text answer operation"
@@ -41,11 +40,11 @@ func delegationFault(route core.ApiRoute) string {
 		return "states a delegation grant, and the decoder does not read it"
 	case route.DelegationRead:
 		return ""
-	case state == "" && body.Kind == routing.BodyStateUnion:
+	case state == "" && body.Kind == core.BodyStateUnion:
 		return "names no state for a delegated write, and takes several operations by state"
-	case state != "" && (body.Kind != routing.BodyStateUnion || body.Arms[state] == nil):
+	case state != "" && (body.Kind != core.BodyStateUnion || body.Arms[state] == nil):
 		return fmt.Sprintf("names the state %s for a delegated write, which it does not declare", state)
-	case state == "" && body.Kind != routing.BodyJSON:
+	case state == "" && body.Kind != core.BodyJSON:
 		return "does not read a text answer's JSON body"
 	}
 	return ""
@@ -59,17 +58,17 @@ var (
 	delegationResolveMembers      = []string{"actor"}
 )
 
-func DelegationMembers(operation routing.DelegationWrite) []string {
+func DelegationMembers(operation core.DelegationWriteForAPI) []string {
 	switch operation {
-	case routing.DelegationIssueComment, routing.DelegationDocumentComment:
+	case core.DelegationIssueCommentForAPI, core.DelegationDocumentCommentForAPI:
 		return delegationCommentMembers
-	case routing.DelegationCommentReply:
+	case core.DelegationCommentReplyForAPI:
 		return delegationCommentReplyMembers
-	case routing.DelegationIssueMessage:
+	case core.DelegationIssueMessageForAPI:
 		return delegationMessageMembers
-	case routing.DelegationMessageReply:
+	case core.DelegationMessageReplyForAPI:
 		return delegationMessageReplyMembers
-	case routing.DelegationResolve:
+	case core.DelegationResolveForAPI:
 		return delegationResolveMembers
 	}
 	return nil

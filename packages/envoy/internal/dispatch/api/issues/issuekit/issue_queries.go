@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
@@ -56,26 +55,17 @@ const IssueProgressColumns = `i.tasks_done, i.tasks_total, coalesce(progress.chi
 
 const IssueProgressColumnsUnread = `null::integer, null::integer, 0::bigint, 0::bigint`
 
-var IssueProgressLateral, IssueProgressLateralAtCut = IssueProgressLateralOf(false, ""), IssueProgressLateralOf(true, "")
-
-// IssueProgressLateralOf counts the children of i that pass seen, an " and ..." over the child c,
-// or every child where it is empty.
-func IssueProgressLateralOf(atCut bool, seen string) string {
-	children := `issues c where c.parent_key = i.key` + seen
-	if atCut {
-		children = IssueCandidateChildren(`i.key`, `c.status`, `c`, seen)
-	}
-	return `
+const IssueProgressLateral = `
 	left join lateral (
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from ` + children + `
+		from issues c where c.parent_key = i.key
 	) progress on true`
-}
 
-// IssueChildSeen is the seen of IssueProgressLateralOf for the viewer that viewerParam binds.
-func IssueChildSeen(viewerParam string) string {
-	return " and " + access.ProjectClause("c.project_key", viewerParam)
-}
+var IssueProgressLateralAtCut = `
+	left join lateral (
+		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
+		from ` + IssueCandidateChildren(`i.key`, `c.status`, `c`, ``) + `
+	) progress on true`
 
 func IssueCandidates(candidates string) string {
 	return `(select distinct n.issue_key as candidate_key from (` + candidates + `) n) candidate`
@@ -401,6 +391,9 @@ var IssueRowStatements = func() map[IssueRowForm]string {
 		if form.AtCut {
 			advances, components, progress = IssueRowAdvancesTermsAtCut, IssueComponentsTermsAtCut, IssueProgressLateralAtCut
 		}
+		if !form.Progress {
+			progress = ""
+		}
 		extra, viewerParam := "", ""
 		if form.Eligibility {
 			extra = `,
@@ -408,10 +401,6 @@ var IssueRowStatements = func() map[IssueRowForm]string {
 		}
 		if form.Visible {
 			viewerParam = "$2"
-			progress = IssueProgressLateralOf(form.AtCut, IssueChildSeen(viewerParam))
-		}
-		if !form.Progress {
-			progress = ""
 		}
 		statements[form] = IssueRowSelectForViewer(`select $1::text as key`, extra, `i.key = $1`, advances, components, progress, form.AtCut, viewerParam)
 	}

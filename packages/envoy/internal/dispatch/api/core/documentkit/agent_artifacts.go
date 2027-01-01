@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -25,7 +24,7 @@ func (s *Server) loadAgentArtifact(ctx context.Context, q core.Queryer, r *http.
 	if err != nil {
 		return model.Artifact{}, err
 	}
-	reads, err := s.ReadsRow(ctx, routing.ProjectPathSession, r)
+	reads, err := s.ReadsRow(ctx, core.ProjectPathSessionForAPI, r)
 	if err != nil {
 		return model.Artifact{}, err
 	}

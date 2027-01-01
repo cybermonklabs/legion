@@ -1,17 +1,14 @@
 import {
   decodeSessionListAnswer,
   decodeSessionMailAnswer,
-  decodeSessionReadOneAnswer,
   decodeSessionReceiptAnswer,
   decodeSessionRefuseAnswer,
   type EnvoyPresence,
   encodeSessionListRequest,
   encodeSessionMailRequest,
-  encodeSessionReadOneRequest,
   encodeSessionReceiptRequest,
   encodeSessionRefuseRequest,
   sessionServiceSubject,
-  UnreadableSessionAnswer,
 } from "@legion/contracts/envoy-native";
 import type { MsgHdrs, NatsConnection } from "@nats-io/nats-core";
 import { natsFailureReason } from "../errors";
@@ -44,7 +41,7 @@ export class MailCalls {
         try {
           value = options.decode(body);
         } catch (error) {
-          this.warn(unreadAnswer(options.verb, error));
+          this.warn(`the answer to a ${options.verb} cannot be read: ${natsFailureReason(error)}`);
           options.malformed?.();
           return options.malformed !== undefined;
         }
@@ -63,9 +60,6 @@ export class MailCalls {
     );
   }
 }
-
-const unreadAnswer = (verb: string, error: unknown): string =>
-  `the answer to a ${verb} cannot be read: ${natsFailureReason(error)}`;
 
 export function sessionCallBody(
   call: SessionRequest,
@@ -91,18 +85,10 @@ export function sessionCallBody(
       return encodeSessionReceiptRequest({ ...call.request, request_id });
     case "refuse":
       return encodeSessionRefuseRequest({ ...call.request, request_id });
-    case "read":
-      return encodeSessionReadOneRequest({ ...call.request, request_id });
   }
 }
 
-/** @internal An answer to `read` that names its request and cannot be read further counts as `ended`, so that the event reaches the host
- * without its text and the lookup does not go again. */
-export function sessionCallAnswer(
-  verb: SessionRequest["verb"],
-  body: Uint8Array,
-  warn: (text: string) => void
-): SessionAnswer {
+export function sessionCallAnswer(verb: SessionRequest["verb"], body: Uint8Array): SessionAnswer {
   switch (verb) {
     case "list":
       return decodeSessionListAnswer(body);
@@ -112,13 +98,5 @@ export function sessionCallAnswer(
       return decodeSessionReceiptAnswer(body);
     case "refuse":
       return decodeSessionRefuseAnswer(body);
-    case "read":
-      try {
-        return decodeSessionReadOneAnswer(body);
-      } catch (error) {
-        if (!(error instanceof UnreadableSessionAnswer)) throw error;
-        warn(unreadAnswer(verb, error));
-        return { request_id: error.request_id, result: { status: "ended" } };
-      }
   }
 }

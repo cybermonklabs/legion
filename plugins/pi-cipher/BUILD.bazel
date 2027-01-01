@@ -29,10 +29,7 @@ bun_test(
 )
 
 exports_files(
-    [
-        ".changie.yaml",
-        "package.json",
-    ],
+    ["package.json"],
     visibility = ["//visibility:public"],
 )
 

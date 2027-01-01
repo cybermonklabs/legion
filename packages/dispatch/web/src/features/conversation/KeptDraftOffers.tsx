@@ -6,7 +6,7 @@ import type { Actor } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import { dangerText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
-import { endedWithoutVerdict, SendInterruptedError } from "../writes/keyed-write";
+import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import type { AgentNames } from "./CachedAuthor";
 import type { ComposerKind, ReplyTarget } from "./composer-model";
 import { composerNameOf } from "./composer-names";
@@ -120,7 +120,7 @@ export function KeptReplyOffer({
         note={
           refused?.refusal instanceof SendInterruptedError
             ? KEPT_REPLY_NOTE.interrupted
-            : endedWithoutVerdict(refused?.refusal)
+            : refused?.refusal instanceof SendStoppedError
               ? KEPT_REPLY_NOTE.unconfirmed
               : undefined
         }

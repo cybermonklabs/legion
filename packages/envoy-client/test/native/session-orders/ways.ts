@@ -1,5 +1,5 @@
-import type { HeartbeatFence } from "../../../src/native/session";
-import type { SessionRequest } from "../session-judge/types";
+import type { HeartbeatFence, SessionRequest } from "../../../src/native/session";
+import type { Verb } from "../session-mail/types";
 import type { Kind } from "./open";
 import type { World } from "./world";
 
@@ -15,7 +15,7 @@ export type Way =
   | {
       readonly kind: "request" | "answer";
       readonly link: Link;
-      readonly verb: SessionRequest["verb"];
+      readonly verb: Exclude<Verb, "heartbeat">;
       readonly call: number;
       readonly asked: number;
       readonly request: SessionRequest;

@@ -13,11 +13,10 @@ import {
 } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { retryCanHelp } from "../writes/keyed-write";
+import { SendStoppedError } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import type { HeldSend } from "./held-sends";
-import { doubtedSendNote, SendMovedError } from "./send-request";
 import type { SessionSends } from "./useSessionSends";
 
 export function PendingSendTurn({
@@ -68,22 +67,19 @@ export function PendingSendStatus({
       {held.status === "refused" ? (
         <>
           <p className={`text-sm ${dangerText}`} data-testid="agent-send-error">
-            {held.refusal instanceof SendMovedError
+            {held.refusal instanceof SendStoppedError
               ? held.refusal.message
-              : (doubtedSendNote(held.refusal, held.request) ??
-                `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`)}
+              : `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`}
           </p>
-          {retryCanHelp(held.refusal) ? (
-            <Button
-              onClick={(event) => {
-                armHeldClick(event);
-                sends.retry(held);
-              }}
-              variant="secondary-compact"
-            >
-              Retry
-            </Button>
-          ) : null}
+          <Button
+            onClick={(event) => {
+              armHeldClick(event);
+              sends.retry(held);
+            }}
+            variant="secondary-compact"
+          >
+            Retry
+          </Button>
           <Button
             onClick={(event) => {
               armHeldClick(event);

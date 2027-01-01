@@ -54,7 +54,6 @@ type Admission struct {
 	mu                             sync.Mutex
 	pending                        map[string]heldSummary
 	retainedListings               map[string]heldSummary
-	retainedFailures               map[string]int
 	stamps                         uint64
 	barrier                        intake.RecoveryBarrier
 	holds                          uint64
@@ -82,9 +81,8 @@ type Admission struct {
 
 	signalRead func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error)
 
-	lingerWake     func(pass uint64, deadline time.Time)
-	listingDropped func(keys []string)
-	passes         atomic.Uint64
+	lingerWake func(pass uint64, deadline time.Time)
+	passes     atomic.Uint64
 }
 
 type operation struct {
@@ -103,12 +101,6 @@ func (a *Admission) UseStalledTreeNotice(bound time.Duration) {
 
 func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
 	a.lingerWake = wake
-}
-
-// UseRetainedListingDrop tells dropped, after the commit, the issues whose retained listings a pass dropped at
-// retainedListingTries failures in a row, so the daemon can list them again.
-func (a *Admission) UseRetainedListingDrop(dropped func(keys []string)) {
-	a.listingDropped = dropped
 }
 
 func (a *Admission) UseTaskReader(read func(string)) {
@@ -1151,13 +1143,13 @@ func listingMovesTodoChild(stored record.Issue, summary intake.DispatchIssue) bo
 	return stored.StrandedTodo() && stored.TodoMoveSeq == 0 || summary.HandedOver && !(stored.Status == "todo" && stored.HandedOver)
 }
 
-func (a *Admission) reconcileRetainedListings(ctx context.Context, tx pgx.Tx, listings map[string]heldSummary) ([]rankInput, map[string]error, error) {
+func (a *Admission) reconcileRetainedListings(ctx context.Context, tx pgx.Tx, listings map[string]heldSummary) ([]rankInput, error) {
 	if len(listings) == 0 {
-		return nil, nil, nil
+		return nil, nil
 	}
 	read, err := a.readPass(ctx, tx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	live := record.LiveRoots(read.issues, read.facts)
 	summaries := make([]intake.DispatchIssue, 0, len(listings))
@@ -1166,28 +1158,16 @@ func (a *Admission) reconcileRetainedListings(ctx context.Context, tx pgx.Tx, li
 	}
 	slices.SortFunc(summaries, func(left, right intake.DispatchIssue) int { return cmp.Compare(left.Key, right.Key) })
 	inputs := make([]rankInput, 0, len(summaries))
-	failed := map[string]error{}
 	for _, summary := range parentsFirst(summaries) {
-		var outcome summaryOutcome
-		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
-			ctx, settle := intake.OpenSettlers(ctx, a)
-			var err error
-			if outcome, err = a.applySummary(ctx, tx, summary, live, false); err != nil {
-				return err
-			}
-			return settle(ctx, tx)
-		}); err != nil {
-			if ctx.Err() != nil {
-				return nil, nil, err
-			}
-			failed[summary.Key] = err
-			continue
+		outcome, err := a.applySummary(ctx, tx, summary, live, false)
+		if err != nil {
+			return nil, err
 		}
 		if outcome != summaryAwaitingReopen {
 			inputs = append(inputs, issueRankInput(summary.Key, summary.Seq, summary.RankRevision, summary.Status, summary.Blockers))
 		}
 	}
-	return inputs, failed, nil
+	return inputs, nil
 }
 
 func summaryLevel(stored record.Issue, summary intake.DispatchIssue) bool {
@@ -2433,9 +2413,6 @@ func (a *operation) settleRetainedTrees(ctx context.Context, tx pgx.Tx, respectH
 	return err
 }
 
-// ReconcileRetainedTrees settles the retained tree work under admission's facts: each retained listing as a fact of
-// its own (reconcileRetainedListings), then the retained trees as one more fact. A listing that failed stays retained
-// for the next owed pass, up to retainedListingTries failures in a row.
 func (a *Admission) ReconcileRetainedTrees(ctx context.Context, tx pgx.Tx) error {
 	if err := store.LockAdmission(ctx, tx); err != nil {
 		return err
@@ -2447,11 +2424,10 @@ func (a *Admission) ReconcileRetainedTrees(ctx context.Context, tx pgx.Tx) error
 	a.mu.Lock()
 	listings := maps.Clone(a.retainedListings)
 	a.mu.Unlock()
-	inputs, failed, err := a.reconcileRetainedListings(ctx, tx, listings)
+	inputs, err := a.reconcileRetainedListings(ctx, tx, listings)
 	if err != nil {
 		return err
 	}
-	ctx, settle := intake.OpenSettlers(ctx, a)
 	op := &operation{Admission: a}
 	if !paused {
 		if err := op.settleRetainedTrees(ctx, tx, true, func(key string) bool { return a.held(key) || a.catchingUpFor(key) }); err != nil {
@@ -2460,13 +2436,14 @@ func (a *Admission) ReconcileRetainedTrees(ctx context.Context, tx pgx.Tx) error
 	} else {
 		a.keepUnadopted(ctx, nil)
 	}
-	if len(listings) != 0 {
-		if err := op.observeRank(ctx, tx, inputs...); err != nil {
-			return err
-		}
-		afterCommitBeforeNextFact(ctx, func() { a.clearRetainedListings(listings, failed) })
+	if len(listings) == 0 {
+		return nil
 	}
-	return settle(ctx, tx)
+	if err := op.observeRank(ctx, tx, inputs...); err != nil {
+		return err
+	}
+	afterCommitBeforeNextFact(ctx, func() { a.clearRetainedListings(listings) })
+	return nil
 }
 
 type RetainedAdmissionWork struct {

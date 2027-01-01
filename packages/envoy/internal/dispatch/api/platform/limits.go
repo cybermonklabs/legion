@@ -8,7 +8,6 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
@@ -24,11 +23,11 @@ const LimitSetText = "block_units, how " +
 	"which name the deployment's place for larger files where it has one"
 
 func (s *Server) getLimits(w http.ResponseWriter, r *http.Request) {
-	routing.WriteJSON(w, http.StatusOK, dispatchLimits())
+	core.WriteJSON(w, http.StatusOK, dispatchLimits())
 }
 
 func (s *Server) getLimitSet(w http.ResponseWriter, r *http.Request) {
-	routing.WriteJSON(w, http.StatusOK, s.LimitSet())
+	core.WriteJSON(w, http.StatusOK, s.LimitSet())
 }
 
 // LimitSet is the bounds that this server holds a write to.

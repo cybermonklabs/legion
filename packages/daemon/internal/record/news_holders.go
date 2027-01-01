@@ -388,12 +388,9 @@ func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *News
 	return holders, nil
 }
 
-// NewsStartWaits says that a start of news waits for the agent that has not begun: it reads the news when it begins, so
-// a look may leave the agent to it. A start that has begun read the news already, or reads none, so a look does not
-// wait for it, as QueueDesignNews waits for no look that has begun.
-func NewsStartWaits(run RoleRun) bool {
+func NewsStartQueued(run RoleRun) bool {
 	return slices.ContainsFunc(run.Queued, func(queued QueuedSupervise) bool {
-		return queued.Request.Op == "start" && queued.Request.News && !queued.Running
+		return queued.Request.Op == "start" && queued.Request.News
 	})
 }
 

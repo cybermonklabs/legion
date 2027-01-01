@@ -22,7 +22,8 @@
     }
   },
   "required": [
-    "id"
+    "id",
+    "question"
   ],
   "type": "object"
 }

@@ -57,21 +57,7 @@ excluded() {
 }
 
 scratch=$(mktemp -d)
-reading=
 trap 'rm -rf -- "$scratch"' EXIT
-end_by() {
-  trap '' TERM INT HUP
-  if [[ -n $reading && -n ${!:-} ]]; then
-    kill -s TERM "$!" 2> /dev/null || true
-    wait "$!" || true
-  fi
-  rm -rf -- "$scratch" || true
-  trap - EXIT "$1"
-  kill -s "$1" "$$"
-}
-trap 'end_by TERM' TERM
-trap 'end_by INT' INT
-trap 'end_by HUP' HUP
 : > "$scratch/finding-fields"
 
 inventory_error() {
@@ -561,10 +547,7 @@ if result is not None and result.caps is not None:
 report_errors(problems)
 PY
 
-reading=1
-BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" "${rules:-$scratch/rules.jsonl}" "$base_rules" &
-wait "$!" || exit 1
-reading=
+BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" "${rules:-$scratch/rules.jsonl}" "$base_rules" || exit 1
 cut -f 1 "$scratch/holders" | LC_ALL=C sort -u > "$scratch/other-held"
 
 LC_ALL=C sort -u -o "$scratch/go" "$scratch/go"

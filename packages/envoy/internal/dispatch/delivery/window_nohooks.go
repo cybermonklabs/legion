@@ -9,3 +9,5 @@ type windowHooks struct{}
 func (*windowHooks) passLoopHooks() duty.WokenHooks { return duty.WokenHooks{} }
 
 func (*windowHooks) readinessLoopHooks() duty.WokenHooks { return duty.WokenHooks{} }
+
+func (*windowHooks) runBeforeFileChoice() {}

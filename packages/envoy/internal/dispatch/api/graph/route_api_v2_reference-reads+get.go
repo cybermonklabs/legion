@@ -8,14 +8,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/reference-reads", Caller: routing.Caller{Kind: routing.CallerSignedIn},
-		Sight: routing.SightFiltered,
-		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfMemberReads,
+		Method: http.MethodGet, Pattern: "/reference-reads", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Sight: core.SightFilteredForAPI,
+		Read: core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfMemberReadsForAPI,
 			WriteNote: "Writes nothing itself: each read runs the single read it names, whose own route " +
 				"states what that read writes."},
 		VariesOnAsks: true,
@@ -37,9 +36,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			graphkit.ReferenceTargetsMax, strings.Join(ReferenceReadRoutes, ", "), strings.Join(ReferenceReadNames(), ", "), referenceReadsAtOnce,
 			graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax) + " " + asOfMemberReadsDescription,
 		Handler:  (&Server{Server: s}).ListReferenceReads,
-		Resource: "reference-reads", Kind: routing.KindCollection,
+		Resource: "reference-reads", Kind: core.KindCollectionForAPI,
 		Query: referenceReadsQuery{},
-		List:  routing.ListBounds{Default: graphkit.ReferenceTargetsMax, Max: graphkit.ReferenceTargetsMax},
+		List:  core.ListBoundsForAPI{Default: graphkit.ReferenceTargetsMax, Max: graphkit.ReferenceTargetsMax},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.Page[ReferenceRead]{}},
 		Refusals: core.ListRefusals(
 			apicode.Refusal{Condition: apicode.ReferenceReadsUnnamed, Code: apicode.InvalidQuery},

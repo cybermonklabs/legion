@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func PersonSeesProjectSQL(personExpr, memberExpr, projectAlias string) string {
@@ -38,8 +37,7 @@ func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string
 	if len(keys) == 0 || len(people) == 0 {
 		return nil
 	}
-	lock, args := advisorystore.LockSessionOwners(people).Fragment()
-	if err := store.ExecLockWait(ctx, tx, lock, args...); err != nil {
+	if err := store.ExecLockWait(ctx, tx, store.SessionOwnersLock, people); err != nil {
 		return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
 	}
 	lost := lostProjectSQL(`

@@ -218,8 +218,7 @@ func TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits(t *testing.T) {
 		{
 			name: "enroll.Service.RevokePersonSignIn",
 			revoke: func(ctx context.Context, svc *Service, in store.SignInTrade, id string) (int, error) {
-				revoked, err := svc.Enroll.RevokePersonSignIn(ctx, id, in.Person, "")
-				return revoked.Tokens, err
+				return svc.Enroll.RevokePersonSignIn(ctx, id, in.Person, "")
 			},
 		},
 	} {
@@ -307,13 +306,13 @@ func boxSignInID(t *testing.T, svc *Service, in store.SignInTrade) string {
 }
 
 func revokeBox(ctx context.Context, svc *Service, in store.SignInTrade, id string) (int, error) {
-	var revoked store.SignInRevoked
+	var ended int
 	err := pgx.BeginFunc(ctx, svc.Store.Pool, func(tx pgx.Tx) error {
 		var err error
-		revoked, err = store.RevokePersonSignInTx(ctx, tx, id, in.Person)
+		_, ended, err = store.RevokePersonSignInTx(ctx, tx, id, in.Person)
 		return err
 	})
-	return revoked.Tokens, err
+	return ended, err
 }
 
 func insertApproveToken(ctx context.Context, tx pgx.Tx, in store.SignInTrade) error {

@@ -11,7 +11,6 @@ import {
 } from "react";
 import { useUserPreference } from "../../hooks/userPreference";
 import { borderDefault, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
-import { SendStoppedError } from "../writes/keyed-write";
 
 interface RefusedRow {
   readonly label: string;
@@ -37,9 +36,8 @@ function useDetails(): Details {
 
 const RowRefusal = createContext<((refusal: string | null) => void) | null>(null);
 
-export function useDetailsRefusal(words: string | null, ending?: unknown): void {
+export function useDetailsRefusal(refusal: string | null): void {
   const report = useContext(RowRefusal);
-  const refusal = ending instanceof SendStoppedError ? null : words;
   useEffect(() => {
     report?.(refusal);
   }, [report, refusal]);

@@ -904,6 +904,8 @@ function AgentRowDetails({
 }): ReactNode {
   const sendKey = useMemo(() => agentSendKey(agent.session_id), [agent.session_id]);
   const hold = useSending(sendKey);
+  // A capability that is no mode carries no message, so a list of those alone takes none, as the
+  // empty list of a registered session does.
   const modes = deliveryModesOf(deliveryCapabilities(agent));
   // The session's conversation as the row's list reads it (`AgentMessageList`), the same read,
   // whatever a fold or a Clear shows of it: a draft the composer keeps for one of its messages

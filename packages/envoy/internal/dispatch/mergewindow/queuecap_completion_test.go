@@ -30,30 +30,20 @@ const (
 func (r capReadiness) apply(p *mergewindow.PullRequest) {
 	switch r {
 	case capCheckNotPassed:
-		failedChecks(p)
+		p.PassedChecks = nil
 	case capChangesRequested:
 		changesRequested(p)
 	case capNoApproval:
-		reviewRequired(p)
+		p.Approvals = nil
 	case capOwnersUnread:
-		unreadChecks(p)
+		p.Unread = []string{mergewindow.UnreadCodeOwners}
 	case capReviewsUnread:
-		unreadReview(p)
+		p.Unread = []string{mergewindow.UnreadReviews}
 	case capStateUnread:
 		p.Unread = []string{mergewindow.UnreadState}
 	case capDraftStateUnread:
 		p.Draft, p.Unread = true, []string{mergewindow.UnreadState}
 	}
-}
-
-func (r capReadiness) completions() []capReadiness {
-	switch r {
-	case capOwnersUnread:
-		return []capReadiness{capCheckNotPassed, capReady}
-	case capReviewsUnread, capStateUnread:
-		return []capReadiness{capChangesRequested, capReady}
-	}
-	return nil
 }
 
 type capSample struct {
@@ -66,29 +56,12 @@ type capSample struct {
 	edges           []edge
 }
 
-func (c capSample) readiness() map[int]capReadiness {
-	out := map[int]capReadiness{21: c.lower, 22: c.upper}
-	for k, r := range c.stack {
-		out[k+1] = r
-	}
-	for k, r := range c.other {
-		out[11+k] = r
-	}
-	return out
-}
-
-func (c capSample) snapshot(override map[int]capReadiness) mergewindow.Snapshot {
-	with := func(n int, r capReadiness) func(*mergewindow.PullRequest) {
-		if value, ok := override[n]; ok {
-			r = value
-		}
-		return r.apply
-	}
+func (c capSample) snapshot() mergewindow.Snapshot {
 	prs := make([]mergewindow.PullRequest, 0, len(c.stack)+len(c.other)+2)
 	base := "main"
 	for k, r := range c.stack {
 		n := k + 1
-		p := pull(n, issueAt("ACME", c.stackRank[k]), with(n, r))
+		p := pull(n, issueAt("ACME", c.stackRank[k]), r.apply)
 		if len(c.stack) > 1 {
 			layerOf(5, base)(&p)
 		}
@@ -97,11 +70,11 @@ func (c capSample) snapshot(override map[int]capReadiness) mergewindow.Snapshot 
 	}
 	for k, r := range c.other {
 		n := 11 + k
-		prs = append(prs, pull(n, issueAt("ACME", c.rank[k]), with(n, r)))
+		prs = append(prs, pull(n, issueAt("ACME", c.rank[k]), r.apply))
 	}
 	prs = append(prs,
-		pull(21, issueAt("ACME", c.lowerRank), layerOf(9, "main"), with(21, c.lower)),
-		pull(22, issueAt("ACME", c.upperRank), layerOf(9, "b21"), with(22, c.upper)),
+		pull(21, issueAt("ACME", c.lowerRank), layerOf(9, "main"), c.lower.apply),
+		pull(22, issueAt("ACME", c.upperRank), layerOf(9, "b21"), c.upper.apply),
 	)
 	var entries []mergewindow.QueueEntry
 	if c.occupied != 0 {
@@ -211,17 +184,24 @@ type capTrial struct {
 	got, possible [23]capOutcome
 }
 
-func (d *capTrial) judge(answers mergewindow.Answers, out map[int]capOutcome) {
+func (d *capTrial) judge(answers mergewindow.Answers, out map[int]capOutcome, blocked []string) {
 	for n, kind := range capOutcomes(capEvaluate(d.read, d.sample.edges, answers), out) {
 		d.got[n] = kind
 	}
-	kinds := d.sample.readiness()
-	override := make(map[int]capReadiness, len(d.unread))
+	completion := d.read
+	completion.PullRequests = slices.Clone(d.read.PullRequests)
+	for _, i := range d.unread {
+		completion.PullRequests[i].Unread = nil
+	}
 	for mask := range 1 << len(d.unread) {
-		for bit, n := range d.unread {
-			override[n] = kinds[n].completions()[mask>>bit&1]
+		for bit, i := range d.unread {
+			p := &completion.PullRequests[i]
+			p.ChangesRequested = nil
+			if mask&(1<<bit) == 0 {
+				p.ChangesRequested = blocked
+			}
 		}
-		capOutcomes(capEvaluate(d.sample.snapshot(override), d.sample.edges, answers), out)
+		capOutcomes(capEvaluate(completion, d.sample.edges, answers), out)
 		for _, n := range d.numbers {
 			if kind, ok := out[n]; ok {
 				d.possible[n] |= kind
@@ -290,12 +270,11 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 					}
 				}
 			}
-			s := c.snapshot(nil)
+			s := c.snapshot()
 			unread := make([]int, 0, 4)
-			kinds := c.readiness()
-			for n, r := range kinds {
-				if r.completions() != nil {
-					unread = append(unread, n)
+			for i, p := range s.PullRequests {
+				if len(p.Unread) != 0 && !p.Draft {
+					unread = append(unread, i)
 				}
 			}
 			if len(unread) == 0 || len(unread) > 4 {
@@ -305,7 +284,9 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 		}
 		inParallel(len(trials), func() func(int) {
 			answers, out := make(mergewindow.Answers), make(map[int]capOutcome)
-			return func(k int) { trials[k].judge(answers, out) }
+			var blocked mergewindow.PullRequest
+			capChangesRequested.apply(&blocked)
+			return func(k int) { trials[k].judge(answers, out, blocked.ChangesRequested) }
 		})
 		var oracle capOracle
 		var evaluatedWorlds int
@@ -329,7 +310,7 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 		scenario string
 		inputs   int
 	}{
-		{"equal ranks", 2}, {"recorded entries", 100}, {"moving heads", 200}, {"unread ranks", 150}, {"two unread ranks", 100},
+		{"equal ranks", 2000}, {"recorded entries", 100}, {"moving heads", 200}, {"unread ranks", 150}, {"two unread ranks", 100},
 		{"impossible heads", 102}, {"rank-only candidates", 100}, {"unread queue place", 100}, {"unread stack", 100},
 		{"unread places of others", 936},
 	} {
@@ -391,19 +372,19 @@ func capCompletionSnapshots(c *capChoices, scenario string) (mergewindow.Snapsho
 	}
 	switch scenario {
 	case "equal ranks":
+		early := time.Unix(1+int64(c.intN(1000)), 0)
 		limit := 1 + c.intN(2)
-		subject := pull(10, noIssue)
-		return capped(limit, nil, subject, pull(9, noIssue, owners)),
+		subject := pull(10, noIssue, approvedAt(early.Add(time.Hour)))
+		return capped(limit, nil, subject, pull(11, noIssue, approvedAt(early), owners)),
 			[]mergewindow.Snapshot{
-				capped(limit, nil, subject, pull(9, noIssue)),
-				capped(limit, nil, subject, pull(9, noIssue, failedChecks)),
+				capped(limit, nil, subject, pull(11, noIssue, approvedAt(early))),
+				capped(limit, nil, subject, pull(11, noIssue, changesRequested)),
 			}
 	case "recorded entries":
 		limit := 1 + c.intN(2)
 		drawRank()
 		read := capped(limit, inQueue(5), pull(5, issueAt("ACME", 5), func(p *mergewindow.PullRequest) {
-			p.Unread = []string{mergewindow.UnreadQueue}
-			unreadChecks(p)
+			p.Unread = []string{mergewindow.UnreadQueue, mergewindow.UnreadCodeOwners}
 		}), known(10))
 		return read, []mergewindow.Snapshot{
 			capped(limit, inQueue(5), pull(5, issueAt("ACME", 5), queued), known(10)),
@@ -425,7 +406,7 @@ func capCompletionSnapshots(c *capChoices, scenario string) (mergewindow.Snapsho
 		return capped(limit, nil, moving(), pull(8, issueAt("ACME", 6), atHead(headOf(7)), owners), known(10)),
 			[]mergewindow.Snapshot{
 				capped(limit, nil, moving(), pull(8, issueAt("ACME", 6), atHead(headOf(7))), known(10)),
-				capped(limit, nil, moving(), pull(8, issueAt("ACME", 6), atHead(headOf(7)), failedChecks), known(10)),
+				capped(limit, nil, moving(), pull(8, issueAt("ACME", 6), atHead(headOf(7)), changesRequested), known(10)),
 			}
 	case "unread ranks":
 		limit := 1 + c.intN(3)
@@ -513,9 +494,9 @@ func capCompletionSnapshots(c *capChoices, scenario string) (mergewindow.Snapsho
 			limit, entries = 1, inQueue(90)
 		}
 		snapshot := func(edit func(*mergewindow.PullRequest)) mergewindow.Snapshot {
-			s := capped(limit, entries, pull(10, issueAt("ACME", rank), failedChecks, edit),
-				pull(11, issueAt("ACME", rank-1)))
-			s.Admission = mergewindow.RequireHeadCIOK
+			s := capped(limit, entries, pull(10, issueAt("ACME", rank), edit),
+				pull(11, issueAt("ACME", rank-1), func(p *mergewindow.PullRequest) { p.SuccessfulChecks = []string{"ci-ok"} }))
+			s.BotHeadChecks = true
 			return s
 		}
 		return snapshot(func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadQueue} }), []mergewindow.Snapshot{
@@ -552,7 +533,7 @@ func capCompletionSnapshots(c *capChoices, scenario string) (mergewindow.Snapsho
 			queue := slices.Clone(entries)
 			prs := []mergewindow.PullRequest{known(10)}
 			for k, place := range places {
-				p := pull(11+k, issueAt("ACME", place), capNoApproval.apply)
+				p := pull(11+k, issueAt("ACME", place), func(p *mergewindow.PullRequest) { p.Approvals = nil })
 				switch {
 				case read:
 					p.Unread = []string{mergewindow.UnreadQueue}
@@ -714,7 +695,7 @@ func checkCapPlaceTrials(t *testing.T, trials []capPlaceTrial, first int) {
 			if wrong && oracle.wrongPass+oracle.wrongWait < 3 {
 				var prs []string
 				for _, p := range s.PullRequests {
-					prs = append(prs, fmt.Sprintf("#%d %s %s<-%s %s approved=%t unread=%v", p.Number, p.Head, p.BaseRef, p.HeadRef, p.Rank.IssueKey, p.GitHubReadiness != nil && p.GitHubReadiness.Review == "APPROVED", p.Unread))
+					prs = append(prs, fmt.Sprintf("#%d %s %s<-%s %s approved=%t unread=%v", p.Number, p.Head, p.BaseRef, p.HeadRef, p.Rank.IssueKey, len(p.Approvals) > 0, p.Unread))
 				}
 				t.Logf("trial %d: cap %d, queue %v, conflicts %v, pull requests %q", iter, s.QueueCap, s.Queue, c.edges, prs)
 			}

@@ -5,7 +5,7 @@ import { apiErrorMessage } from "../../api/client";
 import { armHeldClick } from "../../components/held-press";
 import type { SubmitGuard } from "../../hooks/useSubmitGuard";
 import { dangerText } from "../../theme/shell-classes";
-import { doubtedNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 
 export interface DecisionButton {
   readonly error: Error | null;
@@ -52,22 +52,20 @@ export function CredentialDecisionButtons({
       {}
       {approve?.isError ? (
         <p className={dangerText}>
-          {doubtedNote(
-            approve.error,
-            "the approval",
-            "made",
-            "Pressing Approve again sends a new approval."
-          ) ?? apiErrorMessage(approve.error, "Could not approve this request.")}
+          {approve.error instanceof SendStoppedError
+            ? stoppedWriteNote("the approval", "made", {
+                anew: "Pressing Approve again sends a new approval.",
+              })
+            : apiErrorMessage(approve.error, "Could not approve this request.")}
         </p>
       ) : null}
       {deny.isError ? (
         <p className={dangerText}>
-          {doubtedNote(
-            deny.error,
-            "the denial",
-            "made",
-            "Pressing Deny again sends a new denial."
-          ) ?? apiErrorMessage(deny.error, "Could not deny this request.")}
+          {deny.error instanceof SendStoppedError
+            ? stoppedWriteNote("the denial", "made", {
+                anew: "Pressing Deny again sends a new denial.",
+              })
+            : apiErrorMessage(deny.error, "Could not deny this request.")}
         </p>
       ) : null}
     </div>

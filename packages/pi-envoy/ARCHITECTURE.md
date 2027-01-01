@@ -183,8 +183,7 @@ claude-envoy is the same design for Claude Code.
   If the relay closes while a parent card is prepared or waits for the store, the frame goes back at once, and a later relay of that session shows the card or finds its line.
 
 - A card that Oh My Pi has lost unwritten is handed over again at a heartbeat (`handBackWithdrawn` in `src/unwritten-frames.ts`), and one that it drops at a change of session goes back with that session.
-  An idle Oh My Pi can still have the card: after a run ends it holds a waiting card for a second before it starts the card's turn, and `isIdle()` does not tell of it.
-  `hasPendingMessages()` tells of it from `v19.9.0-sami.20270101-113110` on, so the heartbeat leaves the card there; an older Oh My Pi says that nothing waits.
+  An idle Oh My Pi can still have the card: after a run ends it holds a waiting card for a second before it starts the card's turn, and neither `isIdle()` nor `hasPendingMessages()` tells of it.
   So each card goes out under a tag (`hostTag`), and the heartbeat asks for that tag with `withdrawQueued()` before it hands the card again or gives it up.
   A card that Oh My Pi gives back is handed again, and one that a run has taken stays there.
   One that Oh My Pi no longer has is handed again where the session has no line of it: a `/clear`, for example, drops a waiting card.

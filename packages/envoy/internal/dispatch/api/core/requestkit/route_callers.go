@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func OutsideServiceList(services core.ServiceList, refuses core.CallerRefusal) core.CallerRefusal {
@@ -20,26 +19,26 @@ func OutsideServiceList(services core.ServiceList, refuses core.CallerRefusal) c
 
 // callerKindName is the kind's name as its facts state it, and a numbered name for a kind whose
 // facts state none.
-func CallerKindName(kind routing.CallerKind) string {
+func CallerKindName(kind core.CallerKind) string {
 	if name := core.CallerKindFactsOf(kind).Name; name != "" {
 		return name
 	}
 	return "callerKind(" + strconv.Itoa(int(kind)) + ")"
 }
 
-func CallerRuleAuth(rule routing.Caller) string {
+func CallerRuleAuth(rule core.Caller) string {
 	return core.CallerKindFactsOf(rule.Kind).Auth
 }
 
-func CallerRuleScopes(rule routing.Caller) routing.Scopes {
+func CallerRuleScopes(rule core.Caller) core.Scopes {
 	return core.CallerKindFactsOf(rule.Kind).Scopes
 }
 
-func CallerRuleAlternative(rule routing.Caller) routing.ScopeRule {
+func CallerRuleAlternative(rule core.Caller) core.ScopeRule {
 	return core.CallerKindFactsOf(rule.Kind).Alternative
 }
 
-func CallerRuleRaisesFence(rule routing.Caller) bool {
+func CallerRuleRaisesFence(rule core.Caller) bool {
 	return core.CallerKindFactsOf(rule.Kind).FenceRefuses != nil
 }
 
@@ -63,7 +62,7 @@ func (s *Server) GateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 		}
 		next(w, r)
 	})
-	if route.Sight == routing.SightProjectSettings {
+	if route.Sight == core.SightProjectSettingsForAPI {
 		admitted = s.HoldOpenViewer(projectSettingsRefusal, admitted)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -83,7 +82,7 @@ func (s *Server) GateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 const projectSettingsRefusal = "limited members cannot change project settings"
 
 func callerScopesRefusal(actor model.Actor, facts core.CallerKindFacts) error {
-	if facts.Alternative == routing.ControllerRule && ProvesControllerSession(actor) {
+	if facts.Alternative == core.ControllerRuleForAPI && ProvesControllerSession(actor) {
 		return nil
 	}
 	return core.RouteScopeRefusal(actor.Credential, facts.Scopes)

@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"go/ast"
 	"go/build"
-	"go/doc"
 	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -88,18 +88,18 @@ func taggedNames(dir, tag string) ([]string, bool, error) {
 	return names, hasTests, nil
 }
 
-func readTaggedFiles(dir, tag string, read func(file *ast.File) []string) ([]string, bool, error) {
+func readTaggedFiles(dir, tag string, read func(path string) ([]string, error)) ([]string, bool, error) {
 	files, hasTests, err := taggedFiles(dir, tag)
 	if err != nil {
 		return nil, hasTests, err
 	}
 	var found []string
 	for _, path := range files {
-		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ParseComments|parser.SkipObjectResolution)
+		names, err := read(path)
 		if err != nil {
 			return nil, true, err
 		}
-		found = append(found, read(file)...)
+		found = append(found, names...)
 	}
 	slices.Sort(found)
 	return slices.Compact(found), hasTests, nil
@@ -144,24 +144,33 @@ func taggedFiles(dir, tag string) ([]string, bool, error) {
 	return files, hasTests, nil
 }
 
-func sequentialNames(file *ast.File) []string {
+func sequentialNames(path string) ([]string, error) {
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	testing := testingNames(file)
 	var sequential []string
-	for _, fn := range testFuncs(file) {
-		if strings.HasPrefix(fn.Name.Name, "Test") && !startsParallel(fn) {
+	for _, fn := range declaredTests(file) {
+		if strings.HasPrefix(fn.Name.Name, "Test") && !startsParallel(fn, testing) {
 			sequential = append(sequential, fn.Name.Name)
 		}
 	}
-	return sequential
+	return sequential, nil
 }
 
-func testFuncs(file *ast.File) []*ast.FuncDecl {
+func declaredTests(file *ast.File) []*ast.FuncDecl {
+	testing := testingNames(file)
 	var found []*ast.FuncDecl
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil {
+		if !ok || fn.Recv != nil || fn.Type.TypeParams != nil || fn.Type.Results != nil || fn.Name.Name == "TestMain" {
 			continue
 		}
-		if named(fn.Name.Name, "Test") && takes(fn.Type, "T") || named(fn.Name.Name, "Fuzz") && takes(fn.Type, "F") {
+		name := fn.Name.Name
+		_, test := testingParam(fn.Type, testing, "T")
+		_, fuzz := testingParam(fn.Type, testing, "F")
+		if named(name, "Test") && test || named(name, "Fuzz") && fuzz || named(name, "Example") && fn.Type.Params.NumFields() == 0 {
 			found = append(found, fn)
 		}
 	}
@@ -177,26 +186,9 @@ func named(name, prefix string) bool {
 	return rest == "" || !unicode.IsLower(first)
 }
 
-func takes(fn *ast.FuncType, typ string) bool {
-	if fn.Results.NumFields() != 0 || fn.Params.NumFields() != 1 {
-		return false
-	}
-	star, ok := fn.Params.List[0].Type.(*ast.StarExpr)
-	if !ok {
-		return false
-	}
-	switch t := star.X.(type) {
-	case *ast.Ident:
-		return t.Name == typ
-	case *ast.SelectorExpr:
-		return t.Sel.Name == typ
-	}
-	return false
-}
-
-func startsParallel(fn *ast.FuncDecl) bool {
-	names := fn.Type.Params.List[0].Names
-	if len(names) != 1 || names[0].Name == "_" || fn.Body == nil || len(fn.Body.List) == 0 {
+func startsParallel(fn *ast.FuncDecl, testing map[string]bool) bool {
+	param, _ := testingParam(fn.Type, testing, "T")
+	if param == nil || fn.Body == nil || len(fn.Body.List) == 0 {
 		return false
 	}
 	expression, ok := fn.Body.List[0].(*ast.ExprStmt)
@@ -212,7 +204,48 @@ func startsParallel(fn *ast.FuncDecl) bool {
 		return false
 	}
 	receiver, ok := selector.X.(*ast.Ident)
-	return ok && receiver.Name == names[0].Name
+	return ok && receiver.Name == param.Name
+}
+
+func testingNames(file *ast.File) map[string]bool {
+	names := map[string]bool{}
+	for _, spec := range file.Imports {
+		if path, err := strconv.Unquote(spec.Path.Value); err != nil || path != "testing" {
+			continue
+		}
+		name := "testing"
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		names[name] = true
+	}
+	return names
+}
+
+func testingParam(fn *ast.FuncType, testing map[string]bool, typ string) (*ast.Ident, bool) {
+	if fn.Params == nil || len(fn.Params.List) != 1 || len(fn.Params.List[0].Names) > 1 {
+		return nil, false
+	}
+	star, ok := fn.Params.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return nil, false
+	}
+	switch t := star.X.(type) {
+	case *ast.SelectorExpr:
+		if pkg, ok := t.X.(*ast.Ident); !ok || !testing[pkg.Name] || t.Sel.Name != typ {
+			return nil, false
+		}
+	case *ast.Ident:
+		if !testing["."] || t.Name != typ {
+			return nil, false
+		}
+	default:
+		return nil, false
+	}
+	if names := fn.Params.List[0].Names; len(names) == 1 && names[0].Name != "_" {
+		return names[0], true
+	}
+	return nil, true
 }
 
 func constraintOf(path string) (string, error) {
@@ -235,15 +268,14 @@ func constraintOf(path string) (string, error) {
 	return "", scanner.Err()
 }
 
-func testNames(file *ast.File) []string {
+func testNames(path string) ([]string, error) {
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
 	var names []string
-	for _, fn := range testFuncs(file) {
+	for _, fn := range declaredTests(file) {
 		names = append(names, fn.Name.Name)
 	}
-	for _, example := range doc.Examples(file) {
-		if example.Output != "" || example.EmptyOutput {
-			names = append(names, "Example"+example.Name)
-		}
-	}
-	return names
+	return names, nil
 }

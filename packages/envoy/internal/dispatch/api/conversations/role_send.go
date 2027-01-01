@@ -24,7 +24,7 @@ func (s *Server) throughRoleService(route string, checked bool) bool {
 // was named for a read alone would lose the post at a turn to it, where that session has gone.
 func (m ResolvedMention) naming(session string) ResolvedMention {
 	if m.attemptSessionID != session {
-		m.title, m.holderEpoch = "", 0
+		m.title = ""
 	}
 	m.SessionID, m.attemptSessionID, m.namesExactly = nil, session, true
 	if session != "" {
@@ -41,19 +41,6 @@ func (m ResolvedMention) holder() string {
 	return core.Deref(m.SessionID)
 }
 
-// holderRead is who holds m's role by the read behind m, also a session that the read refused, and the epoch of its
-// claim. The session is empty for nobody, and nil where the read had no answer. The epoch is nil where the read told
-// none.
-func (m ResolvedMention) holderRead() (session *string, epoch *int64) {
-	if m.attemptSessionID == "" && !m.nobodyHolds {
-		return nil, nil
-	}
-	if m.holderEpoch != 0 {
-		epoch = new(int64(m.holderEpoch))
-	}
-	return &m.attemptSessionID, epoch
-}
-
 func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome {
 	role := routeRole(d.route)
 	envelope := rolePostEnvelope(d.resolvedDelivery, role)
@@ -63,9 +50,9 @@ func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome
 		Projects: rolesend.Projects(d.project, ""), ConnectedOnly: d.connectedOnly, Deadline: d.deadline,
 	}
 	answer := s.Deps.RoleSender.Send(ctx, request)
-	if answer.RefusedForSize() {
+	if answer.Outcome == rolesend.Refused && answer.Reason == rolesend.TooLarge {
 		s.Log().Warn("dispatch: a message is too large for the role service, so it goes out again with the payload left out",
-			"role", role, "idempotency_key", d.idempotencyKey)
+			"role", role, "idempotency_key", request.PublicationID)
 		request.Envelope.Payload = model.StandInFrame(request.Envelope.Payload)
 		sentAt = time.Now()
 		answer = s.Deps.RoleSender.Send(ctx, request)
@@ -99,7 +86,7 @@ func (m ResolvedMention) lacksMode() bool {
 // answerLost says that the role service may have taken this try. The attempt then names the holder that
 // Dispatch read, since that session may have the post and may answer it.
 func (outcome SendOutcome) answerLost() bool {
-	return outcome.answer != nil && outcome.answer.MayBeStored()
+	return outcome.answer != nil && outcome.answer.Reason == rolesend.MaybeStored
 }
 
 func (outcome SendOutcome) takenByRoleService() bool {

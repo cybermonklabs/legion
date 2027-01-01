@@ -46,7 +46,12 @@ import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
 import { type AskSubmitGuard, useAskSubmitGuard } from "../inbox/second-press";
 import { useDialog } from "../shell/useDialog";
-import { doubtedNote, type WriteFailure, writeFailure } from "../writes/keyed-write";
+import {
+  endedWithoutVerdict,
+  stoppedWriteNote,
+  type WriteFailure,
+  writeFailure,
+} from "../writes/keyed-write";
 import { ASK_DECLINE_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";
 import { declineSubject, type HeldDecline, useDeclineOut, useHeldDecline } from "./decline-write";
@@ -81,10 +86,12 @@ const NOTE_TOO_LONG = `The note is too long. It can hold at most ${DISPATCH_EVEN
 
 export function declineFailure(refusal: Error, noteChanged = false): WriteFailure {
   const { done, what } = ASK_DECLINE_WORDS.stopped;
-  const doubted = noteChanged
-    ? doubtedNote(refusal, what, done, ASK_DECLINE_WORDS.again)
-    : undefined;
-  if (doubted !== undefined) return { message: doubted, retryable: false };
+  if (noteChanged && endedWithoutVerdict(refusal)) {
+    return {
+      message: stoppedWriteNote(what, done, { anew: ASK_DECLINE_WORDS.again, stopped: refusal }),
+      retryable: false,
+    };
+  }
   const { message, retryable } = writeFailure(
     { error: refusal, method: "POST" },
     what,

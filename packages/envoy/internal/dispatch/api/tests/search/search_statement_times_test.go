@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -275,25 +276,35 @@ func TestAHelpersTimeHoldsTheImportOfItsSnapshot(t *testing.T) {
 	parts := &statementPartClock{}
 	ahead := clocktest.WithNow(clock.Real(), parts.now)
 	w := newArmsWorld(t, "PHIM", testserver.TestServerOptions{Tracer: parts, Clock: ahead})
-	exporting, err := w.database.Pool.Snapshot(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = exporting.Rollback(context.Background()) }()
-	var snapshot string
-	if err := exporting.QueryRow(t.Context(), searchkit.MeaningArmsExportSQLForTest).Scan(&snapshot); err != nil {
-		t.Fatal(err)
-	}
-	q := searchkit.ServerNewMeaningQueueForTest(w.served.Server, searchkit.SearchParameters{Clock: ahead}, nil, nil, ahead.Now().Add(time.Hour), "")
-	parts.armed.Store(true)
-	_, release, err := searchkit.MeaningQueueOpenHelperForTest(q, t.Context(), snapshot)
-	parts.armed.Store(false)
-	if err != nil {
-		t.Fatalf("open a helper: %v", err)
-	}
-	release()
-	if held := time.Duration(searchkit.MeaningQueueHelpersHeldForTest(q).Load()); held < importMoves || held >= importMoves+time.Minute {
-		t.Errorf("the helper held its connection %s, want the %s of its snapshot's import and less than a minute more", held, importMoves)
+	for _, row := range []struct {
+		name string
+		ctx  context.Context
+	}{
+		{"at the present", t.Context()},
+		{"at a past time", asof.WithCut(t.Context(), w.Cut(t))},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			exporting, err := w.database.Pool.Snapshot(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = exporting.Rollback(context.Background()) }()
+			var snapshot string
+			if err := exporting.QueryRow(t.Context(), searchkit.MeaningArmsExportSQLForTest).Scan(&snapshot); err != nil {
+				t.Fatal(err)
+			}
+			q := searchkit.ServerNewMeaningQueueForTest(w.served.Server, searchkit.SearchParameters{Clock: ahead}, nil, nil, ahead.Now().Add(time.Hour), "", nil)
+			parts.armed.Store(true)
+			_, release, err := searchkit.MeaningQueueOpenHelperForTest(q, row.ctx, snapshot)
+			parts.armed.Store(false)
+			if err != nil {
+				t.Fatalf("open a helper: %v", err)
+			}
+			release()
+			if held := time.Duration(searchkit.MeaningQueueHelpersHeldForTest(q).Load()); held < importMoves || held >= importMoves+time.Minute {
+				t.Errorf("the helper held its connection %s, want the %s of its snapshot's import and less than a minute more", held, importMoves)
+			}
+		})
 	}
 }
 
@@ -314,7 +325,7 @@ func TestAHelperOnARequestPoolReadsUnderTheSearchsViewer(t *testing.T) {
 	if err := exporting.QueryRow(ctx, searchkit.MeaningArmsExportSQLForTest).Scan(&snapshot); err != nil {
 		t.Fatal(err)
 	}
-	q := searchkit.ServerNewMeaningQueueForTest(served.Server, searchkit.SearchParameters{Clock: clock.Real()}, nil, nil, time.Now().Add(time.Hour), "")
+	q := searchkit.ServerNewMeaningQueueForTest(served.Server, searchkit.SearchParameters{Clock: clock.Real()}, nil, nil, time.Now().Add(time.Hour), "", nil)
 	helper, release, err := searchkit.MeaningQueueOpenHelperForTest(q, ctx, snapshot)
 	if err != nil {
 		t.Fatalf("open a helper on a request pool: %v", err)
@@ -335,7 +346,7 @@ func TestAHelperOnARequestPoolReadsUnderTheSearchsViewer(t *testing.T) {
 func TestTheHelpersTimeIsTheSumOfTheirHolds(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{Clock: fake}, nil, nil, fake.Now().Add(time.Hour), "")
+	q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{Clock: fake}, nil, nil, fake.Now().Add(time.Hour), "", nil)
 	first := searchkit.MeaningQueueTimingHoldForTest(q, fake.Now(), func() {})
 	fake.Advance(2 * time.Millisecond)
 	second := searchkit.MeaningQueueTimingHoldForTest(q, fake.Now(), func() { fake.Advance(time.Millisecond) })
@@ -361,7 +372,7 @@ func TestAJoinedQueuesRoundTimesStartNoEarlierThanTheJoin(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := clocktest.New(time.Now())
-			q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{Clock: fake}, nil, nil, fake.Now().Add(time.Hour), "")
+			q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{Clock: fake}, nil, nil, fake.Now().Add(time.Hour), "", nil)
 			started := fake.Now()
 			fake.Set(started.Add(row.mergedAfter))
 			searchkit.MeaningQueueMergeForTest(q)

@@ -1004,8 +1004,6 @@ type stepClaimant struct {
 	turnsAtArrival atomic.Bool
 	begun          map[string]int
 	exited         atomic.Bool
-
-	holdArchitectPrompt func(shimwire.Prompt) bool
 }
 
 func (r *stepRecordsRig) worker(role claim.Role) *stepClaimant {
@@ -1231,7 +1229,7 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 }
 
 func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt) bool {
-	if c.role != claim.RoleArchitect || c.holdArchitectPrompt != nil && c.holdArchitectPrompt(prompt) {
+	if c.role != claim.RoleArchitect {
 		return false
 	}
 	if _, step := taskStepOf(prompt); step && c.walksSteps.Load() {

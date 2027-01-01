@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,6 +30,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const eventWakesSetupEnv = "DISPATCH_TEST_EVENT_WAKES_SETUP"
+
 const (
 	wakesWithin  = time.Second
 	searchWithin = 2 * time.Second
@@ -49,6 +52,15 @@ func newWakesRig(t *testing.T, boards int) *wakesRig {
 func newWakesRigOf(t *testing.T, boards int, rolesOfA, rolesOfB string) *wakesRig {
 	t.Helper()
 	database := storetest.Open(t)
+	if file := os.Getenv(eventWakesSetupEnv); file != "" {
+		setup, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read the setup step: %v", err)
+		}
+		if _, err := database.Pool.Exec(t.Context(), string(setup)); err != nil {
+			t.Fatalf("run the setup step %s: %v", file, err)
+		}
+	}
 	server, url := testnats.LargeFileStoreLimit.StartOnMemoryFilesystem(t)
 	provisionNATS(t, url)
 	rig := &wakesRig{dispatchPair: pairOver(database, server, url)}
@@ -185,7 +197,10 @@ func (r *wakesRig) make(t *testing.T, write wakesWrite) {
 
 // TestNoWriteNotifiesTheEventLogInItsTransaction makes each write on one of two processes while a
 // connection listens on the event log's channel. The server wakes its readers with no notification
-// of its own, so one that arrives was sent inside a write's transaction, by a trigger.
+// of its own, so one that arrives was sent inside a write's transaction, by a trigger. The tests of
+// this file take no trigger out of the schema themselves: the SQL file that
+// DISPATCH_TEST_EVENT_WAKES_SETUP names does, so without it this test fails and names each write
+// for which a trigger is left.
 func TestNoWriteNotifiesTheEventLogInItsTransaction(t *testing.T) {
 	t.Parallel()
 	rig := newWakesRig(t, 1)
@@ -358,7 +373,7 @@ func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 // DISPATCH_TEST_DATABASE_URL names a server whose data is on a disk; NATS's store stays in memory
 // there too:
 //
-//	go test -tags eventwakes,testhooks -count=25 -timeout 30m \
+//	DISPATCH_TEST_EVENT_WAKES_SETUP=testdata/event-wakes/setup.sql go test -tags eventwakes,testhooks -count=25 -timeout 30m \
 //		-run '^TestAHundredEventsReachEachActingReaderWithinASecond$' -v ./cmd/dispatch
 func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 	t.Parallel()

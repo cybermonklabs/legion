@@ -17,8 +17,8 @@ import { heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { dangerText } from "../../theme/shell-classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
-import { doubtedNote, endedWithoutVerdict, stoppedNote } from "../writes/keyed-write";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";
 import { TitleForm } from "./TitleForm";
 
@@ -53,13 +53,10 @@ function refreshArtifact(queryClient: QueryClient, artifact: Artifact): Promise<
   return list;
 }
 
-function doubtedCorrection(error: Error, title: string): string | undefined {
-  return doubtedNote(
-    error,
-    `the title “${title}”`,
-    "saved",
-    "The heading reads the title again from Dispatch: where it does not show this one, Save sends it again as a new correction."
-  );
+function stoppedCorrection(title: string): string {
+  return stoppedWriteNote(`the title “${title}”`, "saved", {
+    anew: "The heading reads the title again from Dispatch: where it does not show this one, Save sends it again as a new correction.",
+  });
 }
 
 export function CorrectTitle({
@@ -92,7 +89,7 @@ export function CorrectTitle({
       void refreshArtifact(queryClient, corrected);
     },
     onError: (error, { artifact: corrected }) => {
-      if (endedWithoutVerdict(error)) void refreshArtifact(queryClient, corrected);
+      if (error instanceof SendStoppedError) void refreshArtifact(queryClient, corrected);
     },
   });
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -105,8 +102,9 @@ export function CorrectTitle({
     submitGuard.guard(() => rename.mutate({ artifact, name }));
   };
   const problem = rename.isError
-    ? (doubtedCorrection(rename.error, rename.variables?.name ?? "") ??
-      apiErrorMessage(rename.error, "Could not correct the title."))
+    ? rename.error instanceof SendStoppedError
+      ? stoppedCorrection(rename.variables?.name ?? "")
+      : apiErrorMessage(rename.error, "Could not correct the title.")
     : undefined;
 
   return (
@@ -180,12 +178,13 @@ export function RemoveDocument({
   });
   const unsettled = unsettledOf(artifact.id);
   const problem = remove.isError
-    ? (stoppedNote(
-        remove,
-        `the delete of “${(remove.variables ?? artifact).name}”`,
-        "made",
-        "Delete"
-      ) ?? apiErrorMessage(remove.error, "Could not delete the document."))
+    ? endedStopped(remove)
+      ? stoppedWriteNote(`the delete of “${(remove.variables ?? artifact).name}”`, "made", {
+          again: "Delete",
+          method: remove.method,
+          stopped: remove.error,
+        })
+      : apiErrorMessage(remove.error, "Could not delete the document.")
     : unsettled === undefined
       ? undefined
       : `${ARTIFACTS_NOT_LOADED} ${unsettled}.`;

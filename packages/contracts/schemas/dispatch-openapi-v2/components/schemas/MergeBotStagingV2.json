@@ -35,12 +35,6 @@
       },
       "type": "array"
     },
-    "main_runs": {
-      "items": {
-        "$ref": "#/components/schemas/MergeBotMainRunV2"
-      },
-      "type": "array"
-    },
     "members": {
       "items": {
         "$ref": "#/components/schemas/MergeBotMemberV2"
@@ -66,13 +60,6 @@
       "format": "date-time",
       "type": "string"
     },
-    "tester": {
-      "enum": [
-        "github",
-        "build"
-      ],
-      "type": "string"
-    },
     "tree": {
       "type": "string"
     },
@@ -94,8 +81,7 @@
     "pushes",
     "cancels",
     "retried",
-    "left",
-    "tester"
+    "left"
   ],
   "type": "object"
 }

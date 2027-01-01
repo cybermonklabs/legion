@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// TopicFacts supplies the facts known by the caller on rights, on project families and on what the log stores.
+// TopicFacts supplies rights and project-family facts known by the caller.
 type TopicFacts struct {
 	Session                string
 	Allowed                []string
@@ -17,7 +17,6 @@ type TopicFacts struct {
 	SlackInSessionProject  bool
 	ReachesNoProject       bool
 	ReachesPrivateProjects bool
-	NotStored              bool
 }
 
 // TopicVerdict omits own names without treating their direct mail as a follow.
@@ -99,10 +98,6 @@ func JudgeTopic(topic string, f TopicFacts) TopicVerdict {
 	}
 	if f.ProjectAccess != "open" {
 		out.Later = true
-		return out
-	}
-	if f.NotStored {
-		out.LeavesOut = []string{"not_stored"}
 		return out
 	}
 	if f.ReachesPrivateProjects {

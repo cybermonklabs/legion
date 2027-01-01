@@ -225,7 +225,7 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 	makeSnapshot := func(base string) mergewindow.Snapshot {
 		s := window(prs...)
 		s.Repo = mergewindowtest.Repo
-		s.BaseSHA, s.PullRequests = base, windowAt(base, s.PullRequests...).PullRequests
+		s.BaseSHA = base
 		return s
 	}
 

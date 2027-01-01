@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
@@ -72,10 +71,9 @@ func approveOnlyStateRefusal(credential *model.Credential, route *core.ApiRoute,
 		return nil
 	}
 	if state, outside := decoded.StateOutside(route.ApproveStates); outside {
-		method, pattern := route.CalledAddress()
 		return core.Errorf(apicode.ApproveOnlyToken,
 			"this request's credential is an approve-only token, which may send %s %s the state %s alone, and this request sends state %q: nothing ran",
-			method, pattern, strings.Join(route.ApproveStates, " or "), state)
+			route.Method, route.Pattern, strings.Join(route.ApproveStates, " or "), state)
 	}
 	return nil
 }
@@ -107,7 +105,7 @@ func credentialCreationStateRefusal(credential *model.Credential, route *core.Ap
 		return fmt.Errorf("%s %s: the credential creation gate holds no decoded body", route.Method, route.Pattern)
 	}
 	if slices.ContainsFunc(route.CreatesCredentialStates, func(state string) bool {
-		return HoldsFor(routing.AuthorityRule{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: state}, decoded)
+		return HoldsFor(core.AuthorityRuleForAPI{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: state}, decoded)
 	}) {
 		return core.CredentialNeedsBrowserError()
 	}

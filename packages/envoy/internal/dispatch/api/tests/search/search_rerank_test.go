@@ -308,7 +308,14 @@ func TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith(t *testing.T) 
 	api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{
 		EverySearch: true,
 		Timeout:     time.Second,
-		Client:      keptOrderSentTo(&sent),
+		Client: rerankForTest(func(_ context.Context, _ string, inputs []rerank.Input) ([]int, error) {
+			sent = slices.Clone(inputs)
+			order := make([]int, len(inputs))
+			for i := range order {
+				order[i] = i
+			}
+			return order, nil
+		}),
 	}
 	providerTexts := func(t *testing.T) map[string]string {
 		t.Helper()

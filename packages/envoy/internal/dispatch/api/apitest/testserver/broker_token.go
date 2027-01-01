@@ -77,6 +77,7 @@ type BrokerTokenRig struct {
 	Database *store.Store
 	Broker   *ciphertokentest.StubBroker
 	Served   *api.ServerForTest
+	wire     *apitest.CapabilityWire
 }
 
 func NewBrokerTokenRig(t *testing.T, options ...func(*ciphertoken.Options)) *BrokerTokenRig {

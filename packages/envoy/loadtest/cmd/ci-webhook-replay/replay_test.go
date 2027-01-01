@@ -23,7 +23,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/githubbody"
-	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type received struct {
@@ -104,7 +103,7 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 		began := time.Now()
 		err := replayThrough(t.Context(), []string{"-url", "http://listener.invalid", "-secret-file", filepath.Join(dir, "secret"),
 			"-rates", filepath.Join(dir, "rates.json"), "-phase", "test", "-sent", sentPath},
-			func(int) http.RoundTripper { return roundtrip.Handler(listener) })
+			func(int) http.RoundTripper { return handlerTransport{listener} })
 		if err != nil {
 			t.Fatalf("replay: %v", err)
 		}
@@ -172,6 +171,15 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 	}
 }
 
+type handlerTransport struct{ http.Handler }
+
+func (transport handlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	recorder := httptest.NewRecorder()
+	transport.ServeHTTP(recorder, req)
+	return recorder.Result(), nil
+}
+
 func TestAStalledReplaySendsWhatItHeldUpAndRecordsHowLate(t *testing.T) {
 	const secret = "stall-test-secret"
 	for _, tc := range []struct {
@@ -189,7 +197,7 @@ func TestAStalledReplaySendsWhatItHeldUpAndRecordsHowLate(t *testing.T) {
 				out := bufio.NewWriter(&sent)
 				r := &replayer{
 					url: "http://listener.invalid", secret: secret,
-					client: &http.Client{Transport: roundtrip.Handler(listener)}, heads: &heads{},
+					client: &http.Client{Transport: handlerTransport{listener}}, heads: &heads{},
 					slots: make(chan struct{}, 8), out: out, counts: map[string]*classCount{},
 				}
 				r.enc = json.NewEncoder(out)
