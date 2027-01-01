@@ -106,7 +106,7 @@ func refusedSessionsQuery(t *testing.T, response *http.Response, target string, 
 }
 
 type pausedListClock struct {
-	clock.Timeouts
+	clock.Clock
 	entered chan struct{}
 	release <-chan struct{}
 	once    sync.Once
@@ -117,7 +117,7 @@ func (c *pausedListClock) WithTimeout(ctx context.Context, d time.Duration) (con
 		close(c.entered)
 		<-c.release
 	})
-	return c.Timeouts.WithTimeout(ctx, d)
+	return c.Clock.WithTimeout(ctx, d)
 }
 
 func TestAnUnlimitedSessionListAnswersTheCopyItReadWhileSessionsRegisterAndLeave(t *testing.T) {
@@ -129,8 +129,9 @@ func TestAnUnlimitedSessionListAnswersTheCopyItReadWhileSessionsRegisterAndLeave
 	awaitSessionCopy(t, d, "s1", "s2", "s3")
 	resume, release := newRelease(t)
 	defer release()
-	pause := &pausedListClock{Timeouts: clock.Real(), entered: make(chan struct{}), release: resume}
-	server := httptest.NewServer(sessionsHandler(pause, d.registry, d.sessions, nil, nil))
+	pause := &pausedListClock{Clock: clock.Real(), entered: make(chan struct{}), release: resume}
+	d.clock = pause
+	server := httptest.NewServer(sessionsHandler(d))
 	t.Cleanup(server.Close)
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, server.URL+"/v1/sessions", nil)
 	if err != nil {
@@ -337,7 +338,7 @@ func TestAnEdgeCallersListHoldsOnlyTheSessionsItMaySee(t *testing.T) {
 	for id, project := range map[string]string{"a": "OUT", "b": "OTHER", "c": "OTHER", "d": "OUT"} {
 		register(t, d, id, session.SessionEntry{MachineID: "test-machine", Title: "worker " + id, Projects: []string{project}})
 	}
-	handler := sessionsHandler(d.clk(), d.registry, d.sessions, nil, nil)
+	handler := sessionsHandler(d)
 	for _, test := range []struct {
 		target string
 		want   []string
@@ -418,7 +419,8 @@ func TestAHiddenSessionThatSortsFirstTakesNoPlaceInABoundedList(t *testing.T) {
 }
 
 func privateListReader(t *testing.T, d *listenerDeps, private *privateProjects) func(target string, projects ...string) *httptest.ResponseRecorder {
-	handler := sessionsHandler(d.clk(), d.registry, d.sessions, nil, private)
+	d.privateProjects = private
+	handler := sessionsHandler(d)
 	return func(target string, projects ...string) *httptest.ResponseRecorder {
 		t.Helper()
 		ctx := withBrokerCaller(testwait.Context(t), ciphertoken.Caller{Session: "ses_reader", Projects: projects})

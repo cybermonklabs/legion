@@ -25,7 +25,7 @@ func WithFenceStep(ctx context.Context, step BeforeCommit) context.Context {
 }
 
 // FenceStepOf is the Legion fence's step ctx carries (WithFenceStep), nil where it carries none: a
-// write of a request's that runs later on a context of its own (api's retryRecord) takes the step
+// write of a request's that runs later on a context of its own (api's RetryRecord) takes the step
 // over with it, so it checks the fence before it commits as the request's own transactions do.
 func FenceStepOf(ctx context.Context) BeforeCommit {
 	step, _ := ctx.Value(fenceStepKey{}).(BeforeCommit)
