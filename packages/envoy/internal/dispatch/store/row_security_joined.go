@@ -129,7 +129,7 @@ func createdObjects(sql string) (around string, names []string, texts map[string
 	}
 }
 
-func joinedObjects(classes RowSecurityList) ([]string, map[string]string, error) {
+func joinedObjects(classes, lockedByGoing RowSecurityList) ([]string, map[string]string, error) {
 	keys, err := writerKeysSQL(classes)
 	if err != nil {
 		return nil, nil, err
@@ -138,19 +138,12 @@ func joinedObjects(classes RowSecurityList) ([]string, map[string]string, error)
 	if err != nil {
 		return nil, nil, err
 	}
-	var sql strings.Builder
-	sql.WriteString(keys + statements.Stamps)
-	for _, render := range []func(RowSecurityList) (string, error){
-		rowSecurityGoingLocks,
-		func(RowSecurityList) (string, error) { return RowSecurityErrorAuthorMarkSQL() },
-	} {
-		rendered, err := render(classes)
-		if err != nil {
-			return nil, nil, err
-		}
-		sql.WriteString(rendered)
+	goingLocks, err := rowSecurityGoingLocks(lockedByGoing)
+	if err != nil {
+		return nil, nil, err
 	}
-	_, names, texts := createdObjects(sql.String())
+	_, names, texts := createdObjects(keys + statements.Stamps + goingLocks +
+		classes.commentSideTableWatermarkSQL(commentSideTables, map[string][]string{"comment_deliveries": {"error_author"}}))
 	return names, texts, nil
 }
 
@@ -158,7 +151,7 @@ func joinedStage(classes RowSecurityList) ([]string, map[string]string, error) {
 	if err := classes.refuseMissingSources(); err != nil {
 		return nil, nil, err
 	}
-	return joinedObjects(classes)
+	return joinedObjects(classes, classes)
 }
 
 func changedObjects(names []string, texts, before map[string]string) (up, down string) {
@@ -213,9 +206,10 @@ var propagatedFirstHere = []string{"delivery_runs", "issues"}
 
 // RowSecurityJoinedMigrations renders each function and trigger of the registry that the migrations before them make in
 // another form, or not at all. Each Down restores that form. releasedRegistry gives delivery_runs and issues a
-// propagation, and no migration before these installs one, so it counts as absent.
+// propagation, and no migration before these installs one, so it counts as absent. The lock function of the going requests
+// stands as the content stage installed it.
 func RowSecurityJoinedMigrations() ([]RowSecurityMigration, error) {
-	_, before, err := joinedObjects(releasedRegistry)
+	_, before, err := joinedObjects(releasedRegistry, contentSQLRegistry())
 	if err != nil {
 		return nil, err
 	}

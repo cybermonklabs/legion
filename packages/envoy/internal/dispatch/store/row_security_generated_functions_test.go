@@ -316,7 +316,7 @@ func generatedStatements(t *testing.T) []string {
 		}
 		texts = append(texts, text)
 	}
-	names, joined, err := joinedObjects(RowSecurityClasses)
+	names, joined, err := joinedStage(RowSecurityClasses)
 	if err != nil {
 		t.Fatal(err)
 	}

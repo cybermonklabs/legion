@@ -155,9 +155,9 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"issue": keyFillIssue}
 	case "embedding_issue_sources", "search_coverage_issues":
 		fixture.row = map[string]string{"key": keyFillIssue}
-	case "issues_never_appended":
+	case "issue_folds", "issues_never_appended":
 		fixture.row = map[string]string{"key": keyFillIssue}
-		fixture.clear = fmt.Sprintf(`delete from public.issues_never_appended held using generate_series(1, %d) n where held.key = %s`, keyFillDearest, keyFillIssue)
+		fixture.clear = fmt.Sprintf(`delete from public.%s held using generate_series(1, %d) n where held.key = %s`, fill.table, keyFillDearest, keyFillIssue)
 	case "workflow_run_reports":
 		fixture.row = map[string]string{"run_id": keyFillID("workflow_run_reports-run", "n")}
 	case "comment_watermarks":

@@ -77,6 +77,10 @@ func TestNoPostIsFilledWhileItsMessageWaits(t *testing.T) {
 
 var tableReadByStamp = regexp.MustCompile(`(?:from|join) public\.(\w+)`)
 
+// readForNoKeys are the tables of which the stamp of a repository's row reads what their rows say and none of their keys: a
+// commit's place on a branch, a repository's default branch and the pull requests whose head a commit is.
+var readForNoKeys = []string{"branch_commits", "ci_workflow_runs", "merge_window_repositories", "pull_request_former_heads", "pull_request_heads"}
+
 // TestAStepPutAsideHoldsEachTableWhoseStampReadsIt: such a stamp gives a row no keys while the table that it reads has none.
 func TestAStepPutAsideHoldsEachTableWhoseStampReadsIt(t *testing.T) {
 	t.Parallel()
@@ -90,8 +94,13 @@ func TestAStepPutAsideHoldsEachTableWhoseStampReadsIt(t *testing.T) {
 			t.Fatalf("the stamp of %s: %v", fill.table, err)
 		}
 		sources := map[string]bool{}
+		keyed := RowSecurityClasses.takesKeysFrom(fill.table)
 		for _, found := range tableReadByStamp.FindAllStringSubmatch(stamp, -1) {
-			if source := found[1]; source != fill.table && RowSecurityClasses[source].installed() {
+			source := found[1]
+			if slices.Contains(readForNoKeys, source) && !slices.Contains(keyed, source) {
+				continue
+			}
+			if source != fill.table && RowSecurityClasses[source].installed() {
 				sources[source] = true
 			}
 		}

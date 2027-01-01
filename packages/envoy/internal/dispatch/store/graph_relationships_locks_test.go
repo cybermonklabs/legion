@@ -86,8 +86,8 @@ func TestGraphSourceLocksTakeTheRowsOfATableInTheOrderOfAPropagation(t *testing.
 		name, table, first string
 		write              sessionWrite
 	}{
-		{"the function's comments", "comments", lowerID, comments},
-		{"the comments of a document that moves", "comments", lowerID, move},
+		{"the function's comments", "comments", earlier, comments},
+		{"the comments of a document that moves", "comments", earlier, move},
 		{"the function's results", "check_results", earlier, results},
 		{"the results of a document that moves", "check_results", earlier, move},
 		{"the function's messages", "messages", earlier, messages},
@@ -102,7 +102,7 @@ func TestGraphSourceLocksTakeTheRowsOfATableInTheOrderOfAPropagation(t *testing.
 		changeRow(t, database, `do $$ begin
 			execute replace(pg_get_functiondef('public.dispatch_lock_graph_inputs'::regproc), 'order by p."created_at", p."id"', 'order by p."id"');
 		end $$`)
-		if !takesOther(t, "messages", earlier, messages) || !takesOther(t, "check_results", earlier, results) {
+		if !takesOther(t, "messages", earlier, messages) || !takesOther(t, "check_results", earlier, results) || !takesOther(t, "comments", earlier, comments) {
 			t.Error("the probe does not see a lower id that is taken before an earlier row")
 		}
 	})
@@ -135,7 +135,7 @@ func TestGraphSourceLocksTakeEveryKindInOneOrder(t *testing.T) {
 	}
 	order := []source{
 		{"the first use of an absent session", fmt.Sprintf("select pg_advisory_xact_lock(%d, hashtext('0-absent'))", SessionLockNamespace)},
-		row("agent_sessions", held), row("artifacts", held), row("asks", held), row("comments", second), row("comments", held),
+		row("agent_sessions", held), row("artifacts", held), row("asks", held), row("comments", held), row("comments", second),
 		row("check_results", held), row("handoffs", held), row("messages", held), row("graph_nodes", held),
 	}
 	id := uuid.MustParse(held)

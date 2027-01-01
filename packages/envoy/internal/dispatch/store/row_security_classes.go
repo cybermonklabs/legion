@@ -820,7 +820,7 @@ var RowSecurityClasses = RowSecurityList{
 	"design_gate_changes":          {Class: RowSecurityProject, Parents: from{issueOf("issue")}, Unkeyed: true},
 	"design_gate_publications":     {Class: RowSecurityProject, Parents: from{issueOf("issue")}, Unkeyed: true},
 	"design_gates":                 {Class: RowSecurityProject, Parents: from{issueOf("issue")}, Unkeyed: true},
-	"embedding_issue_sources":      {Class: RowSecurityProject, Parents: from{lateIssueOf("key")}, Unkeyed: true},
+	"embedding_issue_sources":      {Class: RowSecurityProject, Parents: from{issueOf("key")}, Unkeyed: true},
 	"event_write_ids":              {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true},
 	"file_text":                    {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}},
 	"handoffs":                     {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, KeyOrder: []string{"id"}, LockOrder: 800},
