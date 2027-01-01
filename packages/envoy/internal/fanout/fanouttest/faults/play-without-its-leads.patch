@@ -1,13 +1,12 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/leads.go b/packages/envoy/internal/fanout/fanouttest/leads.go
 --- a/packages/envoy/internal/fanout/fanouttest/leads.go
 +++ b/packages/envoy/internal/fanout/fanouttest/leads.go
-@@ -184,9 +184,6 @@
- 	if len(restarted) > 0 {
- 		return leads, fmt.Errorf("a server restarted since the run began: %s", strings.Join(restarted, ", "))
+@@ -196,7 +196,7 @@
  	}
--	if not := leads.NotLed(server); server != "" && not != "" {
--		return leads, errors.New(not)
--	}
- 	return leads, nil
- }
- 
+ 	not := leads.withoutLeader()
+ 	if server != "" {
+-		not = leads.NotLed(server)
++		not = ""
+ 	}
+ 	if not != "" {
+ 		return leads, errors.New(not)

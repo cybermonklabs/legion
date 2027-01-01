@@ -56,7 +56,7 @@ A run ends as `pass`, `miss`, `once more` or `no result` (`Settle` in `pace/resu
 - The log stores a message late when it stores it more than one second after the loader was ready to send it. That is when the loader sent it, less the time for which a server had blocked its publish calls. So a time in which a server holds up the loader counts as late storing. With more than 1% of the window's messages late, the CPU of the loader's machine decides; a server's machine excuses nothing. Above 80% in a minute, a run that missed nothing gives no result. At or below 80% in each minute, the 2 seconds run from when the loader was ready to send each message: a bar missed so is a miss, and a run that meets them all ends as `once more`. A second run of the window, with `-repeated`, that ends so again is a miss. A run that gives no result for another reason has its first time too: `again` in `result.json` and a line `once more` in the summary say so.
 - Where the log has servers of its own, late storing gives no result and is never a miss, with or without room on a machine. The 2 seconds then always run from when the log stored the message.
 - `busiest-15m-one-set` has no bar for its reading rate. It always judges the copies to quiet sessions, and is for [filled stores](#filled-stores). Where it missed nothing, it gives no result unless at least half of the old blocks that these copies need are in the file cache of the mailboxes' leader after the replica's end.
-- A run with [slowed servers](#slowed-servers) that missed nothing gives no result unless both checks of their disks show them slow.
+- A run with [slowed servers](#slowed-servers) that missed nothing gives no result unless their disks were slow each time: before the first message, in the window and after it.
 - A run whose streams were to stay with one server (`-lead`) and that missed nothing gives no result where a lead moved during the play.
 - Of a run that something stopped, only what was missed by then counts: a bar of 99% once the late ones are over 1% of the slice's whole window. A copy that is missing when its time is over is missed by then, whoever stops the run afterwards. For the log only the messages due more than one second before the stop count, and one that it had not stored by then is late. Where the replica left no record of when the log stored a message, the end of a load that the log took whole counts as that time.
 - A load that ends because its replica had ended by itself stops nothing: the slices that did not pass the log's end are misses.
@@ -82,6 +82,7 @@ Where one server led the log and the mailboxes throughout, its clock alone made 
 A quiet copy that got no answer counts with the time until the replica's end.
 
 - `TestAQuietCopyKeepsItsNameWhereTheRunJudgesIt` fails under `faults/quiet-from-left-out.patch`.
+- `TestARecordIsJudgedAgainAsItWasByABuildThatMakesItsLoad` fails under `pace/faults/record-loses-the-loads-quiet-rule.patch`.
 - `TestAQuietCopyWithoutAnAnswerCountsWithTheTimeUntilTheProgramsEnd` fails under `faults/unanswered-quiet-copy-counts-nothing.patch`.
 - `TestOnlyALateTimeThatTheClocksCannotHaveMadeIsLate` fails under `faults/clocks-far-apart-count-in-full.patch` and `faults/one-leaders-clock-taken-for-two.patch`.
 - `TestJudgeOfARunStoppedByHandTakesTheMessagesWhoseTimeWasOverByThen` fails under `faults/stop-by-hand-counts-every-message.patch`.
@@ -147,11 +148,11 @@ With `-steady-p99=<time>` the servers start only after one whole minute in which
 
 `-disk-writes=<number>:<name>` puts a figure beside the busiest second of each server's disk, and `-server-cores` with `-server-cores-high` one beside its CPU. They judge nothing.
 
-`-lead=<server>` gives one server, `n1` to `n3`, the lead of the log, the mailboxes and fan-out's bucket before anything is written. Before the first message `pace run` looks again. It plays nothing where that server lacks a lead. A lead that moves during the play gives no result, but a lost or doubled copy stays a miss. With or without the flag the record says who led each stream and since when: once the streams were made, before the first message, at the window's start and after the replica's end. It also names the server of each slice's reader of the log.
+`-lead=<server>` gives one server, `n1` to `n3`, the lead of the log, the mailboxes and fan-out's bucket before anything is written. Before the first message `pace run` looks again. It plays nothing where that server lacks a lead. With or without the flag it plays nothing where nobody leads one of the streams. A lead that moves during the play gives no result, but a lost or doubled copy stays a miss. With or without the flag the record says who led each stream and since when: once the streams were made, before the first message, at the window's start and after the replica's end. It also names the server of each slice's reader of the log.
 Nor does it play anything where a server started again since the run began, since such a server reads the old blocks of filled stores anew.
 Servers on other machines than the loader get no play either where their clocks can differ by more than `-steady-clocks` allows, 20 ms unless it is set, just before the first message.
 
-- `TestNoPlayStartsWithoutItsLeads` fails under `faults/play-without-its-leads.patch`.
+- `TestNoPlayStartsWithoutItsLeads` fails under `faults/play-without-its-leads.patch` and `faults/play-without-any-leader.patch`.
 - `TestNoPlayStartsOnceAServerRestarted` fails under `faults/play-after-a-restart.patch`.
 - `TestNoPlayStartsWithClocksTooFarApart` fails under `faults/play-with-clocks-apart.patch`.
 
@@ -187,12 +188,14 @@ Without members, `-log-nats-server`, or `-log-server-archive` with `-log-server-
 2. Once the stores are filled, the waits begin. The disks are timed for another `-steady-window`. Nothing is played unless half of the writes on each slowed disk took at least the given time.
 3. After the replica's end they are timed once more, and the waits end. A run that is stopped by a signal leaves this out.
 
-`slowed` in the record names the servers, the wait, when it began and ended, and both checks with the median of each disk.
+`slowed` in the record names the servers, the wait, when it began and ended, and both checks with the median of each disk. The record's `disks` hold the median of the window.
 
-The member starts such a server on a thread with a seccomp filter, which the server inherits. The kernel then asks the member about each `fsync` and `fdatasync` and each opening of a file for synced writes, and the member answers after the wait. The member's timed writes on that disk run under the same filter from the start, so they show what the server's own writes meet, in the window too.
+The member starts such a server on a thread with a seccomp filter, which the server inherits. The kernel then asks the member about each `fsync` and `fdatasync` and each opening of a file for synced writes, and the member answers after the wait. Where it can't answer, the kernel fails every write that it holds, and the run ends with the reason. The member's timed writes on that disk run under the same filter from the start, so they show what the server's own writes meet, in the window too.
 The member's container needs Linux 5.19, and a seccomp profile that allows the calls `seccomp` and `prctl` and has no listener of its own. It needs no capability, no privileged container and no root. On another kernel, such as gVisor's, the run ends at once with exit code 3 and the reason, before it starts a server.
 
-- `TestAHeldWriteRunsOnceItWaitedAsLongAsItsServerIsSlowedBy` shows on any machine how long each held write waits. It fails under `faults/slowed-servers-do-not-wait.patch`.
+- `TestAHeldWriteRunsOnceItWaitedAsLongAsItsServerIsSlowedBy` shows on any machine how long each held write waits. It fails under `faults/slowed-servers-do-not-wait.patch` and `faults/interrupted-answer-is-dropped.patch`.
+- `TestAWriteThatCannotBeLetRunEndsTheHoldWithItsReason` fails under `faults/failed-hold-is-not-told.patch`.
+- `TestARunWithSlowedServersHasToShowThemSlowThreeTimes` fails under `pace/faults/fast-window-counts-as-slow.patch`.
 - `TestOnlyTheSyncedWritesOfASlowedServerWait` shows on the machine's own kernel which writes are held, and `TestAMessageWaitsForASlowedServerOfEachMajority` shows the effect on three real servers. Where the kernel can't hold a write, both are skipped, the first after it has seen the refusal.
 
 ## Filled stores

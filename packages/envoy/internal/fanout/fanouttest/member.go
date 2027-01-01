@@ -282,6 +282,7 @@ func (m *Member) prepare(name string) (memberPorts, error) {
 	if err := m.Stop(); err != nil {
 		return memberPorts{}, err
 	}
+	m.hold.failed.Store(nil)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.started++
@@ -361,6 +362,9 @@ func (m *Member) running() (*memberServer, error) {
 }
 
 func (m *Member) state() (memberState, error) {
+	if err := m.hold.failure(); err != nil {
+		return memberState{}, err
+	}
 	server, err := m.running()
 	if err != nil {
 		return memberState{}, err

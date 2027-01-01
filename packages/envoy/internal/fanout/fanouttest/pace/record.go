@@ -68,7 +68,7 @@ func OpenRecord(path, replay string) (*Record, error) {
 	if then := rec.Result.Arrangement; loadOf(then) != loadOf(now) {
 		return nil, fmt.Errorf("the record %s is of %+v, and this build's %s is %+v", path, then, now.Name, now)
 	}
-	now.JudgeQuiet = rec.Result.Arrangement.JudgeQuiet
+	now.JudgeQuiet = now.JudgeQuiet || rec.Result.Arrangement.JudgeQuiet
 	rec.Result.Arrangement = now
 	rec.window, err = readWindow(replay, now)
 	return rec, err

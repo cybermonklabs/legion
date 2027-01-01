@@ -2,57 +2,91 @@ package fanouttest
 
 import (
 	"context"
+	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 )
 
+// writesOnAClock are held writes whose kernel first answers each letRun with the next of the call's refusals.
 type writesOnAClock struct {
-	asked chan uint64
-	began time.Time
-	mu    sync.Mutex
-	ran   map[uint64]time.Duration
+	asked    chan uint64
+	began    time.Time
+	mu       sync.Mutex
+	refusals map[uint64][]error
+	ran      map[uint64]time.Duration
 }
 
-func (w *writesOnAClock) next() (uint64, bool) {
-	call, more := <-w.asked
-	return call, more
+func (w *writesOnAClock) next() (uint64, bool, error) {
+	select {
+	case call, more := <-w.asked:
+		if !more {
+			return 0, false, io.EOF
+		}
+		return call, true, nil
+	case <-time.After(time.Second):
+		return 0, false, nil
+	}
 }
 
-func (w *writesOnAClock) letRun(call uint64) {
+func (w *writesOnAClock) letRun(call uint64) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if refusals := w.refusals[call]; len(refusals) > 0 {
+		w.refusals[call] = refusals[1:]
+		return refusals[0]
+	}
 	w.ran[call] = time.Since(w.began)
+	return nil
+}
+
+func heldOnAClock(refusals map[uint64][]error) (h *syncHold, w *writesOnAClock, ask func(call uint64, slowedBy time.Duration), ended chan struct{}) {
+	h, w, ended = new(syncHold), &writesOnAClock{asked: make(chan uint64), began: time.Now(), refusals: refusals, ran: map[uint64]time.Duration{}}, make(chan struct{})
+	go func() {
+		defer close(ended)
+		h.answer(w)
+	}()
+	return h, w, func(call uint64, slowedBy time.Duration) {
+		h.wait.Store(int64(slowedBy))
+		w.asked <- call
+		synctest.Wait()
+	}, ended
 }
 
 func TestAHeldWriteRunsOnceItWaitedAsLongAsItsServerIsSlowedBy(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const by = 100 * time.Millisecond
-		h, w := new(syncHold), &writesOnAClock{asked: make(chan uint64), began: time.Now(), ran: map[uint64]time.Duration{}}
-		ended := make(chan struct{})
-		go func() {
-			defer close(ended)
-			h.answer(w)
-		}()
-		ask := func(call uint64, slowedBy time.Duration) {
-			h.wait.Store(int64(slowedBy))
-			w.asked <- call
-			synctest.Wait()
-		}
+		h, w, ask, ended := heldOnAClock(map[uint64][]error{3: {syscall.EINTR, syscall.EINTR}, 5: {syscall.ENOENT}})
 		ask(1, 0)
 		ask(2, by)
 		time.Sleep(by / 2)
 		ask(3, by)
 		ask(4, 0)
+		ask(5, 0)
 		close(w.asked)
 		<-ended
-		if want := map[uint64]time.Duration{1: 0, 2: by, 3: by/2 + by, 4: by / 2}; !maps.Equal(w.ran, want) {
-			t.Errorf("the held writes ran after %v, want %v: each waits by itself, for as long as its server is slowed by when it comes", w.ran, want)
+		if want := map[uint64]time.Duration{1: 0, 2: by, 3: by/2 + by, 4: by / 2}; !maps.Equal(w.ran, want) || h.failure() != nil {
+			t.Errorf("the held writes ran after %v, want %v, and %v: each waits by itself, for as long as its server is slowed by when it comes, and an interrupted answer is given again", w.ran, want, h.failure())
+		}
+	})
+}
+
+func TestAWriteThatCannotBeLetRunEndsTheHoldWithItsReason(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, _, ask, ended := heldOnAClock(map[uint64][]error{1: {syscall.EINVAL}})
+		ask(1, 0)
+		<-ended
+		m := new(Member)
+		m.hold.failed.Store(h.failed.Load())
+		if _, err := m.state(); !errors.Is(err, syscall.EINVAL) {
+			t.Errorf("a member whose server's writes can't be let run reports %v, want the reason", err)
 		}
 	})
 }

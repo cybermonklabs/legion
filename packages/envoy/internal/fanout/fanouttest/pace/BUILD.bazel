@@ -134,10 +134,12 @@ go_test_binary(
     for fault, case, message in [
         ("burst-without-its-reads-passes", "TestSettleGivesEachRunItsOutcome", "outcome \"pass\" with error <nil>, want \"no result\""),
         ("control-with-fast-answers-is-shown", "TestAControlRunShowsWhatItsFillingDoesAndNeverMissesABar", "want \"repair the filling\" and nothing noted"),
+        ("fast-window-counts-as-slow", "TestARunWithSlowedServersHasToShowThemSlowThreeTimes", "one of them fast in the window: outcome \"pass\""),
         ("late-storing-is-noted-only-alone", "TestLateStoringBesideAnotherReasonForNoResultIsNotedAsTheFirstTime", "late storing in a run that was stopped:"),
         ("missing-disks-give-a-result", "TestSettleGivesEachRunItsOutcome", "outcome \"pass\" with error <nil>, want \"no result\""),
         ("moved-lead-excuses-a-missed-bar", "TestSettleGivesEachRunItsOutcome", "outcome \"no result\" with error"),
         ("own-end-counts-as-a-stop", "TestALoadThatEndsWithItsReplicaStoppedNothing", "want no stop"),
+        ("record-loses-the-loads-quiet-rule", "TestARecordIsJudgedAgainAsItWasByABuildThatMakesItsLoad", "want them judged again"),
         ("server-without-room-excuses-late-storing", "TestSettleGivesEachRunItsOutcome", ", want \"once more\""),
     ]
 ]
@@ -174,12 +176,14 @@ control_run_inventory_test(
     runs = [
         ":control_burst_without_its_reads_passes",
         ":control_control_with_fast_answers_is_shown",
+        ":control_fast_window_counts_as_slow",
         ":control_late_storing_is_noted_only_alone",
         ":control_log_on_the_mailboxes_servers",
         ":control_mailboxes_with_a_copy_are_empty",
         ":control_missing_disks_give_a_result",
         ":control_moved_lead_excuses_a_missed_bar",
         ":control_own_end_counts_as_a_stop",
+        ":control_record_loses_the_loads_quiet_rule",
         ":control_server_without_room_excuses_late_storing",
         ":control_signal_takes_no_slices",
     ],

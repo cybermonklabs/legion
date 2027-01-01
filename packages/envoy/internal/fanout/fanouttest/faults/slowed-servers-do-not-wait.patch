@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/hold.go b/packages/envoy/internal/fanout/fanouttest/hold.go
 --- a/packages/envoy/internal/fanout/fanouttest/hold.go
 +++ b/packages/envoy/internal/fanout/fanouttest/hold.go
-@@ -44,7 +44,7 @@
- 			return
+@@ -60,7 +60,7 @@
+ 			continue
  		}
  		held.Go(func() {
 -			time.Sleep(time.Duration(h.wait.Load()))
 +			time.Sleep(0 * time.Duration(h.wait.Load()))
- 			writes.letRun(call)
- 		})
- 	}
+ 			err := writes.letRun(call)
+ 			for errors.Is(err, syscall.EINTR) {
+ 				err = writes.letRun(call)

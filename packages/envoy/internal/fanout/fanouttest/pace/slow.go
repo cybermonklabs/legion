@@ -69,11 +69,15 @@ func (s *Servers) notShownSlow() []string {
 	if s.Slowed == nil {
 		return nil
 	}
+	var window []fanouttest.SyncTimes
+	for _, disk := range s.Disks {
+		window = append(window, disk.Syncs)
+	}
 	var not []string
 	for _, at := range []struct {
 		when  string
 		times []fanouttest.SyncTimes
-	}{{"before the first message", s.Slowed.Before}, {"after the window", s.Slowed.After}} {
+	}{{"before the first message", s.Slowed.Before}, {"in the window", window}, {"after the window", s.Slowed.After}} {
 		if fast := s.fastOnes(at.times); fast != "" {
 			not = append(not, fmt.Sprintf("the record does not show that the synced writes of %s took at least %s %s", fast, s.Slowed.By, at.when))
 		}

@@ -58,6 +58,9 @@ func TestNoPlayStartsWithoutItsLeads(t *testing.T) {
 	if _, err := ledBy(t, 0, "", "n2", "n2").Ready(t.Context(), "n2", nil); err == nil || !strings.Contains(err.Error(), "nobody leads "+rigStreams[0]) {
 		t.Errorf("a stream without a leader: %v, want an error that says so", err)
 	}
+	if _, err := ledBy(t, 0, "n1", "", "n3").Ready(t.Context(), "", nil); err == nil || err.Error() != "nobody leads "+rigStreams[1] {
+		t.Errorf("a play that wants no server to lead, and has a stream that nobody leads, is let go: %v", err)
+	}
 }
 
 func TestALeadThatMovedWithoutAnAnswerIsSeen(t *testing.T) {
@@ -95,7 +98,7 @@ func TestNoPlayStartsOnceAServerRestarted(t *testing.T) {
 	of := func(starts ...time.Time) *Rig {
 		var says []map[string]string
 		for _, at := range starts {
-			says = append(says, map[string]string{"/jsz": `{}`, "/varz": fmt.Sprintf(`{"start":%q}`, at.Format(time.RFC3339Nano))})
+			says = append(says, map[string]string{"/jsz": streamsLedBy("n1", "n1", "n1"), "/varz": fmt.Sprintf(`{"start":%q}`, at.Format(time.RFC3339Nano))})
 		}
 		return monitors(t, says...)
 	}

@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/hold.go b/packages/envoy/internal/fanout/fanouttest/hold.go
+--- a/packages/envoy/internal/fanout/fanouttest/hold.go
++++ b/packages/envoy/internal/fanout/fanouttest/hold.go
+@@ -62,10 +62,7 @@
+ 		held.Go(func() {
+ 			time.Sleep(time.Duration(h.wait.Load()))
+ 			err := writes.letRun(call)
+-			for errors.Is(err, syscall.EINTR) {
+-				err = writes.letRun(call)
+-			}
+-			if callerIsGone := errors.Is(err, syscall.ENOENT); err != nil && !callerIsGone {
++			if callerIsGone := errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.EINTR); err != nil && !callerIsGone {
+ 				h.fail(fmt.Errorf("let a synced write run that the kernel held: %w", err))
+ 			}
+ 		})

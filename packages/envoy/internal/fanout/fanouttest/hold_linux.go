@@ -5,13 +5,14 @@ package fanouttest
 import (
 	"errors"
 	"fmt"
+	"io"
 	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
-// These are seccomp_data, seccomp_notif and seccomp_notif_resp of linux/seccomp.h, with its two requests.
+// These are seccomp_data, seccomp_notif and seccomp_notif_resp of linux/seccomp.h.
 type heldCall struct {
 	id          uint64
 	pid, flags  uint32
@@ -27,12 +28,6 @@ type heldAnswer struct {
 	errno int32
 	flags uint32
 }
-
-const (
-	askHeldCall    = 0xc0502100
-	answerHeldCall = 0xc0182101
-	letItRun       = 1
-)
 
 // syncCalls asks the listener about each call that makes the disk keep what was written: fsync, fdatasync, and
 // the opening of a file for synced writes, which a server does once for each small file that it writes whole.
@@ -78,25 +73,33 @@ func (h *syncHold) take() error {
 
 type kernelWrites int
 
-func (w kernelWrites) next() (uint64, bool) {
-	for {
-		ready := []unix.PollFd{{Fd: int32(w), Events: unix.POLLIN}}
-		if _, err := unix.Poll(ready, -1); errors.Is(err, unix.EINTR) {
-			continue
-		} else if err != nil || ready[0].Revents&unix.POLLIN == 0 {
-			return 0, false
-		}
-		var call heldCall
-		if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(w), askHeldCall, uintptr(unsafe.Pointer(&call))); errno == unix.EINTR || errno == unix.ENOENT {
-			continue
-		} else if errno != 0 {
-			return 0, false
-		}
-		return call.id, true
+func (w kernelWrites) next() (uint64, bool, error) {
+	const aSecond = 1000
+	ready := []unix.PollFd{{Fd: int32(w), Events: unix.POLLIN}}
+	if n, err := unix.Poll(ready, aSecond); errors.Is(err, unix.EINTR) || err == nil && n == 0 {
+		return 0, false, nil
+	} else if err != nil {
+		return 0, false, err
 	}
+	if got := ready[0].Revents; got&unix.POLLIN == 0 {
+		if got == unix.POLLHUP {
+			return 0, false, io.EOF
+		}
+		return 0, false, fmt.Errorf("the poll gives the events %#x", got)
+	}
+	var call heldCall
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(w), unix.SECCOMP_IOCTL_NOTIF_RECV, uintptr(unsafe.Pointer(&call))); errno == unix.EINTR || errno == unix.ENOENT {
+		return 0, false, nil
+	} else if errno != 0 {
+		return 0, false, errno
+	}
+	return call.id, true, nil
 }
 
-func (w kernelWrites) letRun(call uint64) {
-	answer := heldAnswer{id: call, flags: letItRun}
-	_, _, _ = unix.Syscall(unix.SYS_IOCTL, uintptr(w), answerHeldCall, uintptr(unsafe.Pointer(&answer)))
+func (w kernelWrites) letRun(call uint64) error {
+	answer := heldAnswer{id: call, flags: unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE}
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(w), unix.SECCOMP_IOCTL_NOTIF_SEND, uintptr(unsafe.Pointer(&answer))); errno != 0 {
+		return errno
+	}
+	return nil
 }

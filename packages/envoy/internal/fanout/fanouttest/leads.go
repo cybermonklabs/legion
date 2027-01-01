@@ -65,6 +65,16 @@ func (l Leads) NotLed(server string) string {
 	return strings.Join(not, "; ")
 }
 
+func (l Leads) withoutLeader() string {
+	var not []string
+	for _, stream := range l.stand() {
+		if l.Streams[stream].Leader == "" {
+			not = append(not, "nobody leads "+stream)
+		}
+	}
+	return strings.Join(not, "; ")
+}
+
 // MovedSince says which leads are not those of before, also where the same server took a lead anew, or
 // nothing.
 func (l Leads) MovedSince(before Leads) string {
@@ -171,7 +181,7 @@ func (r *Rig) Restarted(ctx context.Context, starts []time.Time) ([]string, erro
 }
 
 // Ready reads who leads the rig's streams, and is an error where no play may start: where a server restarted
-// since starts, and where a server is named that lacks one of the leads.
+// since starts, where nobody leads one of the streams, and where a server is named that lacks one of the leads.
 func (r *Rig) Ready(ctx context.Context, server string, starts []time.Time) (Leads, error) {
 	leads, err := r.ReadLeads(ctx)
 	if err != nil {
@@ -184,7 +194,11 @@ func (r *Rig) Ready(ctx context.Context, server string, starts []time.Time) (Lea
 	if len(restarted) > 0 {
 		return leads, fmt.Errorf("a server restarted since the run began: %s", strings.Join(restarted, ", "))
 	}
-	if not := leads.NotLed(server); server != "" && not != "" {
+	not := leads.withoutLeader()
+	if server != "" {
+		not = leads.NotLed(server)
+	}
+	if not != "" {
 		return leads, errors.New(not)
 	}
 	return leads, nil

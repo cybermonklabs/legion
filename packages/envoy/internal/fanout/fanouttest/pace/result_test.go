@@ -157,7 +157,7 @@ func TestABuildWithoutTheLeadersWaitIsTakenOnlyWhereTheRunAllowsIt(t *testing.T)
 	}
 }
 
-func TestARunWithSlowedServersHasToShowThemSlowTwice(t *testing.T) {
+func TestARunWithSlowedServersHasToShowThemSlowThreeTimes(t *testing.T) {
 	of := func(medians ...float64) (times []fanouttest.SyncTimes) {
 		for _, median := range medians {
 			times = append(times, fanouttest.SyncTimes{Syncs: 1200, Median: median})
@@ -166,17 +166,22 @@ func TestARunWithSlowedServersHasToShowThemSlowTwice(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name  string
-		spoil func(*Slowed)
+		spoil func(*Servers)
 		names string
 	}{
-		{"both followers slow at both times", func(*Slowed) {}, ""},
-		{"one of them fast before the first message", func(s *Slowed) { s.Before = of(0.005, 0.001, 0.0038) }, "the synced writes of n3 took at least 3.9ms before the first message"},
-		{"both fast after the window", func(s *Slowed) { s.After = of(0.001, 0.001, 0.001) }, "the synced writes of n1 and n3 took at least 3.9ms after the window"},
-		{"disks that nobody timed after the window", func(s *Slowed) { s.After = nil }, "the synced writes of n1 and n3 took at least 3.9ms after the window"},
+		{"both followers slow each time", func(*Servers) {}, ""},
+		{"one of them fast before the first message", func(s *Servers) { s.Slowed.Before = of(0.005, 0.001, 0.0038) }, "the synced writes of n3 took at least 3.9ms before the first message"},
+		{"one of them fast in the window", func(s *Servers) { s.Disks[0].Syncs.Median = 0.0038 }, "the synced writes of n1 took at least 3.9ms in the window"},
+		{"both fast after the window", func(s *Servers) { s.Slowed.After = of(0.001, 0.001, 0.001) }, "the synced writes of n1 and n3 took at least 3.9ms after the window"},
+		{"disks that nobody timed after the window", func(s *Servers) { s.Slowed.After = nil }, "the synced writes of n1 and n3 took at least 3.9ms after the window"},
 	} {
 		r := boundRun(measuredArrangement)
 		r.Servers.Slowed = &Slowed{Servers: []string{"n1", "n3"}, By: 3900 * time.Microsecond, From: time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC), Before: of(0.005, 0.001, 0.0039), After: of(0.005, 0.001, 0.005)}
-		c.spoil(r.Servers.Slowed)
+		r.Servers.Disks = make([]fanouttest.DiskTimes, 3)
+		for i, times := range of(0.005, 0.001, 0.005) {
+			r.Servers.Disks[i].Syncs = times
+		}
+		c.spoil(&r.Servers)
 		err := r.Settle(runProcesses)
 		if said := strings.Join(r.NoResult, "; "); (err == nil) != (c.names == "") || (r.Outcome == Passed) != (c.names == "") || !strings.Contains(said, c.names) {
 			t.Errorf("%s: outcome %q with %v for %q, want %q", c.name, r.Outcome, err, said, c.names)
