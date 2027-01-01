@@ -40,7 +40,10 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 	must(t, err)
 	t.Cleanup(pool.Close)
 	if migrate {
-		_, err := pool.Exec(t.Context(), `create table public.schema_migrations (version bigint primary key)`)
+		_, err := pool.Exec(t.Context(), `
+			create table public.schema_migrations (version bigint primary key);
+			create table public.artifacts (id uuid, ref_key text);
+			create table public.graph_tuples (from_kind text, from_id text, kind text, to_kind text, to_id text)`)
 		must(t, err)
 		for _, name := range []string{
 			"0093_delivery_session_groups", "0100_delivery_changes", "0104_delivery_session_groups_changes",
