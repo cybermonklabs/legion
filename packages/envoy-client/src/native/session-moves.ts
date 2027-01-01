@@ -75,6 +75,7 @@ export function movedStore(turn: Turn): void {
     gapDemand: undefined,
     full: withoutFullPage(turn.state.full, turn.state.mailbox.store),
     hostPause: undefined,
+    ci: { ...turn.state.ci, open: new Map() },
   });
   outdate(turn, ({ kind }) => kind === "refuse");
 }
