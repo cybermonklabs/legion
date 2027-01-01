@@ -232,6 +232,9 @@ func (p *Pair) Interrupt(send, reply context.Context, sessionID, turnID, _ strin
 	return frame, nil
 }
 
+// Set answers ErrNoResponder, as NATS.Set does: a session with a plugin takes such a change as a message.
+func (p *Pair) Set(context.Context, string, string, string, string) error { return ErrNoResponder }
+
 func anyAnswer(Frame) bool { return true }
 
 type setAnswer struct {

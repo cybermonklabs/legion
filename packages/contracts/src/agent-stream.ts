@@ -287,6 +287,7 @@ export interface AgentStreamSettingsReported {
   readonly kind: "settings";
   readonly seq: number;
   readonly reported: true;
+  readonly settable?: true;
   readonly model?: string;
   readonly models: readonly string[];
   readonly thinking: {
