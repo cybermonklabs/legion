@@ -86,7 +86,7 @@ func taskAttemptTeamCurrent(ctx context.Context, q store.Queryer, source string,
 	current, err := core.ActiveTaskTeamRun(ctx, q, issue, attempt.TeamProject, attempt.TeamRun)
 	var refusal *apicode.Refused
 	if errors.As(err, &refusal) || err == nil && current != expected {
-		return core.ErrReportStale
+		return core.StaleAt()
 	}
 	return err
 }

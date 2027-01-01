@@ -22,7 +22,7 @@ func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workfl
 	}
 	opening, err := workflow.TaskOpeningPull(workflowstore.PlanTask(attempt.Definition))
 	if errors.Is(err, workflowstore.ErrTaskStale) {
-		return nil, core.ErrReportStale
+		return nil, core.StaleAt()
 	}
 	return opening, err
 }
@@ -78,7 +78,7 @@ func importedTaskWorktreePlacement(ctx context.Context, tx pgx.Tx, issue, attemp
 func taskLaunchRepository(workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, requested string) (string, error) {
 	if task.Repository != "" {
 		if requested != "" && !strings.EqualFold(requested, task.Repository) {
-			return "", core.ErrReportStale
+			return "", core.StaleAt()
 		}
 		return strings.ToLower(task.Repository), nil
 	}
@@ -97,7 +97,7 @@ func taskLaunchCapabilityRepository(workflow *workflowstore.TaskWorkflow, attemp
 	if task == nil || task.TaskKey() != attempt.TaskKey || task.Role != capability.Role ||
 		!strings.EqualFold(workflow.TaskSourceRepository(*task), capability.Repository) ||
 		requested != "" && !strings.EqualFold(requested, capability.Repository) {
-		return "", core.ErrReportStale
+		return "", core.StaleAt()
 	}
 	return capability.Repository, nil
 }
@@ -174,7 +174,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if production {
 		if delivery == nil || !commitid.Valid(merge) || commitid.Zero(merge) ||
 			requested != "" && !strings.EqualFold(requested, delivery.Repository) {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 		assigned = &report.ResultPullRequest{Repository: delivery.Repository, Number: delivery.Number,
 			RepositoryID: delivery.RepositoryID, PullID: delivery.PullID}
@@ -182,7 +182,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	if capabilityRepository != "" && (assigned == nil && !launchRepositoryMatches(requested, capabilityRepository, "", "") ||
 		assigned != nil && !strings.EqualFold(assigned.Repository, capabilityRepository)) {
-		return nil, core.ErrReportStale
+		return nil, core.StaleAt()
 	}
 	saved := a.LatestLaunch()
 	active := saved != nil && !saved.Retired && saved.Number == turn.Number && saved.Session != "" && saved.Session == input.Session
@@ -205,7 +205,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		}
 		if bound.RepositoryID != 0 || bound.PullID != 0 {
 			if bound.RepositoryID <= 0 || bound.PullID <= 0 {
-				return nil, core.ErrReportStale
+				return nil, core.StaleAt()
 			}
 			boundLegacyOpening = &bound
 		}
@@ -279,7 +279,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			replayRepository = saved.Placement.Repository
 		}
 		if !launchRepositoryMatches(requested, assigned.Repository, currentRepository, replayRepository) {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 	}
 	reviewInputs := report.IsReviewTaskRole(a.Definition.Role, a.Definition.Type) &&
@@ -294,18 +294,18 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			moved := *p
 			moved.Revision = currentHead
 			if !workflow.ConvertedMergerHeadApproved(&moved) {
-				return nil, core.ErrReportStale
+				return nil, core.StaleAt()
 			}
 			p = &moved
 		}
 		if p == nil {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 		retainedIdentity := assigned != nil && assigned.RepositoryID > 0 && assigned.PullID > 0 &&
 			assigned.MatchesIdentity(p.RepositoryID, p.PullID)
 		if assigned == nil && !launchRepositoryMatches(input.Repository, p.Repository, "", "") ||
 			input.Revision != "" && input.Revision != p.Revision || input.PullRequest != 0 && input.PullRequest != p.PullRequest {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 		active := !latest.Retired && latest.Number == turn.Number && latest.Session != "" && latest.Session == input.Session
 		legacyProduction := production && p.RepositoryID == 0 && p.PullID == 0
@@ -318,15 +318,15 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			(!launchRepositoryMatches(p.Repository, assigned.Repository, currentRepository, "") && !(retainedIdentity && (sameLaunchBinding || turn.Next))) ||
 			(!legacyProduction && !legacyOpening && !legacyPlanned && !assigned.MatchesIdentity(p.RepositoryID, p.PullID)) ||
 			(production || !active) && (!commitid.Valid(currentHead) || p.Revision != currentHead)) {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 		if mayTakeNewTaskPlace(a, turn) && assigned == nil && p.PullRequest > 0 {
 			if reviewInputs && workflow.ReviewInputPull(a, p) == nil {
-				return nil, core.ErrReportStale
+				return nil, core.StaleAt()
 			}
 			if !reviewInputs && input.PullRequest != 0 && input.Revision != "" {
 				if pull := workflow.Pull(p.Repository, p.PullRequest); pull != nil && p.Revision != pull.Head {
-					return nil, core.ErrReportStale
+					return nil, core.StaleAt()
 				}
 			}
 		}
@@ -362,21 +362,21 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if assigned != nil {
 		if input.PullRequest != 0 && input.PullRequest != assigned.Number ||
 			!commitid.Valid(currentHead) || input.Revision != "" && input.Revision != currentHead {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 		place.Repository, place.PullRequest, place.Revision = strings.ToLower(currentRepository), assigned.Number, currentHead
 		place.RepositoryID, place.PullID = assigned.RepositoryID, assigned.PullID
 	} else if reviewInputs {
 		pull := workflow.ReviewInputPull(a, place)
 		if input.PullRequest != 0 && (pull == nil || input.PullRequest != pull.Number) {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 		if pull != nil {
 			place.PullRequest, place.Revision = pull.Number, pull.Head
 		}
 	} else if pull := workflow.Pull(place.Repository, place.PullRequest); pull != nil {
 		if place.Revision != "" && place.Revision != pull.Head {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 		place.Revision = pull.Head
 	}
@@ -412,7 +412,7 @@ func preparedTaskLaunchPlacement(issue string, attempt *workflowstore.TaskAttemp
 	}
 	if latest != nil {
 		if len(attempt.Launches) != 1 || latest.Retired || latest.Placement == nil {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 		confirmed := *latest.Placement
 		if prepared.RepositoryID == 0 {
@@ -422,7 +422,7 @@ func preparedTaskLaunchPlacement(issue string, attempt *workflowstore.TaskAttemp
 			confirmed.PullID = 0
 		}
 		if confirmed != *prepared {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 		placement = latest.Placement
 	}

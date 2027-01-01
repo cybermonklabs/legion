@@ -87,7 +87,7 @@ func authorizeCurrentTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workfl
 	if slot.Attempt != attempt.ID || slot.Cancelled || slot.ClosedAt != nil || !attempt.Current || workflow.RevokedByFold(attempt) || attempt.Report != nil ||
 		latest == nil || latest.Number != number || latest.Retired || latest.ScopeEndedAt != nil ||
 		!workflow.Open && !workflow.HeldRetro(attempt) && !retainedOutside {
-		return false, core.ErrReportStale
+		return false, core.StaleAt()
 	}
 	ready := slot.LaunchReady || workflow.RetainedOutsideLaunchReady(attempt, number)
 	if err := legionkit.AuthorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, ready, headers); err != nil {

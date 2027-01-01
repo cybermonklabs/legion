@@ -164,7 +164,7 @@ func RequireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target core.RunR
 		return err
 	}
 	if !eligible {
-		return core.ErrReportStale
+		return core.StaleAt()
 	}
 	return nil
 }
@@ -189,7 +189,7 @@ func AuthorizeTaskLaunchSession(ctx context.Context, tx pgx.Tx, target core.RunR
 		return core.ErrReportSession
 	}
 	if !launchReady {
-		return core.ErrReportStale
+		return core.StaleAt()
 	}
 	launch, err := workflowstore.ReadTaskLaunch(ctx, tx, target.Issue, attempt.ID, number)
 	if err != nil {
@@ -206,7 +206,7 @@ func RequireCurrentTaskLaunchTeam(ctx context.Context, tx pgx.Tx, workflow *work
 		held := workflow.Attempt(workflow.PlanCustody.Attempt)
 		if held == nil || !held.Current || held.ID != attempt.Authority.TeamPlanAttempt ||
 			held.TeamProject != attempt.TeamProject || held.TeamRun != attempt.TeamRun {
-			return core.ErrReportStale
+			return core.StaleAt()
 		}
 		return nil
 	}
@@ -222,7 +222,7 @@ func RequireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *w
 	}
 	task := workflow.PlanTask(slot.ID)
 	if slot.Attempt != attempt.ID || task == nil || task.TaskKey() != attempt.TaskKey {
-		return core.ErrReportStale
+		return core.StaleAt()
 	}
 	approval.ID = task.ID
 	return RequireTaskSourceApproval(ctx, tx, workflow, approval)
@@ -242,17 +242,17 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	}
 	if source, production := workflow.ProductionSource(a); production {
 		if source == nil {
-			return core.TaskDecision{}, core.ErrReportStale
+			return core.TaskDecision{}, core.StaleAt()
 		}
 		_, merge, _ := workflow.ProductionMerge(a)
 		if merge == "" || placement.Revision != merge {
-			return core.TaskDecision{}, core.ErrReportStale
+			return core.TaskDecision{}, core.StaleAt()
 		}
 		if facts.Commit != merge {
 			if liveSubmission && !historical {
 				return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "the production report must name its recorded merge commit %s", merge)
 			}
-			return core.TaskDecision{}, core.ErrReportStale
+			return core.TaskDecision{}, core.StaleAt()
 		}
 		if facts.Verdict == "" {
 			return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "the production check requires its verdict")
@@ -274,7 +274,7 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		if liveSubmission && !historical && !task.Testing() && a.Report == nil && workflow.InputsCurrent(a) {
 			return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "the check report must name the commit bound to this launch")
 		}
-		return core.TaskDecision{}, core.ErrReportStale
+		return core.TaskDecision{}, core.StaleAt()
 	}
 	if checking && !task.Testing() && facts.Verdict == "" {
 		return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "a review or acceptance task requires its verdict")

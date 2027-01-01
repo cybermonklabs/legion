@@ -35,11 +35,11 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 		return nil, legionkit.ErrReportDaemon
 	}
 	if a.TeamRun != team || !a.Current {
-		return nil, core.ErrReportStale
+		return nil, core.StaleAt()
 	}
 	slot := workflow.Slot(a.TaskKey)
 	if slot == nil || input.ReadinessRevision != slot.ReadinessRevision {
-		return nil, core.ErrReportStale
+		return nil, core.StaleAt()
 	}
 	if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, write.tx, workflow, a); err != nil {
 		return nil, err
@@ -78,7 +78,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 		return nil, err
 	}
 	if !workflow.CheckInputRevisionMatches(a, placement) {
-		return nil, core.ErrReportStale
+		return nil, core.StaleAt()
 	}
 	if input.Session != "" {
 		if err := requireTaskArchitect(ctx, write.tx, write.Issue, input.Session, a); err != nil {
@@ -97,7 +97,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if workflowstore.GeneratedMerger(a.TaskKey) && mayTakeNewTaskPlace(a, turn) {
 		identity, ok := workflow.MergerLaunchPullIdentity(a, placement)
 		if !ok {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 		if identity.Known() {
 			current, err := readLockedTaskPullHead(ctx, write.tx, placement.Repository, placement.PullRequest)
@@ -107,11 +107,11 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 			if current.Ambiguous || current.State != "open" || current.Head != placement.Revision ||
 				current.InRepository == nil || !*current.InRepository ||
 				current.RepositoryID != identity.RepositoryID || current.PullRequestID != identity.PullID {
-				return nil, core.ErrReportStale
+				return nil, core.StaleAt()
 			}
 			if a.PreparedPlacement != nil && turn.First &&
 				(placement.RepositoryID != identity.RepositoryID || placement.PullID != identity.PullID) {
-				return nil, core.ErrReportStale
+				return nil, core.StaleAt()
 			}
 			placement.RepositoryID, placement.PullID = identity.RepositoryID, identity.PullID
 		}
@@ -164,7 +164,7 @@ func readLockedTaskPullHeadForPull(ctx context.Context, tx pgx.Tx, pull report.R
 	}
 	current, err := workflowstore.ReadTaskPullHeadForPull(ctx, tx, pull)
 	if err == nil && !strings.EqualFold(current.Repository, found.Repository) {
-		return workflowstore.TaskPullHead{}, core.ErrReportStale
+		return workflowstore.TaskPullHead{}, core.StaleAt()
 	}
 	return current, err
 }
@@ -177,7 +177,13 @@ func lockTaskPullHead(ctx context.Context, tx pgx.Tx, repository string, number 
 		return err
 	}
 	if !locked {
-		return core.ErrReportStale
+		var holders string
+		_ = tx.QueryRow(ctx, `select coalesce(string_agg(format('pid=%s app=%s state=%s age=%s q=%s', a.pid, a.application_name, a.state,
+				clock_timestamp()-a.xact_start, left(regexp_replace(a.query, '\s+', ' ', 'g'), 300)), ' | '), 'none')
+			from pg_locks l join pg_stat_activity a on a.pid = l.pid
+			where l.locktype = 'advisory' and l.granted and l.mode = 'ExclusiveLock' and l.pid <> pg_backend_pid()
+				and l.database = (select oid from pg_database where datname = current_database())`).Scan(&holders)
+		return core.StaleNote("pull head " + repository + " busy; exclusive advisory holders: " + holders)
 	}
 	return nil
 }

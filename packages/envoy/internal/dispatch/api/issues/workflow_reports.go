@@ -167,7 +167,7 @@ func (s *Server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 		return nil, nil, err
 	}
 	if teamIssue != write.teamIssue {
-		return nil, nil, core.ErrReportStale
+		return nil, nil, core.StaleAt()
 	}
 	if daemonOnly && !writer.ProvesProjectDaemon(write.executingProject()) {
 		return nil, nil, legionkit.ErrReportDaemon
@@ -323,7 +323,7 @@ func (write *runReportWrite) recordLaunchIdentity(launch workflowstore.RunLaunch
 		return err
 	}
 	if !recorded {
-		return core.ErrReportStale
+		return core.StaleAt()
 	}
 	return nil
 }
@@ -362,11 +362,11 @@ func (write *runReportWrite) currentRun(startOrdinal int64) (workflowstore.Repor
 	}
 	if run.StartedAt == nil || run.Ended || run.Result != "" ||
 		(run.StartOrdinal != nil && *run.StartOrdinal != startOrdinal) {
-		return workflowstore.ReportRun{}, core.ErrReportStale
+		return workflowstore.ReportRun{}, core.StaleAt()
 	}
 	blocked, err := run.SupersededOrUnresolved(write.request.Context(), write.tx, startOrdinal)
 	if blocked {
-		return workflowstore.ReportRun{}, core.ErrReportStale
+		return workflowstore.ReportRun{}, core.StaleAt()
 	}
 	return run, err
 }
@@ -407,7 +407,7 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 			bound.DurableReports == launch.DurableReports {
 			return struct{}{}, nil
 		}
-		return nil, core.ErrReportStale
+		return nil, core.StaleAt()
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
@@ -417,7 +417,7 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 		return nil, err
 	}
 	if sealed {
-		return nil, core.ErrReportStale
+		return nil, core.StaleAt()
 	}
 	run, err := write.currentRun(input.Start)
 	if err != nil {
@@ -430,10 +430,10 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 		return nil, err
 	case latest.Run == launch.Run:
 		if latest.Start != launch.Start || latest.Number >= launch.Number {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 	case latest.Start >= launch.Start:
-		return nil, core.ErrReportStale
+		return nil, core.StaleAt()
 	}
 	if latest.Run != "" && latest.Run != write.Run && !latest.Retired {
 		state, err := workflowstore.StandingRunReportState(ctx, write.tx, write.Issue, latest.Run)
@@ -500,10 +500,10 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 	if query.Result != "" {
 		binding := write.request.Header.Get("X-Dispatch-Task-Binding")
 		if launch.Placement == nil || subtle.ConstantTimeCompare([]byte(binding), []byte(launch.BindingID)) != 1 {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 		if launch.Retired && query.Result != launch.EndResult {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 	}
 	if launch.Retired && !query.Downgrade {
@@ -531,19 +531,19 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 	}
 	if query.Result != "" {
 		if launch.Session != "" {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 		placement := launch.Placement
 		if !commitid.Valid(placement.Revision) {
 			if placement.Revision != "" || placement.PullRequest < 0 || launch.ReadinessRevision <= 0 {
-				return nil, core.ErrReportStale
+				return nil, core.StaleAt()
 			}
 			imported, err := importedTaskWorktreePlacement(ctx, write.tx, write.Issue, write.Run, placement)
 			if err != nil {
 				return nil, err
 			}
 			if !imported {
-				return nil, core.ErrReportStale
+				return nil, core.StaleAt()
 			}
 		}
 	}
@@ -586,13 +586,13 @@ func (write *runReportWrite) returnObsoleteReport(launch workflowstore.RunLaunch
 	ctx := write.request.Context()
 	receipt, err := workflowstore.ReadRunReport(ctx, write.tx, write.Issue, write.Run, id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return core.ErrReportStale
+		return core.StaleAt()
 	}
 	if err != nil {
 		return err
 	}
 	if !receipt.ForLaunch(write.Issue, write.Run, uint64(launch.Number), launch.Session) {
-		return core.ErrReportStale
+		return core.StaleAt()
 	}
 	switch receipt.Status {
 	case report.Accepted:
@@ -601,7 +601,7 @@ func (write *runReportWrite) returnObsoleteReport(launch workflowstore.RunLaunch
 	case report.Returned:
 		return nil
 	default:
-		return core.ErrReportStale
+		return core.StaleAt()
 	}
 }
 
@@ -904,7 +904,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		return nil, errReportWriteRoute
 	}
 	if binding != launch.BindingID {
-		return write.keepRefusal(launch.Number, core.ErrReportStale)
+		return write.keepRefusal(launch.Number, core.StaleAt())
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	input.Summary = pmdoc.LineFeeds(input.Summary)
@@ -954,7 +954,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		if latest != launch || launch.Retired {
-			return write.keepRefusal(launch.Number, core.ErrReportStale)
+			return write.keepRefusal(launch.Number, core.StaleAt())
 		}
 		role = run.Role
 		legacyRetro = run.Kind == contracts.StepKindRetro
@@ -1287,7 +1287,7 @@ func checkReportReplayBinding(ctx context.Context, pool *store.Pool, input repor
 		return errReportWriteRoute
 	}
 	if input.Launch != receipt.Launch || binding != launch.BindingID {
-		return core.ErrReportStale
+		return core.StaleAt()
 	}
 	return nil
 }
@@ -1330,7 +1330,7 @@ func (write *runReportWrite) disposition(state, reason string) (report.Receipt, 
 			return report.Receipt{}, err
 		}
 		if launch.Retired || run.Result == "stopped" {
-			return report.Receipt{}, core.ErrReportStale
+			return report.Receipt{}, core.StaleAt()
 		}
 	}
 	if err := workflowstore.SetRunReportDisposition(ctx, write.tx, receipt, launch, state, reason); err != nil {

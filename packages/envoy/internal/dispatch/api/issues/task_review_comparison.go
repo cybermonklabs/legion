@@ -231,11 +231,11 @@ func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, wor
 			return nil, err
 		}
 		if identity == nil || !identity.CanPost {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 		next.RepositoryID, next.PullID = identity.Observed.RepositoryID, identity.Observed.PullID
 		if *proof != next {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 	}
 	comparison := write.review.comparison
@@ -254,15 +254,15 @@ func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, wor
 			current.RepositoryID > 0 && current.RepositoryID != repositoryID ||
 			pullID > 0 && current.PullRequestID != pullID ||
 			next.PullID > 0 && current.RepositoryID != repositoryID {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 	}
 	if opening != nil && !opening.MatchesIdentity(next.RepositoryID, next.PullID) {
-		return nil, core.ErrReportStale
+		return nil, core.StaleAt()
 	}
 	if attempt.PreparedPlacement != nil && turn.First {
 		if (placement.RepositoryID != 0 || placement.PullID != 0) && next != *placement {
-			return nil, core.ErrReportStale
+			return nil, core.StaleAt()
 		}
 		return placement, nil
 	}

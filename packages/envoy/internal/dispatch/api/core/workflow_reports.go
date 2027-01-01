@@ -1,7 +1,10 @@
 package core
 
 import (
+	"fmt"
 	"net/http"
+	"path/filepath"
+	"runtime"
 
 	"github.com/google/uuid"
 
@@ -64,3 +67,17 @@ type RunReportRead struct {
 var (
 	RunReportNoSessionRefusal = apicode.Refusal{Condition: apicode.RunReportCallerProvesNoSession, Code: apicode.ActorKind}
 )
+
+// StaleAt is a diagnostic stand-in for ErrReportStale that names the line that refused.
+func StaleAt() error {
+	_, file, line, _ := runtime.Caller(1)
+	return &apicode.Refused{Code: apicode.RunReportConflict,
+		Message: fmt.Sprintf("the run or launch is not current [RR409 at %s:%d]", filepath.Base(file), line), Cause: ErrReportStale}
+}
+
+// StaleNote is StaleAt with a note.
+func StaleNote(note string) error {
+	_, file, line, _ := runtime.Caller(1)
+	return &apicode.Refused{Code: apicode.RunReportConflict,
+		Message: fmt.Sprintf("the run or launch is not current [RR409 at %s:%d: %s]", filepath.Base(file), line, note), Cause: ErrReportStale}
+}

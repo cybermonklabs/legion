@@ -346,7 +346,7 @@ func RequireTaskPlanSelection(ctx context.Context, q Queryer, writer IssueWriter
 		return Errorf(apicode.RunReportForbidden, "take the issue's plan task before writing its plan")
 	}
 	if !held.Current || planAttempt != "" && planAttempt != held.Attempt {
-		return ErrReportStale
+		return StaleAt()
 	}
 	if held.TeamIssue != issue {
 		attempt, err := ActiveTaskTeamRun(ctx, q, held.TeamIssue, held.TeamProject, held.TeamRun)
@@ -354,7 +354,7 @@ func RequireTaskPlanSelection(ctx context.Context, q Queryer, writer IssueWriter
 			return err
 		}
 		if attempt != held.TeamPlanAttempt {
-			return ErrReportStale
+			return StaleAt()
 		}
 	} else if err := RequireActiveTaskIssue(ctx, q, issue); err != nil {
 		return err
