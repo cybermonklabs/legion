@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -93,6 +94,14 @@ func (s bootTestSettings) firstCIReconcileTick(tick duty.FirstTick) duty.FirstTi
 		return duty.TickAtStart
 	}
 	return tick
+}
+
+func (s bootTestSettings) ciRepairWaits() cievents.Waits {
+	waits := cievents.DefaultWaits
+	if after := s.CIOverdueAfter; after > 0 {
+		waits.W, waits.G, waits.GJob = min(waits.W, after), min(waits.G, after), min(waits.GJob, after)
+	}
+	return waits
 }
 
 func (s bootTestSettings) mergeBotIntervals() mergebot.Intervals {

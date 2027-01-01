@@ -532,11 +532,14 @@ func TestAReadRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 		kind:      githubreads.Refused,
 		lastError: true,
 	}, {
-		name:      "a source whose file read GitHub answers 422",
-		arrange:   func(fake *fakeSource) { fake.blobStatus = http.StatusUnprocessableEntity },
-		causeHas:  []string{"/repos/" + archRepo + "/git/blobs/", "status 422"},
-		kind:      githubreads.Refused,
-		lastError: true,
+		name: "a source whose file read GitHub answers 422",
+		arrange: func(fake *fakeSource) {
+			fake.blobStatus, fake.files = http.StatusUnprocessableEntity, map[string]string{"zebra-plan.md": "# Zebra\n"}
+		},
+		causeHas:     []string{"/repos/" + archRepo + "/git/blobs/", "status 422"},
+		kind:         githubreads.Refused,
+		lastError:    true,
+		lastErrorHas: "/zebra-plan.md)",
 	}, {
 		name:      "a source whose directory GitHub answers 404 for",
 		arrange:   func(fake *fakeSource) { fake.treeStatus = http.StatusNotFound },
@@ -604,7 +607,34 @@ func TestAReadRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 					t.Fatalf("the recorded cause %q does not name %q", got[0].failure.Cause, text)
 				}
 			}
+			if cause := strings.ReplaceAll(got[0].failure.Cause, "blob-zebra-plan.md", "{sha}"); strings.Contains(cause, "zebra") {
+				t.Errorf("the recorded cause %q, which goes to the log, names the file", cause)
+			}
 		})
+	}
+}
+
+func TestARetryProbeRefusalRecordsNoNoteFilename(t *testing.T) {
+	t.Parallel()
+	source := newPartsSource(t, twoNotes())
+	source.failedRead(t, storeBlob)
+	attempts := recordedReads(source.importer)
+	source.fail(storeBlob, http.StatusUnprocessableEntity)
+
+	probed := source.readsOf(func() { retryNow(t, source.importer, source.database) })
+	if len(probed) != 1 || !strings.HasSuffix(probed[0], storeBlob) {
+		t.Fatalf("the retry probed %v, want only the failed blob %s", probed, storeBlob)
+	}
+	if stored := recordedImport(t, source.database); !strings.Contains(stored, "/store.md)") {
+		t.Fatalf("the source records %q, want the failed file path", stored)
+	}
+	got := attempts.take()
+	if len(got) != 1 || got[0].read != githubreads.ArchitectureImport || got[0].succeeded ||
+		got[0].failure.Kind != githubreads.Refused || !strings.Contains(got[0].failure.Cause, "status 422") {
+		t.Fatalf("the probe recorded %+v, want one refused architecture read with status 422", got)
+	}
+	if cause := strings.ReplaceAll(got[0].failure.Cause, storeBlob, "{blob}"); strings.Contains(cause, "store.md") {
+		t.Errorf("the recorded retry cause names the note file: %q", got[0].failure.Cause)
 	}
 }
 

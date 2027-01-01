@@ -6,6 +6,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -32,6 +33,8 @@ func (bootTestSettings) skipsOwedIndexBuild() bool { return false }
 func (bootTestSettings) beforeDeliveryReconcile(context.Context, *delivery.Reconcile, duty.Leases) {}
 
 func (bootTestSettings) firstCIReconcileTick(tick duty.FirstTick) duty.FirstTick { return tick }
+
+func (bootTestSettings) ciRepairWaits() cievents.Waits { return cievents.DefaultWaits }
 
 func (bootTestSettings) mergeBotIntervals() mergebot.Intervals { return mergebot.Intervals{} }
 

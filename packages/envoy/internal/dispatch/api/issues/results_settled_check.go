@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
@@ -221,9 +220,7 @@ func (s *Server) unreadableNamedCheck(ctx context.Context, q core.Queryer, err e
 		return err
 	}
 	var owed bool
-	if err := q.QueryRow(ctx, `
-		select exists (select 1 from document_block_versions where artifact_id = $1 and version is null)
-	`, unreadable.ArtifactID).Scan(&owed); err != nil {
+	if err := q.QueryRow(ctx, `select `+refs.BlockIndexBehind("$1"), unreadable.ArtifactID).Scan(&owed); err != nil {
 		return fmt.Errorf("read whether the index of document %s is owed: %w", unreadable.ArtifactID, err)
 	}
 	if !owed {
@@ -243,7 +240,7 @@ func (s *Server) resolveNamedCheckPin(ctx context.Context, q core.Queryer, check
 
 const resultIndexWait = time.Second
 
-func withResultIndexRetry[T any](ctx context.Context, s *apiMoveCore.Server, waited *bool, read func() (T, error)) (T, error) {
+func withResultIndexRetry[T any](ctx context.Context, s *core.Server, waited *bool, read func() (T, error)) (T, error) {
 	result, err := read()
 	refusal, ok := err.(*apicode.Refused)
 	if !ok || refusal.Code != apicode.BlockIndexOwed || *waited {

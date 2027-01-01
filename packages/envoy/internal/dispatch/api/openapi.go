@@ -919,6 +919,9 @@ func RefusalCodes(p core.Policy, facts RouteFacts) map[string]any {
 func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	codes := append([]apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8},
 		routeOwnRefusalCodes(p, facts)...)
+	if facts.Method == http.MethodGet {
+		codes = append(codes, apicode.RequestTimeout)
+	}
 	if !p.CallerIntrospection {
 		if !p.ApproveOnly || len(facts.ApproveStates) > 0 {
 			codes = append(codes, apicode.ApproveOnlyToken)

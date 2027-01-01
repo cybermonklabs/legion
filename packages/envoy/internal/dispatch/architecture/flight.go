@@ -300,7 +300,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		return model.ArchitectureSource{}, err
 	}
 	if importErr != nil {
-		githubreads.NoteFailure(ctx, importErr)
+		githubreads.NoteFailure(ctx, loggedFailure(importErr))
 		return i.failed(ctx, parent, source, importErr, flight, retirement, claim)
 	}
 	if err := i.readMarks(ctx, claim); err != nil {
@@ -397,7 +397,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 				importErr = &contentFailure{kind: failedSetSize, tree: archTreeSHA, err: importErr}
 			default:
 				source.kept.failedOnBlob(listing)
-				githubreads.NoteFailure(ctx, importErr)
+				githubreads.NoteFailure(ctx, loggedFailure(importErr))
 			}
 			return i.failed(ctx, parent, source, importErr, flight, mapWrite, claim)
 		}
@@ -696,3 +696,20 @@ type contentFailure struct {
 func (f *contentFailure) Error() string { return f.err.Error() }
 
 func (f *contentFailure) Unwrap() error { return f.err }
+
+func loggedFailure(err error) error {
+	if refused, held := errors.AsType[*contentFailure](err); held {
+		return errors.New("the component notes of tree " + refused.tree + " are refused: " + refused.kind)
+	}
+	if refusesNotes(err) {
+		cause := "component_of_another_source"
+		if refused := store.ReadSQLState(err).PgError(); refused != nil {
+			cause = refused.Code
+		}
+		return errors.New("the component notes are refused: " + cause)
+	}
+	if file, unread := errors.AsType[*githubapp.FileError](err); unread {
+		return file.Unnamed()
+	}
+	return err
+}

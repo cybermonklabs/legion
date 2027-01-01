@@ -490,9 +490,9 @@ func (i *Importer) readClaimed(claim *readClaim) {
 	case errors.Is(err, errClaimLapsed):
 		log.Info(lapsedMessage, fields...)
 	case i.owner.Err() != nil:
-		log.Info(readStoppedMessage, append(fields, "error", err)...)
+		log.Info(readStoppedMessage, append(fields, "error", loggedFailure(err))...)
 	default:
-		log.Warn(readMessage, append(fields, "error", err)...)
+		log.Warn(readMessage, append(fields, "error", loggedFailure(err))...)
 	}
 	i.runAfterRead(claim, err)
 }

@@ -155,7 +155,7 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 				t.Fatalf("run %d: the shutdown acknowledged M2 (%s, stream sequence %d), which B's session relay held at the signal, with neither a delivery nor a give-back: B's consumer's ack floor is %d:\n%s",
 					run, m2.EventID, m2Seq, info.AckFloor.Stream, afterSignal)
 			}
-			pull, err := consumers.Pull(testwait.Context(t), heldSession, fixedConsumerName(t, heldSession))
+			pull, err := consumers.Pull(testwait.Context(t), heldSession, fixedConsumerName(t, heldSession), nil)
 			if err != nil {
 				t.Fatalf("run %d: pull B's consumer as its next owner: %v", run, err)
 			}

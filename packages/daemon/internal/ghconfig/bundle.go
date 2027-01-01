@@ -80,34 +80,6 @@ func ReadPairs(root string) ([]ghrepo.Rename, error) {
 	return ParsePairs(data)
 }
 
-const PrepushRepositoriesFile = "prepush-repositories.txt"
-
-func RenderPrepushRepositories(urls []string) string {
-	var text strings.Builder
-	for _, url := range urls {
-		text.WriteString(url)
-		text.WriteString("\n")
-	}
-	return text.String()
-}
-
-func ReadPrepushRepositories(path string) ([]string, error) {
-	data, err := readRegularFollowing(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var urls []string
-	for _, line := range strings.Split(string(data), "\n") {
-		if url := strings.TrimSpace(line); url != "" {
-			urls = append(urls, url)
-		}
-	}
-	return urls, nil
-}
-
 func RouteDir(pairs []ghrepo.Rename, owner, name string) (dir string, pair ghrepo.Rename, moved bool) {
 	repository := owner + "/" + name
 	for _, pair := range pairs {

@@ -13,6 +13,17 @@ import (
 // uncounted stands for a count that could not be read. No loss ever makes a count this one.
 const uncounted = -1
 
+var errUncounted = errors.New("projectaccess: how often access was lost could not be read before the question")
+
+// unstored is err, how the write of an answer stamped with counts ended. The store answers
+// accesscount.ErrMoved for uncounted too, where no loss need have come: that write failed.
+func unstored(err error, counts accesscount.Counts) error {
+	if errors.Is(err, accesscount.ErrMoved) && slices.Contains(slices.Collect(maps.Values(counts)), uncounted) {
+		return errUncounted
+	}
+	return err
+}
+
 // ErrOvertaken is a decision that losses of access overtook twice while it asked Dispatch.
 var ErrOvertaken = errors.New("projectaccess: the losses of access moved while the decision was made, and again when it was made anew")
 

@@ -120,9 +120,10 @@ func fromMicroseconds(us int64) time.Time {
 // positionQuery reads the position at the horizon $1 (Position) for after reads that render the
 // window from $2 (Changes' floor), as the viewer $3 reads them (access.VisibilityArgument): the
 // newest event at or below the horizon, read backward along the primary key, and the oldest of the
-// times from which a session's rows can still change below it. Each is the time of an event the
-// viewer may read (readableEvent): the viewer's list never holds another, and its time in the
-// cursor would tell the viewer of an item it may not see.
+// times from which a session's rows can still change below it. Each is the time of an event on an
+// issue or a file that the viewer may read (readableEvent): the time of one it may not read would
+// tell the viewer of an item it may not see. No direct message is among them, although the viewer's
+// list can hold one: no row of it is written after its commit.
 //
 //   - A person's event of the five types at or below it that the outbox has not published, read
 //     through the outbox's own index of the events it has not published (events_outbox_owner,
@@ -131,6 +132,9 @@ func fromMicroseconds(us int64) time.Time {
 //     session's row of an event with no mark once that copy reached the session, at a record of
 //     an attempt while the event still owes others (outbox.recordBatch), and the catch-up pass
 //     records the rows of an older build's unpublished events too.
+//     Whether an event is a person's of the five types is a column of that read and not a test of
+//     it: as a test it implies the predicate of events_person_words_with_declines, and the planner
+//     can then read that index whole, which holds every person's event of the log.
 //     The read walks them from the oldest and stops at the first the viewer may read, so what
 //     the viewer may read is asked once for each older event it may not and once more, however
 //     many events wait.
@@ -156,14 +160,13 @@ var positionQuery = `
 	) f
 	left join lateral (
 		with unsent as materialized (
-			select e.created_at, e.issue_key, e.artifact_id, e.project_key
+			select e.created_at, e.issue_key, e.artifact_id, e.project_key, (` + personWords + `) as person_words
 			from events e
 			where e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
-			  and ` + personWords + `
 			  and e.id <= $1
 		)
 		select e.created_at as unpublished
-		from (select * from unsent order by created_at offset 0) e
+		from (select * from unsent where person_words order by created_at offset 0) e
 		where ` + readableEvent("$3") + `
 		order by e.created_at limit 1
 	) u on true
@@ -186,17 +189,19 @@ var positionQuery = `
 		order by e.created_at limit 1
 	) n on true`
 
-// readableEvent is the SQL predicate, on the event e, that the viewer viewer may read what e
-// carries, as the list reads its posts (readablePost, readableMessage): an event of no owner, as a
-// direct message's is, or one whose owner's project the viewer sees, or a session's file that
-// belongs to no project, unless that session is out of the viewer's sight (OutOfSight).
+// readableEvent is the SQL predicate, on the event e, that e has an owner whose posts the viewer
+// viewer may read, as the list judges a post (readablePost): the viewer sees the project of e's
+// owner, or e's owner is a session's file that belongs to no project, unless that session is out of
+// the viewer's sight (OutOfSight). It is false of an event with no owner, as a direct message's is,
+// whoever may read the message (readableMessage): the outbox sends such an event to nobody, so no
+// row of it is written after its commit and a cursor that waited for it would wait for nothing.
 func readableEvent(viewer string) string {
 	project, session := "coalesce(e.project_key, ei.project_key, ea.project_key)", "ea.session_id"
-	return `(e.issue_key is null and e.artifact_id is null and e.project_key is null or exists (
+	return `exists (
 			select from (select 1) one
 			left join issues ei on ei.key = e.issue_key
 			left join artifacts ea on ea.id = e.artifact_id` + outOfSightJoin(project, session, viewer) + `
-			where ` + access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null))`
+			where ` + access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null)`
 }
 
 // PositionAt is the position at horizon, an event id at or below which every event is final (api's
@@ -480,7 +485,13 @@ var (
 // reads in one repeatable-read snapshot, which every event at or below upTo is in, so the next
 // position's Unsettled covers each row this read did not see settled, but for the one late write
 // that Position names.
-func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, floor time.Time, commandOutcomes bool) (Change, error) {
+//
+// hidden says that the caller found the session out of viewer's sight (Unfound). Such a read answers the next position alone, as one of a
+// session that leaves viewer's sight before the snapshot does (OutOfSight).
+func Changes(
+	ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, hidden bool, after Position, upTo int64, floor time.Time,
+	commandOutcomes bool,
+) (Change, error) {
 	upTo = max(upTo, after.ID)
 	var change Change
 	err := pool.InSnapshot(ctx, func(tx pgx.Tx) error {
@@ -491,8 +502,11 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 		if change.Next, err = PositionAt(ctx, tx, viewer, upTo, floor); err != nil {
 			return err
 		}
-		hidden, err := OutOfSight(ctx, tx, viewer, session)
-		if err != nil || hidden {
+		unseen := hidden
+		if !unseen {
+			unseen, err = OutOfSight(ctx, tx, viewer, session)
+		}
+		if err != nil || unseen {
 			return err
 		}
 		touched, err := readTouched(ctx, tx, session, after, upTo, floor)

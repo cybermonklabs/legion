@@ -28,6 +28,9 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 	if !ok {
 		return nil
 	}
+	if deliveryIDOf(ctx) == "" {
+		return fmt.Errorf("%w: a %s event names no delivery", errMalformedPayload, event.Kind)
+	}
 	if event.Grants() {
 		in.tuning.log.Info("dispatch delivery: a GitHub authority event grants access; it ends nothing",
 			"delivery_guid", event.Delivery, "kind", event.Kind, "action", event.Action, "installation_id", event.InstallationID)
@@ -38,9 +41,6 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 			return fmt.Errorf("%w: delivery %s (%s %s): %w", errGrantNotMarked, event.Delivery, event.Kind, event.Action, err)
 		}
 		return nil
-	}
-	if deliveryIDOf(ctx) == "" {
-		return fmt.Errorf("%w: a %s event names no delivery", errMalformedPayload, event.Kind)
 	}
 	change := github.AuthorityChange{RepositoryIDs: event.RepositoryIDs, EveryRepository: event.EveryRepository}
 	switch event.Kind {

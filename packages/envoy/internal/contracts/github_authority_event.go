@@ -23,9 +23,9 @@ var githubAuthorityActions = map[string][]string{
 	GitHubAuthorityKindAuthorization:            {"revoked"},
 }
 
-var githubAuthorityGrants = map[string][]string{
+var githubAuthorityGrantActions = map[string][]string{
+	GitHubAuthorityKindInstallation:             {"created", "new_permissions_accepted", "unsuspend"},
 	GitHubAuthorityKindInstallationRepositories: {"added"},
-	GitHubAuthorityKindInstallation:             {"created", "unsuspend", "new_permissions_accepted"},
 }
 
 func IsGitHubAuthorityKind(kind string) bool {
@@ -33,6 +33,10 @@ func IsGitHubAuthorityKind(kind string) bool {
 	return known
 }
 
+// GitHubAuthorityEvent is a decoded authority envelope. RepositoryIDs are the repositories that
+// the delivery lists; an installation delivery that lists none (GitHub's suspend and unsuspend
+// examples list none) names only its installation. EveryRepository is true where the list was
+// past one envelope field, and then the event names every repository of the installation.
 type GitHubAuthorityEvent struct {
 	Kind              string
 	Action            string
@@ -45,14 +49,10 @@ type GitHubAuthorityEvent struct {
 	GitHubUserID      int64
 }
 
-// Grants reports whether the event gives the App access rather than ending it: an installation's
-// creation, unsuspension or acceptance of new permissions, or repositories added to an
-// installation. A source whose read GitHub refused for a permission the App lacked recovers on the
-// acceptance, as on any grant. Such an event ends no authority, and its payload names no
-// repository_ids, so a Dispatch of an earlier release, which ends authority for each repository an
-// installation event names, ends none for it either.
+// Grants reports whether the event gives the App access: an installation's creation,
+// unsuspension or acceptance of new permissions, or repositories added to an installation.
 func (e GitHubAuthorityEvent) Grants() bool {
-	return slices.Contains(githubAuthorityGrants[e.Kind], e.Action)
+	return slices.Contains(githubAuthorityGrantActions[e.Kind], e.Action)
 }
 
 func githubAuthorityPayload(event, repo string, body map[string]any) map[string]string {
@@ -60,6 +60,25 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 	if !slices.Contains(githubAuthorityActions[event], action) {
 		return nil
 	}
+	if slices.Contains(githubAuthorityGrantActions[event], action) {
+		installationID := githubAuthorityID(nested(body, "installation", "id"))
+		if installationID == "" {
+			return nil
+		}
+		// Earlier Dispatch releases end authority for each repository ID named in an installation event.
+		data := map[string]string{
+			"kind": event, "action": action, "installation_id": installationID,
+			"account": nestedString(body, "installation", "account", "login"),
+		}
+		if event == GitHubAuthorityKindInstallationRepositories {
+			data["added_repositories"] = githubAddedRepositories(body, installationID)
+		}
+		return data
+	}
+	return githubAuthorityFields(event, action, repo, body)
+}
+
+func githubAuthorityFields(event, action, repo string, body map[string]any) map[string]string {
 	data := map[string]string{"kind": event, "action": action, "installation_id": githubAuthorityID(nested(body, "installation", "id"))}
 	switch event {
 	case GitHubAuthorityKindRepository:
@@ -74,15 +93,12 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 			return nil
 		}
 		data["account"] = nestedString(body, "installation", "account", "login")
-		if slices.Contains(githubAuthorityGrants[event], action) {
-			if event == GitHubAuthorityKindInstallationRepositories {
-				data["added_repositories"] = githubAddedRepositories(body, data["installation_id"])
-			}
-			return data
-		}
 		listed := "repositories"
 		if event == GitHubAuthorityKindInstallationRepositories {
 			listed = "repositories_removed"
+			if action == "added" {
+				listed = "repositories_added"
+			}
 		}
 		repositories := sliceValue(body[listed])
 		var ids strings.Builder

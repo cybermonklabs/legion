@@ -114,7 +114,8 @@ func (r *Reservation) Release() {
 	r.work.Done()
 }
 
-func (w *Work) Idle() bool {
+// IsIdle reports whether all reserved work has returned.
+func (w *Work) IsIdle() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.running == 0
@@ -149,6 +150,15 @@ func (w *Work) busy() <-chan struct{} {
 		w.idle = make(chan struct{})
 	}
 	return w.idle
+}
+
+func (w *Work) Idle() <-chan struct{} {
+	if idle := w.busy(); idle != nil {
+		return idle
+	}
+	idle := make(chan struct{})
+	close(idle)
+	return idle
 }
 
 func (w *Work) Stop() {

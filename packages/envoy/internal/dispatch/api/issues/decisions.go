@@ -161,7 +161,7 @@ func (s *Server) StandingDecisionsDocument(ctx context.Context, key string) (*st
 }
 
 func (s *Server) IssueSpecDocument(ctx context.Context, key string) (model.Artifact, bool, error) {
-	artifact, err := documentkit.Of(s.Server).LoadArtifactRow(ctx, s.Deps.Store.Pool, s.Deps.Store.Pool.QueryRow(ctx, `
+	artifact, err := core.ScanArtifactOrNotFound(s.Deps.Store.Pool.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
 		from artifacts`+docs.ArtifactDeletionJoin+` where issue_key = $1 and is_primary and kind = 'doc'
 	`, key))
@@ -201,19 +201,19 @@ func (s *Server) specOpenQuestions(
 	return questions, nil
 }
 
-func (s *Server) issueDecisionOf(ctx context.Context, who model.Actor, key, blockID string) (model.Artifact, displaymodel.Decision, bool, error) {
+func (s *Server) issueDecisionOf(ctx context.Context, who model.Actor, key, blockID string) (model.Artifact, displaymodel.Decision, error) {
 	documents, err := documentkit.Of(s.Server).LoadDocumentReferences(ctx, s.Deps.Store.Pool, core.ArtifactTarget{IssueKey: &key})
 	if err != nil {
-		return model.Artifact{}, displaymodel.Decision{}, false, err
+		return model.Artifact{}, displaymodel.Decision{}, err
 	}
 	var deleted *model.Artifact
 	for index, document := range documents {
-		decision, onNode, err := issuekit.Of(s.Server).KeptDecision(ctx, who, document, blockID)
+		decision, err := issuekit.Of(s.Server).KeptDecision(ctx, who, document, blockID)
 		if refused, ok := errors.AsType[*apicode.Refused](err); ok && refused.Code == apicode.BlockNotFound {
 			continue
 		}
 		if err != nil {
-			return model.Artifact{}, displaymodel.Decision{}, false, err
+			return model.Artifact{}, displaymodel.Decision{}, err
 		}
 		if core.ArtifactDeletedError(document) != nil {
 			if deleted == nil {
@@ -221,32 +221,10 @@ func (s *Server) issueDecisionOf(ctx context.Context, who model.Actor, key, bloc
 			}
 			continue
 		}
-		if !onNode {
-			// kept for one release: heading-keep
-			if decision.Kept, err = headingKeep(ctx, s.Deps.Store.Pool, document.ID, blockID); err != nil {
-				return model.Artifact{}, displaymodel.Decision{}, false, err
-			}
-		}
-		return document, decision, onNode, nil
+		return document, decision, nil
 	}
 	if deleted != nil {
-		return *deleted, displaymodel.Decision{}, false, nil
+		return *deleted, displaymodel.Decision{}, nil
 	}
-	return model.Artifact{}, displaymodel.Decision{}, false, core.Errorf(apicode.BlockNotFound, "issue %s has no document holding a decision %q", key, blockID)
-}
-
-// kept for one release: heading-keep
-func headingKeep(ctx context.Context, q core.Queryer, artifactID, blockID string) (*model.DecisionKeep, error) {
-	keep := model.DecisionKeep{ArtifactID: artifactID}
-	err := q.QueryRow(ctx, `
-		select block_id, text_sha256, changed_version, kept_by, kept_at
-		from decision_keeps where artifact_id = $1::uuid and block_id = $2
-	`, artifactID, blockID).Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the keep of decision %s: %w", blockID, err)
-	}
-	return &keep, nil
+	return model.Artifact{}, displaymodel.Decision{}, core.Errorf(apicode.BlockNotFound, "issue %s has no document holding a decision %q", key, blockID)
 }
