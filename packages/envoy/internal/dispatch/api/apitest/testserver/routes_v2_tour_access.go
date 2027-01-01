@@ -59,14 +59,22 @@ func accessTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodDelete, Pattern: "/members/{email}", Status: http.StatusOK,
+			Method: http.MethodPatch, Pattern: "/people/{email}", Name: "a registration of a full member", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"email": "registrant@example.com"},
+					Body: map[string]any{"registration": map[string]any{"member_kind": "full"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/people/{email}", Name: "the removal of a registration", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				const registered = "registered@example.com"
-				response := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/members/"+registered, map[string]any{"member_kind": "full"}, "alice")
+				response := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/people/"+registered,
+					map[string]any{"registration": map[string]any{"member_kind": "full"}}, "alice")
 				if response.Code != http.StatusOK {
 					t.Fatalf("register the email: %d %s", response.Code, response.Body.String())
 				}
-				return TourRequest{Path: map[string]string{"email": registered}, As: alice}
+				return TourRequest{Path: map[string]string{"email": registered}, Body: map[string]any{"registration": nil}, As: alice}
 			},
 			Missing: []TourMissing{{Param: "email", Value: "nobody@example.com", Code: apicode.MemberNotFound}},
 		},
