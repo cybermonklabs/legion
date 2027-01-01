@@ -365,6 +365,9 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Request-time diagnostic writes and access lines never wait for the log pipe.
   Their bounded queues keep separate accounting, so diagnostic loss cannot appear as a lost access line.
+  The default logger's queue carries the ERROR lines of 500s, those of recovered panics among them.
+  After a full queue dropped writes, the next line that its writer starts is a WARN with the number dropped, and one queued line goes between two such WARNs, so a stream of drops cannot hold the queued lines back.
+  That WARN takes no place in the queue and has no outcome in the queue's counter.
   A client built while the configuration loads keeps the default logger of that moment, so the first default logger already writes through the switch that later leads to the queue.
   A job that holds a lease writes its diagnostics to the diagnostic queue too, so a held log pipe cannot retain the lease.
   A full queue drops each write by itself, and a stop moves later writes to another queue, so log lines of which one vouches for the others go to the queue in one write.
