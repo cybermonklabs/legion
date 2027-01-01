@@ -432,7 +432,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	page_issues(keys) as materialized (
 		select coalesce(array_agg(distinct k.issue_key), '{}') from (` + issueKeys + `) k
 	)`
-	keys := `(select keys from page_issues)`
+	keys := `(select keys from page_issues)::text[]`
 	gateKeys := keys
 	if !asks && sh.unread {
 		gateKeys = `'{}'::text[]`
