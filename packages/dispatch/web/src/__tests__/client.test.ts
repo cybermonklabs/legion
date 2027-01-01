@@ -634,6 +634,8 @@ test("a second try can help after a lost answer, a busy server, a sign-in that e
   ]);
   expect(canReadAgain(new NetworkError("/", new Error("lost")))).toBe(true);
   expect(canReadAgain(notOfferedYetError())).toBe(true);
+  const noAnswer = new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER", error: "no answer" });
+  expect(canReadAgain(noAnswer)).toBe(true);
 });
 
 test("of several failed reads, one that a second try can help decides", () => {

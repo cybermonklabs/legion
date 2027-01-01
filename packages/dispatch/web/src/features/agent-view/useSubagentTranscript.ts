@@ -192,7 +192,7 @@ export function useSubagentTranscript(
         (error: unknown) => {
           if (request.signal.aborted) return;
           const noAnswer = isAgentHistoryNoAnswer(error);
-          setHelps(noAnswer || canReadAgain(error));
+          setHelps(canReadAgain(error));
           setRead(noAnswer ? "no-answer" : "failed");
         }
       )
