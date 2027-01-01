@@ -3,6 +3,7 @@ package mergewindow_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -804,35 +805,51 @@ func TestAnExcludedUpperLayersUnreadStackKeepsNobodyNotJudged(t *testing.T) {
 // TestAnUpperLayerHoldsOnlyWhileTheMergeBotTakesTheLayerBelowIt: #2 ranks above #1 and conflicts
 // with it, and the merge bot takes #2 on its own facts. #2 is stacked on #3, whose conflict
 // answer with #1 is clean. The bot takes a stack's layers from the lowest one up (R14), so #2
-// holds #1 only while the bot takes #3. #1 is Held by #2 where the bot takes #3, Free where the
-// bot answered that it does not take #3, and Not judged on the bot's answer for #3 while that
-// answer is unread, with #2 named as the pull request that may hold #1.
+// holds #1 only while the bot takes #3 or the merge queue holds it. #1 is Held by #2 where the bot
+// takes #3 or the queue holds it, and Free where the bot answered that it does not take #3. While
+// the bot's answer for #3 is unread, or the window has not asked the bot about #3 because a read
+// of #3's checks or of its queue place is out, #1 is Not judged, with #2 named as the pull request
+// that may hold it.
 func TestAnUpperLayerHoldsOnlyWhileTheMergeBotTakesTheLayerBelowIt(t *testing.T) {
 	t.Parallel()
-	const fact = "the Dispatch results of #3's issue"
+	const results = "the Dispatch results of #3's issue"
+	const offer = "whether the merge bot takes #3"
+	take, no, unread := mergewindow.BotTake{Take: true}, mergewindow.BotTake{}, mergewindow.BotTake{Unread: results, ResultsUnread: true}
+	queueUnread := func(p *mergewindow.PullRequest) { p.Unread = append(p.Unread, mergewindow.UnreadQueue) }
 	for _, row := range []struct {
-		name string
-		take mergewindow.BotTake
-		kind mergewindow.VerdictKind
+		name  string
+		lower []func(*mergewindow.PullRequest)
+		take  *mergewindow.BotTake
+		kind  mergewindow.VerdictKind
+		fact  string
 	}{
-		{"the merge bot takes #3", mergewindow.BotTake{Take: true}, mergewindow.Held},
-		{"the merge bot answered that it does not take #3", mergewindow.BotTake{}, mergewindow.Free},
-		{"the merge bot's answer for #3 is unread", mergewindow.BotTake{Unread: fact, ResultsUnread: true}, mergewindow.NotJudged},
+		{"the merge bot takes #3", nil, &take, mergewindow.Held, ""},
+		{"the merge bot answered that it does not take #3", nil, &no, mergewindow.Free, ""},
+		{"the merge bot's answer for #3 is unread", nil, &unread, mergewindow.NotJudged, results},
+		{"#3's required checks are reported at an older head", []func(*mergewindow.PullRequest){checksReadAtOlderHead}, nil, mergewindow.NotJudged, offer},
+		{"#3's required checks and its queue place are unread", []func(*mergewindow.PullRequest){checksReadAtOlderHead, queueUnread}, nil, mergewindow.NotJudged, offer},
+		{"the merge queue holds #3", []func(*mergewindow.PullRequest){queued}, nil, mergewindow.Held, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := window(
 				pull(1, issueAt("ACME", 20)),
 				pull(2, issueAt("ACME", 10), layerOf(7, "b3")),
-				pull(3, issueAt("ACME", 40), layerOf(7, "main")),
+				pull(3, issueAt("ACME", 40), append([]func(*mergewindow.PullRequest){layerOf(7, "main")}, row.lower...)...),
 			)
-			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}, 3: row.take}}
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: take, 2: take}}
+			if row.take != nil {
+				s.Bot.Takes[3] = *row.take
+			}
 			a := answerOf(s.BaseSHA, []conflicts.Question{
 				{Head: headOf(1), Protected: headOf(2)},
 				{Head: headOf(1), Protected: headOf(3)},
 			}, edge{headOf(1), headOf(2)})
 			h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
-			requireHolderOrFact(t, row.name, h, v, row.kind, 2, fact)
+			requireHolderOrFact(t, row.name, h, v, row.kind, 2, row.fact)
+			if row.kind == mergewindow.NotJudged && h.Conclusion != "action_required" {
+				t.Errorf("%s: #1's check is %s titled %q; want action_required, with no hold published", row.name, h.Conclusion, h.Title)
+			}
 		})
 	}
 }
@@ -942,60 +959,133 @@ func TestALowerLayersUnreadAnswerLeavesARunningUpperLayerRunning(t *testing.T) {
 	}
 }
 
-// TestAnUpperLayerHoldsOnlyOnceTheMergeBotCanTakeTheLayerBelowIt: #2 ranks above #1, conflicts
-// with it, and the merge bot takes #2 on its own facts. #2 is stacked on #3, whose conflict answer
-// with #1 is clean. #3's required checks are reported only at an older head, so the window has not
-// asked the bot about #3. The bot takes a stack's layers from the lowest one up (R14), so once
-// #3's checks are read, the bot's answer for #3 decides whether #2 holds #1: #1 is Not judged on
-// whether the bot takes #3, with #2 named as the pull request that may hold it.
-func TestAnUpperLayerHoldsOnlyOnceTheMergeBotCanTakeTheLayerBelowIt(t *testing.T) {
-	t.Parallel()
-	s := window(
-		pull(1, issueAt("ACME", 20)),
-		pull(2, issueAt("ACME", 10), layerOf(7, "b3")),
-		pull(3, issueAt("ACME", 40), layerOf(7, "main"), checksReadAtOlderHead),
-	)
-	s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}}}
-	a := answerOf(s.BaseSHA, []conflicts.Question{
-		{Head: headOf(1), Protected: headOf(2)},
-		{Head: headOf(1), Protected: headOf(3)},
-	}, edge{headOf(1), headOf(2)})
-	h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
-	requireHolderOrFact(t, "#3's required checks are reported at an older head", h, v, mergewindow.NotJudged, 2, "whether the merge bot takes #3")
-}
-
 // TestALowerLayersUnreadAnswerDecidesWhetherTheTopLendsItsRank: #2, #3 and #4 are one stack, from
-// the bottom up, at places 40, 30 and 10, and #1 at place 20 conflicts only with #3. The merge bot
-// takes #3 and #4 on their own facts, and its answer for #2 is unread. Where the bot takes #2, it
-// takes #4 too, #4 lends #3 its rank, and #3 holds #1; where it does not take #2, #1 is Free. So
-// #1 is Not judged on the bot's answer for #2, with or without a queue cap.
+// the bottom up, at places 40, 30 and 10, and #1 at place 20 conflicts only with #3. Where the
+// merge bot takes #2, #3 and #4, #4 lends #3 its rank, and #3 holds #1; where it does not take #2,
+// #1 is Free. So while the bot's answer for #2 is unread, #1 is Not judged, with or without a queue
+// cap; and so it is where the window has not asked the bot about #3 and #4 yet, since their checks
+// are reported only at an older head, whatever the bot answered for #2.
 func TestALowerLayersUnreadAnswerDecidesWhetherTheTopLendsItsRank(t *testing.T) {
 	t.Parallel()
 	const fact = "the Dispatch results of #2's issue"
-	for _, limit := range []int{0, 10} {
-		t.Run(fmt.Sprintf("queue cap %d", limit), func(t *testing.T) {
+	take, no, unread := mergewindow.BotTake{Take: true}, mergewindow.BotTake{}, mergewindow.BotTake{Unread: fact, ResultsUnread: true}
+	for _, row := range []struct {
+		name    string
+		takes   map[int]mergewindow.BotTake
+		unasked bool
+		caps    []int
+		kind    mergewindow.VerdictKind
+		fact    string
+	}{
+		{"the merge bot takes #3 and #4, its answer for #2 unread", map[int]mergewindow.BotTake{2: unread, 3: take, 4: take}, false, []int{0, 10}, mergewindow.NotJudged, fact},
+		{"#3 and #4 not asked, the answer for #2 unread", map[int]mergewindow.BotTake{2: unread}, true, []int{0}, mergewindow.NotJudged, ""},
+		{"#3 and #4 not asked, the merge bot takes #2", map[int]mergewindow.BotTake{2: take}, true, []int{0}, mergewindow.NotJudged, ""},
+		{"the merge bot takes every layer", map[int]mergewindow.BotTake{2: take, 3: take, 4: take}, false, []int{0}, mergewindow.Held, ""},
+		{"the merge bot does not take #2", map[int]mergewindow.BotTake{2: no, 3: take, 4: take}, false, []int{0}, mergewindow.Free, ""},
+	} {
+		for _, limit := range row.caps {
+			t.Run(fmt.Sprintf("%s, queue cap %d", row.name, limit), func(t *testing.T) {
+				t.Parallel()
+				var upper []func(*mergewindow.PullRequest)
+				if row.unasked {
+					upper = append(upper, checksReadAtOlderHead)
+				}
+				s := window(
+					pull(1, issueAt("ACME", 20)),
+					pull(2, issueAt("ACME", 40), layerOf(5, "main")),
+					pull(3, issueAt("ACME", 30), append(upper, layerOf(5, "b2"))...),
+					pull(4, issueAt("ACME", 10), append(upper, layerOf(5, "b3"))...),
+				)
+				s.QueueCap = limit
+				s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: take}}
+				maps.Copy(s.Bot.Takes, row.takes)
+				a := answerOf(s.BaseSHA, []conflicts.Question{
+					{Head: headOf(1), Protected: headOf(2)},
+					{Head: headOf(1), Protected: headOf(3)},
+					{Head: headOf(1), Protected: headOf(4)},
+				}, edge{headOf(1), headOf(3)})
+				verdicts := mergewindow.Evaluate(s, a).Heads
+				if row.kind == mergewindow.Held {
+					requireKind(t, verdicts, 1, mergewindow.Held, "", 3)
+					return
+				}
+				requireKind(t, verdicts, 1, row.kind, "")
+				if _, v := verdictOf(t, verdicts, 1); row.fact != "" && !slices.Contains(v.Unread, row.fact) {
+					t.Fatalf("#1 = kind %v, unread %q, line %q; want Not judged on %q", v.Kind, v.Unread, v.Line, row.fact)
+				}
+			})
+		}
+	}
+}
+
+// TestAnUpperLayerWaitsForEachUnreadFactOfTheLayerBelowIt: #2, #3 and #4 are one stack, from the
+// bottom up, at places 40, 30 and 10, and #1 at place 20 conflicts only with #4. The merge bot
+// takes #2 and #4, and has not been asked about #3. Where a read of #3 lets the bot take it, #4
+// holds #1; where the bot refuses #3, #1 is Free. So while #3's state, its stack or both are
+// unread, #1 is Not judged, and the check publishes no hold.
+func TestAnUpperLayerWaitsForEachUnreadFactOfTheLayerBelowIt(t *testing.T) {
+	t.Parallel()
+	take := mergewindow.BotTake{Take: true}
+	for _, row := range []struct {
+		name   string
+		middle func(*mergewindow.PullRequest)
+		takes  map[int]mergewindow.BotTake
+		kind   mergewindow.VerdictKind
+	}{
+		{"#3's state and stack are unread", func(p *mergewindow.PullRequest) {
+			p.Unread, p.GitHubReadiness = []string{mergewindow.UnreadState, mergewindow.UnreadStack}, nil
+		}, map[int]mergewindow.BotTake{1: take, 2: take, 4: take}, mergewindow.NotJudged},
+		{"#3's stack is unread", func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} },
+			map[int]mergewindow.BotTake{1: take, 2: take, 4: take}, mergewindow.NotJudged},
+		{"#3's state is unread", func(p *mergewindow.PullRequest) {
+			p.Unread, p.GitHubReadiness = []string{mergewindow.UnreadState}, nil
+		}, map[int]mergewindow.BotTake{1: take, 2: take, 4: take}, mergewindow.NotJudged},
+		{"#3 is read and the merge bot refuses it", func(*mergewindow.PullRequest) {},
+			map[int]mergewindow.BotTake{1: take, 2: take, 3: {}, 4: take}, mergewindow.Free},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := window(
 				pull(1, issueAt("ACME", 20)),
 				pull(2, issueAt("ACME", 40), layerOf(5, "main")),
-				pull(3, issueAt("ACME", 30), layerOf(5, "b2")),
+				pull(3, issueAt("ACME", 30), layerOf(5, "b2"), row.middle),
 				pull(4, issueAt("ACME", 10), layerOf(5, "b3")),
 			)
-			s.QueueCap = limit
-			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{
-				1: {Take: true}, 2: {Unread: fact, ResultsUnread: true}, 3: {Take: true}, 4: {Take: true},
-			}}
+			s.Bot = &mergewindow.BotFacts{Takes: row.takes}
 			a := answerOf(s.BaseSHA, []conflicts.Question{
+				{Head: headOf(1), Protected: headOf(4)},
 				{Head: headOf(1), Protected: headOf(2)},
 				{Head: headOf(1), Protected: headOf(3)},
-				{Head: headOf(1), Protected: headOf(4)},
-			}, edge{headOf(1), headOf(3)})
-			_, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
-			if v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, fact) {
-				t.Fatalf("#1 = kind %v, unread %q, line %q; want Not judged on %q", v.Kind, v.Unread, v.Line, fact)
-			}
+			}, edge{headOf(1), headOf(4)})
+			requireKind(t, mergewindow.Evaluate(s, a).Heads, 1, row.kind, "")
 		})
 	}
+}
+
+// TestALayerInFlightAddsNoWaitToTheLayersAboveIt: #2, #3 and #4 are one stack, from the bottom
+// up, and #1 at place 20 conflicts only with #3, at place 30. #2 is in a merge group in flight,
+// with its rank and checks unread, so it lands whatever the merge bot answers. The bot's answer
+// for #3 is unread, and the bot holds #4, at place 10, only while its checks run, so #4 lends #3
+// no rank whatever the bot answers for #3. No read lets #3 hold #1: #1 is Free.
+func TestALayerInFlightAddsNoWaitToTheLayersAboveIt(t *testing.T) {
+	t.Parallel()
+	s := window(
+		pull(1, issueAt("ACME", 20)),
+		pull(2, mergewindow.DeliveryRank{}, layerOf(5, "main"), checksReadAtOlderHead),
+		pull(3, issueAt("ACME", 30), layerOf(5, "b2")),
+		pull(4, issueAt("ACME", 10), layerOf(5, "b3")),
+	)
+	s.Bot = &mergewindow.BotFacts{InFlight: []mergewindow.HeadRef{{Number: 2, Head: headOf(2)}}, Takes: map[int]mergewindow.BotTake{
+		1: {Take: true},
+		3: {Unread: "the Dispatch results of #3's issue", ResultsUnread: true},
+		4: {Running: true, Checks: []string{"before_merge"}},
+	}}
+	a := answerOf(s.BaseSHA, []conflicts.Question{
+		{Head: headOf(1), Protected: headOf(3)},
+		{Head: headOf(1), Protected: headOf(2)},
+		{Head: headOf(1), Protected: headOf(4)},
+	}, edge{headOf(1), headOf(3)})
+	requireKind(t, mergewindow.Evaluate(s, a).Heads, 1, mergewindow.Free, freeTitle(1))
 }
 
 // TestANotJudgedLineNamesAPossibleHolderBesideAConfirmedOne: #1 is held by #2, which the worker
