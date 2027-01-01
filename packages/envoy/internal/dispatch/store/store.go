@@ -751,6 +751,31 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 	return ran, s.bm25BuildHoldingTable(ctx, migration, err)
 }
 
+type stampRunnerTraceKey struct{}
+
+type stampRunnerPhase struct {
+	calls   int
+	elapsed time.Duration
+}
+
+type stampRunnerTrace struct {
+	phases map[string]stampRunnerPhase
+}
+
+func stampRunnerClock(ctx context.Context, name string) func() {
+	trace, _ := ctx.Value(stampRunnerTraceKey{}).(*stampRunnerTrace)
+	if trace == nil {
+		return func() {}
+	}
+	started := time.Now()
+	return func() {
+		phase := trace.phases[name]
+		phase.calls++
+		phase.elapsed += time.Since(started)
+		trace.phases[name] = phase
+	}
+}
+
 func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState, equalRoles bool) (bool, error) {
 	if migration.NonTransactional {
 		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration, step)
@@ -758,10 +783,14 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 	var fixes []pgmigrate.Fix
 	var ran bool
 	err := s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		stampPin := stampRunnerClock(ctx, "pin")
 		if err := locking.Pin(ctx, tx); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
 		}
+		stampPin()
+		stampRecheck := stampRunnerClock(ctx, "recheck")
 		applied, recorded, err := pgmigrate.RecheckRecordedSince(ctx, tx, versionTable, migrations, migration, step.judgedTable())
+		stampRecheck()
 		if err != nil {
 			return fmt.Errorf("check migration: %w", err)
 		}
@@ -796,19 +825,24 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 				return executeError{err}
 			}
 		}
+		stampExecute := stampRunnerClock(ctx, "execute")
 		if err := quietly(ctx, tx, migration.Version, func() error {
 			return locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect)
 		}); err != nil {
 			return executeError{err}
 		}
+		stampExecute()
 		if equalRoles && changesRights.MatchString(migration.SQL) {
+			stampRoles := stampRunnerClock(ctx, "roles")
 			if err := equalRequestRoles(ctx, tx); err != nil {
 				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 					return &pgmigrate.LockTimeoutError{Migration: migration.Name, Timeout: s.lockTimeout(), Err: err}
 				}
 				return err
 			}
+			stampRoles()
 		}
+		defer stampRunnerClock(ctx, "record")()
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
 	})
 	if err != nil {
@@ -831,10 +865,14 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	var ran bool
 	err := s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(ctx context.Context, pooled *pgxpool.Conn) error {
 		conn := pooled.Conn()
+		stampPin := stampRunnerClock(ctx, "pin")
 		if err := locking.PinSession(ctx, conn); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
 		}
+		stampPin()
+		stampRecheck := stampRunnerClock(ctx, "recheck")
 		applied, fixes, err := pgmigrate.RecheckRecordedSince(ctx, conn, versionTable, migrations, migration, step.judgedTable())
+		stampRecheck()
 		if err != nil {
 			return fmt.Errorf("check migration: %w", err)
 		}
@@ -843,18 +881,24 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 			return nil
 		}
 		if index, ok := indexBuildOf(migration); ok {
+			stampBuild := stampRunnerClock(ctx, "execute")
 			ran, err = s.applyMarkedBuild(ctx, locking, conn, step.buildStep(), markedBuild{migrations: migrations, migration: migration, index: index, declare: !s.retires(index.Name())})
+			stampBuild()
 			if ran && err == nil {
 				step.judgedTable().Recorded(migration)
 			}
 			return err
 		}
+		stampExecute := stampRunnerClock(ctx, "execute")
 		if err := locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return err
 		}
+		stampExecute()
+		stampRecord := stampRunnerClock(ctx, "record")
 		if err := pgmigrate.Record(ctx, conn, versionTable, migration); err != nil {
 			return err
 		}
+		stampRecord()
 		ran = true
 		step.judgedTable().Recorded(migration)
 		return nil

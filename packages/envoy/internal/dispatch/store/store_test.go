@@ -1270,7 +1270,14 @@ func applyAboveWith(ctx context.Context, store *Store, migrations []pgmigrate.Mi
 	// The runner's own table (prepareVersionTable), bigint and identity columns included: a test
 	// that created the table as an integer would make the runner widen it, which is not what these
 	// tests are about.
+	var stampTiming *stampRunnerTrace
+	if maxVersion == 20261229080211 || after == 20261229080211 && maxVersion == latestVersion {
+		stampTiming = &stampRunnerTrace{phases: make(map[string]stampRunnerPhase)}
+		ctx = context.WithValue(ctx, stampRunnerTraceKey{}, stampTiming)
+	}
+	stampPrepared := stampRunnerClock(ctx, "prepare")
 	recorded, err := store.prepareVersionTable(ctx, migrations)
+	stampPrepared()
 	if err != nil {
 		return fmt.Errorf("prepare schema migrations table: %w", err)
 	}
@@ -1281,9 +1288,19 @@ func applyAboveWith(ctx context.Context, store *Store, migrations []pgmigrate.Mi
 		if migration.Version > maxVersion {
 			break
 		}
+		stampFile := stampRunnerClock(ctx, "file")
 		if err := apply(store, ctx, migrations, migration); err != nil {
 			return fmt.Errorf("apply %s: %w", migration.Name, err)
 		}
+		stampFile()
+	}
+	if stampTiming != nil {
+		var report strings.Builder
+		for _, name := range []string{"prepare", "file", "pin", "recheck", "execute", "roles", "record"} {
+			phase := stampTiming.phases[name]
+			fmt.Fprintf(&report, " %s=%d:%d", name, phase.calls, phase.elapsed.Nanoseconds())
+		}
+		fmt.Printf("stamp-runner-timing after=%d through=%d%s\n", after, maxVersion, report.String())
 	}
 	return nil
 }
