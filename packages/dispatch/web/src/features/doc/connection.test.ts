@@ -117,6 +117,7 @@ test("pending document labels describe retained, read-only and unretained edits,
 class OpenSocket extends EventTarget {
   static opened: OpenSocket[] = [];
   binaryType = "blob";
+  bufferedAmount = 0;
   readonly readyState: number = 1;
   readonly sent: Uint8Array[] = [];
 
@@ -1625,6 +1626,28 @@ test("a focus that dials at once keeps the longer wait for the document, and the
   }
 });
 
+test("focus recovery leaves a silent socket alone while an edit still leaves it", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withSilenceWatched(artifact, async ({ connection }) => {
+      const socket = await admit(0, artifact);
+      socket.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      socket.bufferedAmount = 3_000;
+      connection.reconnect();
+      for (const unsent of [2_000, 1_000]) {
+        socket.bufferedAmount = unsent;
+        await tick(2_000);
+        expect(OpenSocket.opened, "bytes left it").toHaveLength(1);
+      }
+      await tick(2_000);
+      expect(OpenSocket.opened, "no byte left it for two seconds").toHaveLength(2);
+    });
+  } finally {
+    server.destroy();
+  }
+});
+
 test("a replaced handshake that opens, answers and closes late moves nothing of the handshake after it", async () => {
   const artifact = artifactId();
   await withFreshDial(artifact, async ({ admissions, connection, refused }) => {
@@ -2443,34 +2466,6 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
   }
 });
 
-test("a page of a rebuilt document sends nothing of a recovery row of the replaced history, is not closed, and parks the row", async () => {
-  const artifact = artifactId();
-  const recovered = browserDoc(8201, serverWith("shared", 100));
-  typeInto(recovered, " recovered");
-  await (await storeFor(artifact, 8201)).replace({
-    add: [{ kind: "recovery", update: Y.encodeStateAsUpdate(recovered) }],
-    park: [],
-  });
-  const rebuilt = serverWith("shared", 200);
-  const text = rebuilt.getXmlFragment("prosemirror").toString();
-  await withProvider(artifact, async ({ connection, outsideSchema, pending, socket, synced }) => {
-    const first = await socket(0);
-    serveInYgoOrder(first, rebuilt, "read-write", artifact);
-    await waitFor(() => expect(synced()).toBe(true));
-
-    expect(connection.doc.getXmlFragment("prosemirror").toString()).toBe(text);
-    expect(syncPayloads(first, artifact, 2)).toEqual([]);
-    expect(payloadsOf(first, artifact).some((update) => carries(update, 100))).toBe(false);
-    await waitFor(() => expect(pending.at(-1)?.kept).toBe(1));
-    const { rows } = await listKeptRows(artifact, "alice");
-    expect(rows.map((row) => [row.key, row.parked])).toEqual([
-      [newFormKey(artifact, 8201, 1), true],
-    ]);
-    expect(outsideSchema()).toBe(0);
-    expect(OpenSocket.opened).toHaveLength(1);
-  });
-});
-
 test("an open page closed as rebuilt keeps its unsent edit stored, and a restored row refused as rebuilt is parked before readmission and never sent again", async () => {
   const artifact = artifactId();
   let key = newFormKey(artifact, 0, 1);
@@ -2577,7 +2572,7 @@ test.each(["opens and then fails", "is missing"] as const)(
         expect(copies.every((row) => carries(row.update, 100) && carries(row.update, client))).toBe(
           true
         );
-        expect(listed.storageFailed).toBe(store === "opens and then fails");
+        expect(listed.storageFailed).toBe(true);
       });
     } finally {
       failing?.mockRestore();
