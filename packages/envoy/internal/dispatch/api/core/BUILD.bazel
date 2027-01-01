@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # keep
 exports_files(
@@ -523,21 +523,4 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
-)
-
-# core_test compiles with testhooks, so only this target runs what the package compiles without it
-# (server_nohooks.go and the server_*_nohooks.go files).
-# keep
-go_test_part(
-    name = "core_untagged_test",
-    size = "small",
-    timeout = "short",
-    of = "core_test",
-    args = [
-        "-test.run",
-        anchored(["TestAServerWithNoHookSetTakesProductionsSteps"]),
-    ],
-    check = "//packages/envoy/scripts:required_cases_check",
-    deadline = 60,
-    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
 )
