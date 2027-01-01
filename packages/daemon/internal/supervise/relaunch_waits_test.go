@@ -123,7 +123,7 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
 		sendsWhole(t, h, next, StreamTurnStart{Claim: h.token}, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
 	})
-	t.Run("a process still coming up, which keeps its count until its own ready", func(t *testing.T) {
+	t.Run("a process still coming up: the report takes back its false death's launch failure", func(t *testing.T) {
 		h := pacedHarness(t, wakeRate)
 		h.reach(StateRegistered)
 		queueAhead(h, 1)
@@ -132,7 +132,7 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 		if h.armed(TimerRegistration) {
 			t.Fatal("the park left the registration deadline of the process its relaunch replaces armed, want it disarmed")
 		}
-		running(t, h, place, 1)
+		running(t, h, place, 0)
 		h.wantState(StateRegistered)
 		if !h.armed(TimerRegistration) {
 			t.Fatal("no registration deadline watches the process the dropped relaunch kept, want it armed again")
@@ -140,7 +140,7 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 		h.ready()
 		for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
 			if c.Budgets.LaunchFailures != 0 {
-				t.Fatalf("%s holds %d launch failures after the kept agent's ready, want 0: its own ready resets them", whose, c.Budgets.LaunchFailures)
+				t.Fatalf("%s holds %d launch failures after the kept agent's ready, want 0: the report took back the false death's", whose, c.Budgets.LaunchFailures)
 			}
 		}
 	})
