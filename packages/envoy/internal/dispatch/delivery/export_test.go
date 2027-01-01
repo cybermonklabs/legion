@@ -15,6 +15,7 @@ var (
 	MapRunConclusion    = mapRunConclusion
 	MapRunConclusionPtr = mapRunConclusionPtr
 	MapJobConclusion    = mapJobConclusion
+	GitAsGitHub         = gitAsGitHub
 )
 
 // TestIntake is one intake of the merge window's repositories, for a test outside the package:

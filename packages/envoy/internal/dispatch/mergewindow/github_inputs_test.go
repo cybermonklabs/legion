@@ -63,10 +63,17 @@ func TestWindowReadyFromGitHubInputs(t *testing.T) {
 			check: "merge-window", pins: []int64{ownApp, foreignApp},
 			observed: []mergewindow.GitHubCheckEvidence{{Name: "merge-window", App: foreignApp, Run: 41, State: "COMPLETED", Conclusion: "FAILURE"}},
 		},
+		// The window's check under its other name, from the window's own App, is the window's own
+		// output too (R1 leaves merge-bot and the window's check out of readiness).
 		{
-			name:  "other_window_name_not_exempt",
-			check: checknames.MergeOrderCheck, pins: []int64{ownApp},
+			name:  "other_window_name_exempt",
+			check: checknames.MergeOrderCheck, pins: []int64{ownApp}, want: true,
 			observed: []mergewindow.GitHubCheckEvidence{{Name: checknames.MergeOrderCheck, App: ownApp, Run: 42, State: "COMPLETED", Conclusion: "FAILURE"}},
+		},
+		{
+			name:  "other_window_name_from_another_app",
+			check: checknames.MergeOrderCheck, pins: []int64{foreignApp},
+			observed: []mergewindow.GitHubCheckEvidence{{Name: checknames.MergeOrderCheck, App: foreignApp, Run: 42, State: "COMPLETED", Conclusion: "FAILURE"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -81,6 +88,7 @@ func TestWindowReadyFromGitHubInputs(t *testing.T) {
 				HeadChecks:  &mergewindow.GitHubReadinessChecks{Commit: p.Head, Contexts: tc.observed},
 				MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "merge-commit"},
 			}
+			mergewindowtest.SetGitClean(&p, s.BaseSHA)
 			check := tc.producer
 			if check == "" {
 				check = checknames.MergeWindowCheck

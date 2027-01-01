@@ -688,7 +688,7 @@ func TestTheFirstReadinessReadLeavesAnUnansweredPullRequestsOlderObservationUnre
 			t.Fatal(err)
 		}
 		got := map[int]mergewindow.Readiness{}
-		for _, p := range s.PullRequests {
+		for _, p := range gitAsGitHub(s).PullRequests {
 			got[p.Number] = mergewindow.GitHubAdmission(p, s.BaseSHA, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission)
 		}
 		return s.Unread, got

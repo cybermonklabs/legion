@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -593,11 +594,11 @@ func TestWouldTakeRequiresEveryNonWaitingFactOfARunningHolder(t *testing.T) {
 	}
 }
 
-// GitHub drops its conflict result at each push to the base. A head that GitHub's other facts, its
-// own ci or its issue keep out is left out then too, so it does not become a possible holder of
-// every pull request ranked below it until GitHub answers again; only a head with nothing else
-// against it waits on that answer. Each row first checks its facts with GitHub's MERGEABLE answer,
-// then asks again with no answer.
+// The git worker answers a head's conflict with main again at each push to the base. A head that
+// GitHub's other facts, its own ci or its issue keep out is left out while that answer is unread
+// too, so it does not become a possible holder of every pull request ranked below it until the
+// worker answers; only a head with nothing else against it waits on that answer. Each row first
+// checks its facts with a clean answer of the worker, then asks again with no answer.
 func TestWouldTakeLeavesOutAKnownRefusalWhileMergeabilityIsUnread(t *testing.T) {
 	t.Parallel()
 	s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch}
@@ -637,22 +638,18 @@ func TestWouldTakeLeavesOutAKnownRefusalWhileMergeabilityIsUnread(t *testing.T) 
 			case row.failed:
 				check.State, check.Conclusion = "COMPLETED", "FAILURE"
 			}
-			if candidate.GitHubReadiness.Conflict != mergewindow.MergeableYes {
-				t.Fatalf("precondition: GitHub's conflict result for #1 is %q, want %q", candidate.GitHubReadiness.Conflict, mergewindow.MergeableYes)
+			if g := candidate.GitConflict; g == nil || g.Verdict != conflicts.VerdictClean {
+				t.Fatalf("precondition: the git worker's answer for #1 is %+v, want clean", g)
 			}
 			answered := view.WouldTake(t.Context(), s, candidate, botBaseSHA)
 			if (answered.Take || answered.Running || answered.Unread != "") != row.pending {
 				t.Fatalf("precondition: WouldTake of a mergeable #1 = %+v, want a possible holder = %t", answered, row.pending)
 			}
-			// Every writer of GitHub's facts drops the test merge and its checks with an UNKNOWN
-			// answer, so the unanswered record holds neither.
-			unanswered := *candidate.GitHubReadiness
-			unanswered.Conflict = mergewindow.MergeableUnknown
-			unanswered.MergeCommit, unanswered.MergeChecks = "", nil
-			candidate.GitHubReadiness = &unanswered
+			// The git worker has not answered #1's conflict with main, whatever GitHub answers.
+			candidate.GitConflict = nil
 			got := view.WouldTake(t.Context(), s, candidate, botBaseSHA)
 			if got.Take || got.Running || got.ResultsUnread || (got.Unread != "") != row.pending {
-				t.Fatalf("WouldTake with GitHub's conflict result for #1 unread = %+v; want unread %t, and no take", got, row.pending)
+				t.Fatalf("WouldTake with the git worker's conflict result for #1 unread = %+v; want unread %t, and no take", got, row.pending)
 			}
 		})
 	}

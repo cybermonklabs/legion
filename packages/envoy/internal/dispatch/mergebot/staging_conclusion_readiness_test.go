@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
@@ -189,6 +190,53 @@ func TestStagingConclusionWithoutAJudgedWindowWaitsAndResumes(t *testing.T) {
 	}
 }
 
+// Dispatch's git worker gives no answer for a staged member's head at the conclusion's pass. An
+// unknown answer is no conflict, and the window asks again at its next pass, so the concluded
+// staging waits, where the window left the member not judged for the missing answer and where it
+// admitted the member, then passes once the answer comes. A member the window left not judged with
+// its git answer given leaves: the control that shows the wait is the git answer's alone.
+func TestStagingConclusionWaitsForTheGitWorkersAnswer(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"not_judged", "admitted", "not_judged_answered"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			r.step(t)
+			pr := &r.readiness.Snapshot.PullRequests[0]
+			admission := &r.readiness.Evaluation.Admissions[0]
+			if pr.Number != 1 || admission.Number != 1 {
+				t.Fatalf("the rig's first member is #%d, admission #%d; want #1", pr.Number, admission.Number)
+			}
+			answer := pr.GitConflict
+			if kind != "not_judged_answered" {
+				pr.GitConflict = nil
+			}
+			if kind != "admitted" {
+				admission.Kind = mergewindow.NotJudged
+			}
+			r.g.jobs[100] = greenStagingJobs()
+			r.step(t)
+			st := r.first(t)
+			if kind == "not_judged_answered" {
+				if st.Verdict != mergebot.StagingNotReady {
+					t.Fatalf("a member not judged with its git answer given ended the staging with %q; want %s", st.Verdict, mergebot.StagingNotReady)
+				}
+				return
+			}
+			if st.Verdict != "" || !st.EndedAt.IsZero() || len(st.Pushes) != 1 || len(st.Cancels) != 0 {
+				t.Fatalf("an unknown git answer ended the concluded staging: %+v; %s", st, r.logs.String())
+			}
+			pr.GitConflict, admission.Kind = answer, mergewindow.Free
+			r.step(t)
+			if st := r.first(t); st.Verdict != mergebot.StagingPassed || len(st.Pushes) != 1 {
+				t.Fatalf("the concluded staging did not pass once the git answer came: %+v", st)
+			}
+		})
+	}
+}
+
 func TestStagingConclusionKeepsCompletedRunDuringPeerRead(t *testing.T) {
 	t.Parallel()
 	t.Run("recovers", func(t *testing.T) { testStagingPeerRead(t, false) })
@@ -223,6 +271,7 @@ func testStagingPeerRead(t *testing.T, expires bool) {
 	peer := w.h.Commit(w.h.Origin.SHA("main"), "conflict with the shared head", map[string]string{"p.txt": "peer\n"})
 	w.h.OpenLinked(3, "ACME-3", peer, "b3", "main")
 	w.h.GitHub.Edit(3, func(p *mergewindowtest.Pull) { p.Mergeable = "UNKNOWN" })
+	w.h.AnswerGit(peer, conflicts.VerdictError)
 	w.h.Approve(3, peer)
 	w.h.Settle(3, peer)
 	w.h.Reconcile()
@@ -257,6 +306,7 @@ func testStagingPeerRead(t *testing.T, expires bool) {
 
 	if !expires {
 		w.h.GitHub.Edit(3, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableConflicting })
+		w.h.AnswerGit(peer, conflicts.VerdictChangeConflictsBase)
 		w.h.Reconcile()
 		w.h.Pass()
 		w.bot.Step(t.Context())

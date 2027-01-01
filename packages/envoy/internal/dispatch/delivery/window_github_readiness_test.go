@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,12 +18,34 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// gitAsGitHub is s with Dispatch's git worker's answer, at s's main, for each pull request whose
+// GitHub facts answer MERGEABLE (clean) or CONFLICTING (a conflict), as the window's pass sets it
+// (mergewindow.GitConflict): these tests' fixtures give the conflict with main as GitHub's answer,
+// and the loader leaves the worker's answer to the pass. Any other answer stays no answer.
+func gitAsGitHub(s mergewindow.Snapshot) mergewindow.Snapshot {
+	s.PullRequests = slices.Clone(s.PullRequests)
+	for k := range s.PullRequests {
+		p := &s.PullRequests[k]
+		o := p.GitHubReadiness
+		if o == nil {
+			continue
+		}
+		verdict := map[string]conflicts.Verdict{mergewindow.MergeableYes: conflicts.VerdictClean,
+			mergewindow.MergeableConflicting: conflicts.VerdictChangeConflictsBase}[o.Conflict]
+		if verdict != "" {
+			p.GitConflict = &mergewindow.GitConflict{Head: p.Head, Base: s.BaseSHA, Branch: s.DefaultBranch, Verdict: verdict}
+		}
+	}
+	return s
+}
 
 func newReadinessTestReconcile(t *testing.T, repos ...string) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
@@ -80,7 +103,9 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 		return p
 	}
 	fake.pulls = []map[string]any{pull("3000000017", "9007199254740993")}
-	fake.direct[7] = pull("3000000018", "9007199254740994")
+	// The census reads #7's facts as a candidate's, in a direct read too: that read answers the
+	// list's IDs, and the targeted repair's read answers new ones, which it keeps.
+	fake.direct[7] = pull("3000000017", "9007199254740993")
 	fake.readinessQueryTime = func(_ string, query string) {
 		if strings.Contains(query, "reviewRequests{totalCount}") &&
 			(strings.Count(query, "fullDatabaseId") < 2 || !strings.Contains(query, "repository{fullDatabaseId}")) {
@@ -106,6 +131,9 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 	}
 	primeReadiness(t, r)
 	require("census", repositoryID, pullID)
+	fake.mu.Lock()
+	fake.direct[7] = pull("3000000018", "9007199254740994")
+	fake.mu.Unlock()
 	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
 		where repo = 'acme/widgets' and number = 7`); err != nil {
 		t.Fatal(err)
@@ -183,6 +211,58 @@ func TestNativeConflictReadinessCensusRequiresCurrentPullIdentity(t *testing.T) 
 			}
 			if got := readGitHubReadinessTest(t, r)["conflict"]; got != "CONFLICTING" {
 				t.Errorf("the same native observation must still block a merge: %v", got)
+			}
+		})
+	}
+}
+
+// GitHub's conflict result counts for nothing in readiness (spec "Readiness facts"): Dispatch's git
+// worker answers the conflict with main. So the read takes the rules and the checks at the head of
+// a pull request GitHub answers CONFLICTING as of any other, and owes them until it has them, and
+// the pull request is ready where the git worker answers clean and refused where it answers a
+// conflict. A Legion task subject's evidence reads GitHub's conflict too (covered), and its read
+// owes those facts all the same.
+func TestTheReadinessReadTakesEveryFactOfAPullRequestGitHubAnswersConflicting(t *testing.T) {
+	t.Parallel()
+	for _, native := range []bool{false, true} {
+		t.Run(map[bool]string{false: "window_subject", true: "task_subject"}[native], func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			pull := readinessTestPull("CONFLICTING", "base")
+			pull["baseRefOid"] = "base"
+			pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 1)
+			if native {
+				seedWindowRepository(t, ctx, r.pool)
+				seedReadinessCoverage(t, r)
+				seedNativeConflictReadinessSubject(t, r, "acme/widgets")
+				pull["fullDatabaseId"] = "700"
+				pull["repository"] = map[string]any{"fullDatabaseId": "300"}
+			}
+			fake.pulls = []map[string]any{pull}
+			fake.direct[7] = pull
+			fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+			primeReadiness(t, r)
+			p, _ := readinessSnapshotOfSeven(t, ctx, r)
+			o := p.GitHubReadiness
+			if o == nil || o.Conflict != mergewindow.MergeableConflicting {
+				t.Fatalf("setup: #7's facts are %+v; want GitHub's CONFLICTING kept", o)
+			}
+			if o.NonCandidate || o.Rules == nil || o.HeadChecks == nil || o.HeadChecks.Commit != "head-7" {
+				t.Fatalf("the read of #7, which GitHub answers CONFLICTING, is %+v; want its rules and its checks at head-7", o)
+			}
+			s, err := NewAttributor().LoadEveryWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
+			if err != nil {
+				t.Fatal(err)
+			}
+			clean := p.WithGitClean()
+			if got := mergewindow.GitHubAdmission(clean, s.BaseSHA, s.Producer, mergewindow.BranchRulesAdmission); !got.Ready {
+				t.Fatalf("#7 with a clean answer of the git worker is %+v; want ready whatever GitHub answers", got)
+			}
+			conflict := p
+			conflict.GitConflict = &mergewindow.GitConflict{Head: p.Head, Base: s.BaseSHA, Branch: s.DefaultBranch, Verdict: conflicts.VerdictChangeConflictsBase}
+			if got := mergewindow.GitHubAdmission(conflict, s.BaseSHA, s.Producer, mergewindow.BranchRulesAdmission); got.Ready || got.Unread != "" {
+				t.Fatalf("#7 with a git conflict is %+v; want refused", got)
 			}
 		})
 	}
@@ -267,8 +347,10 @@ func TestReadinessCensusRequiresTheExactNativeTerminalPull(t *testing.T) {
 			fake.mu.Lock()
 			confirmed, reread := confirmations, direct
 			fake.mu.Unlock()
-			if confirmed != 2 || reread != 1 {
-				t.Fatalf("wanted two confirmation pages and a direct terminal read, got %d and %d", confirmed, reread)
+			// #7 is a candidate whatever GitHub's conflict result, so beside the direct terminal read the
+			// census reads its facts directly once.
+			if confirmed != 2 || reread != 2 {
+				t.Fatalf("wanted two confirmation pages, a direct read of the candidate's facts and a direct terminal read, got %d and %d", confirmed, reread)
 			}
 			if (err == nil) != tc.complete {
 				t.Errorf("census returned %v, want complete=%t", err, tc.complete)
@@ -660,7 +742,8 @@ func TestGitHubReadinessRepair(t *testing.T) {
 			if err := r.Pass(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if err := r.sweepGitHubReadiness(t.Context()); (err != nil) != (tc.name == "stale_base") {
+			// A stale test merge counts for nothing: the checks count at the head alone.
+			if err := r.sweepGitHubReadiness(t.Context()); err != nil {
 				t.Fatalf("%s: unexpected sweep result %v", tc.name, err)
 			}
 			got := readGitHubReadinessTest(t, r)

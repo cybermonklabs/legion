@@ -35,11 +35,11 @@ func (w *cutWindow) peerVerdict(t *testing.T) mergewindow.PullRequestVerdict {
 		t.Fatalf("load the window's snapshot: %v", err)
 	}
 	answers := mergewindow.Answers{}
-	for _, q := range mergewindow.Needed(s) {
+	for _, q := range mergewindow.Needed(delivery.GitAsGitHub(s)) {
 		answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
 			Question: q, Verdict: conflicts.VerdictConflict, Files: []string{"s.txt"}, Method: conflicts.MethodVersion}
 	}
-	for _, head := range mergewindow.Evaluate(s, answers).Heads {
+	for _, head := range mergewindow.Evaluate(delivery.GitAsGitHub(s), answers).Heads {
 		for _, pr := range head.PullRequests {
 			if pr.Number == 30 {
 				return pr
@@ -358,12 +358,12 @@ func TestWindowSnapshotCarriesPriorityAndRanksByTheBoardAlone(t *testing.T) {
 		t.Fatalf("CompareRank(#2, #1) = %v; want the P3 issue higher on the board above the P0 one", got)
 	}
 	answers := mergewindow.Answers{}
-	for _, q := range mergewindow.Needed(snapshot) {
+	for _, q := range mergewindow.Needed(delivery.GitAsGitHub(snapshot)) {
 		answers[mergewindow.ConflictKey{Base: snapshot.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
 			Question: q, Verdict: conflicts.VerdictConflict, Files: []string{"s.txt"}, Method: conflicts.MethodVersion}
 	}
 	got := map[string]string{}
-	for _, v := range mergewindow.Evaluate(snapshot, answers).Heads {
+	for _, v := range mergewindow.Evaluate(delivery.GitAsGitHub(snapshot), answers).Heads {
 		got[v.Head] = v.Conclusion + " " + v.Title
 	}
 	want := map[string]string{
@@ -412,7 +412,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 		(pr.GitHubReadiness != nil && pr.GitHubReadiness.Review == "APPROVED") {
 		t.Fatalf("#2 = %+v; want Queued false, no observed approval and Unread containing %q", pr, mergewindow.UnreadQueue)
 	}
-	needed := mergewindow.Needed(snapshot)
+	needed := mergewindow.Needed(delivery.GitAsGitHub(snapshot))
 	conflicting := conflicts.Question{Head: head1, Protected: head2}
 	for _, want := range []conflicts.Question{conflicting, {Head: head3, Protected: head2}} {
 		if !slices.Contains(needed, want) {
@@ -427,7 +427,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 		}
 		answers[mergewindow.ConflictKey{Base: snapshot.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = answer
 	}
-	verdicts := mergewindow.Evaluate(snapshot, answers).Heads
+	verdicts := mergewindow.Evaluate(delivery.GitAsGitHub(snapshot), answers).Heads
 	for _, want := range []mergewindow.HeadVerdict{
 		{Head: head1, Conclusion: "action_required", Title: "Not judged: #1 waits for whether #2 holds it; the queue of #2"},
 		{Head: head3, Conclusion: "success", Title: "No ready pull request of higher delivery rank conflicts with #3"},
@@ -549,11 +549,11 @@ func TestAReviewEventLeavesItsSharedHeadNotJudgedUntilObservedAgain(t *testing.T
 			t.Fatal(err)
 		}
 		answers := mergewindow.Answers{}
-		for _, q := range mergewindow.Needed(snapshot) {
+		for _, q := range mergewindow.Needed(delivery.GitAsGitHub(snapshot)) {
 			answers[mergewindow.ConflictKey{Base: snapshot.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
 				Question: q, Verdict: conflicts.VerdictConflict, Files: []string{"s.txt"}, Method: conflicts.MethodVersion}
 		}
-		verdicts := mergewindow.Evaluate(snapshot, answers).Heads
+		verdicts := mergewindow.Evaluate(delivery.GitAsGitHub(snapshot), answers).Heads
 		i := slices.IndexFunc(verdicts, func(v mergewindow.HeadVerdict) bool { return v.Head == head })
 		if i < 0 {
 			t.Fatalf("%s: no verdict of the shared head in %+v", when, verdicts)

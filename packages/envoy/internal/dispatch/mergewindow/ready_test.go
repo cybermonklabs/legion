@@ -16,7 +16,8 @@ func observedPull(n int, head string) PullRequest {
 		GitHubReadiness: &GitHubReadiness{Head: head, BaseRef: "main", Base: "base", Review: "APPROVED", Conflict: MergeableYes,
 			Rules: &GitHubReadinessRules{Ref: "main", Reviews: ReviewRules{Approvals: 1},
 				Checks: BranchRules{Read: true, CheckApps: map[string][]int64{}}},
-			HeadChecks: &GitHubReadinessChecks{Commit: head}, MergeChecks: &GitHubReadinessChecks{Commit: "test-merge"}}}
+			HeadChecks: &GitHubReadinessChecks{Commit: head}, MergeChecks: &GitHubReadinessChecks{Commit: "test-merge"}},
+		GitConflict: &GitConflict{Head: head, Base: "base", Branch: "main", Verdict: conflicts.VerdictClean}}
 }
 
 func observedRun(name string, app, id int64, conclusion string) GitHubCheckEvidence {
@@ -36,7 +37,8 @@ func TestReadyPullRequest(t *testing.T) {
 	unknownState := unread(UnreadState, "the GitHub facts of #7 at its current head and base")
 	unknownQueue := unread(UnreadQueue, "the queue of #7")
 	changeRequest := Readiness{Reason: "GitHub reports changes requested"}
-	conflict := Readiness{Reason: "GitHub answers that #7 conflicts with main", Copied: true}
+	conflict := Readiness{Reason: "git answers that #7 conflicts with main", Copied: true}
+	unknownConflict := unread(UnreadMergeability, "the git worker's conflict result for #7")
 	failure := func(name, why string) Readiness {
 		return Readiness{Failed: name, Reason: "the required check " + name + " " + why, Copied: true}
 	}
@@ -55,11 +57,14 @@ func TestReadyPullRequest(t *testing.T) {
 		}
 	}
 	pushed := func(p *PullRequest) {
-		p.Head, p.GitHubReadiness.Head, p.GitHubReadiness.HeadChecks.Commit = "new-head", "new-head", "new-head"
+		p.Head, p.GitHubReadiness.Head, p.GitHubReadiness.HeadChecks.Commit, p.GitConflict.Head = "new-head", "new-head", "new-head", "new-head"
 	}
 	queued := func(p *PullRequest) { p.Queued, p.QueueHead = true, p.Head }
 	queueUnread := func(p *PullRequest) { p.Unread = append(p.Unread, UnreadQueue) }
-	conflicting := func(p *PullRequest) { p.GitHubReadiness.Conflict = MergeableConflicting }
+	conflicting := func(p *PullRequest) { p.GitConflict.Verdict = conflicts.VerdictChangeConflictsBase }
+	gitHubConflicting := func(p *PullRequest) {
+		p.GitHubReadiness.Conflict, p.GitHubReadiness.MergeChecks = MergeableConflicting, nil
+	}
 	oldHead := func(p *PullRequest) { p.GitHubReadiness.Head = older }
 	oldChecks := func(p *PullRequest) { p.GitHubReadiness.HeadChecks.Commit = older }
 	noChecks := func(p *PullRequest) { p.GitHubReadiness.HeadChecks = nil }
@@ -95,7 +100,14 @@ func TestReadyPullRequest(t *testing.T) {
 		}}},
 		{"reviews unread", unread(UnreadReviews, "GitHub's review decision for #7"), []func(*PullRequest){setReview("")}},
 		{"no checks fact", unknownChecks, []func(*PullRequest){noChecks}},
-		{"checks unread", unknownChecks, []func(*PullRequest){func(p *PullRequest) { p.GitHubReadiness.MergeChecks = nil }}},
+		{"no test merge commit", pass, []func(*PullRequest){func(p *PullRequest) { p.GitHubReadiness.MergeChecks = nil }}},
+		{"GitHub answers CONFLICTING where git merges it clean", pass, []func(*PullRequest){gitHubConflicting}},
+		{"no answer of the git worker", unknownConflict, []func(*PullRequest){func(p *PullRequest) { p.GitConflict = nil }}},
+		{"git's answer at an older head", unknownConflict, []func(*PullRequest){func(p *PullRequest) { p.GitConflict.Head = older }}},
+		{"git's answer at an older main", unknownConflict, []func(*PullRequest){func(p *PullRequest) { p.GitConflict.Base = "old-base" }}},
+		{"a failed check at GitHub's test merge commit", pass, []func(*PullRequest){func(p *PullRequest) {
+			p.GitHubReadiness.MergeChecks.Contexts = []GitHubCheckEvidence{observedRun("ci-ok", 99, 20, "FAILURE")}
+		}}},
 		{"facts at old head", unknownState, []func(*PullRequest){oldHead}},
 		{"state unread", unknownState, []func(*PullRequest){func(p *PullRequest) { p.Unread = []string{UnreadState} }}},
 		{"draft", Readiness{Reason: "a draft pull request"}, []func(*PullRequest){draft}},
@@ -132,10 +144,10 @@ func TestReadyPullRequest(t *testing.T) {
 	}
 
 	// A ranked pair whose changes conflict, every conflict question answered a conflict: #1 ranks
-	// above #2 on the board and holds it while #1 is ready. GitHub's CONFLICTING answer at #1's head
-	// and base makes #1 not ready, so it holds nothing and #2 is free; the answer cleared, #1 holds
-	// #2 again. A queued pull request lands whatever GitHub answers of its merge, so a queued #1
-	// flagged conflicting still holds #2, and so does a queued #2 flagged conflicting hold #1,
+	// above #2 on the board and holds it while #1 is ready. The git worker's answer that #1's head
+	// conflicts with main makes #1 not ready, so it holds nothing and #2 is free; the answer cleared,
+	// #1 holds #2 again. A queued pull request lands whatever git answers of its merge, so a queued
+	// #1 flagged conflicting still holds #2, and so does a queued #2 flagged conflicting hold #1,
 	// which ranks above it: a queue entry holds at any rank.
 	t.Run("a ranked conflicting pair", func(t *testing.T) {
 		t.Parallel()
@@ -149,7 +161,7 @@ func TestReadyPullRequest(t *testing.T) {
 			}
 			return p
 		}
-		conflicting := func(p *PullRequest) { p.GitHubReadiness.Conflict = MergeableConflicting }
+		conflicting := func(p *PullRequest) { p.GitConflict.Verdict = conflicts.VerdictChangeConflictsBase }
 		queued := func(p *PullRequest) { p.Queued, p.QueueHead = true, p.Head }
 		verdicts := func(prs ...PullRequest) map[string]string {
 			s := Snapshot{Repo: "acme/widgets", DefaultBranch: "main", BaseSHA: "base", RequiredChecks: []string{"ci-ok"}, PullRequests: prs}

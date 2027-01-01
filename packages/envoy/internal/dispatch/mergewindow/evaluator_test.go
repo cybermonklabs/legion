@@ -1847,24 +1847,48 @@ func TestWorkerDeadlineStillPostsNotJudged(t *testing.T) {
 	}
 }
 
-func TestAKnownBaseConflictAsksTheWorkerNothing(t *testing.T) {
+// The conflict with main is the git worker's answer whatever GitHub answers: the pass asks the
+// worker one question of a pull request GitHub answers CONFLICTING, whether its head merges with
+// main, and a head that conflicts there is not ready, so the pass asks no question of its peers.
+func TestABaseConflictIsTheGitWorkersAnswer(t *testing.T) {
 	t.Parallel()
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
-		p := pull(1, issueAt("ACME", 30), atHead("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
-		p.GitHubReadiness.Conflict = mergewindow.MergeableConflicting
+		p := pull(1, issueAt("ACME", 30), atHead(head))
+		p.GitHubReadiness.Conflict, p.GitHubReadiness.MergeChecks = mergewindow.MergeableConflicting, nil
+		p.GitConflict = nil
 		return window(p), nil
 	}
+	var mu sync.Mutex
+	var asked []conflicts.Question
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("a known conflicting pull request asked the worker %s", r.URL.Path)
-		w.WriteHeader(http.StatusServiceUnavailable)
+		var req conflicts.Request
+		if r.URL.Path != "/v1/conflicts" || json.NewDecoder(r.Body).Decode(&req) != nil {
+			t.Errorf("the pass asked the worker %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		asked = append(asked, req.Questions...)
+		mu.Unlock()
+		res := conflicts.Response{}
+		for _, q := range req.Questions {
+			res.Answers = append(res.Answers, conflicts.Answer{Question: q, Verdict: conflicts.VerdictChangeConflictsBase, Files: []string{"p.txt"}, Method: conflicts.MethodVersion})
+		}
+		_ = json.NewEncoder(w).Encode(res)
 	}))
 	t.Cleanup(server.Close)
 	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 	h.Pass()
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []conflicts.Question{{Head: head, Protected: "base"}}; !slices.Equal(asked, want) {
+		t.Fatalf("the pass asked the worker %+v; want only whether #1 merges with main, %+v", asked, want)
+	}
 	posts := h.Posted()
 	if len(posts) != 1 || !strings.Contains(posts[0].Summary, "conflicts with main") {
-		t.Fatalf("known conflict: posts=%+v", posts)
+		t.Fatalf("a conflict with main in git: posts=%+v", posts)
 	}
 }
 

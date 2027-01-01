@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // GitHubInputCase changes one observed fact while the older approval and CI records stay unchanged.
@@ -46,8 +47,9 @@ func dispatchVerificationRun(app int64) mergewindow.GitHubCheckEvidence {
 
 // SetGitHubInputs gives p the GitHub facts of a ready pull request, read under the rules a harness's
 // fake GitHub applies by default (ci-ok pinned to RequiredCheckApp, one approval), their Version
-// included.
+// included, and the git worker's answer that p's head merges clean with base (SetGitClean).
 func SetGitHubInputs(p *mergewindow.PullRequest, base string) {
+	SetGitClean(p, base)
 	rules := gitHubInputsRules(p.BaseRef)
 	rules.Checks.Version = gitHubInputsVersion()
 	p.GitHubReadiness = &mergewindow.GitHubReadiness{
@@ -59,6 +61,17 @@ func SetGitHubInputs(p *mergewindow.PullRequest, base string) {
 		},
 		MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "test-merge"},
 	}
+}
+
+// SetGitClean gives p the git worker's answer that its head merges with base, the head of its
+// base branch, without a conflict (mergewindow.GitConflict), as the window's pass sets it.
+func SetGitClean(p *mergewindow.PullRequest, base string) {
+	p.GitConflict = &mergewindow.GitConflict{Head: p.Head, Base: base, Branch: p.BaseRef, Verdict: conflicts.VerdictClean}
+}
+
+// SetGitConflict gives p the git worker's answer that its head conflicts with base in files.
+func SetGitConflict(p *mergewindow.PullRequest, base string, files ...string) {
+	p.GitConflict = &mergewindow.GitConflict{Head: p.Head, Base: base, Branch: p.BaseRef, Verdict: conflicts.VerdictChangeConflictsBase, Files: files}
 }
 
 func gitHubInputsRules(ref string) *mergewindow.GitHubReadinessRules {
@@ -248,10 +261,9 @@ func (h *Harness) observeGitHub(sweep bool, numbers []int) {
 			from pull_request_heads h where f.repo=$1 and f.number=$2 and f.head_sha=$3
 			and h.repo=f.repo and h.number=f.number and h.head_sha=$3 and h.base_ref=$4 and h.state='open'`,
 			Repo, p.Number, o.Head, o.BaseRef, o)
-		settled := o.Conflict == mergewindow.MergeableConflicting || o.Review == "REVIEW_REQUIRED" ||
-			o.Review == "CHANGES_REQUESTED" || o.Rules.Ref != "main"
+		settled := o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED" || o.Rules.Ref != "main"
 		complete = complete && tag.RowsAffected() == 1 && o.Base != "" && o.Review != "" && o.Conflict != "" &&
-			(settled || o.HeadChecks != nil && (o.Conflict != mergewindow.MergeableYes || o.MergeChecks != nil))
+			(settled || o.HeadChecks != nil)
 	}
 	if complete {
 		h.Exec(`update merge_window_repositories set github_readiness_complete_at=$2 where repo=$1 and base_sha=$3
@@ -273,6 +285,7 @@ func GitHubInputCases() []GitHubInputCase {
 			p.Head = "new-head"
 			p.GitHubReadiness.Head = p.Head
 			p.GitHubReadiness.HeadChecks.Commit = p.Head
+			p.GitConflict.Head = p.Head
 		}},
 		{Name: "review_required", Change: func(p *mergewindow.PullRequest) { p.GitHubReadiness.Review = "REVIEW_REQUIRED" }},
 		{Name: "changes_requested", Change: func(p *mergewindow.PullRequest) { p.GitHubReadiness.Review = "CHANGES_REQUESTED" }},
@@ -307,7 +320,16 @@ func GitHubInputCases() []GitHubInputCase {
 		{Name: "required_cancelled", Failed: "ci-ok", Change: func(p *mergewindow.PullRequest) {
 			p.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "CANCELLED"
 		}},
-		{Name: "conflict", Change: func(p *mergewindow.PullRequest) { p.GitHubReadiness.Conflict = "CONFLICTING" }},
+		// The conflict is the git worker's answer at the current main; GitHub's is none of it.
+		{Name: "conflict", Change: func(p *mergewindow.PullRequest) { p.GitConflict.Verdict = conflicts.VerdictChangeConflictsBase }},
+		{Name: "github_conflicting_git_clean", Ready: true, Change: func(p *mergewindow.PullRequest) {
+			p.GitHubReadiness.Conflict, p.GitHubReadiness.MergeChecks = mergewindow.MergeableConflicting, nil
+		}},
+		{Name: "github_unknown_git_clean", Ready: true, Change: func(p *mergewindow.PullRequest) {
+			p.GitHubReadiness.Conflict, p.GitHubReadiness.MergeChecks = "UNKNOWN", nil
+		}},
+		{Name: "git_answer_at_another_head", Change: func(p *mergewindow.PullRequest) { p.GitConflict.Head = "old-head" }},
+		{Name: "git_answer_at_another_base", Change: func(p *mergewindow.PullRequest) { p.GitConflict.Base = "old-base" }},
 		{Name: "draft", Change: func(p *mergewindow.PullRequest) { p.Draft = true }},
 		{Name: "stale_input", Change: func(p *mergewindow.PullRequest) { p.GitHubReadiness.Base = "old-base" }},
 		{Name: "missing_required_result", Failed: "ci-ok", Change: func(p *mergewindow.PullRequest) {
@@ -323,7 +345,7 @@ func GitHubInputCases() []GitHubInputCase {
 			o.Rules.Checks.Version = RulesVersion(*o.Rules)
 			o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{Name: contracts.CIJob + " (not tested)", Run: 4, App: RequiredCheckApp, State: "COMPLETED", Conclusion: "SUCCESS"})
 		}},
-		{Name: "conflict_unknown", Change: func(p *mergewindow.PullRequest) { p.GitHubReadiness.Conflict = "UNKNOWN" }},
+		{Name: "conflict_unknown", Change: func(p *mergewindow.PullRequest) { p.GitConflict = nil }},
 		{Name: "pinned_status_wrong_source", Failed: "ci-ok", Change: func(p *mergewindow.PullRequest) {
 			p.GitHubReadiness.HeadChecks.Contexts[0] = mergewindow.GitHubCheckEvidence{Name: "ci-ok", State: "SUCCESS"}
 		}},
@@ -339,7 +361,9 @@ func GitHubInputCases() []GitHubInputCase {
 			p.GitHubReadiness.BaseRef = "below"
 			p.GitHubReadiness.Rules.Ref = "below"
 		}},
-		{Name: "test_merge_commit", Failed: "ci-ok", Change: func(p *mergewindow.PullRequest) {
+		// Required checks count at the head; GitHub's test merge commit, which it may keep on an
+		// older base, counts for nothing.
+		{Name: "test_merge_commit", Ready: true, Change: func(p *mergewindow.PullRequest) {
 			p.GitHubReadiness.MergeChecks.Contexts = []mergewindow.GitHubCheckEvidence{{Name: "ci-ok", Run: 2, App: RequiredCheckApp, State: "COMPLETED", Conclusion: "FAILURE"}}
 		}},
 		{Name: "dispatch_verification_from_dispatch", Ready: true, Change: func(p *mergewindow.PullRequest) {

@@ -382,8 +382,7 @@ func windowReadinessRulesRef(p windowGitHubPull) string {
 
 func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
 	review, ref := windowReviewDecision(p.ReviewDecision), windowReadinessRulesRef(p)
-	if p.State != "OPEN" || p.Draft || p.Mergeable == "CONFLICTING" ||
-		(review != "APPROVED" && review != "NONE") || ref == "" {
+	if p.State != "OPEN" || p.Draft || (review != "APPROVED" && review != "NONE") || ref == "" {
 		return false
 	}
 	if ref == repo.trunk {
@@ -605,6 +604,13 @@ func readinessApprovals(p windowGitHubPull, rules *mergewindow.GitHubReadinessRu
 	return len(approvals), allCurrent && len(approvals) > 0
 }
 
+// covered is whether o holds every GitHub fact the window's readiness reads of p, so the read owes
+// no other. GitHub's conflict result and its test merge commit are none of them: Dispatch's git
+// worker answers the conflict at the current main (mergewindow.GitConflict), and the required
+// checks count at the head, so a test merge commit GitHub keeps on an older base, with its checks,
+// leaves p covered, and a pull request GitHub answers CONFLICTING owes the same facts as any other.
+// A Legion task subject GitHub answers CONFLICTING is covered only where the facts also name the
+// task's own head, base and pull request, which its evidence reads.
 func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHubReadiness) bool {
 	if p.State != "OPEN" {
 		return p.State == "CLOSED" || p.State == "MERGED"
@@ -619,22 +625,24 @@ func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHu
 	}
 	if task, native := repo.taskSubjects[p.Number]; native && (p.Mergeable == "CONFLICTING" || o.Conflict == "CONFLICTING") {
 		repositoryID, pullID := p.readinessPullIDs()
-		return p.Mergeable == "CONFLICTING" && o.Conflict == "CONFLICTING" &&
-			o.Head == task.head && o.BaseRef == task.base && o.Base == p.ReadinessBaseOID &&
-			repositoryID > 0 && pullID > 0 && repositoryID == task.repositoryID && pullID == task.pullID &&
-			o.RepositoryID == repositoryID && o.PullID == pullID
+		if p.Mergeable != "CONFLICTING" || o.Conflict != "CONFLICTING" ||
+			o.Head != task.head || o.BaseRef != task.base || o.Base != p.ReadinessBaseOID ||
+			repositoryID <= 0 || pullID <= 0 || repositoryID != task.repositoryID || pullID != task.pullID ||
+			o.RepositoryID != repositoryID || o.PullID != pullID {
+			return false
+		}
 	}
 	if repo.readsReviewCheckPolicy(p) {
 		return o.Rules != nil && o.HeadChecks != nil
 	}
-	if p.Draft || o.Review == "CHANGES_REQUESTED" || o.Review == "REVIEW_REQUIRED" || o.Conflict == "CONFLICTING" {
+	if p.Draft || o.Review == "CHANGES_REQUESTED" || o.Review == "REVIEW_REQUIRED" {
 		return true
 	}
 	ref := windowReadinessRulesRef(p)
 	if o.NonCandidate && ref != "" && repo.trunk != "" && ref != repo.trunk {
 		return true
 	}
-	return o.Rules != nil && o.HeadChecks != nil && (o.MergeabilityPending || o.Conflict == "MERGEABLE" && o.MergeChecks != nil)
+	return o.Rules != nil && o.HeadChecks != nil
 }
 
 func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo windowReadinessRepo, p windowGitHubPull, started time.Time,

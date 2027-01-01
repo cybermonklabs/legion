@@ -56,7 +56,7 @@ func TestPeerReadJournalFillsOnlyTheExactHeadAndCarriesTransitions(t *testing.T)
 			}
 			defer lease.Release()
 			e := &Evaluator{}
-			if err := e.decide(ctx, lease, repo, "prior", []decision{tc.prior}, nil, tc.priorAt, 1); err != nil {
+			if err := e.decide(ctx, lease, repo, "", "prior", []decision{tc.prior}, nil, tc.priorAt, 1); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := lease.Exec(ctx, `delete from merge_window_events where repo=$1`, repo); err != nil {
@@ -75,7 +75,7 @@ func TestPeerReadJournalFillsOnlyTheExactHeadAndCarriesTransitions(t *testing.T)
 			if tc.fillUnchanged {
 				err = e.fillDecided(ctx, lease, repo, ids, tc.now)
 			} else {
-				err = e.decide(ctx, lease, repo, "next", []decision{tc.next}, ids, tc.now, 2)
+				err = e.decide(ctx, lease, repo, "", "next", []decision{tc.next}, ids, tc.now, 2)
 			}
 			if err != nil {
 				t.Fatal(err)

@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // A Not judged title starts with the pull request its check covers and then names the fact it
@@ -270,6 +271,7 @@ func TestAReplayConflictFactKeepsTheNumberOfItsLayer(t *testing.T) {
 				Head: head, BaseRef: base, Base: baseHead, Review: "APPROVED", Conflict: MergeableYes,
 				Rules: &GitHubReadinessRules{Ref: "main", Checks: BranchRules{Read: true}},
 			},
+			GitConflict: &GitConflict{Head: head, Verdict: conflicts.VerdictClean},
 		}
 	}
 	lower, upper := pull(1, "lower", "one", "main", "50"), pull(2, "upper", "two", "one", "50")
