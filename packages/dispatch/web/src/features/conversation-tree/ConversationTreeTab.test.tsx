@@ -4,7 +4,9 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
+import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { displayTree } from "../../__tests__/display-trees";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
@@ -131,8 +133,13 @@ async function withTree(
   }) => Promise<void>,
   {
     isClosed = false,
+    target: openedAt = null,
     waitForTree = true,
-  }: { readonly isClosed?: boolean; readonly waitForTree?: boolean } = {}
+  }: {
+    readonly isClosed?: boolean;
+    readonly target?: string | null;
+    readonly waitForTree?: boolean;
+  } = {}
 ): Promise<void> {
   const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, retryDelay: 1 } },
@@ -180,7 +187,7 @@ async function withTree(
       </KeymapProvider>
     </QueryClientProvider>
   );
-  const view = render(drawn(null));
+  const view = render(drawn(openedAt));
   const retarget = (target: string | null) => view.rerender(drawn(target));
   const row = (id: string): HTMLElement => {
     const found = view.container.querySelector<HTMLElement>(`[data-tree-row="${id}"]`);
@@ -2175,6 +2182,32 @@ test("a row opened from another tab is unfolded, drawn outside the zoom and focu
     expect(crumbs()).toEqual([]);
   });
 });
+
+test.each([
+  { by: "a link", scrolls: true },
+  { by: "Back from another page", scrolls: false },
+])(
+  "a row's address reached by $by focuses the row, and scrolls to it: $scrolls",
+  async ({ scrolls }) => {
+    const leave = scrolls ? undefined : comeBackFromAnotherPage();
+    const scroll = spyOn(Element.prototype, "scrollIntoView");
+    try {
+      await withTree(
+        server(),
+        async ({ row }) => {
+          await waitFor(() => expect(document.activeElement).toBe(row(R1)));
+          await afterFrameAndTasks();
+          expect(scroll.mock.contexts.includes(row(R1))).toBe(scrolls);
+          expect(scroll.mock.calls.length > 0).toBe(scrolls);
+        },
+        { target: R1 }
+      );
+    } finally {
+      scroll.mockRestore();
+      leave?.();
+    }
+  }
+);
 
 test("each drawn row says its place among its siblings and how many they are", async () => {
   const given = server();

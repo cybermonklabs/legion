@@ -1,0 +1,14 @@
+# nats-calls-move-by-the-record-alone: the list that a session has had since its move is not looked at.
+# package: ./internal/catchup/calls/
+# must fail: TestTheFirstListAfterAMoveSetsThePlaceFirst
+--- a/packages/envoy/internal/catchup/calls/move.go
++++ b/packages/envoy/internal/catchup/calls/move.go
+@@ -121,7 +121,7 @@
+ 	start := mailrules.LogPosition{LogID: at.Log.NameAt(record.log, record.began), LogSeq: record.start}
+ 	facts := mailrules.MoveFacts{
+ 		Move: record.change, LogID: at.Log.Name, Start: start, StartKnown: record.startKnown, LogFirst: at.Log.Info.State.FirstSeq,
+-		LastMove: valueOf(at.NewestList.CameBy), RecordMove: at.Record.PlaceSetFor, FirstListOpen: at.Record.FirstListOpen,
++		LastMove: 0, RecordMove: at.Record.PlaceSetFor, FirstListOpen: at.Record.FirstListOpen,
+ 		Saved: readSavedWord(word),
+ 	}
+ 	if from := at.NewestList.From; from != nil {

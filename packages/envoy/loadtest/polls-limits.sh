@@ -216,7 +216,7 @@ run_step() {
 set_aside_why() { jq -er '.set_aside.why // empty' "$1/summary.json"; }
 
 routes=$out/routes-polls-judged.txt
-printf '%s\n' 'GET /api/v1/references/questions' 'GET /api/v1/agents/{session_id}/answers' >"$routes"
+printf '%s\n' 'GET /api/v2/asks' 'GET /api/v2/agents/{session_id}/answers' >"$routes"
 
 polls_step() {
   local name=$1 at=$2 dir=$out/$1 why report=$out/$1-latency.txt rc=0 qmap answers
@@ -232,8 +232,8 @@ polls_step() {
   "$stack" loadgen server-latency --log "$dir/dispatch.log" --from "$(jq -er .window_start "$dir/meta.json")" \
     --routes "$routes" --scheduled "$dir/summary.json" >"$report" || rc=$?
   if [ "$at" = control ]; then
-    qmap=$(route_verdict "$report" 'GET /api/v1/references/questions')
-    answers=$(route_verdict "$report" 'GET /api/v1/agents/{session_id}/answers')
+    qmap=$(route_verdict "$report" 'GET /api/v2/asks')
+    answers=$(route_verdict "$report" 'GET /api/v2/agents/{session_id}/answers')
     if [[ $qmap == FAIL:*p95* && $answers == pass ]]; then
       verdict "$name" "the question map fails on p95 and the answers poll passes, as the control must ($report)"
     else

@@ -42,8 +42,8 @@ then it refuses naming the first required variable that is unset, refuses a valu
 the worker image the `roles` container runs is checked for it at boot (`internal/capabilities/image.go`), so it is never an operator dependency to install.
 There is no `dispatch` CLI dependency at all: Dispatch reads go straight to its own JSON API with the bearer `DISPATCH_TOKEN_FILE` holds.
 That bearer, and the daemon's bearer `LEGION_E2E_DAEMON_TOKEN_FILE` holds, never appear in any process's argv (`/proc/<pid>/cmdline` is world-readable):
-each reaches `curl` through a `-K` config file of its own (`mktemp`, `chmod 600`, one `header = "Authorization: Bearer <token>"` line).
-An `INT` or `TERM` on the whole process group (a terminal's Ctrl-C) or on the script's own pid alone removes those config files and a raw-fetch temp file mid-write and stops the script with the shell's conventional 130/143:
+each reaches `curl` through a `-K` config file of its own (mode 0600, one `header = "Authorization: Bearer <token>"` line) in a private directory the script makes in `/dev/shm`; it stops where it cannot make one there.
+An `INT` or `TERM` on the whole process group (a terminal's Ctrl-C) or on the script's own pid alone removes that directory and a raw-fetch temp file mid-write and stops the script with the shell's conventional 130/143:
 `raw_fetch` arms its own local traps around each fetch, since most calls run inside a `$(…)` subshell, where a variable a signal handler reads in the parent is never set, and restores the script's standing handlers before returning.
 The script never touches a shared session-state root.
 
@@ -91,7 +91,7 @@ Each item below names an observation, then what it judges; an item that names no
   `[role]` defaults to `implementer`), where it runs as `python3 -I -` (`-I`:
   no working directory and no user site on `sys.path`, since both are agent-writable).
   It resolves the one `worker-shim` — a process whose `exe` is `/opt/legion/bin/legion`, whose own parent is PID 1 (in the role's PID namespace, its role-init) and whose argv[1] is `worker-shim` (a test points the scan at a fake tree with `MULTIREPO_PROC_ROOT`, refused without `MULTIREPO_TEST_SEAM=1`)
-  — then that shim's one child whose argv equals the shim's own argv after its `--` or, behind a plugin-reinstall launch's install wrapper (`/bin/sh -c <script> legion-plugins <agent argv>`, whose final `exec "$@"` replaces its image with the agent, `internal/runtime/sandbox/plugins.go`), the argv after the wrapper's four leading elements.
+  — then that shim's one child whose argv equals the shim's own argv after its `--` or, behind a launch's start wrapper (`/bin/sh -c <script> legion-start <n> <n setup words> <agent argv>`, whose final `exec "$@"` replaces its image with the agent, `internal/runtime/rolestart/argv.go`), the argv after the wrapper's five leading elements and its `<n>` setup words.
   A broker-enrolled pod's shim also parents `agent-secrets renew` and briefly `codegraph`, so parentage alone is ambiguous;
   zero or several candidates are refused by name, every candidate listed.
 

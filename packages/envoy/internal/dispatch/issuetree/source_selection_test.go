@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -80,7 +81,7 @@ func selectionIndexDocument(t *testing.T, tx pgx.Tx, doc selectionDocument, mark
 		values ($1,1,$2,'[{"kind":"user","id":"alice"}]') returning created_at`, doc.id, markdown).Scan(&at); err != nil {
 		t.Fatal(err)
 	}
-	_, won, stated, err := refs.IndexBlocks(t.Context(), tx, versions.HeadForm, doc.id, 1, at, markdown, indexed,
+	_, won, stated, err := refsindex.IndexBlocks(t.Context(), tx, versions.HeadForm, doc.id, 1, at, markdown, indexed,
 		nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil || !won {
 		t.Fatalf("index the selection document (won %t): %v", won, err)

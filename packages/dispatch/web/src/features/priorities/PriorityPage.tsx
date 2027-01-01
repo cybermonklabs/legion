@@ -1,4 +1,5 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import { ChipText } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, Suspense, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -19,7 +20,7 @@ import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { useKeymapScope } from "../shell/keymap";
-import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
+import { HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
 import { PriorityIssuesTable } from "./PriorityIssuesTable";
 import { PriorityMargin } from "./PriorityMargin";
@@ -150,7 +151,7 @@ const PriorityShown = memo(function PriorityShown({
     <div className="flex flex-col gap-6 lg:flex-row">
       <div className="min-w-0 flex-1 space-y-3">
         <BackLink />
-        <header className={`min-w-0 rounded-xl border p-3 ${card}`} data-testid="priority-header">
+        <header className={`min-w-0 rounded-lg border p-3 ${card}`} data-testid="priority-header">
           {}
           {canWrite ? (
             <InPlaceField
@@ -186,18 +187,17 @@ const PriorityShown = memo(function PriorityShown({
                 placeholder="Who holds it"
                 value={owner}
               />
+            ) : owner.trim() === "" ? (
+              <ChipText label={ownerOf(item)} wrap />
             ) : (
-              <span className={FIELD_CHIP}>
-                {owner.trim() === "" ? null : <span className="shrink-0 font-normal">Owner</span>}
-                <span>{ownerOf(item)}</span>
-              </span>
+              <ChipText label="Owner" value={{ value: ownerOf(item) }} wrap />
             )}
           </div>
           <div className="empty:hidden" ref={setOwnerNoticeAt} />
         </header>
 
         {}
-        <section aria-label="Description" className={`rounded-xl border px-4 py-1 ${card}`}>
+        <section aria-label="Description" className={`rounded-lg border px-4 py-1 ${card}`}>
           <DisclosureToggle
             expanded={open}
             label={open ? "Description" : "Description, closed"}

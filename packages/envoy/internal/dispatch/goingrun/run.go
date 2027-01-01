@@ -35,8 +35,9 @@ const (
 
 // visibleRun holds every read and lock of a run for a caller, whose parameters readBy binds. A run answers with all that
 // the credential which started it may read, whichever project it was asked in. So once a project is private, the run goes
-// only to its person at their own sign-in and to the personal token that asked it, and only while they see each project
-// that it, or a run that it continues, names.
+// only to its person at their own sign-in and to the agent or the personal token that asked it, and only while they see
+// each project that it, or a run that it continues, names. Its reply can hold the words of a project that nothing names,
+// so an agent or a token also loses it while its own list names a project that it doesn't see.
 var visibleRun = keptRun + ` and (
 	with recursive reading as materialized (
 		select ` + access.ResolveArgumentSQL("$4") + ` as viewer
@@ -47,7 +48,8 @@ var visibleRun = keptRun + ` and (
 		from conversation left join going_runs earlier on earlier.id = conversation.continues
 		where conversation.continues is not null
 	)
-	select not ` + access.ViewerFlag("reading.viewer", "private") + ` or (($5::boolean or r.asked_by = $6::text) and not exists (
+	select not ` + access.ViewerFlag("reading.viewer", "private") + ` or (($5::boolean
+			or (r.asked_by = $6::text and not ` + access.MissesListedProjectClause("reading.viewer") + `)) and not exists (
 		select 1 from conversation where not conversation.stored
 			or ` + access.ProjectKeyHiddenClause("conversation.context->>'project'", "reading.viewer") + `
 			or ` + access.IssueKeyHiddenClause("conversation.context->>'issue'", "reading.viewer") + `))
@@ -71,10 +73,10 @@ var (
 	ErrIssueUnseen   = errors.New("the asker sees no issue of that name")
 )
 
-// RequireSeen holds what a run or a question is about, each empty where it names none, to what its asker sees, once a
-// project is private. A name that nobody made counts as unseen: what is about a hidden project isn't there for its own
-// asker, and what is about a project that nobody made would be, so an asker of both could tell which of them exists.
-func RequireSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, project, issue string) error {
+// requireSeen holds what a run is about, each empty where it names none, to what its asker sees, once a project is
+// private. A name that nobody made counts as unseen: a run about a hidden project isn't there for its own asker, and one
+// about a project that nobody made would be, so an asker of both could tell which of them exists.
+func requireSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, project, issue string) error {
 	switch {
 	case !viewer.AnyPrivate:
 		return nil
@@ -84,8 +86,7 @@ func RequireSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, proj
 		return nil
 	}
 	var seen bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1 and `+access.ProjectClause("project_key", "$2")+`)`,
-		issue, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
+	if err := q.QueryRow(ctx, `select `+access.IssueProjectClause("$1::text", "$2"), issue, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
 		return fmt.Errorf("read whether the asker sees %s: %w", issue, err)
 	}
 	if !seen {
@@ -199,7 +200,7 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		if err != nil {
 			return Run{}, err
 		}
-		if err := RequireSeen(ctx, tx, viewer, project, issue); err != nil {
+		if err := requireSeen(ctx, tx, viewer, project, issue); err != nil {
 			return Run{}, err
 		}
 	}

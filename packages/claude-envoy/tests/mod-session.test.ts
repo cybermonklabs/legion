@@ -18,7 +18,7 @@ import {
 } from "../src/mod-session"
 import { writeSessionHandoff } from "../src/session-identity"
 import { settled } from "./channel-session-harness"
-import { comesWithinAMinute, heldClock, STARTED_SESSION, startMod } from "./started-mod"
+import { heldClock, STARTED_SESSION, startMod, untilItComes } from "./started-mod"
 
 const CARD = "Dispatch message from alice: the migration is approved."
 const BLOCKS = [{ text: CARD, type: "text" }]
@@ -483,7 +483,7 @@ test.each([
       saveAttempt: async () => undefined,
       attribute: async () => undefined,
     })
-    expect(await comesWithinAMinute(passes, next.connected)).toBe(true)
+    await untilItComes(passes, next.connected)
     const { end } = await delivered
     if (when === "after") void reads()
     await request("turn")

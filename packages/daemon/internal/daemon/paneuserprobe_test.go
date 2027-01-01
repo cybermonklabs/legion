@@ -386,7 +386,7 @@ web_identity_token_file = %[3]s
 		host     paneuser.Switch
 	}{
 		{name: "the sudo rule does not work", selfErr: errors.New("exit status 1: sudo: a password is required"),
-			says: []string{"could not run `legion worker-shim host` as that user", "sudo: a password is required", "docs/deployment.md"}},
+			says: []string{"could not run `legion worker-shim host` as that user", "sudo: a password is required", paneUserSudoRule}},
 		{name: "the self-test answered no line", host: sayingSwitch{},
 			says: []string{"the self-test of `legion worker-shim host` answered no line, want one", paneUserSudoRule}},
 		{name: "the self-test answered two lines", host: sayingSwitch{lines: []string{mustJSON(t, good), mustJSON(t, good)}},
@@ -398,7 +398,7 @@ web_identity_token_file = %[3]s
 			host: &probedHelper{selfTest: probeSwitch{self: good}, canRead: sayingSwitch{}},
 			says: []string{"`legion worker-shim host can-read` answered for 0 of the", paneUserSudoRule}},
 		{name: "the helper ran as root", self: func(a *paneuser.SelfTestAnswer) { a.UID = 0 },
-			says: []string{"ran as root (uid 0)", "docs/deployment.md"}},
+			says: []string{"ran as root (uid 0)", paneUserSudoRule}},
 		{name: "the helper ran as the daemon's own user", self: func(a *paneuser.SelfTestAnswer) { a.UID = os.Getuid() },
 			says: []string{"ran as this daemon's own user"}},
 		{name: "the helper ran as a third user", self: func(a *paneuser.SelfTestAnswer) { a.UID = account.UID + 7 },

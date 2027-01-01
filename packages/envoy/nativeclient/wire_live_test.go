@@ -281,7 +281,7 @@ func TestWireARoleWorksUnderTheSessionsOwnPermissions(t *testing.T) {
 	testwait.Eventually(t, "the heartbeat goes again after each period", func() bool {
 		return len(w.svc.sent(native.HeartbeatVerb, nativeclient.Role{})) >= 3
 	})
-	w.End(testwait.Context(t))
+	w.End(testwait.GiveUpContext(t))
 	ended := len(w.messages(nil))
 	wantTexts(t, w.rig, reviewer, "one")
 	wantHeard(t, w.rig, reviewer, nativeclient.WordHeld)
@@ -316,7 +316,7 @@ func TestWireARefusalAndAReleaseGoOutLikeTheOtherCalls(t *testing.T) {
 	testwait.Eventually(t, "the refusal ends the message", func() bool { return w.svc.unread(reviewer) == 0 })
 	w.Release(reviewer)
 	testwait.Eventually(t, "the release frees the role", func() bool { return w.svc.leaseOf(reviewer).free })
-	w.End(testwait.Context(t))
+	w.End(testwait.GiveUpContext(t))
 	w.judge(t, w.under[0])
 	verbs := wireVerbs(w.messages(nil))
 	for _, verb := range []string{native.RoleCallVerbRefuse, native.RoleCallVerbRelease} {
@@ -351,7 +351,7 @@ func TestWireEachSignInIsStatedAsItWasGiven(t *testing.T) {
 		w.svc.store(reviewer, texts[i])
 		testwait.Eventually(t, "a push reaches the session under its present rights", func() bool { return w.svc.unread(reviewer) == 0 })
 	}
-	w.End(testwait.Context(t))
+	w.End(testwait.GiveUpContext(t))
 	var order []string
 	for _, m := range w.messages(nil) {
 		if own := m.Subject[strings.LastIndex(m.Subject, ".")+1:]; len(order) == 0 || order[len(order)-1] != own {
@@ -417,7 +417,7 @@ func TestWireALostConnectionIsReplacedByAnother(t *testing.T) {
 	if !slices.Contains(liveNames(t, w.server.Server), w.name) {
 		t.Errorf("the server lists the connections %q, want one named %q", liveNames(t, w.server.Server), w.name)
 	}
-	w.End(testwait.Context(t))
+	w.End(testwait.GiveUpContext(t))
 	wantTexts(t, w.rig, reviewer, "one")
 	if verbs := wireVerbs(w.messages(nil)[broken:]); verbs[0] != native.HeartbeatVerb || verbs[1] != native.RoleCallVerbClaim {
 		t.Errorf("the new connection starts with %q, want the heartbeat and the claim", verbs[:2])
@@ -467,7 +467,7 @@ func TestWireTheServerClosesTheConnection(t *testing.T) {
 	}
 	w.svc.store(reviewer, "one")
 	testwait.Eventually(t, "the session goes on", func() bool { return w.svc.unread(reviewer) == 0 })
-	w.End(testwait.Context(t))
+	w.End(testwait.GiveUpContext(t))
 	wantTexts(t, w.rig, reviewer, "one")
 	if w.dials != 2 {
 		t.Errorf("the session dialled %d times, want twice", w.dials)

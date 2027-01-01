@@ -322,7 +322,7 @@ func (s *server) answerCheckCompletion(w http.ResponseWriter, r *http.Request, g
 		s.writeFailure(w, r, http.StatusBadRequest, "FAILED_TASKS_UNEXPECTED", "a production check reports no failed implementation inputs; nothing was recorded")
 		return
 	}
-	s.checkReport(w, r, grant, issue, check, newest, req)
+	s.checkReport(w, r, grant, check, newest, req)
 }
 
 func (s *server) answerUnboundCompletion(w http.ResponseWriter, r *http.Request, grant credential.Grant, worker supervise.Claim, req HandoffCompleteRequest) {
@@ -494,7 +494,7 @@ func heldTaskNotCurrent(issue string, current uint64, p phase.Phase, role claim.
 	return ""
 }
 
-func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, recorded *record.Issue, check, newestOpen *record.ProductionCheck, req HandoffCompleteRequest) {
+func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, check, newestOpen *record.ProductionCheck, req HandoffCompleteRequest) {
 	if check == nil || !check.Open() || !check.OpenedAt.Equal(*req.CheckOpenedAt) {
 		message := fmt.Sprintf("%s has no open production check opened at %s; this completion changed nothing",
 			grant.Issue, req.CheckOpenedAt.UTC().Format(time.RFC3339Nano))
@@ -524,22 +524,10 @@ func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant crede
 		s.writeFailure(w, r, http.StatusBadRequest, "CHECK_VERDICT_REQUIRED", "a production check report names a verdict of pass, pending or fail")
 		return
 	}
-	if req.Verdict == "pending" && req.WakeAt == nil && !check.Last {
-		s.writeFailure(w, r, http.StatusBadRequest, "CHECK_WAKE_REQUIRED", fmt.Sprintf(
-			"a pending report names wakeAt, when the next look of %s's production check is due; look %d stays open and nothing was recorded, so send this report again with a time",
-			grant.Issue, check.Looks))
-		return
-	}
-	if req.WakeAt != nil && (req.Verdict != "pending" || check.Last) {
-		why := fmt.Sprintf("and no look follows it: a %s report closes the check", req.Verdict)
-		if req.Verdict == "pending" {
-			why = fmt.Sprintf("and no look follows it: look %d is the check's last, after which it closes as not run", check.Looks)
-			if recorded != nil && record.VerificationParked(*recorded) {
-				why = fmt.Sprintf("for the check's last look, look %d, which names no wake: while the issue is parked the check stays open until the issue's resume starts that look again", check.Looks)
-			}
-		}
+	if req.WakeAt != nil {
 		s.writeFailure(w, r, http.StatusBadRequest, "CHECK_WAKE_UNEXPECTED", fmt.Sprintf(
-			"this report names wakeAt %s; send it again without a time, and nothing was recorded", why))
+			"this report names wakeAt and no look follows it: a %s report closes the check, since Legion starts no production look; send it again without a time, and nothing was recorded",
+			req.Verdict))
 		return
 	}
 	if req.Commit != "" || req.Report != "" {
@@ -557,7 +545,7 @@ func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant crede
 		return
 	}
 	var floor int64
-	if req.Verdict == "fail" || req.Verdict == "pending" && check.Last && recorded != nil && check.Reassesses(*recorded) {
+	if req.Verdict == "fail" {
 		read, ok := s.reportPrefix(w, r, check.Issue)
 		if !ok {
 			return
