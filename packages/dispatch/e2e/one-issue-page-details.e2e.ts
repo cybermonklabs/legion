@@ -2,7 +2,7 @@
 
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { createIssue, createProject } from "./api";
-import { marginShell, viewportAt } from "./issue-page";
+import { detailsControl, marginShell, viewportAt } from "./issue-page";
 import { historyHeading, historyPanel } from "./issue-page-m";
 import { expect, type Locator, type Page, test } from "./test";
 import { comment } from "./tree-arrivals";
@@ -64,6 +64,7 @@ for (const width of [390, 1440]) {
     }
     const middle = row(page, LINES / 2);
     await middle.evaluate((element) => element.scrollIntoView({ block: "center" }));
+    await detailsControl(page).evaluate((control) => control.focus({ preventScroll: true }));
     const before = await topOf(middle);
     expect(await openTab(page)).toBe("Conversation");
 
