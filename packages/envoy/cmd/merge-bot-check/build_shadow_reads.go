@@ -545,7 +545,7 @@ func readTrainPart(ctx context.Context, cmd commandRunner, at string, query []qu
 	wanted := map[string]bool{}
 	for _, label := range bepFailedLabels(&bep) {
 		logs := results[label]
-		if bep.Tests[label].Status != "FAILED" || len(logs) == 0 || slices.ContainsFunc(logs, func(l trainFailedLog) bool { return l.Member == "" }) {
+		if bep.Tests[label].Status != "FAILED" || recordless(label, bep.Tests[label]) != "" || len(logs) == 0 || slices.ContainsFunc(logs, func(l trainFailedLog) bool { return l.Member == "" }) {
 			continue
 		}
 		read[label] = logs

@@ -307,12 +307,13 @@ type bepTest struct {
 	Ran      bool                   `json:"ran"`
 	Cached   bool                   `json:"cached"`
 	Remote   bool                   `json:"remote"`
+	Aborted  bool                   `json:"aborted,omitempty"`
 	Attempts map[string]bepAttempts `json:"attempts,omitempty"`
 }
 
 type bepAttempts struct {
-	Runs      int `json:"runs"`
-	Positions int `json:"positions"`
+	Runs      *int `json:"runs"`
+	Positions int  `json:"positions"`
 }
 
 type queryTarget struct {
@@ -1222,17 +1223,22 @@ type bepEvent struct {
 			Run, Shard, Attempt int
 			Configuration       struct{ ID string } `json:"configuration"`
 		} `json:"testResult"`
-		Completed  *struct{ Label, Aspect string } `json:"targetCompleted"`
-		Configured *struct{ Label string }         `json:"targetConfigured"`
+		Completed *struct {
+			Label, Aspect string
+			Configuration struct{ ID string } `json:"configuration"`
+		} `json:"targetCompleted"`
+		Configured *struct{ Label string } `json:"targetConfigured"`
 	} `json:"id"`
 	Summary *struct {
 		OverallStatus string `json:"overallStatus"`
 		TotalRunCount int    `json:"totalRunCount"`
 	} `json:"testSummary"`
 	Result *struct {
-		CachedLocally bool `json:"cachedLocally"`
+		Status        string `json:"status"`
+		CachedLocally bool   `json:"cachedLocally"`
 		ExecutionInfo struct {
 			CachedRemotely bool `json:"cachedRemotely"`
+			ExitCode       int  `json:"exitCode"`
 		} `json:"executionInfo"`
 	} `json:"testResult"`
 	Completed *struct {
@@ -1301,10 +1307,31 @@ func (bep *bepRead) commandLine(line *runner.BazelCommandLine) error {
 
 type bepPosition struct{ run, shard, attempt int }
 
+type bepLabelEvents struct {
+	summaries map[string][]string
+	runs      map[string]int
+	attempts  map[string]map[bepPosition]bepAttemptEvent
+	built     map[string]bool
+	aborted   bool
+}
+
+type bepAttemptEvent struct {
+	status string
+	exit   int
+}
+
+var bepFailedStatuses = []string{"TIMEOUT", "REMOTE_FAILURE", "FLAKY", "FAILED"}
+
 func readBEP(r io.Reader) (bepRead, error) {
 	bep := bepRead{Options: map[string]string{}, Built: []string{}, Failed: map[string]string{}, Tests: map[string]bepTest{}}
 	built := map[string]bool{}
-	positions := map[string]map[string]map[bepPosition]bool{}
+	events := map[string]*bepLabelEvents{}
+	of := func(label string) *bepLabelEvents {
+		if events[label] == nil {
+			events[label] = &bepLabelEvents{summaries: map[string][]string{}, runs: map[string]int{}, attempts: map[string]map[bepPosition]bepAttemptEvent{}, built: map[string]bool{}}
+		}
+		return events[label]
+	}
 	run, err := runner.ScanBazelBEP[bepEvent](r, func(e *bepEvent) error {
 		if e.BuildMetadata != nil {
 			bep.Commit = e.BuildMetadata.Metadata["COMMIT_SHA"]
@@ -1324,28 +1351,29 @@ func readBEP(r io.Reader) (bepRead, error) {
 			if test.Status == "" || test.Status == "PASSED" {
 				test.Status = e.Summary.OverallStatus
 			}
-			if test.Attempts == nil {
-				test.Attempts = map[string]bepAttempts{}
+			l, config := of(label), e.ID.Summary.Configuration.ID
+			if _, seen := l.summaries[config]; !seen {
+				l.runs[config] = e.Summary.TotalRunCount
 			}
-			if _, seen := test.Attempts[e.ID.Summary.Configuration.ID]; !seen {
-				test.Attempts[e.ID.Summary.Configuration.ID] = bepAttempts{Runs: e.Summary.TotalRunCount}
-			}
+			l.summaries[config] = append(l.summaries[config], e.Summary.OverallStatus)
 			bep.Tests[label] = test
 		case e.ID.Result != nil && e.Result != nil:
 			remote := e.Result.ExecutionInfo.CachedRemotely
 			cached := remote || e.Result.CachedLocally
 			test.Cached, test.Ran, test.Remote = test.Cached || cached, test.Ran || !cached, test.Remote || remote
-			id := e.ID.Result
-			if positions[label] == nil {
-				positions[label] = map[string]map[bepPosition]bool{}
+			id, l := e.ID.Result, of(label)
+			if l.attempts[id.Configuration.ID] == nil {
+				l.attempts[id.Configuration.ID] = map[bepPosition]bepAttemptEvent{}
 			}
-			if positions[label][id.Configuration.ID] == nil {
-				positions[label][id.Configuration.ID] = map[bepPosition]bool{}
+			at := bepPosition{id.Run, id.Shard, id.Attempt}
+			if _, repeated := l.attempts[id.Configuration.ID][at]; repeated || min(id.Run, id.Shard, id.Attempt) < 1 {
+				l.aborted = true
 			}
-			positions[label][id.Configuration.ID][bepPosition{id.Run, id.Shard, id.Attempt}] = true
+			l.attempts[id.Configuration.ID][at] = bepAttemptEvent{status: e.Result.Status, exit: e.Result.ExecutionInfo.ExitCode}
 			bep.Tests[label] = test
 		case e.ID.Completed != nil && e.Completed != nil && e.Completed.Success:
 			built[label] = true
+			of(label).built[e.ID.Completed.Configuration.ID] = true
 		case e.ID.Completed != nil && e.Completed != nil:
 			failure := "not built"
 			if detail := e.Completed.FailureDetail; detail != nil && detail.Message != "" {
@@ -1359,16 +1387,49 @@ func readBEP(r io.Reader) (bepRead, error) {
 		return bep, err
 	}
 	bep.Complete, bep.Command, bep.Built = run.Complete, run.Command, append([]string{}, slices.Sorted(maps.Keys(built))...)
-	for label, configs := range positions {
-		for config, held := range configs {
-			if a, summarized := bep.Tests[label].Attempts[config]; summarized {
-				a.Positions = len(held)
-				bep.Tests[label].Attempts[config] = a
-			}
-		}
+	for label, test := range bep.Tests {
+		bep.Tests[label] = events[label].judge(test)
 	}
 	if run.Complete {
 		bep.Exit = &run.ExitCode
 	}
 	return bep, nil
+}
+
+func (l *bepLabelEvents) judge(test bepTest) bepTest {
+	configs := maps.Clone(l.built)
+	for config := range l.summaries {
+		configs[config] = true
+	}
+	for config := range l.attempts {
+		configs[config] = true
+	}
+	test.Attempts, test.Aborted = map[string]bepAttempts{}, l.aborted
+	for config := range configs {
+		a := bepAttempts{Positions: len(l.attempts[config])}
+		if runs, summarized := l.runs[config]; summarized {
+			a.Runs = &runs
+		}
+		test.Attempts[config] = a
+	}
+	statuses := map[string]bool{}
+	for config, summaries := range l.summaries {
+		for _, status := range summaries {
+			statuses[status] = true
+			if status == "PASSED" && slices.ContainsFunc(slices.Collect(maps.Values(l.attempts[config])), func(a bepAttemptEvent) bool { return a.status != "PASSED" || a.exit != 0 }) {
+				statuses["FLAKY"] = true
+			}
+		}
+	}
+	for _, held := range l.attempts {
+		for _, a := range held {
+			if slices.Contains(bepFailedStatuses, a.status) {
+				statuses[a.status] = true
+			}
+		}
+	}
+	if i := slices.IndexFunc(bepFailedStatuses, func(status string) bool { return statuses[status] }); i >= 0 {
+		test.Status = bepFailedStatuses[i]
+	}
+	return test
 }
