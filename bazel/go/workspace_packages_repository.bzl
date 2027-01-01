@@ -30,23 +30,33 @@ def _deleted_packages(ctx):
                 deleted[name] = True
     return deleted
 
-def _tracked_files(ctx, what, pathspecs):
+def _tracked_files(ctx):
     git_entry = ctx.workspace_root.get_child(".git")
     ctx.watch(git_entry)
     if not git_entry.exists:
         return ""
     git = ctx.which("git")
     if not git:
-        fail("git is required to enumerate the workspace's tracked %s" % what)
+        fail("git is required to enumerate the workspace's tracked files")
     root = str(ctx.workspace_root)
     index = ctx.execute([git, "rev-parse", "--path-format=absolute", "--git-path", "index"], working_directory = root)
     if index.return_code:
         fail("could not find the workspace's Git index: %s" % index.stderr)
     ctx.watch(ctx.path(index.stdout.strip()))
-    listed = ctx.execute([git, "ls-files", "-z", "--deduplicate", "--"] + pathspecs, working_directory = root)
+    listed = ctx.execute([git, "ls-files", "-z", "--deduplicate"], working_directory = root)
     if listed.return_code or not listed.stdout:
-        fail("could not enumerate the workspace's tracked %s: %s" % (what, listed.stderr))
+        fail("could not enumerate the workspace's tracked files: %s" % listed.stderr)
     return listed.stdout
+
+# _tracked_go_mod_files keeps the go.mod files of the NUL-terminated list of tracked paths, in its
+# order: the paths that git's pathspecs go.mod and */go.mod name, since git's * matches /.
+def _tracked_go_mod_files(tracked):
+    if not tracked:
+        return ""
+    go_mod = [path + "\0" for path in tracked.split("\0") if path == "go.mod" or path.endswith("/go.mod")]
+    if not go_mod:
+        fail("could not enumerate the workspace's tracked go.mod files: no tracked path is go.mod or ends in /go.mod")
+    return "".join(go_mod)
 
 def _workspace_packages_repository_impl(ctx):
     ignored, ignored_basenames = _ignored_directories(ctx)
@@ -104,8 +114,9 @@ def _workspace_packages_repository_impl(ctx):
     if level or "" not in packages:
         fail("could not enumerate the main repository's Bazel packages")
     ctx.file("BUILD.bazel", 'exports_files(["tracked-files", "tracked-go-mod-files"])')
-    ctx.file("tracked-files", _tracked_files(ctx, "files", []), executable = False)
-    ctx.file("tracked-go-mod-files", _tracked_files(ctx, "go.mod files", ["go.mod", "*/go.mod"]), executable = False)
+    tracked = _tracked_files(ctx)
+    ctx.file("tracked-files", tracked, executable = False)
+    ctx.file("tracked-go-mod-files", _tracked_go_mod_files(tracked), executable = False)
     ctx.file("packages.bzl", "PACKAGES = " + repr(sorted(packages.items())) + "\n")
     ctx.file("gazelle_paths.bzl", "GAZELLE_PATHS = " + repr(sorted(gazelle_paths)) + "\n")
 
