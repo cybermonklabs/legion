@@ -219,6 +219,12 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 	return note
 }
 
+// looking says whether the runner still looks into the conversation for a note that went with the turn, to
+// learn whether the next prompt says it again (before gives no note that it looks for). The runner holds r.mu.
+func (r *runner) looking(t *turn) bool {
+	return t != nil && slices.ContainsFunc(t.notes, func(it *item) bool { return it.sought && slices.Contains(r.items, it) })
+}
+
 func (r *runner) insert(ctx context.Context) {
 	for {
 		r.mu.Lock()

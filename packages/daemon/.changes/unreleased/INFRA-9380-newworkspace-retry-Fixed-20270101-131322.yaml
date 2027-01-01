@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A new try of a turn that failed says again what went with its prompt and did not reach the conversation, such as that the workspace is new. Before, the new try could start while the runner still looked whether the conversation had that note, and then it left the note out: the wait before a new try is random, so this happened about one time in three. The new try now waits for that look, for at most 2 seconds.
+time: 2027-01-01T13:13:22Z
+custom:
+    Issue: INFRA-9380

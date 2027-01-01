@@ -126,10 +126,17 @@ func (r *runner) tryAgain(ctx context.Context) {
 		changed := r.changed
 		retry, last := r.pending()
 		failed := r.failed
+		looking := r.looking(failed)
 		r.mu.Unlock()
 		if !retry.Due.IsZero() {
 			wait, held := time.Until(retry.Due), false
-			if wait <= 0 {
+			if wait <= 0 && looking && -wait < slowestLook {
+				// The runner still looks whether the conversation has a note that went with the failed turn, such
+				// as that the workspace is new; the new try says it again only when that look found it absent.
+				// The look ends within slowestLook, and tells it with a change, so the new try waits for it, but no
+				// longer than that, so that a conversation that cannot be read does not stop the new try.
+				wait += slowestLook
+			} else if wait <= 0 {
 				message, blocks := r.another(last, failed)
 				r.mu.Lock()
 				var err error
