@@ -62,6 +62,10 @@ func replaceParameters(sql string, args int, literal func(number int) string) (s
 		digits, isParameter := strings.CutPrefix(sql[token.Start:token.End], "$")
 		number, err := strconv.Atoi(digits)
 		if !isParameter || token.Kind != pgmigrate.TokenOther || err != nil {
+			if quoted := sql[token.Start:token.End]; quoted == "'$1'" {
+				text.WriteString(sql[written:token.Start] + "'" + literal(1) + "'")
+				written = token.End
+			}
 			continue
 		}
 		if number < 1 || number > args {
