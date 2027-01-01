@@ -129,6 +129,35 @@ func TestADaemonsHandOverOfAMessageThatIsKeptAlreadyIsAnsweredWithThatCopy(t *te
 		})
 	}
 
+	for name, row := range map[string]struct {
+		age    time.Duration
+		status int
+	}{
+		"a copy in a gap that is half an hour old":  {age: 30 * time.Minute, status: http.StatusAccepted},
+		"a copy in a gap whose hour has just ended": {age: 61 * time.Minute, status: http.StatusNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := setUp(t, privateRigOptions{})
+			item := daemonsTask()
+			item.SourceSession = passDaemonSession
+			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+			kept, err := rig.harness.client.PublishStoredAckKeptFor(testwait.Context(t), bus.KeptRoleSubject(passRole), item,
+				bus.KeptMsgID(bus.MsgIDKey(item).String(), passRole), bus.Keep{Since: time.Now().Add(-row.age)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			later := keepUnended(t, rig.harness.client, passRole)
+			writeCursor(t, rig.harness.client, passRole, bus.KeptRoleCursor{Kept: later, Gaps: []bus.KeptGap{{From: kept.Sequence, Through: kept.Sequence}}}, 0)
+			finishKeptWalk(t, *rig.deps.delivery)
+			item.SourceSession = ""
+			again := handOver(t, rig, item).require(t, "the task, handed over", row.status)
+			if row.status == http.StatusAccepted {
+				again.requireOwnRepeat(t, "the task, handed over", item.EventID)
+			}
+		})
+	}
+
 	for name, inGap := range map[string]bool{
 		"a copy in a block that NATS cannot read": false,
 		"a copy in a gap that NATS cannot read":   true,
