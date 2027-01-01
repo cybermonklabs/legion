@@ -1561,6 +1561,10 @@ export function createClaudeRecordDelivery(
 
       const admitted = Promise.withResolvers<void>()
       const run = admitting.then(async (): Promise<RecordedOutcome> => {
+        if ((await lifetime.isWanted?.()) === false) {
+          check()
+          return { kind: "passed-over", shown: false, reason: "this session does not follow it" }
+        }
         if (waits) {
           admitted.resolve()
           runtime.endWaitOfLost(identity)
