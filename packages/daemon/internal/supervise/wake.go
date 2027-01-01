@@ -232,13 +232,20 @@ func PacedLaunch(deps *Deps, c *Claim) bool {
 	return gatePaces(deps, controller)
 }
 
+// waitOnMachine parks a launch in the claim's machine until its wake's turn (or the pause's end). A claim with no
+// process is written launching first: the wake timer of a queued claim runs only a task process start that the task
+// roster's pass makes (taskStartTurn). So is a claim queued over its ended process, as the death of a task worker's
+// process leaves it (taskProcessDied) before the machine makes a start that the roster's pass handed back
+// (AnswerTaskStart); left queued, its launch never ran. A claim in another state over an ended process keeps its
+// state: the wake timer runs its launch (wakeNow).
 func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 	m.wake = waiting
 	if m.claim.Locator != nil {
 		for _, kind := range []TimerKind{TimerBoot, TimerRegistration, TimerProbe, TimerTurn} {
 			m.disarm(kind)
 		}
-	} else {
+	}
+	if m.claim.Locator == nil || m.claim.State == StateQueued && !m.claim.ProcessEndedAt().IsZero() {
 		m.claim.State = StateLaunching
 	}
 	return m.persist(ctx)
@@ -263,8 +270,8 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 }
 
 // taskStartTurn runs the turn of a task process start the pacing held (paceTaskStart). Only that wake waits
-// with its claim queued: every other paced wake of a claim with no process is written launching before it
-// waits, so a turn that finds no task start wake has nothing to run.
+// with its claim queued: every other paced wake of a claim with no process, or queued over its ended process, is
+// written launching before it waits (waitOnMachine), so a turn that finds no task start wake has nothing to run.
 func taskStartTurn(m *Machine, ctx context.Context, ev Event) error {
 	if w := m.wake; w == nil || !w.taskStart {
 		return nil
