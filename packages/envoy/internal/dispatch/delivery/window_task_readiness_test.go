@@ -484,6 +484,82 @@ func TestABasePushMarksEveryOpenPullRequestOnThatBase(t *testing.T) {
 	check(true, []string{"UNKNOWN", "UNKNOWN", "YES"})
 }
 
+// A ruleset change can change what each pull request of the repository needs, on any branch the
+// ruleset targets, and its delivery carries no rules. So the wake drops the rules each pull
+// request's GitHub facts were read under: a workflow task's readiness of each turns UNKNOWN until a
+// readiness read under the rules GitHub applies now, and each task owes a new readiness answer.
+//
+// Fails where the wake leaves the facts' rules, so a task reads YES under rules that may require
+// more, or where it owes no task a new answer.
+func TestARulesetWakeMarksEveryTaskPullRequestOfItsRepositoryUnknown(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pulls := []taskReadinessPushPull{
+		{number: 7, task: "main", digit: "a", baseRef: "main", baseTip: "base"},
+		{number: 8, task: "release", digit: "b", baseRef: "release/1.0", baseTip: "release-tip"},
+	}
+	r := seedTaskReadinessPushPulls(t, pulls)
+	for _, entry := range pulls {
+		if got := readTaskReadinessPushPull(t, r, entry.number).GitHubReadiness.State; got != "YES" {
+			t.Fatalf("before the ruleset change, pull #%d readiness = %s, want YES", entry.number, got)
+		}
+	}
+	if _, err := r.pool.Exec(ctx, `update workflow_task_github_readiness_owed set pending = false
+		where repository = $1`, taskReadinessPushRepo); err != nil {
+		t.Fatal(err)
+	}
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(),
+		windowRepos: []string{taskReadinessPushRepo}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	wake := readinessDelivery(t, "repository_ruleset", map[string]any{"action": "edited",
+		"repository_ruleset": map[string]any{"id": 71, "target": "branch"},
+		"repository":         map[string]any{"full_name": taskReadinessPushRepo, "name": "widgets", "owner": map[string]any{"login": "acme"}}})
+	if _, err := in.route(ctx, nil, wake); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range pulls {
+		if got := readTaskReadinessPushPull(t, r, entry.number).GitHubReadiness.State; got != "UNKNOWN" {
+			t.Errorf("after the ruleset change, pull #%d readiness = %s, want UNKNOWN", entry.number, got)
+		}
+	}
+	var owed int
+	if err := r.pool.QueryRow(ctx, `select count(*) from workflow_task_github_readiness_owed
+		where repository = $1 and pending`, taskReadinessPushRepo).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	if owed != len(pulls) {
+		t.Errorf("after the ruleset change %d task readiness answers are owed, want %d", owed, len(pulls))
+	}
+}
+
+// A ruleset change can change GitHub's review decision too: the rule that required a review may be
+// gone. So the wake drops the review decision with the rules, and a task whose pull request GitHub
+// held for a review reads UNKNOWN, not NO, until a readiness read under the rules GitHub applies
+// now.
+//
+// Fails where the wake keeps a review decision of REVIEW_REQUIRED or CHANGES_REQUESTED, so the task
+// reads NO under rules that may no longer require the review.
+func TestARulesetWakeTurnsATaskHeldForAReviewUnknown(t *testing.T) {
+	t.Parallel()
+	for _, decision := range []string{"REVIEW_REQUIRED", "CHANGES_REQUESTED"} {
+		t.Run(decision, func(t *testing.T) {
+			t.Parallel()
+			r := seedTaskReadinessPushPulls(t, []taskReadinessPushPull{{number: 7, task: "main", digit: "a", baseRef: "main", baseTip: "base"}})
+			if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts
+				set github_readiness = jsonb_set(github_readiness, '{review}', to_jsonb($2::text))
+				where repo = $1 and number = 7`, taskReadinessPushRepo, decision); err != nil {
+				t.Fatal(err)
+			}
+			if got := readTaskReadinessPushPull(t, r, 7).GitHubReadiness.State; got != "NO" {
+				t.Fatalf("setup: with GitHub's review decision %s the task's readiness = %s, want NO", decision, got)
+			}
+			deliverRulesetWake(t, r)
+			if got := readTaskReadinessPushPull(t, r, 7).GitHubReadiness.State; got != "UNKNOWN" {
+				t.Fatalf("after the ruleset change the task held for a review (%s) reads %s, want UNKNOWN", decision, got)
+			}
+		})
+	}
+}
+
 const taskReadinessPushRepo, taskReadinessPushIssue = "acme/widgets", "LINK-1"
 
 type taskReadinessPushPull struct {
@@ -820,7 +896,7 @@ func TestAnApprovalBeforeAMergeOfMainKeepsANativeTaskReady(t *testing.T) {
 			p["repository"] = map[string]any{"fullDatabaseId": testRepositoryID(taskReadinessPushRepo)}
 			p["reviewRequests"] = map[string]any{"totalCount": 0}
 			p["potentialMergeCommit"].(map[string]any)["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}
-			p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{row.review}
+			p["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{row.review}}
 			fake.mu.Lock()
 			fake.pulls = []map[string]any{p}
 			fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request", "parameters": map[string]any{
@@ -853,9 +929,9 @@ func TestAPassReadsClassicProtectionOncePerRepositoryAndBase(t *testing.T) {
 				p := readinessTestPull("MERGEABLE", "base")
 				p["number"], p["headRefOid"], p["headRefName"] = number, head, fmt.Sprintf("branch-%d", number)
 				p["potentialMergeCommit"].(map[string]any)["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}
-				p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{map[string]any{"id": fmt.Sprintf("review-%d", number),
+				p["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{map[string]any{"id": fmt.Sprintf("review-%d", number),
 					"databaseId": number, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z", "author": map[string]any{"login": "alice"},
-					"commit": map[string]any{"oid": fmt.Sprintf("approved-%d", number)}}}
+					"commit": map[string]any{"oid": fmt.Sprintf("approved-%d", number)}}}}
 				pulls = append(pulls, p)
 			}
 			fake.mu.Lock()

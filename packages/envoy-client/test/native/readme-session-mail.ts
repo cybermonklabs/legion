@@ -49,11 +49,12 @@ export function openMail(
 function read(item: RoleGiven | SessionGiven): { readonly id: string; readonly text: string } {
   switch (item.kind) {
     case "message": {
-      const { message_id: id } = item.mail;
-      return {
-        id: item.givenAgain ? `${id} ${item.givenAt}` : id,
-        text: item.envelope.payload_summary,
-      };
+      const { ciWithoutText: ci, envelope, givenAgain, givenAt, mail } = item;
+      const text =
+        ci === undefined
+          ? envelope.payload_summary
+          : `CI event ${ci.kind} ${ci.action} in ${ci.repository} at ${ci.commit}, without its text: ${ci.reason}`;
+      return { id: givenAgain ? `${mail.message_id} ${givenAt}` : mail.message_id, text };
     }
     case "copy":
       return { id: item.mail.copy, text: item.envelope.payload_summary };
