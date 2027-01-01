@@ -8,7 +8,6 @@ import { useRefusal } from "./useRefusal";
 export type OpeningKey = "ArrowUp" | "Enter";
 
 export default function AccountActions({
-  container,
   identity,
   login,
   onClose,
@@ -18,7 +17,6 @@ export default function AccountActions({
   replay,
   trigger,
 }: {
-  container: RefObject<HTMLElement | null> | undefined;
   identity: string;
   login: string;
   onClose: () => void;
@@ -47,7 +45,7 @@ export default function AccountActions({
         <Icon name="chevron-down" />
         Dispatch
       </MenuTrigger>
-      <MenuPopup align="start" aria-label="Account" container={container}>
+      <MenuPopup align="start" aria-label="Account">
         <MenuItem render={<Link to={buildPersonPath(login)} />} onClick={onClose}>
           {login}
         </MenuItem>

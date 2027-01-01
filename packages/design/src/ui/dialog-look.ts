@@ -1,7 +1,8 @@
 import { MODAL_LAYER } from "./layers";
 
-export type DialogWidth = "xs" | "sm" | "md" | "lg" | "2xl";
+export type DialogWidth = "2xs" | "xs" | "sm" | "md" | "lg" | "2xl";
 const WIDTHS: Record<DialogWidth, string> = {
+  "2xs": "max-w-60",
   xs: "max-w-xs",
   sm: "max-w-sm",
   md: "max-w-md",
@@ -9,6 +10,7 @@ const WIDTHS: Record<DialogWidth, string> = {
   "2xl": "max-w-2xl",
 };
 const SIDE_WIDTHS: Record<DialogWidth, string> = {
+  "2xs": "max-w-[min(var(--spacing)*60,100%_-_var(--spacing)*8)]",
   xs: "max-w-[min(var(--spacing)*80,100%_-_var(--spacing)*8)]",
   sm: "md:max-w-sm",
   md: "md:max-w-md",
@@ -16,6 +18,7 @@ const SIDE_WIDTHS: Record<DialogWidth, string> = {
   "2xl": "md:max-w-2xl",
 };
 const WIDE_WIDTHS: Record<DialogWidth, string> = {
+  "2xs": "xl:max-w-60",
   xs: "xl:max-w-xs",
   sm: "xl:max-w-sm",
   md: "xl:max-w-md",

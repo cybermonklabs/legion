@@ -231,15 +231,6 @@ function navigationCases() {
       await trigger.focus();
       await page.keyboard.press(key);
       await expect(menu.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
-      if ((page.viewportSize()?.width ?? 0) < 1280) {
-        const drawer = page.getByRole("dialog", { name: "Navigation" });
-        await expect
-          .soft(
-            drawer.getByRole("menu", { name: "Account", exact: true }),
-            "menu inside the drawer"
-          )
-          .toBeVisible();
-      }
       await expect(
         menu.getByRole("menuitem", { name: landing, exact: true }),
         `${opening} opening, by ${key}`

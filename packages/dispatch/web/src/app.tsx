@@ -100,6 +100,7 @@ import { PageReadTogether, usePageReadsPending } from "./features/refs/reference
 import { StandaloneParagraphClassifier } from "./features/refs/standalone-paragraphs";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
+import { AppDialog } from "./features/shell/AppDialog";
 import { loadDialogParts } from "./features/shell/dialog-parts-store";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { KeymapProvider } from "./features/shell/KeymapProvider";
@@ -130,7 +131,6 @@ import {
   INBOX_TIGHT_HEAD_QUERY,
   MD_VIEWPORT_QUERY,
   useCloseOnNavigation,
-  useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
 import { AccountMenu } from "./features/sidebar/AccountMenu";
@@ -157,7 +157,6 @@ import { routeAt } from "./route-loaders";
 import { ROUTE_COMPONENTS } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
-  backdrop50,
   badgeBlocking,
   borderDefault,
   borderStrong,
@@ -726,17 +725,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const statusCornerRef = useRef<HTMLDivElement>(null);
   useFootInset(statusCornerRef, true, "status");
   useFloatEdges(statusCornerRef);
-  const drawer = useDialog<HTMLElement>({
-    initialFocusRef: closeButtonRef,
-    onClose: () => setNavigationOpen(false),
-    open: navigationOpen && (isCompactViewport || issueFrame),
-    restoreFocusTo: () => {
-      const opener = openedByMenu.current;
-      openedByMenu.current = null;
-      if (opener === null || opener.isConnected) return undefined;
-      return menuButton.current ?? pageMenuButton.current ?? undefined;
-    },
-  });
+  const menuThatOpened = () => {
+    const opener = openedByMenu.current;
+    openedByMenu.current = null;
+    if (opener === null || opener.isConnected) return undefined;
+    return menuButton.current ?? pageMenuButton.current ?? undefined;
+  };
   const shellNavigation = useMemo<ShellNavigation | undefined>(
     () =>
       (issueFrame && !railFits) || inboxOnPhone
@@ -1050,38 +1044,31 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           </PaletteScope>
         ) : null}
         {(isCompactViewport || issueFrame) && navigationOpen ? (
-          <>
-            {}
-            <div
-              aria-hidden="true"
-              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              className={`fixed inset-0 z-50 ${backdrop50}`}
-              onClick={() => setNavigationOpen(false)}
-            />
-            {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-            {/* biome-ignore lint/a11y/useKeyWithClickEvents: observes activation of links by pointer or keyboard */}
-            <aside
-              aria-label="Navigation"
-              aria-modal="true"
-              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              className={`fixed inset-y-0 left-0 z-50 flex ${NAV_WIDTH} max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b ${NAV_INSET} shadow-2xl ${railBorder} ${railBg} ${railText}`}
-              onClick={(event) => {
-                if (!event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
-                const link = event.target instanceof Element && event.target.closest("a[href]");
-                if (
-                  link instanceof HTMLAnchorElement &&
-                  link.href === window.location.href &&
-                  createPath(location) !== createPath(window.location)
-                ) {
-                  drawerDeparture.current = pageMenuButton.current;
-                }
-              }}
-              ref={drawer.containerRef}
-              role="dialog"
-            >
-              {navigation}
-            </aside>
-          </>
+          <AppDialog
+            backdrop={50}
+            className={`flex flex-col ${NAV_INSET} ${railBorder} ${railBg} ${railText}`}
+            initialFocusRef={closeButtonRef}
+            label="Navigation"
+            onClick={(event) => {
+              if (!event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
+              const link = event.target instanceof Element && event.target.closest("a[href]");
+              if (
+                link instanceof HTMLAnchorElement &&
+                link.href === window.location.href &&
+                createPath(location) !== createPath(window.location)
+              ) {
+                drawerDeparture.current = pageMenuButton.current;
+              }
+            }}
+            onClose={() => setNavigationOpen(false)}
+            padded={false}
+            placement="left"
+            restoreFocusTo={menuThatOpened}
+            surface={false}
+            width="2xs"
+          >
+            {navigation}
+          </AppDialog>
         ) : null}
         {iconRailShown ? (
           <ShellIconRail

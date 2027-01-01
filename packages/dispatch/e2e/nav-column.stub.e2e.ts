@@ -3,13 +3,13 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import * as api from "./api";
 import { LARGE_FONT, setDefaultFont } from "./default-font";
 import { seedNavColumn, visitNavigation } from "./nav-seed";
+import { NAVIGATION, NAVIGATION_DRAWER } from "./page-column";
 import { stubbed } from "./stub/stub-test";
 import { navigationShortcuts } from "./tooltip-expected/nav";
 
 const test = stubbed(() => seedNavColumn(api));
 
 const HEADER = "header:has([aria-label^='Peek at the inbox'])";
-const DRAWER = 'aside[role="dialog"][aria-label="Navigation"]';
 
 function outOfPlace(page: Page, bar: string): Promise<string[]> {
   return page.locator(bar).evaluate((area) => {
@@ -149,7 +149,7 @@ for (const width of [1440, 1024, 390]) {
     await visitNavigation(page, "/", width);
     const nav = page.getByRole("navigation", { name: "Navigation" });
     await expect(nav).toBeVisible();
-    const quick = page.locator('aside[aria-label="Navigation"] button[aria-keyshortcuts]');
+    const quick = page.locator(NAVIGATION).locator("button[aria-keyshortcuts]");
     await expect(quick).toHaveCount(2);
     await expect(quick.locator("kbd")).toHaveCount(0);
     const inbox = nav.getByRole("link", { name: /^Inbox/ });
@@ -206,8 +206,9 @@ for (const width of [1440, 1024, 390]) {
     ).toHaveCSS("fill", /^(?!none)/);
     for (const theme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: theme });
-      await inbox.evaluate((node) =>
-        node.closest("aside")?.scrollTo({ top: 0, behavior: "instant" })
+      await inbox.evaluate(
+        (node, column) => node.closest(column)?.scrollTo({ top: 0, behavior: "instant" }),
+        NAVIGATION
       );
       await expect
         .poll(() => columnColours(nav), { message: `the column's colours in ${theme}` })
@@ -224,7 +225,7 @@ for (const width of [1440, 1024, 390]) {
         });
       }
     }
-    const column = page.locator('aside[aria-label="Navigation"]');
+    const column = page.locator(NAVIGATION);
     const unpin = "Unpin Planner from the sidebar";
     for (const { key, label, name, trigger } of [
       {
@@ -311,7 +312,9 @@ for (const width of [1440, 1024, 390]) {
       await page.setViewportSize({ height: 844, width: narrow });
       await setDefaultFont(page, font);
       const at = `${narrow} px with a ${font} px font`;
-      await expect.poll(() => outOfPlace(page, DRAWER), `the drawer at ${at}`).toEqual([]);
+      await expect
+        .poll(() => outOfPlace(page, NAVIGATION_DRAWER), `the drawer at ${at}`)
+        .toEqual([]);
       await expect.poll(() => outOfPlace(page, HEADER), `the header bar at ${at}`).toEqual([]);
     }
   });
