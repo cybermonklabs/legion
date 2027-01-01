@@ -64,8 +64,8 @@ const ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` = h.
 	and h.state = 'merged' and h.merge_commit_sha <> '' and not ` + PullRequestMergedThrough
 
 // PullRequestRepositoryProof describes whether the observation at h belongs
-// to its own repository. An empty verified repository records a signed deletion.
-// Null proof means none of the current observations proves it.
+// to its own repository. A false value records a negative observation, and
+// null means there is no current repository observation.
 const PullRequestRepositoryProof = `case
 	when (h.number, h.pull_repository_id, h.pull_request_id, h.head_sha, h.event_at) in (
 		select deleted.number, deleted.pull_repository_id, deleted.pull_request_id, deleted.head_sha, deleted.event_at
@@ -77,6 +77,7 @@ const PullRequestRepositoryProof = `case
 		  and deleted.verified_repository_head_sha = deleted.head_sha
 		  and deleted.verified_repository_event_at = deleted.event_at)
 		then false
+	when f.cross_repository is true then false
 	when h.verified_head_repository is not null
 	     and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
 	     and h.verified_repository_pull_repository_id > 0 and h.verified_repository_pull_request_id > 0

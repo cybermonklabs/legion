@@ -1351,7 +1351,7 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 		}
 		if key == selected {
 			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				_, err := record.NewStore().MarkProcessed(ctx, tx, codexAdmissionSource(cfg.Project), key)
+				_, err := record.NewStore().MarkProcessed(ctx, tx, CodexAdmissionSource(cfg.Project), key)
 				return err
 			}); err != nil {
 				t.Fatalf("record the selected issue's first admission: %v", err)

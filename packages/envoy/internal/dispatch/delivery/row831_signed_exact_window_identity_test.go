@@ -111,6 +111,21 @@ func TestSignedProjectedPositiveStoresExactWindowRepositoryProof(t *testing.T) {
 	if after, err := workflowstore.ReadTaskPullHead(ctx, r.pool, repo, number); err != nil || after.InRepository == nil || !*after.InRepository {
 		t.Fatalf("the projected positive did not prove the checked head repository: head=%+v err=%v", after, err)
 	}
+	if _, err := r.pool.Exec(ctx, `update pull_request_heads set verified_head_repository = repo,
+		verified_repository_head_sha = head_sha, verified_repository_event_at = event_at,
+		verified_repository_pull_repository_id = pull_repository_id, verified_repository_pull_request_id = pull_request_id
+		where repo = $1 and number = $2`, repo, number); err != nil {
+		t.Fatal(err)
+	}
+
+	deletion := row831SignedExactWindowEvent(t, repoID, pullID, head, providerAt, true)
+	payload, fields = row831DecodeExactWindowPayload(t, deletion)
+	if err := intake.applyWindow(withReceivedAt(ctx, envelopeReceivedAt(&item).Add(time.Second)), &deletion, payload, fields); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := workflowstore.ReadTaskPullHead(ctx, r.pool, repo, number); err != nil || after.InRepository == nil || *after.InRepository {
+		t.Fatalf("signed window deletion must disprove own-repository custody: %+v, %v", after, err)
+	}
 }
 
 func TestProjectedWindowRejectsMismatchedFlatSubject(t *testing.T) {

@@ -161,8 +161,8 @@ func TestABodyBearingWindowEventOrdersTheExactRepositoryObservation(t *testing.T
 				current.RepositoryID != repoID || current.PullRequestID != pullID {
 				t.Fatalf("fixture premise: exact normalized merged head: %+v, %v", current, err)
 			}
-			if current.InRepository != nil {
-				t.Fatalf("the body-bearing deletion retained or revived older repository proof: %t", *current.InRepository)
+			if current.InRepository == nil || *current.InRepository {
+				t.Fatalf("the explicit deletion must disprove own-repository custody: %+v", current)
 			}
 			var queueClassKept bool
 			if err := r.pool.QueryRow(ctx, `select cross_repository is false from pull_request_window_facts where repo=$1 and number=$2`, repo, number).
@@ -170,5 +170,60 @@ func TestABodyBearingWindowEventOrdersTheExactRepositoryObservation(t *testing.T
 				t.Fatalf("the queue's repository class was lost: kept=%t err=%v", queueClassKept, err)
 			}
 		})
+	}
+}
+
+func TestPullRepositoryProofWaitsForGitHubToNameTheHeadRepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 831
+	issue := seedGadgetsIssue(t, ctx, pool, 25)
+	head := strings.Repeat("d", 40)
+	providerAt := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	repoID, pullID := testRepositoryID(gadgetsRepo), testPullRequestID(gadgetsRepo, number)
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: gadgetsRepo, Number: number, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+		PullRepositoryID: repoID, PullRequestID: pullID, EventAt: &providerAt, CheckedAt: &providerAt,
+		IssueKey: &issue, AttributionComplete: true, AttributionSource: string(sourceBranch),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	path := fmt.Sprintf("/repos/%s/pulls/%d", gadgetsRepo, number)
+	ready := make(chan struct{})
+	fake.handle("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
+		pull := gadgetsPullPayload(number, issue+": the work", head)
+		repository := map[string]any{"id": repoID, "full_name": gadgetsRepo}
+		source := pull["head"].(map[string]any)
+		source["ref"] = "legion/" + issue
+		delete(source, "repo")
+		select {
+		case <-ready:
+			source["repo"] = repository
+		default:
+		}
+		pull["base"].(map[string]any)["repo"] = repository
+		pull["id"], pull["updated_at"] = pullID, providerAt
+		mustEncode(t, w, pull)
+	})
+	fake.handle("GET "+path+"/commits", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{})
+	})
+	attributor := NewAttributor().WithMergeBotClaims([]string{gadgetsRepo})
+	client := fake.newTestClient()
+	if _, answered, err := attributor.FreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, number, providerAt.Add(time.Minute)); answered || err == nil {
+		t.Errorf("a provider response without the head repository counted as a complete answer: answered=%t, err=%v", answered, err)
+	}
+	if unknown, err := workflowstore.ReadTaskPullHead(ctx, pool, gadgetsRepo, number); err != nil ||
+		unknown.InRepository != nil || unknown.Issue != issue {
+		t.Fatalf("omitting the head repository changed the attribution or decided repository proof: %+v, %v", unknown, err)
+	}
+	close(ready)
+	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, number, providerAt.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if confirmed, err := workflowstore.ReadTaskPullHead(ctx, pool, gadgetsRepo, number); err != nil ||
+		confirmed.InRepository == nil || !*confirmed.InRepository {
+		t.Fatalf("the matching answer did not confirm the repository: %+v, %v", confirmed, err)
 	}
 }

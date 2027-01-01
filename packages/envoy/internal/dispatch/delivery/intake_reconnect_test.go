@@ -140,7 +140,7 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 		t.Fatalf("record the deploy of run 9777: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-		select 'acme/widgets', $1, $2, id from deploys where run_id = 9777`, handlerFinishedNumber, fmt.Sprintf("%040x", handlerFinishedNumber)); err != nil {
+		select 'acme/widgets', $1, $2, id from deploys where run_id = 9777`, handlerFinishedNumber, fmt.Sprintf("abc%d", handlerFinishedNumber)); err != nil {
 		t.Fatalf("attribute acme/widgets#%d: %v", handlerFinishedNumber, err)
 	}
 	deployed := deployedIssue

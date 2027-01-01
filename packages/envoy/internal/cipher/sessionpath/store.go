@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Store holds the paths and their changes in the tables of Schema, which logindb makes. A path on Legacy
@@ -325,7 +326,7 @@ func (s Store) note(ctx context.Context, session string, stored storedPath, hold
 
 func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced *Path) (Path, error) {
 	switch {
-	case r.AwayFromHub && !r.Actor, !slices.Contains(canRun(r.Actor, programs), Native):
+	case r.AwayFromHub && !r.Actor, !native.ValidNativeSessionID(r.Session), !slices.Contains(canRun(r.Actor, programs), Native):
 		return Legacy, nil
 	case replaced != nil && !replaced.Known():
 		return "", ErrUnknownPath

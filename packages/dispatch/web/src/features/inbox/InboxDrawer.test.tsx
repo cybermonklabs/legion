@@ -6,12 +6,15 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { backdropOf } from "../../__tests__/dialog-backdrop";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { pickIn } from "../../__tests__/issue-picks";
 import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { requireEventReload } from "../../api/event-compatibility";
 import type { Artifact, InboxRow } from "../../api/types";
+import { focusOwnStop } from "../../components/focus-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DeploymentResilience } from "../shell/DeploymentResilience";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -912,3 +915,131 @@ test.each(["a new press", "a key repeat"] as const)(
     }
   }
 );
+
+test("after the drawer's last question is answered, a second Ctrl+Enter sends nothing for the question before it", async () => {
+  const user = userEvent.setup();
+  const first = issueAsk({
+    id: "ask-drawer-before",
+    issue: { assignee: "alice", key: "CORE-2", title: "Fix the other thing" },
+    issue_key: "CORE-2",
+    options: [{ label: "Markdown" }, { label: "PDF" }],
+    question: "Which format?",
+  });
+  const last = issueAsk({ id: "ask-drawer-last", options: [] });
+  setAnswerPick(first.id, { held: false, other: false, selected: ["PDF"] });
+  let served = [first, last];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([first, last]);
+  const answerAsk = answerAskAnswers().mockImplementation(async (id, input) => {
+    const asked = id === first.id ? first : last;
+    served = served.filter((row) => row.id !== id);
+    return {
+      ...asked,
+      answer: {
+        at: "2026-09-11T03:00:00Z",
+        selected: input.selected ?? [],
+        text: input.text ?? "",
+        user: "alice",
+      },
+      state: "answered",
+    };
+  });
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(dialog).findByTestId(`ask-${last.id}`);
+    const before = within(dialog).getByTestId(`ask-${first.id}`);
+    await user.type(within(card).getByRole("textbox", { name: "Your answer" }), "Ship on Friday.");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(within(dialog).queryByTestId(`ask-${last.id}`)).not.toBeInTheDocument()
+    );
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(before).toContainElement(document.activeElement as HTMLElement);
+    expect(document.activeElement?.closest("[data-ask-card-head]")).not.toBeNull();
+    const now = performance.now.bind(performance);
+    const later = spyOn(performance, "now").mockImplementation(() => now() + 1_000);
+    try {
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      await afterFrameAndTasks();
+    } finally {
+      later.mockRestore();
+    }
+    expect(answerAsk.mock.calls.map(([id]) => id)).toEqual([last.id]);
+  } finally {
+    view.unmount();
+    setAnswerPick(first.id, { held: false, other: false, selected: [] });
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("the drawer still reads as a modal dialog to the rest of the page", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
+  const getAsk = mockAskReads([issueAsk()]);
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+
+    expect(dialog.getAttribute("aria-modal"), "the dismissed list looks for aria-modal").toBe(
+      "true"
+    );
+    expect(dialog.closest('[role="dialog"][aria-modal="true"]')).toBe(dialog);
+    expect(dialog.getAttribute("data-testid")).toBe("inbox-drawer");
+    act(() => focusOwnStop(dialog));
+    expect(dialog, "the dismissed list parks the focus on the drawer itself").toHaveFocus();
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("the selection bar of the drawer stands between the edges of the drawer", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
+  const getAsk = mockAskReads([issueAsk()]);
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    await user.click(await within(dialog).findByRole("checkbox", { name: /^Select / }));
+    const bar = await within(dialog).findByRole("toolbar", { name: "Selected rows" });
+    expect(bar.style.getPropertyValue("--column-start")).toMatch(/px$/);
+    expect(bar.style.getPropertyValue("--column-end")).toMatch(/px$/);
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("New message opened from the drawer dims the drawer under it, and Escape closes the message alone", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const drawer = await screen.findByRole("dialog", { name: "Inbox" });
+    await waitFor(() => expect(bindingApplies(DIALOG_SCOPE, "compose")).toBe(true));
+    await user.keyboard("n");
+    const message = await screen.findByTestId("compose-dialog");
+    const backdrop = backdropOf(message);
+    expect(
+      drawer.compareDocumentPosition(backdrop) & Node.DOCUMENT_POSITION_FOLLOWING,
+      "the backdrop lies before the drawer, so under it"
+    ).toBeTruthy();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("compose-dialog")).not.toBeInTheDocument());
+    expect(screen.getByRole("dialog", { name: "Inbox" })).toBe(drawer);
+  } finally {
+    view.unmount();
+    getInbox.mockRestore();
+  }
+});

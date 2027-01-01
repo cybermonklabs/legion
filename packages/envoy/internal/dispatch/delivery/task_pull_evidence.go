@@ -291,28 +291,50 @@ func (r *Reconcile) refreshBoundPullRepository(ctx context.Context, row PullRequ
 			pull, readErr = fetchPullRequestPayload(ctx, r.clock, r.github, token, owner, repo, row.Number)
 		}
 	}
-	proved := readErr == nil && pull.Number == row.Number && pull.ID == pullID &&
-		pull.Base.Repo.ID == repositoryID && pull.Head.Repo != nil && pull.Head.Repo.ID == repositoryID &&
-		pull.Base.Repo.FullName != "" && strings.EqualFold(pull.Head.Repo.FullName, pull.Base.Repo.FullName) &&
+	matched := readErr == nil && pull.Number == row.Number && pull.ID == pullID &&
+		pull.Base.Repo.ID == repositoryID && pull.Base.Repo.FullName != "" &&
 		pull.Head.SHA == head && pull.Base.Ref == base &&
 		(state == "open" && pull.State == "open" && !pull.Merged && pull.Head.Ref == branch ||
 			state == "merged" && pull.State == "closed" && pull.Merged && pull.MergeCommitSHA != nil && *pull.MergeCommitSHA == merge) &&
 		pull.UpdatedAt != nil && !pull.UpdatedAt.Before(eventAt)
+	var repositoryObservation *string
+	if matched {
+		headRepo := pull.Head.Repo
+		switch {
+		case pull.headRepositoryDeleted:
+			repositoryObservation = new("")
+		case headRepo != nil && headRepo.ID > 0 && headRepo.FullName != "":
+			sameID := headRepo.ID == repositoryID
+			sameName := strings.EqualFold(headRepo.FullName, pull.Base.Repo.FullName)
+			if sameID && sameName {
+				repositoryObservation = &row.Repo
+			}
+			if !sameID && !sameName {
+				repositoryObservation = &headRepo.FullName
+				if strings.EqualFold(headRepo.FullName, row.Repo) {
+					repositoryObservation = new("")
+				}
+			}
+		}
+	}
 	replaced := readErr == nil && pull.Number == row.Number && pull.Base.Repo.ID > 0 && pull.ID > 0 &&
 		(pull.Base.Repo.ID != repositoryID || pull.ID != pullID)
 	refused := invalidRepository || replaced
 	writeErr := duty.WriteFenced(store.WithoutBeforeCommit(ctx), r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		if err := lockHeadWrite(ctx, tx, row.Repo, row.Number); err != nil {
+		if err := LockRepositoryHeadWrites(ctx, tx, []string{row.Repo}); err != nil {
+			return err
+		}
+		if err := lockHeadLinkReadOf(ctx, tx, row.Repo, row.Number); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `
 			update pull_request_heads as stored set
-				verified_head_repository = case when $14 then $1 else stored.verified_head_repository end,
-				verified_repository_head_sha = case when $14 then $8 else stored.verified_repository_head_sha end,
-				verified_repository_event_at = case when $14 then $11 else stored.verified_repository_event_at end,
-				verified_repository_pull_repository_id = case when $14 then $3 else stored.verified_repository_pull_repository_id end,
-				verified_repository_pull_request_id = case when $14 then $4 else stored.verified_repository_pull_request_id end,
-				task_repository_refresh_after = case when $14 then null when $15 then 'infinity'::timestamptz else $16 end
+				verified_head_repository = coalesce($14::text, stored.verified_head_repository),
+				verified_repository_head_sha = case when $14 is not null then $8 else stored.verified_repository_head_sha end,
+				verified_repository_event_at = case when $14 is not null then $11 else stored.verified_repository_event_at end,
+				verified_repository_pull_repository_id = case when $14 is not null then $3 else stored.verified_repository_pull_repository_id end,
+				verified_repository_pull_request_id = case when $14 is not null then $4 else stored.verified_repository_pull_request_id end,
+				task_repository_refresh_after = case when $14 is not null then null when $15 then 'infinity'::timestamptz else $16 end
 			where stored.repo = $1 and stored.number = $2
 			  and stored.pull_repository_id = $3 and stored.pull_request_id = $4
 			  and stored.issue_key = $7 and stored.head_sha = $8 and stored.base_ref = $9
@@ -323,7 +345,7 @@ func (r *Reconcile) refreshBoundPullRepository(ctx context.Context, row PullRequ
 			  and exists (`+legacyTaskPullRepositorySubject+`)`,
 			row.Repo, row.Number, repositoryID, pullID, AttributionRuleVersion, now,
 			issue, head, base, merge, eventAt, checkedAt, factsAt,
-			proved, refused, now.Add(2*r.tickInterval()), unreadMarks, previousOffer, state, branch)
+			repositoryObservation, refused, now.Add(2*r.tickInterval()), unreadMarks, previousOffer, state, branch)
 		return err
 	})
 	return errors.Join(readErr, writeErr)

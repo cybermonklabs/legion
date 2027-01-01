@@ -17,37 +17,53 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMergeBotOneJobLandRead(t *testing.T) {
+const (
+	runtimeOOMUnchanged = `{"vmstat":{"before":4,"after":4},"cgroup":{"before":1,"after":1},"control":"ran"}`
+	runtimeOOMRise      = `{"vmstat":{"before":4,"after":4},"cgroup":{"before":1,"after":2},"control":"ran"}`
+)
+
+type runtimeOneJobRow struct {
+	name, failure, counts, label, cause string
+	pulls                               int
+	want                                mergebot.StagingVerdict
+}
+
+func TestMergeBotOneJobLandReadOfAFailedTestOrNoArtifact(t *testing.T) {
 	t.Parallel()
+	runtimeOneJobLandRead(t, []runtimeOneJobRow{
+		{"matching_label_without_inputs", "one", runtimeOOMUnchanged, runtimeBEPFailedLabel, "splits", 3, mergebot.StagingSplits},
+		{"unrelated_package", "unrelated", runtimeOOMUnchanged, "//outsider:failed_test", "splits", 3, mergebot.StagingSplits},
+		{"multiple_members_without_counts", "one", "", runtimeBEPFailedLabel, "unknown", 3, mergebot.StagingSplits},
+		{"missing_artifact", "missing", "", "", "unknown", 3, mergebot.StagingSplits},
+		{"singleton_with_label", "one", runtimeOOMUnchanged, runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
+		{"singleton_test_killed", "test-killed", runtimeOOMUnchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_test_oom_count_rose", "one", runtimeOOMRise, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_test_without_oom_counts", "one", "", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_without_artifact", "missing", "", "", "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_without_command_identity", "unstamped", runtimeOOMUnchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+	})
+}
+
+func TestMergeBotOneJobLandReadOfAFailedBuild(t *testing.T) {
+	t.Parallel()
+	runtimeOneJobLandRead(t, []runtimeOneJobRow{
+		{"singleton_failed_build", "failed-build", runtimeOOMUnchanged, runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
+		{"singleton_mixed_build_and_killed_test", "failed-build-test-killed", runtimeOOMUnchanged, runtimeBEPFailedLabel + " " + runtimeBEPMixedTestLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_mixed_build_and_killed_test_without_summary", "failed-build-test-killed-no-summary", runtimeOOMUnchanged, runtimeBEPFailedLabel + " " + runtimeBEPMixedTestLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_build_killed", "build-killed", runtimeOOMUnchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_build_oom_count_rose", "failed-build", runtimeOOMRise, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_build_without_oom_counts", "failed-build", "", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_build_without_failure_detail", "build-no-detail", runtimeOOMUnchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+	})
+}
+
+func runtimeOneJobLandRead(t *testing.T, rows []runtimeOneJobRow) {
+	t.Helper()
 	if *mergeBotRuntimeControl != "" {
 		t.Skip("this test does not plant a runtime control")
 	}
 	requireGroupProofDatabase(t)
-	const unchanged = `{"vmstat":{"before":4,"after":4},"cgroup":{"before":1,"after":1},"control":"ran"}`
-	const rise = `{"vmstat":{"before":4,"after":4},"cgroup":{"before":1,"after":2},"control":"ran"}`
-	for _, row := range []struct {
-		name, failure, counts, label, cause string
-		pulls                               int
-		want                                mergebot.StagingVerdict
-	}{
-		{"matching_label_without_inputs", "one", unchanged, runtimeBEPFailedLabel, "splits", 3, mergebot.StagingSplits},
-		{"unrelated_package", "unrelated", unchanged, "//outsider:failed_test", "splits", 3, mergebot.StagingSplits},
-		{"multiple_members_without_counts", "one", "", runtimeBEPFailedLabel, "unknown", 3, mergebot.StagingSplits},
-		{"missing_artifact", "missing", "", "", "unknown", 3, mergebot.StagingSplits},
-		{"singleton_with_label", "one", unchanged, runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
-		{"singleton_test_killed", "test-killed", unchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
-		{"singleton_test_oom_count_rose", "one", rise, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
-		{"singleton_test_without_oom_counts", "one", "", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
-		{"singleton_failed_build", "failed-build", unchanged, runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
-		{"singleton_mixed_build_and_killed_test", "failed-build-test-killed", unchanged, runtimeBEPFailedLabel + " " + runtimeBEPMixedTestLabel, "unknown", 1, mergebot.StagingUnknown},
-		{"singleton_mixed_build_and_killed_test_without_summary", "failed-build-test-killed-no-summary", unchanged, runtimeBEPFailedLabel + " " + runtimeBEPMixedTestLabel, "unknown", 1, mergebot.StagingUnknown},
-		{"singleton_build_killed", "build-killed", unchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
-		{"singleton_build_oom_count_rose", "failed-build", rise, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
-		{"singleton_build_without_oom_counts", "failed-build", "", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
-		{"singleton_build_without_failure_detail", "build-no-detail", unchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
-		{"singleton_without_artifact", "missing", "", "", "unknown", 1, mergebot.StagingUnknown},
-		{"singleton_without_command_identity", "unstamped", unchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
-	} {
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := startMergeBotRuntime(t, "land", runtimeScenario{

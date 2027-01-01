@@ -3,13 +3,14 @@ package inbox
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *Server) meInboxAtTheCut(ctx context.Context, rows []core.InboxAsk, trees bool, at func(int) string) error {
+func (s *Server) meInboxAtTheCut(ctx context.Context, rows []InboxAsk, trees bool, at func(int) string) error {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return nil
 	}
@@ -18,7 +19,7 @@ func (s *Server) meInboxAtTheCut(ctx context.Context, rows []core.InboxAsk, tree
 	places := make([]string, len(rows))
 	for index := range rows {
 		asks[index] = rows[index].Ask
-		core.LeaveOutInboxEntryAtTheCut(ctx, rows[index].ApprovalGate, at(index))
+		LeaveOutInboxEntryAtTheCut(ctx, rows[index].ApprovalGate, at(index))
 		threads[index], places[index] = &rows[index].Thread, at(index)+"/thread"
 	}
 	if err := s.threadsAtTheCut(ctx, threads, places, trees); err != nil {
@@ -37,6 +38,11 @@ func (s *Server) threadsAtTheCut(ctx context.Context, threads []*displaymodel.As
 			replies, at = append(replies, thread.Replies[number].Comment), append(at, reply(number))
 		}
 	}
-	_, err := s.CommentsAtTheCut(ctx, replies, func(index int) string { return at[index] }, trees)
+	_, err := conversationkit.Of(s.Server).CommentsAtTheCut(ctx, replies, func(index int) string { return at[index] }, trees)
 	return err
+}
+
+func LeaveOutInboxEntryAtTheCut(ctx context.Context, gate []displaymodel.ApprovalGateLine, place string) {
+	asof.LeaveOut(ctx, place+"/snoozed_until")
+	documentkit.ApprovalGateAtTheCut(ctx, gate, place)
 }

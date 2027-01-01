@@ -32,7 +32,7 @@ type projectionCensus interface {
 	Write(io.Writer)
 }
 
-func requireCensusEqual[P projectionCensus](table string, census func(context.Context, Snapshots) (P, error)) func(*testing.T, *store.Store, string) P {
+func requireCensusEqual[P projectionCensus](table string, census func(context.Context, store.Snapshots) (P, error)) func(*testing.T, *store.Store, string) P {
 	return func(t *testing.T, database *store.Store, stage string) P {
 		t.Helper()
 		report, err := census(context.Background(), database.Pool)
@@ -428,7 +428,7 @@ func openBefore(t *testing.T, first int) *store.Store {
 		}
 		storetest.WithBuildDeadline(database)
 		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, before)
+		return storetest.MigrateThrough(ctx, database, before)
 	})
 }
 
@@ -573,9 +573,7 @@ func raceMoveAgainstAncestorWrite(t *testing.T, database *store.Store, project s
 				errs := make(chan error, len(txs))
 				commitTx := func(name string, tx pgx.Tx, delay time.Duration) {
 					<-start
-					if delay > 0 {
-						time.Sleep(delay)
-					}
+					testwait.Span(t, delay, "the span is the race's own stagger: it puts the commits in the order's sequence while the ones before still run their deferred triggers")
 					if err := tx.Commit(ctx); err != nil {
 						errs <- fmt.Errorf("%s commit: %w", name, err)
 						return

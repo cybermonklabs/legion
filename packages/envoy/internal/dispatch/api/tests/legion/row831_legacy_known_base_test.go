@@ -31,7 +31,8 @@ import (
 )
 
 func TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof(t *testing.T) {
-	for _, name := range []string{"original", "checked_open", "later_provider_update", "renamed", "not_found", "replacement_answer", "replacement_arrives_during_read"} {
+	for _, name := range []string{"original", "checked_open", "later_provider_update", "renamed", "not_found",
+		"deleted_head_repository", "fork_head_repository", "replacement_answer", "replacement_arrives_during_read"} {
 		t.Run(name, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
 			ctx := t.Context()
@@ -147,6 +148,10 @@ func TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof(t *testing.T) {
 				pullPath = renamedPath
 			case "replacement_answer":
 				payload["id"] = pullID + 1
+			case "deleted_head_repository":
+				payload["head"].(map[string]any)["repo"] = nil
+			case "fork_head_repository":
+				payload["head"].(map[string]any)["repo"] = map[string]any{"id": repositoryID + 1, "full_name": "fork/widgets"}
 			}
 			rig.Github.Answer(http.MethodGet, pullPath, func(w http.ResponseWriter, request *http.Request) {
 				count := reads.Add(1)
@@ -213,6 +218,17 @@ func TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof(t *testing.T) {
 				}
 				checkRefusal("launch after a refused or replacement response", 1)
 				return
+			case "deleted_head_repository", "fork_head_repository":
+				if current.InRepository == nil || *current.InRepository ||
+					current.RepositoryID != repositoryID || current.PullRequestID != pullID {
+					t.Fatalf("an explicit negative must disprove where the original head is: %+v", current)
+				}
+				if n := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
+					where repo = $1 and number = $2 and task_repository_refresh_after is null`, repo, number); n != 1 {
+					t.Fatal("decided repository proof still has a recheck scheduled")
+				}
+				checkRefusal("launch after an explicit negative", 1)
+				return
 			case "replacement_arrives_during_read":
 				if current.InRepository == nil || !*current.InRepository || current.RepositoryID != repositoryID+1 || current.PullRequestID != pullID+1 {
 					t.Fatalf("a delayed A response changed B's independent stored observation: %+v", current)
@@ -265,7 +281,7 @@ func runLegacyPullReconcile(t *testing.T, rig testserver.TaskWorkflowRig) {
 }
 
 func TestLegacyKnownBaseRechecksRestoredOriginalAfterNotFound(t *testing.T) {
-	for _, failure := range []string{"pull not found", "installation not found", "older original observation"} {
+	for _, failure := range []string{"pull not found", "installation not found", "head repository omitted", "older original observation"} {
 		t.Run(failure, func(t *testing.T) {
 			checkLegacyKnownBaseRestoration(t, failure)
 		})
@@ -328,6 +344,9 @@ func checkLegacyKnownBaseRestoration(t *testing.T, failure string) {
 	payload["updated_at"] = at.Format(time.RFC3339Nano)
 	older := apitest.AfterMergePull(rig.Issue.Key, number, revision, head.HeadRef, head.BaseRef, merge, at.Format(time.RFC3339Nano))
 	older["updated_at"] = at.Add(-time.Second).Format(time.RFC3339Nano)
+	missingRepo := apitest.AfterMergePull(rig.Issue.Key, number, revision, head.HeadRef, head.BaseRef, merge, at.Format(time.RFC3339Nano))
+	missingRepo["updated_at"] = at.Format(time.RFC3339Nano)
+	delete(missingRepo["head"].(map[string]any), "repo")
 	rig.Github.Mu.Lock()
 	backgroundGitHub := &apitest.TourGitHub{Answers: maps.Clone(rig.Github.Answers)}
 	rig.Github.Mu.Unlock()
@@ -350,6 +369,8 @@ func checkLegacyKnownBaseRestoration(t *testing.T, failure string) {
 				w.WriteHeader(http.StatusNotFound)
 			case "older original observation":
 				core.WriteJSON(w, http.StatusOK, older)
+			case "head repository omitted":
+				core.WriteJSON(w, http.StatusOK, missingRepo)
 			default:
 				t.Error("a refused installation must prevent the pull read")
 				w.WriteHeader(http.StatusInternalServerError)

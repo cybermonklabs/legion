@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
@@ -97,6 +98,9 @@ func TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
 	testserver.SeedMember(t, f.Database, f.Deps, "alice", "full", "")
+	if err := access.TieSession(t.Context(), f.Database.Pool, apitest.AnswersSession, "bob"); err != nil {
+		t.Fatal(err)
+	}
 	token := apitest.MintPersonalToken(t, f.Handler, "alice", "answers-reader", nil).Token
 	cursor := f.List(t, apitest.AnswersSession, "").Cursor
 	const words = "Review the transfer with me."
@@ -200,7 +204,11 @@ func TestSessionAnswersAtACutHideAFilePostOfASessionPlacedLater(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewAsOfRig(t)
 	f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served}
-	testserver.SeedMember(t, f.Database, f.Deps, "bob", "full", "")
+	for _, login := range []string{"alice", "bob"} {
+		testserver.SeedMember(t, f.Database, f.Deps, login, "full", "")
+	}
+	apitest.SeedExec(t, f.Database, "record the session that reads its answers", `insert into agent_sessions (id) values ($1)`, apitest.AnswersSession)
+	apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 	comment := apitest.SeedConversationFileComment(t, f.Database)
 	apitest.SeedExec(t, f.Database, "a comment on one session's file, delivered to another session", `
 		insert into events (artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
@@ -218,6 +226,7 @@ func TestSessionAnswersAtACutHideAFilePostOfASessionPlacedLater(t *testing.T) {
 	requireListed("before the file's session is placed", "bob", 1)
 	apitest.CreateInteractionIssue(t, f.Handler, "LATER", "A project made after the cut", "The issue's spec.")
 	makeProjectPrivate(t, f, "LATER")
+	requireListed("once the later project is private", "bob", 1)
 	apitest.SeedExec(t, f.Database, "place the file's session in the later project",
 		`insert into session_projects (session_id, project_key) values ($1, 'LATER')`, apitest.ConversationSession)
 	requireListed("once the file's session works in a later private project", "bob", 0)
@@ -229,6 +238,7 @@ func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) 
 	f := testserver.NewAnswersFixture(t)
 	testserver.SeedMember(t, f.Database, f.Deps, "alice", "full", "")
 	token := apitest.MintPersonalToken(t, f.Handler, "alice", "conversation-answers", nil).Token
+	facts.LetRowsDiffer(t, f.Database.Pool)
 	comment := apitest.SeedConversationFileComment(t, f.Database)
 	makeAnswersProjectPrivate(t, f)
 	cursor := f.List(t, apitest.ConversationSession, "").Cursor

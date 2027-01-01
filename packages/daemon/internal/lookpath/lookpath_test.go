@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -159,6 +160,26 @@ real="$(dirname -- "$(readlink -f -- "$0")")/omp.real"
 exec "$real" "$@"
 `
 
+const unsafeInstallation, notCompiled = "must name a regular executable of the same owner", "which is not a compiled executable"
+
+var script = []byte("#!/bin/sh\nexec /opt/omp/bin/omp.real \"$@\"\n")
+
+func compiledOMP(t *testing.T) []byte {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, compiled, err := Kind(self); err != nil || !compiled {
+		t.Fatalf("Kind(%s) = compiled %t, %v: the test binary cannot stand for Oh My Pi's binary", self, compiled, err)
+	}
+	binary, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return binary
+}
+
 func TestResolveSessionAgentReportsAnUnreadableOMPEntry(t *testing.T) {
 	entry := filepath.Join(t.TempDir(), "omp")
 	if err := testexec.WriteFile(entry, []byte(ompWrapper), 0o111); err != nil {
@@ -178,46 +199,192 @@ func TestResolveSessionAgentReportsAnUnreadableOMPEntry(t *testing.T) {
 }
 
 func TestResolveSessionAgentRejectsAnUnsafeOMPWrapperInstallation(t *testing.T) {
+	binary := compiledOMP(t)
 	for _, tc := range []struct {
 		name        string
-		entryMode   fs.FileMode
+		wrapperMode fs.FileMode
+		backing     string
 		backingMode fs.FileMode
-		backingLink bool
 	}{
-		{name: "missing backing file", entryMode: 0o755},
-		{name: "symlink backing file", entryMode: 0o755, backingMode: 0o755, backingLink: true},
-		{name: "group-writable backing file", entryMode: 0o755, backingMode: 0o775},
-		{name: "nonexecutable backing file", entryMode: 0o755, backingMode: 0o644},
-		{name: "world-writable entry", entryMode: 0o757, backingMode: 0o755},
+		{name: "missing backing file", wrapperMode: 0o755},
+		{name: "symlink backing file", wrapperMode: 0o755, backing: "link", backingMode: 0o755},
+		{name: "directory backing file", wrapperMode: 0o755, backing: "directory", backingMode: 0o755},
+		{name: "group-writable backing file", wrapperMode: 0o755, backing: "file", backingMode: 0o775},
+		{name: "nonexecutable backing file", wrapperMode: 0o755, backing: "file", backingMode: 0o644},
+		{name: "world-writable wrapper", wrapperMode: 0o757, backing: "file", backingMode: 0o755},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			entry := filepath.Join(t.TempDir(), "omp")
-			if err := testexec.WriteFile(entry, []byte(ompWrapper), tc.entryMode); err != nil {
+			wrapperDir, entryDir := t.TempDir(), t.TempDir()
+			wrapper := filepath.Join(wrapperDir, "omp")
+			if err := testexec.WriteFile(wrapper, []byte(ompWrapper), tc.wrapperMode); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Chmod(entry, tc.entryMode); err != nil {
+			if err := os.Chmod(wrapper, tc.wrapperMode); err != nil {
 				t.Fatal(err)
 			}
-			backing := entry + ".real"
-			if tc.backingMode != 0 {
+			backing := wrapper + ".real"
+			switch tc.backing {
+			case "directory":
+				if err := os.Mkdir(backing, tc.backingMode); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(backing, tc.backingMode); err != nil {
+					t.Fatal(err)
+				}
+			case "file", "link":
 				file := backing
-				if tc.backingLink {
+				if tc.backing == "link" {
 					file += ".target"
 				}
-				if err := testexec.WriteFile(file, nil, tc.backingMode); err != nil {
+				if err := testexec.WriteFile(file, binary, tc.backingMode); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.Chmod(file, tc.backingMode); err != nil {
 					t.Fatal(err)
 				}
-				if tc.backingLink {
+				if tc.backing == "link" {
 					if err := os.Symlink(file, backing); err != nil {
 						t.Fatal(err)
 					}
 				}
 			}
-			if path, err := ResolveSessionAgent(entry); path != "" || err == nil {
-				t.Fatalf("ResolveSessionAgent = (%q, %v); want a refusal and no executable", path, err)
+			entry := filepath.Join(entryDir, "omp")
+			if err := os.Symlink(wrapper, entry); err != nil {
+				t.Fatal(err)
+			}
+			if err := testexec.WriteFile(filepath.Join(entryDir, "omp.real"), binary, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path, err := ResolveSessionAgent(entry)
+			if tc.backing == "" {
+				if path != "" || !errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("ResolveSessionAgent = (%q, %v); want the missing file's error and no executable", path, err)
+				}
+				return
+			}
+			if path != "" || err == nil || !strings.Contains(err.Error(), unsafeInstallation) {
+				t.Fatalf("ResolveSessionAgent = (%q, %v); want a refusal that says %q, and no executable", path, err, unsafeInstallation)
+			}
+		})
+	}
+}
+
+func TestResolveSessionAgentTakesOnlyACompiledOMPReal(t *testing.T) {
+	binary := compiledOMP(t)
+	for _, tc := range []struct {
+		name                          string
+		linked                        bool
+		besideWrapper, beside         []byte
+		besideWrapperMode, besideMode fs.FileMode
+		takes, refused                string
+	}{
+		{name: "a script beside the wrapper and the binary beside the entry", linked: true,
+			besideWrapper: script, besideWrapperMode: 0o755, beside: binary, besideMode: 0o755, takes: "entry"},
+		{name: "the binary beside the wrapper and beside the entry", linked: true,
+			besideWrapper: binary, besideWrapperMode: 0o755, beside: binary, besideMode: 0o755, takes: "wrapper"},
+		{name: "the binary beside an entry that is the wrapper",
+			besideWrapper: binary, besideWrapperMode: 0o755, takes: "wrapper"},
+		{name: "a nonexecutable binary beside the wrapper and the binary beside the entry", linked: true,
+			besideWrapper: binary, besideWrapperMode: 0o644, beside: binary, besideMode: 0o755, refused: unsafeInstallation},
+		{name: "a script beside the wrapper and nothing beside the entry", linked: true,
+			besideWrapper: script, besideWrapperMode: 0o755, refused: notCompiled},
+		{name: "a script beside the wrapper and beside the entry", linked: true,
+			besideWrapper: script, besideWrapperMode: 0o755, beside: script, besideMode: 0o755, refused: notCompiled},
+		{name: "a script beside the wrapper and a group-writable binary beside the entry", linked: true,
+			besideWrapper: script, besideWrapperMode: 0o755, beside: binary, besideMode: 0o775, refused: unsafeInstallation},
+		{name: "a script beside an entry that is the wrapper",
+			besideWrapper: script, besideWrapperMode: 0o755, refused: notCompiled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wrapperDir, entryDir := t.TempDir(), t.TempDir()
+			wrapper := filepath.Join(wrapperDir, "omp")
+			if err := testexec.WriteFile(wrapper, []byte(ompWrapper), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := testexec.WriteFile(wrapper+".real", tc.besideWrapper, tc.besideWrapperMode); err != nil {
+				t.Fatal(err)
+			}
+			entry := wrapper
+			if tc.linked {
+				entry = filepath.Join(entryDir, "omp")
+				if err := os.Symlink(wrapper, entry); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.beside != nil {
+				if err := testexec.WriteFile(filepath.Join(entryDir, "omp.real"), tc.beside, tc.besideMode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := ResolveSessionAgent(entry)
+			if tc.refused != "" {
+				if got != "" || err == nil || !strings.Contains(err.Error(), tc.refused) {
+					t.Fatalf("ResolveSessionAgent = (%q, %v); want a refusal that says %q, and no executable", got, err, tc.refused)
+				}
+				return
+			}
+			dir, evalErr := filepath.EvalSymlinks(map[string]string{"wrapper": wrapperDir, "entry": entryDir}[tc.takes])
+			if evalErr != nil {
+				t.Fatal(evalErr)
+			}
+			if want := filepath.Join(dir, "omp.real"); got != want || err != nil {
+				t.Fatalf("ResolveSessionAgent = (%q, %v); want the compiled %s", got, err, want)
+			}
+		})
+	}
+}
+
+func TestResolveSessionAgentResolvesALinkInTheEntryPathBeforeTheDotDotAfterIt(t *testing.T) {
+	binary := compiledOMP(t)
+	for _, tc := range []struct {
+		name          string
+		besideWrapper []byte
+		takes         string
+	}{
+		{name: "a script beside the wrapper and a binary in the lexical parent", besideWrapper: script, takes: "entry"},
+		{name: "the binary beside the wrapper and no lexical parent", besideWrapper: binary, takes: "wrapper"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			wrapperDir, entryDir := filepath.Join(root, "wrapper"), filepath.Join(root, "physical", "bin")
+			nested, lexical := filepath.Join(root, "physical", "nested"), filepath.Join(root, "lexical")
+			for _, dir := range []string{wrapperDir, entryDir, nested, lexical} {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(nested, filepath.Join(lexical, "link")); err != nil {
+				t.Fatal(err)
+			}
+			wrapper := filepath.Join(wrapperDir, "omp")
+			if err := testexec.WriteFile(wrapper, []byte(ompWrapper), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := testexec.WriteFile(wrapper+".real", tc.besideWrapper, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(wrapper, filepath.Join(entryDir, "omp")); err != nil {
+				t.Fatal(err)
+			}
+			if err := testexec.WriteFile(filepath.Join(entryDir, "omp.real"), binary, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.takes == "entry" {
+				if err := os.Mkdir(filepath.Join(lexical, "bin"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := testexec.WriteFile(filepath.Join(lexical, "bin", "omp.real"), binary, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			entry := filepath.Join(lexical, "link") + "/../bin/omp"
+			got, err := ResolveSessionAgent(entry)
+			dir, evalErr := filepath.EvalSymlinks(map[string]string{"wrapper": wrapperDir, "entry": entryDir}[tc.takes])
+			if evalErr != nil {
+				t.Fatal(evalErr)
+			}
+			if want := filepath.Join(dir, "omp.real"); got != want || err != nil {
+				t.Fatalf("ResolveSessionAgent(%s) = (%q, %v); want the compiled %s", entry, got, err, want)
 			}
 		})
 	}

@@ -10,7 +10,6 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,7 +58,6 @@ type bootReadsLoop struct {
 
 var bootReadsLoops = []bootReadsLoop{
 	{"the delivery reconcile", bootReadsDeliveryPassLine, false},
-	{"the CI-results repair", logLine("dispatch: CI-results repair pass"), false},
 	{"the webhook redelivery sweep", logLine("webhook redelivery sweep"), false},
 	{"the GitHub rate reading", logLine("github_rate_reading"), false},
 	{"the merge-group cancel, which writes its start and no pass", logLine("dispatch: merge group cancel on"), false},
@@ -234,7 +232,7 @@ func (s *bootReadsServer) seed() {
 func (s *bootReadsServer) start(label string) *dispatchProcess {
 	s.t.Helper()
 	process := startDispatchProcessWith(s.t, s.databaseURL, dispatchOptions{NATSURL: s.natsURL, SkipProvision: true, Env: s.env,
-		Binary: s.binary, Without: []string{"DISPATCH_TEST_HOOKS", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY", "DISPATCH_TEST_POOL_BUDGET"}})
+		Binary: s.binary, Without: append(hookSettingNames(), "DISPATCH_TEST_HOOKS")})
 	if process.budget > 0 {
 		s.t.Fatalf("this Postgres cannot serve production's pool sizes (the harness's budget is %d); run it on a full-size server", process.budget)
 	}
@@ -349,12 +347,9 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 
 func (s *bootReadsServer) purge(seq uint64) string {
 	s.t.Helper()
-	home := s.t.TempDir()
 	token := writeFile(s.t, "operator-token", "boot-reads-operator\n")
-	cmd := exec.CommandContext(testwait.Context(s.t), s.binary, "ci-purge", "--seq", strconv.FormatUint(seq, 10), "--token-file", token)
-	cmd.Dir = home
-	cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "DATABASE_URL=" + s.databaseURL, "NATS_URLS=" + s.natsURL}
-	out, err := cmd.CombinedOutput()
+	out, err := dispatchCommand(s.t, s.binary, map[string]string{"DATABASE_URL": s.databaseURL, "NATS_URLS": s.natsURL},
+		"ci-purge", "--seq", strconv.FormatUint(seq, 10), "--token-file", token).CombinedOutput()
 	if err != nil {
 		s.t.Fatalf("envoy-dispatch ci-purge --seq %d: %v\n%s", seq, err, out)
 	}
@@ -606,9 +601,6 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 			switch {
 			case r.Kind == githubtest.GraphQLCheckSuites:
 				counts["the merge window's reads of Dispatch's own approval check"]++
-			case r.Kind == githubtest.WorkflowRuns && strings.Contains(r.Path, "/actions/workflows/"):
-				counts["the CI-results repair's listings of workflow runs"]++
-				t.Logf("the CI-results repair's listing: %s", bootReadsTarget(r))
 			case !bootReadsCIKind(r.Kind) && r.Kind != githubtest.WorkflowRuns:
 				continue
 			case s.github.ownCheckRead(r):

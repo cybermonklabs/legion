@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const taskPullBaseOwed = `pull_request_heads.state = 'merged' and pull_request_heads.base_ref = ''
@@ -101,14 +102,10 @@ func (read *taskPullBaseRead) matches(head PullRequestHead) bool {
 }
 
 func (read *taskPullBaseRead) lock(ctx context.Context, tx pgx.Tx, repo string, number int) (bool, error) {
-	var current bool
-	err := tx.QueryRow(ctx, lockReservedTaskPullBase,
+	locked, err := store.LockRows(ctx, tx, lockReservedTaskPullBase,
 		repo, number, read.issue, read.head, read.merge, read.readVia, read.repositoryID, read.pullID, read.next,
-		read.checkedAt, read.eventAt, read.attributionRule, read.unreadMarks, read.heldRepositoryID).Scan(&current)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return current, err
+		read.checkedAt, read.eventAt, read.attributionRule, read.unreadMarks, read.heldRepositoryID)
+	return locked.RowsAffected() == 1, err
 }
 
 func taskMergeObservedAt(ctx context.Context, head PullRequestHead) *time.Time {
