@@ -62,6 +62,7 @@ notifications.github.unknown.unknown.github_app_authorization   authorization re
 notifications.github.<owner>.<repo>.push.branch.<ref> a branch push
 notifications.github.<owner>.<repo>.workflow.<file>.<action>  a workflow run with no pull request
 notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<event>  the same run, when it ran on the default branch
+notifications.github.<owner>.<repo>.pr_workflow.<n>.<file>.<action>  a workflow run that GitHub associates with pull request <n>
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
 notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery's copy, with the fields Dispatch's CI intake reads
 notifications.github.<owner>.<repo>.stream.<n>.<type>         a watched pull request's GitHub Event Streams event (cipher's)
@@ -75,17 +76,14 @@ The daemon subscribes to this subject so it can recheck the affected value on de
 While the setting is unset, nothing is published there, and the daemon learns of the change when what it knows is old enough to be checked again: 30 minutes for the head of a branch, and 24 hours for a repository's default branch or a new name.
 A repository cache then fetches when an issue pod names a tip it lacks, or one hour after its last fetch.
 
-An agent session receives `ci`, `stream`, `readiness` and `body` topics only when its subscription
-names that kind in the kind position, the token after the repository. For example,
-`notifications.github.<owner>.<repo>.>` and `notifications.github.<owner>.<repo>.*` take repository
-events other than those kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>`,
-`….stream.>`, `….readiness` or `….body`. The owner and repository may be wildcards
-(`notifications.github.*.*.body`), but a wildcard in the kind position does not replace the kind
-name. Dispatch's intake leaves out `ci`, `stream` and `body` and names two specific subjects
-itself, `….stream.*.merge_conflict` and
-`….readiness`. While its NATS grant refuses those filters, Dispatch's intake uses the one filter
-`notifications.github.>`; it then receives the `body` copies too and acknowledges each without
-decoding it, so a copy changes no merge window.
+An agent session receives `ci`, `stream`, `readiness`, `body` and `pr_workflow` topics only when its subscription names that kind in the kind position, the token after the repository.
+For example, `notifications.github.<owner>.<repo>.>` and `notifications.github.<owner>.<repo>.*` take repository events other than those kinds,
+and `notifications.github.<owner>.<repo>.pr.<n>.>` takes no `pr_workflow` topic.
+To follow one, use `notifications.github.<owner>.<repo>.ci.>`, `….stream.>`, `….readiness`, `….body` or `….pr_workflow.<n>.>`.
+The owner and repository may be wildcards (`notifications.github.*.*.body`), but a wildcard in the kind position does not replace the kind name.
+Dispatch's intake leaves out `ci`, `stream`, `body` and `pr_workflow` and names two specific subjects itself, `….stream.*.merge_conflict` and `….readiness`.
+While its NATS grant refuses those filters, Dispatch's intake uses the one filter `notifications.github.>`;
+it then receives the `body` copies and `pr_workflow` topics too and acknowledges each without decoding it, so neither changes a merge window.
 
 With `ENVOY_GITHUB_BODIES=on`, pull request, review and push envelopes carry `github_event` and
 `github_body`. On the delivery's own envelopes (its `pr`, `review`, `mention` and `push` topics)
@@ -282,6 +280,17 @@ session that follows both topics is handed the run once, on the copy's topic. A 
 would be longer than the bus takes is not published, the listener logs the run, and the `workflow`
 envelope still goes out.
 
+A workflow run that GitHub associates with a pull request (its `pull_requests` list is not empty) has no `workflow` envelope.
+It is published instead on `notifications.github.<owner>.<repo>.pr_workflow.<n>.<file>.<action>`,
+once for each of the first two pull requests the run lists, with the `workflow` envelope's payload and dedupe key.
+The listener logs `github pull request workflow copies dropped` with the numbers of any others,
+and `github pull request workflow copy dropped` for a copy whose topic would be longer than the bus takes.
+A subscriber to `notifications.github.acme.widgets.pr_workflow.42.pr_yml.completed` hears each finished run of `pr.yml` for pull request 42,
+and reads its `run_id`, `run_attempt`, `head_sha` and `conclusion`.
+A run on the default branch that GitHub associates with a pull request, and whose event is not `pull_request` or `pull_request_target`,
+keeps its `default_branch` copy and its `workflow` envelope, and its `pr_workflow` envelopes go between them.
+GitHub lists no pull request for a run of a fork's pull request, so that run stays on its `workflow` topic.
+
 The listener logs one `github published` line for each topic of each delivery it publishes, with
 the delivery's GUID, its event and action, the topic, the key, the hook target's id
 (`X-GitHub-Hook-Installation-Target-ID`, an App's id for an App's webhook), `result=stored` or
@@ -351,13 +360,13 @@ creator (the [CI intake](/legion/dispatch/server/ci-intake/) guide).
 Body-derived string fields in these two lines have each credential of a known form replaced by
 `[redacted]`, and are then cut to at most 256 bytes, at a character boundary, before quoting;
 `member_digests` is not cut, since a cut list would leave members out.
-A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
-and `effect`: `published`, `ci-recorded` or `ignored`. A CI-branch outcome also has `records`, the
-number of successful stores, including zero when all observations were ignored. A delivery
-that names no pull request is `published` if it publishes a regular envelope (such as a finished
-Actions job on the default branch). Otherwise it is `ci-recorded` with the `records` count if it
-changes any held records, `published` if it publishes another envelope, or `ignored`. A stored CI copy changes the outcome
-to `published` only for `workflow_job` and `workflow_run`. A failed delivery logs no outcome, unless only its merge-state record failed, though it may have recorded or published some observations before the failure.
+A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id` and `effect`: `published`, `ci-recorded` or `ignored`.
+A CI-branch outcome also has `records`, the number of successful stores, including zero when all observations were ignored.
+A delivery that names no pull request is `published` if it publishes a regular envelope (such as a finished Actions job on the default branch).
+Otherwise it is `ci-recorded` with the `records` count if it changes any held records, `published` if it publishes another envelope, or `ignored`.
+A `workflow_run` delivery that names a pull request is `published` when it publishes a `pr_workflow` envelope.
+A stored CI copy changes the outcome to `published` only for `workflow_job` and `workflow_run`.
+A failed delivery logs no outcome, unless only its merge-state record failed, though it may have recorded or published some observations before the failure.
 Fields in these lines are quoted except the numeric `records` and `attempt`.
 
 An unread error returned while recording a CI observation makes the delivery answer `503`
@@ -2297,10 +2306,11 @@ and while a standby is replaced, one pod less can take the delivery lease over.
 The ECS health check reads `/livez` once its task has been ready, so it acts on neither answer.
 
 The two list reads, `GET /v1/sessions` and `GET /v1/interests/`, answer `503` with
-`Retry-After: 5` and the code `refilling` whenever the listener cannot stand behind its session or
-interest copy: before `/v1` opens, before the copy's first complete read, and once the copy has not
-followed its bucket for longer than 2 minutes (half the bucket's `MaxAge` when that is shorter),
-such as through a NATS outage. That answer is "try again", never an empty list: a session missing
+`Retry-After: 5` and the code `refilling` whenever the listener cannot stand behind a copy they
+read, the sessions, the interests or, with `include=unresponsive`, the known sessions: before `/v1`
+opens, before the copy's first complete read, and once the copy has not followed its bucket for
+longer than 2 minutes (half the bucket's `MaxAge` when that is shorter), such as through a NATS
+outage. That answer is "try again", never an empty list: a session missing
 from it is not a session that ended, and neither is one whose row reads `unresponsive`. A read of
 the bucket again keeps every row until it completes.
 
