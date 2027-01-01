@@ -3,7 +3,6 @@ import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ModContentBlock } from "../hooks/mod-protocol"
-import type { ModSession } from "../src/mod-session"
 import {
   claudeDeliveryReceipt,
   type DeliveryReceipt,
@@ -11,6 +10,7 @@ import {
   type TakenWithReceipt,
   terminalNotifier,
 } from "../src/envoy-channel-server"
+import type { ModSession } from "../src/mod-session"
 
 const TEXT = "Dispatch message from alice: the migration is approved."
 const BLOCKS: readonly ModContentBlock[] = [{ text: TEXT, type: "text" }]
@@ -311,7 +311,9 @@ test("two deliveries each await their own receipt independently", async () => {
   const receipt: DeliveryReceipt = async (answer) => {
     const i = idx++
     calls.push(answer)
-    await gates[i]!.promise
+    const gate = gates[i]
+    if (gate === undefined) throw new Error(`no gate for delivery ${i}`)
+    await gate.promise
   }
   const notifier = terminalNotifier(fakeShow({ as: "row", uuid: "row-a" }), receipt)
 

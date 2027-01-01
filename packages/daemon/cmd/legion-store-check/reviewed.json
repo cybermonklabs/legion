@@ -1958,10 +1958,7 @@
       "difference": "deleted",
       "match": {
         "kind": "notice",
-        "notice": [
-          "pr-merged",
-          "checks-red"
-        ]
+        "notice": ["pr-merged", "checks-red"]
       },
       "after": "old#>>'{payload,kind}' = 'pr-merged' or old#>>'{payload,phase}' is distinct from 'accepting'",
       "migration": "boot: SettleRetiredControllerNotice",
