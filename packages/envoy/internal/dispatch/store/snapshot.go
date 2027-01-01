@@ -133,6 +133,6 @@ func (p *Pool) importSnapshot(ctx context.Context, id string, options BeginOptio
 	if !exportedSnapshot.MatchString(id) {
 		return nil, &ImportSnapshotError{ID: id}
 	}
-	options.TxOptions, options.Snapshot, options.Import = snapshotOptions, true, id
+	options.TxOptions, options.Snapshot = snapshotOptions, true
 	return p.conn.BeginTx(ctx, options)
 }
