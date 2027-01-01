@@ -13,6 +13,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # gazelle:exclude list_chain_live_test.go
 # gazelle:exclude lists_rig_live_test.go
 # gazelle:exclude log_loss_live_test.go
+# gazelle:exclude log_refusal_live_test.go
 # gazelle:exclude log_start_live_test.go
 # gazelle:exclude look_start_live_test.go
 # gazelle:exclude loss_live_test.go
@@ -329,6 +330,40 @@ go_test(
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/state",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
+    name = "log_refusal_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "log_refusal_live_test.go",
+        "rig_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":slice"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",

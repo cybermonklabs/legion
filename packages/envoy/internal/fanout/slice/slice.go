@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/look"
@@ -118,9 +119,12 @@ type OwnCopies interface {
 }
 
 // Dependencies are what a slice works with. Mailboxes carries only leader reads of single entries. Without Wakes
-// the slice wakes nobody and owes no delivery_ready.
+// the slice wakes nobody and owes no delivery_ready. LogDial gives the log reader connections of its own, on which
+// a refusal of its requests ends its reading (logread.WithDial): the slice logs the refusal and opens the reader
+// again. Without LogDial the reader asks again on Log alone, and no refusal reaches the slice.
 type Dependencies struct {
 	Log       jetstream.JetStream
+	LogDial   bus.DefiniteDial
 	Mailboxes jetstream.JetStream
 	State     State
 	Writer    Writer
