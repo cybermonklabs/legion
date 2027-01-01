@@ -250,16 +250,16 @@ func TestASearchEndsAPodThatNeverAnsweredOnlyWhenNoLauncherOfItConnects(t *testi
 	for _, tc := range []struct {
 		name       string
 		otherWorks bool
-		daemonRuns time.Duration
+		before     time.Duration
 		ended      bool
 	}{
-		{name: "the daemon has just started", daemonRuns: testRigBootTimeout - time.Second},
-		{name: "another agent's launcher is connected", daemonRuns: testRigBootTimeout, otherWorks: true},
-		{name: "no launcher connected in the time of a start", daemonRuns: testRigBootTimeout, ended: true},
+		{name: "the daemon has just started", before: time.Second},
+		{name: "another agent's launcher is connected", otherWorks: true},
+		{name: "no launcher connected in the time of a start", ended: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			g := newRig(t, nil)
+			g := newRig(t, nil, withMeasuredBootTimeout(frozenTestBoot))
 			g.suspendDelay.Store(int64(time.Hour))
 			spec, other := workerSpec(t), rootSpec(t)
 			loc := g.spawn(spec)
@@ -272,7 +272,7 @@ func TestASearchEndsAPodThatNeverAnsweredOnlyWhenNoLauncherOfItConnects(t *testi
 				dropLauncher(t, g, other.Claim)
 			}
 			g.neverAnswered(name)
-			now := g.r.startedAt.Add(tc.daemonRuns)
+			now := g.r.startedAt.Add(g.r.bootTimeout - tc.before)
 			g.now.Store(&now)
 
 			_, found, err := g.r.FindTaskProcess(g.ctx, spec.Claim, spec.Generation)
