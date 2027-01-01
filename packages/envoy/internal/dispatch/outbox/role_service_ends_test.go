@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleresolution"
 )
@@ -1048,6 +1049,134 @@ func TestAnUnsentPostsWindowIsNotAWaitForTheRoleService(t *testing.T) {
 	stored := intentsOfPost(t, rig.database, post)[0]
 	if stored.State != model.IntentPending || stored.FirstTriedAt != nil || stored.AttemptCount != 0 || stored.LastError != nil {
 		t.Errorf("the unsent post is %+v, want it pending with no first try or retry counted", stored)
+	}
+}
+
+// TestAKeptPostThatItsHolderRefusedSaysSo holds that the attempt of a comment and of a message whose
+// copy the role service kept, and that the role's holder then refused for good (the role service's
+// notice of the copy's end names the final_reason recipient_refused), fails with the role service's
+// words for that refusal, and that the comment about its end says that the session could not take
+// it. The outbox's settle of an attempt that was queued before it read the notice, and the API's
+// settle of an attempt whose send reports after the outbox read the notice, word it the same. The
+// role service's notice of an expiry, and the listener's, keep their own words. With the notice's
+// final_reason unread, a refused copy reads as the end of the role service's 72 hours, and the rows
+// of the refusal fail.
+func TestAKeptPostThatItsHolderRefusedSaysSo(t *testing.T) {
+	t.Parallel()
+	refused := func(role string) string {
+		return "The role service deferred the message, and the session that was the holder of role:" + role +
+			" could not take it (`recipient_refused`)."
+	}
+	const couldNotTake = "the session that held the role could not take it (`recipient_refused`)"
+
+	t.Run("the notice read after the attempt was queued", func(t *testing.T) {
+		t.Parallel()
+		rig := newServedRig(t, true)
+		for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message} {
+			rig.told.tell(rolesend.Answer{Outcome: rolesend.Stored})
+			post := write(t)
+			rig.pass(t)
+			copies := keptLane(t, rig.client, rig.mention)
+			if len(copies) == 0 {
+				t.Fatalf("the role's kept lane holds no copy of the %s", post.kind)
+			}
+			endAtTheRoleService(t, rig, copies[len(copies)-1], native.RoleEndedRecipientRefused)
+			rig.outbox.passKeptExpiries(t.Context(), unfenced{})
+			requireKeptAttemptEnded(t, rig, post, refused(rig.mention))
+			rig.requirePostTold(t, post, notDelivered, couldNotTake, sendAgain)
+		}
+	})
+
+	t.Run("the notice read before the attempt's send reports", func(t *testing.T) {
+		t.Parallel()
+		rig := newServedRig(t, true)
+		rig.told.stores = nil
+		for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message} {
+			rig.told.tell(rolesend.Answer{Outcome: rolesend.Unavailable})
+			post := write(t)
+			rig.pass(t)
+			asked := rig.askedFor(post)
+			if len(asked) != 1 {
+				t.Fatalf("the %s was sent %d times, want once: %+v", post.kind, len(asked), asked)
+			}
+			kept := keepCopy(t, rig.roleRig, rig.mention, asked[0].Envelope)
+			endAtTheRoleService(t, rig, kept, native.RoleEndedRecipientRefused)
+			rig.outbox.passKeptExpiries(t.Context(), unfenced{})
+			if state, failure := lastAttemptEnd(t, rig.database, post); state != model.DeliveryStatePending {
+				t.Fatalf("before its send reports, the %s's attempt is %s with %q, want it pending", post.kind, state, failure)
+			}
+			rig.told.tell(rolesend.Answer{Outcome: rolesend.Stored, EventID: asked[0].Envelope.EventID})
+			rig.pass(t)
+			requireKeptAttemptEnded(t, rig, post, refused(rig.mention))
+			rig.requirePostTold(t, post, notDelivered, couldNotTake, sendAgain)
+		}
+	})
+
+	t.Run("an expiry that the role service's notice names", func(t *testing.T) {
+		t.Parallel()
+		rig := newServedRig(t, true)
+		want := "The role service deferred the message for 72 hours, and no live session was the holder of role:" + rig.mention + " in that time."
+		for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message} {
+			rig.told.tell(rolesend.Answer{Outcome: rolesend.Stored})
+			post := write(t)
+			rig.pass(t)
+			copies := keptLane(t, rig.client, rig.mention)
+			if len(copies) == 0 {
+				t.Fatalf("the role's kept lane holds no copy of the %s", post.kind)
+			}
+			endAtTheRoleService(t, rig, copies[len(copies)-1], native.RoleEndedExpired)
+			rig.outbox.passKeptExpiries(t.Context(), unfenced{})
+			requireKeptAttemptEnded(t, rig, post, want)
+			rig.requirePostTold(t, post, notDelivered, "(`expired`)", sendAgain)
+		}
+	})
+
+	t.Run("an expiry that the listener's notice names", func(t *testing.T) {
+		t.Parallel()
+		for _, kind := range keptDeliveryKinds {
+			role := "kept-delivery-listener-" + kind.post
+			rig := newRoleRig(t)
+			seedIssue(t, rig.database, "T-1", nil)
+			post := seedRolePost(t, rig.database, kind.post, role)
+			kept := keepDelivery(t, rig, role, post)
+			carried := roleAttempt{
+				attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
+				state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
+			}
+			seedRoleAttempts(t, rig.database, post, role, carried)
+			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+			notice := expiryNoticeOf(t, role, kept)
+			notice.Cause = listenerwire.KeptExpiryCauseExpired
+			if err := rig.client.PublishKeptCopyExpiry(t.Context(), notice); err != nil {
+				t.Fatalf("store the listener's expiry notice: %v", err)
+			}
+			passExpiries(t, outbox)
+			if got, want := roleAttempts(t, rig.database, post), []roleAttempt{expiredAttempt(carried, role)}; !slices.Equal(got, want) {
+				t.Errorf("the %s's attempt whose copy the listener kept is %+v, want %+v", kind.post, got, want)
+			}
+		}
+	})
+}
+
+func endAtTheRoleService(t *testing.T, rig *servedRig, kept envoybustest.StoredMessage, reason string) {
+	t.Helper()
+	notice, err := json.Marshal(struct {
+		envoybustest.KeptCopyExpiry
+		FinalReason string `json:"final_reason"`
+	}{expiryNoticeOf(t, rig.mention, kept), reason})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := fmt.Sprintf("role-service-end-%d", kept.Sequence)
+	if _, err := rig.client.JS().Publish(envoybustest.KeptExpiredSubject(rig.mention), notice, natsgo.MsgId(id)); err != nil {
+		t.Fatalf("store the role service's notice of the end of the copy %d: %v", kept.Sequence, err)
+	}
+}
+
+func requireKeptAttemptEnded(t *testing.T, rig *servedRig, post sentPost, want string) {
+	t.Helper()
+	if state, failure := lastAttemptEnd(t, rig.database, post); state != model.DeliveryStateFailed || failure != want {
+		t.Errorf("the %s's attempt whose copy the role service kept ended %s with %q, want failed with %q", post.kind, state, failure, want)
 	}
 }
 
