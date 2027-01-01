@@ -127,7 +127,7 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			stubObjects + "rk-mbm-0000-1-p1/bep.json#",
 		"staging-holds-a-member-twice": "FAIL: group " + shadowGroupID + " holds 1 member, fewer than its size 2, while #102 was ready",
 		"full-second-run-after-a-first-run-test-with-no-output": "staging " + g + ": the second run, push 2, repeats the whole run and names no test, as the bot does " +
-			"when a test of its first run, //c:c_test, has no output",
+			"when a test of its first run, //b:b_test, has no output",
 	}
 	unusedBase := "UNKNOWN: main's run at base " + shadowBaseCommit + " failed, but the bot could not use its failure records for staging " + g +
 		", so the train's new failures are unknown: part "
@@ -486,16 +486,14 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			w.firstRunB(1)
 			w.push(g, 2, "second_run", nil, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
 		}, 1, "staging " + g + ": the second run, push 2, repeats the whole run, although the names of its set of 1 test fit in its command"},
-		// The report of the first run's //c:c_test holds no result and no output: that FAILs by
-		// the reports, and the whole second run it causes is the bot's, whatever the size of the set.
 		{"full-second-run-after-a-first-run-test-with-no-output", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(g)
 			w.firstRunB(1)
-			setPart(w, "mbb-0001-1-p2", func(r *buildPartRead) { r.TestXML = map[string][]testCase{} })
-			report := &w.reports[shadowGroupCommit][0].Reports[2]
+			setPart(w, "mbb-0001-1-p1", func(r *buildPartRead) { r.TestXML = map[string][]testCase{shadowA: r.TestXML[shadowA]} })
+			report := &w.reports[shadowGroupCommit][0].Reports[1]
 			report.Result, report.MissingOutput, report.Cases = "", true, []testCase{}
 			w.push(g, 2, "second_run", nil, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
-		}, 1, "run " + g + "/1: //c:c_test has no result for #101 at " + sha("a1a1") + ": its report holds no result, and its output is missing"},
+		}, 1, "run " + g + "/1: //b:b_test has no result for #101 at " + sha("a1a1") + ": its report holds no result, and its output is missing"},
 		{"second-run-of-another-first-run", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(g)
 			w.firstRunB(1)
