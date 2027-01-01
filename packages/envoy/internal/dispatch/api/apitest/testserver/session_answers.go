@@ -176,7 +176,7 @@ func (f *AnswersFixture) PublishOutbox(t *testing.T) {
 	testwait.Until(t, "the outbox to publish every event that can carry a person's words to a session (those still unpublished)", func() (int, bool) {
 		var unpublished int
 		if err := f.Database.Pool.QueryRow(context.Background(), `
-			select count(*) from events
+			select count(*) from event_delivery
 			where published_at is null
 			  and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered',
 			               'ask.resolved')
@@ -191,7 +191,7 @@ func (f *AnswersFixture) Destinations(t *testing.T, eventType, id string) []stri
 	t.Helper()
 	var topics []string
 	if err := f.Database.Pool.QueryRow(context.Background(), `
-		select published_destinations from events where type = $1 and payload->>'id' = $2
+		select published_destinations from event_delivery where type = $1 and payload->>'id' = $2
 	`, eventType, id).Scan(&topics); err != nil {
 		t.Fatalf("read %s destinations for %s: %v", eventType, id, err)
 	}

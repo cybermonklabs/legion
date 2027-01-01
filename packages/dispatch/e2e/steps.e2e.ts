@@ -490,9 +490,13 @@ test("a visible run loses its conversation link when the private grant is revoke
     await sql(
       "begin",
       "delete from access_group_members where group_name = 'conversation-readers' and person = 'bob'",
-      `insert into events (seq, type, actor, payload, notify, published_at)
-       values (0, 'access_group.changed', '{"kind":"user","id":"alice"}',
-               '{"name":"conversation-readers","change":"updated"}', false, now())`,
+      `with changed as (
+         insert into events (seq, type, actor, payload, notify)
+         values (0, 'access_group.changed', '{"kind":"user","id":"alice"}',
+                 '{"name":"conversation-readers","change":"updated"}', false)
+         returning id
+       )
+       insert into event_delivery_state (id, published_at) select id, now() from changed`,
       "select pg_notify('dispatch_access_changed', '')",
       "commit"
     );
@@ -742,9 +746,13 @@ test("Finished clears an idle page when its sole group grant is revoked", async 
     await sql(
       "begin",
       "delete from access_group_members where group_name = 'finish-readers' and person = 'bob'",
-      `insert into events (seq, type, actor, payload, notify, published_at)
-       values (0, 'access_group.changed', '{"kind":"user","id":"alice"}',
-               '{"name":"finish-readers","change":"updated"}', false, now())`,
+      `with changed as (
+         insert into events (seq, type, actor, payload, notify)
+         values (0, 'access_group.changed', '{"kind":"user","id":"alice"}',
+                 '{"name":"finish-readers","change":"updated"}', false)
+         returning id
+       )
+       insert into event_delivery_state (id, published_at) select id, now() from changed`,
       "select pg_notify('dispatch_access_changed', '')",
       "commit"
     );

@@ -626,10 +626,13 @@ const changedDocuments = `
 		from (select (select max(number) from issues where project_key = $1) + g as n from generate_series(1, $2::int) g) numbered
 		returning key, number
 	), told as (
-		insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 		select key, 1, 'issue.created', '{"kind":"user","id":"alice"}', jsonb_build_object('key', key, 'number', number, 'project', $1,
-			'title', 'Its document changed', 'status', 'triage', 'rank', 'V' || number, 'created_at', $3::timestamptz, 'updated_at', $3::timestamptz), false, $3, $3
+			'title', 'Its document changed', 'status', 'triage', 'rank', 'V' || number, 'created_at', $3::timestamptz, 'updated_at', $3::timestamptz), false, $3
 		from owner
+		returning id, created_at
+	), told_delivery as (
+		insert into event_delivery_state (id, published_at) select id, created_at from told
 	), document as (
 		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
 		select key, $1, 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}', $3 from owner returning id

@@ -297,7 +297,7 @@ func (r *rig) publishAll(t *testing.T) {
 	testwait.Until(t, "the outbox to publish every event and settle every delivery intent (unpublished, pending)", func() ([2]int, bool) {
 		var unpublished, pending int
 		if err := r.database.Pool.QueryRow(context.Background(), `
-			select (select count(*) from events
+			select (select count(*) from event_delivery
 			        where published_at is null and coalesce(payload ->> 'pending', 'false') <> 'true'),
 			       (select count(*) from delivery_intents where state = 'pending')
 		`).Scan(&unpublished, &pending); err != nil {
@@ -479,7 +479,7 @@ func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 	t.Helper()
 	var recorded []string
 	if err := r.database.Pool.QueryRow(context.Background(),
-		`select published_destinations from events where id = $1::bigint`, row["event_id"]).Scan(&recorded); err != nil {
+		`select published_destinations from event_delivery where id = $1::bigint`, row["event_id"]).Scan(&recorded); err != nil {
 		t.Fatalf("read event %s's destinations: %v", row["event_id"], err)
 	}
 	sent := r.sent.sent(row["event_id"])

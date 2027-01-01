@@ -206,7 +206,7 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 func awaitEventsPublished(t *testing.T, database *store.Store, head int64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the outbox to record every event after %d as published (the count still unpublished)", head), func() (int64, bool) {
-		unpublished := apitest.CountRows(t, database, `select count(*) from events where id > $1 and published_at is null`, head)
+		unpublished := apitest.CountRows(t, database, `select count(*) from event_delivery where id > $1 and published_at is null`, head)
 		return unpublished, unpublished == 0
 	})
 }

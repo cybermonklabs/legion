@@ -2251,7 +2251,7 @@ stored_order_export() {
   done
   stored_order_forms artifact_version_forms.csv dispatch
   stored_order_csv issue-events-in-window.csv dispatch \
-    "select e.* from events e where (e.artifact_id = '$id' or e.issue_key = (select issue_key from artifacts where id = '$id')) and e.created_at >= '$since' order by e.seq"
+    "select e.* from event_delivery e where (e.artifact_id = '$id' or e.issue_key = (select issue_key from artifacts where id = '$id')) and e.created_at >= '$since' order by e.seq"
   left=$((deadline - EPOCHSECONDS))
   if (($# > 0 && left > 0)); then
     file=$out/.text-accessor

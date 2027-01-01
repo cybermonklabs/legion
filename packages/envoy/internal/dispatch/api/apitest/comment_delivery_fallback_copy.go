@@ -24,7 +24,7 @@ func CommentCreatedRow(t *testing.T, database *store.Store, commentID string) Co
 	t.Helper()
 	var row CommentCreatedState
 	if err := database.Pool.QueryRow(context.Background(), `
-		select payload::text, published_at from events where type = 'comment.created' and payload->>'id' = $1
+		select payload::text, published_at from event_delivery where type = 'comment.created' and payload->>'id' = $1
 	`, commentID).Scan(&row.Payload, &row.PublishedAt); err != nil {
 		t.Fatalf("read comment.created of %s: %v", commentID, err)
 	}

@@ -70,7 +70,7 @@ func AssertTaskDependencyReceipts(t *testing.T, tour *RouteTour, js natsgo.JetSt
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("publication of Dispatch event %d", id), func() (bool, bool) {
 		var published bool
-		if err := tour.Database.Pool.QueryRow(t.Context(), "select published_at is not null from events where id = $1", id).Scan(&published); err != nil {
+		if err := tour.Database.Pool.QueryRow(t.Context(), "select published_at is not null from event_delivery where id = $1", id).Scan(&published); err != nil {
 			t.Fatalf("read publication of event %d: %v", id, err)
 		}
 		return published, published

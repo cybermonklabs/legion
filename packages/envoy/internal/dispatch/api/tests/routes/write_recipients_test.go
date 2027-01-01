@@ -540,7 +540,7 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	defer func() { cancel(); <-done }()
 	testwait.Until(t, "write events published", func() (int, bool) {
 		var pending int
-		if err := f.db.Pool.QueryRow(t.Context(), `select count(*) from events where id = any($1::bigint[]) and published_at is null`, answer.EventIDs).Scan(&pending); err != nil {
+		if err := f.db.Pool.QueryRow(t.Context(), `select count(*) from event_delivery where id = any($1::bigint[]) and published_at is null`, answer.EventIDs).Scan(&pending); err != nil {
 			t.Fatal(err)
 		}
 		return pending, pending == 0
@@ -812,7 +812,7 @@ func TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt(t *testing.T) {
 	}
 	f.comparePublication(t, answer, false)
 	var subjects []string
-	if err := f.db.Pool.QueryRow(t.Context(), `select published_destinations from events where id = $1`, answer.EventIDs[len(answer.EventIDs)-1]).Scan(&subjects); err != nil {
+	if err := f.db.Pool.QueryRow(t.Context(), `select published_destinations from event_delivery where id = $1`, answer.EventIDs[len(answer.EventIDs)-1]).Scan(&subjects); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(subjects, "notifications.agent.changed") {

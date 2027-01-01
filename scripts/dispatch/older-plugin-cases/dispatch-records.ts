@@ -204,14 +204,8 @@ async function readRecords<Post extends CommentRecord>(
     const texts: string[] = [];
     try {
       await sql.begin("isolation level repeatable read read only", async (transaction) => {
-        const delivery: { present: boolean }[] = await transaction.unsafe(
-          "select to_regclass('public.event_delivery') is not null as present"
-        );
         for (const query of queries) {
-          const statement = delivery[0]?.present
-            ? query
-            : query.replaceAll("from event_delivery", "from events");
-          const rows: { records: string }[] = await transaction.unsafe(statement, [from, to]);
+          const rows: { records: string }[] = await transaction.unsafe(query, [from, to]);
           texts.push(rows[0]?.records ?? "[]");
         }
       });

@@ -95,7 +95,7 @@ func ownIssueWakesAfter(t *testing.T, tour *testserver.RouteTour, client *envoyb
 	testwait.Until(t, fmt.Sprintf("publication of the %d events after %d", len(committed), after), func() (int, bool) {
 		var unpublished int
 		if err := tour.Database.Pool.QueryRow(t.Context(), `
-			select count(*) from events where id = any($1::bigint[]) and published_at is null
+			select count(*) from event_delivery where id = any($1::bigint[]) and published_at is null
 		`, committed).Scan(&unpublished); err != nil {
 			t.Fatalf("read publication of the events after %d: %v", after, err)
 		}

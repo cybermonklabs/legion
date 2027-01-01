@@ -104,10 +104,12 @@ test("an Activity row for issue.pull_request_closed links the pull request and g
       WHERE key = ${sqlLiteral(issue.key)}
       RETURNING key, last_seq
     ), logged AS (
-      INSERT INTO events (issue_key, seq, type, actor, payload, notify, published_at)
+      INSERT INTO events (issue_key, seq, type, actor, payload, notify)
       SELECT key, last_seq, 'issue.pull_request_closed', ${sqlLiteral(JSON.stringify(actor))}::jsonb,
-             ${sqlLiteral(JSON.stringify(payload))}::jsonb, false, now() FROM bumped
-      RETURNING type
+             ${sqlLiteral(JSON.stringify(payload))}::jsonb, false FROM bumped
+      RETURNING id, type
+    ), delivered AS (
+      INSERT INTO event_delivery_state (id, published_at) SELECT id, now() FROM logged
     )
     SELECT type FROM logged
   `);

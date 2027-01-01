@@ -437,7 +437,7 @@ func (rig *writersRig) nothingInFlight(t *testing.T) bool {
 		select exists (select from delivery_intents where state = 'pending')
 		    or exists (select from comment_deliveries where state = 'pending')
 		    or exists (select from message_deliveries where state = 'pending')
-		    or exists (select from events where published_at is null and (payload->>'pending') is distinct from 'true')
+		    or exists (select from event_delivery where published_at is null and (payload->>'pending') is distinct from 'true')
 	`).Scan(&inFlight); err != nil {
 		t.Fatalf("read what is in flight: %v", err)
 	}
@@ -670,7 +670,7 @@ func (rig *writersRig) runOutbox(t *testing.T, what string, done func() (string,
 func (rig *writersRig) publishEveryEvent(t *testing.T, what string) {
 	t.Helper()
 	rig.runOutbox(t, what, func() (string, bool) {
-		unpublished := rig.Count(t, `select count(*) from events where published_at is null`)
+		unpublished := rig.Count(t, `select count(*) from event_delivery where published_at is null`)
 		return fmt.Sprintf("%d events unpublished", unpublished), unpublished == 0
 	})
 }
@@ -752,7 +752,7 @@ func (rig *writersRig) Quiet(t *testing.T) (string, bool) {
 	t.Helper()
 	var unpublished, untried int
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from events e
+		select (select count(*) from event_delivery e
 		        where e.published_at is null and e.type in `+model.PersonWordsEventTypesSQL+`
 		          and not exists (select 1 from delivery_intents i where i.event_id = e.id and i.state = 'pending')),
 		       (select count(*) from delivery_intents where state = 'pending' and attempt_count = 0)
@@ -1517,7 +1517,7 @@ func otherWriterRows() []answersWriterRow {
 				var attempts int
 				var retry bool
 				if err := rig.Database.Pool.QueryRow(context.Background(), `
-					select attempt_count, published_at is null and next_attempt_at is not null from events where id = $1
+					select attempt_count, published_at is null and next_attempt_at is not null from event_delivery where id = $1
 				`, event).Scan(&attempts, &retry); err != nil {
 					t.Fatalf("read event %d: %v", event, err)
 				}
@@ -1547,7 +1547,7 @@ func otherWriterRows() []answersWriterRow {
 				var published bool
 				var destinations []string
 				if err := rig.Database.Pool.QueryRow(context.Background(),
-					`select published_at is not null, published_destinations from events where id = $1`, event,
+					`select published_at is not null, published_destinations from event_delivery where id = $1`, event,
 				).Scan(&published, &destinations); err != nil {
 					t.Fatalf("read event %d: %v", event, err)
 				}
@@ -1560,7 +1560,7 @@ func otherWriterRows() []answersWriterRow {
 			rig.checkWith(t, "an idle read while the event owes its other copies", repeatsWhileUnpublished)
 			rig.requireListed(t, rig.session, comment, true)
 			rig.runOutbox(t, "the outbox to publish the event's other copies", everyIntentTried)
-			if published := rig.Count(t, `select count(*) from events where id = $1 and published_at is not null`, event); published != 1 {
+			if published := rig.Count(t, `select count(*) from event_delivery where id = $1 and published_at is not null`, event); published != 1 {
 				t.Fatalf("the event of comment %s is not published after the outbox ran", comment.id)
 			}
 			rig.checkCatchUpRepeat(t, "the publish of the event")

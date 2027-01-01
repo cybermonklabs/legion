@@ -197,7 +197,7 @@ func populatePrioritiesReadCorpus(t *testing.T, ctx context.Context, database *s
 	}
 	apitest.CopySeededRows(t, database, "projects", apitest.SeededProjectColumns, projectRows)
 	apitest.CopySeededRows(t, database, "issues", apitest.SeededIssueColumns, issueRows)
-	apitest.CopySeededRows(t, database, "events", apitest.SeededEventColumns, eventRows)
+	apitest.CopySeededEvents(t, database, eventRows)
 
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {

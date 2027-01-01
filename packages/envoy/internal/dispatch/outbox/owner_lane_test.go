@@ -130,7 +130,7 @@ func TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledg
 func backOffIn(t *testing.T, database *store.Store, id int64, attempts int, wait time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		update events set attempt_count = $2, next_attempt_at = now() + ($3 * interval '1 millisecond') where id = $1
+		update event_delivery_state set attempt_count = $2, next_attempt_at = now() + ($3 * interval '1 millisecond') where id = $1
 	`, id, attempts, wait.Milliseconds()); err != nil {
 		t.Fatalf("back event %d off: %v", id, err)
 	}

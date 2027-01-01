@@ -40,8 +40,14 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		}
 		var id int64
 		if err := store.Pool.QueryRow(ctx, `
-			insert into events (type, actor, payload, notify, created_at, published_at, seq)
-			values ('comment.created', $1::jsonb, '{}', false, $2, $3, 0) returning id
+			with written as (
+				insert into events (type, actor, payload, notify, created_at, seq)
+				values ('comment.created', $1::jsonb, '{}', false, $2, 0)
+				returning id
+			), delivered as (
+				insert into event_delivery_state (id, published_at) select id, $3::timestamptz from written
+			)
+			select id from written
 		`, actor, createdAt, publishedAt).Scan(&id); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}

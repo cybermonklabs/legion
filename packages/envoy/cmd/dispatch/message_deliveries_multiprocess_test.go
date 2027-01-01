@@ -119,7 +119,7 @@ func recordChosenWaits(t *testing.T, database *store.Store) {
 		create function record_intent_wait() returns trigger language plpgsql as $$
 		begin
 			insert into chosen_waits select new.post_id, new.next_attempt_at - now()
-			where not exists (select from events e where e.id = new.event_id and e.published_at is null);
+			where not exists (select from event_delivery_state s where s.id = new.event_id and s.published_at is null);
 			return new;
 		end $$;
 		create function record_event_wait() returns trigger language plpgsql as $$
@@ -131,7 +131,7 @@ func recordChosenWaits(t *testing.T, database *store.Store) {
 		create trigger intent_wait after update of next_attempt_at on delivery_intents for each row
 			when (new.next_attempt_at is distinct from old.next_attempt_at and new.next_attempt_at is not null)
 			execute function record_intent_wait();
-		create trigger event_wait after update of next_attempt_at on events for each row
+		create trigger event_wait after update of next_attempt_at on event_delivery_state for each row
 			when (new.next_attempt_at is distinct from old.next_attempt_at and new.next_attempt_at is not null)
 			execute function record_event_wait();
 	`); err != nil {

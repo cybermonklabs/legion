@@ -764,7 +764,7 @@ func recipientOrderStopProcess(t *testing.T, process *dispatchProcess) {
 func recipientOrderRequireUnrecorded(t *testing.T, database *store.Store, ids ...int64) {
 	t.Helper()
 	var untouched int
-	if err := database.Pool.QueryRow(testwait.Context(t), `select count(*) from events
+	if err := database.Pool.QueryRow(testwait.Context(t), `select count(*) from event_delivery
 		where id = any($1::bigint[]) and published_at is null and cardinality(published_destinations) = 0
 		  and owed_seq is null and owed_keys is null`, ids).Scan(&untouched); err != nil || untouched != len(ids) {
 		t.Fatalf("schedule: %d of %d events remain without an owner record (%v), want all: %v", untouched, len(ids), err, ids)

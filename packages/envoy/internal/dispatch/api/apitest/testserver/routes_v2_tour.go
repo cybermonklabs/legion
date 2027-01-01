@@ -379,7 +379,7 @@ func AwaitRelayAndOutboxIdle(t *testing.T, database *store.Store) {
 		var hold string
 		if err := database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from delivery_intents where state = 'pending'),
-			       (select count(*) from events
+			       (select count(*) from event_delivery
 			        where published_at is null
 			          and (payload ->> 'pending') is distinct from 'true'
 			          and (next_attempt_at is null or next_attempt_at <= now())),

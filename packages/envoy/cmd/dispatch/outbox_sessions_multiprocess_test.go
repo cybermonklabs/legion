@@ -454,7 +454,7 @@ func TestARoleHolderWhoseConnectionMovesGetsTheEventOnceAndInOrder(t *testing.T)
 			var failure *string
 			var published *time.Time
 			if err := pair.database.Pool.QueryRow(context.Background(),
-				`select attempt_count, publish_error, published_at from events where id = $1`, row).Scan(&attempts, &failure, &published); err != nil {
+				`select attempt_count, publish_error, published_at from event_delivery where id = $1`, row).Scan(&attempts, &failure, &published); err != nil {
 				t.Fatalf("read event %s: %v", event, err)
 			}
 			if published != nil {
@@ -496,7 +496,7 @@ func requireCommentsPublished(t *testing.T, pair *dispatchPair, holder *testSess
 		waitUntil(t, outboxDeliveryWithin, fmt.Sprintf("event %s being marked published", frame.event), func() bool {
 			var published *time.Time
 			if err := pair.database.Pool.QueryRow(context.Background(),
-				`select published_at from events where id = $1`, row).Scan(&published); err != nil {
+				`select published_at from event_delivery where id = $1`, row).Scan(&published); err != nil {
 				t.Fatalf("read event %s's published_at: %v", frame.event, err)
 			}
 			return published != nil

@@ -153,10 +153,12 @@ func insertOlderBuildsPublishedComment(ctx context.Context, database *store.Stor
 			insert into comments (id, issue_key, author, body)
 			values ($2, $1, '{"kind":"user","id":"alice"}', 'Published by an older build')
 		), appended as (
-			insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 			values ($1, (select last_seq + 1 from issues where key = $1), 'comment.created', '{"kind":"user","id":"alice"}',
-			        jsonb_build_object('id', $2::text), true, `+publishedAt+` - interval '1 second', `+publishedAt+`, $3)
+			        jsonb_build_object('id', $2::text), true, `+publishedAt+` - interval '1 second')
 			returning id, seq
+		), delivered as (
+			insert into event_delivery_state (id, published_at, published_destinations) select id, `+publishedAt+`, $3::text[] from appended
 		), owner as (
 			update issues set last_seq = appended.seq from appended where issues.key = $1
 		)

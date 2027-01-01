@@ -206,7 +206,7 @@ func publishedOf(t *testing.T, database *store.Store, written []model.Event) []i
 	for i, event := range written {
 		ids[i] = event.ID
 	}
-	rows, err := database.Pool.Query(context.Background(), `select id from events where id = any($1) and published_at is not null order by id`, ids)
+	rows, err := database.Pool.Query(context.Background(), `select id from event_delivery where id = any($1) and published_at is not null order by id`, ids)
 	if err != nil {
 		t.Fatalf("read the lane's published marks: %v", err)
 	}
@@ -453,7 +453,7 @@ func (answeredAcknowledgements) WithTimeout(parent context.Context, _ time.Durat
 func recordedDestination(t *testing.T, database *store.Store, event model.Event, subject string) bool {
 	t.Helper()
 	var recorded bool
-	if err := database.Pool.QueryRow(context.Background(), `select $2 = any(published_destinations) from events where id = $1`, event.ID, subject).Scan(&recorded); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select $2 = any(published_destinations) from event_delivery where id = $1`, event.ID, subject).Scan(&recorded); err != nil {
 		t.Fatalf("read event %d's published destinations: %v", event.ID, err)
 	}
 	return recorded
@@ -647,7 +647,7 @@ func TestAGrantWithdrawnInsideAnOpenBatchLosesAndRepeatsNoEvent(t *testing.T) {
 				acknowledgements.Set(armed[len(armed)-1])
 				testwait.Until(t, "the pass backing off an event of the batch, which it records with the marks it makes", func() (int, bool) {
 					var backedOff int
-					if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where attempt_count > 0`).Scan(&backedOff); err != nil {
+					if err := database.Pool.QueryRow(t.Context(), `select count(*) from event_delivery where attempt_count > 0`).Scan(&backedOff); err != nil {
 						t.Fatalf("count the events backed off: %v", err)
 					}
 					return backedOff, backedOff > 0

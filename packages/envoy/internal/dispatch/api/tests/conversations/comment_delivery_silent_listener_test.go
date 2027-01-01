@@ -129,7 +129,7 @@ func publishedToSession(t *testing.T, deps core.Deps, issueKey, commentID, sessi
 		return fmt.Sprintf("%d events unpublished", unpublished), unpublished == 0
 	})
 	rows, err := deps.Store.Pool.Query(context.Background(), `
-		select published_destinations from events
+		select published_destinations from event_delivery
 		where issue_key = $1 and (payload->>'id' = $2 or payload->>'comment_id' = $2)
 	`, issueKey, commentID)
 	if err != nil {

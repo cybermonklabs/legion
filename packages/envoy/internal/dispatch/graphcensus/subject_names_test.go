@@ -34,9 +34,14 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		t.Helper()
 		var eventID int64
 		if err := database.Pool.QueryRow(ctx, `
-			insert into events (type, actor, payload, notify, created_at, published_at, published_destinations, seq)
-			values ('comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, $2, $2, $3::text[], 0)
-			returning id
+			with written as (
+				insert into events (type, actor, payload, notify, created_at, seq)
+				values ('comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, $2, 0)
+				returning id, created_at
+			), delivered as (
+				insert into event_delivery_state (id, published_at, published_destinations) select id, created_at, $3::text[] from written
+			)
+			select id from written
 		`, comment, at, destinations).Scan(&eventID); err != nil {
 			t.Fatalf("plant the comment event delivered to %q: %v", destinations, err)
 		}
@@ -106,7 +111,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			t.Errorf("the bus_delivery term counts %d deliveries with one form per destination, want 8", singleFormCount)
 		}
 		destinations = append(destinations, contracts.RoleSubject("TEST", "legion-test-x-planner"), forms[2])
-		if _, err := database.Pool.Exec(ctx, `update events set published_destinations = $2::text[] where id = $1`,
+		if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_destinations = $2::text[] where id = $1`,
 			eventID, destinations); err != nil {
 			t.Fatalf("record both forms of the event's role and session destinations: %v", err)
 		}

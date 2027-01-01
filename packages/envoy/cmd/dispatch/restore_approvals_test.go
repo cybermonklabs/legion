@@ -422,7 +422,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	}
 	storetest.WithTestDeadline(t, migrated)
 	defer migrated.Pool.Close()
-	if err := migrated.Migrate(ctx); err != nil {
+	if err := storetest.MigrateOlderEvents(ctx, migrated); err != nil {
 		t.Fatalf("apply this build's migrations: %v", err)
 	}
 	beforeWrites = readDatabaseWrites(t, ctx, database)

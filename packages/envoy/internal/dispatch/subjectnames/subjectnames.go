@@ -1,7 +1,7 @@
 // Package subjectnames is Dispatch's one rule for a name it recorded: a session's agent subject, in
 // the old form or under any project (contracts.AgentSubject), Dispatch's form of a session's copy
 // (native.DispatchAgentSubject) and a role's topic in either form (contracts.RoleSubject), in Go and
-// as SQL twins of the same rule. Every reader of events.published_destinations, of a fallback copy's
+// as SQL twins of the same rule. Every reader of an event's published_destinations, of a fallback copy's
 // destination, of the delivered graph's far ends and of the outbox's destination keys reads a name
 // through it, so a copy reads as the same copy on whichever form a build recorded it.
 package subjectnames

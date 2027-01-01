@@ -629,7 +629,7 @@ func (w *DriveWorld) publishPersonWords(t *testing.T) {
 		func() (int, bool) {
 			var unpublished int
 			if err := w.Raw.Pool.QueryRow(context.Background(), `
-				select count(*) from events
+				select count(*) from event_delivery
 				where published_at is null
 				  and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
 			`).Scan(&unpublished); err != nil {

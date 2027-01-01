@@ -37,15 +37,23 @@ func TestReportReceiptReadsUseBothIndexKeys(t *testing.T) {
 		if _, err := tx.Exec(ctx, `set local statement_timeout = 0; set local session_replication_role = replica`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-			select $1, n + 100, 'workflow.task.changed', '{"kind":"session","id":"worker"}', '{}', false, $2, $2
-			from generate_series(1, 200000) n`, issue, minute(2))
+		_, err := tx.Exec(ctx, `with written as (
+				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+				select $1, n + 100, 'workflow.task.changed', '{"kind":"session","id":"worker"}', '{}', false, $2
+				from generate_series(1, 200000) n
+				returning id, created_at
+			)
+			insert into event_delivery_state (id, published_at) select id, created_at from written`, issue, minute(2))
 		return err
 	}); err != nil {
 		t.Fatalf("seed the issue's unrelated events: %v", err)
 	}
-	exec(`insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-		values ($1, 200101, 'issue.updated', '{"kind":"user","id":"alice"}', '{"blocked_by":["LEG-2"]}', false, $2, $2)`, issue, minute(3))
+	exec(`with written as (
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			values ($1, 200101, 'issue.updated', '{"kind":"user","id":"alice"}', '{"blocked_by":["LEG-2"]}', false, $2)
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written`, issue, minute(3))
 	run := seedNativeRun(t, pool, issue, plan.ID, nativeRun{task: task, started: minute(1), launchEnded: minute(5),
 		decision: report.TaskPass, accepted: &accepted})
 	exec(`update workflow_task_slots set attempt = $3, merges = true where issue_key = $1 and task_key = $2`, issue, task, run)

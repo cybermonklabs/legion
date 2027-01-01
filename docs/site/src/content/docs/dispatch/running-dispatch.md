@@ -1948,6 +1948,18 @@ Otherwise searches, issue lists, priorities, session names and the Legion board 
 `GET /api/v1/issues` answers `500` where an issue it lists has no row in `issue_resolved`, or, once it has written, ends its body before the run of up to 40,000 issues that holds the issue.
 With `priority=` it leaves that issue out.
 
+This version reads how far the delivery of an event is from `event_delivery_state` alone, and copies nothing there from older events.
+Before you upgrade a database with events, run an earlier release that has the table `event_delivery_rollout` until this query answers true:
+
+```sql
+select seeded from event_delivery_rollout;
+```
+
+Where that copy has not ended, as after an upgrade straight from a release without the table, the migration `20270101062520_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing.
+Start such an earlier release, wait for the query, and upgrade again.
+Going back to an earlier release that has the table needs no step.
+Going back further needs the steps under [Event delivery state](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#event-delivery-state) first, or the outbox of that release can record nothing.
+
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 Before you restore a dump of a Dispatch database, look for the three roles that its migrations make on the target server:
 
@@ -2356,23 +2368,19 @@ Migration `20261230125920_one_process_maintenance` gives Dispatch's database the
 To undo it, first roll back to a release without this migration, then run its `.down.sql` by hand, as the same role in the same database.
 A release that carries it sets the default again.
 
-Every server whose roles include `worker` starts five background repairs, and a step-on one a sixth; none of them holds up serving.
+Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving.
 The decisions loop and the leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
 The overdue check starts earlier, while a step-on server waits for release prerequisites.
-Four repairs run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `fill-review-content-hashes`, `fill-task-run-starts` and `seed-event-delivery-state`.
+Three repairs run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `fill-review-content-hashes` and `fill-task-run-starts`.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
 doubles up to 64 minutes, and each adds up to a tenth more at random. An attempt of
 `fill-task-run-starts` that stores a value or records an unreadable version makes the next wait
-the first wait again. So does an attempt of `seed-event-delivery-state` in which a page returns without
-an error, or which gets past an event that another transaction held, so a large history is copied in
-attempts of up to 30 seconds with about a minute between them. What a repair committed
-stays written (tokens, review hashes and event delivery state in batches of 500, task run starts in batches
+the first wait again. What a repair committed
+stays written (tokens and review hashes in batches of 500, task run starts in batches
 of 128 versions), so a server that takes over after another dies starts from what is left.
-The delivery-state seed persists its cursor below the safe event horizon and keeps reads available through legacy fallback views until it finishes.
-`event_delivery_rollout` reports `cursor_id`, the migration's fixed `through_id` watermark, `seeded` and `legacy_writes`; this release keeps legacy writes enabled.
 
 - The token repair revokes each refresh token still stored in plain text at the sign-in issuer,
   then clears it, and logs `dispatch: retired the refresh tokens stored in plain text` with the
@@ -2473,7 +2481,7 @@ The delivery-state seed persists its cursor below the safe event horizon and kee
   `dispatch: no stored document version owes its task run starts` once none is owed, and a process
   that has logged it does not run the repair again: a version that an older build writes after
   that is filled at the next start of a server whose roles include `worker`.
-- The fifth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
+- The fourth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
 - A step-on server's sixth, the parent status repair, reopens each listed issue that a server of

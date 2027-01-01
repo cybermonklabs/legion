@@ -421,14 +421,18 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 
 	threeIssues := seedIssues(t, ctx, database.Pool, "INFRA", 3)
 	mustExec(t, ctx, database.Pool, "write the three issues' implementer events", `
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
-		select 'INFRA-' || issue, n, 'comment.created',
-			case when n % 2 = 0
-				then jsonb_build_object('kind', 'session', 'id', 's-INFRA-' || issue || '-' || n,
-					'origin', jsonb_build_object('session_title', 'Legion implementer · INFRA-' || issue))
-				else '{"kind":"user","id":"alice"}'::jsonb end,
-			'{}'::jsonb, false, $1::timestamptz, $1::timestamptz - make_interval(mins => n)
-		from generate_series(1, 3) issue, generate_series(1, 50) n
+		with written as (
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			select 'INFRA-' || issue, n, 'comment.created',
+				case when n % 2 = 0
+					then jsonb_build_object('kind', 'session', 'id', 's-INFRA-' || issue || '-' || n,
+						'origin', jsonb_build_object('session_title', 'Legion implementer · INFRA-' || issue))
+					else '{"kind":"user","id":"alice"}'::jsonb end,
+				'{}'::jsonb, false, $1::timestamptz - make_interval(mins => n)
+			from generate_series(1, 3) issue, generate_series(1, 50) n
+			returning id
+		)
+		insert into event_delivery_state (id, published_at) select id, $1::timestamptz from written
 	`, now)
 
 	// Capture real callers' statements and arguments on traced pools.

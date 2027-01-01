@@ -294,12 +294,11 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	}
 	batch.Queue("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
-			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				case when $8::boolean then now() end)
-			returning id, seq, created_at, published_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify)
+			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7)
+			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers, `+storedOpenedEventID+` as opened_event_id
-		)`+b.deliverySQL()+ownerMetadata+`
+		)`+b.deliverySQL(`$8::boolean`)+ownerMetadata+`
 		select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers, opened_event_id from appended
 	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
@@ -360,10 +359,11 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 }
 
 // deliverySQL is the part of an append's statement that writes, for each row of appended, the event's
-// delivery state and, while the broker records recipients (RecordRecipients), the event's mark.
-func (b *Broker) deliverySQL() string {
+// delivery state and, while the broker records recipients (RecordRecipients), the event's mark. An event of which the
+// SQL expression reachesNobody holds is stored as published.
+func (b *Broker) deliverySQL(reachesNobody string) string {
 	written := `, delivery as (
-			insert into event_delivery_state (id, published_at) select id, published_at from appended
+			insert into event_delivery_state (id, published_at) select id, case when ` + reachesNobody + ` then now() end from appended
 			on conflict (id) do nothing
 		)`
 	if b.recordsRecipients {
@@ -527,15 +527,14 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 	}
 	a.batch.Queue("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
-			select $1::text, $2::uuid, $3::text, `+nextOwnerSeq+` - 1 + run.ord, run.type, run.actor, run.payload, run.notify,
-				case when run.reaches_nobody then now() end
-			from unnest($4::text[], $5::jsonb[], $6::jsonb[], $7::boolean[], $8::boolean[]) with ordinality as run(type, actor, payload, notify, reaches_nobody, ord)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify)
+			select $1::text, $2::uuid, $3::text, `+nextOwnerSeq+` - 1 + run.ord, run.type, run.actor, run.payload, run.notify
+			from unnest($4::text[], $5::jsonb[], $6::jsonb[], $7::boolean[]) with ordinality as run(type, actor, payload, notify, ord)
 			order by run.ord
-			returning id, seq, created_at, published_at
+			returning id, seq, created_at
 		), newest as (
 			select id, seq, created_at from appended order by seq desc limit 1
-		)`+a.broker.deliverySQL()+ownerMetadata+`
+		)`+a.broker.deliverySQL(`($8::boolean[])[row_number() over (order by seq)]`)+ownerMetadata+`
 		select id, seq, created_at from appended order by seq
 	`, first.IssueKey, first.ArtifactID, first.ProjectKey, types, actors, payloads, notify, reachesNobody).Query(func(rows pgx.Rows) error {
 		index := 0

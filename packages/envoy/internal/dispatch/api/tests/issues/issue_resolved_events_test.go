@@ -193,7 +193,7 @@ func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 	}
 
 	testwait.UntilPolling(t, 10*time.Millisecond, "the outbox to publish every event of the write (the count still unpublished)", func() (int64, bool) {
-		unpublished := apitest.CountRows(t, rig.Database, `select count(*) from events where id > $1 and published_at is null`, head)
+		unpublished := apitest.CountRows(t, rig.Database, `select count(*) from event_delivery where id > $1 and published_at is null`, head)
 		return unpublished, unpublished == 0
 	})
 	ownQuiet := published.QuietOf(t, own.Id)

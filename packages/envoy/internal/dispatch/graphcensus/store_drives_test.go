@@ -408,18 +408,10 @@ func commandBarRunDrives(t *testing.T) []StoreDrive {
 func lateCopyDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	const site = "outbox/late_copies.go#nameSessions"
-	return []StoreDrive{lateCopyDrive(t, site, site, true), lateCopyDrive(t, site+" over the delivery state alone", site, false)}
-}
-
-func lateCopyDrive(t *testing.T, name, site string, legacyWrites bool) StoreDrive {
-	t.Helper()
 	database := storetest.Open(t)
-	return StoreDrive{
-		Name: name, Sites: []string{site, "graphstore/write.go#Write"}, Database: database,
+	return []StoreDrive{{
+		Name: site, Sites: []string{site, "graphstore/write.go#Write"}, Database: database,
 		Ready: func(t *testing.T) {
-			if tag, err := database.Pool.Exec(t.Context(), `update event_delivery_rollout set legacy_writes = $1 where seeded`, legacyWrites); err != nil || tag.RowsAffected() != 1 {
-				t.Fatalf("set whether the record writes the events' own columns: %d rows, %v", tag.RowsAffected(), err)
-			}
 			if _, err := database.Pool.Exec(t.Context(), `
 				insert into projects (key, name, default_assignee) values ('LATE', 'Late copies', 'alice');
 				insert into issues (key, project_key, number, title, created_by, rank, route) values
@@ -469,7 +461,7 @@ func lateCopyDrive(t *testing.T, name, site string, legacyWrites bool) StoreDriv
 			await("the event to name the session", `select 'notifications.agent.ses_late' = any(published_destinations) from event_delivery`)
 		},
 		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.TupleDeliveredTo}: {"bus_delivery"}},
-	}
+	}}
 }
 
 // The seed's three sites, each a drive of its own over one run of the seed.

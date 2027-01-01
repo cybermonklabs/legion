@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -247,6 +248,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	}
 	stopProcess(t, previous)
 	waitNoLiveProcess(t, ctx, database)
+	migrateEventsOfTheBaseRelease(t, ctx, databaseURL)
 
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	current.waitHealthy(t)
@@ -805,6 +807,19 @@ func runCurrentCLI(t *testing.T, server *dispatchProcess, home string, args ...s
 		t.Fatalf("run dispatch %s: %v", strings.Join(args, " "), err)
 	}
 	return run
+}
+
+func migrateEventsOfTheBaseRelease(t *testing.T, ctx context.Context, databaseURL string) {
+	t.Helper()
+	database, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("open the base release's database: %v", err)
+	}
+	defer database.Pool.Close()
+	storetest.WithTestDeadline(t, database)
+	if err := storetest.MigrateOlderEvents(ctx, database); err != nil {
+		t.Fatalf("migrate the base release's database: %v", err)
+	}
 }
 
 func waitNoLiveProcess(t *testing.T, ctx context.Context, database *pgx.Conn) {

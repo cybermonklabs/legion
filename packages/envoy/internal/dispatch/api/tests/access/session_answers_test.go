@@ -572,8 +572,8 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 		t.Fatalf("the message sent to the session reached %v, want no copy on the session's own topic", topics)
 	}
 	if tag, err := f.Database.Pool.Exec(context.Background(), `
-		update events set published_destinations = published_destinations || $2::text
-		where type = 'message.created' and payload->>'id' = $1
+		update event_delivery_state set published_destinations = published_destinations || $2::text
+		where id in (select id from events where type = 'message.created' and payload->>'id' = $1)
 	`, bothSources, topic); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("add the session's topic to message %s's destinations: %v %v", bothSources, tag, err)
 	}
@@ -797,8 +797,8 @@ func TestSessionAnswersListsACommentBothTheRouteAndAMentionHoldOnce(t *testing.T
 		f.PublishOutbox(t)
 		f.SetCommentDelivery(t, comment, apitest.AnswersSession, "failed")
 		putBack, err := f.Database.Pool.Exec(context.Background(), `
-		update events set published_at = null, published_destinations = '{}', next_attempt_at = now()
-		where type = 'comment.created' and payload->>'id' = $1
+		update event_delivery_state set published_at = null, published_destinations = '{}', next_attempt_at = now()
+		where id in (select id from events where type = 'comment.created' and payload->>'id' = $1)
 	`, comment)
 		if err != nil || putBack.RowsAffected() != 1 {
 			t.Fatalf("put the comment's event back as it stood before its publish: %d rows (%v), want 1", putBack.RowsAffected(), err)

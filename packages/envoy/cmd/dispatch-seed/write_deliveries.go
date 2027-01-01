@@ -215,7 +215,6 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	columns := append(slices.Clone(eventColumns), "published_destinations")
 	if err := r.inBatches(ctx, "deliveries", len(deliveries), batchItems,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			var owners []store.Owner
@@ -231,6 +230,7 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 				return fmt.Errorf("the answered and declined asks' owners: %w", err)
 			}
 			rows := make([][]any, 0, to-from)
+			subjects := make([][]string, 0, to-from)
 			var recipients [][]any
 			for _, planned := range deliveries[from:to] {
 				payload, err := r.deliveryPayload(ctx, tx, planned, hasAnswers)
@@ -251,10 +251,11 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 				owner := r.ownerColumns(planned.owner)
 				rows = append(rows, []any{
 					planned.id, owner.issueKey, owner.artifactID, nil, planned.seq, planned.eventType, seedActor,
-					string(payload), true, planned.at, planned.at, destinations,
+					string(payload), true, planned.at,
 				})
+				subjects = append(subjects, destinations)
 			}
-			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, columns, pgx.CopyFromRows(rows)); err != nil {
+			if err := r.copyEvents(ctx, tx, rows, subjects); err != nil {
 				return err
 			}
 			if len(recipients) == 0 {

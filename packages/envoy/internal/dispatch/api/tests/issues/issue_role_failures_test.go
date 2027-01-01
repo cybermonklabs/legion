@@ -275,7 +275,7 @@ func TestAnAgentFailureNotifiesNobody(t *testing.T) {
 	}), http.StatusCreated, "the record of a lost agent")
 	testwait.Until(t, "the outbox to hand on event "+strconv.FormatInt(recorded.EventID, 10), func() (bool, bool) {
 		var done bool
-		if err := database.Pool.QueryRow(t.Context(), `select published_at is not null from events where id = $1`, recorded.EventID).Scan(&done); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), `select published_at is not null from event_delivery where id = $1`, recorded.EventID).Scan(&done); err != nil {
 			t.Fatalf("read the publication of event %d: %v", recorded.EventID, err)
 		}
 		return done, done

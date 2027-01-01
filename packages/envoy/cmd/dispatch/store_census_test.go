@@ -76,6 +76,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	before.Cmd.Process.Signal(os.Interrupt)
 	testwait.Receive(t, "the older build to exit after SIGINT", before.Exited)
 	requireTheSizingBeforeTheMigration(t, databaseURL)
+	migrateEventsOfTheBaseRelease(t, ctx, databaseURL)
 
 	now := startDispatchProcessWith(t, databaseURL, dispatchOptions{
 		NATSURL: natsURL, SkipProvision: true, SigningKey: censusSigningKey,
@@ -507,7 +508,7 @@ func waitForTheRouteToPublish(t *testing.T, server *dispatchProcess, databaseURL
 		reads++
 		var published bool
 		if err := conn.QueryRow(reading, `
-			select exists (select 1 from events where type = 'issue.updated' and issue_key = $1
+			select exists (select 1 from event_delivery where type = 'issue.updated' and issue_key = $1
 			               and payload->>'route' = $2 and published_at is not null)
 		`, issue, route).Scan(&published); err != nil {
 			t.Fatalf("read the publication of the route of %s to %s: %v", issue, route, err)

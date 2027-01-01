@@ -11,11 +11,7 @@ import (
 )
 
 var bulkDeliverySeed = []string{
-	`insert into event_delivery_state (id, published_at, attempt_count, next_attempt_at, published_destinations,
-		publish_error, refused_destinations, owed_keys, owed_seq)
-	 select id, published_at, attempt_count, next_attempt_at, published_destinations,
-		publish_error, refused_destinations, owed_keys, owed_seq
-	 from events on conflict (id) do nothing`,
+	`insert into event_delivery_state (id) select id from events on conflict (id) do nothing`,
 	`insert into event_delivery_queue (id, owner, feed, created_at, next_attempt_at)
 	 select e.id, coalesce(e.issue_key, e.artifact_id::text, e.project_key), e.type = 'controller.feed', e.created_at, s.next_attempt_at
 	 from events e join event_delivery_state s on s.id = e.id
@@ -36,9 +32,13 @@ func seedMixedCountBacklog(b *testing.B, database *store.Store, marked bool) {
 	defer tx.Rollback(context.Background())
 	for _, query := range slices.Concat([]string{
 		`set local session_replication_role = replica`,
-		`insert into events (id, issue_key, seq, type, actor, payload, notify, published_at, created_at)
-		 select id + 1, issue_key, seq + 100, 'message.created', actor, '{"body":"published history"}', false, now(), created_at
-		 from events where published_at is null`,
+		`with written as (
+			insert into events (id, issue_key, seq, type, actor, payload, notify, created_at)
+			 select id + 1, issue_key, seq + 100, 'message.created', actor, '{"body":"published history"}', false, created_at
+			 from event_delivery where published_at is null
+			returning id
+		)
+		insert into event_delivery_state (id, published_at) select id, now() from written`,
 	}, bulkDeliverySeed, []string{
 		`update issues set last_seq = 200 where number <= 1000`,
 		`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)

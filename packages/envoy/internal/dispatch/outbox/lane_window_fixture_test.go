@@ -428,7 +428,7 @@ func (s *laneScene) assertStoredOn(t *testing.T, written []model.Event, subjects
 func (s *laneScene) assertPublishedWithoutAttempts(t *testing.T, written []model.Event) {
 	t.Helper()
 	for _, event := range written {
-		row := readDelivery(t, s.database, event.ID)
+		row := readRefusedRow(t, s.database, event.ID)
 		if row.publishedAt == nil || row.attempts != 0 || row.nextAttempt != nil {
 			t.Fatalf("event %d: published_at %v, attempt_count %d, next_attempt_at %v, want published with no attempt",
 				event.ID, row.publishedAt, row.attempts, row.nextAttempt)
@@ -438,7 +438,7 @@ func (s *laneScene) assertPublishedWithoutAttempts(t *testing.T, written []model
 
 func (s *laneScene) makeDue(t *testing.T) {
 	t.Helper()
-	if _, err := s.database.Pool.Exec(t.Context(), `update events set next_attempt_at = now() - interval '1 second' where published_at is null`); err != nil {
+	if _, err := s.database.Pool.Exec(t.Context(), `update event_delivery_state set next_attempt_at = now() - interval '1 second' where published_at is null`); err != nil {
 		t.Fatalf("make the lane's unpublished events due: %v", err)
 	}
 }

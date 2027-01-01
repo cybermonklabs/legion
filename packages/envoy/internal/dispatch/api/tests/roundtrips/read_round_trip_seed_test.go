@@ -203,14 +203,18 @@ const failedRoundTripDeliveries = `
 			state, attempt_count, first_tried_at, settled_at)
 		select 'comment', id, 'session:s-refuses', 1, 's-refuses', 'mention', 'btw', 'round-trip:' || id, 'failed', 1, now(), now()
 		from replies
+	), written as (
+		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify)
+		select issue_key, artifact_id, last_seq + row_number() over (partition by issue_key, artifact_id order by id),
+			'comment.delivery', '{"kind":"user","id":"alice"}', jsonb_build_object('comment_id', id, 'ask_id', ask_id,
+				'target', 'session:s-refuses', 'attempt', 1, 'delivery', 'btw', 'session_id', null, 'state', 'failed',
+				'error', 'The session refused it.', 'reply_id', null), false
+		from replies
+		returning id, issue_key, artifact_id
+	), delivered as (
+		insert into event_delivery_state (id, published_at) select id, now() from written
 	)
-	insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at)
-	select issue_key, artifact_id, last_seq + row_number() over (partition by issue_key, artifact_id order by id),
-		'comment.delivery', '{"kind":"user","id":"alice"}', jsonb_build_object('comment_id', id, 'ask_id', ask_id,
-			'target', 'session:s-refuses', 'attempt', 1, 'delivery', 'btw', 'session_id', null, 'state', 'failed',
-			'error', 'The session refused it.', 'reply_id', null), false, now()
-	from replies
-	returning coalesce('issue_key=' || issue_key, 'artifact_id=' || artifact_id)`
+	select coalesce('issue_key=' || issue_key, 'artifact_id=' || artifact_id) from written`
 
 var lastRoundTripEvent = map[string]string{
 	"issue_key": `

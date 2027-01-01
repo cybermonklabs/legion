@@ -118,7 +118,7 @@ func TestADeploysTokenGetsAdviceWithoutExecutingItsWrite(t *testing.T) {
 		if err := rig.Check.Database.Pool.QueryRow(t.Context(), `
 			select jsonb_build_object(
 				'issue', (select to_jsonb(i) from issues i where key = $1),
-				'events', (select coalesce(jsonb_agg(to_jsonb(e) - 'published_at' - 'published_destinations' order by id), '[]'::jsonb)
+				'events', (select coalesce(jsonb_agg(to_jsonb(e) order by id), '[]'::jsonb)
 					from events e where issue_key = $1))::text`, apitest.CapabilityTitled).Scan(&state); err != nil {
 			t.Fatalf("read the requested issue and its domain events: %v", err)
 		}

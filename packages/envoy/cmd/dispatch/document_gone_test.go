@@ -320,7 +320,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if _, err := database.Exec(ctx, `update artifacts set role = null where id = $1::uuid`, decisions); err != nil {
 		t.Fatalf("clear the decisions document's role: %v", err)
 	}
-	if err := migrated.Migrate(ctx); err != nil {
+	if err := storetest.MigrateOlderEvents(ctx, migrated); err != nil {
 		t.Fatalf("apply this build's migrations: %v", err)
 	}
 	var role *string

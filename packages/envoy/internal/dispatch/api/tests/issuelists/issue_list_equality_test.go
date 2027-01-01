@@ -177,11 +177,16 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 		with closed as (
 			update issues set last_seq = last_seq + 1 where key = $1 and status = 'done'
 			returning key, last_seq
+		), written as (
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select key, last_seq, 'issue.closed', '{"kind":"user","id":"alice"}',
+			       jsonb_build_object('key', key, 'status', 'done', 'close', jsonb_build_object('disposition', $2::text)), false
+			from closed
+			returning id, seq
+		), delivered as (
+			insert into event_delivery_state (id, published_at) select id, now() from written
 		)
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-		select key, last_seq, 'issue.closed', '{"kind":"user","id":"alice"}',
-		       jsonb_build_object('key', key, 'status', 'done', 'close', jsonb_build_object('disposition', $2::text)), false, now()
-		from closed returning seq`, fixture.closed, model.IssueCloseCancelled).Scan(&cancelledSeq); err != nil || cancelledSeq <= 0 {
+		select seq from written`, fixture.closed, model.IssueCloseCancelled).Scan(&cancelledSeq); err != nil || cancelledSeq <= 0 {
 		t.Fatalf("seed the cancelled close of %s: sequence %d, error %v", fixture.closed, cancelledSeq, err)
 	}
 	filters := []any{"LIST", "", "", nil, []string{}, false, []int16{}, false}

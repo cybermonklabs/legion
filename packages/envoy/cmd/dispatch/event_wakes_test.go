@@ -589,7 +589,7 @@ func (r *wakesRig) published(t *testing.T, id int64) time.Time {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("the outbox to publish event %d", id), func() (time.Time, bool) {
 		var at *time.Time
-		if err := r.database.Pool.QueryRow(testwait.Context(t), `select published_at from events where id = $1`, id).Scan(&at); err != nil {
+		if err := r.database.Pool.QueryRow(testwait.Context(t), `select published_at from event_delivery where id = $1`, id).Scan(&at); err != nil {
 			t.Fatalf("read when event %d was published: %v", id, err)
 		}
 		if at == nil {

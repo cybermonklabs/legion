@@ -196,17 +196,17 @@ func TestARunWritesEachEventsDeliveryStateAndRecipientsAsQueueDoes(t *testing.T)
 				if event.Type != planned[index].Type || event.Seq != ownerSeqs[owner] {
 					t.Errorf("callback %d is %s at sequence %d, want %s at %d", index, event.Type, event.Seq, planned[index].Type, ownerSeqs[owner])
 				}
-				var stated, sameTime, published, queued bool
+				var stated, atCreation, published, queued bool
 				if err := database.Pool.QueryRow(ctx, `
-					select s.id is not null, s.published_at is not distinct from e.published_at, e.published_at is not null,
+					select s.id is not null, coalesce(s.published_at = e.created_at, true), s.published_at is not null,
 						exists (select from event_delivery_queue q where q.id = e.id)
 					from events e left join event_delivery_state s on s.id = e.id where e.id = $1
-				`, event.ID).Scan(&stated, &sameTime, &published, &queued); err != nil {
+				`, event.ID).Scan(&stated, &atCreation, &published, &queued); err != nil {
 					t.Fatalf("read the delivery state of event %d: %v", index, err)
 				}
-				if complete := event.Type == "message.withdrawn"; !stated || !sameTime || published != complete || queued == complete {
-					t.Errorf("event %d (%s) has delivery state %t with the event's publication time %t, is published %t and queued %t, want its state with that time, published %t and queued %t",
-						index, event.Type, stated, sameTime, published, queued, complete, !complete)
+				if complete := event.Type == "message.withdrawn"; !stated || !atCreation || published != complete || queued == complete {
+					t.Errorf("event %d (%s) has delivery state %t, publication at its creation or none %t, is published %t and queued %t, want its state, that time, published %t and queued %t",
+						index, event.Type, stated, atCreation, published, queued, complete, !complete)
 				}
 				var want []staticIntent
 				if test.recorded && event.IssueKey != nil && event.Type == "comment.created" {

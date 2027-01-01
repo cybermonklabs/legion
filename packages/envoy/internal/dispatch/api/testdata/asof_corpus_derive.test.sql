@@ -29,6 +29,7 @@ alter table public.artifacts disable trigger user;
 alter table public.artifact_versions disable trigger user;
 alter table public.document_search disable trigger user;
 alter table public.events disable trigger user;
+alter table public.event_delivery_state disable trigger user;
 alter table public.asks disable trigger user;
 alter table public.comments disable trigger user;
 alter table public.messages disable trigger user;
@@ -267,11 +268,14 @@ select distinct on (v.artifact_id) v.artifact_id, v.number, v.created_at, v.sear
 
 -- The event log itself. A project's own event names its project; every other event names its
 -- issue, its document or nothing, as the log answered it. Each is published, so no outbox picks it.
-insert into public.events (id, issue_key, seq, type, actor, payload, notify, published_at, created_at, artifact_id, project_key)
-select e.id, e.issue_key, coalesce(e.seq, 0), e.type, e.actor, e.payload, false, e.created_at, e.created_at, e.artifact_id,
+insert into public.events (id, issue_key, seq, type, actor, payload, notify, created_at, artifact_id, project_key)
+select e.id, e.issue_key, coalesce(e.seq, 0), e.type, e.actor, e.payload, false, e.created_at, e.artifact_id,
        case when e.issue_key is null and e.artifact_id is null and coalesce(e.project, '') <> '' then e.project end
   from corpus.events e
  order by e.id;
+
+insert into public.event_delivery_state (id, published_at)
+select e.id, e.created_at from corpus.events e order by e.id;
 
 select setval(pg_get_serial_sequence('public.events', 'id'), (select max(e.id) from public.events e));
 
@@ -472,6 +476,7 @@ alter table public.artifacts enable trigger user;
 alter table public.artifact_versions enable trigger user;
 alter table public.document_search enable trigger user;
 alter table public.events enable trigger user;
+alter table public.event_delivery_state enable trigger user;
 alter table public.asks enable trigger user;
 alter table public.comments enable trigger user;
 alter table public.messages enable trigger user;
