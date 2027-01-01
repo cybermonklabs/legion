@@ -11,7 +11,7 @@ import (
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
-	return core.RouteRow{
+	return core.ZZFault(s, "o", core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/handoffs", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/handoffs"),
@@ -34,5 +34,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[handoffV2]{}},
 		Refusals:    core.ListRefusals(documentkit.IssueMissingRefusal, handoffInputRefusal),
 		RefusalForm: routing.RefusalProblem,
-	}
+	})
 })

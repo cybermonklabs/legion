@@ -12,7 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow { return core.ZZFault(s, "q", issueHandoffWriteRow(s)) })
+
+func issueHandoffWriteRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.HandoffForbidden}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
@@ -49,4 +51,4 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		RefusalForm: routing.RefusalProblem,
 	}
-})
+}
