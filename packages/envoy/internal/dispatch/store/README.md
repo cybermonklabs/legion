@@ -112,14 +112,11 @@ A migration that goes on although something is wrong raises a `WARNING`: the run
 Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, and again where it ends on the lock timeout.
 One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction` and with `lock_timeout=0`, since its waits hold back no read or write.
 Run `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` from `packages/envoy` to find these rollback files.
-A rollback that runs the down file of `20261223070200` or `20261223070300` must also delete two `schema_migrations` rows.
-One is the file's own, or the next deploy skips that migration and the columns stay gone.
-The other is that of `20261228150500`, which grants the role the columns of both and can run again, or the role cannot read the columns that the deploy makes.
-A rollback that runs the down file of `20270101053000` must also delete its own `schema_migrations` row, or the next deploy skips that migration and the columns stay gone.
-A rollback that runs the down file of `20261221080933`, `20261222230009`, `20261223070000` or `20261223070001` must also delete the `schema_migrations` row of `20261228233500`: that migration grants the columns that the file drops, each of its grants can be repeated, and while its row stays the next deploy makes the columns unreadable to the role.
-A down file that drops a table also deletes the `schema_migrations` row of each later grant migration that names the table, as `20261220171500_issue_list_times.down.sql` does: the grants of such a migration can be repeated, and while its row stays, the next deploy makes the table unreadable to the role.
-It deletes the row of a later migration that revokes one of the table's columns too, as `20261228154500_request_invocations.down.sql` does: while that row stays, the next deploy makes the column readable to the role.
-Never delete the cutover's row: it revokes every grant of the role before it grants its own columns, so the later ones would be gone.
+A rollback that runs a down file must also delete the migration's own `schema_migrations` row, unless the file deletes it: while that row stays, the next deploy skips the migration, and what the file dropped stays gone.
+If the file drops a table or a column, also delete the row of each later migration that does nothing but grant or revoke what `dispatch_reader` may read of it, unless the file deletes that row, as `20261220171500_issue_list_times.down.sql` and `20261228154500_request_invocations.down.sql` do.
+Such a migration can run again, and while its row stays, the next deploy makes the table or the column without that grant or revoke: the role cannot read what it should, or can read what it should not.
+Run `grep -lw '<table>' internal/dispatch/store/migrations/*_dispatch_reader_*.up.sql` from `packages/envoy` to find these migrations.
+Never delete the row of the cutover, `20261224052013`, which that command can name too: it revokes every grant of the role before it grants its own columns, so the later ones would be gone.
 The `issues.search` rollback, `20261231101500_issues_search_spec_trigger_off.down.sql`, commits inside its `DO` block, which PostgreSQL refuses inside a transaction: run it with the command its header gives, without `--single-transaction`.
 A run of it that stops keeps what it committed and leaves its version row, so run it again until that row is gone.
 
