@@ -1100,20 +1100,30 @@ func (unavailableCloseHistory) EventsAfter(context.Context, string, int64) ([]js
 
 func TestScratchDispatchMissedRootCloseAndReadmission(t *testing.T) {
 	t.Parallel()
-	testScratchDispatchRootReadmission(t, false, true)
+	testScratchDispatchRootReadmission(t, false, true, false)
+}
+
+func TestScratchDispatchDeliveredPersonTodoAfterMissedVerifiedClose(t *testing.T) {
+	t.Parallel()
+	testScratchDispatchRootReadmission(t, false, true, true)
+}
+
+func TestScratchDispatchMissedParkedRootCloseAndReadmission(t *testing.T) {
+	t.Parallel()
+	testScratchDispatchRootReadmission(t, false, true, true, "backlog", "icebox")
 }
 
 func TestScratchDispatchMissedRootCloseAndControllerReadmission(t *testing.T) {
 	t.Parallel()
-	testScratchDispatchRootReadmission(t, true, true)
+	testScratchDispatchRootReadmission(t, true, true, false)
 }
 
 func TestScratchDispatchDeliveredControllerTodoAfterVerifiedClose(t *testing.T) {
 	t.Parallel()
-	testScratchDispatchRootReadmission(t, true, false)
+	testScratchDispatchRootReadmission(t, true, false, true)
 }
 
-func testScratchDispatchRootReadmission(t *testing.T, controller, missed bool) {
+func testScratchDispatchRootReadmission(t *testing.T, controller, missed, directTodo bool, beforeTodo ...string) {
 	t.Helper()
 	ctx := t.Context()
 	board, client, w, before := newScratchCloseRoot(t, false)
@@ -1151,6 +1161,9 @@ func testScratchDispatchRootReadmission(t *testing.T, controller, missed bool) {
 	if !missed {
 		deliver(closed.Revision)
 	}
+	for _, status := range beforeTodo {
+		movedByPerson(t, board.base, issue, status)
+	}
 	setDispatchStatus(t, board.base, issue, "todo")
 	if controller {
 		db, err := pgx.Connect(ctx, board.database)
@@ -1169,14 +1182,14 @@ func testScratchDispatchRootReadmission(t *testing.T, controller, missed bool) {
 	if err != nil || !after.Open || after.Status != "todo" || after.Revision <= closed.Revision {
 		t.Fatalf("Dispatch after Todo = %+v, %v", after, err)
 	}
-	if missed {
+	if directTodo {
+		deliver(after.Revision)
+	} else {
 		for range 2 {
 			if err := queue.reconcile(ctx, intake.IssueHint{Issue: issue, Revision: after.Revision, Reload: true}); err != nil {
 				t.Fatalf("reconcile missed close and Todo with event ranges unavailable: %v", err)
 			}
 		}
-	} else {
-		deliver(after.Revision)
 	}
 	want := recordOf(t, pool, records, issue)
 	if want.Generation != 2 || want.ReadmittedSeq != after.Revision || want.ClosedOnChecksAt == nil {
@@ -1217,6 +1230,27 @@ func testScratchDispatchRootReadmission(t *testing.T, controller, missed bool) {
 	}
 	if got := recordOf(t, pool, records, issue); got.Generation != want.Generation || got.ReadmittedSeq != want.ReadmittedSeq || got.Status != want.Status {
 		t.Fatalf("late notices changed generation, readmission or status: before %+v, after %+v", want, got)
+	}
+	if len(beforeTodo) == 0 {
+		return
+	}
+	promoted, err := client.IssueRow(ctx, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := pgx.Connect(ctx, board.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(ctx)
+	tag, err := db.Exec(ctx, `update events set actor = '{"kind":"session","id":"ses_other"}'
+		where issue_key = $1 and seq = $2 and type = 'issue.updated'`, issue, promoted.LastSeq)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("attribute promotion at %d to a different session: %v", promoted.LastSeq, err)
+	}
+	w.dispatch = client
+	if err := w.checkArchitectProcessStart(ctx, start); !errors.Is(err, supervise.ErrLaunchWaits) {
+		t.Fatalf("a different session's promotion should fall back and prevent a verified start: %v", err)
 	}
 }
 

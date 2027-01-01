@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -30,14 +31,88 @@ func workflowReadmissionForIssue(snapshot dispatch.WorkflowSnapshot, local *reco
 			closeSeq = fact.Close.Seq
 		}
 		if local != nil && claim.IsTreeRoot(local.Key, local.Tree) && local.Parent == nil &&
-			snapshot.Parent == nil && fact.ParentChangeSeq <= closeSeq {
+			snapshot.Parent == nil && fact.ParentChangeSeq <= closeSeq && rootReadmissionProven(snapshot, *local, fact) {
 			return snapshot
 		}
 	}
+	return withoutWorkflowReadmission(snapshot)
+}
+
+func withoutWorkflowReadmission(snapshot dispatch.WorkflowSnapshot) dispatch.WorkflowSnapshot {
 	lifecycle := *snapshot.Lifecycle
 	lifecycle.Readmission = nil
 	snapshot.Lifecycle = &lifecycle
 	return snapshot
+}
+
+func rootReadmissionProven(snapshot dispatch.WorkflowSnapshot, local record.Issue, fact *report.TaskReadmission) bool {
+	close := fact.Close
+	if close == nil || !snapshot.Open {
+		return true
+	}
+	clear, last := fact.CloseClear, snapshot.Lifecycle.Last
+	if !fact.CloseWasRoot || snapshot.Lifecycle.CloseSeq != close.Seq {
+		return false
+	}
+	if clear == nil || clear.Seq <= close.Seq {
+		return false
+	}
+	todo := fact.Todo
+	if todo == nil {
+		if last == nil || last.Seq != clear.Seq || last.Cause != "backlog" || fact.InvalidRootMoveSeq > close.Seq {
+			return false
+		}
+		through := clear.Seq
+		if ownTodo := snapshot.Lifecycle.UnattributedTodo; ownTodo != nil {
+			through = max(through, ownTodo.Seq)
+		}
+		return fact.RootStartFenceSeq <= through
+	}
+	if todo.Seq < clear.Seq || todo.Seq > snapshot.Revision || fact.RootStartFenceSeq > todo.Seq ||
+		last != nil && last.Seq > todo.Seq {
+		return false
+	}
+	if fact.InvalidRootMoveSeq <= close.Seq {
+		return true
+	}
+	readmitted := local.Readmitted()
+	return snapshot.Status == "in_progress" && readmitted != nil && readmitted.Seq == todo.Seq &&
+		fact.InvalidRootMoveSeq > todo.Seq
+}
+
+func rootTodoAfterListedClose(snapshot dispatch.WorkflowSnapshot, local record.Issue) *report.TaskLifecycleEventRef {
+	if local.Status != record.DoneStatus || local.ClosedOnChecksAt != nil || local.StoppedBy != "" {
+		return nil
+	}
+	close := snapshotVerifiedRootClose(snapshot)
+	fact := intake.TaskReadmissionFact(snapshot)
+	if close == nil || close.Seq != local.LastDispatchSeq || fact.Todo == nil || fact.CloseClear == nil ||
+		*fact.CloseClear != *fact.Todo {
+		return nil
+	}
+	return fact.Todo
+}
+
+func readRootTodoReceipt(ctx context.Context, read taskIssueEventRead, issue string, receipt report.TaskLifecycleEventRef) (intake.TaskStopEvent, error) {
+	hint := intake.IssueHint{Issue: issue, Event: receipt.ID, Revision: receipt.Seq, Kind: "issue.updated", Lifecycle: true}
+	change, move, err := intake.ReadTaskIssueChange(ctx, read, hint)
+	if err != nil {
+		return intake.TaskStopEvent{}, fmt.Errorf("%w: %w", errRootSnapshotNeedsHistory, err)
+	}
+	if !change.Reopened || !change.Resumed || change.ParentChanged || move.Parent != "" ||
+		move.Status != "todo" || !move.HandedOver || move.DispatchUser() == "" {
+		return intake.TaskStopEvent{}, errRootSnapshotNeedsHistory
+	}
+	return intake.TaskStopEvent{Hint: hint, Change: change, Issue: move}, nil
+}
+
+func snapshotSupersedesChildTodo(snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) bool {
+	fact := intake.TaskReadmissionFact(snapshot)
+	return snapshot.Parent != nil && hint.Lifecycle && hint.Kind == "issue.updated" && hint.Event > 0 && !hint.ParentChanged &&
+		fact != nil && fact.Close != nil && fact.Todo != nil &&
+		fact.Todo.ID == hint.Event && fact.Todo.Seq == hint.Revision &&
+		fact.Close.Seq > 0 && fact.Close.Seq < hint.Revision && hint.Revision < fact.ParentChangeSeq &&
+		fact.ParentChangeSeq <= snapshot.Revision
 }
 
 func snapshotLifecycleNamesEvent(lifecycle *report.TaskLifecycle, id int64) bool {
@@ -99,9 +174,17 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 	lifecycle := snapshot.Lifecycle
 	events := []*report.TaskLifecycleEvent{lifecycle.Last, lifecycle.Holding, lifecycle.Resumed}
 	var verifiedClose *report.TaskLifecycleEvent
+	var observedClose intake.TaskCloseObservation
 	if close := snapshotVerifiedRootClose(snapshot); close != nil && claim.IsTreeRoot(local.Key, local.Tree) {
 		verifiedClose = &report.TaskLifecycleEvent{ID: close.ID, Seq: close.Seq}
 		events = append(events, verifiedClose)
+		if close.Seq > local.LastDispatchSeq && close.Seq <= through && close.ID != applied {
+			var err error
+			observedClose, _, err = intake.ReadTaskReadmissionReceipts(ctx, q.work.dispatch.IssueEvent, snapshot)
+			if err != nil {
+				return fmt.Errorf("%w: %w", errRootSnapshotNeedsHistory, err)
+			}
+		}
 	} else if lifecycle.Last == nil {
 		return nil
 	}
@@ -113,14 +196,19 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 			continue
 		}
 		if event == verifiedClose {
-			receipt, _, err := intake.ReadTaskReadmissionReceipts(ctx, q.work.dispatch.IssueEvent, snapshot)
-			if err != nil {
-				return err
-			}
-			if err := q.applyTaskCloseFact(ctx, snapshot, receipt.Event, receipt.Fact); err != nil {
+			if err := q.applyTaskCloseFact(ctx, snapshot, observedClose.Event, observedClose.Fact); err != nil {
 				return err
 			}
 			continue
+		}
+		if event == lifecycle.Resumed {
+			if event.ID == scan.parentNotice.Event && event.Seq == scan.parentNotice.Revision &&
+				snapshotSupersedesChildTodo(snapshot, scan.parentNotice) {
+				continue
+			}
+			if todo := rootTodoAfterListedClose(snapshot, *local); todo != nil && event.ID == todo.ID && event.Seq == todo.Seq {
+				continue
+			}
 		}
 		if event == lifecycle.Resumed && snapshot.Parent == nil && claim.IsTreeRoot(local.Key, local.Tree) &&
 			(event.Seq < lifecycle.CloseSeq || verifiedClose != nil && verifiedClose.Seq > local.LastDispatchSeq) {
@@ -299,39 +387,56 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 	return stop, err
 }
 
+var errRootSnapshotNeedsHistory = errors.New("the root close and Todo need the ordered history")
+
 func (q *taskIssueQueue) recoverSnapshotRootReopen(ctx context.Context, snapshot dispatch.WorkflowSnapshot, local record.Issue) (*intake.TaskRootHistoryRead, bool, error) {
 	fact := intake.TaskReadmissionFact(snapshot)
 	knownClose := local.VerifiedClosedRoot()
 	close := snapshotVerifiedRootClose(snapshot)
-	if !knownClose && !local.TaskRootNeedsHistory(snapshot.Revision) &&
+	listedTodo := rootTodoAfterListedClose(snapshot, local)
+	if !knownClose && listedTodo == nil && !local.TaskRootNeedsHistory(snapshot.Revision) &&
 		(close == nil || close.Seq <= local.LastDispatchSeq || !claim.IsTreeRoot(local.Key, local.Tree)) {
 		return nil, false, nil
 	}
 	after := local.LastDispatchSeq
+	if listedTodo != nil {
+		todo, err := readRootTodoReceipt(ctx, q.work.dispatch.IssueEvent, snapshot.Issue, *listedTodo)
+		if err != nil {
+			return nil, false, err
+		}
+		if err := q.checkTaskRootAdmission(ctx, snapshot); err != nil {
+			return nil, false, err
+		}
+		todo.Issue.TaskRootHistory = &intake.TaskRootHistoryRead{After: after, Through: todo.Hint.Revision}
+		resumed, err := q.applyTaskLifecycleFact(ctx, snapshot, todo.Hint, todo.Change, todo.Issue, false,
+			taskLifecycleApply{fromSnapshot: true})
+		return nil, resumed, err
+	}
 	if !knownClose && (close == nil || close.Seq <= after || !fact.CloseWasRoot) {
 		if fact.PreviousRootCloseSeq > after {
-			return nil, false, errTaskRootAdmissionMoved
+			return nil, false, errRootSnapshotNeedsHistory
 		}
 		if err := q.checkTaskRootAdmission(ctx, snapshot); err != nil {
 			return nil, false, err
 		}
 		return &intake.TaskRootHistoryRead{After: after, Through: snapshot.Revision}, false, nil
 	}
-	if close == nil || !fact.CloseWasRoot || snapshot.Lifecycle.CloseSeq != close.Seq ||
-		!knownClose && fact.PreviousRootCloseSeq > after || fact.InvalidRootMoveSeq > close.Seq ||
-		fact.Todo == nil || fact.Todo.Seq <= after ||
-		snapshot.Lifecycle.Last != nil && snapshot.Lifecycle.Last.Seq > fact.Todo.Seq {
+	if fact.Todo == nil && knownClose && local.StoppedBy != "" {
 		return nil, false, errTaskRootAdmissionMoved
+	}
+	if close == nil || !knownClose && fact.PreviousRootCloseSeq > after ||
+		fact.Todo == nil || fact.Todo.Seq <= after {
+		return nil, false, errRootSnapshotNeedsHistory
 	}
 	observed, recovered, err := intake.ReadTaskReadmissionReceipts(ctx, q.work.dispatch.IssueEvent, snapshot)
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("%w: %w", errRootSnapshotNeedsHistory, err)
 	}
 	controllerReopened := recovered.Issue.ControllerStatusMove && !recovered.Issue.DaemonActor &&
 		recovered.Change.Reopened && recovered.Hint.Event == recovered.Reopen.Event
 	if recovered.Hint.Event == 0 || recovered.Issue.DispatchUser() == "" && !controllerReopened || !recovered.Issue.HandedOver ||
 		knownClose && !recovered.ClosedAt.Equal(*local.ClosedOnChecksAt) {
-		return nil, false, errTaskRootAdmissionMoved
+		return nil, false, errRootSnapshotNeedsHistory
 	}
 	if err := q.checkTaskRootAdmission(ctx, snapshot); err != nil {
 		return nil, false, err

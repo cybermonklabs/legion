@@ -154,12 +154,9 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	if w.taskIssues != nil && w.taskIssues.client != nil {
 		snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, c.Issue)
 		snapshot = workflowReadmissionForIssue(snapshot, issue)
-		if fact := intake.TaskReadmissionFact(snapshot); err == nil && fact != nil {
-			if snapshot.Issue != c.Issue || snapshot.Project != root.Project || snapshot.Revision != root.LastSeq ||
-				fact.RootStartFenceSeq > readmission.Seq ||
-				snapshot.Lifecycle.Last != nil && snapshot.Lifecycle.Last.Seq > readmission.Seq {
-				return fmt.Errorf("readmission was superseded for root %s at revision %d: %w", c.Issue, snapshot.Revision, supervise.ErrLaunchWaits)
-			}
+		if fact := intake.TaskReadmissionFact(snapshot); err == nil && fact != nil && fact.Todo != nil &&
+			fact.Todo.Seq == readmission.Seq && snapshot.Issue == c.Issue && snapshot.Project == root.Project &&
+			snapshot.Revision == root.LastSeq && snapshot.Open && snapshot.Labeled && snapshot.Status == root.Status {
 			return nil
 		}
 	}

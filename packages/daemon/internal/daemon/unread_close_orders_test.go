@@ -84,6 +84,7 @@ func TestAnUnreadCloseDoesNotLeaveTheIssueWorkerRetrying(t *testing.T) {
 		{"verified after listing", "after listing", "verified"},
 		{"verified after listing and admission", "after listing and admission", "verified"},
 		{"verified after restart", "after restart", "verified"},
+		{"verified close and later In Progress seen only by listing", "listing only", "verified"},
 		{"late without a close", "late", ""},
 		{"listing without a close", "listing only", ""},
 		{"older Dispatch listing without a close", "legacy listing only", ""},
@@ -212,6 +213,13 @@ func TestAnUnreadCloseDoesNotLeaveTheIssueWorkerRetrying(t *testing.T) {
 			}
 			if tc.disposition != "" && got.StoppedBy != xpRoot {
 				t.Errorf("the root lost the person's park at %d: %+v", park.Revision, got)
+			}
+			if tc.disposition == "verified" && tc.order == "listing only" {
+				if got.ClosedOnChecksAt != nil || got.Status != "backlog" || got.LastDispatchSeq != park.Revision ||
+					got.Generation != 1 || got.ReadmittedSeq != 0 {
+					t.Errorf("the open listing changed the held run: %+v", got)
+				}
+				return
 			}
 			if tc.order == "legacy listing only" {
 				if got.StoppedBy != xpRoot || got.Generation != 1 || got.LastDispatchSeq != park.Revision || got.ReadmittedSeq != 0 {

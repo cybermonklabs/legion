@@ -3,20 +3,25 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -132,6 +137,154 @@ func TestScratchDispatchLinkedRootAfterReopenAndUnlink(t *testing.T) {
 				checkTodo(fmt.Sprintf("after listing %d", listing+1))
 			}
 		})
+	}
+}
+
+func TestScratchDispatchRootTodoAroundInProgress(t *testing.T) {
+	t.Parallel()
+	for _, order := range []string{"progress-before-todo", "todo-before-progress"} {
+		for _, actor := range []string{"person", "session"} {
+			for _, delivery := range []string{"each-listing", "reload", "restart", "late", "listings-only"} {
+				t.Run(order+"/"+actor+"/"+delivery, func(t *testing.T) {
+					t.Parallel()
+					testScratchRootTodoAroundInProgress(t, order, actor, delivery)
+				})
+			}
+		}
+	}
+}
+
+func testScratchRootTodoAroundInProgress(t *testing.T, order, actor, delivery string) {
+	t.Helper()
+	board, client, w, before := newScratchCloseRoot(t, false)
+	ctx, issue := t.Context(), before.Issue
+	holdSlot(t, w.pool, issue)
+	openTree(t, w.pool, before.Project, issue)
+	w.admission = admit.New(w.records, w.engine, 1, before.Project, w.log)
+	w.handlers = admit.Handlers(w.records, before.Project, w.engine, w.admission)
+	newQueue := func() {
+		t.Helper()
+		queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.taskIssues, queue.lifecycleHandlers, queue.life = queue, w.handlers, ctx
+	}
+	newQueue()
+	list := func(boot bool) {
+		t.Helper()
+		rows, err := client.ListIssues(ctx, before.Project, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.reconcileTaskAdmission(ctx, rows, boot); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.applyOwedAdmissionPass(ctx, t.Name(), intake.OwedPass{Since: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		(&gcRig{t: t, queue: w.taskIssues}).settle()
+	}
+	refused := 0
+	deliver := func(hint intake.IssueHint) {
+		t.Helper()
+		if err := w.taskIssues.reconcile(ctx, hint); err != nil {
+			if !strings.Contains(err.Error(), "does not authorize reopening its verified close") &&
+				!strings.Contains(err.Error(), "does not continue its authorized reopen") {
+				t.Fatalf("deliver %s at revision %d: %v", hint.Kind, hint.Revision, err)
+			}
+			refused++
+			t.Logf("ordered reader deferred %s at revision %d: %v", hint.Kind, hint.Revision, err)
+		}
+	}
+	answer, err := client.RequestClose(ctx, issue, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: before.Revision})
+	if err != nil || answer.Outcome != closedOutcome {
+		t.Fatalf("Dispatch verified close = %+v, %v", answer, err)
+	}
+	hints := []intake.IssueHint{scratchLinkedRootEvent(t, board.base, issue, answer.Revision, "issue.closed", "done", "status", "closed_at")}
+	if delivery == "each-listing" {
+		list(false)
+	}
+	statuses := []string{"in_progress", "todo"}
+	if order == "todo-before-progress" {
+		slices.Reverse(statuses)
+	}
+	for _, status := range statuses {
+		row := movedByPerson(t, board.base, issue, status)
+		changed := []string{"status"}
+		if len(hints) == 1 {
+			changed = append(changed, "closed_at")
+		}
+		hint := scratchLinkedRootEvent(t, board.base, issue, row.LastSeq, "issue.updated", status, changed...)
+		if status == "in_progress" && actor == "session" {
+			db, err := pgx.Connect(ctx, board.database)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var kind string
+			err = db.QueryRow(ctx, `update events set actor = '{"kind":"session","id":"ses_other"}'
+				where id = $1 returning actor->>'kind'`, hint.Event).Scan(&kind)
+			db.Close(ctx)
+			if err != nil || kind != "session" {
+				t.Fatalf("attribute in_progress at revision %d to a session: %v", row.LastSeq, err)
+			}
+		}
+		hints = append(hints, hint)
+		if delivery == "each-listing" {
+			list(false)
+		}
+	}
+	last := hints[len(hints)-1]
+	switch delivery {
+	case "reload":
+		deliver(intake.IssueHint{Issue: issue, Revision: last.Revision, Reload: true})
+	case "restart":
+		newQueue()
+		w.caughtUp = nil
+		list(true)
+	case "late":
+		list(false)
+		for _, hint := range hints {
+			deliver(hint)
+		}
+	}
+	list(false)
+	got := recordOf(t, w.pool, w.records, issue)
+	var slot bool
+	if err := w.pool.QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, issue).Scan(&slot); err != nil {
+		t.Fatal(err)
+	}
+	launch := "none"
+	if got.Generation > 1 {
+		err := w.checkArchitectProcessStart(ctx, supervise.Claim{
+			Token: mustClaimToken(t, issue, claim.RoleArchitect), Issue: issue, Tree: issue, Role: claim.RoleArchitect,
+			Generation: got.Generation, ServingGeneration: 1,
+		})
+		switch {
+		case err == nil:
+			launch = "allowed"
+		case errors.Is(err, supervise.ErrLaunchWaits):
+			launch = "waits"
+			t.Log(err)
+		default:
+			t.Fatal(err)
+		}
+	}
+	t.Logf("root outcome %s generation=%d readmission=%d cursor=%d phase=%s status=%s dispatch_status=%s stopped_by=%q verified_close=%t slot=%t launch=%s refused=%d",
+		t.Name(), got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.Phase,
+		got.Status, got.DispatchStatus, got.StoppedBy, got.ClosedOnChecksAt != nil, slot, launch, refused)
+	if delivery == "each-listing" {
+		todo := hints[1]
+		if order == "progress-before-todo" {
+			todo = hints[2]
+		}
+		if got.Generation != 2 || got.ReadmittedSeq != todo.Revision || got.LastDispatchSeq != todo.Revision ||
+			got.Phase != phase.Admitted || got.Status != "todo" || got.DispatchStatus != "todo" || got.StoppedBy != "" || launch != "allowed" {
+			t.Errorf("want the root admitted and allowed to start at the person's Todo revision %d", todo.Revision)
+		}
+	} else if got.Generation != 1 || got.ReadmittedSeq != 0 || got.LastDispatchSeq != before.Revision ||
+		got.Phase != phase.Verifying || got.Status != "in_progress" || got.DispatchStatus != "in_progress" || got.StoppedBy != "" {
+		t.Errorf("want the original run to continue at revision %d", before.Revision)
 	}
 }
 

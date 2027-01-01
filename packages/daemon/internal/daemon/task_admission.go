@@ -461,7 +461,7 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 		_, _, err := w.taskIssues.foldTaskChildTodo(ctx, snapshot, false)
 		return err
 	}
-	if intake.TaskReadmissionFact(snapshot) != nil {
+	if snapshot.Open && intake.TaskReadmissionFact(snapshot) != nil {
 		local, err := w.recordOf(ctx, fact.Key)
 		if err != nil {
 			return err

@@ -1915,6 +1915,7 @@ func TestAChildReopensOnTheTodoAfterReturningToItsParent(t *testing.T) {
 		notice   int64
 		listed   int64
 		withFact bool
+		held     bool
 	}{
 		{name: "the Todo notice", notice: 8},
 		{name: "the listing after the Todo", listed: 9},
@@ -1924,6 +1925,7 @@ func TestAChildReopensOnTheTodoAfterReturningToItsParent(t *testing.T) {
 		{name: "the listing after the Todo with ranges unavailable", listed: 9, withFact: true},
 		{name: "the Todo listing reads a later workflow with ranges unavailable", listed: 8, withFact: true},
 		{name: "the earlier Todo is superseded with ranges unavailable", notice: 4, withFact: true},
+		{name: "the earlier Todo leaves its hold when the snapshot names that resume", notice: 4, withFact: true, held: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1944,6 +1946,19 @@ func TestAChildReopensOnTheTodoAfterReturningToItsParent(t *testing.T) {
 					Todo: &report.TaskLifecycleEventRef{ID: 1000 + todoSeq, Seq: todoSeq}, ParentChangeSeq: 7,
 					Failures: []report.TaskLifecycleEventRef{{ID: 1003, Seq: 3}},
 				}}
+			}
+			if tc.held {
+				if _, err := r.pool.Exec(t.Context(), `update issues set stopped_by = key, stop_seq = 1 where key = $1`, foldEffectsChild); err != nil {
+					t.Fatal(err)
+				}
+				actor := report.TaskLifecycleActor{Kind: foldEffectsPerson().Kind, ID: foldEffectsPerson().ID}
+				board := r.queue.work.dispatch.(*nativeRecoveryBoard)
+				park := foldEffectsMove(1, "backlog", nil)
+				board.events[1001], board.log[foldEffectsChild][0] = park, park
+				r.snapshot.Lifecycle.Last = &report.TaskLifecycleEvent{ID: 1001, Seq: 1, By: foldEffectsChild, BySeq: 1,
+					Status: "backlog", Cause: "backlog", Parent: foldEffectsRoot, Labeled: true, Actor: actor}
+				r.snapshot.Lifecycle.Resumed = &report.TaskLifecycleEvent{ID: 1004, Seq: 4, By: foldEffectsChild, BySeq: 1,
+					Status: "todo", Parent: foldEffectsRoot, Labeled: true, Actor: actor, ClearsSeq: 1}
 			}
 			if tc.listed != 0 {
 				w := r.queue.work
@@ -1966,6 +1981,9 @@ func TestAChildReopensOnTheTodoAfterReturningToItsParent(t *testing.T) {
 			if tc.notice == 4 {
 				if got.Generation != 1 || got.ReadmittedSeq != 0 || childTodoResumesAt(commits, 4, 2) != 0 {
 					t.Fatalf("returning to the parent makes no new run before an authorized Todo: issue=%+v commits=%+v", got, commits)
+				}
+				if tc.held && (got.StoppedBy != foldEffectsChild || got.StopSeq != 1 || got.LastDispatchSeq != 2 || r.applied(t, 4)) {
+					t.Fatalf("the earlier Todo changed the closed child's hold or cursor: %+v", got)
 				}
 				return
 			}
