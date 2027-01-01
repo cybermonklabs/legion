@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,11 +193,27 @@ func standEveryCommitStill(t *testing.T, databaseURL string) (watch *pgx.Conn, h
 	return watch, holder
 }
 
+func logRefusalsOfEndedBrokers(t *testing.T, s *pathStand) {
+	t.Helper()
+	if !t.Failed() || s == nil {
+		return
+	}
+	for n, broker := range s.brokers {
+		for line := range strings.Lines(broker.Log()) {
+			if strings.Contains(line, "natscallout: ") {
+				t.Logf("broker %d: %s", n, line)
+			}
+		}
+	}
+}
+
 func TestSessionsThatSignInWhileTheCommitsStandStillAreAllLetIn(t *testing.T) {
 	t.Parallel()
 	const sessions, standStill = 10, 400 * time.Millisecond
 	var loginURL string
-	s := newServicesStand(t, false, false, func(databaseURL string) string {
+	var s *pathStand
+	t.Cleanup(func() { logRefusalsOfEndedBrokers(t, s) })
+	s = newServicesStand(t, false, false, func(databaseURL string) string {
 		loginURL = databaseURL
 		return databaseURL
 	})
