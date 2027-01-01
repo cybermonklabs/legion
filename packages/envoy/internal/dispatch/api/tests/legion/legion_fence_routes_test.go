@@ -121,9 +121,9 @@ func fenceWritesOf(route core.ApiRouteForTest, fixture apitest.ProjectFixture) [
 	}
 	var writes []fenceWrite
 	for _, entry := range route.Entries {
-		write := fenceWrite{row: entry.Route, path: path, body: map[string]any{}}
+		write, query := fenceWrite{row: entry.Route, path: path, body: map[string]any{}}, url.Values{}
 		if entry.DryRun {
-			write.path += "?dry_run=true"
+			query.Set("dry_run", "true")
 		}
 		if named := route.By.Value; named != "" {
 			write.body[named] = entry.Name
@@ -131,8 +131,15 @@ func fenceWritesOf(route core.ApiRouteForTest, fixture apitest.ProjectFixture) [
 		values := strings.Split(fenceWalkPath(entry.Route, fixture), "/")
 		for index, segment := range strings.Split(entry.Route.Pattern, "/") {
 			if wildcard := strings.Trim(segment, "{.}"); strings.HasPrefix(segment, "{") && !core.PatternNames(route.Pattern, wildcard) {
-				write.body[entry.Path[wildcard]] = values[index]
+				if route.Body.Kind == core.BodyUploadForAPI {
+					query.Set(entry.Path[wildcard], values[index])
+				} else {
+					write.body[entry.Path[wildcard]] = values[index]
+				}
 			}
+		}
+		if len(query) > 0 {
+			write.path += "?" + query.Encode()
 		}
 		writes = append(writes, write)
 	}

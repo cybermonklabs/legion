@@ -411,6 +411,8 @@ var sideBySideUnguarding = map[string]string{
 	"POST /projects/{key}/artifacts precondition.blocks":      uploadedBlocks,
 	"POST /agents/{session_id}/artifacts precondition.blocks": uploadedBlocks,
 
+	"POST /agents/{session_id}/artifacts delete_count": "none is held: a conversation holds files and images only, and no file is deleted and restored",
+
 	"PUT /api/v1/issues/{key}/plans/{id} previous_version": "none is held: this version of the API refuses an edit of a plan's text, 400 PLAN_INPUT, whichever version the edit names",
 
 	"PUT /issues/{key}/steps/{id} generation":            stepGeneration,

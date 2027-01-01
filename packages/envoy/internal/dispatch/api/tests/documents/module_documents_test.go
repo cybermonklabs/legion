@@ -12,6 +12,7 @@ import (
 
 var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[string]deletedDocumentAnswer{
 	"GET /api/v2/artifacts":                                  answerListed,
+	"POST /api/v2/artifacts":                                 answer410,
 	"GET /api/v2/artifacts/{id}":                             answer410,
 	"PATCH /api/v2/artifacts/{id}":                           answer410,
 	"GET /api/v2/artifacts/{id}/events":                      answerLive,
@@ -37,6 +38,7 @@ var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[st
 
 var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 	"GET /api/v2/artifacts":                                  sentAt(bothDocuments, artifactsOfItsOwner, nil),
+	"POST /api/v2/artifacts":                                 sentAt(bothDocuments, artifactsOfItsOwner, upload),
 	"GET /api/v2/artifacts/{id}":                             byID("v2", "", nil),
 	"PATCH /api/v2/artifacts/{id}":                           byID("v2", "", rename),
 	"GET /api/v2/artifacts/{id}/events":                      byID("v2", "/events", nil),

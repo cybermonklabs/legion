@@ -701,31 +701,44 @@ func (s *Server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
 	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo)
 }
 
-func (s *Server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {
-	key := r.PathValue("key")
-	s.UploadArtifactV2(w, r, core.ArtifactTarget{IssueKey: &key}, recovery)
+type artifactUploadQuery struct {
+	FreeName bool `query:"free_name"`
 }
 
-func (s *Server) uploadProjectArtifactV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {
-	key := r.PathValue("key")
-	if _, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+type uploadWrite = func(http.ResponseWriter, *http.Request, core.RecoveryHandle[core.UploadRecovery])
+
+func (s *Server) uploadIssueArtifactV2(needsToken bool) uploadWrite {
+	return func(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {
+		key := r.PathValue("key")
+		s.UploadArtifactV2(w, r, core.ArtifactTarget{IssueKey: &key}, needsToken, recovery)
 	}
-	s.UploadArtifactV2(w, r, core.ArtifactTarget{Project: key}, recovery)
 }
 
-func (s *Server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {
-	session, err := core.RequestSessionID(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+func (s *Server) uploadProjectArtifactV2(needsToken bool) uploadWrite {
+	return func(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {
+		key := r.PathValue("key")
+		if _, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		s.UploadArtifactV2(w, r, core.ArtifactTarget{Project: key}, needsToken, recovery)
 	}
-	s.UploadArtifactV2(w, r, core.ArtifactTarget{Session: session}, recovery)
+}
+
+func (s *Server) uploadAgentArtifactV2(needsToken bool) uploadWrite {
+	return func(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {
+		session, err := core.RequestSessionID(r)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		s.UploadArtifactV2(w, r, core.ArtifactTarget{Session: session}, needsToken, recovery)
+	}
 }
 
 var (
 	FileStoreDownRefusal = apicode.Refusal{Condition: apicode.FileStoreDown, Code: apicode.FileStoreUnavailable}
+	freeNameRefusal      = apicode.Refusal{Condition: apicode.FreeNameRefused, Code: apicode.InvalidQuery}
 )
 
 const ArtifactRowText = "Each artifact is one row: its own fields " +
@@ -773,8 +786,16 @@ const ArtifactUploadPreconditionText = "To replace a document, precondition {doc
 	"(envoy_dispatch_document_repairs_total on /metrics). " +
 	FileReplacementText + " " + UploadPreconditionRefusalText
 
+const freeNameText = "free_name=true stores the upload as a new artifact that replaces nothing: where the owner already holds the " +
+	"name, a deleted artifact included, the upload takes the first free one, image-2.png and then image-3.png for image.png, " +
+	"and the answer names it. Beside a precondition it is 400 INVALID_QUERY. A name that Dispatch keeps for a document of the " +
+	"issue is refused as it is without free_name."
+
 const ArtifactUploadAnswerText = "Answers 201, artifact the artifact's row as it stands once the " +
-	"upload is stored and version the version the upload wrote, for a new artifact and for a new version alike."
+	"upload is stored and version the version the upload wrote, for a new artifact and for a new version alike. version.token is " +
+	"the token of exactly what the upload stored, a document's too, for the next upload to name. Dispatch can change a document " +
+	"after the upload, and an upload that names the older token is then refused with the one that stands. The answer to a request " +
+	"sent again under its Idempotency-Key can leave out a document's token."
 
 const DocumentLiveRefusalText = "A rebuild whose owner cannot confirm that no room is live is 409 DOCUMENT_LIVE."
 
@@ -949,13 +970,8 @@ func (list ArtifactList) read(ctx context.Context, q core.Queryer, query core.Pa
 	return read, err
 }
 
-func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget, recovery core.RecoveryHandle[core.UploadRecovery]) {
-	var body documentkit.JsonArtifactUpload
-	if agent, ok := core.V2BodyArm(r).(JsonAgentArtifactUpload); ok {
-		body = agent.upload()
-	} else {
-		body = core.V2Body[documentkit.JsonArtifactUpload](r)
-	}
+func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget, needsToken bool, recovery core.RecoveryHandle[core.UploadRecovery]) {
+	body := core.V2Body[documentkit.JsonArtifactUpload](r)
 	apiform.WarnLoneCR(r.Context(), "name", body.Name)
 	var input documentkit.ArtifactUploadInput
 	var err error
@@ -963,6 +979,10 @@ func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 		input, err = FormUploadInput(body, v2Upload(r))
 	} else {
 		input, err = documentkit.JsonUploadInput(body)
+	}
+	input.NeedsToken, input.FreeName = needsToken, core.V2Query[artifactUploadQuery](r).FreeName
+	if err == nil {
+		err = documentkit.FreeNameRefusal(input)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -972,7 +992,7 @@ func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 }
 
 func (s *Server) answerUploadV2(r *http.Request) uploadAnswer {
-	return uploadAnswer{body: func(ctx context.Context, tx core.Queryer, stored model.Artifact, version model.Version) (any, error) {
+	return uploadAnswer{statesToken: true, body: func(ctx context.Context, tx core.Queryer, stored model.Artifact, version model.Version) (any, error) {
 		artifact, err := core.LoadArtifactRowByID(ctx, tx, stored.ID)
 		if err != nil {
 			return nil, err

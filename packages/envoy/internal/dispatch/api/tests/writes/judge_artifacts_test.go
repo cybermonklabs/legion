@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
-// Of the lists at /api/v2/artifacts, the judge's credential reads an issue's spec with its
+// Of the lists and uploads at /api/v2/artifacts, the judge's credential reads an issue's spec with its
 // text and its approval, as at the issue's own address, and is refused every other request there as it
 // is at every route that does not admit it.
 func TestTheJudgeReadsOnlyTheSpecOfAnIssueAmongTheArtifacts(t *testing.T) {
@@ -69,22 +69,28 @@ func TestTheJudgeReadsOnlyTheSpecOfAnIssueAmongTheArtifacts(t *testing.T) {
 		}
 	}
 	want := serviceTokenRefusal(t, f.rig.Served, judgeFixtureService)
-	for _, refused := range []string{
-		"issue=" + issue,
-		"issue=" + issue + "&include=text",
-		"issue=" + issue + "&slug=spec",
-		"issue=" + issue + "&slug=notes-md&include=text",
-		"issue=" + issue + "&slug=spec&include=text,blocks",
-		"issue=" + issue + "&slug=spec&include=text&include_deleted=true",
-		"issue=" + issue + "&slug=spec&include=text&limit=1",
-		"project=" + apitest.BrokerTestProject + "&slug=spec&include=text",
-		"agent=session-1&slug=spec",
-		"ids=6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11&include=text",
+	for _, refused := range []struct{ method, query string }{
+		{http.MethodGet, "issue=" + issue},
+		{http.MethodGet, "issue=" + issue + "&include=text"},
+		{http.MethodGet, "issue=" + issue + "&slug=spec"},
+		{http.MethodGet, "issue=" + issue + "&slug=notes-md&include=text"},
+		{http.MethodGet, "issue=" + issue + "&slug=spec&include=text,blocks"},
+		{http.MethodGet, "issue=" + issue + "&slug=spec&include=text&include_deleted=true"},
+		{http.MethodGet, "issue=" + issue + "&slug=spec&include=text&limit=1"},
+		{http.MethodGet, "project=" + apitest.BrokerTestProject + "&slug=spec&include=text"},
+		{http.MethodGet, "agent=session-1&slug=spec"},
+		{http.MethodGet, "ids=6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11&include=text"},
+		{http.MethodPost, "issue=" + issue},
+		{http.MethodPost, "project=" + apitest.BrokerTestProject},
 	} {
-		answer := f.rig.Serve(judge.Request(t, http.MethodGet, "/api/v2/artifacts?"+refused, nil))
+		var body any
+		if refused.method == http.MethodPost {
+			body = map[string]string{"name": "judged.md", "content": "# Judged"}
+		}
+		answer := f.rig.Serve(judge.Request(t, refused.method, "/api/v2/artifacts?"+refused.query, body))
 		refusal := apitest.GateRefusalOf(answer)
 		if got := (*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: answer.Code, Code: refusal.Code, Message: refusal.Error})); got != want {
-			t.Errorf("?%s answered the judge %+v, want %+v", refused, got, want)
+			t.Errorf("%s ?%s answered the judge %+v, want %+v", refused.method, refused.query, got, want)
 		}
 	}
 }

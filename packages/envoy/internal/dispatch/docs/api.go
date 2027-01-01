@@ -73,6 +73,7 @@ type API interface {
 type Stored struct {
 	Markdown string
 	Tree     *pmdoc.Node
+	Token    *string
 }
 
 type VersionResult struct {

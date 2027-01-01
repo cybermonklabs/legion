@@ -51,6 +51,12 @@ func (s *Server) RefuseUploadBeforeItsObject(ctx context.Context, q core.Queryer
 			return err
 		}
 	}
+	if input.FreeName {
+		var err error
+		if name, err = documentkit.FreeUploadName(ctx, q, target, name, kind); err != nil {
+			return err
+		}
+	}
 	artifact, err := documentkit.LookupArtifactByNameOrSlug(ctx, q, target, name)
 	switch {
 	case err == nil:
@@ -66,7 +72,7 @@ func (s *Server) RefuseUploadBeforeItsObject(ctx context.Context, q core.Queryer
 		if artifact.Kind != kind {
 			return documentkit.ArtifactKindMismatch(name, artifact, kind)
 		}
-		return standingFileRefusal(ctx, q, kind, artifact.ID, input)
+		return standingFileRefusal(ctx, q, artifact, input)
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}

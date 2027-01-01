@@ -53,6 +53,13 @@ var _ = callerWriteRows.Add("callerWriteRows",
 	callerPlainHook("POST /api/v1/artifacts/_test/quiesce", nil),
 	callerWorkerPauseHook("PUT /api/v1/issues/_test/task-progress-worker/pause", http.MethodDelete, http.StatusNotFound),
 	callerWorkerPauseHook("DELETE /api/v1/issues/_test/task-progress-worker/pause", http.MethodPut, http.StatusConflict),
+	map[string]CallerWrite{"POST /api/v1/agents/{session_id}/artifacts": func(t *testing.T, _ *testserver.RouteTour) CallerSend {
+		send := CallerSend{Target: "/api/v1/agents/session-tour-files-" + uuid.NewString()[:8] + "/artifacts"}
+		callerBody(t, &send, apitest.TourUpload{
+			Fields: map[string]string{"name": "tour-report.txt"}, Filename: "tour-report.txt", ContentType: "text/plain", Content: []byte("A file the tour uploads.\n"),
+		})
+		return send
+	}},
 	map[string]CallerWrite{http.MethodPost + " " + apitest.MarkdownRoundTripPattern: func(*testing.T, *testserver.RouteTour) CallerSend {
 		return CallerSend{Target: apitest.MarkdownRoundTripPattern, Body: map[string]any{"markdown": "1. one\n1. two\n"}}
 	}},

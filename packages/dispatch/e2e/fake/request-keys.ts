@@ -51,6 +51,7 @@ export const OWN_BODY_LIMITS: Readonly<Record<string, true>> = {
   "POST /api/v1/markdown/round-trip": true,
   "POST /api/v1/projects/{key}/artifacts": true,
   "POST /api/v2/agents/{session_id}/artifacts": true,
+  "POST /api/v2/artifacts": true,
   "POST /api/v2/issues/{key}/artifacts": true,
   "POST /api/v2/issues/{key}/handoffs": true,
   "POST /api/v2/issues/{key}/notice-comments": true,

@@ -5,6 +5,7 @@ package routes_test
 import (
 	"cmp"
 	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -20,6 +21,9 @@ var formerArtifactRoutes = []formerArtifactRoute{
 	{"GET /api/v2/issues/{key}/artifacts", "issue"},
 	{"GET /api/v2/projects/{key}/artifacts", "project"},
 	{"GET /api/v2/agents/{session_id}/artifacts", "agent"},
+	{"POST /api/v2/issues/{key}/artifacts", "issue"},
+	{"POST /api/v2/projects/{key}/artifacts", "project"},
+	{"POST /api/v2/agents/{session_id}/artifacts", "agent"},
 }
 
 func (former formerArtifactRoute) atTheOneAddress(t *testing.T, send callerfixture.CallerSend) callerfixture.CallerSend {
@@ -47,6 +51,7 @@ func TestEveryCallerIsAnsweredAtTheOneAddressOfArtifactsAsAtTheOldOnes(t *testin
 	for _, server := range []callerfixture.CallerServer{{}, {Public: true}} {
 		t.Run(cmp.Or(callerServerProjectsSetting(server), "private"), func(t *testing.T) {
 			reads := callerfixture.NewCallerReads(t, server, service, iap, callerfixture.CallerQuiet)
+			writes := callerfixture.NewCallerWrites(t, server, service, iap, callerfixture.CallerQuiet)
 			for _, former := range formerArtifactRoutes {
 				at := slices.IndexFunc(listed, func(mount callerfixture.CallerMount) bool { return mount.Name() == former.mount })
 				if at < 0 {
@@ -62,8 +67,12 @@ func TestEveryCallerIsAnsweredAtTheOneAddressOfArtifactsAsAtTheOldOnes(t *testin
 				if rows == 0 {
 					t.Errorf("the table records no answer of %s", former.mount)
 				}
-				build := requests[former.mount](t, reads, mount)
-				run.Answers(t, reads, mount, func(t *testing.T) callerfixture.CallerBuilt {
+				world := writes
+				if mount.Method == http.MethodGet {
+					world = reads
+				}
+				build := requests[former.mount](t, world, mount)
+				run.Answers(t, world, mount, func(t *testing.T) callerfixture.CallerBuilt {
 					built := build(t)
 					built.Send = former.atTheOneAddress(t, built.Send)
 					return built
