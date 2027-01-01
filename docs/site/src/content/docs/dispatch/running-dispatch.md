@@ -994,17 +994,18 @@ update comment_fallback_copies set settled_at = now() where settled_at is null;
 
 `envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest row of `delivery_changes_pending` has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#the-delivery-change-log), 0 when none waits. Only a process of an earlier release, during a roll, adds such rows. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages do not wait for that move.
 
-Four more counters count events worth watching.
-`envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
-replaced a document without naming the version they replace, which Dispatch takes unchecked until
-every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
-files and pictures, the dashboard's own uploads included.
+Three more counters count events worth watching.
+`envoy_dispatch_file_replacements_unguarded_total` counts the uploads that replaced a file or a
+picture without naming the version they replace, which Dispatch takes unchecked until every client
+names one, the dashboard's own uploads included.
 `envoy_dispatch_result_roles_named_total` counts the result writes whose body
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
-stored; the loss changes no search's answer. The first two log the artifact and the document or
-file, not the caller: match the upload's path and the line's time with the access
-log, which names the caller.
+stored; the loss changes no search's answer. The first logs the artifact's id, not the
+caller: match the upload's path and the line's time with the access log, which names the caller.
+
+Dispatch refuses an upload that replaces a document and names no version of it, and no counter counts those.
+Each logs at INFO as `dispatch: refused an upload that names no version of the document it replaces`, with the document's id as `artifact`, and the caller as `caller_kind` and `caller`.
 
 `envoy_dispatch_search_degraded_total` counts each search answer that carries a `degraded` mark once.
 Its labels `reason` and `cause` are the `degraded` and `degraded_cause` of the search's [record](/legion/dispatch/server/search/#search-records), and `cause` is empty where the reason has none.
