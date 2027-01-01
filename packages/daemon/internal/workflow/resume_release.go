@@ -119,7 +119,7 @@ func (e *Engine) resumeReleasedInWorkflow(ctx context.Context, tx pgx.Tx, owners
 		}) {
 			continue
 		}
-		if owner, ok := owned[c.Token]; ok {
+		if owner, ok := owned[c.Token]; false && ok {
 			entry, err := e.entryRunOn(ctx, tx, owner.scope.issue, owner.scope.walk, owner.role)
 			if err != nil {
 				return err
