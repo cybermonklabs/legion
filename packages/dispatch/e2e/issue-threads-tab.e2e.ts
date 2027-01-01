@@ -4132,3 +4132,31 @@ test("a thread opened in the Threads tab draws its first line while its read is 
     await alice.close();
   }
 });
+
+test("PICTURES Show more of the Threads tab", async ({ browser }, testInfo) => {
+  const { key } = await seedMirrors(21);
+  for (const [width, height] of [
+    [1440, 900],
+    [390, 844],
+  ] as const) {
+    const alice = await asUser(browser, "alice", {
+      hasTouch: width === 390,
+      viewport: { height, width },
+    });
+    try {
+      const page = await alice.newPage();
+      await page.goto(threadsAt(key));
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+      const more = list(page).locator("[data-issue-threads-more]");
+      await more.scrollIntoViewIfNeeded();
+      await expect(more).toBeInViewport();
+      for (const colorScheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme });
+        await nextFrames(page);
+        await page.screenshot({ path: testInfo.outputPath(`show-more-${width}-${colorScheme}.png`) });
+      }
+    } finally {
+      await alice.close();
+    }
+  }
+});
