@@ -1,7 +1,11 @@
 diff --git a/packages/envoy/internal/visible/visible.go b/packages/envoy/internal/visible/visible.go
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
+<<<<<<< 4b4ebb992700a267846f042900e7cd13e89b8a32
 @@ -287,7 +287,7 @@
+=======
+@@ -282,7 +282,7 @@
+>>>>>>> 99853da3910c005be2eb276d9b458613e4d0b5c2
  	if verdict.Data == nil {
  		return verdict
  	}

@@ -1720,6 +1720,83 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 	})
 }
 
+<<<<<<< 4b4ebb992700a267846f042900e7cd13e89b8a32
+=======
+// The control store sits in JETSTREAM at the first hold, where CLIENTS' whole-API import from
+// JETSTREAM carries Dispatch's two reads of it, and in STORE at the containment cut, where CLIENTS
+// imports from STORE exactly those two reads, each same-name, the stream's info and its
+// stored-message get, whose exports answer once, nats-server's one answer: no flow control,
+// acknowledgement, key, publish or other call of the stream crosses into CLIENTS. The reads are
+// written here as literals.
+func TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone(t *testing.T) {
+	t.Parallel()
+	const control = "ENVOY_CONTROL"
+	reads := []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
+
+	first := declared(t, StepFirstHold, Inputs{})
+	require.Equal(t, "JETSTREAM", holderOf(first, control), "the first hold's holder of %s", control)
+	clients := mustAccount(t, first, "CLIENTS")
+	for _, read := range reads {
+		k := slices.IndexFunc(clients.ServiceImports, func(i ServiceImport) bool { return bus.SubjectContains(i.Subject, read) })
+		require.GreaterOrEqual(t, k, 0, "no import of CLIENTS carries %s at the first hold", read)
+		require.Equal(t, ServiceImport{Subject: "$JS.API.>", From: "JETSTREAM"}, clients.ServiceImports[k], "the first hold's import that carries %s", read)
+	}
+
+	contained := declared(t, StepContainment, Inputs{})
+	require.Equal(t, "STORE", holderOf(contained, control), "the containment cut's holder of %s", control)
+	services, streams := importsReaching(t, contained, "CLIENTS", control, "notifications.envoy.control.>")
+	require.ElementsMatch(t, []ServiceImport{{Subject: reads[0], From: "STORE"}, {Subject: reads[1], From: "STORE"}}, services, "CLIENTS' imports of %s's calls", control)
+	require.Empty(t, streams, "CLIENTS' stream imports that reach %s", control)
+	store := mustAccount(t, contained, "STORE")
+	for _, read := range reads {
+		k := slices.IndexFunc(store.ServiceExports, func(e ServiceExport) bool { return e.Subject == read })
+		require.GreaterOrEqual(t, k, 0, "STORE exports no %s", read)
+		require.Contains(t, store.ServiceExports[k].To, "CLIENTS", "STORE's export of %s", read)
+		require.Equal(t, Response{}, store.ServiceExports[k].Response, "the response of STORE's export of %s", read)
+	}
+}
+
+// The operator signs in to CLIENTS, so each of its calls for the check of a slice's note reaches the
+// account that holds the store, and no other call of fan-out's bucket or the mailboxes crosses.
+func TestTheChecksOfASignCrossIntoCLIENTSByTheirExactNames(t *testing.T) {
+	t.Parallel()
+	const fanout, mailboxes = "KV_envoy_fanout", "ENVOY_MAILBOXES"
+	calls := map[string]string{
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS":         "ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES":             mailboxes,
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS":                 "ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES":                     mailboxes,
+		"$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*": fanout,
+		"$KV.envoy_fanout.sign.*":                                    fanout,
+	}
+	for _, step := range declaredSteps {
+		l := declared(t, step, Inputs{})
+		for call, stream := range calls {
+			var from []string
+			for _, i := range mustAccount(t, l, "CLIENTS").ServiceImports {
+				if bus.SubjectContains(i.Subject, call) {
+					from = append(from, i.From)
+				}
+			}
+			require.Equal(t, []string{holderOf(l, stream)}, from, "the accounts from which CLIENTS takes %s at %s", call, step)
+		}
+	}
+
+	contained := declared(t, StepContainment, Inputs{})
+	var crossed []string
+	for stream, own := range map[string][]string{fanout: {"$KV.envoy_fanout.>"}, mailboxes: nil} {
+		services, _ := importsReaching(t, contained, "CLIENTS", stream, own...)
+		for _, i := range services {
+			crossed = append(crossed, i.Subject)
+		}
+	}
+	require.ElementsMatch(t, []string{
+		"$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*", "$KV.envoy_fanout.sign.*",
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES", "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
+	}, crossed, "CLIENTS' imports that reach %s and %s after the containment cut", fanout, mailboxes)
+}
+
+>>>>>>> 99853da3910c005be2eb276d9b458613e4d0b5c2
 func TestThePresenceBucketCrossesIntoCLIENTSWithNoConsumerCall(t *testing.T) {
 	t.Parallel()
 	contained := declared(t, StepContainment, Inputs{})

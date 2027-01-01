@@ -68,6 +68,14 @@ var (
 	errHeld      = errors.New("copywrite: an earlier copy of the session did not come to stand; the session is held")
 )
 
+type damagedEntry struct{ seq uint64 }
+
+func (e *damagedEntry) Error() string {
+	return fmt.Sprintf("copywrite: entry %d stands, and the leader never gives it out", e.seq)
+}
+
+func (e *damagedEntry) Unwrap() error { return nats.ErrMsgNotFound }
+
 type lowerNumber struct{ seq, before uint64 }
 
 func (e *lowerNumber) Error() string {
@@ -84,8 +92,9 @@ type Config struct {
 	Noted          func(session string, note unanswered.Note)
 }
 
-// Result is the settled result of one queued copy. Damaged is the number of the entry behind which the copy
-// went although the leader, which lists it, never gave it out; only the caller can tell the session of it.
+// Result is the settled result of one queued copy. Damaged is the number of an entry that the session's copies
+// went past although the leader, which lists it, never gave it out; only the caller can tell the session of it, so
+// it comes with the first copy that stands.
 type Result struct {
 	Copy    route.Copy
 	Answer  Answer
@@ -122,6 +131,7 @@ type position struct {
 	looked         bool
 	otherLog       bool
 	read           entries
+	damaged        uint64
 }
 
 func knownAt(seq, condition uint64, at int64) position {
@@ -129,6 +139,15 @@ func knownAt(seq, condition uint64, at int64) position {
 }
 
 func (p *position) lower(seq uint64) bool { return seq < p.seq && seq != p.condition }
+
+func (p *position) pastDamage(seq uint64) { p.damaged = max(p.damaged, seq) }
+
+func (p *position) endsAt(err error) bool {
+	if damaged := (*damagedEntry)(nil); errors.As(err, &damaged) {
+		p.pastDamage(damaged.seq)
+	}
+	return errors.Is(err, nats.ErrMsgNotFound)
+}
 
 func (p *position) overtaken(req request) bool {
 	return slices.ContainsFunc(p.read, func(e Result) bool {
@@ -203,7 +222,12 @@ func (w *Writer) at(seq uint64) (*nats.RawStreamMsg, error) {
 	if _, isMissing := w.missing.Load(seq); isMissing {
 		return nil, nats.ErrMsgNotFound
 	}
-	return w.mail.At(w.ctx, seq)
+	entry, err := w.readOut(seq)
+	if errors.Is(err, bus.ErrUnreadableSubject) {
+		w.Missing(seq)
+		return nil, &damagedEntry{seq: seq}
+	}
+	return entry, err
 }
 
 func (w *Writer) resume(name string, place func(*session)) bool {
@@ -217,8 +241,9 @@ func (w *Writer) resume(name string, place func(*session)) bool {
 	if len(s.queue) > 0 {
 		return false
 	}
+	damaged := s.damaged
 	place(s)
-	s.held = false
+	s.held, s.damaged = false, damaged
 	return true
 }
 
@@ -306,6 +331,9 @@ func (w *Writer) run(s *session, quiet bool) {
 			w.mu.Unlock()
 			pos.read = pos.read.upTo(req)
 			result, pos = w.write(req, pos)
+			if result.Answer.Outcome == Stored {
+				result.Damaged, pos.damaged = pos.damaged, 0
+			}
 			pos.read = pos.read.pruned(req)
 			w.mu.Lock()
 			s.writing = false
@@ -530,7 +558,7 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 		later := slices.ContainsFunc(pos.read, func(e Result) bool { return e.laterStay(req) })
 		toTheEnd := later || req.isRemoval() && pos.overtaken(req)
 		if !req.isMessage() && pos.unread != 0 && (toTheEnd || !pos.looked) {
-			read, cause, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.standing(req, pos.unread, toTheEnd) })
+			read, cause, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.standing(req, &pos, toTheEnd) })
 			if err != nil {
 				r.Cause, r.Err = cause, err
 				return r, pos
@@ -598,7 +626,7 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 			if read[0].Answer.Seq >= pos.seq {
 				pos.seq, pos.condition, pos.at = read[0].Answer.Seq, read[0].Answer.Seq, read[0].At
 			}
-			r.Damaged = max(r.Damaged, read[0].Damaged)
+			pos.pastDamage(read[0].Damaged)
 			first := &read[len(read)-1]
 			first.own = first.Before == r.Before && first.stay() == req.stay() && first.Header.MessageID == req.copy.MessageID
 		}
@@ -723,7 +751,7 @@ func (w *Writer) settle(session string, pos *position, failed error) (entries, e
 	var newest *nats.RawStreamMsg
 	var err error
 	if numbered {
-		newest, err = w.refusedBy(at)
+		newest, err = w.readOut(at)
 		if errors.Is(err, bus.ErrUnreadableSubject) {
 			return entries{{Answer: Answer{Outcome: Stored, Seq: at}, Before: pos.seq, At: time.Now().UnixNano(), Damaged: at}}, nil
 		}
@@ -756,9 +784,9 @@ func (w *Writer) settle(session string, pos *position, failed error) (entries, e
 	})
 }
 
-// refusedBy reads the entry that a refusal names. The mailboxes' leader can list an entry that it cannot give out:
-// it counts as missing once that leader has said so in twenty tries, and the next copy goes behind it.
-func (w *Writer) refusedBy(seq uint64) (*nats.RawStreamMsg, error) {
+// readOut reads an entry that the mailboxes' leader lists. It can be one that the leader cannot give out: it counts
+// as missing once that leader has said so in twenty tries, and the session's copies go on past it.
+func (w *Writer) readOut(seq uint64) (*nats.RawStreamMsg, error) {
 	for try := 1; ; try++ {
 		entry, err := w.mail.At(w.ctx, seq)
 		if try == missingTries || !errors.Is(err, bus.ErrUnreadableSubject) {
@@ -772,9 +800,9 @@ func (w *Writer) refusedBy(seq uint64) (*nats.RawStreamMsg, error) {
 	}
 }
 
-func (w *Writer) standing(req request, from uint64, toTheEnd bool) (entries, error) {
-	newest, err := w.at(from)
-	if errors.Is(err, nats.ErrMsgNotFound) {
+func (w *Writer) standing(req request, pos *position, toTheEnd bool) (entries, error) {
+	newest, err := w.at(pos.unread)
+	if pos.endsAt(err) {
 		return nil, nil
 	}
 	if err != nil {
@@ -785,7 +813,7 @@ func (w *Writer) standing(req request, from uint64, toTheEnd bool) (entries, err
 		earlier := e.isMessage() && comparable && (e.stay() != req.stay() || e.number() < req.message.Seq)
 		return e.Before != 0 && !e.proves(req) && (toTheEnd || !earlier), nil
 	})
-	if errors.Is(err, nats.ErrMsgNotFound) {
+	if pos.endsAt(err) {
 		err = nil
 	}
 	return read, err
@@ -830,4 +858,12 @@ func (w *Writer) Close(ctx context.Context) error {
 		w.cancel()
 		return ctx.Err()
 	}
+}
+
+// SetQuietOpen changes how many copies may be open at once for sessions that had none for a while.
+func (w *Writer) SetQuietOpen(n int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.cfg.QuietOpen = max(n, 1)
+	w.startLocked()
 }

@@ -2738,6 +2738,8 @@ With no step every client sits in one account, where the grants alone keep the r
 `FANOUT`, the account of fan-out's storing login, has no JetStream: each call of `natsgrant.Fanout` that a store answers is a same-name service import from the account that holds the store.
 Its stores `KV_envoy_fanout` and `KV_envoy_fanout_liveness` sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut.
 At the first hold `CLIENTS` imports `$JS.API.>`, `$JS.ACK.>` and `$JS.FC.>` from `JETSTREAM`, so each call on the two stores crosses, and the grants and denies alone hold a client back.
+At the containment cut the operator's two calls on the notes of a lost message, `sign.<slice>` of `envoy_fanout`, cross into `CLIENTS`: the direct get of one and the write that ends it.
+At either step `CLIENTS` also takes the operator's step-down and stored-message get of the log and of `ENVOY_MAILBOXES` from the accounts that hold them (`natsgrant.FanoutSignCalls`, for [`envoy-infra fanout sign`](../README.md#a-lost-message-stops-fan-out)).
 The answering login sits in `CLIENTS`, where Dispatch asks it.
 
 The `broker-wake` kind sits alone in `BROKER_WAKE`, with no JetStream and only a same-name service import of `notifications.envoy.brokerwake.*` from `JETSTREAM`.

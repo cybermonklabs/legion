@@ -379,8 +379,14 @@ The four share one module, which pins their dependency versions, and one image; 
   `slice` runs one slice under one claim: what a takeover reads and proves before the first copy, then the copies, the rows and the log place.
   `look` says whether the log and the mailboxes still hold what fan-out knows from its own work, and `signkey` judges the note with which a confirmed loss stops every slice.
   `oldlog` gives the sessions that are behind their mail, beside the slice's main reading.
-  `notice` wakes absent sessions, and `metrics` serves how late each slice is and why one stands still.
-  No program runs these packages yet.
+  `notice` wakes absent sessions, and `metrics` serves how late each slice is, why one stands still and which faults it met.
+  `service` is the shell around them: it alone signs in, opens the connections to the servers of the log and of the mailboxes, and judges each one before anything is stored through it.
+  A connection counts only once the build of its server is permitted and the server has said when its login ends, and nothing judged on one connection counts on the next.
+  The storing connections of both sets of servers stand and end together, so no slice reads through one login and writes through another that is over.
+  A slice outlives its connections: it keeps its owner key, and moves to the next ones once that key is read through them.
+  A note of a lost message stops every slice, and only the operator's `envoy-infra fanout sign` removes it, by the judgement in `signkey`.
+  `cmd/fanout` is the program, which runs the shell with the slices of `slice`.
+  Its `README.md` holds its settings, logins, health, metrics and stop.
   Copies of one session stay ordered while unrelated sessions proceed independently.
   A higher number in a mailbox never proves that a message was served: only the message's own copy for that stay does, under whatever log identity it stands, or a gap of the same stay and log that covers it.
   A `project_removed` word is proved by its own id alone, and one that is missing is written behind whatever stands, so the newest entry of a mailbox can name a lower number than an earlier one.
@@ -5487,7 +5493,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 ## Build and deploy
 
-- `docker/Dockerfile` builds the Envoy image with the servers, the read service, `agent-secrets`, `envoy-probe`, `envoy-admin`, `event-jobs`, `envoy-audit-reader`, the merge bot's fault proxy (`envoy-merge-bot-fault-proxy`, for a rehearsal in a scratch repository) and the web app.
+- `docker/Dockerfile` builds the Envoy image with the servers, the read service, fan-out, `agent-secrets`, `envoy-probe`, `envoy-admin`, `event-jobs`, `envoy-audit-reader`, the merge bot's fault proxy (`envoy-merge-bot-fault-proxy`, for a rehearsal in a scratch repository) and the web app.
   The conflict worker, webhook intake receiver and proof collector have separate images.
   `.github/workflows/release-envoy-listener.yaml` publishes the Envoy image and those three images from main.
   For `event-jobs merge-proofs-source-check`, confirm separately that the excluded repository exists and is private before treating a GitHub refusal as evidence of credential scope.
@@ -5516,7 +5522,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 The notes in `.dispatch/architecture/` at the repository root that describe this module:
 
-- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-role-service.md`, `envoy-read-service.md`, `envoy-intake.md`, `envoy-eventline.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the role service, the read service, the webhook intake receiver, the event lines and their query files, the MCP bridge and the contracts.
+- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-role-service.md`, `envoy-read-service.md`, `envoy-fanout.md`, `envoy-intake.md`, `envoy-eventline.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the role service, the read service, fan-out, the webhook intake receiver, the event lines and their query files, the MCP bridge and the contracts.
 
 - [`envoy-infra.md`](../../.dispatch/architecture/envoy-infra.md) describes the Pulumi components and `envoy-infra` command, which have their own [architecture guide](infra/ARCHITECTURE.md).
 

@@ -89,6 +89,7 @@ func nativeHoles() []nativeHole {
 		sessionsAnswers                      = "_INBOX_envoy.session.*.*.catchup.>"
 		sessionsList                         = "envoy.catchup.v1.*.session.>"
 		fanoutNext                           = "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-0"
+		fanoutPlaces                         = "$KV.envoy_fanout.place.*"
 		sessionsRoleCalls                    = "envoy.roles.v1.*.session.>"
 		sessionsRoleAnswers                  = "_INBOX_envoy.session.*.*.roles.>"
 		outcomesPurge                        = "$JS.API.STREAM.PURGE.KV_envoy_role_outcomes"
@@ -167,6 +168,11 @@ func nativeHoles() []nativeHole {
 		{"clients-delete-mail", deleteImport, service(clients, mailboxes, mailboxesDelete), RuleDeleteImport, mailboxesDelete},
 		{"the-role-service-reads-a-checkpoint", bookingImport, service(role, store, checkpointKeyGet), RuleBookingImport, checkpointKeyGet},
 		{"clients-read-fan-outs-state", fanoutCrossing, service(clients, store, fanoutStreamGet), RuleFanoutCrossing, fanoutStreamGet},
+<<<<<<< 4b4ebb992700a267846f042900e7cd13e89b8a32
+=======
+		{"clients-write-another-key-than-a-note", fanoutCrossing, service(clients, store, fanoutPlaces), RuleFanoutCrossing, fanoutPlaces},
+		{"dispatch-reads-the-control-stream", controlDirectGet, also(dispatchOccupant, one(controlKeyGets), nil), RuleControlDirectGet, controlKeyGets},
+>>>>>>> 99853da3910c005be2eb276d9b458613e4d0b5c2
 		{"clients-hear-the-watch-of-the-leases", leaseWatchCrossing, stream(clients, leases, natsgrant.RoleStorageInbox+".>", natslayout.SameName()), RuleLeaseWatchCrossing, natsgrant.RoleStorageInbox + ".>"},
 
 		{"two-stores-and-somebody-who-writes-one", containmentAccount, service(readService, mailboxes, mailCreate), RuleContainmentAccount, "notifications.envoy.mailbox.role.0.*.*.*"},

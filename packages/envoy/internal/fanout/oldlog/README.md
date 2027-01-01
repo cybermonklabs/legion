@@ -24,7 +24,7 @@ It ends with `ErrLogChanged` when the reader gives a message of another log than
 
 ## Invariants
 
-- One pass runs at a time. It starts at the lowest mark that can be served.
+- One pass runs at a time. It starts at the session whose turn is next: the one that has waited longest since its last turn, and among equals the one with the lowest mark.
 - A session joins a pass when its mail starts at the pass's next number or at most 10,000 above it. Any other session waits until the pass ends and then gets its own.
 - A session that had a turn and comes back goes behind those that still wait for one, so a mailbox that refuses again and again keeps no other session from its turn, and gets its own each time the older ones have had theirs.
 - A message is routed under the log's complete identity, as on the main reading, so one without an id of its own gets the same message id from both.
