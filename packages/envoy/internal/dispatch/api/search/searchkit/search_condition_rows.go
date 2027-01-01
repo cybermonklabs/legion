@@ -24,7 +24,7 @@ const (
 
 var searchConditionScan, searchConditionScanReset = func() (set, reset []string) {
 	set, reset = []string{"set local enable_bitmapscan = on", "set local work_mem = '64MB'"}, []string{"set local enable_bitmapscan = off", searchCountWorkMemReset}
-	for _, setting := range []string{"max_parallel_workers_per_gather = 4", "min_parallel_table_scan_size = 0", "parallel_setup_cost = 0", "parallel_tuple_cost = 0", "cpu_tuple_cost = 10"} {
+	for _, setting := range []string{"max_parallel_workers_per_gather = 4", "min_parallel_table_scan_size = '64kB'", "parallel_setup_cost = 0", "parallel_tuple_cost = 0", "cpu_tuple_cost = 10"} {
 		name, _, _ := strings.Cut(setting, " ")
 		set, reset = append(set, "set local "+setting), append(reset, "set local "+name+" to default")
 	}

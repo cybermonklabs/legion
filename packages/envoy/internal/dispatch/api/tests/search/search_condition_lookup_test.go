@@ -167,7 +167,7 @@ func conditionWorld(t *testing.T) (database *store.Store, searches []keywordList
 	spillSearchIndexes(t, database)
 	restricted, full := readerOf("HOME", "SIDE"), model.Viewer{Person: "bob@example.com", Open: true, AnyPrivate: true, Sees: []string{"HOME", "SIDE"}}
 	for reader, viewer := range map[string]model.Viewer{"a restricted member": restricted, "a full member": full} {
-		for _, text := range []string{`"aurora tidewater"`, `aurora tidewater -sentinel`, `"aurora tidewater" or sentinel`} {
+		for _, text := range []string{`"aurora tidewater"`, `aurora tidewater -sentinel`, `"aurora tidewater" OR sentinel`} {
 			searches = append(searches,
 				keywordListSearch{name: reader + ", " + text, fields: searchkit.SearchParametersFieldsForTest{Viewer: viewer, Text: text}},
 				keywordListSearch{name: reader + ", " + text + " in HOME", fields: searchkit.SearchParametersFieldsForTest{Viewer: viewer, Text: text, Project: "HOME"}},
