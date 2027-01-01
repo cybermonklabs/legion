@@ -118,6 +118,7 @@ func TestARetirementAtItsOwnStatementBoundDoesNotGiveWay(t *testing.T) {
 	database := openTestStore(t)
 	otherTaskExec(t, database, "create table give_way_bounded_retired (k integer); create index give_way_bounded_retired_k on give_way_bounded_retired (k)")
 	database.retired = []retiredIndex{{schema: "public", table: "give_way_bounded_retired", name: "give_way_bounded_retired_k"}}
+	usual := database.locking.StatementTimeout
 	database.locking.StatementTimeout = 100 * time.Millisecond
 	database.locking.IndexBuildTimeout = 10 * time.Second
 	holder := connectForTest(t, ctx, database)
@@ -130,6 +131,7 @@ func TestARetirementAtItsOwnStatementBoundDoesNotGiveWay(t *testing.T) {
 		t.Fatalf("the retirement's own bound was hidden as give-way: %v", err)
 	}
 	otherTaskConnExec(t, holder, "rollback")
+	database.locking.StatementTimeout = usual
 	if _, err := database.RetireIndexes(ctx); err != nil {
 		t.Fatalf("the next retirement after the old transaction ended: %v", err)
 	}

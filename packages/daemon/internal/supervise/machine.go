@@ -60,7 +60,6 @@ type SessionLoss string
 const (
 	SessionLossGone                   SessionLoss = "gone"
 	SessionLossNotResumedByID         SessionLoss = "not-resumed-by-id"
-	SessionLossClaudeNoFile           SessionLoss = "claude-no-file"
 	SessionLossProfileChanged         SessionLoss = "profile-changed"
 	SessionLossTaskModelChanged       SessionLoss = "task-model-changed"
 	SessionLossResumeDirectoryUnknown SessionLoss = "resume-directory-unknown"
@@ -3323,19 +3322,15 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 			"sessionBackend", recorded.Backend, "launchBackend", next.Backend,
 			"sessionRole", recorded.Role, "launchRole", next.Role)
 	}
-	switch {
-	case backend == runtime.BackendCodex && m.claim.SessionFile == "":
+	if backend == runtime.BackendCodex && m.claim.SessionFile == "" {
 		return runtime.Locator{}, wayFile, spec.Repository, errors.New("the recorded Codex thread needs its native transcript to resume")
-	case m.claim.SessionFile == "" && spec.AgentProgram != "":
-		return m.resumeByID(ctx, token, spec)
-	case m.claim.SessionFile == "" && claude:
-		return m.startFresh(ctx, token, SessionLossClaudeNoFile, nil)
-	case m.claim.SessionFile == "":
-		return m.resumeByID(ctx, token, spec)
 	}
 	if profile := spec.RoleProfile(); claude && profile != launched {
 		return m.startFresh(ctx, token, SessionLossProfileChanged, nil,
 			"generation", m.claim.Generation, "sessionProfile", launched, "launchProfile", profile)
+	}
+	if m.claim.SessionFile == "" {
+		return m.resumeByID(ctx, token, spec)
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.resumeProcess(ctx, spec)
@@ -3523,8 +3518,6 @@ func forgetLine(cause SessionLoss) string {
 	switch cause {
 	case SessionLossNotResumedByID:
 		return "supervise: the pod's launcher cannot look the recorded session up by its id, and Oh My Pi did not resume it by that id, so the claim forgets it and starts a fresh agent, charged nothing"
-	case SessionLossClaudeNoFile:
-		return "supervise: a Claude Code claim records a session and no transcript file, so the claim forgets it and starts a fresh agent, charged nothing"
 	case SessionLossProfileChanged:
 		return "supervise: this Claude Code claim's recorded session ran another role profile than this launch, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the claim forgets the session and starts a fresh agent, charged nothing"
 	case SessionLossResumeDirectoryUnknown:
@@ -3540,9 +3533,6 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 	case SessionLossNotResumedByID:
 		return fmt.Sprintf("the pod's launcher, which is older than this release, could not look the session %s up by its id, and Oh My Pi did not resume it by that id", session),
 			fmt.Sprintf("the pod's launcher, which is older than this release, could not look the session %s this claim recorded up by its id, and Oh My Pi did not resume it by that id, so it runs a fresh agent that has read none of its own earlier work", session)
-	case SessionLossClaudeNoFile:
-		return fmt.Sprintf("a Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it", session),
-			fmt.Sprintf("this Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it, and it runs a fresh agent that has read none of its own earlier work", session)
 	case SessionLossProfileChanged:
 		return "Legion's role instructions changed since this recorded session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch starts a new session on the role's current instructions",
 			fmt.Sprintf("Legion's role instructions changed since this Claude Code session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch left the session %s behind, and it runs a fresh agent that has read none of its own earlier work", session)

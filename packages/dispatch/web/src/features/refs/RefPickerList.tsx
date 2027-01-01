@@ -5,8 +5,6 @@ import { relativeTimeLabel } from "../../components/list/relative-time";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import {
-  selectedCardBg,
-  surfaceMutedHoverBg,
   surfaceRecessedBg,
   textOptionDescription,
   textPrimaryOnSurface,
@@ -111,14 +109,14 @@ export function RefPickerNotes({
   );
 }
 
-export function RefPartsControl({
+function RefPartsControl({
   picker,
   row,
-  words = REF_PICKER_DEFAULT_WORDS,
+  words,
 }: {
   picker: RefPicker;
   row: RefPickerRow;
-  words?: RefPickerWords;
+  words: RefPickerWords;
 }): ReactNode {
   const tooltips = useTooltips();
   if (row.parts === undefined) return null;
@@ -167,13 +165,7 @@ function RowAgent({
   );
 }
 
-export function RefRowLabel({
-  marks,
-  row,
-}: {
-  marks?: AgentStateWords;
-  row: RefPickerRow;
-}): ReactNode {
+function RefRowLabel({ marks, row }: { marks?: AgentStateWords; row: RefPickerRow }): ReactNode {
   const className = `truncate font-medium ${textPrimaryOnSurface}`;
   if (row.kind === "agent" && row.agent !== undefined) {
     return <RowAgent agent={row.agent} className={className} marks={marks} />;
@@ -217,15 +209,7 @@ export function DetailAndSeen({
   );
 }
 
-export function RefRowDetail({
-  className,
-  marks,
-  row,
-}: {
-  className?: string;
-  marks?: AgentStateWords;
-  row: RefPickerRow;
-}): ReactNode {
+function RefRowDetail({ marks, row }: { marks?: AgentStateWords; row: RefPickerRow }): ReactNode {
   const tooltips = useTooltips();
   useRelativeTimeTick(row.seen !== undefined);
   if (row.detail === "" && row.seen === undefined) return null;
@@ -241,16 +225,11 @@ export function RefRowDetail({
     </DetailAndSeen>
   );
   if (!tooltips) {
-    return (
-      <span className={className === undefined ? WRAPPED_LINE : `${className} ${WRAPPED_LINE}`}>
-        {words}
-      </span>
-    );
+    return <span className={WRAPPED_LINE}>{words}</span>;
   }
-  const look = `text-xs ${textOptionDescription}`;
   return (
     <TruncatedText
-      className={className === undefined ? look : `${className} ${look}`}
+      className={`text-xs ${textOptionDescription}`}
       title={[
         row.detail,
         row.seen === undefined ? "" : (relativeTimeLabel(new Date(row.seen), now) ?? row.seen),
@@ -260,6 +239,31 @@ export function RefRowDetail({
     >
       {words}
     </TruncatedText>
+  );
+}
+
+export function RefRowBody({
+  children,
+  picker,
+  row,
+  words = REF_PICKER_DEFAULT_WORDS,
+}: {
+  children?: ReactNode;
+  picker: RefPicker;
+  row: RefPickerRow;
+  words?: RefPickerWords;
+}): ReactNode {
+  return (
+    <>
+      <RefKindIcon kind={row.kind} />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <RefRowLabel marks={words.marks} row={row} />
+        <RefRowDetail marks={words.marks} row={row} />
+        {children}
+      </span>
+      {row.held ? null : <RefPartsControl picker={picker} row={row} words={words} />}
+      {row.kind === "date" ? null : <span className="sr-only"> {words.kinds[row.kind]}</span>}
+    </>
   );
 }
 
@@ -382,9 +386,6 @@ export function RefPickerList({
       active={one.id === picker.activeId}
       aria-describedby={sessionLineId(one)}
       aria-disabled={one.held || undefined}
-      className={`flex w-full items-center gap-2 rounded-lg px-3 py-1 text-left text-sm ${surfaceMutedHoverBg} ${
-        one.id === picker.activeId ? selectedCardBg : ""
-      }`}
       id={one.id}
       key={one.id}
       onClick={() => take(one.id)}
@@ -399,14 +400,9 @@ export function RefPickerList({
       data-ref-kind={one.kind}
       title={tooltips ? sessionOf(one) : undefined}
     >
-      <RefKindIcon kind={one.kind} />
-      <span className="flex min-w-0 flex-1 flex-col">
-        <RefRowLabel marks={words.marks} row={one} />
-        <RefRowDetail marks={words.marks} row={one} />
+      <RefRowBody picker={picker} row={one} words={words}>
         {sessionLine(one)}
-      </span>
-      {one.held ? null : <RefPartsControl picker={picker} row={one} words={words} />}
-      {one.kind === "date" ? null : <span className="sr-only"> {words.kinds[one.kind]}</span>}
+      </RefRowBody>
     </ListboxRow>
   );
   return (

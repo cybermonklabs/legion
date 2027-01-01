@@ -225,6 +225,10 @@ func validateTaskPlan(tasks []PlanTask) error {
 		if !taskForm.MatchString(task.ID) || byID[task.ID].ID != "" || keys[task.TaskKey()] || task.TaskKey() == PlanningTaskKey {
 			return refusal(ErrPlanInput, "task %q needs a valid, unique id and block identity", task.ID)
 		}
+		if strings.HasPrefix(task.TaskKey(), generatedTaskPrefix) {
+			return refusal(ErrPlanInput, "task %s has the key %q, and only a task that Dispatch makes itself has a key that begins with %s",
+				task.ID, task.TaskKey(), generatedTaskPrefix)
+		}
 		if !roleForm.MatchString(task.Role) || task.Steps != nil || task.Attesters != nil {
 			return refusal(ErrPlanInput, "task %s needs one role and no positional steps or attesters", task.ID)
 		}

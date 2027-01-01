@@ -625,7 +625,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		r.join(loc)
 		return loc, nil
 	}
-	if spec.AgentProgram == "" && spec.ResumeSession != "" && !spec.ResumeByAgent && !r.launchers.ResumesBySession(spec.Claim, loc.Sandbox.PodUID) {
+	if spec.AgentProgram == "" && spec.ResumeSession != "" && !spec.ResumeByAgent && runtime.Of(spec.Backend) != runtime.BackendClaude &&
+		!r.launchers.ResumesBySession(spec.Claim, loc.Sandbox.PodUID) {
 		return fail("resume session "+spec.ResumeSession+" by its id", fmt.Errorf(
 			"sandbox %s's pod %s: its launcher has not said in its hello that it can look a session up by its id, so it was sent nothing: %w",
 			loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.ErrSessionLookupUnavailable))

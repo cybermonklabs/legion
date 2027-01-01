@@ -197,7 +197,7 @@ func unreadBindingCause(bad *oauthwire.ClaimsError) string {
 // (oauthwire.Claims.Introspectors), or whose binding claim does not read as one, is answered not
 // live before any of that, and the refusal is answered beside it for the caller to log
 // (boundElsewhere). A prior registration is answered only on an attested pod's person token,
-// and only while it still names legacyAccount, BROKER_SESSION_MOVE_LEGACY_ACCOUNT.
+// and only while it still names legacyAccount, BROKER_LEGACY_SESSION_MOVE_ACCOUNT.
 func introspectionAnswer(request oauth2.Requester, reader identity.Account, legacyAccount string) (oauthwire.Introspection, string, *boundElsewhere, error) {
 	answer := oauthwire.Introspection{Active: true, Scope: strings.Join(request.GetGrantedScopes(), " ")}
 	if client := request.GetClient(); client != nil {

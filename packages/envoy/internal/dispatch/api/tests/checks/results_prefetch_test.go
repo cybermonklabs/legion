@@ -148,7 +148,7 @@ func TestReadOnlyBranchApplicationStoresNoAnswer(t *testing.T) {
 	if fetched == nil {
 		t.Fatal("the cold default-branch comparison was not fetched")
 	}
-	answer := api.ServerBranchesForTest(served).ApplyCommitOnBranch(t.Context(), database.Pool, api.ServerDepsForTest(served).GitHub,
+	answer, _ := api.ServerBranchesForTest(served).ObserveCommitOnBranch(t.Context(), nil, database.Pool, api.ServerDepsForTest(served).GitHub,
 		delivery.HeadAnswers{}, &carry, parityRepo, "main", apitest.HeadCommit, now, fetched)
 	if answer != delivery.BranchDoesNotCarry {
 		t.Fatalf("read-only branch answer = %v, want no", answer)
@@ -176,7 +176,7 @@ func TestCancelledBranchApplicationDiscardsACompletedFetch(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	answer := api.ServerBranchesForTest(served).ApplyCommitOnBranch(ctx, database.Pool, api.ServerDepsForTest(served).GitHub,
+	answer, _ := api.ServerBranchesForTest(served).ObserveCommitOnBranch(ctx, nil, database.Pool, api.ServerDepsForTest(served).GitHub,
 		delivery.HeadAnswers{}, nil, parityRepo, "main", apitest.HeadCommit, now, fetched)
 	if answer != delivery.BranchUnknown {
 		t.Errorf("cancelled branch application = %v, want unknown", answer)

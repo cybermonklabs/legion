@@ -67,6 +67,7 @@ import { emptyDraftRefusal } from "../writes/draft-store";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { retryCanHelp, stoppedNote } from "../writes/keyed-write";
 import { useReadWait } from "../writes/read-hold";
+import { useAskSubmitGuard, useHeldPress } from "../writes/second-press";
 import { keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { REPLY_SEND_WORDS } from "../writes/write-words";
 import { AskAnswerArea, AskAnswerNotes } from "./AskAnswerArea";
@@ -90,7 +91,6 @@ import {
   useReplyDraft,
   useReplyDraftSelected,
 } from "./reply-drafts";
-import { useAskSubmitGuard, useHeldPress } from "./second-press";
 import { useSendFormRef } from "./send-form-landing";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";

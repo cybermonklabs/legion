@@ -1179,8 +1179,8 @@ turn as a person's stop does: the launcher starts no new try, and the agent stay
 conversation.
 `ORDER_OUTCOME_NOT_KNOWN` means that the launcher's answer did not come, so the agent can have
 followed the order.
-The compaction of such an agent changes the conversation alone, and `dispatch start-task` asks the
-daemon which task the agent may work.
+The compaction of such an agent changes the conversation alone, and `dispatch task start` asks
+Dispatch which task the agent may work.
 For a claim the daemon records as working it reads that claim's process at the runtime, at the
 moment of the request, rather than the daemon's memory of an older report, which a daemon restart
 forgets, and that read records what it finds as the sweep's report of the process would: where

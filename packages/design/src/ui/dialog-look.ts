@@ -34,7 +34,7 @@ const PLACEMENTS: Record<
     widths: WIDE_WIDTHS,
   },
   "top-card": {
-    box: "max-h-[calc(100dvh_-_var(--spacing)*20_-_max(var(--spacing)*4,var(--dialog-foot,0px)))] border p-4 left-1/2 top-20 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 rounded-lg shadow-xl",
+    box: "max-h-[calc(100dvh_-_var(--spacing)*20_-_max(var(--spacing)*4,var(--dialog-foot,0px)))] border p-4 left-1/2 top-20 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 rounded-lg shadow-xl [@media(height<=500px)]:top-4 [@media(height<=500px)]:max-h-[calc(100dvh_-_var(--spacing)*4_-_max(var(--spacing)*4,var(--dialog-foot,0px)))]",
     widths: WIDTHS,
   },
   left: {
@@ -59,6 +59,8 @@ const BACKDROPS: Record<DialogBackdrop | "default", string> = {
 export function dialogBackdropLook(backdrop: DialogBackdrop | undefined): string {
   return `fixed inset-0 ${MODAL_LAYER} ${BACKDROPS[backdrop ?? "default"]}`;
 }
+
+export const dialogTitleLook = "text-xl font-semibold [overflow-wrap:anywhere]";
 
 export function dialogLook(
   placement: DialogPlacement = "center",
