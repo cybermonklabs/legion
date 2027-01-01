@@ -622,7 +622,8 @@ A member the window holds, or that its tree made a draft again, leaves the same 
 
 For any departure, including an unknown or stalled ending, the bot uses the evaluated issue
 claim only if it is known at the staged head. Otherwise it keeps the claim recorded at staging.
-If that rule selects no issue, the bot comments on the pull request itself.
+If that rule selects no issue, the bot comments on the pull request itself where the group lands
+(land or drain mode), and tells nothing on GitHub in stage mode.
 
 ## Cancelled-group and setup recovery
 
@@ -756,7 +757,8 @@ unchanged head stays excluded.
 queues the issue comment and its deduplication marker in one transaction, keyed by repository,
 pull request, head and staging. A failed transaction can be retried; a committed marker prevents
 a duplicate comment. A pull request without an issue gets the comment on the pull request, from
-Dispatch's GitHub App with a token of `pull_requests: write`, and a marker with a null comment ID.
+Dispatch's GitHub App with a token of `pull_requests: write`, and a marker with a null comment ID,
+where the group that it left is in land or drain mode.
 That comment leaves out the log line, the cause details and the name of an unproven check of the layer
 below it, which stay in Dispatch, since the repository can be public and the check belongs to that
 layer's issue. The bot sends that comment with no transaction open, and commits the marker
@@ -764,12 +766,17 @@ once GitHub took the comment. So no comment is lost. Before it sends, the bot lo
 request for its own comment that ends with the notice's marker, so a lost answer, or a bot that stops
 between the two, sends no second comment. A comment can repeat where two bot processes take the same
 step at one time. Where GitHub refuses it for good, for example on a locked pull request, the bot logs a warning
-and does not send it again. An `unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing
+and does not send it again. In stage mode GitHub's merge queue lands pull requests and the bot only
+tests them, so it records the notice of a pull request without an issue as told, with no GitHub call.
+A head from a fork that a stage-mode group left out is therefore told nothing after the repository
+moves to land mode, since the bot records one departure for each fork head.
+An `unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing
 test. A `not_ready` departure names the fact that held the member in place of a test.
 
 [MergeBotTeller.TellMerge](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/delivery/merge_bot_tell.go)
 tells the issue of a pull request, or the pull request where it has none, once, that its merge did
-not give the change that the staging tested, with both trees. The merge journal holds which pull requests are owed such a notice
+not give the change that the staging tested, with both trees. Only a land-mode staging merges, so
+each such notice comes from land mode. The merge journal holds which pull requests are owed such a notice
 (`merge_bot_merges.untold_layers`).
 
 ## Landing a passed group
