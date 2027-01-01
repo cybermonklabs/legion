@@ -306,13 +306,7 @@ func withGoingReadViewer(ctx context.Context, viewer model.Viewer) context.Conte
 	return context.WithValue(ctx, goingReadViewerKey{}, viewer)
 }
 
-var goingHiddenRowNamesSQL = `/* going rows hidden */ with pairs as (
-		select session_id, project_key from session_projects where session_id = any($2::text[])
-		union select session_id, project_key from session_reached_projects where session_id = any($2::text[])
-		union select named.key, listed.key from route_roster_session_projects listener
-			cross join jsonb_each(listener.projects) named cross join jsonb_array_elements_text(named.value) listed(key)
-			where listener.id = true and named.key = any($2::text[])
-	), hidden as (
+var goingHiddenRowNamesSQL = `/* going rows hidden */ with pairs as (` + access.SessionProjectsSQL("$2::text[]") + `), hidden as (
 		select p.key::text as key from projects p
 		where p.visibility = 'private' and not ` + access.ProjectClause("p.key", "$3") + `
 	)
