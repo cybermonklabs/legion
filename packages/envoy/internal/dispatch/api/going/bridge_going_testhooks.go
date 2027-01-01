@@ -233,7 +233,7 @@ var GoingRunStateOfForTest = goingRunStateOf
 
 type GoingRunWithPlanForTest = goingRunWithPlan
 
-const GoingRunsPastTheHourForTest = goingRunsPastTheHour
+var GoingRunsPastTheHourForTest = goingRunsPastTheHour
 
 const GoingSentNotUndoneWordsForTest = goingSentNotUndoneWords
 

@@ -757,7 +757,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
 
 func (s *server) mountDocumentSocket(mux RouteMux) {
 	if websocket, ok := s.Deps.Docs.(apidocuments.DocumentSocket); ok {
-		documentSocketPath.Handle(mux, apiusecases.Of(s.Server).DocumentSocketHandler(websocket))
+		documentSocketPath.Handle(mux, usecases.Of(s.Server).DocumentSocketHandler(websocket))
 	}
 }
 
