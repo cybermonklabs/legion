@@ -57,11 +57,28 @@ func (s *Server) ResolveIDPrefixes(route core.ApiRoute, handler http.HandlerFunc
 			s.WriteAuthenticationError(w, r, err)
 			return
 		}
-		viewer := refs.Viewer{Human: human, Session: core.RequestSession(r), Origins: s.Deps.Origins, Projects: seen, Documents: true}
-		if !resolved || access.SeesEveryRow(seen) {
-			viewer.Projects = *model.ServerViewer
+		resolve := func(ctx context.Context, q core.Queryer, seen model.Viewer) (*apicode.Refused, error) {
+			viewer := refs.Viewer{Human: human, Session: core.RequestSession(r), Origins: s.Deps.Origins, Projects: seen, Documents: true}
+			if !resolved || access.SeesEveryRow(seen) {
+				viewer.Projects = *model.ServerViewer
+			}
+			return s.resolveShortIDs(ctx, q, entry, r, r.SetPathValue, id, blockID, actor, viewer)
 		}
-		missing, err := s.resolveShortIDs(r.Context(), s.Database(), entry, r, r.SetPathValue, id, blockID, actor, viewer)
+		missing, err := resolve(r.Context(), s.Database(), seen)
+		if _, several := errors.AsType[*refs.ErrPrefixAmbiguous](err); several {
+			if id != "" {
+				r.SetPathValue("id", id)
+			}
+			ctx := r.Context()
+			err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) (err error) {
+				if ctx, seen, err = core.SnapshotViewerOf(ctx, tx); err != nil {
+					return err
+				}
+				missing, err = resolve(ctx, tx, seen)
+				return err
+			})
+			r = r.WithContext(ctx)
+		}
 		switch {
 		case err != nil:
 			s.WriteHandlerError(w, r, err)
