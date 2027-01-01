@@ -541,6 +541,10 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 	facts.LetRowsDiffer(t, database.Pool)
 	beginKeyFills(t, database)
 	seedStampSources(t, database)
+	for _, table := range tables {
+		changeRow(t, database, "alter table public."+pgx.Identifier{table}.Sanitize()+
+			" disable trigger zz_row_security_stamp, disable trigger zz_row_security_stamp_unfilled")
+	}
 
 	rows, err := database.Pool.Query(t.Context(), `select distinct c.relname::text from pg_trigger g join pg_class c on c.oid = g.tgrelid
 		where not g.tgisinternal and g.tgtype & 19 = 19 and g.tgname not like 'zz\_row\_security\_stamp%' and c.relname = any($1::text[])`, tables)
