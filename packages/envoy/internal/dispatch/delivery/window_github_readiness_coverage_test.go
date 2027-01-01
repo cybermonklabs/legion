@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -80,11 +80,8 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 				pending.Rules == nil || pending.Review != "APPROVED" {
 				t.Fatalf("pending pull request did not retain its independent observations: %+v", pending)
 			}
-			if ready == nil || ready.Head != "head-8" || ready.Conflict != "MERGEABLE" || ready.MergeChecks == nil || !complete && wantComplete {
-				t.Fatalf("the ready sibling or its repository was left uncovered: readiness=%+v complete=%t", ready, complete)
-			}
-			if !wantComplete && complete {
-				t.Fatal("omitted evidence renewed the repository completion clock")
+			if ready == nil || ready.Head != "head-8" || ready.Conflict != "MERGEABLE" || ready.MergeChecks == nil || !complete {
+				t.Fatalf("the ready sibling or its repository was left uncovered: readiness=%+v completion renewed=%t", ready, complete)
 			}
 		})
 	}
@@ -153,8 +150,6 @@ func TestGitHubReadinessCensusConfirmsMembershipAfterChurn(t *testing.T) {
 			}
 			seeded := seedReadinessCoverage(t, r)
 			err := r.sweepGitHubReadiness(ctx)
-			// A pull request that closes during the confirming read moves the open count; the confirming
-			// read runs again and, with the count still, confirms the full read (INFRA-8862).
 			wantComplete := change == "close" || change == "close_and_open" || change == "merge_to_base" || change == "base_moves_before_retry" ||
 				change == "count_changes_during_confirmation"
 			if wantComplete && err != nil || !wantComplete && !errors.Is(err, errReadinessIncomplete) {
@@ -174,8 +169,8 @@ func TestGitHubReadinessCensusConfirmsMembershipAfterChurn(t *testing.T) {
 				Scan(&covered, &complete); err != nil {
 				t.Fatal(err)
 			}
-			if complete != wantComplete || wantComplete && covered != wantCovered {
-				t.Fatalf("covered %d of %d open subjects, completion clock renewed=%t, want %t", covered, wantCovered, complete, wantComplete)
+			if !complete || wantComplete && covered != wantCovered {
+				t.Fatalf("covered %d of %d open subjects, completion clock renewed=%t, want renewed", covered, wantCovered, complete)
 			}
 			if change == "merge_to_base" {
 				var observedBase string
@@ -197,41 +192,58 @@ func TestGitHubReadinessCensusConfirmsMembershipAfterChurn(t *testing.T) {
 
 // TestGitHubReadinessCompletesThroughConfirmationChurn: in cybermonklabs/legion on 2027-01-01 about
 // three pull requests opened or closed each minute, and a read whose confirming read saw the open
-// count move threw away its whole full read; 29 of 61 reads ended so (INFRA-8862). Here a pull
-// request opens during every confirming read. The full read runs once, the confirming read runs
-// windowReadinessConfirmations times, each pull request only the last confirming read names is read
-// on its own, and the first completion is recorded. A list that moved may have missed a pull request,
-// so #900, open in Dispatch with facts from before this read and named by no list of GitHub's, is made
-// unread. The control "confirmed" has no churn: the read completes and #900 keeps its facts.
+// count move threw away its whole full read; 29 of 61 reads ended so (INFRA-8862), and a read that
+// did not throw it away still renewed no completion once the repository had one. Here a pull request
+// opens during every confirming read: the full read runs once, the confirming read runs
+// windowReadinessConfirmations times, each pull request only a confirming read names is read on its
+// own, and the completion clock is renewed, or recorded where the repository has none. A list that
+// moved may have missed a pull request, so each open pull request that no read of this sweep answered
+// is made unread: #900, which an earlier read judged ready, and #901, which GitHub marked ready for
+// review after Dispatch recorded it as a draft, with the event still on its way. #901 is then judged
+// as a pull request that is not a draft, whose facts are unread, not left out as a draft: a draft
+// is no holder of a lower pull request. The control "confirmed" has no churn: #900 stays ready and
+// #901 a draft.
+//
+// Fails where a read of a repository that already has a completion renews it only with every
+// membership confirmed, or where a pull request made unread keeps its draft flag.
 func TestGitHubReadinessCompletesThroughConfirmationChurn(t *testing.T) {
 	t.Parallel()
-	for _, churn := range []bool{true, false} {
-		name := "confirmed"
-		if churn {
-			name = "opens_during_every_confirmation"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		churn, first bool
+	}{
+		{"confirmed", false, false},
+		{"opens_during_every_confirmation", true, false},
+		{"opens_during_every_confirmation_first_read", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
+			const repo = "acme/widgets"
 			r, fake := newReadinessTestReconcile(t)
-			if err := r.Pass(ctx); err != nil {
+			fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base"), readyReadinessPull(900), readyReadinessPull(901)}
+			fake.readinessBranchRules = []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}}
+			seedWindowHead(t, ctx, r.pool, repo, 900, "main")
+			seedWindowHead(t, ctx, r.pool, repo, 901, "main")
+			primeReadiness(t, r)
+			if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set draft = true where repo = $1 and number = 901`, repo); err != nil {
 				t.Fatal(err)
+			}
+			if _, _, got := readinessVerdicts(t, r); !got[900].Ready || got[901].Ready || got[901].Reason != "a draft pull request" {
+				t.Fatalf("control: before the read #900 is %+v and #901 is %+v; want #900 ready and #901 a draft", got[900], got[901])
+			}
+			before := seedReadinessCoverage(t, r)
+			if tc.first {
+				clearReadinessCoverage(t, r)
 			}
 			fake.mu.Lock()
 			fake.pulls = nil
+			bases := make([]string, 0, 102)
 			for n := 1; n <= 102; n++ {
 				fake.pulls = append(fake.pulls, readinessCensusTestPull(n))
+				bases = append(bases, "main")
 			}
 			fake.mu.Unlock()
-			if _, err := r.pool.Exec(ctx, `
-				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
-				values ('acme/widgets', 900, 'head-900', 'branch-900', 'main', 'open');
-				insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
-				values ('acme/widgets', 900, 'head-900', jsonb_build_object('head', 'head-900', 'base_ref', 'main', 'base', 'base',
-					'review', 'APPROVED', 'conflict', 'MERGEABLE', 'rules', null, 'head_checks', null, 'merge_checks', null,
-					'read_at', $1::timestamptz))`, windowTestStart.Add(-24*time.Hour)); err != nil {
-				t.Fatal(err)
-			}
-			clearReadinessCoverage(t, r)
+			seedCensusHeads(t, r, repo, bases)
 			full, confirmationPages, next := 0, 0, 103
 			fake.readinessQueryTime = func(_, query string) {
 				if !strings.Contains(query, "pullRequests(states:OPEN") {
@@ -242,46 +254,80 @@ func TestGitHubReadinessCompletesThroughConfirmationChurn(t *testing.T) {
 					return
 				}
 				confirmationPages++
-				if churn && confirmationPages%2 == 0 {
+				if tc.churn && confirmationPages%2 == 0 {
 					fake.mu.Lock()
 					fake.pulls = append(fake.pulls, readinessCensusTestPull(next))
+					fake.direct[next] = fake.pulls[len(fake.pulls)-1]
+					fake.rest[next] = windowRESTPullAt(next, "the work", "main", fmt.Sprintf("head-%d", next))
 					next++
 					fake.mu.Unlock()
 				}
 			}
 			err := r.sweepGitHubReadiness(ctx)
-			if churn && !errors.Is(err, errReadinessIncomplete) || !churn && err != nil {
+			if tc.churn && !errors.Is(err, errReadinessIncomplete) || !tc.churn && err != nil {
 				t.Errorf("sweep error = %v; want incomplete only where membership moved during every confirming read", err)
 			}
 			wantConfirmations := 1
-			if churn {
+			if tc.churn {
 				wantConfirmations = windowReadinessConfirmations
 			}
 			if full != 2 || confirmationPages != 2*wantConfirmations {
 				t.Errorf("the sweep read %d full pages and %d confirming pages, want 2 full pages (one full read) and %d confirming pages",
 					full, confirmationPages, 2*wantConfirmations)
 			}
-			if readinessCoverage(t, r) == nil {
-				t.Fatal("the sweep recorded no first readiness completion")
+			if !readinessCoverageRenewed(t, r, before) {
+				t.Fatalf("the sweep left the completion clock at %v, want one after %v", readinessCoverage(t, r), before)
 			}
 			var opened int
 			if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_window_facts
-				where repo = 'acme/widgets' and number between 103 and $1 and github_readiness->>'head' = 'head-' || number`, next-1).
+				where repo = $1 and number between 103 and $2 and github_readiness->>'head' = 'head-' || number`, repo, next-1).
 				Scan(&opened); err != nil || opened != next-103 {
 				t.Fatalf("read %d of the %d pull requests only the confirming read named: %v", opened, next-103, err)
 			}
-			var review, conflict string
-			var invalidated bool
-			if err := r.pool.QueryRow(ctx, `select github_readiness->>'review', github_readiness->>'conflict', github_readiness_invalidated_at is not null
-				from pull_request_window_facts where repo = 'acme/widgets' and number = 900`).Scan(&review, &conflict, &invalidated); err != nil {
+			_, pulls, got := readinessVerdicts(t, r)
+			if tc.churn {
+				if got[900].Ready || got[900].Unread == "" {
+					t.Errorf("#900, which no read of this sweep answered, is %+v; want it unread, not ready from the earlier read", got[900])
+				}
+				if pulls[901].Draft || got[901].Ready || got[901].Unread == "" {
+					t.Errorf("#901, which no read of this sweep answered, is a draft=%t with %+v; want it no draft, its facts unread", pulls[901].Draft, got[901])
+				}
+			} else if !got[900].Ready || got[901].Reason != "a draft pull request" {
+				t.Errorf("with the membership confirmed #900 is %+v and #901 %+v; want them as before the read", got[900], got[901])
+			}
+			var draft *bool
+			if err := r.pool.QueryRow(ctx, `select draft from pull_request_window_facts where repo = $1 and number = 901`, repo).Scan(&draft); err != nil {
 				t.Fatal(err)
 			}
-			if unread := review == "" && conflict == "UNKNOWN" && invalidated; unread != churn {
-				t.Fatalf("#900, listed by no read, has review %q, conflict %q, invalidated %t; want it unread only where membership moved during every confirming read",
-					review, conflict, invalidated)
+			if (draft == nil) != tc.churn {
+				t.Errorf("#901's stored draft flag is %v; want it unknown only where membership moved during every confirming read", draft)
 			}
 		})
 	}
+}
+
+func readyReadinessPull(n int) map[string]any {
+	p := readinessTestPull("MERGEABLE", "base")
+	head := fmt.Sprintf("head-%d", n)
+	p["number"], p["headRefOid"], p["headRefName"] = n, head, fmt.Sprintf("branch-%d", n)
+	p["potentialMergeCommit"] = map[string]any{"oid": fmt.Sprintf("merge-%d", n), "statusCheckRollup": nil,
+		"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}}
+	return p
+}
+
+func readinessVerdicts(t *testing.T, r *WindowReconcile) (string, map[int]mergewindow.PullRequest, map[int]mergewindow.Readiness) {
+	t.Helper()
+	ctx := t.Context()
+	s, err := NewAttributor().LoadEveryWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pulls, got := map[int]mergewindow.PullRequest{}, map[int]mergewindow.Readiness{}
+	for _, p := range s.PullRequests {
+		pulls[p.Number] = p
+		got[p.Number] = mergewindow.GitHubAdmission(p, s.BaseSHA, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission)
+	}
+	return s.Unread, pulls, got
 }
 
 func readinessCensusTestPull(n int) map[string]any {
@@ -289,6 +335,91 @@ func readinessCensusTestPull(n int) map[string]any {
 	pull["reviewDecision"], pull["mergeable"] = "REVIEW_REQUIRED", "UNKNOWN"
 	pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
 	return pull
+}
+
+// TestGitHubReadinessReadsEachPullRequestAnyConfirmingListNamed: #103 and #104 open while the read
+// lists the open pull requests to confirm its full read, one during each of the first two lists, and
+// #1 to #3 close before the second page of the last list, so that list moves its later pull requests
+// back past its page boundary and names none of #101 to #103. Each pull request an earlier list named
+// is still read where the last list does not name it. Where Dispatch holds no open pull request #103,
+// as where its event is lost, the read records it, so the window judges #103 among the open pull
+// requests: one it does not hold can hold no lower pull request.
+//
+// Fails where the pull requests to read again are only those the last confirming list named, or where
+// a pull request a list named and Dispatch does not hold stays out of the window.
+func TestGitHubReadinessReadsEachPullRequestAnyConfirmingListNamed(t *testing.T) {
+	t.Parallel()
+	for _, held := range []bool{true, false} {
+		name := "event_lost"
+		if held {
+			name = "event_arrived"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			const repo = "acme/widgets"
+			r, fake := newReadinessTestReconcile(t)
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			opened := map[int]map[string]any{103: readinessCensusTestPull(103), 104: readinessCensusTestPull(104)}
+			fake.mu.Lock()
+			fake.pulls = nil
+			bases := make([]string, 0, 102)
+			for n := 1; n <= 102; n++ {
+				fake.pulls = append(fake.pulls, readinessCensusTestPull(n))
+				bases = append(bases, "main")
+			}
+			for n, p := range opened {
+				fake.direct[n], fake.rest[n] = p, windowRESTPullAt(n, "the work", "main", fmt.Sprintf("head-%d", n))
+			}
+			fake.mu.Unlock()
+			seedCensusHeads(t, r, repo, bases)
+			if held {
+				seedWindowHead(t, ctx, r.pool, repo, 103, "main")
+			}
+			seeded := seedReadinessCoverage(t, r)
+			confirmationPages := 0
+			fake.readinessQueryTime = func(_, query string) {
+				if !strings.Contains(query, "pullRequests(states:OPEN") || strings.Contains(query, "potentialMergeCommit") {
+					return
+				}
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				confirmationPages++
+				switch confirmationPages {
+				case 2:
+					fake.pulls = append(fake.pulls, opened[103])
+				case 4:
+					fake.pulls = append(fake.pulls, opened[104])
+				case 6:
+					fake.pulls = fake.pulls[3:]
+				}
+			}
+			if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+				t.Errorf("sweep error = %v; want it incomplete, as membership moved during every confirming read", err)
+			}
+			fake.mu.Lock()
+			pages := confirmationPages
+			fake.mu.Unlock()
+			if pages != 2*windowReadinessConfirmations {
+				t.Fatalf("the read listed %d confirming pages, want %d", pages, 2*windowReadinessConfirmations)
+			}
+			var heads []string
+			if err := r.pool.QueryRow(ctx, `select array_agg(coalesce(github_readiness->>'head', '') order by number)
+				from pull_request_window_facts where repo = $1 and number in (101, 102, 103, 104)`, repo).Scan(&heads); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(heads, []string{"head-101", "head-102", "head-103", "head-104"}) {
+				t.Errorf("the read recorded the heads %q for #101 to #104; want each read at its head", heads)
+			}
+			if _, pulls, _ := readinessVerdicts(t, r); pulls[103].Head != "head-103" || pulls[104].Head != "head-104" {
+				t.Errorf("the window holds #103 %+v and #104 %+v; want both among the open pull requests at their heads", pulls[103], pulls[104])
+			}
+			if !readinessCoverageRenewed(t, r, seeded) {
+				t.Errorf("the read left the completion clock at %v, want one after %v", readinessCoverage(t, r), seeded)
+			}
+		})
+	}
 }
 
 func TestGitHubReadinessCensusRejectsIncompleteMembership(t *testing.T) {
