@@ -233,6 +233,14 @@ test("Retry hands the focus on at its press", async () => {
     expect(retry).not.toBeInTheDocument();
     const replies = screen.getAllByRole("button", { name: CONTROL_LABELS.reply });
     expect<(Element | null)[]>(replies).toContain(document.activeElement);
+
+    act(() => composer.getByRole("button", { name: "Sending…" }).focus());
+    await act(async () => answer.resolve(CREATED));
+    await waitFor(() => expect(box(ROOT.id)).toBeUndefined());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(
+      document.querySelector(`[data-entry-reply="${ROOT.id}"]`) ?? null
+    );
   } finally {
     await act(async () => answer.resolve(CREATED));
     stopFixup();

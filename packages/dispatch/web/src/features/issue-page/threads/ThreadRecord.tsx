@@ -185,7 +185,7 @@ export function OpenedRecord({
           issueKey={issue.key}
           label={CONTROL_LABELS.reply}
           onLeave={() => leaveReply(true)}
-          onSent={() => leaveReply(false)}
+          onSent={() => leaveReply(true)}
           sendKey={["threads-message", record.id, post.id]}
         />
       ) : (
