@@ -494,7 +494,8 @@ describe.skipIf(!envoyStackEnabled)(
         const rowDeadline = started + RECONNECT_ROW_MS - ROW_ROOM_MS;
         const trace: string[] = [];
         const note = (what: string) => trace.push(`${Date.now() - started} ms: ${what}`);
-        const broker = stubBroker(3);
+        const outage = Promise.withResolvers<void>();
+        const broker = stubBroker(3, outage.promise);
         const hub = await startCalloutHub("reconnect", broker.url, rowDeadline);
         note("the hub is up");
         let connection: NatsConnection | undefined;
@@ -551,6 +552,7 @@ describe.skipIf(!envoyStackEnabled)(
           );
 
           note("the broker goes away");
+          const initialTrades = broker.state.trades;
           broker.state.down = true;
           const reconnectMs = RETRY_FIRST_WAIT_MS + BROKER_REDIAL_CAP_MS + BROKER_REDIAL_POLL_MS;
           const until = async (holds: () => boolean, by: number) => {
@@ -567,10 +569,13 @@ describe.skipIf(!envoyStackEnabled)(
                 hub.logs(),
               ].join("\n")
             );
-          const refusedBy = rowDeadline - reconnectMs - TRADE_DEADLINE_MS;
+          const refusedBy = Math.min(rowDeadline - reconnectMs, Date.now() + TRADE_DEADLINE_MS);
           if (!(await until(() => hub.refusals() >= 2, refusedBy)))
             throw failed(`natsd had not refused 2 connections by ${into(refusedBy)}`);
           expect(opened.isClosed()).toBe(false);
+          expect(broker.state.failuresSent).toBe(0);
+          expect(broker.state.trades - initialTrades).toBe(1);
+          outage.resolve();
           const tradedWhileDown = () =>
             logged.some((line) => line.includes("could not be renewed"));
           if (!(await until(tradedWhileDown, rowDeadline - reconnectMs)))
@@ -578,6 +583,7 @@ describe.skipIf(!envoyStackEnabled)(
               `the keeper had not logged a failed broker trade by ${into(rowDeadline - reconnectMs)}`
             );
 
+          expect(broker.state.failuresSent).toBe(1);
           note("the broker is back");
           const back = Date.now();
           broker.state.seconds = 900;
@@ -601,10 +607,10 @@ describe.skipIf(!envoyStackEnabled)(
           expect(allRecoveries[0]).toContain(
             `broker token renewal recovered after ${allRenewalFailures.length} failure${failurePlural}`
           );
-          const lastFailureIndex = logged.lastIndexOf(
-            allRenewalFailures[allRenewalFailures.length - 1]!
-          );
-          expect(logged.indexOf(allRecoveries[0]!)).toBeGreaterThan(lastFailureIndex);
+          const lastFailure = allRenewalFailures.at(-1);
+          const recovery = allRecoveries[0];
+          if (!lastFailure || !recovery) throw failed("missing renewal failure or recovery");
+          expect(logged.indexOf(recovery)).toBeGreaterThan(logged.lastIndexOf(lastFailure));
           for (const one of broker.state.minted) {
             expect(logged.join("\n")).not.toContain(one.value);
           }
@@ -613,6 +619,7 @@ describe.skipIf(!envoyStackEnabled)(
           }
           expect(warnings).toEqual([]);
         } finally {
+          outage.resolve();
           stopKeeping();
           await closeWithin(connection);
           await hub.stop();

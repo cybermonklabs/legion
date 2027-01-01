@@ -7,8 +7,8 @@ import {
   type LedgerState,
   LedgerStateSchema,
 } from "@legion/envoy-client/delivery-ledger";
-import { UNREACHED_RETRY_TEXT } from "@legion/envoy-client/inbound-outage";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
+import { UNREACHED_RETRY_TEXT } from "@legion/envoy-client/inbound-outage";
 import { customEntries } from "@legion/pi-shared/custom-entry";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
 import { storedFacts, stringField } from "@legion/pi-shared/read-once";
@@ -77,7 +77,6 @@ export function writtenNoticeId(entry: unknown): string | undefined {
 const RESTORED_AUTOMATIC_DETAILS: ReadonlySet<string> = new Set([
   "The listener accepted a registration of this session, so the session receives Envoy messages again. What the stream stored while it received nothing arrives now.",
   "The listener recorded a registration of this session. A message the stream stored that has not reached the session arrives now.",
-  "Envoy can use this session's message records again, and each message that waited arrives now.",
 ]);
 
 const KNOWN_CONNECTION_BASE_DETAILS: ReadonlySet<string> = new Set([
@@ -94,10 +93,6 @@ const UNREACHED_RETRY_ONCE_SUFFIX = " s, then every heartbeat";
 
 const TELLING_SUFFIX_PATTERN =
   /^ Inbound was unavailable (\d+) times since (\d{4}-\d{2}-\d{2}T\d{2}:\d{2})Z; each one is logged, and a later card comes only where none came in the hour before or the outage worsened\.$/;
-
-const RECORDS_ROUTINE_OUTER_PREFIX = "Envoy cannot use this session's message records (";
-const RECORDS_ROUTINE_OUTER_SUFFIX =
-  "). Messages wait until it can, and none is lost. Everything else works.";
 
 function isKnownRetrying(retrying: string): boolean {
   if (retrying === UNREACHED_RETRY_TEXT) return true;
@@ -134,16 +129,6 @@ function isAutomaticUnavailableDetail(detail: string): boolean {
         return afterBase === "" || isKnownTellingSuffix(afterBase);
       }
     }
-  }
-  if (
-    detail.startsWith(RECORDS_ROUTINE_OUTER_PREFIX) &&
-    detail.endsWith(RECORDS_ROUTINE_OUTER_SUFFIX)
-  ) {
-    const place = detail.slice(
-      RECORDS_ROUTINE_OUTER_PREFIX.length,
-      detail.length - RECORDS_ROUTINE_OUTER_SUFFIX.length
-    );
-    return place.length > 0;
   }
   return false;
 }

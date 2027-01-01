@@ -38,6 +38,11 @@ function createHost(overrides: Partial<UnwrittenFramesHost> = {}): UnwrittenFram
     matchTurn: () => undefined,
     written: async () => ({ kind: "passed-over" as const, shown: false, reason: "test" }),
     tellStopped: async () => ({ kind: "passed-over" as const, shown: false, reason: "test" }),
+    tellUnreadStopped: async () => {},
+    takesCardsBack: () => false,
+    cardTag: () => undefined,
+    withdraw: () => "gone",
+    linesUnder: () => [],
     turnWithdrawn: () => {},
     handBackFailed: () => {},
     tellStoppedFailed: () => {},
@@ -110,7 +115,8 @@ describe("UnwrittenFrames notice display", () => {
 
     expect(host.stored).toHaveLength(1);
 
-    gates[0]!.resolve();
+    expect(gates).toHaveLength(1);
+    gates[0].resolve();
     await tick();
 
     frames.handNotices();
@@ -160,7 +166,8 @@ describe("UnwrittenFrames notice display", () => {
     frames.handNotices();
     expect(shown).toBe(1);
 
-    gates[0]!.resolve();
+    expect(gates).toHaveLength(1);
+    gates[0].resolve();
     await tick();
 
     frames.handNotices();
@@ -214,7 +221,8 @@ describe("UnwrittenFrames notice display", () => {
     host.currentSession = "ses_b";
     frames.releaseOtherSessions("ses_b");
 
-    gates[0]!.resolve();
+    expect(gates).toHaveLength(1);
+    gates[0].resolve();
     await tick();
 
     expect(host.handed).toHaveLength(0);
@@ -277,7 +285,8 @@ describe("UnwrittenFrames notice display", () => {
     frames.sendNotice("missing events");
     expect(shown).toBe(1);
 
-    gates[0]!.resolve();
+    expect(gates).toHaveLength(1);
+    gates[0].resolve();
     await tick();
 
     deferred = false;
@@ -329,7 +338,8 @@ describe("UnwrittenFrames notice display", () => {
     expect(shown).toBe(1);
     expect(host.stored).toHaveLength(1);
 
-    gates[0]!.resolve();
+    expect(gates).toHaveLength(1);
+    gates[0].resolve();
     await tick();
 
     frames.handNotices();
@@ -377,7 +387,8 @@ describe("UnwrittenFrames notice display", () => {
     frames.sendNotice("missing events", "github_withheld");
     expect(shown).toBe(1);
 
-    gates[0]!.resolve();
+    expect(gates).toHaveLength(1);
+    gates[0].resolve();
     await tick();
   });
 
@@ -400,7 +411,8 @@ describe("UnwrittenFrames notice display", () => {
     frames.handBackWithdrawn();
     expect(shown).toBe(1);
 
-    gates[0]!.resolve();
+    expect(gates).toHaveLength(1);
+    gates[0].resolve();
     await tick();
   });
 });

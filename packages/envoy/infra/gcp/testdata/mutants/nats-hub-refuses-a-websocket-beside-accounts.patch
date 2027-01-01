@@ -1,0 +1,14 @@
+# nats-hub-refuses-a-websocket-beside-accounts: a hub with accounts refuses its websocket, by which the private sessions come.
+# package: ./infra/gcp/
+# must fail: TestAccountGateCompareRefusesAListenerBesideAccounts
+--- a/packages/envoy/infra/gcp/clusteredhub.go
++++ b/packages/envoy/infra/gcp/clusteredhub.go
+@@ -568,7 +568,7 @@
+ 	if auth.Layout, err = natslayout.ParseStep(args.AccountLayout); err != nil {
+ 		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout: %w", err)
+ 	}
+-	if auth.Layout != natslayout.StepNone && listenerArgs != nil {
++	if auth.Layout != natslayout.StepNone && (listenerArgs != nil || args.Websocket != nil) {
+ 		return clusteredHubSettings{}, listenerBesideAccounts(listenerPath)
+ 	}
+ 	auth.EdgeMachines = args.AccountLayoutEdgeMachines

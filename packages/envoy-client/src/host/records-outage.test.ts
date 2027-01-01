@@ -22,7 +22,7 @@ function tellerOnClock() {
   let isStopping = false;
   const told: string[] = [];
   const outage = recordsOutage({
-    show: (text, _lost) => told.push(text),
+    show: (text) => told.push(text),
     stopping: () => isStopping,
     now: () => clock,
   });
@@ -227,7 +227,7 @@ test.each([
     let clock = 0;
     let isStopping = false;
     const outage = recordsOutage({
-      show: (text, _lost) => told.push(text),
+      show: (text) => told.push(text),
       stopping: () => isStopping,
       now: () => clock,
     });
@@ -259,7 +259,7 @@ test("one unanswered save tells the held conversation after a minute without ano
   const waiting = Promise.withResolvers<void>();
   let clock = 0;
   const outage = recordsOutage({
-    show: (text, _lost) => told.push(text),
+    show: (text) => told.push(text),
     stopping: () => false,
     now: () => clock,
   });

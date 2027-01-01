@@ -103,7 +103,7 @@ export class SubagentInbox {
 
   constructor(host: InboxHost) {
     this.#host = host;
-    this.#outage = recordsOutage({ show: (text, _lost) => host.notice(text), stopping: () => !host.open() });
+    this.#outage = recordsOutage({ show: host.notice, stopping: () => !host.open() });
     this.#hold = createStoreHold({
       awaitRetry: () => this.#pause(),
       refused: (answer, askedAt) =>

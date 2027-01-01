@@ -3,7 +3,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { COMMAND_LATE_REPLY } from "@legion/envoy-client/host/record-delivery";
-import { recordsOutage, recordsOutageShow } from "@legion/envoy-client/host/records-outage";
 import { hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -14,7 +13,7 @@ import {
   RECORDED_MESSAGE,
   sessionMail,
 } from "../test/confirmed-host";
-import { onPassClock, rowLogSink, rowProbe, settle } from "../test/extension-harness";
+import { onPassClock, rowProbe, settle } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 import {
   beginsRecords,
@@ -375,51 +374,42 @@ describe("a delivery is answered after what it did is saved", () => {
   );
 
   test(
-    "an agent whose message waits for the records more than a minute sees the outage logged, not shown, and the line is saved once the store answers",
+    "an agent whose message waits for the records more than a minute reads why, and the line is saved once the store answers",
     inRow(async () => {
       const journal = new ConfirmedJournal();
       const host = await bootRecordedHost("outage-told", journal);
-      const warnings: string[] = [];
-      const stopSink = rowLogSink((entry) => {
-        if (entry.level === "warn") warnings.push(entry.message);
-      });
 
       await onPassClock(async (clock) => {
         journal.fail(new Error("EIO: the session store does not answer"));
         const inbox = host.relay(1, sessionMail("held"));
         await clock.steps(MINUTE, 1_000);
         expect(host.shown("Envoy inbound")).toEqual([]);
-        expect(warnings.filter((m) => m.includes("Envoy inbound"))).toEqual([]);
 
         await clock.steps(10 * MINUTE, 5_000);
-        expect(host.shown("Envoy inbound")).toEqual([]);
-        expect(warnings.filter((m) => m.includes("Envoy inbound unavailable"))).toHaveLength(1);
-        expect(
-          warnings.filter((m) => m.includes("EIO: the session store does not answer"))
-        ).toHaveLength(1);
+        expect(host.shown("").map(({ content }) => content)).toEqual([
+          expect.stringContaining("EIO: the session store does not answer"),
+        ]);
         expect(journal.reopened().cards("Envoy inbound")).toEqual([]);
 
         journal.fail(undefined);
         await clock.steps(MINUTE, 1_000);
         expect(host.settled(inbox)).toEqual(["done"]);
-        expect(host.shown("Envoy inbound")).toEqual([]);
-        expect(warnings.filter((m) => m.includes("Envoy inbound restored"))).toHaveLength(1);
-        expect(host.shown("words held")).toHaveLength(1);
-        expect(journal.reopened().cards("Envoy inbound unavailable")).toEqual([]);
+        const shown = host.shown("").map(({ content }) => content);
+        expect(shown.slice(0, 3)).toEqual([
+          expect.stringContaining("Envoy inbound unavailable"),
+          expect.stringContaining("Envoy inbound restored"),
+          expect.stringContaining("words held"),
+        ]);
+        expect(journal.reopened().cards("Envoy inbound unavailable")).toHaveLength(1);
       });
-      stopSink();
     })
   );
 
   test(
-    "an agent at work sees the records outage logged, not shown, once its turn has ended",
+    "an agent at work hears that a person's message waits for the records once its turn has ended",
     inRow(async () => {
       const journal = new ConfirmedJournal();
       const host = await bootRecordedHost("outage-told-working", journal);
-      const warnings: string[] = [];
-      const stopSink = rowLogSink((entry) => {
-        if (entry.level === "warn") warnings.push(entry.message);
-      });
       await host.startTurn();
 
       await onPassClock(async (clock) => {
@@ -430,22 +420,16 @@ describe("a delivery is answered after what it did is saved", () => {
 
         await host.abortTurn();
         await clock.steps(1_000, 250);
-        expect(host.shown("Envoy inbound unavailable")).toEqual([]);
-        expect(warnings.filter((m) => m.includes("Envoy inbound unavailable"))).toHaveLength(1);
+        expect(host.shown("Envoy inbound unavailable")).toHaveLength(1);
       });
-      stopSink();
     })
   );
 
   test(
-    "an agent that has a card whose line the store does not take sees the outage logged, and has the card once",
+    "an agent that has a card whose line the store does not take is told of the outage, and has the card once",
     inRow(async () => {
       const journal = new ConfirmedJournal();
       const host = await bootRecordedHost("outage-taken", journal);
-      const warnings: string[] = [];
-      const stopSink = rowLogSink((entry) => {
-        if (entry.level === "warn") warnings.push(entry.message);
-      });
       await settlement(host, host.relay(1, sessionMail("before")));
 
       await onPassClock(async (clock) => {
@@ -457,17 +441,14 @@ describe("a delivery is answered after what it did is saved", () => {
         await clock.steps(5 * MINUTE, 5_000);
         expect(host.shown("words taken")).toHaveLength(1);
         expect(host.settled(inbox)).toEqual([]);
-        expect(host.shown("Envoy inbound unavailable")).toEqual([]);
-        expect(warnings.filter((m) => m.includes("Envoy inbound unavailable"))).toHaveLength(1);
+        expect(host.shown("Envoy inbound unavailable")).toHaveLength(1);
 
         journal.fail(undefined);
         await clock.steps(MINUTE, 1_000);
         expect(host.settled(inbox)).toEqual(["done"]);
         expect(host.shown("words taken")).toHaveLength(1);
-        expect(host.shown("Envoy inbound restored")).toEqual([]);
-        expect(warnings.filter((m) => m.includes("Envoy inbound restored"))).toHaveLength(1);
+        expect(host.shown("Envoy inbound restored")).toHaveLength(1);
       });
-      stopSink();
     })
   );
 
@@ -479,7 +460,7 @@ describe("a delivery is answered after what it did is saved", () => {
     ],
     ["never answers", () => Promise.withResolvers<never>().promise, "no save within 10 seconds"],
   ] as const)(
-    "a start whose store %s logs the outage, and takes its mail once the store answers",
+    "a start whose store %s tells the agent why, once, and takes its mail once the store answers",
     (label, answer, reason) =>
       inRow(async () => {
         const before = new ConfirmedJournal();
@@ -496,10 +477,6 @@ describe("a delivery is answered after what it did is saved", () => {
           isAsked = true;
           return answer();
         };
-        const warnings: string[] = [];
-        const stopSink = rowLogSink((entry) => {
-          if (entry.level === "warn") warnings.push(entry.message);
-        });
         await onPassClock(async (clock) => {
           const booting = bootRecordedHost(`outage-start-${label}`, journal);
           await clock.wait("the start to ask its store", () => isAsked);
@@ -511,24 +488,23 @@ describe("a delivery is answered after what it did is saved", () => {
             }
           };
           await beats(20);
-          expect(host.shown("Envoy inbound")).toEqual([]);
-          expect(warnings.filter((m) => m.includes(reason))).toHaveLength(1);
+          expect(host.shown("Envoy inbound").map(({ content }) => content)).toEqual([
+            expect.stringContaining(reason),
+          ]);
 
           isDown = false;
           await beats(15);
-          expect(host.shown("Envoy inbound restored")).toEqual([]);
-          expect(warnings.filter((m) => m.includes("Envoy inbound restored"))).toHaveLength(1);
+          expect(host.shown("Envoy inbound restored")).toHaveLength(1);
           const inbox = host.relay(2, sessionMail("after"));
           await clock.wait("the message's answer", () => host.settled(inbox).length > 0);
           expect(host.settled(inbox)).toEqual(["done"]);
           expect(host.shown("words after")).toHaveLength(1);
         });
-        stopSink();
       })()
   );
 
   test(
-    "a start whose last failed try was before the minute logs the outage, and then the recovery",
+    "a start whose last failed try was before the minute tells the agent of the outage at the minute, and then of its end",
     inRow(async () => {
       const before = new ConfirmedJournal();
       const earlier = await bootRecordedHost("outage-minute-before", before);
@@ -544,10 +520,6 @@ describe("a delivery is answered after what it did is saved", () => {
         isAsked = true;
         return Promise.reject(new Error("EIO: the session store does not answer"));
       };
-      const warnings: string[] = [];
-      const stopSink = rowLogSink((entry) => {
-        if (entry.level === "warn") warnings.push(entry.message);
-      });
       await onPassClock(async (clock) => {
         const booting = bootRecordedHost("outage-minute", journal);
         await clock.wait("the start to ask its store", () => isAsked);
@@ -555,17 +527,16 @@ describe("a delivery is answered after what it did is saved", () => {
         await clock.steps(15_000, 1_000);
         await host.beat();
         expect(host.shown("Envoy inbound")).toEqual([]);
-        expect(warnings.filter((m) => m.includes("Envoy inbound"))).toEqual([]);
 
         await clock.steps(MINUTE, 1_000);
         isDown = false;
         await host.beat();
         await clock.steps(1_000, 100);
-        expect(host.shown("Envoy inbound")).toEqual([]);
-        expect(warnings.filter((m) => m.includes("Envoy inbound unavailable"))).toHaveLength(1);
-        expect(warnings.filter((m) => m.includes("Envoy inbound restored"))).toHaveLength(1);
+        expect(host.shown("Envoy inbound").map(({ content }) => content)).toEqual([
+          expect.stringContaining("Envoy inbound unavailable"),
+          expect.stringContaining("Envoy inbound restored"),
+        ]);
       });
-      stopSink();
     })
   );
 
@@ -598,50 +569,6 @@ describe("a delivery is answered after what it did is saved", () => {
     })
   );
 });
-
-test(
-  "control: a lost record notice is shown with restart advice, while a recoverable refusal is logged only",
-  inRow(async () => {
-    const notices: string[] = [];
-    const warnings: string[] = [];
-    await onPassClock(async (clock) => {
-      const outage = recordsOutage({
-        show: recordsOutageShow(
-          (text) => notices.push(text),
-          (text) => warnings.push(text)
-        ),
-        stopping: () => false,
-      });
-      const message = Promise.withResolvers<void>();
-      outage.waits(message.promise);
-
-      outage.refused({ kind: "unavailable", reason: "EIO: disk full" }, "/state/records.jsonl");
-      await clock.steps(2 * MINUTE, 1_000);
-      expect(warnings.filter((m) => m.includes("Envoy inbound unavailable"))).toHaveLength(1);
-      expect(warnings.filter((m) => m.includes("EIO: disk full"))).toHaveLength(1);
-      expect(notices).toEqual([]);
-
-      outage.answered();
-      expect(warnings.filter((m) => m.includes("Envoy inbound restored"))).toHaveLength(1);
-      expect(notices).toEqual([]);
-
-      const lost = Promise.withResolvers<void>();
-      outage.waits(lost.promise);
-      outage.refused(
-        { kind: "unavailable", reason: "the record file was truncated", lost: true },
-        "/state/records.jsonl"
-      );
-      await clock.steps(2 * MINUTE, 1_000);
-      expect(notices).toHaveLength(1);
-      expect(notices[0]).toContain("Envoy inbound unavailable");
-      expect(notices[0]).toContain("restart");
-      expect(warnings.filter((m) => m.includes("the record file was truncated"))).toEqual([]);
-
-      message.resolve();
-      lost.resolve();
-    });
-  })
-);
 
 describe("a session that ends while its store takes a card's line", () => {
   const CARD = "words held card";

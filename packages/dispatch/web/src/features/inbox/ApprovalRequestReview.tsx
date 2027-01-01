@@ -4,7 +4,8 @@ import { Link } from "react-router-dom";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
 import { artifactQueryOptions } from "../../api/queries";
-import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import type { Artifact, Ask, AskApprovalDocument, InboxRow } from "../../api/types";
+import { useDrawnThroughOwnAnswer } from "../../components/list-pane/own-send-landing";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -90,17 +91,17 @@ export type RequestDocument =
     };
 
 export function useRequestDocuments(
-  approval: AskApproval | undefined,
+  ask: Pick<Ask, "approval" | "id">,
   enabled: boolean
 ): readonly RequestDocument[] {
-  const documents = approvalDocuments(approval);
+  const documents = approvalDocuments(ask.approval);
   const reads = useQueries({
     queries: documents.map((document) => ({
       ...artifactQueryOptions(document.artifact_id),
       enabled,
     })),
   });
-  return documents.map((document, index): RequestDocument => {
+  const drawn = documents.map((document, index): RequestDocument => {
     const read = reads[index];
     const approval = read?.data?.approval;
     const approved = approval?.state === "approved" && approval.version === document.version;
@@ -109,6 +110,7 @@ export function useRequestDocuments(
     }
     return { artifact: read.data, document, state: approved ? "approved" : "awaiting" };
   });
+  return useDrawnThroughOwnAnswer(ask.id, drawn);
 }
 
 export function requestAwaitsDecision(documents: readonly RequestDocument[]): boolean {

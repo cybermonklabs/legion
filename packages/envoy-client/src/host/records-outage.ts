@@ -11,7 +11,7 @@ export interface StatusLine {
 }
 
 export interface RecordsOutageOptions {
-  readonly show: (text: string, isOver: boolean, outage: number, actionable: boolean) => void;
+  readonly show: (text: string, isOver: boolean, outage: number) => void;
   readonly stopping: () => boolean;
   readonly removalLoses?: string;
   readonly now?: () => number;
@@ -93,7 +93,7 @@ export function recordsOutage({
     }
     told = advice;
     outage ??= began;
-    show(outageText(last.answer, last.place, advice), false, outage, advice !== "");
+    show(outageText(last.answer, last.place, advice), false, outage);
   };
   const note = (answer: Unavailable, place: string, askedAt = now()): void => {
     const since = Math.max(askedAt, endedAt);
@@ -130,7 +130,7 @@ export function recordsOutage({
       if (over === undefined || stopping()) return;
       told = undefined;
       outage = undefined;
-      show(RESTORED, true, over, false);
+      show(RESTORED, true, over);
     },
     sessionChanged() {
       told = undefined;
@@ -141,18 +141,5 @@ export function recordsOutage({
       closed = true;
       cancel();
     },
-  };
-}
-
-export function recordsOutageShow(
-  notice: (text: string) => void,
-  warn: (text: string) => void
-): (text: string, isOver: boolean, outage: number, actionable: boolean) => void {
-  return (text, _isOver, _outage, actionable) => {
-    if (actionable) {
-      notice(text);
-    } else {
-      warn(text);
-    }
   };
 }

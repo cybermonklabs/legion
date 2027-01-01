@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger";
+import { recordsOutage } from "@legion/envoy-client/host/records-outage";
 import {
   type InboundOutageTelling,
-  UNREACHED_RETRY_TEXT,
   inboundRestoredNoticeText,
   inboundUnavailableNoticeText,
+  UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage";
-import { recordsOutage, recordsOutageShow } from "@legion/envoy-client/host/records-outage";
 import { REPLAY_NOTICE_ENTRY, replayNotices } from "../src/missed-messages";
 
 const MINUTE = 60_001;
@@ -34,19 +34,14 @@ function handed(id: string) {
 function producerOnClock() {
   let clock = 0;
   const noticed: string[] = [];
-  const warned: string[] = [];
   const outage = recordsOutage({
-    show: recordsOutageShow(
-      (text) => noticed.push(text),
-      (text) => warned.push(text)
-    ),
+    show: (text) => noticed.push(text),
     stopping: () => false,
     now: () => clock,
   });
   return {
     outage,
     noticed,
-    warned,
     at(ms: number) {
       clock = ms;
     },
@@ -62,60 +57,63 @@ function telling(count: number): InboundOutageTelling {
   };
 }
 
-describe("recordsOutageShow routes by actionable flag", () => {
-  test("routine failure goes to warn", () => {
-    const { outage, noticed, warned, at } = producerOnClock();
+describe("a record hold is separate from a connection retry", () => {
+  test("a blocked start tells the agent once after one minute", () => {
+    const { outage, noticed, at } = producerOnClock();
     outage.openRefused(DOWN, PLACE);
+    at(MINUTE - 1);
+    outage.openRefused(DOWN, PLACE);
+    expect(noticed).toEqual([]);
     at(MINUTE);
     outage.openRefused(DOWN, PLACE);
-    expect(noticed).toHaveLength(0);
-    expect(warned).toHaveLength(1);
-    expect(warned[0]).toContain("message records");
+    at(2 * MINUTE);
+    outage.openRefused(DOWN, PLACE);
+    expect(noticed).toEqual([expect.stringContaining("disk full")]);
+    expect(noticed[0]).toContain("Messages wait");
   });
 
   test("damaged file goes to notice", () => {
-    const { outage, noticed, warned, at } = producerOnClock();
+    const { outage, noticed, at } = producerOnClock();
     outage.openRefused(DAMAGED, PLACE);
     at(MINUTE);
     outage.openRefused(DAMAGED, PLACE);
-    expect(warned).toHaveLength(0);
     expect(noticed).toHaveLength(1);
     expect(noticed[0]).toContain("Repair it, or remove it");
   });
 
   test("lost record goes to notice", () => {
-    const { outage, noticed, warned, at } = producerOnClock();
+    const { outage, noticed, at } = producerOnClock();
     outage.openRefused(LOST, PLACE);
     at(MINUTE);
     outage.openRefused(LOST, PLACE);
-    expect(warned).toHaveLength(0);
     expect(noticed).toHaveLength(1);
     expect(noticed[0]).toContain("The record is gone");
   });
 
-  test("recovery after routine failure goes to warn", () => {
-    const { outage, noticed, warned, at } = producerOnClock();
+  test("the end of a blocked start reaches the same agent once", () => {
+    const { outage, noticed, at } = producerOnClock();
     outage.openRefused(DOWN, PLACE);
     at(MINUTE);
     outage.openRefused(DOWN, PLACE);
-    warned.length = 0;
     outage.close();
     outage.answered();
-    expect(noticed).toHaveLength(0);
-    expect(warned).toHaveLength(1);
-    expect(warned[0]).toContain("message records again");
+    outage.answered();
+    expect(noticed).toEqual([
+      expect.stringContaining("disk full"),
+      expect.stringContaining("message records again"),
+    ]);
   });
 
   test("session switch resets told state for a new notice", () => {
-    const { outage, warned, at } = producerOnClock();
+    const { outage, noticed, at } = producerOnClock();
     outage.openRefused(DOWN, PLACE);
     at(MINUTE);
     outage.openRefused(DOWN, PLACE);
-    expect(warned).toHaveLength(1);
+    expect(noticed).toHaveLength(1);
     outage.sessionChanged();
     at(2 * MINUTE);
     outage.openRefused(DOWN, PLACE);
-    expect(warned).toHaveLength(2);
+    expect(noticed).toHaveLength(2);
   });
 });
 
@@ -140,22 +138,24 @@ describe("replay filter with real producer output", () => {
     return { texts, trigger, recover };
   }
 
-  test("routine records failure is nonempty and filtered", () => {
+  test("a record hold survives replay", () => {
     const { texts, trigger } = capturedTexts();
     trigger(DOWN);
     expect(texts).toHaveLength(1);
     expect(texts[0]!.length).toBeGreaterThan(0);
-    expect(replayNotices([pending("r-1", texts[0]!)]).held).toHaveLength(0);
+    expect(replayNotices([pending("r-1", texts[0]!)]).held.map((row) => row.content)).toEqual(
+      texts
+    );
   });
 
-  test("records recovery is nonempty and filtered", () => {
+  test("a record hold and its recovery survive replay in order", () => {
     const { texts, trigger, recover } = capturedTexts();
     trigger(DOWN);
     recover();
     expect(texts).toHaveLength(2);
     expect(texts[1]!.length).toBeGreaterThan(0);
     const entries = [pending("r-1", texts[0]!), pending("r-2", texts[1]!)];
-    expect(replayNotices(entries).held).toHaveLength(0);
+    expect(replayNotices(entries).held.map((row) => row.content)).toEqual(texts);
   });
 
   test("damaged file advice survives filter", () => {
