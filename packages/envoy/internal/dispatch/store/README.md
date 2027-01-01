@@ -692,7 +692,10 @@ They refuse a changed `id` or `ref_key` and a removal where a comment or a quest
 They look at each item whose newest asserted facts name the old or the new address, and an update of any other column starts neither.
 A document that an item named only earlier is neither locked nor a reason to compare the item, so its removal and a save of the item do not wait for each other.
 So a person who moves or removes a document by hand changes the facts of its comments and questions in the same transaction.
-Each such transaction takes the locks of all these items without the lock of their owner, so run one at a time.
+That transaction first takes the locks of the owners of all these items, before it changes the row of the document:
+`select locked_key from public.owner_lock('exclusive', 1331121746, array['issue:<key>', 'artifact:<document id>'], 0, 0)`.
+It names them in one call, because the function takes them in the order of the server's own writes: the issue of each item, and the document of each item that has no issue.
+A transaction that takes them later can wait for a save of such an item that waits for it, and PostgreSQL then ends one of the two.
 
 To add such a column, in two migrations:
 
