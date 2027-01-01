@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import type { HandoffSummary } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
+import { KEEPS_DETAILS_ATTRIBUTE } from "../../hooks/useCloseOnLink";
 import {
   pageHairBg,
   pageKindTag,
@@ -22,7 +23,6 @@ import { ActivityLine } from "../activity/ActivityLine";
 import { activityDescription } from "../activity/activity-model";
 import { type SentencePart, SentenceParts } from "../activity/SentenceParts";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
-import { KEEPS_DETAILS_ATTRIBUTE } from "../margin/details-links";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";

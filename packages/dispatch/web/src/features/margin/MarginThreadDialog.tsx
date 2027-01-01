@@ -1,13 +1,12 @@
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
-
+import { useCloseOnLink } from "../../hooks/useCloseOnLink";
 import { PHONE_THREAD_ATTRIBUTE } from "../../lib/timing-contract";
 import { borderDefault } from "../../theme/shell-classes";
 import type { MarginDrawer } from "../issue-page/margin-slot";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { AppDialog } from "../shell/AppDialog";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
-import { useCloseOnLink } from "./details-links";
 
 interface MarginThreadDialogProps {
   readonly children: ReactNode;
