@@ -571,7 +571,13 @@ impl All {
 
     fn look(&mut self, path: Vec<u8>, follow: bool, look: Look) {
         match self.there[usize::from(follow)].entry(path) {
-            hash_map::Entry::Occupied(mut last) if is_same(&last.get().0, &look.0, true) => last.get_mut().2 = look.2,
+            // Where only the time of a change moved, the first look stays: the last one compares with it and reads the file
+            // ([`World::found_another`]).
+            hash_map::Entry::Occupied(mut last)
+                if is_same(&last.get().0, &look.0, true) || only_changed(&last.get().0, &look.0).is_some() =>
+            {
+                last.get_mut().2 = look.2;
+            }
             hash_map::Entry::Occupied(mut last) => {
                 // A directory with another entry is another one only where its times are to say that none came or went.
                 let others = if is_same(&last.get().0, &look.0, false) { &mut self.entries } else { &mut self.other };
@@ -654,8 +660,9 @@ fn can_be_made_up(path: &Path) -> bool {
     path.canonicalize().map_or(true, |real| is_made_up(&real))
 }
 
-/// Whether two looks found the same. Of a directory on the way only itself counts, and not that another entry is in it: a
-/// temporary directory gets one all the time. Where its entries count, `is_listed` says so.
+/// Whether two looks found the same: the whole stamp, the time of a change with it. Of a directory on the way only itself
+/// counts, and not that another entry is in it: a temporary directory gets one all the time. Where its entries count,
+/// `is_listed` says so.
 fn is_same(
     then: &std::result::Result<Metadata, ErrorKind>,
     now: &std::result::Result<Metadata, ErrorKind>,
@@ -667,12 +674,24 @@ fn is_same(
             if then.is_dir() && now.is_dir() && !is_listed {
                 (was.file, was.mode) == (is.file, is.mode)
             } else {
-                was == is || !then.is_dir() && was.may_hold(&is, now.nlink())
+                was == is
             }
         }
         (Err(then), Err(now)) => then == now && says_what_is_there(*now),
         _ => false,
     }
+}
+
+/// The stamp that the first look found, where the second found the same file with only its time of a change moved: a name
+/// of it that was made or removed elsewhere, or a mode that was set and set back, moves no more. But neither does who edits
+/// it and sets its size, its mode and its time of a modification back, so only a read tells ([`World::holds_as_then`]).
+fn only_changed(
+    then: &std::result::Result<Metadata, ErrorKind>,
+    now: &std::result::Result<Metadata, ErrorKind>,
+) -> Option<Stamp> {
+    let (Ok(then), Ok(now)) = (then, now) else { return None };
+    let (was, is) = (Stamp::of(then), Stamp::of(now));
+    (!then.is_dir() && !now.is_dir() && was != is && Stamp { changed: is.changed, ..was } == is).then_some(was)
 }
 
 /// Whether the answer to this question rests on which entries a directory has, or on more below it.
@@ -1211,30 +1230,41 @@ impl World {
         };
         let looks: Vec<_> = looks(false).chain(looks(true)).collect();
         let listed = &all.listed;
-        let others = |part: &[(&Vec<u8>, bool, &Look)]| -> Vec<(PathBuf, SystemTime)> {
+        // Each path where something else is now, with the time of its look, and the stamp that the look found where only the
+        // time of a change moved since: that one is read below.
+        let others = |part: &[(&Vec<u8>, bool, &Look)]| -> Vec<(PathBuf, bool, SystemTime, Option<Stamp>)> {
             let is_other = |path: &Path, follow: bool, then: &Look| {
+                // Nobody writes a file that the kernel makes up, and its times say nothing.
+                if is_made_up(path) {
+                    return None;
+                }
                 let is_listed = listed.contains(path);
                 let now = if follow { fs::metadata(path) } else { fs::symlink_metadata(path) };
-                // Nobody writes a file that the kernel makes up, and its times say nothing.
-                !is_made_up(path) && !is_same(&then.0, &now.map_err(|error| error.kind()), is_listed)
+                let now = now.map_err(|error| error.kind());
+                (!is_same(&then.0, &now, is_listed)).then(|| only_changed(&then.0, &now))
             };
             let paths = part.iter().map(|(path, follow, look)| (Path::new(OsStr::from_bytes(path)), *follow, *look));
-            let others = paths.filter(|(path, follow, look)| is_other(path, *follow, look));
-            others.map(|(path, _, look)| (path.to_owned(), look.2)).collect()
+            let others = paths.filter_map(|(path, follow, look)| Some((path, follow, look, is_other(path, follow, look)?)));
+            others.map(|(path, follow, look, was)| (path.to_owned(), follow, look.2, was)).collect()
         };
         let others = &others;
         let threads = std::thread::available_parallelism().map_or(1, usize::from).min(8);
-        let others: Vec<(PathBuf, SystemTime)> = std::thread::scope(|scope| {
+        let others: Vec<(PathBuf, bool, SystemTime, Option<Stamp>)> = std::thread::scope(|scope| {
             let parts = looks.chunks(looks.len().div_ceil(threads).max(1024));
             let begin = |part| (part, std::thread::Builder::new().spawn_scoped(scope, move || others(part)));
             let parts: Vec<_> = parts.map(begin).collect();
-            let unknown = |_| vec![("a path".into(), SystemTime::now())];
+            let unknown = |_| vec![("a path".into(), false, SystemTime::now(), None)];
             // Where the system gives no more threads, this one looks itself.
             let found = |(part, thread): (_, std::io::Result<std::thread::ScopedJoinHandle<_>>)| {
                 thread.map_or_else(|_| others(part), |one| one.join().unwrap_or_else(unknown))
             };
             parts.into_iter().flat_map(found).collect()
         });
+        let others: Vec<(PathBuf, SystemTime)> = others
+            .into_iter()
+            .filter(|(path, follow, _, was)| was.is_none_or(|was| !self.holds_as_then(path, *follow, &was)))
+            .map(|(path, _, then, _)| (path, then))
+            .collect();
         let entries = std::mem::take(&mut all.entries).into_iter().filter(|(path, _)| listed.contains(path));
         let mut others = others.into_iter().chain(entries).chain(std::mem::take(&mut all.other));
         let another = others.find(|(path, then)| !is_known(path, *then)).map(|(path, _)| path);
@@ -2935,6 +2965,29 @@ impl World {
         } else if one.content.is_none() && one.stamp == *stamp {
             one.content = content;
         }
+    }
+
+    /// Whether the file at this path, which a look found with the stamp `was` and of which only the time of a change moved
+    /// since ([`only_changed`]), still holds what it held then: the store moved that time itself ([`World::is_ours`]), or a
+    /// read now gives the bytes that were found out with `was`, and the stamp stays through the read. Where those bytes are
+    /// not known, it does not hold, and the run decides once more, which reads the file: a moved time of a change costs a
+    /// read, and no unit runs for it.
+    fn holds_as_then(&self, path: &Path, follow: bool, was: &Stamp) -> bool {
+        let look = || if follow { fs::metadata(path) } else { fs::symlink_metadata(path) };
+        let Ok(there) = look() else { return false };
+        let now = Stamp::of(&there);
+        if self.is_ours(was, &now) {
+            return true;
+        }
+        let content = {
+            let seen = self.seen.borrow();
+            let known = seen.files.get(path).filter(|known| known.stamp == *was);
+            known.and_then(|known| known.content.clone())
+        };
+        let Some(content) = content else { return false };
+        let (read, _) = now.read_for(path, || Object::File(path).digest());
+        let is_that = |read: String| read == content || content.strip_suffix(" x") == Some(read.as_str());
+        read.is_ok_and(is_that) && look().is_ok_and(|after| Stamp::of(&after) == now)
     }
 
     /// Whether this process saw this file at this path, `at`, before the moment, and it still holds what it held then: only the
