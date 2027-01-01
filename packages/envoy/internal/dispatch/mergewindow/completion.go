@@ -22,6 +22,7 @@ const (
 	replayOffer
 	replayStack
 	replayConflict
+	replayRules
 )
 
 type replayKey struct {
@@ -266,6 +267,9 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 		if w.stackFact(i) {
 			name, cause, _ := w.stackFactOf(i)
 			add(replayKey{kind: replayStack, name: name}, cause, w.stackOwner(i))
+			if w.handWait[i] >= 0 && !w.queued(i) {
+				add(replayKey{kind: replayRules, name: fmt.Sprintf("the effective rules for #%d", p.Number)}, "", i)
+			}
 		}
 		offer := w.botUnread(i)
 		if offer == "" && w.s.Bot != nil && w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) && !w.botLeavesOut(i) {
@@ -408,6 +412,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 			}
 		}
 	}
+	var rules map[int]int
 	for k, fact := range facts {
 		value := values[k]
 		if fact.key.kind == replayConflict {
@@ -460,6 +465,11 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 					v.s.Bot, copiedOffers = &bot, true
 				}
 				v.s.Bot.Takes[v.prs[i].Number] = BotTake{Take: value != 0, Running: value != 0}
+			case replayRules:
+				if rules == nil {
+					rules = map[int]int{}
+				}
+				rules[i] = value
 			case replayStack:
 				if byHeadRef == nil {
 					byHeadRef = layersByHeadRef(v.prs)
@@ -486,6 +496,9 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 			v.chain[i], v.reach[i] = v.walk(i, byHeadRef)
 			if p.HandTrunk != w.prs[i].HandTrunk && !v.queued(i) {
 				v.readiness[i] = WindowReadiness(*p, v.bases[p.BaseRef], v.s.Producer, v.s.Admission)
+				if value, ok := rules[i]; ok && v.readiness[i].Fact == UnreadReviewRules {
+					v.readiness[i] = Readiness{Ready: value != 0}
+				}
 			}
 		}
 	}

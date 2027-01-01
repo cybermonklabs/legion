@@ -160,8 +160,9 @@ func TestAChainMadeByHandIsJudgedUnderItsTrunksRules(t *testing.T) {
 // no reading of #2's stack lands it there: in no GitHub stack #2 and #3 are a chain made by hand on
 // main, where #3's readiness under main's rules is not read, and in a GitHub stack whose trunk is
 // #1's head branch both land there. #10 passes or waits for the cap by those readings, so it must be
-// Not judged. A window that took #3 to land on #2's head branch while #2's stack is not read, or a
-// replay that kept #3's readiness under the rules of that branch, would pass it.
+// Not judged. A window that took #3 to land on #2's head branch while #2's stack is not read, a
+// replay that kept #3's readiness under the rules of that branch, or one that took #3's readiness
+// under main's rules, which is not read, as not ready, would pass it.
 func TestAChainMadeByHandAboveAnUnreadStackIsJudgedAsEveryReadingOfItJudgesIt(t *testing.T) {
 	t.Parallel()
 	rulesOf := func(ref string, required ...string) func(*mergewindow.PullRequest) {
