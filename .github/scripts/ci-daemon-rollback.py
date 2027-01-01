@@ -557,8 +557,6 @@ def replay_roots(tree):
         if not REPLAY_PACKAGE_LINE.fullmatch(line):
             raise ClosureError(f"{REPLAY_PACKAGES} holds {line!r:.200}, not a directory of the daemon's module")
         packages.append("./" + line)
-    if not packages:
-        raise ClosureError(f"{REPLAY_PACKAGES} names no package")
     return DAEMON, packages
 
 
