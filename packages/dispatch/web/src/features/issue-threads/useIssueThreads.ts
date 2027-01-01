@@ -61,28 +61,32 @@ export const ISSUE_THREADS_PAGE = 20;
 
 const TAB_READ = "issue-threads";
 
-interface MessageNarrowing {
+interface ThreadNarrowing {
   readonly author?: string;
   readonly person: "in" | "none";
 }
 
-export const issueCommentThreadsQuery = (key: string, author?: string) =>
+export const issueCommentThreadsQuery = (
+  key: string,
+  author?: string,
+  person: ThreadNarrowing["person"] = "in"
+) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
-    queryKey: ["comments", key, "threads", TAB_READ, { author: author ?? null, person: "in" }],
+    queryKey: ["comments", key, "threads", TAB_READ, { author: author ?? null, person }],
     queryFn: ({ pageParam }) =>
       api.listCommentThreads(key, {
         author,
         before: pageParam ?? undefined,
         limit: ISSUE_THREADS_PAGE,
-        person: "in",
+        person,
       }),
     getNextPageParam: (page) => page.before ?? undefined,
     retry: pageRetry,
   });
 
-export const issueMessageThreadsQuery = (key: string, narrowing: MessageNarrowing) =>
+export const issueMessageThreadsQuery = (key: string, narrowing: ThreadNarrowing) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
@@ -223,13 +227,13 @@ export function useIssueThreads(
   const project = issueProject(key);
   const mine = section === "mine" ? viewer : undefined;
   const posts = section === "all" || mine !== undefined;
-  const commentRead = issueCommentThreadsQuery(key, mine);
+  const commentRead = issueCommentThreadsQuery(key, mine, section === "agents" ? "none" : "in");
   const messageRead = issueMessageThreadsQuery(
     key,
     section === "agents" ? { person: "none" } : { author: mine, person: "in" }
   );
   const askRead = issueAskThreadsQuery(key, mine);
-  const comments = useInfiniteQuery({ ...commentRead, enabled: posts });
+  const comments = useInfiniteQuery({ ...commentRead, enabled: posts || section === "agents" });
   const messages = useInfiniteQuery({ ...messageRead, enabled: posts || section === "agents" });
   const asks = useInfiniteQuery({ ...askRead, enabled: posts });
   const commentsLost = useLostFirstPage(commentRead.queryKey);
@@ -278,7 +282,11 @@ export function useIssueThreads(
   type PostRead = typeof comments | typeof messages | typeof asks;
   type PostReadName = "asks" | "comments" | "messages";
   const reads: readonly PostRead[] =
-    section === "waiting" ? [] : section === "agents" ? [messages] : [comments, messages, asks];
+    section === "waiting"
+      ? []
+      : section === "agents"
+        ? [comments, messages]
+        : [comments, messages, asks];
   const commentSources = useMemo(
     (): IssueThreadSource[] | undefined =>
       comments.data?.pages.flatMap((page) =>
@@ -299,7 +307,7 @@ export function useIssueThreads(
       return undefined;
     }
     const drawn: { from: PostReadName; stream: IssueThreadStream }[] = [];
-    if (section !== "agents" && commentSources !== undefined) {
+    if (commentSources !== undefined) {
       drawn.push({
         from: "comments",
         stream: {

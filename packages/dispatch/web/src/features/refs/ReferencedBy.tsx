@@ -1,10 +1,9 @@
+import type { DisplayTree, GraphEdge, GraphReferences } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
-
-import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { QueryError, type QueryErrorProps } from "../../components/QueryError";
 import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
