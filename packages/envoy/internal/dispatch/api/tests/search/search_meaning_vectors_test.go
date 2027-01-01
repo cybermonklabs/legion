@@ -408,7 +408,7 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		); err != nil {
 			t.Fatalf("reserve the document and the comment for alice: %v", err)
 		}
-		if err := graphseedtest.SeedRow(t.Context(), tx, refs.StoredKindOf(refs.ItemComment.BlockKind()), "block", graphstore.Node{
+		if err := graphseedtest.SeedRow(t.Context(), tx, refs.StoredKindOf(refs.ItemComment.BlockKind()), refs.ItemComment.BlockKind(), graphstore.Node{
 			ID: "comment/" + coveringComment + "#" + block, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
 			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
 		}); err != nil {

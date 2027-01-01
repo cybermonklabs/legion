@@ -12,6 +12,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/statements",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/contracts/keyshape"],
 )
 
 go_test(

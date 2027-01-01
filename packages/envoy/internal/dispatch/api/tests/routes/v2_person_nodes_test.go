@@ -186,9 +186,10 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 	node("constraint", onIssue, "constraint", "live", "dave")
 	node("constraint", goneConstraint, "constraint", "gone", "dave")
 	node("person", "erin", "person", "live", "erin")
-	for _, kind := range []string{"ask", "message", "issue", "artifact", "block", "session"} {
+	for _, kind := range []string{"ask", "message", "issue", "block", "session"} {
 		node(kind, "erin-"+kind, kind, "live", "erin")
 	}
+	node("artifact", "erin-artifact", "document", "live", "erin")
 	for _, tie := range ties {
 		apitest.SeedExec(t, database, "a tie of "+tie.fromKind+" "+tie.from, `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)

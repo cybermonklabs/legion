@@ -10,13 +10,15 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
 // Concepts are the twelve things that a table or a kind can hold.
 var Concepts = []string{"node", "text", "link", "judgement", "mark", "actor", "event", "delivery", "observation", "view", "duty", "setting"}
 
 var (
-	issueKey      = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
+	issueKey      = regexp.MustCompile("^" + keyshape.IssueKeyShape + "$")
 	temporaryPart = regexp.MustCompile(`^(.*), then (\S+) deletes it$`)
 )
 

@@ -88,7 +88,11 @@ func kindsOfTheView(t *testing.T, connection *pgx.Conn) []string {
 					t.Fatal(err)
 				}
 				table, name, _ := strings.Cut(column, ".")
-				if !slices.Contains(kindstest.Tables.Links, table) || !slices.Contains([]string{"from_kind", "kind", "to_kind"}, name) {
+				from := []string{"from_kind", "to_kind"}
+				if field.Name == "kind" {
+					from = []string{"kind"}
+				}
+				if !slices.Contains(kindstest.Tables.Links, table) || !slices.Contains(from, name) {
 					problems = append(problems, fmt.Sprintf("arm %d of graph_edges takes its %s from %s, and no test reads the kinds there: give one fixed word, or a kind of a table of kindstest.Tables\n%s", i+1, field.Name, column, arm))
 				}
 			}
@@ -114,6 +118,7 @@ func TestEveryKindOfTheViewSaysWhatItIs(t *testing.T) {
 		{"a kind that is read", `r.kind`, `issues i join refs r on true`, ""},
 		{"a kind that is read through a subquery", `r.kind`, `issues i join (select kind from refs offset 0) r on true`, ""},
 		{"a kind of a table that is not read", `m.kind`, `issues i join user_threads m on true`, "takes its kind from user_threads.kind"},
+		{"the kind of an end in the place of the kind of a link", `r.to_kind`, `issues i join refs r on true`, "takes its kind from refs.to_kind"},
 		{"a column that is no kind", `r.from_id`, `issues i join refs r on true`, "takes its kind from refs.from_id"},
 		{"a new word in an arm of two selects", `'part_of'`, `issues i union select 'issue', i.key, 'carries', 'issue', i.key, i.created_at, null, null from issues i`, "link/carries has no line"},
 	} {
