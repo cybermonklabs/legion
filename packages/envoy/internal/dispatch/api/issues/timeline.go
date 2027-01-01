@@ -173,7 +173,7 @@ func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
 				answer.ChildIssues[i].Spans = spans[i]
 			}
 		}
-		var runs map[string]firstStepRecords
+		var runs map[string]FirstStepRecords
 		if complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
 			var err error
 			runs, err = readTimelineChildRuns(ctx, q, &answer)
@@ -188,7 +188,7 @@ func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
 		}
 		before := answer.SignsIncomplete
 		answer.SignsIncomplete = true
-		var newest map[string]firstStepRecords
+		var newest map[string]FirstStepRecords
 		if complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
 			var err error
 			newest, err = readTimelineNewestChildRuns(ctx, q, past, answer.childPlans, runs)

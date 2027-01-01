@@ -36,19 +36,19 @@ func timelineChildStarted(child timelineChildIssue) bool {
 
 // readTimelineChildRuns reads the visible runs of each child, at most timelineChildRunLimit of
 // them in plan order, and each child's total.
-func readTimelineChildRuns(ctx context.Context, q store.Queryer, answer *issueTimeline) (map[string]firstStepRecords, error) {
+func readTimelineChildRuns(ctx context.Context, q store.Queryer, answer *issueTimeline) (map[string]FirstStepRecords, error) {
 	keys := make([]string, len(answer.ChildIssues))
 	for i, child := range answer.ChildIssues {
 		keys[i] = child.Key
 	}
-	return firstStepRecordsOf(ctx, q, keys, answer.childPlans, timelineChildRunLimit, core.SeenProjects(ctx, nil))
+	return FirstStepRecordsOf(ctx, q, keys, answer.childPlans, timelineChildRunLimit, core.SeenProjects(ctx, nil))
 }
 
 // timelineChildrenPastTheLimit lists the children whose runs the first read did not hold whole.
-func timelineChildrenPastTheLimit(read map[string]firstStepRecords) []string {
+func timelineChildrenPastTheLimit(read map[string]FirstStepRecords) []string {
 	var past []string
 	for key, held := range read {
-		if held.runs > timelineChildRunLimit {
+		if held.Runs > timelineChildRunLimit {
 			past = append(past, key)
 		}
 	}
@@ -59,7 +59,7 @@ func timelineChildrenPastTheLimit(read map[string]firstStepRecords) []string {
 // readTimelineNewestChildRuns reads, for each child of past, its newest timelineChildRunLimit
 // historical runs, whose attempts the database numbers over all of them, and its visible native
 // runs, and keeps the newest timelineChildRunLimit of them.
-func readTimelineNewestChildRuns(ctx context.Context, q store.Queryer, past []string, plans map[string]workflowstore.IssuePlans, first map[string]firstStepRecords) (map[string]firstStepRecords, error) {
+func readTimelineNewestChildRuns(ctx context.Context, q store.Queryer, past []string, plans map[string]workflowstore.IssuePlans, first map[string]FirstStepRecords) (map[string]FirstStepRecords, error) {
 	seen := core.SeenProjects(ctx, nil)
 	nativeReader := workflowstore.NewListedNativeStepRead(plans, seen)
 	counts, err := nativeReader.Counts(ctx, q, past)
@@ -76,7 +76,7 @@ func readTimelineNewestChildRuns(ctx context.Context, q store.Queryer, past []st
 	if err != nil {
 		return nil, err
 	}
-	newest := make(map[string]firstStepRecords, len(past))
+	newest := make(map[string]FirstStepRecords, len(past))
 	for _, key := range past {
 		history, err := workflowstore.IssueNewestStepReads(ctx, q, key, timelineChildRunLimit, seen)
 		if err != nil {
@@ -87,7 +87,7 @@ func readTimelineNewestChildRuns(ctx context.Context, q store.Queryer, past []st
 			records = append(records, read.Record())
 		}
 		records = append(records, native[key]...)
-		newest[key] = firstStepRecords{records: newestStepRecords(records, timelineChildRunLimit), runs: first[key].runs}
+		newest[key] = FirstStepRecords{Records: newestStepRecords(records, timelineChildRunLimit), Runs: first[key].Runs}
 	}
 	return newest, nil
 }
@@ -118,15 +118,15 @@ func newestStepRecords(records []model.StepRecord, limit int) []model.StepRecord
 	return newest
 }
 
-func (answer *issueTimeline) setChildRuns(read map[string]firstStepRecords) {
+func (answer *issueTimeline) setChildRuns(read map[string]FirstStepRecords) {
 	var folded []timelineRun
 	foldedOmitted := 0
 	for i := range answer.ChildIssues {
 		child := &answer.ChildIssues[i]
 		held := read[child.Key]
-		omitted := max(0, held.runs-len(held.records))
+		omitted := max(0, held.Runs-len(held.Records))
 		child.OmittedRuns = &omitted
-		runs := timelineRunsOf(held.records)
+		runs := timelineRunsOf(held.Records)
 		if !timelineChildStarted(*child) {
 			folded = append(folded, runs...)
 			foldedOmitted += omitted

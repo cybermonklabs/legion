@@ -171,13 +171,7 @@ func nativeStepLaunch(attempt *TaskAttempt) *AttemptLaunch {
 	if attempt.Report == nil {
 		return attempt.LatestLaunch()
 	}
-	at := slices.IndexFunc(attempt.Launches, func(launch AttemptLaunch) bool {
-		return uint64(launch.Number) == attempt.Report.Launch && launch.Session == attempt.Report.Session
-	})
-	if at < 0 {
-		return nil
-	}
-	return &attempt.Launches[at]
+	return reportingTaskLaunch(attempt)
 }
 
 func nativeStepPull(attempt *TaskAttempt, launch *AttemptLaunch) *StepPullRequest {
