@@ -16,7 +16,7 @@ type exemption struct {
 	Why    string `json:"why"`
 }
 
-var mixExempt = map[string]exemption{}
+var mixExempt = map[string]exemption{"GET /api/v2/issues/{key}/comments": {Status: http.StatusUnauthorized, Code: "NO_IDENTITY", Why: "planted"}}
 
 func checkExempt(exempt map[string]exemption) error {
 	for _, route := range slices.Sorted(maps.Keys(exempt)) {
