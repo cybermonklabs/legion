@@ -115,7 +115,7 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 }
 
 var waitedIssueNotFound = regexp.MustCompile("^(?s:" +
-	fmt.Sprintf(waitedIssueNotFoundText, "(?:"+blockedByMember+"|"+needsMember+")", ".*") + ")$")
+	fmt.Sprintf(waitedIssueNotFoundText, "(?:"+BlockedByMember+"|"+needsMember+")", ".*") + ")$")
 
 func withoutWaitedIssueNotFound(ctx context.Context, q store.Queryer, body []byte, kept apirefusal.Form) ([]byte, error) {
 	details, err := readKeptRefusalDetails(body, kept)
@@ -180,7 +180,7 @@ func (sight keptIssueSight) issue(issue []byte) ([]byte, error) {
 	if issue, err = replaceMember(issue, "priority_from", sight.key); err != nil {
 		return nil, err
 	}
-	for _, field := range []string{"unmet_blockers", blockedByMember, needsMember} {
+	for _, field := range []string{"unmet_blockers", BlockedByMember, needsMember} {
 		if issue, err = replaceMember(issue, field, sight.keys); err != nil {
 			return nil, err
 		}
@@ -319,7 +319,7 @@ type keptRefusalDetails struct {
 
 func (details keptRefusalDetails) saysOneNamedIssueIsNotFound() bool {
 	return len(details.named) == 1 && slices.ContainsFunc(
-		[]string{parentNotFoundText, foldTargetNotFoundText, advancesIssueNotFoundText},
+		[]string{ParentNotFoundText, foldTargetNotFoundText, AdvancesIssueNotFoundText},
 		func(text string) bool { return details.reason == fmt.Sprintf(text, details.named[0]) })
 }
 
@@ -352,7 +352,7 @@ func readKeptRefusalDetails(body []byte, kept apirefusal.Form) (keptRefusalDetai
 	return details, nil
 }
 
-var issueKeyInText = regexp.MustCompile(text.IssueKeyShape)
+var IssueKeyInText = regexp.MustCompile(text.IssueKeyShape)
 
 func issueKeysIn(body []byte, leftOut ...string) ([]string, error) {
 	var keys []string
@@ -370,7 +370,7 @@ func issueKeysIn(body []byte, leftOut ...string) ([]string, error) {
 		}
 		depth := decoder.StackDepth()
 		if within, read := decoder.StackIndex(depth); within != '{' || read%2 == 0 {
-			keys = append(keys, issueKeyInText.FindAllString(token.String(), -1)...)
+			keys = append(keys, IssueKeyInText.FindAllString(token.String(), -1)...)
 		} else if depth == 1 && slices.Contains(leftOut, token.String()) {
 			if err := decoder.SkipValue(); err != nil {
 				return nil, err
