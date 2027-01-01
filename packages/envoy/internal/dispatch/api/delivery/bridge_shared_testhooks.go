@@ -76,11 +76,15 @@ func CheckStatesSettlerHooksForTest(v *checkStatesSettler) *core.CheckStatesHook
 
 var CheckStatesSettlerPassForTest = (*checkStatesSettler).pass
 
-var CheckStatesSettlerPublishForTest = (*checkStatesSettler).publish
+var CheckStatesSettlerPublishForTest = func(c *checkStatesSettler, ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) (checkStatesSettled, error) {
+	return c.publish(ctx, issue, 0, marks, failures, computed)
+}
 
 var CheckStatesSettlerSettleForTest = (*checkStatesSettler).settle
 
-var CheckStatesSettlerSettleRoundForTest = (*checkStatesSettler).settleRound
+var CheckStatesSettlerSettleRoundForTest = func(c *checkStatesSettler, ctx context.Context, issue string) (more bool, err error) {
+	return c.settleRound(ctx, issue, 0)
+}
 
 type DeploysResponseForTest = deploysResponse
 
