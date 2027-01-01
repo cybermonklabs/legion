@@ -416,23 +416,15 @@ func (o *olderService) awaitRefused(t *testing.T, what string) {
 // services of this build and two older ones keep their connections through it, under steady sign-ins.
 func TestLoginLevelHubChangesALevel(t *testing.T) {
 	t.Parallel()
-	for _, move := range []struct {
+	type move struct {
 		name     string
 		from, to int
-	}{
-		{"the first level", noLevel, 0},
-		{"a first raise", noLevel, natslevel.Newest()},
-		{"a raise", 0, 1},
-		{"level 1 to 2", 1, 2},
-		{"level 2 to 3", 2, 3},
-		{"level 3 to 4", 3, 4},
-		{"level 4 to 5", 4, 5},
-		{"level 5 to 6", 5, 6},
-		{"level 6 to 7", 6, 7},
-		{"level 7 to 8", 7, 8},
-		{"level 8 to 9", 8, 9},
-		{"a lowering", 1, 0},
-	} {
+	}
+	moves := []move{{"the first level", noLevel, 0}, {"a first raise", noLevel, natslevel.Newest()}, {"a raise", 0, 1}, {"a lowering", 1, 0}}
+	for level := 2; level <= natslevel.Newest(); level++ {
+		moves = append(moves, move{fmt.Sprintf("level %d to %d", level-1, level), level - 1, level})
+	}
+	for _, move := range moves {
 		t.Run(move.name, func(t *testing.T) {
 			t.Parallel()
 			h := startLevelHubs(t, move.from)

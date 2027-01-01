@@ -959,6 +959,18 @@ sh_binary(
 )
 
 tool_harness_test(
+    name = "release_fetch_test",
+    size = "small",
+    src = "release-fetch.test.sh",
+    data = [
+        "release-fetch.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["bun"],
+)
+
+tool_harness_test(
     name = "release_source_test",
     size = "small",
     src = "release-source.test.sh",

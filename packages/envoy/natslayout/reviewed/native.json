@@ -1170,21 +1170,6 @@
       "capture_account": ""
     },
     {
-      "pattern": "notifications.envoy.control.catchup.>",
-      "writer_accounts": ["CATCHUP_STORE"],
-      "capture_account": ""
-    },
-    {
-      "pattern": "notifications.envoy.control.catchup.visibility",
-      "writer_accounts": ["CATCHUP_STORE"],
-      "capture_account": ""
-    },
-    {
-      "pattern": "notifications.envoy.control.catchup.witness",
-      "writer_accounts": ["CATCHUP_STORE"],
-      "capture_account": ""
-    },
-    {
       "pattern": "notifications.legion.wake",
       "writer_accounts": ["CLIENTS", "FANOUT", "ROLE"],
       "capture_account": ""
