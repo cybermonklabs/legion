@@ -8,7 +8,7 @@ mod common;
 use common::*;
 use incremental::drive::{End, Now, drive, status};
 use incremental::message::{
-    Answer, Asked, Complete, Ended, Given, Output, Question, Ran, Seen, Unit, Used, Verdict, Why,
+    Answer, Asked, Complete, Ended, Given, Output, Question, Ran, Seen, Two, Unit, Used, Verdict, Why,
 };
 use incremental::store::Withdrawal;
 use serde_json::json;
@@ -266,6 +266,62 @@ fn where_the_newest_one_saw_another_list_nothing_is_looked_at_twice() {
     // Each run read 20 files. What lies in the place of the output is looked at for each result that is compared.
     let is_as_alone = |more: &[usize]| more.iter().zip(&looks[0]).all(|(more, alone)| *more < alone + 5);
     assert!(is_as_alone(&looks[1]) && is_as_alone(&looks[2]), "looks at paths with 1 result, 2 and 30: {looks:?}");
+}
+
+/// After going back to an older list, the newer result that does not hold by it is compared once. The runs after that do not
+/// compare it again with the same lists, and the older result counts in each, as where nothing of that is noted. Once the newer
+/// one held by another list, it is compared with that one too.
+#[test]
+fn a_result_that_does_not_hold_by_the_list_of_now_is_compared_once() {
+    let scratch = Scratch::new();
+    scratch.write("in", "x");
+    let run = |name: &str| {
+        scratch.write("out", &format!("made with {}", scratch.read("seen")));
+        let used = Some(Used { keys: vec![(vec![1], vec![1])], list: false });
+        Ran { used, ..with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "out") }
+    };
+    let sees = || {
+        let seen = Seen::Got(own("seen", ""), Answer::Found(scratch.read("seen")));
+        Unit { sees: Some(vec![seen]), ..unit("u") }
+    };
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => value(json!([sees()])),
+        _ => yes(asked),
+    };
+    let mut plugin = Closures::new(Vec::new(), answer, run);
+    // From "1" to "1 again" only a key that no run used gives something else.
+    plugin.differs = Box::new(|two: &Two| {
+        let is_one = |answer: &Answer| matches!(answer, Answer::Found(text) if text.starts_with('1'));
+        let key = if is_one(&two.then.answer) && is_one(&two.now.answer) { 2 } else { 1 };
+        Some(vec![(vec![1], vec![key])])
+    });
+    let mut with = |seen: &str| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        scratch.write("seen", seen);
+        let mut engine = scratch.engine(&mut plugin);
+        let end = drive(&mut engine, &[], 1).unwrap().remove("u").unwrap();
+        (end, scratch.read("out"), engine.results_compared())
+    };
+    let forget = || {
+        let notes = names(&scratch.store_dir()).into_iter().filter(|name| name.starts_with("refused-"));
+        notes.for_each(|name| std::fs::remove_file(scratch.store_dir().join(name)).unwrap());
+    };
+    for seen in ["0", "1"] {
+        assert!(matches!(with(seen).0, End::Ran(..)), "{seen}");
+    }
+    let kept = |end: End, compared: usize| (end, "made with 0".to_owned(), compared);
+    assert_eq!(with("0"), kept(RESTORED, 1), "back");
+    assert_eq!(with("0"), kept(KEPT, 0), "nothing changed after going back");
+    assert_eq!(with("0"), kept(KEPT, 0), "nothing changed once more");
+    forget();
+    assert_eq!(with("0"), kept(KEPT, 1), "the same without the note");
+    assert_eq!(with("0"), kept(KEPT, 0), "and after that");
+    assert_eq!(with("1"), (RESTORED, "made with 1".to_owned(), 0), "forward, where the newer one saw the same list");
+    assert_eq!(with("0"), kept(RESTORED, 0), "back once more");
+    // The newer one holds by the list of "1 again", which it is compared from too from then on.
+    assert_eq!(with("1 again"), (RESTORED, "made with 1".to_owned(), 1), "another list by which the newer one holds");
+    assert_eq!(with("0"), kept(RESTORED, 2), "back, compared from the list of its run and from that one");
+    assert_eq!(with("0"), kept(KEPT, 0), "nothing changed after that");
 }
 
 /// Among those that are many results back the order is the same: of two that hold the newer one counts, one that was withdrawn

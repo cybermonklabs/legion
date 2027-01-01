@@ -3479,7 +3479,9 @@ impl<'a> Engine<'a> {
 
     /// Picks of each of these units with several usable records the newest against which nothing speaks that the engine
     /// answers itself, as the content of a file, and no answer that was found when an earlier pick did not hold (`against`). It
-    /// asks the plug-in nothing. Where a unit has no such record, nothing is picked: it gives the places of those units.
+    /// asks the plug-in nothing. Where a unit has no such record, nothing is picked: it gives the places of those units. A record
+    /// that was found last not to hold by what its unit sees now, from the same lists, is passed over too: those lists refuse it
+    /// again ([`Engine::refused_before`]). So a run after going back compares no list for a newer record that it refused before.
     ///
     /// Where the picked one holds, it is the one that [`decide`] finds among all, since no newer one does. One that may take over
     /// a result says what each store has, so all of its records count.
@@ -3494,13 +3496,16 @@ impl<'a> Engine<'a> {
             return Ok(Vec::new());
         }
         let mut tried: Vec<usize> = open.iter().map(|(no, _)| *no).collect();
+        let refused = self.refused_before(candidates)?;
+        let is_refused = |no: usize, place: usize| refused.contains(&(no, place));
         let (mut states, mut asked) = (self.states_now(), Vec::new());
         let mut is_other: Map<*const NoteNo, bool> = Map::default();
         while !open.is_empty() {
             // What the plug-in said already speaks against a result before anybody looks at its files.
             for (no, place) in &mut open {
                 let (one, against) = (&candidates[*no], against.get(candidates[*no].unit));
-                while one.records.get(*place).is_some_and(|(record, _)| self.speaks(against, record)) {
+                let speaks = |place: usize, record: &Record| self.speaks(against, record) || is_refused(*no, place);
+                while one.records.get(*place).is_some_and(|(record, _)| speaks(*place, record)) {
                     *place = one.usable_from(*place + 1).unwrap_or(usize::MAX);
                 }
             }

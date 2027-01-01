@@ -365,6 +365,11 @@ fn a_run_that_used_the_list_itself() {
     assert!(ran_for_all(&ends["u"], &output("d")), "{ends:?}");
 }
 
+/// Whether a file of the store holds notes that only save time.
+fn is_note(name: &str) -> bool {
+    ["keeps-", "differs-", "refused-"].iter().any(|start| name.starts_with(start))
+}
+
 #[test]
 fn a_keep_and_then_a_change_that_undoes_or_repeats_it() {
     for forgets_notes in [false, true] {
@@ -376,8 +381,7 @@ fn a_keep_and_then_a_change_that_undoes_or_repeats_it() {
             let end = scratch.drive(&mut plugin).remove("u").unwrap();
             if forgets_notes {
                 let notes = names(&scratch.store_dir());
-                let notes: Vec<_> =
-                    notes.iter().filter(|name| name.starts_with("keeps-") || name.starts_with("differs-")).collect();
+                let notes: Vec<_> = notes.iter().filter(|name| is_note(name)).collect();
                 notes.into_iter().for_each(|name| fs::remove_file(scratch.store_dir().join(name)).unwrap());
             }
             end
@@ -722,9 +726,7 @@ fn at_random(seed: u64, language: &Language) -> (usize, Option<String>) {
             write(place, &modules[place]);
         }
         if dice.roll(4) == 0 && scratch.store_dir().exists() {
-            let notes = names(&scratch.store_dir())
-                .into_iter()
-                .filter(|name| name.starts_with("keeps-") || name.starts_with("differs-"));
+            let notes = names(&scratch.store_dir()).into_iter().filter(|name| is_note(name));
             notes.for_each(|name| fs::remove_file(scratch.store_dir().join(name)).unwrap());
         }
         let mut engine = scratch.engine(&mut plugin);
@@ -839,7 +841,7 @@ fn a_damaged_file_of_lists_keys_or_notes_lets_nothing_be_kept_wrongly() {
     assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
     let store = scratch.store_dir();
     let views = names(&store.join("views")).into_iter().map(|name| format!("views/{name}"));
-    let notes = names(&store).into_iter().filter(|name| name.starts_with("keeps-") || name.starts_with("differs-"));
+    let notes = names(&store).into_iter().filter(|name| is_note(name));
     let keys = scratch.store().records("u").iter().filter_map(|record| record.sees.clone()?.keys).collect::<Vec<_>>();
     let keys = keys.into_iter().map(|name| format!("objects/{name}"));
     let files: Vec<String> = views.chain(notes).chain(keys).collect();
