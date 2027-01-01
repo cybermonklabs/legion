@@ -68,13 +68,6 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &blockedBy); err != nil {
 		return report.WorkflowIssueFacts{}, err
 	}
-	if readLifecycle {
-		var err error
-		facts.Lifecycle, err = workflowstore.ReadTaskLifecycle(ctx, tx, workflow.Issue, core.IssueKeySeen(ctx))
-		if err != nil {
-			return report.WorkflowIssueFacts{}, err
-		}
-	}
 	facts.Admission.Eligible = WorkflowAdmissionEligible(workflow.Open, facts.Labeled, facts.Status, blockedBy)
 	visible, err := core.SeenIssueKeys(ctx, tx, blockedBy)
 	if err != nil {
@@ -86,6 +79,14 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	}
 	if err := readWorkflowChildren(ctx, tx, workflow, parent, &facts); err != nil {
 		return report.WorkflowIssueFacts{}, err
+	}
+	if readLifecycle {
+		seen := core.IssueKeySeen(ctx)
+		bound := facts.Parent != nil || parent != nil && !seen(*parent)
+		facts.Lifecycle, err = workflowstore.ReadTaskLifecycle(ctx, tx, workflow.Issue, bound, seen)
+		if err != nil {
+			return report.WorkflowIssueFacts{}, err
+		}
 	}
 	return facts, nil
 }

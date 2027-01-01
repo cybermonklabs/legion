@@ -141,6 +141,25 @@ func TestAWorkerIsAskedOnceAboutATaskThatItLeavesOpen(t *testing.T) {
 	}
 }
 
+// A command that the program answers itself, such as /context, asks the model nothing, so it is no turn that the worker
+// ends of itself: nobody asks it about the task that it has, whose wait a turn before it declared.
+func TestACommandThatAsksTheModelNothingAsksNothingAboutTheTask(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var r *rig
+		r = worker(t, does(func() { r.startTask(firstLaunch); r.save(waitUntil(firstLaunch, time.Now().Add(time.Hour))) }))
+		r.agent.Commands, r.agent.Local = []string{"context"}, []string{"context"}
+		r.daemon.receipt = accepted
+		r.launch()
+		r.says("m1")
+		wantPrompts(t, r, "Do m1.")
+		r.turn("m2", "/context").next()
+		pass(time.Minute)
+		wantPrompts(t, r, "Do m1.", "/context")
+		wantSilent(t, r)
+	})
+}
+
 func TestAWorkerThatAnswersTheQuestionIsNotSilent(t *testing.T) {
 	t.Parallel()
 	for name, answer := range map[string]func(r *rig){
@@ -526,6 +545,28 @@ func TestAWorkerThatDoesNotStartTheTaskOfAMessageIsAskedOnce(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestATaskThatAWorkerHearsOfInAProgramThatDiesIsNotForgotten(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		told := journal.Launch{Issue: "LEG-7", Attempt: "a1", Number: 1}
+		r, died := keeper(t, agentruntest.Outcome{}, 1)
+		many := r.view("write")
+		promptedTurn(r)
+		var got legionacp.SteeringResult
+		many.call(&got, legionacp.MethodSteering, written(many, "d-1", "A task waits for you.", waiting(told)))
+		if got.Outcome != legionacp.OutcomeInjected {
+			t.Fatalf("the message got %+v, want it in the turn", got)
+		}
+		pass(3 * time.Second)
+		died()
+		r.settings.Agent.Role = "implementer"
+		r.dies()
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.", "A task waits for you.", asksStart)
+		wantSilent(t, r, told)
+	})
 }
 
 func TestATaskThatAWorkerHearsOfDuringAnotherOneIsNotForgotten(t *testing.T) {

@@ -163,7 +163,8 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 			}
 		}
 		walked := 0
-		for _, route := range api.ServerRoutesForTest(rig.Served) {
+		table := api.ServerRoutesForTest(rig.Served)
+		for _, route := range core.RoutesAndEntries(table) {
 			if route.IDs == nil || route.IDs.Kind != "message" || slices.ContainsFunc(writes, func(w write) bool {
 				return w.method == route.Method && w.pattern == route.Pattern
 			}) {
@@ -174,9 +175,13 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 			if route.Method != http.MethodGet {
 				body = map[string]any{}
 			}
+			answer := func(who caller, id string) *httptest.ResponseRecorder {
+				asked := testserver.AtPublicAddress(t, table, route, strings.NewReplacer("{id}", id, "{attempt}", "1", "{block_id}", "b-1").Replace(route.Pattern), body)
+				fields, _ := asked.Body.(map[string]any)
+				return send(who, asked.Method, asked.Target, id, fields, "")
+			}
 			for _, who := range callers {
-				requireSame(phase+": "+who.name+", "+route.Method+" "+route.Pattern, send(who, route.Method, route.Pattern, post, body, ""),
-					send(who, route.Method, route.Pattern, absent, body, ""), post, absent)
+				requireSame(phase+": "+who.name+", "+route.Method+" "+route.Pattern, answer(who, post), answer(who, absent), post, absent)
 			}
 		}
 		if walked == 0 {
@@ -390,7 +395,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		}
 	}
 	renamed := 0
-	for _, route := range api.ServerRoutesForTest(rig.Served) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(rig.Served)) {
 		if !route.SendsOnLaterPost {
 			continue
 		}

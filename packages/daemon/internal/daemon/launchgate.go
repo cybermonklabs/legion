@@ -150,6 +150,10 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	if root.Issue != c.Issue || root.Project != w.dispatchProject || root.Revision < readmission.Seq || !root.Open || !root.Labeled || record.OutOfWorkflow(root.Status) {
 		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
+	proven := intake.TaskReadmissionFact(workflowReadmissionForIssue(root, issue))
+	if proven != nil && proven.Todo != nil && proven.Todo.Seq == readmission.Seq {
+		return nil
+	}
 	held, err := intake.TaskRootStartHeldBy(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.Revision)
 	if errors.Is(err, intake.ErrTaskLogUnusable) && issue.ClosedOnChecksAt == nil {
 		w.log.Warn("Dispatch's event log of the readmitted root cannot be used; its architect starts with no check for a later stop",

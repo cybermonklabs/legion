@@ -57,8 +57,9 @@ type callerRun struct {
 	capture  bool
 	rules    []routing.Caller
 	moved    func(callerfixture.CallerSend) callerfixture.CallerSend
-	bodies   map[string]string
+	bodies   map[string]callerfixture.WalkedAnswer
 	beside   map[string]string
+	unkeyed  bool
 	switched bool
 	mu       sync.Mutex
 	got      []callerAnswer
@@ -91,7 +92,7 @@ func (run *callerRun) Answers(t *testing.T, w *callerfixture.CallerWorld, mount 
 	untouched := false
 	for _, kind := range callerfixture.CapturedCallers() {
 		_, beside := run.beside[kind.Id]
-		sent := callerSentTo(kind, w.Server, mount)
+		sent := callerSentTo(kind, w.Server, mount) && !run.unkeyed
 		if !sent && !beside {
 			continue
 		}
@@ -107,8 +108,11 @@ func (run *callerRun) Answers(t *testing.T, w *callerfixture.CallerWorld, mount 
 			call.Send = run.moved(call.Send)
 		}
 		request := kind.Present(t, selected, call.Send, call.Target)
+		if run.unkeyed {
+			request.Header.Del(contracts.IdempotencyKeyHeader)
+		}
 		call.SentKey = request.Header.Get(contracts.IdempotencyKeyHeader)
-		var body string
+		var body callerfixture.WalkedAnswer
 		send := func() (reply callerfixture.CallerReply) {
 			reply, body = selected.SendForBody(t, bound, request)
 			return reply
@@ -119,20 +123,19 @@ func (run *callerRun) Answers(t *testing.T, w *callerfixture.CallerWorld, mount 
 		} else {
 			reply = callerRuleChecks.observed(t, run, selected, bound, kind, send)
 		}
-		if run.bodies != nil && reply.Status < http.StatusBadRequest {
+		if run.bodies != nil {
 			run.bodies[kind.Id] = body
 		}
 		untouched = !mount.Writes() || callerReplyLeavesItsTarget(reply)
-		if !sent {
+		if beside {
 			run.beside[kind.Id] = reply.String()
+		}
+		if !sent {
 			continue
 		}
-		answer := callerAnswer{
-			Method: mount.Method, Pattern: mount.Pattern, Hooks: callerfixture.CallerSetting(w.Server.Hooks), IssueCreateScope: callerServerIssueCreateScopeSetting(w.Server),
-			Projects: callerServerProjectsSetting(w.Server), Caller: kind.Id, Status: reply.Status, Code: reply.Code, WWWAuthenticate: reply.Challenge,
-			Connection: reply.Connection, CacheControl: reply.CacheControl, NamesKey: reply.NamesKey, NamesExpiry: reply.NamesExpiry,
-			NamedCaller: reply.Caller,
-		}
+		answer := callerMountAnswer(mount, w.Server, kind.Id)
+		answer.Status, answer.Code, answer.WWWAuthenticate, answer.Connection = reply.Status, reply.Code, reply.Challenge, reply.Connection
+		answer.CacheControl, answer.NamesKey, answer.NamesExpiry, answer.NamedCaller = reply.CacheControl, reply.NamesKey, reply.NamesExpiry, reply.Caller
 		if want, ok := run.Take(answer); ok && callerRuleChecks != nil && run.moved == nil && !run.switched {
 			callerRuleChecks.judge(t, run, selected, bound, kind, call, want)
 		}
@@ -290,14 +293,23 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	if *captureCallerMounts != "" {
 		table.BaseCommit, table.Command = commit, callerMountsCommand([]string{*captureCallerMounts})
 		table.recorded(recording, callerOwed(mounts)).Write(t)
-		return
+	} else {
+		if problems := callerUnadmittedProblems(run.got, mounts); len(problems) > 0 {
+			t.Errorf("the table is not written: %s", strings.Join(problems, "\n"))
+			return
+		}
+		table.BaseCommit, table.Command = commit, callerCaptureCommand(*captureCallerModule)
+		table.Write(t, recording, *captureCallerModule)
 	}
-	if problems := callerUnadmittedProblems(run.got, mounts); len(problems) > 0 {
-		t.Errorf("the table is not written: %s", strings.Join(problems, "\n"))
-		return
+	if rows, routes := recording.gone(callerOwed(mounts), *captureCallerModule); len(routes) > 0 {
+		t.Logf("the capture deleted the %d rows of %d routes that are gone: %s", rows, len(routes), strings.Join(routes, ", "))
 	}
-	table.BaseCommit, table.Command = commit, callerCaptureCommand(*captureCallerModule)
-	table.Write(t, recording, *captureCallerModule)
+}
+
+func callerMountAnswer(mount callerfixture.CallerMount, server callerfixture.CallerServer, caller string) callerAnswer {
+	method, pattern, caseName := mount.Address()
+	return callerAnswer{Method: method, Pattern: pattern, Case: caseName, Hooks: callerfixture.CallerSetting(server.Hooks),
+		IssueCreateScope: callerServerIssueCreateScopeSetting(server), Projects: callerServerProjectsSetting(server), Caller: caller}
 }
 
 func namedCallerMounts(mounts []callerfixture.CallerMount, names string) ([]callerfixture.CallerMount, error) {
@@ -305,12 +317,17 @@ func namedCallerMounts(mounts []callerfixture.CallerMount, names string) ([]call
 		return mounts, nil
 	}
 	var named []callerfixture.CallerMount
-	for _, name := range strings.Split(names, ",") {
-		at := slices.IndexFunc(mounts, func(mount callerfixture.CallerMount) bool { return mount.Name() == name })
+	for rest := names; rest != ""; {
+		at := slices.IndexFunc(mounts, func(mount callerfixture.CallerMount) bool {
+			after, held := strings.CutPrefix(rest, mount.Name())
+			return held && (after == "" || after[0] == ',')
+		})
 		if at < 0 {
+			name, _, _ := strings.Cut(rest, ",")
 			return nil, fmt.Errorf("-capture-caller-mounts names %q, which no deployed route has", name)
 		}
 		named = append(named, mounts[at])
+		rest = strings.TrimPrefix(strings.TrimPrefix(rest, mounts[at].Name()), ",")
 	}
 	return named, nil
 }
@@ -320,9 +337,10 @@ func callerOwed(mounts []callerfixture.CallerMount) callerAnswers {
 	for _, server := range callerServers {
 		for _, mount := range mounts {
 			if callerServerSends(server, mount) {
+				answer := callerMountAnswer(mount, server, "")
 				owed.Mounts = append(owed.Mounts, callerMountAnswers{
-					Method: mount.Method, Pattern: mount.Pattern, Hooks: callerfixture.CallerSetting(server.Hooks),
-					IssueCreateScope: callerServerIssueCreateScopeSetting(server), Projects: callerServerProjectsSetting(server),
+					Method: answer.Method, Pattern: answer.Pattern, Case: answer.Case, Hooks: answer.Hooks,
+					IssueCreateScope: answer.IssueCreateScope, Projects: answer.Projects,
 				})
 			}
 		}
@@ -336,7 +354,7 @@ func callerUnadmittedOf(rows []callerAnswer, mounts []callerfixture.CallerMount)
 	admitted := map[string]bool{}
 	for _, row := range rows {
 		if row.Status < http.StatusBadRequest {
-			admitted[row.Method+" "+row.Pattern] = true
+			admitted[callerfixture.CallerMountName(row.Method, row.Pattern, row.Case)] = true
 		}
 	}
 	var unadmitted []string
