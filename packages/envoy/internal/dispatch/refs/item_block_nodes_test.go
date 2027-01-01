@@ -35,6 +35,34 @@ func insertIndexedItem(t *testing.T, tx pgx.Tx, kind ItemKind, issueKey, body st
 	return id
 }
 
+func TestCommentIndexerOffersTheKeysOfBothBlockTables(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "CORE")
+	createReferenceIssue(t, tx, "CORE-1", "CORE")
+	if _, err := tx.Exec(ctx, `set local track_functions = 'all'`); err != nil {
+		t.Fatal(err)
+	}
+	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", "First.\n\nSecond.\n\nThird.")
+	for _, table := range []string{"comment_blocks", "comment_block_texts"} {
+		var keyed, stamped, checked int
+		err := tx.QueryRow(ctx, `select
+			(select count(*) from `+table+` where comment_id = $1 and project_key = 'CORE'),
+			coalesce((select calls from pg_stat_xact_user_functions where funcname = $2), 0),
+			coalesce((select calls from pg_stat_xact_user_functions where funcname = $3), 0)`,
+			comment, table+"_row_security_stamp", table+"_row_security_check_insert").Scan(&keyed, &stamped, &checked)
+		if err != nil || keyed != 3 || stamped != 0 || checked != 1 {
+			t.Errorf("%s writer stored %d keyed rows, called %d row stamps and %d statement checks: %v", table, keyed, stamped, checked, err)
+		}
+	}
+}
+
 func edgeSummary(edge Edge) string {
 	summary := edge.Direction + " " + edge.Kind + " " + edge.Node.Kind + ":" + edge.Node.ID
 	if edge.Block != nil {

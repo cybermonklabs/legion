@@ -499,6 +499,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "actor_origins_test.go",
+        "dependency_locks_test.go",
         "event_trees_test.go",
         "issue_answer_replay_test.go",
         "json_fault_test.go",
@@ -522,6 +523,7 @@ go_test(
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/logtest",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],

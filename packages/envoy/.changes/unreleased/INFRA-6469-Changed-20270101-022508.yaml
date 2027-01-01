@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Dispatch checks the project keys of a comment's blocks and recorded text once per insert statement when the writer can supply them.
+  Older writers can still leave the keys for the database to fill.
+time: 2027-01-01T02:25:08Z
+custom:
+    Issue: INFRA-6469

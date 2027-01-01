@@ -171,8 +171,8 @@ func TestACommentBlockTakesTheProjectThatCommitsWhileItsStampWaits(t *testing.T)
 
 func TestACommentBlockWithoutItsStampLockKeepsTheFormerProject(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	stamp, err := RowSecurityClasses.stampSQL("comment_blocks")
+	database := openMigratedTestStore(t, 20261231232218)
+	stamp, err := beforeOfferedProjectKeys(RowSecurityClasses).stampSQL("comment_blocks")
 	if err != nil {
 		t.Fatal(err)
 	}

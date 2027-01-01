@@ -316,6 +316,7 @@ func beforeJoinedStage(source RowSecurityList) RowSecurityList {
 	components.FixedKeys, components.StoredAgain, versions.ConversationFileLock, suggestions.OneArtifactSearch = "", false, false, true
 	classes["components"], classes["artifact_versions"], classes["write_suggestions"] = components, versions, suggestions
 	for name, table := range classes {
+		table.OffersProjectKey = false
 		for _, edges := range []from{table.Parents, table.Targets} {
 			for index := range edges {
 				if edges[index].Table == "issues" && edges[index].Required != "" {

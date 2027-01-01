@@ -39,12 +39,13 @@ type itemTables struct {
 	kind                                    ItemKind
 	items, blocks, item, state, refs, texts string
 	makers                                  bool
+	offerProjectKey                         bool
 }
 
 func (kind ItemKind) tables() (itemTables, error) {
 	switch kind {
 	case ItemComment:
-		return itemTables{kind: ItemComment, items: "comments", blocks: "comment_blocks", item: "comment_id", state: "comment_block_state", refs: "comment_block_refs", texts: "comment_block_texts"}, nil
+		return itemTables{kind: ItemComment, items: "comments", blocks: "comment_blocks", item: "comment_id", state: "comment_block_state", refs: "comment_block_refs", texts: "comment_block_texts", offerProjectKey: true}, nil
 	case ItemMessage:
 		return itemTables{kind: ItemMessage, items: "messages", blocks: "message_blocks", item: "message_id", state: "message_block_state", refs: "message_block_refs"}, nil
 	case ItemAsk:
@@ -840,6 +841,9 @@ func (i ItemIndexing) SettlingGrammar() ItemIndexing {
 // the item for the mark of the replies naming those blocks, which the batch sends after every
 // other statement (queueReplyListsRaise).
 func (i ItemIndexing) Queue(b *store.WriteBatch) {
+	if i.changed {
+		i.queueBlockParentLock(b)
+	}
 	i.queueStateLock(b)
 	if i.changed {
 		i.queueBlocks(b)
@@ -1232,6 +1236,12 @@ type itemBlockRow struct {
 	madeBy   *string
 }
 
+func (i ItemIndexing) queueBlockParentLock(b *store.WriteBatch) {
+	if i.tables.offerProjectKey && len(i.written)+len(i.removed) != 0 {
+		b.Queue("lock the comment for its block keys", `select 1 from `+i.tables.items+` where id = $1::uuid for key share`, i.itemID)
+	}
+}
+
 // queueBlocks queues one new revision of the item's blocks: written (new, changed or restored
 // blocks) take the revision and `at` as their changed facts, and a new one madeAt; kept blocks
 // move their position, type and excerpt; removed ones lose their position at `at`. A kind with
@@ -1246,6 +1256,11 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) {
 			where `+tables.item+` = $1::uuid and block_id = any($3)
 		`, itemID, i.at, i.removed)
 	}
+	keyColumn, keyValue, keySource := "", "", ""
+	if tables.offerProjectKey {
+		keyColumn, keyValue = ", project_key", ", p.project_key"
+		keySource = " left join (select project_key from " + tables.items + " where id = $1::uuid) p on true"
+	}
 	if len(i.written) > 0 {
 		ids, positions, types, sums, excerpts, makers := itemBlockColumns(i.written)
 		what := fmt.Sprintf("record the blocks of %s %s", kind, itemID)
@@ -1257,9 +1272,9 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) {
 				maker, makerValue, makerUpdate = ", made_by", ", b.made_by::jsonb", ", made_by = excluded.made_by"
 			}
 			b.Queue(what, `
-				insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at`+maker+`)
-				select $1::uuid, b.id, '`+string(kind)+`/' || $1::uuid::text || '#' || b.id, b.position, b.type, b.sum, b.excerpt, $2, $3, $4`+makerValue+`
-				from unnest($5::text[], $6::int[], $7::text[], $8::text[], $9::text[], $10::text[]) as b (id, position, type, sum, excerpt, made_by)
+				insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at`+maker+keyColumn+`)
+				select $1::uuid, b.id, '`+string(kind)+`/' || $1::uuid::text || '#' || b.id, b.position, b.type, b.sum, b.excerpt, $2, $3, $4`+makerValue+keyValue+`
+				from unnest($5::text[], $6::int[], $7::text[], $8::text[], $9::text[], $10::text[]) as b (id, position, type, sum, excerpt, made_by)`+keySource+`
 				on conflict (`+tables.item+`, block_id) do update set
 					position = excluded.position,
 					type = excluded.type,
@@ -1313,8 +1328,8 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) {
 		textIDs, texts = append(textIDs, id), append(texts, nil)
 	}
 	b.Queue(fmt.Sprintf("record the block texts of revision %d of %s %s", revision, kind, itemID), `
-		insert into `+tables.texts+` (`+tables.item+`, block_id, revision, text)
-		select $1::uuid, t.id, $2, t.text from unnest($3::text[], $4::text[]) as t (id, text)
+		insert into `+tables.texts+` (`+tables.item+`, block_id, revision, text`+keyColumn+`)
+		select $1::uuid, t.id, $2, t.text`+keyValue+` from unnest($3::text[], $4::text[]) as t (id, text)`+keySource+`
 		on conflict (`+tables.item+`, block_id, revision) do update set text = excluded.text
 	`, itemID, revision, textIDs, texts)
 }

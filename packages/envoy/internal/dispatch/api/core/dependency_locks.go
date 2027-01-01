@@ -61,10 +61,16 @@ func isDependencyWrite(ctx context.Context) bool {
 // RefuseWriteConflict maps the error of a write's transaction. A check that meets an issue created
 // after the write took its locks fails with a treelocks.ConflictError, long after
 // LockDependencyWrite returned. Dependency writes also meet on rows that have no order of their own,
-// where PostgreSQL ends one of them as a deadlock. Every other error stays as it is.
+// where PostgreSQL ends one of them as a deadlock. An offered project key that went stale while the
+// comment moved also returns a conflict that the caller can retry.
 func (s *Server) RefuseWriteConflict(ctx context.Context, err error) error {
 	if conflict, ok := errors.AsType[*treelocks.ConflictError](err); ok {
 		return s.WriteConflict(ctx, "it reads an issue created after it took its locks", "trees", conflict.Trees, "rounds", conflict.Rounds)
+	}
+	if state := store.ReadSQLState(err); state.Is(pgerrcode.SerializationFailure) && state.PgError().ConstraintName == "dispatch_offered_project_key" {
+		refusal := Errorf(apicode.WriteConflict, "the comment's project changed while this write was running")
+		refusal.RetryAfter = 1
+		return refusal
 	}
 	if _, refused := errors.AsType[*apicode.Refused](err); !refused && isDependencyWrite(ctx) && store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
 		refusal := s.WriteConflict(ctx, "PostgreSQL ended it as a deadlock", "err", err)

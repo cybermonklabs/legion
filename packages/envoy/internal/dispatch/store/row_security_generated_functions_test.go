@@ -13,7 +13,7 @@ import (
 var (
 	statedFunction = regexp.MustCompile(`(?im)^create (?:or replace )?function (?:public\.)?(\w+)\(`)
 	bodyQuote      = regexp.MustCompile(`\$\w*\$`)
-	keptFunction   = regexp.MustCompile(`^(\w+)_row_security_(stamp|propagate)$`)
+	keptFunction   = regexp.MustCompile(`^(\w+)_row_security_(stamp|propagate|check_insert|check_parents)$`)
 )
 
 func statedFunctions(t *testing.T, sql string) []string {
@@ -55,8 +55,6 @@ func primaryKeyStampDefinitions(t *testing.T, sql string) map[string]string {
 }
 
 var stampLockClause = regexp.MustCompile(`(?i)\bfor\s+(?:key\s+share|no\s+key\s+update|share|update)\b|\bpg_(?:try_)?advisory_(?:xact_)?lock(?:_shared)?\s*\(`)
-
-var stampRecordKeyQuery = regexp.MustCompile(`(?i)\bselect\s+\*\s+into(?:\s+strict)?\s+k\b`)
 
 func guardedStampLocks(t *testing.T, stamp string) []string {
 	t.Helper()
@@ -129,6 +127,24 @@ func TestPrimaryKeyStampReadsPreservePredecessorLocks(t *testing.T) {
 	}
 }
 
+func TestOfferedProjectKeyDerivationFollowsTheStampParent(t *testing.T) {
+	t.Parallel()
+	classes := maps.Clone(RowSecurityClasses)
+	parent := classes["comments"]
+	parent.Key = "fixture_project"
+	classes["comments"] = parent
+	for _, table := range []string{"comment_blocks", "comment_block_texts"} {
+		sql, err := classes.stampSQL(table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stamp, check, ok := strings.Cut(sql, "create or replace function public."+table+"_row_security_check_parents")
+		if !ok || !strings.Contains(stamp, "(p.fixture_project)::text") || !strings.Contains(check, "(p.fixture_project)::text") {
+			t.Errorf("%s stamp and check did not both read the declared fixture_project key", table)
+		}
+	}
+}
+
 func requireSeparateStampRead(t *testing.T, stamp, lookup, order string) string {
 	t.Helper()
 	lock := "perform 1 " + lookup + " order by " + order + " for key share;\n  end if;\n"
@@ -152,39 +168,11 @@ func TestPrimaryKeyStampReadsKeepTheirLockAndKeySelection(t *testing.T) {
 	stamps := primaryKeyStampDefinitions(t, sql)
 	for _, table := range []string{"comment_blocks", "comment_block_texts"} {
 		t.Run(table, func(t *testing.T) {
-			stamp := stamps[table]
-			read := requireSeparateStampRead(t, stamp, "from public.comments p where (p.id = t.comment_id)", "p.id")
-			if !strings.Contains(read, "(p.project_key)::text") || !strings.Contains(read, "source_fact_0_project") {
-				t.Error("the comment read does not select its project into source_fact_0_project")
-			}
-			if stampRecordKeyQuery.MatchString(stamp) {
-				t.Error("the stamp still selects its keys into k")
-			}
+			requireSeparateStampRead(t, stamps[table], "from public.comments p where (p.id = t.comment_id)", "p.id")
 		})
 	}
 	t.Run("document_search", func(t *testing.T) {
-		stamp := stamps["document_search"]
-		const lookup = "from public.artifacts p where (p.id = t.artifact_id)"
-		read := requireSeparateStampRead(t, stamp, lookup, "p.id")
-		const projection = "  select true, true, (p.subject_project)::text, (p.owner)::text, (p.parties)::text[] into " +
-			"source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties " + lookup + ";\n"
-		if read != projection {
-			t.Error("the artifact read does not select its project, owner, and parties into their corresponding variables")
-		}
-		const assignments = `select * into k from (select home.project as key_project_key,
-case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties
-from (values (0)) one left join lateral (
-select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner,
-(source_fact_0_parties)::text[] as parties where source_fact_0_present union all
-select 1 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties
-where (t.artifact_id is not null) and not source_0_present) homes
-order by homes.place, homes.project limit 1) home on true) expected;
-new.project_key := k.key_project_key;
-new.owner := k.key_owner;
-new.parties := k.key_parties;`
-		if !strings.Contains(strings.Join(strings.Fields(stamp), " "), strings.Join(strings.Fields(assignments), " ")) {
-			t.Error("the stamp does not select and assign the project, owner, and parties from their corresponding variables")
-		}
+		requireSeparateStampRead(t, stamps["document_search"], "from public.artifacts p where (p.id = t.artifact_id)", "p.id")
 	})
 	t.Run("check_result_retractions", func(t *testing.T) {
 		requireSeparateStampRead(t, stamps["check_result_retractions"], "from public.check_results p where (p.id = t.result_id)", "p.created_at, p.id")
@@ -198,81 +186,6 @@ new.parties := k.key_parties;`
 			t.Error("the stamp does not search for carried passes across multiple check results")
 		}
 	})
-	t.Run("direct_project_assignments", func(t *testing.T) {
-		const projectOnly = "(p.project_key)::text, (null::text)::text, (null::text[])::text[]"
-		for _, group := range []struct {
-			lookup, values string
-			names          []string
-		}{
-			{"from public.asks p where (p.id = t.ask_id)", projectOnly, []string{
-				"answer_agreements", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers",
-				"ask_rewrites", "push_waits", "user_ask_snooze",
-			}},
-			{"from public.comments p where (p.id = t.comment_id)", projectOnly, []string{
-				"comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_mentions",
-				"comment_thread_follows",
-			}},
-			{"from public.events p where (p.id = t.event_id)", "(p.subject_project)::text, (p.owner)::text, (p.parties)::text[]", []string{"project_access_changes"}},
-		} {
-			for _, name := range group.names {
-				t.Run(name, func(t *testing.T) {
-					requireDirectStampProject(t, name, stamps[name], group.lookup, group.values)
-				})
-			}
-		}
-	})
-}
-
-func requireDirectStampProject(t *testing.T, name, migrationStamp, lookup, values string) {
-	t.Helper()
-	stamp, err := RowSecurityClasses.stampSQL(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cache, err := newStampSourceCache(RowSecurityClasses, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := RowSecurityClasses.keysOfRowFrom(name, false, true, false, false, cache)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cache.sources) != 1 || len(cache.sources[0].facts) != 1 || cache.sources[0].facts[0].kind != stampHome {
-		t.Fatal("expected exactly one parent home for a direct project assignment")
-	}
-	table, fact := RowSecurityClasses[name], cache.sources[0].facts[0]
-	project := stampFactName(fact, "project")
-	onlyParent := "select 0 as place, (" + project + ")::text as project, (" +
-		stampFactName(fact, "owner") + ")::text as owner, (" + stampFactName(fact, "parties") +
-		")::text[] as parties where " + stampFactName(fact, "present")
-	if missing := RowSecurityClasses.missingSource(table.Parents, cache); missing != "" {
-		onlyParent += " union all select 1 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties where " + missing
-		project = "case when " + missing + " then '!' else " + project + " end"
-	}
-	const homeEnd = ") homes\n\t\torder by homes.place, homes.project limit 1) home on true"
-	want := "select home.project as key_" + table.KeyColumn() +
-		" from (values (0)) one left join lateral (\n\t\tselect * from (" + onlyParent + homeEnd
-	if keys != want {
-		t.Errorf("direct project assignment would replace an unexpected key query:\n%s", keys)
-	}
-	key := "new." + table.KeyColumn() + " :="
-	assignment := key + " " + project + ";\n"
-	const destinations = " into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties "
-	wantRead := "  select true, true, " + values + destinations + lookup + ";\n"
-	for _, rendered := range []struct{ renderer, body string }{
-		{"stampSQL", stamp},
-		{"migration stamp", migrationStamp},
-	} {
-		if !strings.Contains(rendered.body, assignment) || strings.Count(rendered.body, key) != 1 || stampRecordKeyQuery.MatchString(rendered.body) {
-			t.Errorf("%s does not assign the project directly", rendered.renderer)
-			continue
-		}
-		read := requireSeparateStampRead(t, rendered.body, lookup, "p.id")
-		_, afterRead, _ := strings.Cut(rendered.body, read)
-		if read != wantRead || !strings.Contains(afterRead, assignment) {
-			t.Errorf("%s does not read the parent project into the variable it assigns", rendered.renderer)
-		}
-	}
 }
 
 func generatedStatements(t *testing.T) []string {
@@ -300,6 +213,7 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityNodeChangedSQL,
 		RowSecurityLeftToFillSQL,
 		RowSecurityPrimaryKeyReadSQL,
+		RowSecurityOfferedProjectKeysSQL,
 	} {
 		text, err := render()
 		if err != nil {

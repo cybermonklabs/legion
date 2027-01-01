@@ -8,10 +8,6 @@ import (
 )
 
 func (l RowSecurityList) stampSQL(name string) (string, error) {
-	return l.renderStampSQL(name, l[name].primaryKeyRead)
-}
-
-func (l RowSecurityList) renderStampSQL(name string, primaryKeyRead bool) (string, error) {
 	table := l[name]
 	cache, err := newStampSourceCache(l, name)
 	if err != nil {
@@ -161,7 +157,7 @@ func (l RowSecurityList) renderStampSQL(name string, primaryKeyRead bool) (strin
 	kept := "select * into k from (" + keys + ") expected;\n"
 	plainKeys := fresh == kept && retained.Len() == 0
 	assignment := ""
-	if primaryKeyRead && plainKeys {
+	if table.primaryKeyRead && plainKeys {
 		assignment = cache.projectAssignment(guardParent)
 	}
 	switch {
@@ -192,7 +188,7 @@ func (l RowSecurityList) renderStampSQL(name string, primaryKeyRead bool) (strin
 		body.WriteString(unnamedHolderStep)
 	}
 	body.WriteString("return new;\n")
-	reads, err := cache.readSQL(guardParent, primaryKeyRead)
+	reads, err := cache.readSQL(guardParent)
 	if err != nil {
 		return "", err
 	}
@@ -242,7 +238,18 @@ func (l RowSecurityList) renderStampSQL(name string, primaryKeyRead bool) (strin
 			}
 		}
 	}
-	fmt.Fprintf(&body, "create or replace trigger zz_row_security_stamp before insert or update of %s on public.%s for each row execute function public.%s_row_security_stamp();\n", quotedColumns(columns), name, name)
+	if table.OffersProjectKey {
+		if !table.primaryKeyRead || assignment == "" {
+			return "", fmt.Errorf("row security: an offered project key on %s requires a direct project stamp", name)
+		}
+		check, err := cache.offeredProjectKeySQL(columns, guardParent)
+		if err != nil {
+			return "", err
+		}
+		body.WriteString(check)
+	} else {
+		body.WriteString(stampTriggerSQL(name, "insert or update", columns))
+	}
 	body.WriteString(l.unfilledTriggerSQL(name))
 	if name == "agent_sessions" {
 		fmt.Fprintf(&body, `create or replace function public.agent_sessions_first_use() returns trigger
@@ -259,6 +266,11 @@ create or replace trigger agent_sessions_first_use before insert on public.agent
 `, SessionLockNamespace)
 	}
 	return body.String(), nil
+}
+
+func stampTriggerSQL(name, events string, columns []string) string {
+	return fmt.Sprintf("create or replace trigger zz_row_security_stamp before %s of %s on public.%s for each row execute function public.%s_row_security_stamp();\n",
+		events, quotedColumns(columns), name, name)
 }
 
 func (l RowSecurityList) unfilledRow(name, row string) string {

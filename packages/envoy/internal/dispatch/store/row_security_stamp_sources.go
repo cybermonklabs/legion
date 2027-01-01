@@ -455,21 +455,31 @@ func (c *stampSourceCache) readsByPrimaryKey(source cachedStampSource, lock sour
 }
 
 func (c *stampSourceCache) projectAssignment(guardParent bool) string {
+	source, ok := c.projectStampSource(guardParent)
+	if !ok {
+		return ""
+	}
+	table := c.classes[c.name]
+	project := stampProjectValue(stampFactName(source.facts[0], "project"), c.classes.missingSource(table.Parents, c))
+	return "new." + table.KeyColumn() + " := " + project + ";\n"
+}
+
+func (c *stampSourceCache) projectStampSource(guardParent bool) (cachedStampSource, bool) {
 	table := c.classes[c.name]
 	if table.Writer || table.TargetOnly || table.Owner != "" || len(table.Parents) != 1 || table.Parents[0].Copy ||
 		!slices.Equal(c.classes.KeyColumns(c.name), []string{table.KeyColumn()}) || len(c.sources) != 1 {
-		return ""
+		return cachedStampSource{}, false
 	}
 	source := c.sources[0]
 	lock := c.classes.sourceLock(source.stampSource, guardParent)
-	if len(source.facts) != 1 || source.facts[0].kind != stampHome || !c.readsByPrimaryKey(source, lock) {
-		return ""
+	return source, len(source.facts) == 1 && source.facts[0].kind == stampHome && c.readsByPrimaryKey(source, lock)
+}
+
+func stampProjectValue(project, missing string) string {
+	if missing == "" {
+		return project
 	}
-	project := stampFactName(source.facts[0], "project")
-	if missing := c.classes.missingSource(table.Parents, c); missing != "" {
-		project = "case when " + missing + " then '" + NobodyTarget + "' else " + project + " end"
-	}
-	return "new." + table.KeyColumn() + " := " + project + ";\n"
+	return "case when " + missing + " then '" + NobodyTarget + "' else " + project + " end"
 }
 
 func (s cachedStampSource) primaryKeyReadSQL() string {
@@ -492,17 +502,13 @@ func (s cachedStampSource) primaryKeyReadSQL() string {
 		}
 		switch fact.kind {
 		case stampHome:
-			add(fact, "present", present, "false")
+			add(fact, "present", "true", "false")
 			for _, field := range []struct{ name, expression string }{
 				{"project", "(" + fact.expression + ")::text"},
 				{"owner", "(" + fact.owner + ")::text"},
 				{"parties", "(" + fact.parties + ")::text[]"},
 			} {
-				expression := field.expression
-				if where != "" {
-					expression = "case when " + present + " then " + expression + " end"
-				}
-				add(fact, field.name, expression, "")
+				add(fact, field.name, field.expression, "")
 			}
 		case stampParties:
 			add(fact, "required", present, "false")
@@ -544,7 +550,7 @@ func (c *stampSourceCache) sourceNeed(source cachedStampSource) string {
 	return needed
 }
 
-func (c *stampSourceCache) readSQL(guardParent, primaryKeyRead bool) (string, error) {
+func (c *stampSourceCache) readSQL(guardParent bool) (string, error) {
 	if c.err != nil {
 		return "", c.err
 	}
@@ -577,7 +583,7 @@ func (c *stampSourceCache) readSQL(guardParent, primaryKeyRead bool) (string, er
 		if when == "" || c.name == "search_coverage_issues" && source.Table == "issues" {
 			fmt.Fprintf(&sql, "if %s then\n%send if;\n", source.When, unlocked)
 		} else {
-			if primaryKeyRead && c.readsByPrimaryKey(source, lock) {
+			if c.classes[c.name].primaryKeyRead && c.readsByPrimaryKey(source, lock) {
 				unlocked = source.primaryKeyReadSQL()
 			}
 			read, err := c.classes.stampSourceReadSQL(c.name, source.stampSource, lock, ordering, unlocked)

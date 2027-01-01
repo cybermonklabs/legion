@@ -154,6 +154,14 @@ var replacedBeforeOnePlan = []string{
 
 var functionHead = regexp.MustCompile(`(?is)create (?:or replace )?function (?:public\.)?"?(\w+)"?\s*\((.*?)\bas\s+\$`)
 
+const primaryKeyReadVersion = "20261231231143"
+
+var earlierPrimaryKeyStampDefinitions = []string{
+	"20261229080210_content_row_security_functions.up.sql",
+	"20261229080223_retained_document_revisions.up.sql",
+	"20261229080306_doc_room_state_keys.up.sql",
+}
+
 // A deployed database runs a file with a lower number after the higher ones that it has already, and the function then loses
 // the settings. A test database runs the files in the order of their numbers, so only the text shows it.
 func TestNoLaterFileTakesTheSettingsOfAKeyFunction(t *testing.T) {
@@ -162,6 +170,13 @@ func TestNoLaterFileTakesTheSettingsOfAKeyFunction(t *testing.T) {
 	for _, function := range onePlanFunctions {
 		name, _, _ := strings.Cut(function, "(")
 		ours[name] = true
+	}
+	shortReads := map[string]bool{}
+	for _, definition := range functionHead.FindAllStringSubmatch(heldMigration(t, "migrations/"+primaryKeyReadVersion+"_primary_key_stamp_read.up.sql"), -1) {
+		shortReads[definition[1]] = true
+	}
+	if len(shortReads) != 72 {
+		t.Fatalf("found %d stamps in the primary-key read migration, want 72", len(shortReads))
 	}
 	without := func(sql string) (names []string) {
 		for _, made := range functionHead.FindAllStringSubmatch(sql, -1) {
@@ -177,12 +192,22 @@ func TestNoLaterFileTakesTheSettingsOfAKeyFunction(t *testing.T) {
 	}
 	for _, file := range files {
 		name := path.Base(file)
-		if strings.HasSuffix(name, "_baseline.up.sql") || slices.Contains(replacedBeforeOnePlan, name) {
+		if strings.HasSuffix(name, "_baseline.up.sql") {
 			continue
 		}
 		sql, err := migrationFiles.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if name < primaryKeyReadVersion && !slices.Contains(earlierPrimaryKeyStampDefinitions, name) {
+			for _, definition := range functionHead.FindAllStringSubmatch(string(sql), -1) {
+				if shortReads[definition[1]] {
+					t.Errorf("%s can replace %s after the primary-key read migration has run", name, definition[1])
+				}
+			}
+		}
+		if slices.Contains(replacedBeforeOnePlan, name) {
+			continue
 		}
 		if names := without(string(sql)); len(names) != 0 {
 			t.Errorf("%s replaces %v without `%s %s`: a database that has 20261231060000_one_plan loses the settings", name, names, planOnceSetting, searchIndexSetting)

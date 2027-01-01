@@ -7,6 +7,8 @@ import (
 	"testing"
 )
 
+const stampCompareDirect = "stamp_compare_direct"
+
 const (
 	stampCompareProject    = "stamp_compare_project_source"
 	stampCompareOwned      = "stamp_compare_owned_source"
@@ -60,6 +62,11 @@ func openStampComparisonStore(t *testing.T) (*Store, RowSecurityList, []string) 
 		subjects = append(subjects, name)
 	}
 	subjects = append(subjects, stampCompareScalar, stampCompareList, stampCompareCopy, stampCompareCopiedHome, stampCompareWriter)
+	for _, name := range subjects {
+		table := classes[name]
+		table.primaryKeyRead = true
+		classes[name] = table
+	}
 	database := openTestStore(t)
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility)
 		values ('STAMPPUB', 'stamp public', 'carol', 'public'), ('STAMPPRIV', 'stamp private', 'carol', 'private')`)
@@ -114,7 +121,55 @@ func openStampComparisonStore(t *testing.T) (*Store, RowSecurityList, []string) 
 				copied_parties = case when id = 4 then null else '{}'::text[] end`)
 		}
 	}
+	classes["comments"] = RowSecurityClasses["comments"]
+	classes[stampCompareDirect] = RowSecurityTable{
+		Class: RowSecurityProject, primaryKeyRead: true, OffersProjectKey: true,
+		Parents: from{commentOf("comment_id")},
+	}
+	changeRow(t, database, `create table public.stamp_compare_direct (comment_id uuid not null, project_key text)`)
 	return database, classes, subjects
+}
+
+func TestOfferedProjectKeyAgreesWithBothStampReads(t *testing.T) {
+	database, classes, _ := openStampComparisonStore(t)
+	seedOfferedComments(t, database)
+	const missing = "94000000-0000-4000-8000-000000000099"
+	for _, stage := range []struct {
+		name    string
+		classes RowSecurityList
+		offered bool
+	}{
+		{"long read", beforePrimaryKeyRead(classes), false},
+		{"short read", beforeOfferedProjectKeys(classes), false},
+		{"offered", classes, true},
+	} {
+		t.Run(stage.name, func(t *testing.T) {
+			sql, err := stage.classes.stampSQL(stampCompareDirect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changeRow(t, database, sql)
+			for _, row := range []struct{ parent, want string }{
+				{racedComment, "ALPHA"}, {offeredNoProject, ""}, {missing, "!"},
+			} {
+				var offered any
+				if stage.offered && row.want != "" {
+					offered = row.want
+				}
+				const insert = `insert into stamp_compare_direct (comment_id, project_key) values ($1, $2)`
+				var got string
+				err := database.Pool.QueryRow(t.Context(), insert+` returning coalesce(project_key, '')`, row.parent, offered).Scan(&got)
+				if err != nil || got != row.want {
+					t.Errorf("parent %s gave %q, want %q (%v)", row.parent, got, row.want, err)
+				}
+				if stage.offered {
+					if _, err := database.Pool.Exec(t.Context(), insert, row.parent, "GAMMA"); !ReadSQLState(err).Is("23514") {
+						t.Errorf("statement check accepted a different key: %v", err)
+					}
+				}
+			}
+		})
+	}
 }
 
 func requireStampComparison(t *testing.T, database *Store, classes RowSecurityList, table, where string, rows, incomplete int) {
