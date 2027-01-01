@@ -40,6 +40,7 @@ func TestASessionThatStopsAndResumesTakesItsMessageExactlyOnce(t *testing.T) {
 	clock.Advance(time.Minute)
 	rig.deregister(t, sessionID, "")
 	first.close()
+	awaitNoRelaySubscriber(t, rig.url, sessionID)
 	if _, err := rig.harness.sessions.Get(sessionID); err == nil {
 		t.Fatalf("%s still holds a session entry, so it did not stop", sessionID)
 	}
