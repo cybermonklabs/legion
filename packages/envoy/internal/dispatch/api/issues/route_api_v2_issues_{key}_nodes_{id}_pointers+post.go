@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/nodes/{id}/pointers", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/nodes/{id}/pointers", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Change one pointer out of the node {id} names {kind, action, to, from?}: append, retract or retarget it. kind is " +
 			"has_kind (a lens to its lens_kind, to and a retarget's from being lens_kind ids), triggered_by (a lens to a lens " +
 			"of the issue invoked before it), constrained_by (a requirement block to a constraint of the issue or of the " +
@@ -36,10 +37,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Words: map[string]string{"id": "part", "kind": "kind", "action": "action", "to": "target", "from": "earlier target"},
 		},
 		Handler:  (&Server{Server: s}).writePointerV2,
-		Resource: "pointers", Kind: core.KindCollectionForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: pointerInput{}},
+		Resource: "pointers", Kind: routing.KindCollection,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: pointerInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: pointerWritten{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) {
 			return withholdsStoredPointer(s, r, stored)
 		},
@@ -50,6 +51,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			nodeMissingRefusal, writtenNodeGoneRefusal, nodeBlockIndexOwedRefusal, pointerRuleRefusal,
 			{Condition: apicode.PointerAlreadyStands, Code: apicode.PointerAlreadyAsserted},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

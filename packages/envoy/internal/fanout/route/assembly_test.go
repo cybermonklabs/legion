@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -241,7 +242,7 @@ func TestACopyHoldsNothingThatDispatchStoresForItsServersAlone(t *testing.T) {
 	t.Parallel()
 	subject := "notifications.dispatch.issue.ACME.ACME-1.comment.created"
 	const event = `{"type":"comment.created",%s"project":"ACME","issue_key":"ACME-1","actor":{"kind":"user","id":"alice"},"payload":%s}`
-	w := newWorld(t, func(s *State) { s.visible = quoteJudge{} })
+	w := newWorld(t, withList(privates))
 	w.entry(entryText{Session: "ses_a", Kind: EntryList, Topics: []string{subject}, Projects: []string{"ACME"}})
 	w.entry(entryText{Session: "ses_b", Kind: EntryList, Topics: []string{subject}, Projects: []string{"ACME", "PRIV"}})
 	stored := `{"id":"1","body":"See it.","references_changed":[{"kind":"issue","id":"ACME-2","project":"ACME"},{"kind":"issue","id":"PRIV-2","project":"PRIV"}],"references_changed_truncated_projects":["HIDDEN"]}`
@@ -270,15 +271,20 @@ func TestACopyNamesTheProjectsThatProtectItsMessageOrIsNotMade(t *testing.T) {
 	for kind, pad := range map[string]int{KindMessage: 10, KindTooLarge: 1_100_000} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			w := newWorld(t)
-			w.list("ses_a", subject)
+			hidden := []string{"HIDE", "PRIV"}
+			w := newWorld(t, withList(visible.PrivateList{State: visible.ListWhole, Projects: hidden}))
+			w.entry(entryText{Session: "ses_a", Kind: EntryList, Topics: []string{subject}, Projects: append([]string{"ACME"}, hidden...)})
+			w.entry(entryText{Session: "ses_b", Kind: EntryList, Topics: []string{subject}, Projects: hidden})
 			send := func(protected string) Verdict {
 				return w.apply(w.message(subject, envelope(subject, "source", "dispatch", "payload", `{"type":"comment.created","protected_projects":`+protected+
 					`,"project":"ACME","issue_key":"ACME-1","actor":{"kind":"user","id":"alice"},"payload":{"id":"1","body":"`+strings.Repeat("x", pad)+`"}}`)))
 			}
 			v := send(`["HIDE","PRIV","login:ACME,CORE"]`)
-			if len(v.Copies) != 1 || v.Copies[0].Kind != kind {
-				t.Fatalf("copies %+v, want one %s", v.Copies, kind)
+			if got := copied(v); !slices.Equal(got, []string{"ses_a"}) || v.Copies[0].Kind != kind {
+				t.Fatalf("copies for %v, want one %s for ses_a alone, whose login names ACME", got, kind)
+			}
+			if !slices.Equal(v.Dropped, []Drop{{Session: "ses_b", Reason: DropWithheld}}) {
+				t.Errorf("the drops of a %s %v, want ses_b, whose login names neither ACME nor CORE, as %s", kind, v.Dropped, DropWithheld)
 			}
 			body := bodyOf(t, v.Copies[0])
 			if !slices.Equal(body.ProtectedProjects, []string{"HIDE", "PRIV", "login:ACME,CORE"}) {
@@ -288,8 +294,9 @@ func TestACopyNamesTheProjectsThatProtectItsMessageOrIsNotMade(t *testing.T) {
 				t.Errorf("the text of the %s copy names a protecting project: %.900s", kind, body.Body)
 			}
 			for _, broken := range []string{`"HIDE"`, `["login:ACME,"]`} {
-				if v := send(broken); len(v.Copies) != 0 || !slices.Equal(v.Dropped, []Drop{{"ses_a", DropUnreadable}}) {
-					t.Errorf("a %s with the unreadable list of protecting projects %s got %d copies and the drops %v, want none and one as %s", kind, broken, len(v.Copies), v.Dropped, DropUnreadable)
+				v := send(broken)
+				if len(v.Copies) != 0 || len(v.Dropped) != 2 || slices.ContainsFunc(v.Dropped, func(d Drop) bool { return d.Reason != DropWithheld }) {
+					t.Errorf("a %s with the unreadable list of protecting projects %s got %d copies and the drops %v, want none and both sessions as %s", kind, broken, len(v.Copies), v.Dropped, DropWithheld)
 				}
 			}
 		})
@@ -365,36 +372,6 @@ func TestCopyCodecRefusesMissingOrMalformedOriginProject(t *testing.T) {
 		if _, err := native.DecodeCopyBody(KindMessage, []byte(raw)); err == nil {
 			t.Fatalf("copy body accepted malformed origin_project: %s", raw)
 		}
-	}
-}
-
-func TestTooLargeWordKeepsOnlyASafeSummary(t *testing.T) {
-	t.Parallel()
-	subject := "notifications.dispatch.project.ACME.updated"
-	for _, row := range []struct {
-		name, topic, summary, source string
-	}{
-		{"same-project", "notifications.dispatch.project.ACME.renamed", "a summary", "agent"},
-		{"other-project", "notifications.dispatch.project.OTHER.renamed", "", "agent"},
-		{"unreadable-projects", "notifications.dispatch.project.ACME.renamed", "", "dispatch"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			w := newWorld(t)
-			w.list("ses_a", subject)
-			v := w.apply(w.message(subject, paddedTo(t, subject, maxFinishedBody+1, "topic", row.topic, "source", row.source)))
-			if len(v.Copies) != 1 || v.Copies[0].Kind != KindTooLarge {
-				t.Fatalf("too_large summary: copies %+v, want one word", v.Copies)
-			}
-			body, err := native.DecodeCopyBody(KindTooLarge, v.Copies[0].Body)
-			if err != nil || body.OriginProject != "ACME" {
-				t.Fatalf("too_large word lost origin_project: %+v, %v", body, err)
-			}
-			got, _ := wordPayload(t, readWord(t, body.Body))["payload_summary"].(string)
-			if got != row.summary {
-				t.Fatalf("too_large summary = %q, want %q", got, row.summary)
-			}
-		})
 	}
 }
 

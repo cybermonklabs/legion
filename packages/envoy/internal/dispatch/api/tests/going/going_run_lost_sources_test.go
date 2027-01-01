@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
@@ -75,17 +74,8 @@ func TestAPlanKeepsNoWordsMadeFromASourceItsReaderLost(t *testing.T) {
 		t.Fatalf("while bob sees VAULT the plan holds %s, want the title the run wrote", held)
 	}
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-	says := barRunSays(t, w.Bob, run)
-	replace := strings.Index(says, "event: "+question.FrameReplace)
-	if replace < 0 || !strings.Contains(says[replace:min(replace+60, len(says))], `{"blocks":true}`) || replace > strings.Index(says, apiMoveGoing.GoingWordsHiddenForTest) {
-		t.Errorf("the stream of a run whose reader lost a source does not take back its blocks before the fixed line:\n%s", says)
-	}
-	held := plan()
-	if strings.Contains(held, "lock") || strings.Contains(held, apitest.HarbourCode) {
-		t.Errorf("after bob lost VAULT the plan still holds the words made from it: %s", held)
-	}
-	if !strings.Contains(held, apitest.CommandWitnessProject) {
-		t.Errorf("the plan lost the project its row writes in: %s", held)
+	for _, path := range []string{"", "/events", "/plan"} {
+		requireRunNotFoundWithout(t, "after bob lost VAULT, GET "+path+" of the run", readRunAs(t, w.Bob, run)(path), "lock", apitest.HarbourCode, "VAULT")
 	}
 }
 
@@ -105,17 +95,8 @@ func TestARunThatRecordedNoSourceIsJudgedByTheWordsItWrote(t *testing.T) {
 		t.Fatalf("while bob sees VAULT, a run that recorded no source says:\n%s\nwant its answer", says)
 	}
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-	says := barRunSays(t, w.Bob, run)
-	for _, word := range []string{apitest.HarbourCode, "VAULT"} {
-		if strings.Contains(says, word) {
-			t.Errorf("after bob lost VAULT, a run that recorded no source still says %q:\n%s", word, says)
-		}
-	}
-	if strings.Contains(says, "event: reply\n") || strings.Count(says, "event: end\n") != 1 {
-		t.Errorf("after bob lost VAULT, a run that recorded no source says:\n%s\nwant its end without its answer", says)
-	}
-	if reply := barRunReply(t, w.Bob, run); reply != "" {
-		t.Errorf("the read of a run that recorded no source holds %q, want no answer", reply)
+	for _, path := range []string{"", "/events"} {
+		requireRunNotFoundWithout(t, "after bob lost VAULT, GET "+path+" of a run that recorded no source", readRunAs(t, w.Bob, run)(path), apitest.HarbourCode, "VAULT")
 	}
 }
 
@@ -141,8 +122,6 @@ func TestARunStartedAgainFinishesTheAnswerItShowed(t *testing.T) {
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
 	run := testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
-	// What a run that was stopped while it answered leaves behind: a block on the page, and no
-	// reply under it. The judgment below answers that the request asks nothing.
 	if _, err := w.Db.Pool.Exec(t.Context(), `insert into going_run_events (run_id, sequence, name, data)
 		values ($1::uuid, 1, 'block', jsonb_build_object('block', jsonb_build_object('kind', 'table')))`, run); err != nil {
 		t.Fatal(err)

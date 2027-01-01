@@ -14,6 +14,6 @@ index 7fdb5ea62cd755512a8591ff5d54b3d418808fc2..3f6a2f9b61358af051429b6629b04bc1
 -      const reads = sent.searchParams.getAll("read");
 -      return reads.length > 0 && reads.every((read) => allowed(read));
 -    }
-     if (path === `${specArtifact}/text?blocks=true` || path === picture) return true;
+     if (path === `${specDocument}?include=text&include=blocks` || path === picture) return true;
      // An owner's unread set, which the issue's own surfaces read, and Done's first read of the
      // threads the reader dismissed (`dismissedThreadsQuery`).

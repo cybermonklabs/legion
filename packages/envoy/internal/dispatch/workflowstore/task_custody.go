@@ -427,7 +427,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerg
 	if w.HeldRetro(a) || retainedOutside && IsGeneratedRetro(a) {
 		return w.retroMayLaunch(a)
 	}
-	if ConvertedMerger(a) && !w.convertedMergerMayLaunch(a) {
+	if w.ConvertedMerger(a) && !w.convertedMergerMayLaunch(a) {
 		return false
 	}
 	if !w.Open && !retainedOutside {
@@ -740,8 +740,7 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 			return result, false, err
 		}
 	}
-	if _, err := tx.Exec(ctx, `update workflow_run_launches l set retired = true
-		from workflow_task_attempts a where a.issue_key = $1 and a.task_key = $2 and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`, w.Issue, slot.Key); err != nil {
+	if _, err := tx.Exec(ctx, retireLaunchesSQL, w.Issue, []string{slot.Key}); err != nil {
 		return result, false, err
 	}
 	kept := w.byTaskKey[slot.Key].resultAttempt

@@ -1,5 +1,7 @@
 -- Auto-review approves the rows its judgment passes: the plan's approver is auto_review, with no
 -- sign-in generation. The old check already proves the existing rows satisfy the widened one.
+-- The add below puts the same check back, widened by one approver kind, in the same transaction.
+-- squawk-ignore ban-drop-constraint
 alter table going_plans drop constraint going_plans_approver_check;
 alter table going_plans add constraint going_plans_approver_check check (
     (approver_kind is null or approver_kind in ('sign_in', 'iap', 'header', 'auto_review')) and

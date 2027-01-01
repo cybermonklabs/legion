@@ -139,7 +139,7 @@ func TestThePersonsOwnWordsHideNothingOfTheirPlan(t *testing.T) {
 	}
 }
 
-func TestLosingAProjectThePlannerOnlyListedLeavesThePlansAndTheUndo(t *testing.T) {
+func TestAProjectThePlannerOnlyListedHoldsItsRunsToWhoSeesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -174,6 +174,13 @@ func TestLosingAProjectThePlannerOnlyListedLeavesThePlansAndTheUndo(t *testing.T
 			waiting := planned("rename the ferry work to Third ferry work", "Third ferry work", "waiting")
 			waits := w.ReadPlan(t, waiting)
 			w.LeaveVault(t, private)
+			if tc.lists {
+				requireRunGoneTo(t, w.Alice, made, true, "after alice lost VAULT, which the planner listed, the made run", "VAULT")
+				requireRunGoneTo(t, w.Alice, waiting, false, "after alice lost VAULT, which the planner listed, the waiting run", "VAULT")
+				requireRunNotFoundWithout(t, "after alice lost VAULT, which the planner listed, her approval of the waiting plan",
+					w.Review(t, waiting, waits, apitest.CommandTick{Row: 0, Tick: true}), "VAULT")
+				return
+			}
 			if run := w.Reaches(t, made, "done"); run.Plan == nil || !run.Undoable {
 				t.Errorf("after alice lost VAULT the made run shows its plan %t and its Undo %t", run.Plan != nil, run.Undoable)
 			}
@@ -276,9 +283,7 @@ func TestWhatAReaderLostSightOfStillHidesThePlanOrTheReply(t *testing.T) {
 			t.Fatalf("control: before the loss the run tells %s, without %q", said, reply)
 		}
 		w.LeaveVault(t, private)
-		if _, said := runTells(t, w, path, true); strings.Contains(said, reply) {
-			t.Errorf("after alice lost VAULT the run that read its issues still tells %q", reply)
-		}
+		requireRunGoneTo(t, w.Alice, path, true, "after alice lost VAULT, the run that read its issues", reply, "VAULT")
 	})
 }
 
@@ -303,7 +308,5 @@ func TestAProjectWordAfterALineBreakInWhatARunReadCountsAsRead(t *testing.T) {
 		t.Fatalf("control: before the loss the run tells %s, without %q", said, reply)
 	}
 	w.LeaveVault(t, private)
-	if _, said := runTells(t, w, path, true); strings.Contains(said, reply) {
-		t.Errorf("after alice lost VAULT the run that read %q still tells %q", comment, reply)
-	}
+	requireRunGoneTo(t, w.Alice, path, true, "after alice lost VAULT, the run that read a comment of "+issue+" with VAULT after a line break", reply, "VAULT")
 }

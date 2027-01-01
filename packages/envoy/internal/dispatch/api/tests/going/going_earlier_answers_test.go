@@ -5,6 +5,7 @@ package going_test
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -52,10 +53,11 @@ func TestAnEarlierAnswerIsGivenOnlyWhileItsPersonMayReadAllItWasMadeFrom(t *test
 		decisions    *apitest.ScriptedDecisions
 		seed         func(*testing.T, testserver.CommandWitness) string
 		lose, regain func(*testing.T, testserver.CommandWitness, string)
+		toldOf       bool
 	}{
-		{name: "an issue it named", words: "what is VAULT-1 about", decisions: &apitest.ScriptedDecisions{}, seed: vaultIssue, lose: loseVault, regain: regainVault},
-		{name: "a search", words: "harbour code east gate", decisions: &apitest.ScriptedDecisions{}, seed: vaultIssue, lose: loseVault, regain: regainVault},
-		{name: "a list", words: "how many issues does each project have", decisions: listing, seed: vaultIssue, lose: loseVault, regain: regainVault},
+		{name: "an issue it named", words: "what is VAULT-1 about", decisions: &apitest.ScriptedDecisions{}, seed: vaultIssue, lose: loseVault, regain: regainVault, toldOf: true},
+		{name: "a search", words: "harbour code east gate", decisions: &apitest.ScriptedDecisions{}, seed: vaultIssue, lose: loseVault, regain: regainVault, toldOf: true},
+		{name: "a list", words: "how many issues does each project have", decisions: listing, seed: vaultIssue, lose: loseVault, regain: regainVault, toldOf: true},
 		{name: "a comment, deleted since", words: "what is FERRY-1 about", decisions: &apitest.ScriptedDecisions{},
 			seed: func(t *testing.T, w testserver.CommandWitness) string {
 				return created(t, w, "/api/v1/issues/FERRY-1/comments", map[string]any{"body": "The harbour code is " + apitest.HarbourCode})
@@ -88,7 +90,11 @@ func TestAnEarlierAnswerIsGivenOnlyWhileItsPersonMayReadAllItWasMadeFrom(t *test
 			}
 			c.RequireEarlierAnswer(t, "while bob may read it", true)
 			tc.lose(t, w, seeded)
-			c.RequireEarlierAnswer(t, "after bob lost it", false)
+			if tc.toldOf {
+				requireFollowUpRefused(t, w, w.Bob, c.Last, "after bob lost VAULT, which the conversation was told of", apitest.HarbourCode, "VAULT")
+			} else {
+				c.RequireEarlierAnswer(t, "after bob lost it", false)
+			}
 			if tc.regain != nil {
 				tc.regain(t, w, seeded)
 				c.RequireEarlierAnswer(t, "after bob got it back", true)
@@ -139,22 +145,9 @@ func TestAnAnswerLeftOutOnceStaysOutForTheWholeConversation(t *testing.T) {
 	}
 	t.Logf("the second question keeps the notes:\n%s", notes())
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-	const after = "The winter timetable is on its way."
 	for turn := 3; turn <= 11; turn++ {
-		input := c.Ask(t, "what is FERRY-1 about", after, deciding())
-		if calls, decisions := decisionInput(); calls == 0 || strings.Contains(decisions, apitest.HarbourCode) {
-			t.Fatalf("question %d made %d decision calls, and they were given what bob lost before question 3: %t\n%s",
-				turn, calls, strings.Contains(decisions, apitest.HarbourCode), decisions)
-		}
-		if kept := notes(); strings.Contains(kept, apitest.HarbourCode) {
-			t.Fatalf("question %d keeps notes that hold what bob lost before question 3:\n%s", turn, kept)
-		}
-		if strings.Contains(input, apitest.HarbourCode) {
-			t.Fatalf("question %d of the conversation was given what bob lost before question 3:\n%s", turn, input)
-		}
-		if turn > 3 && !strings.Contains(input, after) {
-			t.Fatalf("question %d was not given the answer to question %d, which bob may read whole:\n%s", turn, turn-1, input)
-		}
+		requireFollowUpRefused(t, w, w.Bob, c.Last, "question "+strconv.Itoa(turn)+" follows up a conversation that was given what bob lost before question 3",
+			apitest.HarbourCode, "VAULT", "Harbour code")
 	}
 }
 

@@ -310,9 +310,6 @@ func (state *startupState) serve() {
 	runner.startJob(jobRegistryPrune, func() {
 		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
 	})
-	if !boot.MigrateStep {
-		state.startAnnouncer()
-	}
 	state.awaitPrivateProjects()
 	if runner.recordJob(jobChangePlanner) {
 		state.startAgent()
@@ -331,8 +328,8 @@ func (state *startupState) serve() {
 			state.startTextTreeFill()
 		}
 		state.startMeaningVectorIndexBuild()
-		state.startAnnouncer()
 	}
+	state.startAnnouncer()
 	var repairWorkers sync.WaitGroup
 	startBootRepairs(ctx, &repairWorkers, runner, leases.jobs[jobBootRepairs], &bootRepairDeps{
 		Deps: appCtx.APIDeps(), people: state.people, canRevoke: signIn != nil,

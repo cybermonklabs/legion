@@ -582,7 +582,7 @@ test("a kept Change's Discard, while the change sends, is drawn refused and take
     expect(discard.getAttribute("aria-disabled")).toBe("true");
     expect(looks).toContain("aria-disabled:data-palette:text-text-disabled");
     expect(looks.filter((look) => look.endsWith("hover:border-accent"))).toEqual([
-      "not-aria-disabled:not-disabled:hover:border-accent",
+      "not-aria-disabled:hover:border-accent",
     ]);
   } finally {
     view.unmount();
