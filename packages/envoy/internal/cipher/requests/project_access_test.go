@@ -565,6 +565,37 @@ func TestAWorkingPrivateGrantRequiresLiveMembership(t *testing.T) {
 	}
 }
 
+func TestPrivateGrantEndsWhenMembershipReportsRestricted(t *testing.T) {
+	t.Parallel()
+	m, enr, key, dispatch := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
+	nameProjects(t, m, enr, privProject)
+	dispatch.SetMemberKind(fixtureOperator, "full")
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	process := newKeptProcess(dispatch, m.Store)
+	process.client.UseClock(func() time.Time { return now })
+	m.Projects = process.client
+	_, grant := grantOf(t, m, enr, key, "read it as a full member", "PRIV_KEY")
+	if release, err := m.Values(t.Context(), grant, enr, ReleaseCall{}); err != nil || release.Values["PRIV_KEY"] != "priv-v1" {
+		t.Fatalf("Values with confirmed private membership = %v, %v; want priv-v1", release.Values, err)
+	}
+	awaitKept(t, m)
+
+	// Fail the person lookup, then answer the project questions. The named
+	// membership response still lists this person and reports that they are restricted.
+	dispatch.SetMemberKind(fixtureOperator, "restricted")
+	dispatch.SetDown(true)
+	dispatch.WhileOnItsWay(fixtureOperator, func() { dispatch.SetDown(false) })
+	now = now.Add(time.Minute)
+	calls, projectCalls := dispatch.Calls(), dispatch.ProjectCalls()
+	release, err := m.Values(t.Context(), grant, enr, ReleaseCall{})
+	if got, projects := dispatch.Calls()-calls, dispatch.ProjectCalls()-projectCalls; got < 3 || projects < 2 || got <= projects {
+		t.Fatalf("broker made %d Dispatch calls (%d project calls); want person lookup, project status and membership", got, projects)
+	}
+	if !errors.Is(err, ErrGrantNotLive) || len(release.Values) != 0 {
+		t.Fatalf("Values with unavailable person lookup and restricted project membership = %v, %v; want no value and an ended grant", release.Values, err)
+	}
+}
+
 func TestAPrivateProxyGrantRecheckNeedsLiveMembership(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
