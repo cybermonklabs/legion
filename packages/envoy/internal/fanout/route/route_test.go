@@ -720,7 +720,9 @@ func TestRouteKeepsTheTopicsOfTheSessionsThatTopicsOfNames(t *testing.T) {
 	}
 	first := *w.s.sessions["ses_joins"].current
 	w.list("ses_joins", topic)
-	if followers := w.s.index.matchPublic(nil, topic); !slices.Equal(followers, []string{"ses_a", "ses_joins"}) {
+	followers := w.s.index.matchPublic(nil, topic)
+	slices.Sort(followers)
+	if !slices.Equal(followers, []string{"ses_a", "ses_joins"}) {
 		t.Errorf("the index names %v, want the two sessions whose topics route keeps", followers)
 	}
 	if kept := w.s.sessions["ses_other"].current.Topics; kept != nil {
