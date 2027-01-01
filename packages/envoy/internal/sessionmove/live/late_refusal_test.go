@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/sessionmove/live/livetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -71,7 +73,7 @@ func openLateHub(t *testing.T) *lateRefusalHub {
 	return &lateRefusalHub{hub: hub, server: server, hold: hold, admin: admin, js: js, release: release, handled: handled}
 }
 
-func newLateRefusalHub(t *testing.T, subject string) *lateRefusalHub {
+func newLateRefusalHub(t *testing.T, subject string, also ...string) *lateRefusalHub {
 	t.Helper()
 	r := openLateHub(t)
 	r.subject = subject
@@ -93,7 +95,7 @@ func newLateRefusalHub(t *testing.T, subject string) *lateRefusalHub {
 	testwait.Receive(t, "the earlier request to end with its caller", earlier)
 
 	conn := r.hub.conn
-	r.server.Regrant(t, lateRefusalGrant(subject))
+	r.server.Regrant(t, lateRefusalGrant(append([]string{subject}, also...)...))
 	if r.hub.conn != conn || conn.Stats().Reconnects != 0 {
 		t.Fatal("the grant came with a new connection, so the earlier refusal is not on the connection of the later request and the test proves nothing")
 	}
@@ -485,6 +487,172 @@ func TestAStoredRecordWriteWhoseAnswerIsLostIsNoDenial(t *testing.T) {
 	}
 	if sent := own[0].Stats().OutMsgs; sent != 1 {
 		t.Errorf("the write's connection of its own carried %d publishes, want 1", sent)
+	}
+}
+
+type recordCall struct {
+	write    bool
+	at       time.Time
+	deadline time.Time
+	err      error
+}
+
+type loggedRecords struct {
+	sessionmove.Records
+	mu    sync.Mutex
+	calls []recordCall
+}
+
+func (l *loggedRecords) note(ctx context.Context, write bool, at time.Time, err error) {
+	deadline, _ := ctx.Deadline()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls = append(l.calls, recordCall{write: write, at: at, deadline: deadline, err: err})
+}
+
+func (l *loggedRecords) Read(ctx context.Context, sessionID string) (sessionmove.Entry, error) {
+	at := time.Now()
+	entry, err := l.Records.Read(ctx, sessionID)
+	l.note(ctx, false, at, err)
+	return entry, err
+}
+
+func (l *loggedRecords) Write(ctx context.Context, record native.Transfer, revision uint64) (uint64, error) {
+	at := time.Now()
+	stored, err := l.Records.Write(ctx, record, revision)
+	l.note(ctx, true, at, err)
+	return stored, err
+}
+
+func (l *loggedRecords) made() []recordCall {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.calls)
+}
+
+type heldSignIn struct {
+	path  sessionmove.Path
+	asked chan sessionmove.Request
+}
+
+func (s heldSignIn) Read(context.Context, string) (sessionmove.Path, error) { return s.path, nil }
+
+func (s heldSignIn) Change(ctx context.Context, _ string, request sessionmove.Request) (sessionmove.Answer, error) {
+	select {
+	case s.asked <- request:
+	default:
+	}
+	<-ctx.Done()
+	return sessionmove.Answer{}, &sessionmove.Unanswered{Err: ctx.Err()}
+}
+
+// TestAMoveReadsBackItsRecordWriteWhoseAnswerIsLost runs a move that takes over an open record while
+// the reply hold drops the stream's acknowledgement of the move's write of the record, so the stream
+// stores the write and the move hears nothing. The grant then refuses the record's subject, and the
+// hub hears an earlier request's refusal of it. The move's next call to its records after the write
+// must be a read of the record under the write's own deadline, which the move sets at its record
+// timeout, and the move must then go on as the holder of the stored record: it asks the sign-in
+// service, it writes the record once, and no call of it answers sessionmove.ErrDenied. It catches a
+// move that skips the read back and writes the record again after its wait, where the second copy
+// meets the new grant and the move ends with no_right though its first write is stored, and one that
+// takes the lost acknowledgement as a denial.
+func TestAMoveReadsBackItsRecordWriteWhoseAnswerIsLost(t *testing.T) {
+	t.Parallel()
+	read := "$JS.API.STREAM.MSG.GET." + recordStream
+	r := newLateRefusalHub(t, recordSubject+livetest.Session, read)
+	kv, err := r.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: native.TransfersBucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("make the bucket %s: %v", native.TransfersBucket, err)
+	}
+	at, link := time.Date(2026, 12, 31, 10, 2, 11, 0, time.UTC), strings.Repeat("a", 64)
+	open := native.Transfer{
+		State: native.TransferOpen, SessionID: livetest.Session, TransferID: strings.Repeat("1", 32), To: native.SideNative, OpenedAt: at, Log: "log-one",
+		Step: native.TransferStepAsk, StepSince: at, PathLink: link, Request: &native.TransferRequest{To: native.SideNative, After: link},
+		Run: strings.Repeat("2", 32),
+	}
+	raw, err := native.EncodeTransfer(open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeded, err := kv.Put(livetest.Session, raw)
+	if err != nil {
+		t.Fatalf("store the open record: %v", err)
+	}
+	records := &loggedRecords{Records: r.hub.Records()}
+	signIn := heldSignIn{asked: make(chan sessionmove.Request, 1), path: sessionmove.Path{
+		Path: string(native.SideLegacy), Link: link, Programs: []native.Side{native.SideLegacy, native.SideNative}, Offered: true,
+	}}
+	run := strings.Repeat("3", 32)
+	var progress strings.Builder
+	mover := sessionmove.Mover{Records: records, OldSide: r.hub.OldSide(), SignIn: signIn, Clock: clock.Real(), NewID: func() string { return run }, Progress: &progress}
+	held := r.hold.Hold(r.subject)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	ran, done := make(chan sessionmove.Result, 1), make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		testwait.ReceiveInCleanup(t, "the move to end", done)
+	})
+	go func() {
+		defer close(done)
+		ran <- mover.Run(ctx, sessionmove.Command{Session: livetest.Session})
+	}()
+	testwait.Receive(t, "the hold to drop the stream's acknowledgement of the move's write", held.Withheld())
+	stored := testwait.Until(t, "the stream to store the move's write", func() (nats.KeyValueEntry, bool) {
+		entry, err := kv.Get(livetest.Session)
+		return entry, err == nil && entry.Revision() > seeded
+	})
+	if record, err := native.DecodeTransfer(stored.Value()); err != nil || record.Run != run {
+		t.Fatalf("the stream stored %+v, %v at revision %d, want the record of the move's run %s", record, err, stored.Revision(), run)
+	}
+	r.server.Regrant(t, lateRefusalGrant(read))
+	r.deliver(t)
+	isWrite := func(call recordCall) bool { return call.write }
+	calls := testwait.Until(t, "the move's next call to its records after its write", func() ([]recordCall, bool) {
+		calls := records.made()
+		first := slices.IndexFunc(calls, isWrite)
+		return calls, first >= 0 && len(calls) > first+1
+	})
+	first := slices.IndexFunc(calls, isWrite)
+	write, next := calls[first], calls[first+1]
+	switch {
+	case write.err == nil:
+		t.Fatal("the move's write answered no error, though the hold dropped its acknowledgement, so the test proves nothing")
+	case errors.Is(write.err, sessionmove.ErrDenied):
+		t.Fatalf("the move's write that the stream stored at revision %d answered %v", stored.Revision(), write.err)
+	case write.deadline.IsZero():
+		t.Fatal("the move's write had no deadline, so nothing bounds the time of its read back")
+	}
+	if next.write || !next.deadline.Equal(write.deadline) || !next.at.Before(write.deadline) {
+		t.Fatalf("after its write answered %v, the move's next call to its records was a %s %s after the write began (under the write's deadline: %t), want a read of the record under that deadline, which ended %s after the write began: the move did not read back its write whose acknowledgement was lost",
+			write.err, map[bool]string{false: "read", true: "write"}[next.write], next.at.Sub(write.at).Round(time.Millisecond), next.deadline.Equal(write.deadline), write.deadline.Sub(write.at).Round(time.Millisecond))
+	}
+	if next.err != nil {
+		t.Fatalf("the move's read back of its write answered %v", next.err)
+	}
+	request := testwait.UntilBeforeAnswer(t, "the move to ask the sign-in service as the holder of the stored record", "the move", ran, func() (sessionmove.Request, bool) {
+		select {
+		case request := <-signIn.asked:
+			return request, true
+		default:
+			return sessionmove.Request{}, false
+		}
+	})
+	cancel()
+	out := testwait.Receive(t, "the move to end once its caller ended", ran)
+	if request.TransferID != open.TransferID || !strings.HasPrefix(out.Text, "still open: stopped while move "+open.TransferID) || strings.Contains(out.Text, "no_right") {
+		t.Errorf("the move asked for %+v and ended with %d %q, want a request of move %s and a move stopped while it waited, with no denial\n%s", request, out.Code, out.Text, open.TransferID, progress.String())
+	}
+	writes := 0
+	for _, call := range records.made() {
+		if call.write {
+			writes++
+		}
+		if errors.Is(call.err, sessionmove.ErrDenied) {
+			t.Errorf("a call of the move to its records answered %v", call.err)
+		}
+	}
+	if writes != 1 {
+		t.Errorf("the move wrote its record %d times, want 1: a second copy can meet another grant after the first was stored", writes)
 	}
 }
 
