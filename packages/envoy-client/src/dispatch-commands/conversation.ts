@@ -455,8 +455,10 @@ type ReplyParent =
   | { readonly kind: "owned"; readonly owner: Owner; readonly document?: ResolvedArtifact }
   | { readonly kind: "direct"; readonly attempt: number };
 
+type Delivered = MessageDelivery | NonNullable<Comment["deliveries"]>[number];
+
 function newestAttemptThatReached(
-  deliveries: Comment["deliveries"],
+  deliveries: readonly Pick<Delivered, "attempt" | "session_id">[] | null | undefined,
   session: string | undefined
 ): number {
   const reached = (deliveries ?? []).filter((delivery) => delivery.session_id != null);
@@ -465,18 +467,31 @@ function newestAttemptThatReached(
   return Math.max(1, ...answerable.map((delivery) => delivery.attempt));
 }
 
+const isHiddenThread = (error: unknown): boolean =>
+  (dispatchAnswered(error, 403) && error.code === "THREAD_FORBIDDEN") ||
+  (dispatchAnswered(error, 400) && error.code === "SESSION_REQUIRED");
+
+async function messageAttempt(
+  { client, hostSession }: CommandContext,
+  id: string
+): Promise<number> {
+  try {
+    const { message, replies } = await client.getMessageThread(id, hostSession || undefined);
+    const named = [message, ...(replies ?? [])].find((post) => post.id === id);
+    return newestAttemptThatReached(named?.deliveries, hostSession);
+  } catch (error) {
+    if (isHiddenThread(error)) return 1;
+    throw refuseMissingPost(error, { kind: "message", id });
+  }
+}
+
 async function replyParent(context: CommandContext, id: string): Promise<ReplyParent> {
   const { client, hostSession } = context;
   let parent: Comment;
   try {
     parent = (await client.getComment(id, {}, undefined, hostSession || undefined)).comment;
   } catch (error) {
-    if (
-      (dispatchAnswered(error, 403) && error.code === "THREAD_FORBIDDEN") ||
-      (dispatchAnswered(error, 400) && error.code === "SESSION_REQUIRED")
-    ) {
-      return { kind: "direct", attempt: 1 };
-    }
+    if (isHiddenThread(error)) return { kind: "direct", attempt: 1 };
     throw refuseMissingPost(error, { kind: "comment", id });
   }
   const holder = await ownerOfComment(client, parent);
@@ -776,6 +791,7 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
   const inReplyTo = target?.id;
   const written = stringArg(args, "body");
   if (owner === null && inReplyTo !== undefined) {
+    const attempt = await messageAttempt(context, inReplyTo);
     let body = written;
     if (pictures.length > 0) {
       if (!hostSession) {
@@ -787,7 +803,7 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
     }
     const reply = await client.messageReply(
       inReplyTo,
-      { body, attempt: 1, actor },
+      { body, attempt, actor },
       { followUp: true }
     );
     if (reply.duplicate === true && sameButForLineEnds(reply.body, body)) {

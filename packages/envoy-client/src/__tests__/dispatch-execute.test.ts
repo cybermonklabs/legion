@@ -337,6 +337,9 @@ async function createIssueWithComponents(
   return { result, requests };
 }
 
+const unsentThread = (id: string): Response =>
+  response({ message: { id, deliveries: [] }, replies: [] });
+
 describe("executeDispatchTool", () => {
   test("prefills an omitted issue from LEGION_ISSUE using the cwd repository", async () => {
     const requests: Array<{ url: string; init: RequestInit }> = [];
@@ -1426,8 +1429,9 @@ describe("executeDispatchTool", () => {
       calls.push({
         method: init?.method ?? "GET",
         path: `${target.pathname}${target.search}`,
-        body: JSON.parse(init?.body as string),
+        body: init?.body === undefined ? undefined : JSON.parse(init.body as string),
       });
+      if (target.pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
       if (target.pathname === `/api/v1/messages/${parent}/reply`) {
         return response({
           id: "reply-1",
@@ -1461,6 +1465,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(calls).toMatchObject([
+      { method: "GET", path: `/api/v1/messages/${parent}?session=ses_reader` },
       {
         method: "POST",
         path: `/api/v1/messages/${parent}/reply?follow_up=true`,
@@ -1554,7 +1559,9 @@ describe("executeDispatchTool", () => {
   test("reports a follow-up threaded under the session's first reply", async () => {
     const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname !== `/api/v1/messages/${parent}/reply`) {
+      const { pathname } = new URL(String(url));
+      if (pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
+      if (pathname !== `/api/v1/messages/${parent}/reply`) {
         throw new Error("unexpected request");
       }
       return response({
@@ -1593,7 +1600,9 @@ describe("executeDispatchTool", () => {
   test("says nothing new was posted when Dispatch already has the exact text", async () => {
     const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname !== `/api/v1/messages/${parent}/reply`) {
+      const { pathname } = new URL(String(url));
+      if (pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
+      if (pathname !== `/api/v1/messages/${parent}/reply`) {
         throw new Error("unexpected request");
       }
       return response({
@@ -1794,7 +1803,7 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  for (const { answers, sessions, attempt } of [
+  const attemptsAnswered = [
     {
       answers: "the calling session's newest attempt",
       sessions: ["ses_reader", null, "ses_reader"],
@@ -1811,12 +1820,35 @@ describe("executeDispatchTool", () => {
       attempt: 2,
     },
     { answers: "attempt 1 where none reached a session", sessions: [null, null], attempt: 1 },
-  ]) {
+  ];
+  const attemptsTo = (sessions: readonly (string | null)[]) =>
+    sessions.map((session, index) => ({ attempt: index + 1, session_id: session }));
+
+  for (const { answers, sessions, attempt } of attemptsAnswered) {
+    test(`a bare --in-reply-to answers ${answers}`, async () => {
+      const dispatch = recordingDispatch((method) =>
+        method === "GET"
+          ? response({
+              message: { id: "message-1", deliveries: [] },
+              replies: [{ id: NAMED_COMMENT, deliveries: attemptsTo(sessions) }],
+            })
+          : response({ id: "reply-1", issue_key: null, body: "On it." }, 201)
+      );
+
+      await sessionCall(
+        "dispatch_message",
+        { in_reply_to: NAMED_COMMENT, body: "On it." },
+        dispatch.fetchImpl
+      );
+
+      expect(dispatch.calls.at(-1)).toMatchObject({
+        path: `/api/v1/messages/${NAMED_COMMENT}/reply?follow_up=true`,
+        body: { attempt },
+      });
+    });
+
     test(`a bare --reply-to to a direct post answers ${answers}`, async () => {
-      const deliveries = sessions.map((session, index) => ({
-        attempt: index + 1,
-        session_id: session,
-      }));
+      const deliveries = attemptsTo(sessions);
       const dispatch = recordingDispatch((method) =>
         method === "GET"
           ? response({ comment: commentAt(NAMED_COMMENT, {}, { deliveries }), replies: [] })
@@ -1832,9 +1864,27 @@ describe("executeDispatchTool", () => {
     });
   }
 
+  test("a bare --in-reply-to in a conversation this session may not read still asks Dispatch to take the reply", async () => {
+    const dispatch = recordingDispatch((method) =>
+      method === "GET"
+        ? response({ code: "THREAD_FORBIDDEN", error: "not in this direct conversation" }, 403)
+        : response({ id: "reply-1", issue_key: null, body: "On it." }, 201)
+    );
+
+    await sessionCall(
+      "dispatch_message",
+      { in_reply_to: NAMED_COMMENT, body: "On it." },
+      dispatch.fetchImpl
+    );
+
+    expect(dispatch.calls.at(-1)).toMatchObject({ method: "POST", body: { attempt: 1 } });
+  });
+
   test("a bare --in-reply-to reports the answer posted though Dispatch stores its line ends as \\n", async () => {
-    const dispatch = recordingDispatch(() =>
-      response({ id: "reply-1", issue_key: null, body: "Checked.\nAll fine." }, 201)
+    const dispatch = recordingDispatch((method) =>
+      method === "GET"
+        ? unsentThread(NAMED_COMMENT)
+        : response({ id: "reply-1", issue_key: null, body: "Checked.\nAll fine." }, 201)
     );
 
     const result = await sessionCall(
@@ -2590,7 +2640,9 @@ describe("executeDispatchTool", () => {
   test("says nothing was posted when the delivery was already answered", async () => {
     const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      if (new URL(String(url)).pathname !== `/api/v1/messages/${parent}/reply`) {
+      const { pathname } = new URL(String(url));
+      if (pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
+      if (pathname !== `/api/v1/messages/${parent}/reply`) {
         throw new Error("unexpected request");
       }
       return response({ id: "reply-0", issue_key: null, body: "The host already answered." });
