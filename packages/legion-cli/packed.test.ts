@@ -10,18 +10,25 @@ const version = "1.2.3";
 const runfile = process.env.BUN_RUNNER_RUNFILE_ONLY_LEGION_CLI_RELEASE;
 const binDirectory = runfile ? dirname(resolve(process.env.TEST_SRCDIR!, runfile)) : "";
 const claudeChecker = ".github/scripts/release-claude-envoy-check-packed.sh";
+const pluginRoot = "${CLAUDE_PLUGIN_ROOT}/";
 
+// The files the installed Claude Code plugin runs from, read from the plugin's own definition and not from
+// the checker: each role's generated plugin for each skill source of its row in
+// packages/pi-shared/src/role-skills.json (claude-envoy's scripts/build.ts builds one at
+// legion/roles/<row>/<source> for each), each file under the plugin root that .mcp.json starts, and the
+// Codex role server the daemon runs (CodexRoleEntry in packages/daemon/internal/runtime/codex.go).
 function claudeMembers(): string[] {
-  const text = readFileSync(join(source, claudeChecker), "utf8");
-  const list = /\nfor member in ([^;]*); do\n/.exec(text)?.[1];
-  expect(list).toBeDefined();
-  const expanded = Bun.spawnSync(["bash", "-c", `printf '%s\\n' ${list}`]);
-  expect(expanded.exitCode).toBe(0);
-  return expanded.stdout
-    .toString()
-    .split("\n")
-    .filter((member) => member !== "")
-    .map((member) => member.replace(/^package\//, ""));
+  const rows = JSON.parse(readFileSync(join(source, "packages/pi-shared/src/role-skills.json"), "utf8")) as Record<string, object>;
+  const roles = Object.entries(rows)
+    .filter(([row]) => row !== "//")
+    .flatMap(([row, sources]) => Object.keys(sources).map((name) => `legion/roles/${row}/${name}/.claude-plugin/plugin.json`));
+  const mcp = JSON.parse(readFileSync(join(source, "packages/claude-envoy/.mcp.json"), "utf8")) as {
+    mcpServers: Record<string, { args: string[] }>;
+  };
+  const servers = Object.values(mcp.mcpServers).flatMap(({ args }) =>
+    args.filter((arg) => arg.startsWith(pluginRoot)).map((arg) => arg.slice(pluginRoot.length))
+  );
+  return [...servers, "legion/codex-role-server.js", ...roles];
 }
 
 const members = claudeMembers();
@@ -34,8 +41,7 @@ const cases = [
   { host: "claude", situation: "only the other plugin named", named: ["codex-envoy"], omitted: "", status: 0, message: "" },
   { host: "codex", situation: "only the other plugin named", named: ["claude-envoy"], omitted: "", status: 0, message: "" },
   { host: "codex", situation: "a missing dispatch", named: [], omitted: "", status: 1, message: "bin/dispatch" },
-  { host: "claude", situation: "a missing bundle", named: [], omitted: "dist/envoy-channel.js", status: 1, message: "dist/envoy-channel.js" },
-  { host: "claude", situation: "a missing role plugin", named: [], omitted: roleMember, status: 1, message: roleMember },
+  ...members.map((member) => ({ host: "claude", situation: `no ${member}`, named: [], omitted: member, status: 1, message: member })),
 ];
 
 async function put(path: string, text: string, mode?: number) {
@@ -43,7 +49,7 @@ async function put(path: string, text: string, mode?: number) {
   await writeFile(path, text, { mode });
 }
 
-test("the Claude Code check names role plugins among its members", () => {
+test("the Claude Code plugin's members hold its channel server and its role plugins", () => {
   expect(members).toContain("dist/envoy-channel.js");
   expect(roleMember).toMatch(/^legion\/roles\/[^/]+\/[^/]+\/\.claude-plugin\/plugin\.json$/);
 });
