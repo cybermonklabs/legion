@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -533,6 +534,78 @@ func TestADefiniteAskThatEndsUnansweredAfterItsReplySubscriptionWasRefusedGivesT
 	})
 	if !errors.Is(got.err, nats.ErrPermissionViolation) || errors.Is(got.err, ErrNoDefiniteAnswer) || !strings.Contains(got.err.Error(), `Subscription to "_INBOX.`) {
 		t.Fatalf("the ask ended unanswered after the refusal of its reply subscription answered %v, %v, want that refusal", got.reply, got.err)
+	}
+}
+
+type pipeDialer struct {
+	mu   sync.Mutex
+	ends []net.Conn
+}
+
+func (d *pipeDialer) Dial(string, string) (net.Conn, error) {
+	client, server := net.Pipe()
+	d.mu.Lock()
+	d.ends = append(d.ends, client, server)
+	d.mu.Unlock()
+	go answerOnceAndStopReading(server)
+	return client, nil
+}
+
+func (d *pipeDialer) close() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, end := range d.ends {
+		_ = end.Close()
+	}
+}
+
+func answerOnceAndStopReading(conn net.Conn) {
+	if _, err := conn.Write([]byte(`INFO {"server_id":"pipe","version":"2.15.4","proto":1,"max_payload":1048576,"headers":true}` + "\r\n")); err != nil {
+		return
+	}
+	lines := bufio.NewReader(conn)
+	sids := map[string]string{}
+	reply := ""
+	for {
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			return
+		}
+		switch fields := strings.Fields(line); {
+		case len(fields) == 3 && fields[0] == "SUB":
+			sids[fields[1]] = fields[2]
+		case len(fields) == 4 && fields[0] == "PUB":
+			reply = fields[2]
+			if _, err := lines.ReadString('\n'); err != nil {
+				return
+			}
+		case len(fields) == 1 && fields[0] == "PING":
+			answer := "PONG\r\n"
+			if reply != "" {
+				answer += fmt.Sprintf("MSG %s %s 8\r\nanswered\r\n", reply, sids[reply])
+			}
+			if _, err := conn.Write([]byte(answer)); err != nil || reply != "" {
+				return
+			}
+		}
+	}
+}
+
+// TestADefiniteAskWhoseConnectionStopsReadingAfterItsReplyGivesThatReply dials, through a plain dial with
+// a write buffer of one byte over a pipe, a server that answers the ask's PING, sends its reply and then
+// stops reading, so that each later write of the connection blocks. DefiniteOn must give that reply. It
+// catches an ask that unsubscribes its reply subject before it returns, whose UNSUB then blocks, so that
+// DefiniteOn answers nothing at its deadline though the reply came in.
+func TestADefiniteAskWhoseConnectionStopsReadingAfterItsReplyGivesThatReply(t *testing.T) {
+	t.Parallel()
+	pipes := &pipeDialer{}
+	t.Cleanup(pipes.close)
+	dial := func(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
+		return nats.Connect("nats://127.0.0.1:4222", nats.SetCustomDialer(pipes), nats.WriteBufferSize(1), settings)
+	}
+	got := definiteWithin(t, connectBudget, dial, askFor("definite.pipe"))
+	if got.err != nil || got.reply == nil || string(got.reply.Data) != "answered" {
+		t.Fatalf("the ask whose connection stopped reading after its reply answered %v, %v, want that reply", got.reply, got.err)
 	}
 }
 

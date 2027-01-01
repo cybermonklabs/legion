@@ -959,7 +959,7 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = replies.Unsubscribe() }()
+	defer func() { go func() { _ = replies.Unsubscribe() }() }()
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 	}
