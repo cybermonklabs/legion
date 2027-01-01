@@ -223,30 +223,41 @@ func TestTheRenameKeepsEachAgreementWithAnAnswer(t *testing.T) {
 
 func TestTheMigrationRefusesAStartedFill(t *testing.T) {
 	t.Parallel()
+	steps := []string{"artifact_versions", "artifacts", "asks", "answer_agreements", "decision_keeps"}
+	ended := func(but ...string) string {
+		var rows []string
+		for _, step := range steps {
+			if !slices.Contains(but, step) {
+				rows = append(rows, "('"+step+"', '2026-12-01', '2026-12-02', 5)")
+			}
+		}
+		return strings.Join(rows, ", ")
+	}
 	const fills = `select coalesce(string_agg(concat_ws(' ', table_name, next_block, stale, filled, started_at, done_at, unsourced), '; ' order by table_name), '') from key_fills`
-	for _, test := range []struct {
-		name, rows string
-		refused    bool
-		marks      string
-	}{
-		{"no fill is recorded", "", false, "answer_agreements false true"},
-		{"every step is named and none has started", "('artifacts', null, null, 0), ('answer_agreements', null, null, 0)", false, "agreements false false, answer_agreements false true"},
-		{"every step is done", "('artifacts', '2026-12-01', '2026-12-02', 0), ('answer_agreements', '2026-12-03', '2026-12-04', 5)", false, "agreements true true, answer_agreements true true"},
-		{"a step of another table is open", "('asks', '2026-12-01', null, 0), ('answer_agreements', '2026-12-01', '2026-12-02', 5)", true, ""},
-		{"a step of another table has not started", "('asks', null, null, 0), ('answer_agreements', '2026-12-01', '2026-12-02', 5)", true, ""},
-		{"its own step is open", "('answer_agreements', '2026-12-01', null, 0)", true, ""},
-	} {
+	type fillCase struct{ name, rows, open, marks string }
+	cases := []fillCase{
+		{"no fill is recorded", "", "", "answer_agreements false true"},
+		{"every step is named and none has started", "('artifacts', null, null, 0), ('answer_agreements', null, null, 0)", "", "agreements false false, answer_agreements false true"},
+		{"only direct_posts is open", ended() + ", ('direct_posts', null, null, 0)", "", "agreements true true, answer_agreements true true"},
+		{"comments begins again", ended() + ", ('comments', '2026-12-01', null, 0)", "", "agreements true true, answer_agreements true true"},
+		{"asks has not started and artifacts has no row", ended("artifacts", "asks") + ", ('asks', null, null, 0)", "artifacts, asks", ""},
+	}
+	for _, step := range steps {
+		cases = append(cases, fillCase{"only " + step + " is open", ended(step) + ", ('" + step + "', '2026-12-01', null, 0)", step, ""})
+	}
+	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			database := openMigratedTestStore(t, agreementsVersion-1)
 			if test.rows != "" {
-				contentExec(t, database, `insert into key_fills (table_name, started_at, done_at, next_block) values `+test.rows)
+				contentExec(t, database, `insert into key_fills (table_name, started_at, done_at, next_block) values `+test.rows+`
+					on conflict (table_name) do update set started_at = excluded.started_at, done_at = excluded.done_at, next_block = excluded.next_block`)
 			}
 			before := readText(t, database, fills)
 			migrations := shippedMigrations(t)
 			at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == agreementsVersion })
 			err := database.applyMigration(t.Context(), migrations, migrations[at])
-			if !test.refused {
+			if test.open == "" {
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -257,8 +268,8 @@ func TestTheMigrationRefusesAStartedFill(t *testing.T) {
 						and (held.started_at, held.done_at, held.next_block) is distinct from (old.started_at, old.done_at, old.next_block)`, "0")
 				return
 			}
-			if !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), "run migrate again") {
-				t.Fatalf("the migration answers %v, want its refusal with what to do", err)
+			if !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), "have not ended: "+test.open+". ") || !strings.Contains(err.Error(), "run migrate again") {
+				t.Fatalf("the migration answers %v, want its refusal with the open steps %s and what to do", err, test.open)
 			}
 			contentWant(t, database, `select relkind::text || ' ' || coalesce(to_regclass('agreements')::text, 'no agreements') from pg_class where oid = 'answer_agreements'::regclass`, "r no agreements")
 			if after := readText(t, database, fills); after != before {

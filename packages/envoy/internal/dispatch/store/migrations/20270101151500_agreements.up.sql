@@ -12,18 +12,24 @@
 -- agreed is its owner. The last statement gives the stored rows their keys, because a key fill that has ended visits them no
 -- more. A row whose question has no key yet stays without keys, and the key fill gives them.
 --
--- The key fill walks tables by their names. A running one would find a view where its table was, so this refuses one that
--- has started and has not ended. A fill starts and ends a step in two transactions. A row with one time for both is no start:
--- the migration that made its table stored it, because a new table has no row to fill. agreements takes the marks of
--- answer_agreements in key_fills, and the old row stays as done.
+-- The key fill walks tables by their names. A running one would find a view where its table was, so this refuses while a fill
+-- has begun and one of five steps has not ended: those of answer_agreements and decision_keeps, and those of the tables that
+-- pass keys on to them, artifact_versions to artifacts, artifacts to asks and decision_keeps, and asks to answer_agreements.
+-- No other step writes into the two, so each of those may be open. A fill starts and ends a step in two transactions. A row
+-- with one time for both is no start: the migration that made its table stored it, because a new table has no row to fill.
+-- agreements takes the marks of answer_agreements in key_fills, and the old row stays as done.
 --
 -- It locks one table, for changes of the catalog and for the few rows that it holds, and waits for that lock 1.5 s at most.
 set local lock_timeout = '1500ms';
 
-do $$ begin
-  if exists (select from key_fills where started_at is not null and done_at is distinct from started_at)
-    and exists (select from key_fills where done_at is null) then
-    raise 'a key fill has started and has not ended every step, and agreements takes the place of a table that it walks. Let the servers of the release before end the key fill, and then run migrate again';
+do $$ declare steps_open text; begin
+  if exists (select from key_fills where started_at is not null and done_at is distinct from started_at) then
+    select string_agg(step, ', ' order by step) into steps_open
+    from unnest(array['artifact_versions', 'artifacts', 'asks', 'answer_agreements', 'decision_keeps']) step
+    where not exists (select from key_fills where table_name = step and done_at is not null);
+    if steps_open is not null then
+      raise 'a key fill has begun, and these of its steps have not ended: %. They write into the tables that agreements takes the place of. Let the servers of the release before end them, and then run migrate again', steps_open;
+    end if;
   end if;
 end $$;
 

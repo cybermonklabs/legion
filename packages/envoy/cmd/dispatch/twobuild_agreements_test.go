@@ -829,6 +829,13 @@ func TestAnEndedKeyFillOfThePreviousReleaseStaysEnded(t *testing.T) {
 		return "open: " + open, open == ""
 	})
 	b.migrateLane(t, b.executable)
+	requireAgreementStepsEnded := func(when string) {
+		t.Helper()
+		if open := migrateRead[string](t, b.database, openSteps+` and table_name in ('artifact_versions', 'artifacts', 'asks', 'answer_agreements', 'agreements', 'decision_keeps')`); open != "" {
+			t.Errorf("%s, steps of the key fill that write agreements are open: %s", when, open)
+		}
+	}
+	requireAgreementStepsEnded("after the migration")
 	requireAgreementRows(t, b.database, "after the migration behind an ended key fill", log)
 	if owner := migrateRead[string](t, b.database, `select coalesce(owner, 'nobody') from agreements`); owner != "person:ada" {
 		t.Errorf("the agreement with an answer without a project belongs to %s, want person:ada", owner)
@@ -837,9 +844,7 @@ func TestAnEndedKeyFillOfThePreviousReleaseStaysEnded(t *testing.T) {
 	stop(t, older)
 	older = b.startPrevious(t, quick)
 	older.awaitLoggedLine(t, logLine("dispatch duty: leased pass ran", "lease", "key-fill"))
-	if open := migrateRead[string](t, b.database, openSteps); open != "" {
-		t.Errorf("after a pass of the %s on the new schema, steps of the key fill are open again: %s", b.previousName(), open)
-	}
+	requireAgreementStepsEnded("after a pass of the " + b.previousName() + " on the new schema")
 	if stopped := migrateRead[string](t, b.database, `select coalesce(stopped_because, '') from key_fill_control`); stopped != "" {
 		t.Errorf("the key fill of the %s stopped itself on the new schema: %s", b.previousName(), stopped)
 	}
