@@ -266,7 +266,9 @@ func TestMergeBotTellsTheStagedIssueWhenALandingHeadMoves(t *testing.T) {
 				want = 1
 			}
 			sent := slices.DeleteFunc(pulls.comments(), func(c string) bool { return !strings.HasPrefix(c, fmt.Sprintf("%s#%d: ", stagingRepo, tc.number)) })
-			if len(sent) != want || want == 1 && (!strings.Contains(sent[0], "\nReason: it was not ready when the merge bot read it again.\n") || !strings.Contains(sent[0], tc.fact)) {
+			// The comment lists each part of the reason that a comma ends on a line of its own.
+			listed := strings.ReplaceAll(tc.fact, ", ", "\n")
+			if len(sent) != want || want == 1 && (!strings.Contains(sent[0], "\nReason: it was not ready when the merge bot read it again.\n") || !strings.Contains(sent[0], listed)) {
 				t.Fatalf("comments on #%d = %q; want %d, with the reason it left", tc.number, sent, want)
 			}
 		})
