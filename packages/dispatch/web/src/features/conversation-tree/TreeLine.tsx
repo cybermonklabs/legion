@@ -2,6 +2,7 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button } from "@legion/design/ui";
 import { type KeyboardEvent, memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { bgTransparent, lineBoxFlush } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
@@ -206,6 +207,7 @@ function TreeLineView({
             ref={negative}
             onChange={(event) => hands.typeNegative(line.key, event.target.value)}
             onKeyDown={(event) => {
+              if (inputMethodKey(event)) return;
               const box = event.currentTarget;
               const firstLine = !box.value.slice(0, box.selectionStart).includes("\n");
               if (event.key === "ArrowUp" && firstLine) {
