@@ -91,13 +91,15 @@ export async function openReference(
   const send = (
     host: Host,
     op: "subscribe" | "unsubscribe",
-    topics: readonly string[],
+    due: () => readonly string[],
     departing?: Departing,
     failing = false
   ): Promise<boolean> => {
     const leave = async (): Promise<boolean> => {
       if (departing !== undefined) departing.calls = model.log().length;
       if (failing) return false;
+      const topics = due();
+      if (topics.length === 0) return true;
       try {
         const response = await scheduler.fetchFor(host.process)(`${BASE_URL}/v1/interests/${op}`, {
           method: "POST",
@@ -124,7 +126,7 @@ export async function openReference(
       follows.set(topic, host.process.now());
       debt.delete(topic);
     }
-    return (await send(host, "subscribe", topics, departing)) ? "followed" : "failed";
+    return (await send(host, "subscribe", () => topics, departing)) ? "followed" : "failed";
   };
 
   const complete = async (
@@ -133,7 +135,8 @@ export async function openReference(
     departing?: Departing,
     failing?: boolean
   ): Promise<ActOutcome> => {
-    if (!(await send(host, "unsubscribe", [...owed.keys()], departing, failing))) return "owed";
+    const due = () => [...owed.keys()].filter((topic) => debt.get(topic) === owed.get(topic));
+    if (!(await send(host, "unsubscribe", due, departing, failing))) return "owed";
     for (const [topic, operation] of owed) {
       if (fault === "debt-cleared" || debt.get(topic) === operation) debt.delete(topic);
     }
@@ -177,7 +180,7 @@ export async function openReference(
   };
 
   const register = async (host: Host): Promise<void> => {
-    if (host.followed.size > 0) await send(host, "subscribe", [...host.followed.keys()]);
+    if (host.followed.size > 0) await send(host, "subscribe", () => [...host.followed.keys()]);
     if (debt.size > 0) await complete(host, new Map(debt));
   };
 

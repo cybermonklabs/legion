@@ -31,6 +31,7 @@ import {
   type PiHost,
   savedIn,
   savedListsIn,
+  takenRemovalsIn,
   useSimProcesses,
   takeEveryFrame,
 } from "../test/process-scope";
@@ -213,6 +214,7 @@ function openRun(run: number): ExploreRun {
       process: name,
       session: host.session(),
       saves: savedListsIn(entries).length,
+      taken: takenRemovalsIn(entries),
       topics,
       named: [topic],
       at: now(),
@@ -264,19 +266,20 @@ function openRun(run: number): ExploreRun {
     const storedAt = now() - (stale ? STALE_BY_MS : 0);
     relayed += 1;
     const seq = relayed;
+    const eventId = `dispatch-${run}-${seq}`;
     schedule.push({
       kind: "removal",
       process: name,
       session: sessionID,
       saves: savedListsIn(entries).length,
       topics: removable(schedule, expandSubscriptionTopics([ISSUE]), storedAt, sessionID),
-      message: { topics: expandSubscriptionTopics([ISSUE]), storedAt },
+      message: { eventId, topics: expandSubscriptionTopics([ISSUE]), storedAt },
       named: [ISSUE],
       at: now(),
       calls: model.log().length,
     });
     await inject(host, "dispatch-removal", async () =>
-      dispatchRemoval(host, `dispatch-${run}-${seq}`, seq, storedAt, [ISSUE])
+      dispatchRemoval(host, eventId, seq, storedAt, [ISSUE])
     );
     await takeAnyFrame(host);
   };
@@ -471,6 +474,9 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     ["p1:follow:base", "p1:unfollow:issue"],
     ["p1:follow:base", "p1:unfollow:twin"],
     ["p1:follow:base", "p1:dispatch-removal"],
+    ["p1:dispatch-removal", "p1:follow:issue"],
+    ["p1:mail", "p1:dispatch-removal", "p1:follow:issue"],
+    ["p1:mail", "p1:dispatch-removal:between-follows"],
     ["p1:follow:base", "p1:unfollow:base", "p1:unfollow:issue"],
   ])(
     "a removal beside or between follows is judged by what was asked for last: %s %s %s",
@@ -535,6 +541,11 @@ describe("the explorer over Pi hosts in simulated processes", () => {
       registration: answered({ details: { added: [], registration_error: "no answer" } }),
       refused: answered({ details: { added: [], refused: [TEAM] } }),
     }).toEqual({ bare: "left-out", error: "failed", registration: "failed", refused: "failed" });
+  });
+
+  test("a follow made while an older removal still waits may be ended by the next process, which takes the message", async () => {
+    const steps = ["p1:reconnect", "p1:dispatch-removal", "p1:follow:issue", "kill:p1", "start"];
+    expect(await playSteps(await opening(1), steps)).toEqual([]);
   });
 
   test("a topic followed again in a second process stays followed after a third one starts and both have ended", async () => {

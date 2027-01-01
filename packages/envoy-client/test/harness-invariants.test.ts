@@ -79,6 +79,7 @@ function act(
     readonly saves?: number;
     readonly named?: readonly string[];
     readonly entriesAtEnd?: number;
+    readonly taken?: readonly string[];
   } = {}
 ): ScheduleEntry {
   return {
@@ -88,6 +89,7 @@ function act(
     ...(options.saves === undefined ? {} : { saves: options.saves }),
     ...(options.named === undefined ? {} : { named: options.named }),
     ...(options.entriesAtEnd === undefined ? {} : { entriesAtEnd: options.entriesAtEnd }),
+    ...(options.taken === undefined ? {} : { taken: options.taken }),
     topics,
     at: options.at ?? 0,
     calls,
@@ -385,7 +387,7 @@ describe("a follow made while the message of an older removal still waits", () =
           process: "p1",
           session: parts.session ?? SESSION,
           topics: [],
-          message: { topics: parts.names ?? [T], storedAt: STORED_AT },
+          message: { eventId: "removal-1", topics: parts.names ?? [T], storedAt: STORED_AT },
           at: STORED_AT,
           calls: 1,
         },
@@ -404,6 +406,69 @@ describe("a follow made while the message of an older removal still waits", () =
     expect({ live: played(), restarted: played({ restarted: true }) }).toEqual({
       live: [],
       restarted: [],
+    });
+  });
+
+  test("is a violation where the host had taken the message before the follow, though it sent the removal's call again after it", () => {
+    const ended = (taken: readonly string[]) =>
+      found({
+        schedule: [
+          start("p1"),
+          act("follow", "p1", 0, [T]),
+          {
+            kind: "removal",
+            process: "p1",
+            session: SESSION,
+            topics: [T],
+            message: { eventId: "removal-1", topics: [T], storedAt: STORED_AT },
+            at: STORED_AT,
+            calls: 1,
+          },
+          act("follow", "p1", 2, [T], { at: STORED_AT, taken }),
+        ],
+        log: [
+          call(0, "p1", "subscribe", [T]),
+          call(1, "p1", "unsubscribe", [T]),
+          call(2, "p1", "subscribe", [T]),
+          call(3, "p1", "unsubscribe", [T]),
+        ],
+        row: { topics: [AGENT] },
+      });
+    expect({ taken: ended(["removal-1"]), other: ended(["removal-0"]) }).toEqual({
+      taken: LOST,
+      other: [],
+    });
+  });
+
+  test("may be ended where only the next process took the message and sent the call, also as that process shows it", () => {
+    const restarted = (taken: readonly string[]) =>
+      found({
+        schedule: [
+          start("p1"),
+          {
+            kind: "removal",
+            process: "p1",
+            session: SESSION,
+            topics: [],
+            message: { eventId: "removal-1", topics: [T], storedAt: STORED_AT },
+            at: STORED_AT,
+            calls: 0,
+          },
+          act("follow", "p1", 0, [T], { at: STORED_AT, taken }),
+          crash("p1", { topics: [T] }),
+          start("p2", "done", { topics: [T] }),
+        ],
+        log: [
+          call(0, "p1", "subscribe", [T]),
+          call(1, "p2", "subscribe", [T]),
+          call(2, "p2", "unsubscribe", [T]),
+        ],
+        row: { topics: [AGENT] },
+        hosts: [{ process: "p2", followed: [AGENT] }],
+      });
+    expect({ waiting: restarted([]), taken: restarted(["removal-1"]) }).toEqual({
+      waiting: [],
+      taken: [["restart-follows-user", T], ...LOST],
     });
   });
 
@@ -1157,6 +1222,52 @@ describe("one step beside the act of another session", () => {
       })
     ).toEqual([["followed-survives", T]]);
   });
+});
+
+describe("one step beside a follow within 2 s of a Dispatch removal", () => {
+  const LOST = [["followed-survives", T]];
+  const removal = (process: string): ScheduleEntry => ({
+    kind: "removal",
+    process,
+    topics: [T],
+    message: { eventId: "removal-1", topics: [T], storedAt: 0 },
+    at: 0,
+    calls: 1,
+  });
+  const lost = (schedule: readonly ScheduleEntry[], log: readonly Arrival[]) =>
+    found({ schedule, log, row: { topics: [AGENT] } });
+  const followed = act("follow", "p1", 0, [T]);
+
+  test("the removal that is carried out only after the follow may end it", () => {
+    expect(
+      lost(
+        [start("p1"), followed, removal("p1"), act("follow", "p1", 1, [T], { taken: [] })],
+        [
+          call(0, "p1", "subscribe", [T]),
+          call(1, "p1", "subscribe", [T]),
+          call(2, "p1", "unsubscribe", [T]),
+        ]
+      )
+    ).toEqual([]);
+  });
+
+  test.each(["p1", "p2"])(
+    "a second unsubscribe of %s, which had carried the removal out before the follow, is reported",
+    (remover) => {
+      const again = act("follow", "p1", 2, [T], { taken: ["removal-1"] });
+      expect(
+        lost(
+          [start("p1"), start("p2"), followed, removal(remover), again],
+          [
+            call(0, "p1", "subscribe", [T]),
+            call(1, remover, "unsubscribe", [T]),
+            call(2, "p1", "subscribe", [T]),
+            call(3, remover, "unsubscribe", [T]),
+          ]
+        )
+      ).toEqual(LOST);
+    }
+  );
 });
 
 describe("the explorer", () => {

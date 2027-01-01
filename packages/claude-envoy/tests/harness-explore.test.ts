@@ -10,6 +10,7 @@ import {
   removable,
   type ScheduleEntry,
   savedLists,
+  takenRemovals,
   topicIdentity,
   unsettled,
 } from "@legion/envoy-client/test/harness-invariants"
@@ -205,6 +206,7 @@ function openRun(run: number): ExploreRun {
       process: name,
       session: host.claude.session(),
       saves: savedLists(records(sessionID)).length,
+      taken: takenRemovals(records(sessionID)),
       topics,
       named: [topic],
       at: process.now(),
@@ -247,19 +249,20 @@ function openRun(run: number): ExploreRun {
     const storedAt = process.now() - (stale ? STALE_BY_MS : 0)
     relayed += 1
     const seq = relayed
+    const eventId = `removal-${run}-${seq}`
     schedule.push({
       kind: "removal",
       process: process.name,
       session: sessionID,
       saves: savedLists(records(sessionID)).length,
       topics: removable(schedule, expandSubscriptionTopics([ISSUE]), storedAt, sessionID),
-      message: { topics: expandSubscriptionTopics([ISSUE]), storedAt },
+      message: { eventId, topics: expandSubscriptionTopics([ISSUE]), storedAt },
       named: [ISSUE],
       at: process.now(),
       calls: model.log().length,
     })
     await inject(host, "dispatch-removal", async () =>
-      dispatchRemoval(host.claude, sessionID, `removal-${run}-${seq}`, storedAt, [ISSUE], seq),
+      dispatchRemoval(host.claude, sessionID, eventId, storedAt, [ISSUE], seq),
     )
     await takeFrame(host)
   }
@@ -481,6 +484,11 @@ describe("the explorer over Claude sessions in simulated processes", () => {
     },
   )
 
+  test("a follow made while an older removal still waits may be ended by the next process, which takes the message", async () => {
+    const steps = ["p1:reconnect", "p1:dispatch-removal", "p1:follow:issue", "kill:p1", "start"]
+    expect(await playSteps(await opening(1), steps)).toEqual([])
+  })
+
   test("a topic followed again in a second process stays followed after a third one starts and both have ended", async () => {
     expect(await playSteps(await opening(1), FOLLOWED_AGAIN_ELSEWHERE)).toEqual([])
   })
@@ -522,6 +530,9 @@ describe("the explorer over Claude sessions in simulated processes", () => {
     ["p1:follow:base", "p1:unfollow:issue"],
     ["p1:follow:base", "p1:unfollow:twin"],
     ["p1:follow:base", "p1:dispatch-removal"],
+    ["p1:dispatch-removal", "p1:follow:issue"],
+    ["p1:mail", "p1:dispatch-removal", "p1:follow:issue"],
+    ["p1:mail", "p1:dispatch-removal:between-follows"],
     ["p1:follow:base", "p1:unfollow:base", "p1:unfollow:issue"],
   ])(
     "a removal beside or between follows is judged by what was asked for last: %s %s %s",
