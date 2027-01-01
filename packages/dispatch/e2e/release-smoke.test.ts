@@ -655,10 +655,11 @@ describe.concurrent("release-smoke.sh", () => {
         stdout: "",
         stderr: expect.stringContaining(refusal),
       });
-      for (const bus of [
+      const buses: Record<string, string>[] = [
         { DISPATCH_E2E_BROKER_BIN_DIR: bin },
         { DISPATCH_E2E_NATS_URLS: "nats://127.0.0.1:4222" },
-      ]) {
+      ];
+      for (const bus of buses) {
         const given = await smoke(args, { shell: { ...bus, PATH: withoutGo } });
         expect(given.stderr).not.toContain(refusal);
       }
