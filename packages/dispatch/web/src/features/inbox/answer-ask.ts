@@ -29,9 +29,23 @@ export function firstAnswerOrNoWords(body: unknown): boolean {
   return expected_answer_at === undefined || typeof text !== "string" || text.trim() === "";
 }
 
-export function answersThisQuestion(body: unknown, { edited_at }: Pick<Ask, "edited_at">): boolean {
+function sentVersion(body: unknown): string | null | undefined {
   const { expected_edited_at } = (body ?? {}) as { readonly expected_edited_at?: unknown };
-  return expected_edited_at === edited_at;
+  return typeof expected_edited_at === "string" || expected_edited_at === null
+    ? expected_edited_at
+    : undefined;
+}
+
+export function versionItNamed(
+  body: unknown,
+  { edited_at }: Pick<Ask, "edited_at">
+): string | null {
+  const sent = sentVersion(body);
+  return sent === undefined ? edited_at : sent;
+}
+
+export function answersThisQuestion(body: unknown, { edited_at }: Pick<Ask, "edited_at">): boolean {
+  return sentVersion(body) === edited_at;
 }
 
 export function keptAnswerPick(body: unknown): AnswerPick | undefined {

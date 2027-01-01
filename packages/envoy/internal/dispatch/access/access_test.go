@@ -265,6 +265,8 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"UnfoundSessionClause":       UnfoundSessionClause("s.id", "$1"),
 		"PartyClause":                PartyClause("n.parties", "$1"),
 		"DeliveryClause":             DeliveryClause("d.target", "d.session_id", "$1"),
+		"HiddenProjectsCTE":          HiddenProjectsCTE,
+		"ProtectedProjectsSQL":       ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys"),
 	} {
 		if !strings.HasPrefix(fragment, Marker+name+" */") {
 			t.Errorf("%s = %q, want it to start with %q", name, fragment[:min(len(fragment), 60)], Marker+name+" */")

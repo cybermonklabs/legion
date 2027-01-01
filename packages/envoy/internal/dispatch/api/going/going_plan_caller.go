@@ -272,7 +272,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	if !goingplan.SameSinceShown(row, before, *plan, landings) {
-		return none, a.refreshGoingRow(ctx, request, *plan, row.Number, before)
+		return none, a.refreshGoingRow(ctx, request, backend.viewer, *plan, row.Number, before)
 	}
 	if err := backend.Authorize(ctx, resolved.Change(), plan.Rows[:row.Number]); err != nil {
 		return unless(err, "the run's person can no longer make this change")
@@ -367,7 +367,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		var refused goingplan.Refusal
 		switch {
 		case err == nil && (!documentConflict || !goingplan.SameBefore(row.Observation, fresh)):
-			return none, a.refreshGoingRow(ctx, request, *plan, row.Number, fresh)
+			return none, a.refreshGoingRow(ctx, request, reader.viewer, *plan, row.Number, fresh)
 		case err != nil && (!documentConflict || !errors.As(err, &refused)):
 			return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 		}
@@ -454,7 +454,7 @@ func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallR
 	return tx.Commit(ctx)
 }
 
-func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallRequest, plan goingplan.Plan, index int, before goingplan.Observation) *apirefusal.AgentRefusal {
+func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallRequest, seen model.Viewer, plan goingplan.Plan, index int, before goingplan.Observation) *apirefusal.AgentRefusal {
 	tx, err := a.S.Begin(ctx)
 	if err != nil {
 		return Of(a.S).GoingWorkerError(agentwire.CallCall, req.Run, err)
@@ -475,10 +475,18 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 	if err == nil {
 		err = goingrun.PlanFrame(ctx, tx, req.Run, plan.Number, plan.State)
 	}
+	var row []byte
 	if err == nil {
-		if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
+		row, err = json.Marshal(plan.Rows[index])
+	}
+	if err == nil {
+		caller, refusal := a.authorizeCallOn(ctx, tx, req, true)
+		if refusal != nil {
 			return refusal
 		}
+		err = goingrun.NoteSources(ctx, tx, req.Run, req.LeaseToken, caller.Actor, seen, sourcesShownIn(row))
+	}
+	if err == nil {
 		err = goingrun.ResumePlan(ctx, tx, req.Run, "waiting")
 	}
 	if err == nil {
