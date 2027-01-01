@@ -114,6 +114,14 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 			claimed.Plan = agentwire.PlanWaiting
 		}
 		claimed.RowsWait = goingRowsWait(plan)
+	} else {
+		carry, err := goingCarryOf(ctx, pool, run.Continues, run.Words, run.Login)
+		if err != nil {
+			return nil, err
+		}
+		if carry != nil {
+			claimed.Carry = &carry.proposal
+		}
 	}
 	if claimed.Replied, err = goingRunReplied(ctx, pool, run.ID, false); err != nil {
 		return nil, err

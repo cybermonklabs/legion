@@ -113,6 +113,9 @@ export function notMadeSentence(rows: readonly PlanRow[], plan: ChangePlan): str
   const failed = rows.filter((row) => row.state === "failed");
   if (failed.length === 0) return undefined;
   const named = failed.map((row) => partsText(rowView(row, plan, {}).sentence));
-  if (failed.length === 1) return `Not made: ${named[0]}. Ask for it again to try it.`;
-  return `Not made, ${failed.length} changes: ${named.join("; ")}. Ask for them again to try them.`;
+  const again = failed.every((row) => row.retry === true);
+  if (failed.length === 1) {
+    return `Not made: ${named[0]}.${again ? " Ask for it again to try it." : ""}`;
+  }
+  return `Not made, ${failed.length} changes: ${named.join("; ")}.${again ? " Ask for them again to try them." : ""}`;
 }

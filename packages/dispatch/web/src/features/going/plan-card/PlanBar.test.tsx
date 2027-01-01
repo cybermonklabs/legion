@@ -413,7 +413,12 @@ test("the done card names the change that was not made", async () => {
     await flush();
     const landed = approved.map((row, at) =>
       at === 2
-        ? { ...row, reason: "The issue is closed", state: "failed" as const }
+        ? {
+            ...row,
+            reason: "The issue changed while Dispatch wrote it",
+            retry: true,
+            state: "failed" as const,
+          }
         : { ...row, state: "done" as const }
     );
     bar.runs.set("run-1", {
@@ -429,6 +434,9 @@ test("the done card names the change that was not made", async () => {
     expect(notMade?.textContent).toBe(
       "Not made: Move “Export the board as CSV” DEMO-15. Ask for it again to try it."
     );
+    expect(
+      within(planRowElement(2)).queryByRole("button", { name: "Say what to do instead" })
+    ).toBeNull();
   } finally {
     bar.restore();
   }
@@ -457,8 +465,16 @@ test("the done card counts the changes that were not made", async () => {
     });
     await give(bar, "run-1", "end", { offers: [], state: "done" });
     expect(planFoot().querySelector("[data-plan-not-made]")?.textContent).toBe(
-      "Not made, 2 changes: Set the priority of “Export the board as CSV” DEMO-15; Move “Export the board as CSV” DEMO-15. Ask for them again to try them."
+      "Not made, 2 changes: Set the priority of “Export the board as CSV” DEMO-15; Move “Export the board as CSV” DEMO-15."
     );
+    expect(planRowElement(0).textContent).toContain("The issue is closed");
+    expect(
+      within(planRowElement(1)).queryByRole("button", { name: "Say what to do instead" })
+    ).toBeNull();
+    await bar.user.click(
+      within(planRowElement(2)).getByRole("button", { name: "Say what to do instead" })
+    );
+    expect(document.activeElement).toBe(box());
   } finally {
     bar.restore();
   }
