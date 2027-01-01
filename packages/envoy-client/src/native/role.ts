@@ -53,6 +53,7 @@ import {
   isClaimPaused,
   isGivenBack,
   isLeaving,
+  isReleasing,
   isStaying,
   isWanted,
   type Lease,
@@ -337,7 +338,7 @@ class Step {
         this.#endsStandstill();
         this.#set({
           lease: giveUp(this.#role.lease, now, event.mode),
-          letGoBy: now + END_MS,
+          letGoBy: isReleasing(lease) ? this.#role.letGoBy : now + END_MS,
           letsGo: this.#role.letsGo + 1,
           untold: undefined,
         });
