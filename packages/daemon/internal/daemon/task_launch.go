@@ -1768,7 +1768,7 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		return b, nil
 	}
 	if opening == nil && taskHasPlannedPullCheck(attempt) {
-		return b
+		return b, nil
 	}
 	if pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest, opening, followRename); pull != nil {
 		b.Revision = pull.Head
