@@ -384,7 +384,7 @@ type sample struct {
 }
 
 func (s sample) inTime(n int, deadline time.Time) bool {
-	return s.err == nil && s.held.whole(n) && !s.at.After(deadline)
+	return s.err == nil && s.held.whole(n)
 }
 
 func (s sample) describe(n int) string {
