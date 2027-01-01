@@ -440,19 +440,25 @@ func TestWithdrawAnswerMarksHistoryAndLedgersAndReturnsTheAskToInbox(t *testing.
 func TestWithdrawAnswerReopensItsDocumentBlock(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.BlockAskHandler(t)
-	_, askID := apitest.SeedBlockAsk(t, handler, "Withdraw on a document", "decision", apitest.TransportAsk, "Which transport?")
+	issue, askID := apitest.SeedBlockAsk(t, handler, "Withdraw on a document", "decision", apitest.TransportAsk, "Which transport?")
 	before := testserver.ReadBlockAsk(t, handler, askID)
 	path := "/api/v2/asks/" + askID + "/state"
 	answered := apitest.DispatchRequest(t, handler, http.MethodPut, path, map[string]any{
 		"state": "answered", "selected": []string{"REST"}, "expected_edited_at": before.EditedAt,
 	}, "alice")
 	apitest.RequireTaken(t, "answer the document ask", answered, http.StatusOK)
+	if text := apitest.AgentText(t, handler, issue.PrimaryArtifactID); !strings.Contains(text, `#decision state="answered"`) || !strings.Contains(text, `selected=["REST"]`) {
+		t.Fatalf("the answered document block does not name the selected answer:\n%s", text)
+	}
 	answer := apitest.DecodeBody[displaymodel.AskWriteV2](t, answered).Answer
 	apitest.RequireTaken(t, "withdraw the document answer", apitest.DispatchRequest(t, handler, http.MethodPut, path, map[string]any{
 		"state": "open", "expected_answer_at": apiform.Timestamp(answer.At),
 	}, "alice"), http.StatusOK)
 	if got := testserver.ReadBlockAsk(t, handler, askID); got.State != "open" || got.Answer != nil {
 		t.Errorf("block ask = %+v, want open with no answer", got)
+	}
+	if text := apitest.AgentText(t, handler, issue.PrimaryArtifactID); !strings.Contains(text, `#decision state="open"`) || strings.Contains(text, `selected=`) || strings.Contains(text, `answered_at=`) {
+		t.Errorf("the withdrawn document block does not show an open ask with no answer:\n%s", text)
 	}
 }
 
@@ -467,9 +473,13 @@ func TestWithdrawAnswerRefusesPersonPodAndApproveOnlyTokens(t *testing.T) {
 	pod := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
 	pod.PersonPod = true
 	rig.Broker.Says("a-person-pod-token", pod)
+	project := apitest.LiveNamedToken(rig.Caller.Jkt)
+	project.Projects = []string{version.Project}
+	rig.Broker.Says("a-project-scoped-token", project)
 	for _, token := range []struct{ value, code string }{
 		{rig.ApproveOnly, "APPROVE_ONLY_TOKEN"},
 		{"a-person-pod-token", "PERSON_POD_TOKEN"},
+		{"a-project-scoped-token", "OAUTH_SCOPE_REQUIRED"},
 	} {
 		t.Run(token.code, func(t *testing.T) {
 			response := rig.Send(t, token.value, http.MethodPut, "/api/v2/asks/"+asks.Question+"/state", map[string]any{

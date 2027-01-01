@@ -3818,6 +3818,28 @@ describe("executeDispatchTool", () => {
   test("dispatch_answers shows when an answer was withdrawn", async () => {
     const at = new Date(Date.now() - 60_000).toISOString();
     const withdrawnAt = new Date().toISOString();
+    const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
+      response({
+        session_id: "session-1",
+        since: at,
+        total: 1,
+        items: [
+          {
+            kind: "answer",
+            relation: "answered_your_ask",
+            id: "ask-1",
+            at,
+            author: { kind: "user", id: "ana@example.com" },
+            ask: { id: "ask-1", question: "Which format?" },
+            text: "Use JSON lines.",
+            selected: ["JSON"],
+            owner: { issue: { key: "DSP-42", title: "Native workspace" } },
+            ref: "dispatch://DSP-42/ask/ask-1",
+            href: "/issues/DSP-42/asks/ask-1",
+            withdrawn_at: withdrawnAt,
+          },
+        ],
+      });
     const result = await executeDispatchTool({
       tool: "dispatch_answers",
       args: {},
@@ -3827,28 +3849,7 @@ describe("executeDispatchTool", () => {
       config,
       env: {},
       exec: repoExec("owner/repo"),
-      fetchImpl: async () =>
-        response({
-          session_id: "session-1",
-          since: at,
-          total: 1,
-          items: [
-            {
-              kind: "answer",
-              relation: "answered_your_ask",
-              id: "ask-1",
-              at,
-              author: { kind: "user", id: "ana@example.com" },
-              ask: { id: "ask-1", question: "Which format?" },
-              text: "Use JSON lines.",
-              selected: ["JSON"],
-              owner: { issue: { key: "DSP-42", title: "Native workspace" } },
-              ref: "dispatch://DSP-42/ask/ask-1",
-              href: "/issues/DSP-42/asks/ask-1",
-              withdrawn_at: withdrawnAt,
-            },
-          ],
-        }),
+      fetchImpl: fetchImpl as typeof fetch,
     });
     expect(result.text).toContain(`Withdrawn at ${withdrawnAt}`);
     expect(result.text).toContain("Use JSON lines.");
