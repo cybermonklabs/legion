@@ -670,6 +670,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			pr := prs[m.Number]
 			checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef])
 			if _, ok := errors.AsType[*landWait](err); ok {
+				l.noteMemberWait(m.Number, l.b.now(), true)
 				if waits == nil {
 					waits = err
 				}
@@ -678,6 +679,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			if err != nil {
 				unready, unreadyNamed, readinessErr = m, named, err
 				break
+			}
+			if l.clock.memberWaits[m.Number].readiness {
+				delete(l.clock.memberWaits, m.Number)
 			}
 			targets = append(targets, memberGroupTargets{member: m, checks: checks})
 		}

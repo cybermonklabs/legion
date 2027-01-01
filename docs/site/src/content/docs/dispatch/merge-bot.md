@@ -1020,8 +1020,8 @@ A member leaves:
   so a bot that restarts still counts them. They count also where GitHub does not answer the read of the
   pull request after them. The member then waits at that head before the bot tests it again: 30
   minutes after the staging ended, then 1, 2 and 4 hours (see "Holds and cooldowns");
-- after 10 minutes without a merge (`mergebot.LandingWaitLimit`), where the landing waits for that
-  member and the group that the bot recorded last, in the same mode and on the same base, goes
+- after the landing has waited for that member for 10 minutes (`mergebot.LandingWaitLimit`), where
+  the group that the bot recorded last, in the same mode and on the same base, goes
   without it. A member for which GitHub has not given a fact in those 10 minutes also leaves, if GitHub
   gives that fact for another member. While GitHub gives it for none, nobody leaves. While the landing
   waits for such a fact, the bot asks for it of each other member, so all members that lack it leave in
@@ -1047,10 +1047,11 @@ wait.
 
 A passed group is tested, so a landing that must wait keeps it, and starts no new test for the wait.
 The bot waits for a fact that it cannot read, for the merge window's judgment of the default branch or
-of a member, for Dispatch's git worker, or for GitHub itself. After 10 minutes without a merge
-(`mergebot.LandingWaitLimit`), the member that the landing waits for can leave (see "Members that
-leave"), and a failed landing whose end still waits then ends: the bot discards the staging, with the
-warning `dispatch: merge bot: the end of a failed landing waits past its limit; the staging ends, and
+of a member, for Dispatch's git worker, or for GitHub itself. The bot times each member's wait from
+when it first sees that member waiting. A departure preserves the other members' waits. A merge
+restarts the timing, and a member that becomes ready starts any later wait from its first observation.
+A failed landing whose end still waits at the landing limit ends. The bot discards the staging with
+the warning `dispatch: merge bot: the end of a failed landing waits past its limit; the staging ends, and
 the sweep of unmerged checks goes on`, and the sweep of its unmerged checks goes on. A member leaves on a verdict against it, such as a
 hold, and not because the merge window has no verdict of it. The git worker has 15 seconds for one
 merge (`mergebot.GitMergeLimit`). A merge call that did not reach GitHub is also a wait: the bot
@@ -1062,6 +1063,7 @@ After 10 minutes without a merge or a departure, and again every 10 minutes, the
 for none), the staging, the start of the wait and its length.
 A member that leaves after 10 minutes draws the same line once, with the reason
 `#<number> leaves: no merge for 10 minutes: ...`, so the alert of the repository pages for it too.
+For a departure, `since` and `waited` describe that member's wait.
 Each repository pages on its own: the metric filters count this line, and `dispatch: merge bot: a merge
 gave an untested tree`, under the dimension `Repository`, from the line's `repo`, and each of the two
 alarms reads a Metrics Insights query grouped by that dimension.

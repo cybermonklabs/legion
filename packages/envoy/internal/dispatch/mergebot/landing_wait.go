@@ -14,10 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// LandingWaitLimit is how long a landing goes on without a merge or a departure, from the first
-// step after its staging passed, before the bot warns of what it waits for, and again each time that
-// long passes. A member with an unread GitHub fact leaves after that limit when GitHub answers
-// for another member. Other member waits can end in departure when the next group goes without it.
+// LandingWaitLimit is the interval between warnings when a landing makes no progress.
+// It is also the time the landing must wait on a member before that member can leave for
+// the wait. The bot keeps each member's time across the departure of another member.
 const LandingWaitLimit = 10 * time.Minute
 
 // MergeCallWait is how long a landing waits for GitHub's conflict result of the unit it merges next.
@@ -138,9 +137,16 @@ type landingClock struct {
 	pausedAt     time.Time
 	paused       *landWait
 	unknownSince map[int]time.Time
+	memberWaits  map[int]landingMemberWait
+	waitsSettled int
 	answers      gitHubAnswers
 	shown        LandingHold
 	written      bool
+}
+
+type landingMemberWait struct {
+	since     time.Time
+	readiness bool
 }
 
 type gitHubAnswers struct {
@@ -182,6 +188,9 @@ func (l *landing) stepOnce(ctx context.Context) error {
 		return nil
 	}
 	if errors.Is(err, errMemberLeft) {
+		if settled, countErr := l.countSettled(ctx); countErr == nil {
+			clock.settled, clock.waitsSettled = settled, settled
+		}
 		return err
 	}
 	err = l.hold(ctx, clock, err)
@@ -190,7 +199,7 @@ func (l *landing) stepOnce(ctx context.Context) error {
 		l.restart(clock)
 		clock.answers = answers
 		if settled, countErr := l.countSettled(ctx); countErr == nil {
-			clock.at, clock.settled = since, settled
+			clock.at, clock.settled, clock.waitsSettled = since, settled, settled
 		}
 	}
 	return err
@@ -235,7 +244,30 @@ func (l *landing) settledUnits(members []Member, merges []MergeAction) int {
 }
 
 func (l *landing) restart(clock *landingClock) {
-	*clock = landingClock{staging: l.s.ID, settled: l.settled, failing: l.failure != "", at: l.b.now()}
+	failing := l.failure != ""
+	waits := clock.memberWaits
+	if clock.waitsSettled != l.settled || failing != clock.failing {
+		waits = nil
+	}
+	*clock = landingClock{staging: l.s.ID, settled: l.settled, failing: failing, at: l.b.now(), memberWaits: waits, waitsSettled: l.settled}
+}
+
+func (l *landing) noteMemberWait(number int, now time.Time, readiness bool) time.Time {
+	clock := l.clock
+	if clock.waitsSettled != l.settled {
+		clear(clock.memberWaits)
+		clock.waitsSettled = l.settled
+	}
+	if clock.memberWaits == nil {
+		clock.memberWaits = map[int]landingMemberWait{}
+	}
+	wait, found := clock.memberWaits[number]
+	if !found {
+		wait.since = now
+	}
+	wait.readiness = wait.readiness || readiness
+	clock.memberWaits[number] = wait
+	return wait.since
 }
 
 func (l *landing) hold(ctx context.Context, clock *landingClock, err error) error {
@@ -250,6 +282,12 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 	defer cancel()
 	l.show(ctx, clock, wait)
 	now := l.b.now()
+	var memberSince time.Time
+	member := 0
+	if wait.member != nil {
+		member = wait.member.Number
+		memberSince = l.noteMemberWait(member, now, false)
+	}
 	known := clock.answers
 	clock.answers = gitHubAnswers{}
 	if wait.fact != "" && wait.member != nil {
@@ -258,36 +296,30 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 			return errors.Join(err, askErr)
 		}
 	}
-	if now.Sub(clock.at) < LandingWaitLimit {
-		return err
-	}
-	member := 0
-	if wait.member != nil {
-		member = wait.member.Number
-	}
-	fields := func(reason string) []any {
-		named := waitFields(now, clock.at, member, "repo", l.s.Repo, "staging", l.s.ID, "group", l.s.Group, "reason", reason)
+	longWait := now.Sub(clock.at) >= LandingWaitLimit
+	fields := func(reason string, since time.Time) []any {
+		named := waitFields(now, since, member, "repo", l.s.Repo, "staging", l.s.ID, "group", l.s.Group, "reason", reason)
 		if wait.cause != nil {
 			named = append(named, "error", wait.cause)
 		}
 		return named
 	}
-	log := l.b.log().With(fields(wait.reason)...)
-	if l.failure != "" && !wait.atGitHub {
+	log := l.b.log().With(fields(wait.reason, clock.at)...)
+	if longWait && l.failure != "" && !wait.atGitHub {
 		log.Warn("dispatch: merge bot: the end of a failed landing waits past its limit; the staging ends, and the sweep of unmerged checks goes on")
 		_, err := l.store.DiscardStaging(ctx, l.s.Repo, l.s.ID, l.failure)
 		return err
 	}
 	if m := wait.member; m != nil && !wait.stays && l.failure == "" {
 		var without bool
-		if wait.fact == "" {
+		if wait.fact == "" && now.Sub(memberSince) >= LandingWaitLimit {
 			var readErr error
 			without, readErr = l.nextGroupGoesWithout(ctx, *m)
 			if readErr != nil {
 				return errors.Join(err, readErr)
 			}
-		} else if since, silent := clock.answers.silent[m.Number]; silent && clock.answers.any {
-			without = now.Sub(since) >= LandingWaitLimit
+		} else if since, silent := clock.answers.silent[m.Number]; wait.fact != "" && silent && clock.answers.any {
+			memberSince, without = since, now.Sub(since) >= LandingWaitLimit
 		}
 		if without {
 			merges, journalErr := l.store.Merges(ctx, l.s.Repo, l.s.ID)
@@ -299,11 +331,11 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 		}
 		if without {
 			reason := fmt.Sprintf("no merge for %d minutes: %s", int(LandingWaitLimit.Minutes()), wait.reason)
-			l.b.log().Warn(landingStandsStill, fields(fmt.Sprintf("#%d leaves: %s", m.Number, reason))...)
+			l.b.log().Warn(landingStandsStill, fields(fmt.Sprintf("#%d leaves: %s", m.Number, reason), memberSince)...)
 			return l.leaveNotReady(ctx, *m, l.memberHead(m.Number), reason, wait.named)
 		}
 	}
-	if now.Sub(clock.warned) >= LandingWaitLimit {
+	if longWait && now.Sub(clock.warned) >= LandingWaitLimit {
 		clock.warned = now
 		log.Warn(landingStandsStill)
 	}
