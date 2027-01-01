@@ -1,22 +1,24 @@
 kind: Changed
 body: |-
-  Twenty /api/v2 routes refuse a request in the codes of the one list also where the refusal comes
-  before the route's own work. A value that does not fit, in the query or in the body, is 400
-  INVALID_INPUT in place of INVALID_QUERY, INVALID_LIMIT, INVALID_AS_OF, INVALID_JSON,
-  NUL_CHARACTER and the like, and its new member `input` names the query key or the member of the
-  body. A comment that no route of the server answers is 404 COMMENT_NOT_FOUND at GET
+  Twenty-two /api/v2 routes refuse a request in the codes of the one list also where the refusal
+  comes before the route's own work. A value that does not fit, in the query or in the body, is 400
+  INVALID_INPUT in place of INVALID_QUERY, INVALID_LIMIT, INVALID_OFFSET, INVALID_AS_OF,
+  INVALID_JSON, NUL_CHARACTER and the like, and its new member `input` names the query key or the
+  member of the body. A comment that no route of the server answers is 404 COMMENT_NOT_FOUND at GET
   /api/v2/comments/{id}, in place of 403 THREAD_FORBIDDEN. The routes are GET /api/v2/me,
-  /openapi, /schema, /agents, /definitions, /asks/{id}, /asks/{id}/rewrite, /comments/{id},
-  /definitions/{id}, /issues/{key}, /issues/{key}/check-in, /issues/{key}/check-in/reminders,
-  /priorities/{id}/acts, /projects/{key}/access and /request-keys/{key}/received, DELETE
-  /api/v2/me/push-subscriptions/{id}, /priorities/{id} and /tokens/{id}, PATCH
-  /api/v2/agents/{session_id} and PUT /api/v2/asks/{id}/rewrite. A Dispatch-Test-Model header that
-  the server does not serve is 400 INVALID_INPUT, with the header's name in `input`, in place of
-  TEST_MODEL_REFUSED at every /api/v2 route that asks a model for a person: POST /definitions, PUT
-  /asks/{id}/rewrite, POST /asks/{id}/rewrites and POST /asks/{id}/instructed-rewrites. The
-  addresses under /api/internal, which no program calls yet, refuse in the codes of the list too.
-  A refusal that is sent again for a repeat under its Idempotency-Key keeps the code that it had.
-  Every other answer, and each of /api/v1, is as before.
+  /me/asks/by-session, /openapi, /schema, /agents, /definitions, /definitions/{id}, /asks/{id},
+  /asks/{id}/rewrite, /broadcasts, /broadcasts/{id}, /comments/{id}, /issues/{key},
+  /issues/{key}/runs, /priorities/{id}/acts, /projects/{key}/access and
+  /request-keys/{key}/received, DELETE /api/v2/me/push-subscriptions/{id}, /priorities/{id} and
+  /tokens/{id}, PATCH /api/v2/agents/{session_id} and PUT /api/v2/asks/{id}/rewrite. POST
+  /api/v2/markdown-round-trips keeps its code and names the member in `input`. A Dispatch-Test-Model
+  header that the server does not serve is 400 INVALID_INPUT, with the header's name in `input`, in
+  place of TEST_MODEL_REFUSED at every /api/v2 route that asks a model for a person: POST
+  /definitions, PUT /asks/{id}/rewrite, POST /asks/{id}/rewrites and POST
+  /asks/{id}/instructed-rewrites. The seventeen addresses under /api/internal refuse in the codes of
+  the list too. The one that a program calls, GET /api/internal/agents/{session_id}/task, keeps
+  every answer that the program reads. A refusal that is sent again for a repeat under its
+  Idempotency-Key keeps the code that it had. Every other answer, and each of /api/v1, is as before.
 time: 2027-01-01T08:00:00Z
 custom:
     Issue: INFRA-10465
