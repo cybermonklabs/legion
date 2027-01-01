@@ -22,7 +22,9 @@ type endKnown struct {
 	gone        bool
 	over        bool
 	starts      map[string]bool
-	beatWasOpen bool
+	// statesRights are the lists under new rights that have no start and no answer that can be read.
+	statesRights map[string]bool
+	beatWasOpen  bool
 	// beatsOut are the heartbeats without an answer that can be read: one of them can still be written after the end.
 	beatsOut map[string]bool
 	// lateBeat says that a heartbeat from before the end had its answer after the end went out: it can have been written after it. beatAnswered
@@ -32,6 +34,9 @@ type endKnown struct {
 	endsNone     bool
 	// hurried says that the last receipt before the end has gone out in its pause.
 	hurried bool
+	// readBesideTheSignIn says that a read has gone out while the session ends and a sign-in for another log is owed. It takes the place of the
+	// one after that sign-in.
+	readBesideTheSignIn bool
 }
 
 type endTries struct {
@@ -93,6 +98,9 @@ func (w *world) startHeard(c call, a answer) {
 	if c.list == nil {
 		return
 	}
+	if !a.unreadable() {
+		delete(w.statesRights, c.requestID)
+	}
 	started := w.starts[c.requestID]
 	if _, ok := w.starts[c.requestID]; ok && a.unreadable() {
 		w.starts[c.requestID] = false
@@ -105,6 +113,9 @@ func (w *world) startHeard(c call, a answer) {
 	}
 	if started && !a.unreadable() && !temporary {
 		clear(w.starts)
+	}
+	if !a.unreadable() && !temporary {
+		clear(w.statesRights)
 	}
 	if c.list.End != "" && a.list != nil {
 		w.endAnswered = true
@@ -209,7 +220,7 @@ func (w *world) holdsTheEnd() string {
 			return "the host still has " + x.name
 		}
 	}
-	if w.pageComesTooLate() || !w.firstPage && len(w.starts) == 0 && (w.noList || w.mailNoList || w.owesStart || w.owesRights || w.otherLogSure) {
+	if w.pageComesTooLate() || !w.firstPage && len(w.starts) == 0 && w.signInHoldsThePage() {
 		return ""
 	}
 	for _, r := range inOrder(w.refusals) {
@@ -249,6 +260,9 @@ func (w *world) owesEnd() []debt {
 		if w.stopping && quiet && !w.mayHoldTheEnd() && !w.paceOf(native.SessionCallVerbReceipt).unfit {
 			out = append(out, debt{key: "goodbye now", statement: "stop", text: "the presence does not end, and nothing is left to wait for", from: w.pageForAReceipt(), within: atOnce})
 		}
+	}
+	if from, isDue := w.lastPageBy(); isDue {
+		out = append(out, debt{key: "page at the end", statement: "end for good", text: "no read goes out for the page that the receipt for " + w.nameOf(w.newest.MessageID) + " needs", from: from, within: atOnce + w.idleHold()})
 	}
 	switch {
 	case !w.ending || w.listID == "" || w.endAnswered || w.endsNone:
@@ -290,7 +304,7 @@ func (w *world) judgeQuiet() {
 	s := w.stores
 	for i := range s.box.copies {
 		c := &s.box.copies[i]
-		if c.gap || c.passed || !s.stands(c) || !s.sees(w.rights, c.message.project) || c.seq <= w.data.World.FirstNumber {
+		if c.gap || c.passed || c.unheard && c.seq <= s.record.place.Seq || !s.stands(c) || !s.sees(w.rights, c.message.project) || c.seq <= w.data.World.FirstNumber {
 			continue
 		}
 		if !w.host.handled[c.message.id] && !c.message.elsewhere && !slices.Contains(s.record.refused, c.seq) && !s.refusedOnce[c.message.id] && !w.host.savedGapOf(s.box.id, c.seq) {
@@ -350,20 +364,58 @@ func (w *world) pageComesTooLate() bool {
 // given up, or has to go. The zero time says that none does, or that no page can come (rule 14).
 func (w *world) pageForAReceipt() time.Time {
 	place, known := w.place()
-	if w.firstPage || !known || !w.knowsPlace || place.Seq <= w.confirmed || w.noList || w.owesStart || w.owesRights || w.otherLogSure {
+	if w.firstPage || !known || !w.knowsPlace || place.Seq <= w.confirmed || w.signInHoldsThePage() {
 		return time.Time{}
 	}
-	p := w.paceOf(native.SessionCallVerbMail)
-	if p.open != nil {
+	if p := w.paceOf(native.SessionCallVerbMail); p.open != nil {
 		return p.open.at.Add(givenUpAfter)
 	}
-	return w.firstReadBy(p.mayWaitUntil())
+	return w.firstReadAtTheEndBy()
+}
+
+// mayWaitForItsRights says that a list under new rights is out while the session ends, and that a receipt needs the page behind it. The end may
+// wait for its answer, and need not (rule 14).
+func (w *world) mayWaitForItsRights() bool {
+	if !w.ending || w.firstPage || len(w.statesRights) == 0 {
+		return false
+	}
+	place, known := w.place()
+	return w.newestOwed() || slices.Contains(slices.Collect(maps.Values(w.gaps)), gapSaved) || known && w.knowsPlace && place.Seq > w.confirmed
+}
+
+// signInHoldsThePage says that the first page of this connection has to wait for a sign-in. One for another log holds it no longer once the
+// session ends (rule 14).
+func (w *world) signInHoldsThePage() bool {
+	if w.ending && w.first != nil && !w.owesNames && !w.owesRights && !w.noList && !w.mailNoList && !w.recovers {
+		return false
+	}
+	return w.owesStart || w.owesRights || w.noList || w.mailNoList || w.otherLogSure
+}
+
+// firstReadAtTheEndBy is when the first read of a connection has to go at the latest while the session ends. Where another log is named, it may
+// wait for the answer to the list that is out, until that one is given up.
+func (w *world) firstReadAtTheEndBy() time.Time {
+	by := w.firstReadBy(w.paceOf(native.SessionCallVerbMail).mayWaitUntil())
+	if list := w.paceOf(native.SessionCallVerbList); list.open != nil && (w.owesStart || w.otherLogSure) {
+		by = latest(by, list.open.at.Add(givenUpAfter))
+	}
+	return by
+}
+
+// lastPageBy is when the read for a receipt that needs the first page of this connection has to go before the end, if one is due.
+func (w *world) lastPageBy() (time.Time, bool) {
+	p := w.paceOf(native.SessionCallVerbMail)
+	if !w.ending || w.endSent || w.goodbye || w.firstPage || !w.newestOwed() || w.signInHoldsThePage() || p.open != nil || p.unfit {
+		return time.Time{}, false
+	}
+	by := latest(w.firstReadAtTheEndBy(), latest(w.pageUntil, w.newerUntil))
+	return by, by.Before(w.endAt.Add(w.endWithin - givenUpAfter))
 }
 
 // mayHoldTheEnd says that a receipt has no answer yet, that the first place of this program still has none, or that a refusal waits which need not
 // be waited for. The end may wait for it, and need not.
 func (w *world) mayHoldTheEnd() bool {
-	if w.pageComesTooLate() || w.receiptComesTooLate() || w.paceOf(native.SessionCallVerbReceipt).waits() || w.mailNoList && !w.noList && !w.firstPage || w.otherHolds(native.SessionCallVerbReceipt) || w.otherHolds(native.SessionCallVerbRefuse) || w.paceOf(native.SessionCallVerbReceipt).unfit {
+	if w.mayWaitForItsRights() || w.pageComesTooLate() || w.receiptComesTooLate() || w.paceOf(native.SessionCallVerbReceipt).waits() || w.mailNoList && !w.noList && !w.firstPage || w.otherHolds(native.SessionCallVerbReceipt) || w.otherHolds(native.SessionCallVerbRefuse) || w.paceOf(native.SessionCallVerbReceipt).unfit {
 		return true
 	}
 	for _, r := range w.refusals {
