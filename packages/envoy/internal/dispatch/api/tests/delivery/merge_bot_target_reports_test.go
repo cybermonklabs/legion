@@ -15,21 +15,109 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+// targetReportsAddress is where merge-bot-check reads the target reports of a staging commit.
+const targetReportsAddress = "/api/internal/merges?kind=target_reports&"
+
+func targetReportsJSON(t *testing.T, handler http.Handler, login, query string) map[string]any {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, targetReportsAddress+query, nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s%s as %s = %d %s; want 200", targetReportsAddress, query, login, response.Code, response.Body.String())
+	}
+	var answer map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+		t.Fatal(err)
+	}
+	return answer
+}
+
+// targetReportItems is the batches of an answer of the target reports, which holds them, their
+// number and a null next, and no other key.
+func targetReportItems(t *testing.T, answer map[string]any) []any {
+	t.Helper()
+	items, listed := answer["items"].([]any)
+	next, hasNext := answer["next"]
+	if !listed || answer["total"] != float64(len(items)) || !hasNext || next != nil || len(answer) != 3 {
+		t.Fatalf("target reports = %#v; want the items, their total and a null next, and no other key", answer)
+	}
+	return items
+}
 
 func TestMergeBotTargetReportsRouteAnswersAnEmptyCommit(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
-	answer := botDayJSON(t, handler, "target-reports", "alice", "repo=acme/widgets&commit=0123456789abcdef0123456789abcdef01234567")
-	batches, ok := answer["batches"].([]any)
-	if !ok || len(batches) != 0 {
-		t.Fatalf("reports for a commit with no build run = %#v; want an empty batches array", answer)
+	if items := targetReportItems(t, targetReportsJSON(t, handler, "alice", "repo=acme/widgets&commit=0123456789abcdef0123456789abcdef01234567")); len(items) != 0 {
+		t.Fatalf("reports for a commit with no build run = %#v; want no item", items)
+	}
+}
+
+// TestTheTargetReportsAnswerOnlyAtTheirInternalAddress: merge-bot-check reads the target reports at
+// GET /api/internal/merges with kind=target_reports. Another kind, the kind in capitals, an empty
+// kind and no kind are refused 400 INVALID_QUERY, and GET /api/v2/merge-bot/target-reports is not
+// served.
+func TestTheTargetReportsAnswerOnlyAtTheirInternalAddress(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	const commit = "repo=acme/widgets&commit=0123456789abcdef0123456789abcdef01234567"
+	for _, kind := range []string{"kind=groups&", "kind=TARGET_REPORTS&", "kind=&", ""} {
+		t.Run(kind, func(t *testing.T) {
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/internal/merges?"+kind+commit, nil, "alice")
+			apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_QUERY")
+		})
+	}
+	if old := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/target-reports?"+commit, nil, "alice"); old.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/v2/merge-bot/target-reports = %d %s; want 404, since the reports are read at /api/internal/merges", old.Code, old.Body.String())
+	}
+}
+
+// TestTheTargetReportReadDoesNotMixOldAccessWithNewBatches: the read takes the batches before the
+// caller's projects. VAULT turns private, and a second accepted batch of its pull request is
+// stored, right after bob's projects are read: bob finds no test of the new batch, which he could
+// only read under his projects of before, and alice, whom VAULT's list names, reads it.
+func TestTheTargetReportReadDoesNotMixOldAccessWithNewBatches(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	commits := storetest.NewCommitBetweenReads(access.Marker + "VisibleProjectsSQL")
+	reader, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, commits)})
+	writer, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
+	apitest.SeedPeople(t, database, "alice", "bob")
+	apitest.CreateTestProject(t, writer, "VAULT")
+	s := stageRankedForTargetReports(t, database, outsiderRank("VAULT-1"))
+	digest, items := targetReportMessages(t, s, 1, false, false)
+	var seq atomic.Uint64
+	apitest.ApplyCIEnvelopes(t, database.Pool, 1, &seq, items...)
+	recordAcceptedTargetRun(t, database, s, 1, digest)
+	query := "repo=acme/widgets&commit=" + s.SHA
+	const secret = "pkg.Example.secret"
+	commits.Arm(func() {
+		apitest.SeedExec(t, database, "VAULT made private", `update projects set owner = 'alice', visibility = 'private' where key = 'VAULT'`)
+		sendTargetReportPush(t, database, s, 2, mergebot.PushRunsAgain)
+		later, parts := targetReportMessagesWithCases(t, s, 2, false, false, "FAILED", `[{"name":"`+secret+`","status":"FAILED"}]`)
+		apitest.ApplyCIEnvelopes(t, database.Pool, 1, &seq, parts...)
+		recordAcceptedTargetRun(t, database, s, 2, later)
+	})
+	response := apitest.DispatchRequest(t, reader, http.MethodGet, targetReportsAddress+query, nil, "bob")
+	if !commits.Fired() {
+		t.Fatal("no change landed while the request read bob's projects")
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("read as bob: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if body := response.Body.String(); strings.Contains(body, secret) || strings.Contains(body, s.ID.String()+"/2") {
+		t.Errorf("bob reads the batch that was stored after VAULT turned private: %s", body)
+	}
+	if owner := apitest.DispatchRequest(t, writer, http.MethodGet, targetReportsAddress+query, nil, "alice"); owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), secret) {
+		t.Errorf("alice cannot read the new batch: status=%d body=%s", owner.Code, owner.Body.String())
 	}
 }
 
@@ -133,12 +221,11 @@ func TestMergeBotTargetReportsRouteServesAcceptedCIIntakeBatch(t *testing.T) {
 	var seq atomic.Uint64
 	apitest.ApplyCIEnvelopes(t, db.Pool, 1, &seq, items[1], items[0])
 	query := "repo=acme/widgets&commit=" + s.SHA
-	if got := botDayJSON(t, handler, "target-reports", "alice", query)["batches"].([]any); len(got) != 0 {
+	if got := targetReportItems(t, targetReportsJSON(t, handler, "alice", query)); len(got) != 0 {
 		t.Fatalf("reports before acceptance = %v; want none", got)
 	}
 	recordAcceptedTargetRun(t, db, s, 1, digest)
-	answer := botDayJSON(t, handler, "target-reports", "alice", query)
-	batches := answer["batches"].([]any)
+	batches := targetReportItems(t, targetReportsJSON(t, handler, "alice", query))
 	if len(batches) != 1 {
 		t.Fatalf("accepted batches = %v; want one", batches)
 	}
@@ -157,7 +244,7 @@ func TestMergeBotTargetReportsRouteServesAcceptedCIIntakeBatch(t *testing.T) {
 	if selected, passed := proveStagingTargetFixture(t, db, s, 1, "//pkg:omitted", ""); selected || passed {
 		t.Fatalf("an omitted label gives selected=%t passed=%t; want neither", selected, passed)
 	}
-	unauthenticated := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/target-reports?"+query, nil, "")
+	unauthenticated := apitest.DispatchRequest(t, handler, http.MethodGet, targetReportsAddress+query, nil, "")
 	if unauthenticated.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous reports response = %d; want 401", unauthenticated.Code)
 	}
@@ -176,7 +263,7 @@ func TestMergeBotLegacyTargetReportsAreReadableAndCannotProveACheck(t *testing.T
 		t.Fatal(err)
 	}
 	query := "repo=acme/widgets&commit=" + s.SHA
-	if got := botDayJSON(t, handler, "target-reports", "alice", query)["batches"].([]any); len(got) != 1 {
+	if got := targetReportItems(t, targetReportsJSON(t, handler, "alice", query)); len(got) != 1 {
 		t.Fatalf("historical reports = %v; want one batch", got)
 	}
 	if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, ""); selected || passed {
@@ -203,7 +290,7 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports(t 
 	var seq atomic.Uint64
 	apitest.ApplyCIEnvelopes(t, db.Pool, 1, &seq, items...)
 	recordAcceptedTargetRun(t, db, s, 1, digest)
-	target := "/api/v2/merge-bot/target-reports?repo=acme/widgets&commit=" + s.SHA
+	target := targetReportsAddress + "repo=acme/widgets&commit=" + s.SHA
 	alice, bob := outsiderPerson(t, "alice"), outsiderPerson(t, "bob")
 	before := outsiderAnswer(t, handler, alice(target))
 	for _, word := range []string{targetReportFixtureLabel, "pkg.Example.ok", `"result":"PASSED"`, `"number":17`, s.Members[0].Head, s.ID.String() + "/1"} {
