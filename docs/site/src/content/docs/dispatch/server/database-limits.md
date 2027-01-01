@@ -65,7 +65,7 @@ Its [Connection budget](https://github.com/cybermonklabs/legion/blob/main/packag
 
 The server keeps a database connection for 8 hours, and for up to 2 more that it picks at random for each connection, so that the connections of one start do not all end together.
 It closes the connection once its holder has given it back.
-A connection that nobody uses for 30 minutes closes before that.
+A connection that nobody uses for 30 minutes closes before that, except those of the delivery relay, which stay open for their whole time.
 The first saves on a new connection are slower, because its Postgres session has nothing cached yet.
 
 `pool_max_conn_lifetime` in `DATABASE_URL` replaces the 8 hours, and then the random part is only what `pool_max_conn_lifetime_jitter` gives.
