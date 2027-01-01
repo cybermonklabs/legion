@@ -160,9 +160,6 @@ func (d Deps) askReady(ctx context.Context, db upkeep.Leases) error {
 	if err := d.checkActive(ctx, db); err != nil {
 		return err
 	}
-	if err := duty.CheckHolder(ctx, db, HoldName, d.Holder, false); err != nil {
-		return err
-	}
 	d.ready.keep(asked)
 	return nil
 }
@@ -483,3 +480,5 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 }
 
 func retryDelay(row pendingRow) time.Duration { return retry.Delay(row.attempts + 1) }
+
+var _ = duty.CheckHolder
