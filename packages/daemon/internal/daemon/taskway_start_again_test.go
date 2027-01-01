@@ -43,7 +43,7 @@ func newStartAgainRig(t *testing.T) *startAgainRig {
 	r := &startAgainRig{taskNoticeRig: notices, t: t, roleDaemon: &roleDaemon{role: notices.token, open: make(chan struct{})}}
 	notices.authority.textRead = true
 	r.daemonStarts()
-	r.running = runWorker(t, r)
+	r.running = runWorker(t, r, nil)
 	return r
 }
 

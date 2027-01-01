@@ -775,6 +775,7 @@ func TestOnlyACommitErrorFromBeforeTheCommitProvesNothingStored(t *testing.T) {
 		{answered("ERROR", pgerrcode.LockNotAvailable), true},
 		{answered("ERROR", pgerrcode.RaiseException), true},
 		{answered("ERROR", pgerrcode.QueryCanceled), true},
+		{answered("ERROR", pgerrcode.StatementCompletionUnknown), false},
 		{answered("ERROR", pgerrcode.InsufficientPrivilege), false},
 		{answered("ERROR", pgerrcode.OutOfMemory), false},
 		{answered("ERROR", pgerrcode.IOError), false},

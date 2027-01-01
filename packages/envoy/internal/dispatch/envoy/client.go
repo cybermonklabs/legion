@@ -27,6 +27,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -97,6 +98,13 @@ var ErrSendLimit = errors.New("envoy listener send limit passed before the reque
 
 // ErrNotFound reports that the listener has no record of the requested session.
 var ErrNotFound = errors.New("envoy listener: session not found")
+
+// ErrStillRegistered reports the listener's own answer to a stopped-move read (StoppedMoveOwner,
+// StoppedMoveRegistration) of a session that still has a registry entry: its 409 with the code
+// listenerwire.CodeStillRegistered. While that entry stays the session has no stopped record to
+// read, and the same read can be answered once the listener removes it. It is neither ErrNotFound
+// nor ErrUnavailable: the listener answered, and named the session.
+var ErrStillRegistered = errors.New("envoy listener: the session still has a registration")
 
 // ErrNoRoleHolder reports the listener's own answer to a role lookup that no live session holds the
 // role: a 404 whose refusal names no claim (roleholder.Unclaimed) or a holder that has lapsed and
@@ -465,25 +473,25 @@ func WithToken(token string) Option {
 // token as ciphertoken.AccountToken does, at most 30 seconds, and presents none within 10 seconds
 // of its own exp, so a token the kubelet did not rewrite in time is never sent to earn a 401. A
 // call whose token could not be read, or that the listener answered 401, reads the file again and
-// is made once more (do). It is presented in WithToken's bearer's place, which is then presented
-// only on a call that is no send (a read, an unsubscribe) and whose account token the listener did
-// not take on two tries, and it is what lets a send carry the source dispatch and its role mark
-// (SendInput.Role): a client with neither it nor WithGoogleIdentity makes no send
+// is made once more (listenerCall.Do). It is presented in WithToken's bearer's place, which is then
+// presented only on a call that is no send (a read, an unsubscribe) and whose account token the
+// listener did not take on two tries, and it is what lets a send carry the source dispatch and its
+// role mark (SendInput.Role): a client with neither it nor WithGoogleIdentity makes no send
 // (ErrNoListenerIdentity).
 func WithAccountTokenFile(path string) Option {
-	return func(c *Client) { c.identity = newFileIdentity(path) }
+	return func(c *Client) { c.identity = fileIdentity{ciphertoken.NewAccountToken(accountTokenFileSetting, path)} }
 }
 
 // WithGoogleIdentity makes every listener call present Dispatch's own identity as the service
 // account of the Google Cloud machine it runs on (cmd/dispatch: ENVOY_ACCOUNT_GOOGLE_AUDIENCE): an
 // identity token for audience, the listener's ENVOY_OIDC_GOOGLE_AUDIENCE, which the metadata server
 // mints (googleidentity.Token) and the client holds as it holds the token of WithAccountTokenFile
-// (ciphertoken.GoogleAccount), and drops when the listener refuses it (do). A mint that failed is
-// that call's failure (ErrAccountToken), which the delivery tries again; whether the machine has a
-// metadata server at all is decided at Dispatch's start (CheckGoogleIdentity). It and
+// (ciphertoken.GoogleAccount), and drops when the listener refuses it (listenerCall.Do). A mint that
+// failed is that call's failure (ErrAccountToken), which the delivery tries again; whether the
+// machine has a metadata server at all is decided at Dispatch's start (CheckGoogleIdentity). It and
 // WithAccountTokenFile are one identity each; cmd/dispatch refuses both at once.
 func WithGoogleIdentity(audience string) Option {
-	return func(c *Client) { c.identity = newGoogleIdentity(audience) }
+	return func(c *Client) { c.identity = ciphertoken.NewGoogleAccount(audience) }
 }
 
 // WithSessionCopyForm configures whether Send names a project on each send so the listener stores
@@ -666,7 +674,7 @@ func (call *listenerCall) Do(request *http.Request) (*http.Response, error) {
 		return response, err
 	}
 	closeBody(response)
-	c.identity.forget()
+	c.identity.Forget()
 	if response, err = tryIdentity(); !identityNotTaken(response, err) {
 		return response, err
 	}
@@ -1028,17 +1036,16 @@ func (c *Client) LiveMoveRegistration(ctx context.Context, sessionID string) (li
 }
 
 // StoppedMoveOwner reads the owner only for a first assignment after the live record is gone.
-// Never use it to prove a live registration for a reservation.
+// Never use it to prove a live registration for a reservation. A session with no stopped record is
+// ErrNotFound, and one that still has a registry entry ErrStillRegistered (stoppedMoveRefusal).
 func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listenerwire.StoppedMoveOwner, error) {
 	var owner listenerwire.StoppedMoveOwner
 	refusal, err := c.readMove(ctx, sessionID, listenerwire.StoppedMoveOwnerView, "stopped move owner", &owner)
 	switch {
 	case err != nil:
 		return listenerwire.StoppedMoveOwner{}, err
-	case refusal != nil && refusal.Status == http.StatusNotFound:
-		return listenerwire.StoppedMoveOwner{}, ErrNotFound
 	case refusal != nil:
-		return listenerwire.StoppedMoveOwner{}, unavailableGetStatus(refusal)
+		return listenerwire.StoppedMoveOwner{}, stoppedMoveRefusal(refusal)
 	}
 	if owner.SessionID != sessionID || (owner.NonPerson && owner.Unsupported) ||
 		(owner.Person != "") == (owner.NonPerson || owner.Unsupported) {
@@ -1047,16 +1054,17 @@ func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listen
 	return owner, nil
 }
 
+// StoppedMoveRegistration reads the stopped registration a legacy move takes over: its principal
+// and key thumbprint. A session with no stopped record is ErrNotFound, and one that still has a
+// registry entry ErrStillRegistered (stoppedMoveRefusal).
 func (c *Client) StoppedMoveRegistration(ctx context.Context, sessionID string) (listenerwire.StoppedMoveRegistration, error) {
 	var registration listenerwire.StoppedMoveRegistration
 	refusal, err := c.readMove(ctx, sessionID, listenerwire.StoppedMoveRegistrationView, "stopped move registration", &registration)
 	switch {
 	case err != nil:
 		return listenerwire.StoppedMoveRegistration{}, err
-	case refusal != nil && refusal.Status == http.StatusNotFound:
-		return listenerwire.StoppedMoveRegistration{}, ErrNotFound
 	case refusal != nil:
-		return listenerwire.StoppedMoveRegistration{}, unavailableGetStatus(refusal)
+		return listenerwire.StoppedMoveRegistration{}, stoppedMoveRefusal(refusal)
 	}
 	if registration.SessionID != sessionID || strings.IndexFunc(registration.KeyThumbprint, unicode.IsSpace) >= 0 {
 		return listenerwire.StoppedMoveRegistration{}, fmt.Errorf("%w: invalid stopped move registration", ErrUnavailable)
@@ -1069,6 +1077,19 @@ func (c *Client) readMove(ctx context.Context, sessionID, view, named string, an
 	call.answers = named
 	_, refusal, err := call.ask(ctx, "?view="+view, nil, answer)
 	return refusal, err
+}
+
+func stoppedMoveRefusal(refusal *listenerclient.Refusal) error {
+	switch refusal.Status {
+	case http.StatusNotFound:
+		return ErrNotFound
+	case http.StatusConflict:
+		var failure listenerwire.APIError
+		if decodeRefusal(refusal, &failure) == nil && failure.Code == listenerwire.CodeStillRegistered {
+			return ErrStillRegistered
+		}
+	}
+	return unavailableGetStatus(refusal)
 }
 
 // SessionPlugin reads plugin telemetry without adding fields to the session roster.
@@ -1396,7 +1417,11 @@ func (c *Client) post(ctx context.Context, path string, limitPassed func() bool,
 		request.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
 	}
 	call.transport = func(err error) error { return sendTransportError(path, err, written.Load()) }
-	return call.ask(ctx, "", body, answer)
+	status, refusal, err := call.ask(ctx, "", body, answer)
+	if err == nil && refusal == nil && status != http.StatusOK && status != http.StatusAccepted {
+		err = fmt.Errorf("%w: listener returned %d", ErrUnavailable, status)
+	}
+	return status, refusal, err
 }
 
 func (input SendInput) described() string {

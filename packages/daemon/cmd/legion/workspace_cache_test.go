@@ -107,6 +107,12 @@ func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
 			says: func(*issueVolume) string { return "--refresh must be positive (got 0s)" },
 		},
 		{
+			name: "a --backstop that is not positive",
+			args: func(v *issueVolume) []string { return append(v.cacheArgs(), "--backstop", "0s") },
+			code: 1,
+			says: func(*issueVolume) string { return "--backstop must be positive (got 0s)" },
+		},
+		{
 			name: "LEGION_REPOSITORY_CACHE_TOKEN_FILE unset",
 			env:  func(t *testing.T, v *issueVolume) { delete(v.env, "LEGION_REPOSITORY_CACHE_TOKEN_FILE") },
 			code: 1,

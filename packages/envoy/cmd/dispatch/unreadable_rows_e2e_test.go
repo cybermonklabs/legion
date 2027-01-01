@@ -467,14 +467,6 @@ var unreadableLiveProcessOwn = []string{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOM
 
 func unreadableLiveSameCredentials(t *testing.T, served, hooked *dispatchProcess) {
 	t.Helper()
-	environment := func(process *dispatchProcess) map[string]string {
-		held := map[string]string{}
-		for _, entry := range process.Cmd.Env {
-			name, value, _ := strings.Cut(entry, "=")
-			held[name] = value
-		}
-		return held
-	}
 	servedSum, hookedSum := liveProgramSum(t, served), liveProgramSum(t, hooked)
 	t.Logf("the pair-serving head: pid %d, binary %s, sha256 %s, port %d, database %s",
 		served.Cmd.Process.Pid, served.Cmd.Path, servedSum, served.port, served.database)
@@ -486,7 +478,7 @@ func unreadableLiveSameCredentials(t *testing.T, served, hooked *dispatchProcess
 		t.Errorf("the pair-serving head is built with tags %q and\n%s\nand the read-check process with tags %q and\n%s\nwant one source and the tag testhooks at the read-check process alone",
 			servedTags, servedBuild, hookedTags, hookedBuild)
 	}
-	servedEnv, hookedEnv := environment(served), environment(hooked)
+	servedEnv, hookedEnv := environmentMap(served.Cmd.Env), environmentMap(hooked.Cmd.Env)
 	names := map[string]bool{}
 	for name := range servedEnv {
 		names[name] = true

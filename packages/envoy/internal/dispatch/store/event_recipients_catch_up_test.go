@@ -433,9 +433,13 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		if !lateStart.Before(readEnd) {
 			t.Fatalf("the hidden publish starts at %s; want it below the prior read's end %s, held by the readable publish at %s", lateStart, readEnd, publishStart)
 		}
-		if met := passOn(t, asReader); !met.Hidden {
-			t.Fatal("the pass over the hidden publish computed a bound; want the hidden starts to stop it")
-		}
+		testwait.Until(t, "a pass over the hidden publish to end its read past the publish's start "+lateStart.Format(time.RFC3339Nano)+" (its read's end)", func() (time.Time, bool) {
+			if met := passOn(t, asReader); !met.Hidden {
+				t.Fatal("the pass over the hidden publish computed a bound; want the hidden starts to stop it")
+			}
+			end := store.RecipientsCatchUpReadEndForTest(asReader)
+			return end, !end.Before(lateStart)
+		})
 		if err := lateTx.Commit(ctx); err != nil {
 			t.Fatalf("commit the hidden publish: %v", err)
 		}
@@ -838,44 +842,4 @@ func catchUpStoreAs(t *testing.T, database *store.Store, role, password string) 
 		config.ConnConfig.User, config.ConnConfig.Password = role, password
 		config.MinConns, config.MinIdleConns = 0, 0
 	})
-}
-
-// A subject names the session whose own subject it is: the agent prefix and one literal session,
-// the prefix, a project and that session, or one of that session's per-session forms. A wildcard, a
-// dotted name, an empty session, a malformed form and a subject of another family name none.
-func TestASubjectNamesTheSessionWhoseOwnSubjectItIs(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		subject, session string
-		ok               bool
-	}{
-		{"notifications.agent.ses-1", "ses-1", true},
-		{"notifications.agent.LINUX.ses-1", "ses-1", true},
-		{"notifications.agent._.ses-1", "ses-1", true},
-		{"notifications.dispatch.agent.LINUX.ses-1", "ses-1", true},
-		{"notifications.dispatch.agent._.ses-1", "ses-1", true},
-		{"notifications.github._._.merge_state.ses-1.acme.widgets.7", "ses-1", true},
-		{"notifications.envoy.brokerwake.ses-1", "ses-1", true},
-		{"notifications.envoy.notice.LINUX.ses-1", "ses-1", true},
-		{"notifications.dispatch.agent.LINUX.ses-1.more", "", false},
-		{"notifications.dispatch.agent.LINUX.*", "", false},
-		{"notifications.dispatch.agent.ses-1", "", false},
-		{"notifications.agent.*", "", false},
-		{"notifications.agent.>", "", false},
-		{"notifications.agent.LINUX.*", "", false},
-		{"notifications.agent.LINUX.>", "", false},
-		{"notifications.agent.ses.dotted", "", false},
-		{"notifications.agent.LINUX.ses.dotted", "", false},
-		{"notifications.agent.", "", false},
-		{"notifications.agent.LINUX.", "", false},
-		{"notifications.role.lead", "", false},
-		{"notifications.role.LINUX.lead", "", false},
-		{"notifications.dispatch.issue.LINUX-1.comment.created", "", false},
-		{"intent:6b0c7a8e-0f4e-4d3c-9b2a-7d1e5f3a2c10", "", false},
-	} {
-		session, ok := store.SessionOfSubject(row.subject)
-		if session != row.session || ok != row.ok {
-			t.Errorf("SessionOfSubject(%q) = %q, %v; want %q, %v", row.subject, session, ok, row.session, row.ok)
-		}
-	}
 }

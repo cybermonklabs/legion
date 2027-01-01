@@ -1655,6 +1655,136 @@ describe("renderInbound dispatch events", () => {
       );
     });
 
+    describe("a mark that supersedes a branch", () => {
+      const mark = "dispatch://supersession/9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b";
+      const post = "dispatch://DSP-1/comment/3c2b1a09-8f7e-4d6c-9b5a-4a3b2c1d0e9f";
+      const ask = "dispatch://DSP-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c";
+      const markNode = (fields: Readonly<Record<string, unknown>>) =>
+        node({ address: mark, kind: "supersession", text: "", under: post, ...fields });
+      const made = { act: "proposed", state_before: null, state_after: "proposed", author: person };
+      const takenBack = { act: "proposed", state_before: "settled", state_after: "proposed" };
+      const rejected = { act: "rejected", state_after: "gone" };
+      const branch =
+        "The branch is that node with everything under it and the later posts that respond to it.";
+      const waits =
+        "It is superseded now, unless a requirement stands in it: then the mark waits until a person agrees.";
+      const superseded =
+        "Its requirements and checks are out of the spec: build on what takes its place, not on the branch.";
+      const place = `To find what takes its place: ${tree}`;
+      const answer = `To answer, while that node is there: dispatch comment --issue DSP-1 --under ${post} --body ...`;
+
+      test("a person's mark names the branch, and says when it holds and where to read on", () => {
+        expect(read(markNode(made)).content).toBe(
+          [
+            `On DSP-1, alice marked the branch at ${post} as superseded: the mark ${mark}.`,
+            branch,
+            waits,
+            place,
+          ].join("\n")
+        );
+      });
+
+      test("a person's agreement says that the branch is superseded, and what no longer counts", () => {
+        expect(read(markNode({})).content).toBe(
+          [
+            `On DSP-1, alice agreed to your mark ${mark}: the branch at ${post} is superseded.`,
+            branch,
+            superseded,
+            place,
+          ].join("\n")
+        );
+      });
+
+      test("a mark a person made and agreed to in one write says both", () => {
+        expect(read(markNode({ state_before: null, author: person })).content).toBe(
+          [
+            `On DSP-1, alice marked the branch at ${post} as superseded and agreed to it: the mark ${mark}.`,
+            branch,
+            superseded,
+            place,
+          ].join("\n")
+        );
+      });
+
+      test("a mark on an answer names the answer, never the ask as superseded", () => {
+        const ofAnswer = { under: ask, fields: { of: "answer" } };
+        expect(read(markNode({ ...made, ...ofAnswer })).content).toBe(
+          [
+            `On DSP-1, alice marked the branch at the answer to ${ask} as superseded: the mark ${mark}.`,
+            "The branch is that answer with everything under it and the later posts that respond to it.",
+            waits,
+            place,
+          ].join("\n")
+        );
+        expect(read(markNode(ofAnswer)).content.split("\n")[0]).toBe(
+          `On DSP-1, alice agreed to your mark ${mark}: the branch at the answer to ${ask} is superseded.`
+        );
+      });
+
+      test("an agreement taken back says when the branch waits again", () => {
+        expect(read(markNode(takenBack)).content).toBe(
+          [
+            `On DSP-1, alice took back the agreement to your mark ${mark} on the branch at ${post}.`,
+            branch,
+            waits,
+            answer,
+          ].join("\n")
+        );
+      });
+
+      test("a rejected or withdrawn mark says that it supersedes nothing", () => {
+        expect(read(markNode(rejected)).content).toBe(
+          [
+            `On DSP-1, alice rejected your mark ${mark}: it does not supersede the branch at ${post}.`,
+            answer,
+          ].join("\n")
+        );
+        expect(
+          read(markNode({ act: "withdrawn", state_after: "gone", author: person })).content
+        ).toBe(
+          `On DSP-1, alice withdrew the mark ${mark}: it does not supersede the branch at ${post}.`
+        );
+      });
+
+      test("a restored mark says whether it holds or may wait", () => {
+        const restored = { act: "restored", state_before: "gone" };
+        expect(read(markNode({ ...restored, state_after: "settled" })).content).toBe(
+          [
+            `On DSP-1, alice restored your mark ${mark}: the branch at ${post} is superseded.`,
+            branch,
+            superseded,
+            place,
+          ].join("\n")
+        );
+        expect(read(markNode({ ...restored, state_after: "proposed" })).content).toBe(
+          [
+            `On DSP-1, alice restored your mark ${mark} on the branch at ${post}.`,
+            branch,
+            waits,
+            place,
+          ].join("\n")
+        );
+      });
+
+      test("no act on a mark suggests a write that Dispatch refuses", () => {
+        for (const fields of [
+          made,
+          {},
+          { state_before: null, author: person },
+          takenBack,
+          rejected,
+          { act: "withdrawn", state_after: "gone" },
+          { act: "restored", state_before: "gone", state_after: "settled" },
+          { act: "restored", state_before: "gone", state_after: "proposed" },
+        ]) {
+          const { content } = read(markNode(fields));
+          expect(content).not.toContain(`--under ${mark}`);
+          expect(content).not.toMatch(/dispatch (?:requirement|check) /u);
+          expect(content).not.toContain("Words:");
+        }
+      });
+    });
+
     test("the server's own payload reads as the card", () => {
       const payload = JSON.parse(
         readFileSync(
@@ -1675,6 +1805,11 @@ describe("renderInbound dispatch events", () => {
           "",
           `On DSP-1, alice moved the ask dispatch://ACME-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c under dispatch://ACME-1.`,
           `Words: "Should writes keep their order?"`,
+          "",
+          `On DSP-1, alice agreed to the mark dispatch://supersession/9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b: the branch at the answer to dispatch://ACME-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c is superseded.`,
+          "The branch is that answer with everything under it and the later posts that respond to it.",
+          "Its requirements and checks are out of the spec: build on what takes its place, not on the branch.",
+          `To find what takes its place: ${tree}`,
         ].join("\n")
       );
     });
@@ -3374,6 +3509,119 @@ describe("renderInbound non-dispatch envelopes", () => {
         "    number: 42",
       ].join("\n")
     );
+  });
+
+  test("preserves contradictory same-named check runs through generic TOON rendering", () => {
+    const rendered = renderInbound(
+      JSON.stringify(
+        envelope({
+          event_id: "github-same-name-checks",
+          source: "github",
+          source_event_id: "github.checks.43",
+          topic: "notifications.github.example-org.example-repo.pr.43.checks",
+          payload_summary: "Checks settled.",
+          payload: JSON.stringify({
+            kind: "checks",
+            repo: "example-org/example-repo",
+            number: "43",
+            sha: "3333333333333333333333333333333333333333",
+            check_runs: [{ name: "test", id: 102 }],
+            check_run_details: [
+              {
+                name: "test",
+                id: 101,
+                status: "completed",
+                conclusion: "failure",
+                group: "failed",
+                disposition: "current",
+                app_id: 15368,
+                check_suite_id: "501",
+                workflow: "experiment-tests",
+                workflow_path: ".github/workflows/experiment-tests.yaml",
+                workflow_event: "pull_request",
+                workflow_run_id: "701",
+                run_attempt: 1,
+                url: "https://example.invalid/example-org/example-repo/runs/101",
+              },
+              {
+                name: "test",
+                id: 102,
+                status: "completed",
+                conclusion: "success",
+                group: "passed",
+                disposition: "current",
+                app_id: 15368,
+                check_suite_id: "502",
+                workflow: "grade-tests",
+                workflow_path: ".github/workflows/grade-tests.yaml",
+                workflow_event: "pull_request",
+                workflow_run_id: "702",
+                run_attempt: 1,
+                url: "https://example.invalid/example-org/example-repo/runs/102",
+              },
+            ],
+            run_counts: {
+              passed: 1,
+              failed: 1,
+              cancelled: 0,
+              skipped: 0,
+              queued: 0,
+              running: 0,
+              unresolved: 0,
+            },
+          }),
+        })
+      ),
+      reader
+    );
+
+    const card = decode(rendered.content) as { envoy: { message: Record<string, unknown> } };
+    expect(rendered.skip).toBe(false);
+    expect(rendered.payloadShownAsText).toBeUndefined();
+    expect(card.envoy.message.check_runs).toEqual([{ name: "test", id: 102 }]);
+    expect(card.envoy.message.check_run_details).toEqual([
+      {
+        name: "test",
+        id: 101,
+        status: "completed",
+        conclusion: "failure",
+        group: "failed",
+        disposition: "current",
+        app_id: 15368,
+        check_suite_id: "501",
+        workflow: "experiment-tests",
+        workflow_path: ".github/workflows/experiment-tests.yaml",
+        workflow_event: "pull_request",
+        workflow_run_id: "701",
+        run_attempt: 1,
+        url: "https://example.invalid/example-org/example-repo/runs/101",
+      },
+      {
+        name: "test",
+        id: 102,
+        status: "completed",
+        conclusion: "success",
+        group: "passed",
+        disposition: "current",
+        app_id: 15368,
+        check_suite_id: "502",
+        workflow: "grade-tests",
+        workflow_path: ".github/workflows/grade-tests.yaml",
+        workflow_event: "pull_request",
+        workflow_run_id: "702",
+        run_attempt: 1,
+        url: "https://example.invalid/example-org/example-repo/runs/102",
+      },
+    ]);
+    expect(card.envoy.message.run_counts).toEqual({
+      passed: 1,
+      failed: 1,
+      cancelled: 0,
+      skipped: 0,
+      queued: 0,
+      running: 0,
+      unresolved: 0,
+    });
   });
 
   describe("a payload the card cannot lay out", () => {

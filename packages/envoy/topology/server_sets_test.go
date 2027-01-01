@@ -31,7 +31,7 @@ func TestEachDeclaredStoreHasItsServers(t *testing.T) {
 	for _, store := range topology.Declared() {
 		streams = append(streams, store.Name())
 	}
-	require.Equal(t, []string{"KV_envoy_session_records"}, onNativeServers(t, streams))
+	require.ElementsMatch(t, []string{"KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_session_records"}, onNativeServers(t, streams))
 }
 
 func TestOnlyTheRoleGroupsOfTheRoleServiceStandBesideTheLog(t *testing.T) {

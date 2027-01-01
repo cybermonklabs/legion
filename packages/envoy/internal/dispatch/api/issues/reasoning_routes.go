@@ -3,14 +3,11 @@ package issues
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
-
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -140,7 +137,7 @@ func (s *Server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input Le
 	for index, text := range input.Findings {
 		input.Findings[index] = lineending.ToLF(text)
 	}
-	if err := LensInvocationRefusal(input.Kind, input.On, input.Findings, core.RequestAPIVersion(r)); err != nil {
+	if err := LensInvocationRefusal(input.Kind, input.On, input.Findings); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -149,18 +146,23 @@ func (s *Server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input Le
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.Reader
-	tx, err := s.Begin(ctx)
+	pool, err := s.ReadyPool()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	invocation, err := ReadLensInvocation(ctx, pool, reader, key, input)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	tx, err := issuekit.Of(s.Server).BeginReasoningWrite(ctx, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
 	at, err := issuekit.TransactionNow(ctx, tx)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	invocation, err := ReadLensInvocation(ctx, tx, reader, key, input)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -192,10 +194,10 @@ func (s *Server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input Le
 	core.WriteJSON(w, http.StatusCreated, answer)
 }
 
-func LensInvocationRefusal(kind, on string, findings []string, version core.ApiVersion) error {
+func LensInvocationRefusal(kind, on string, findings []string) error {
 	if issuekit.BlankText(kind) {
 		return core.InputErrorf("kind", apicode.LensKindRequired,
-			"a lens carries exactly one kind: name the id of a lens_kind node in kind; %s", issuekit.LensCatalogueRead(version))
+			"a lens carries exactly one kind: name the id of a lens_kind node in kind; %s", issuekit.LensCatalogueRead)
 	}
 	if issuekit.BlankText(on) {
 		return core.InputErrorf("on", apicode.LensInput,
@@ -287,7 +289,7 @@ func (s *Server) addLensFindingFrom(w http.ResponseWriter, r *http.Request, inpu
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	tx, err := s.Begin(ctx)
+	tx, err := issuekit.Of(s.Server).BeginReasoningWrite(ctx, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -380,22 +382,16 @@ func (s *Server) writeRiskFrom(w http.ResponseWriter, r *http.Request, input ris
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.Reader
-	tx, err := s.Begin(ctx)
+	var named []string
+	if input.PreventedBy != nil {
+		named = append(named, *input.PreventedBy)
+	}
+	tx, unlocked, err := issuekit.Of(s.Server).BeginCheckedWrite(ctx, reader, key, named)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	var unlocked issuekit.UnlockedDocuments
-	if input.PreventedBy != nil {
-		if unlocked, err = issuekit.LockReasoningOwners(ctx, tx, reader, key, []string{*input.PreventedBy}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				err = graphkit.NodeNotFound(key, input.Lens)
-			}
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	at, err := issuekit.TransactionNow(ctx, tx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

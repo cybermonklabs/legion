@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+
 	"net/http"
+
 	"reflect"
 
 	"sync"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,8 +30,9 @@ type borrowedTokenKey struct{}
 
 type borrowedToken struct{ verified *ciphertoken.Verified }
 
-// WithBorrowedToken marks a request to a route that writes, so that BrokerTokenActor leaves the
-// record of whose session a token that a Legion daemon borrowed proves to RecordBorrowedSession.
+// WithBorrowedToken marks a request to a route that writes, so that BrokerTokenActor leaves two
+// records of a token that a Legion daemon borrowed to RecordBorrowedSession: the use of the session
+// that the token proves, and whose session it is.
 func WithBorrowedToken(r *http.Request) *http.Request {
 	if route, mounted := MountedRoute(r.Context()); !mounted || route.Method == http.MethodGet {
 		return r
@@ -36,11 +40,12 @@ func WithBorrowedToken(r *http.Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), borrowedTokenKey{}, &borrowedToken{}))
 }
 
-// RecordBorrowedSession records, before handler runs, whose session the token that a Legion daemon
-// borrowed for this write proves. It runs once the daemon's fence has let the write through, on
-// the context whose transactions check that fence again. Its refusal of a token that has ended says
-// nothing about the caller (ForgetEndedCaller). A stale epoch and an outage of the broker end no
-// token, so their answers still name it.
+// RecordBorrowedSession records, before handler runs, the use of the session that the token a Legion
+// daemon borrowed for this write proves, and then whose session it is. Last, it has the broker check
+// the token again where its earlier answer has run out. It runs once the daemon's fence has let the
+// write through, on the context whose transactions check that fence again. Its refusal of a
+// token that has ended says nothing about the caller (ForgetEndedCaller). A stale epoch and an
+// outage of the broker end no token, so their answers still name it.
 func (s *Server) RecordBorrowedSession(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		borrowed, _ := r.Context().Value(borrowedTokenKey{}).(*borrowedToken)
@@ -178,7 +183,7 @@ func (s *Server) recordBrokerSession(r *http.Request, verified ciphertoken.Verif
 	if err := s.recordProvenSession(r.Context(), verified.Caller); err != nil {
 		return model.Actor{}, err
 	}
-	if err := s.recordSessionToken(r.Context(), verified.Caller); err != nil {
+	if err := s.recordSessionToken(r, verified.Caller); err != nil {
 		return model.Actor{}, err
 	}
 	caller, keptUntil, err := s.Deps.BrokerTokens.Recheck(r.Context(), r, verified)
@@ -281,7 +286,7 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 			Cut:           caller.Cut,
 			ProjectScope:  caller.ProjectScope,
 			Projects:      append([]string(nil), caller.Projects...),
-			LostProjects:  lostEveryProject(caller),
+			LostProjects:  caller.RefusedProjects(),
 			ResultsOnly:   caller.ResultsOnly,
 			CI:            caller.CI,
 			DeploysOnly:   caller.DeploysOnly,
@@ -365,12 +370,6 @@ type sessionRecord struct {
 	use     store.SessionUse
 }
 
-// sessionRecords is the sessions this process tied (recordSessionToken), each with the person it
-// tied it to, so that a session's later requests write nothing. Another process can tie the
-// session to another person since (the newest tie decides, access.SessionOfAnotherPerson), so a
-// tie any process announces on events.SessionAccessChannel, and a reconnect of the notice hub,
-// which may have missed one, forget them all (forget). forgotten counts those, so that a tie
-// written before a forget and remembered after it is not remembered.
 type sessionRecords struct {
 	mu        sync.Mutex
 	order     list.List
@@ -379,7 +378,7 @@ type sessionRecords struct {
 	missed    map[missedRecord]int
 }
 
-func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
+func (s *Server) recordSessionToken(r *http.Request, caller ciphertoken.Caller) error {
 	if s.Deps.Store == nil || caller.Person == "" || caller.ResultsOnly {
 		return nil
 	}
@@ -396,8 +395,9 @@ func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	if tied == person {
 		return nil
 	}
-	if err := s.tieSession(ctx, s.Deps.Store.Pool, session, person); err != nil {
-		return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
+	newest, err := s.tieSessionToken(r, caller)
+	if err != nil || !newest {
+		return err
 	}
 	records.mu.Lock()
 	defer records.mu.Unlock()
@@ -405,6 +405,28 @@ func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 		records.remember(session).person = person
 	}
 	return nil
+}
+
+func (s *Server) tieSessionToken(r *http.Request, caller ciphertoken.Caller) (bool, error) {
+	tie := func(proof access.SessionProof) (bool, error) {
+		return s.tieSession(r.Context(), s.Deps.Store.Pool, caller.Session, caller.Person, proof)
+	}
+	newest, err := tie(access.ProofUnasked)
+	if errors.Is(err, access.ErrSessionHolderUnasked) {
+		current, asked := s.Deps.BrokerTokens.RecheckCurrent(r.Context(), r, caller.KeyThumbprint)
+		if asked != nil {
+			return false, s.VerifyRefusal(r, asked)
+		}
+		proof := access.ProofHeld
+		if current.SessionHeldByAnother {
+			proof = access.ProofHeldByAnother
+		}
+		newest, err = tie(proof)
+	}
+	if err != nil {
+		return false, fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
+	}
+	return newest, nil
 }
 
 func (records *sessionRecords) remember(session string) *sessionRecord {
@@ -434,7 +456,7 @@ func (records *sessionRecords) Forget() {
 }
 
 func proofStoreFault(ctx context.Context, err error) string {
-	var refused *pgconn.PgError
+	refused := store.ReadSQLState(err).PgError()
 	var unconnected *pgconn.ConnectError
 	switch {
 	case store.ClientLeft(ctx, err):
@@ -443,7 +465,7 @@ func proofStoreFault(ctx context.Context, err error) string {
 		return "timeout"
 	case errors.As(err, &unconnected):
 		return "unreachable"
-	case errors.As(err, &refused):
+	case refused != nil:
 		return "sqlstate " + refused.Code
 	}
 	return "failed"

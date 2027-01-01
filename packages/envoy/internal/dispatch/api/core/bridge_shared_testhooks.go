@@ -398,7 +398,7 @@ var EncodeDeliveryBodyForTest = encodeDeliveryBody
 
 var EncodeJSONForTest = EncodeJSON
 
-var EncodeListAnswerForTest = EncodeListAnswer
+var EncodeListAnswerForTest = encodeListAnswer
 
 var EncodeLiveEventForTest = EncodeLiveEvent
 
@@ -957,6 +957,8 @@ const ScopeProjectForTest = ScopeProjectForAPI
 const ScopeSessionForTest = ScopeSessionForAPI
 
 var ScopelessCredentialForTest = ScopelessCredential
+
+const SearchWordsMemoryForTest = SearchWordsMemory
 
 var SeenAskStatementForTest = seenAskStatement
 
