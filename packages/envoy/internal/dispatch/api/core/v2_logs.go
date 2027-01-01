@@ -66,20 +66,12 @@ type logPositions struct {
 // after above the position that last gives. With a nil last it refuses none for its size.
 func IntegerPositions(after, before *string, field string, last func() (int64, error)) (logPositions, error) {
 	var positions logPositions
-	for _, position := range []struct {
-		name string
-		raw  *string
-		into **int64
-	}{{"after", after, &positions.After}, {"before", before, &positions.Before}} {
-		if position.raw == nil {
-			continue
-		}
-		value, err := strconv.ParseInt(*position.raw, 10, 64)
-		if err != nil || value < 0 {
-			return logPositions{}, Errorf(apicode.PositionInvalid,
-				"%s reads this log's %s, an integer of 0 or more; %q is none", position.name, field, *position.raw)
-		}
-		*position.into = &value
+	var err error
+	if positions.After, err = integerPosition("after", after, field); err != nil {
+		return logPositions{}, err
+	}
+	if positions.Before, err = integerPosition("before", before, field); err != nil {
+		return logPositions{}, err
 	}
 	if positions.After == nil || last == nil {
 		return positions, nil
@@ -93,6 +85,17 @@ func IntegerPositions(after, before *string, field string, last func() (int64, e
 			"after is %d, above this log's last %s, %d: no %s above it has been written", *positions.After, field, highest, field)
 	}
 	return positions, nil
+}
+
+func integerPosition(name string, raw *string, field string) (*int64, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	value, err := strconv.ParseInt(*raw, 10, 64)
+	if err != nil || value < 0 {
+		return nil, Errorf(apicode.PositionInvalid, "%s reads this log's %s, an integer of 0 or more; %q is none", name, field, *raw)
+	}
+	return &value, nil
 }
 
 func knownPosition(last int64) func() (int64, error) {

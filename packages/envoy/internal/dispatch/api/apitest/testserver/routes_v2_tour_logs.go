@@ -35,6 +35,18 @@ func logsTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/events", Name: "the events that ids names", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Query: url.Values{"ids": {"1,2"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/events", Name: "the events of an issue after a seq", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Query: url.Values{"issue": {tour.Issue(t).Key}, "after_seq": {"0"}, "types": {"issue.created"}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/events", Status: http.StatusOK,
 			Setup:   issueEvents(nil),
 			Missing: []TourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}},

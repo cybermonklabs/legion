@@ -27,12 +27,17 @@ func OrderNamed(orders []keyset.Order, sort QuerySort) (keyset.Order, bool) {
 }
 
 // CheckOrders says why the decoder can't page a list of the query in the orders that its row
-// declares, or nil. A row that declares none is no list that it pages.
-func (schema QuerySchema) CheckOrders(orders []keyset.Order) error {
+// declares, or nil. A row that declares none is no list that it pages. One whose single order is fixed
+// and that reads its own page needs no page_token: its own position names each place for good.
+func (schema QuerySchema) CheckOrders(orders []keyset.Order, own OwnPage) error {
 	if len(orders) == 0 {
 		return nil
 	}
-	for _, key := range []string{"limit", "page_token"} {
+	keys := []string{"limit"}
+	if own == nil || len(orders) > 1 || !orders[0].Fixed {
+		keys = append(keys, "page_token")
+	}
+	for _, key := range keys {
 		if _, declared := schema.Field(key); !declared {
 			return fmt.Errorf("its query declares no %s", key)
 		}

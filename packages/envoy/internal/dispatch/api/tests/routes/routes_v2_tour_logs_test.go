@@ -32,7 +32,8 @@ type logAnswer struct {
 
 // TestV2LogPositions is c-log-position of dispatch://INFRA-4071 (R5), with c-unknown-keys' offset
 // case: a log names the field its after and before read in its index entry; an after above the
-// log's last written position, or one that is no position at all, is 400 POSITION_INVALID; a
+// last written position of a log but GET /api/v2/events, which answers an empty page, or one that
+// is no position at all, is 400 POSITION_INVALID; a
 // before past the end answers the newest page; the global event log and the dismissed threads
 // answer a null total, and the
 // other logs an exact one; and an offset of a long log answers the page it names.
@@ -96,7 +97,9 @@ func TestV2LogPositions(t *testing.T) {
 			t.Fatalf("read the highest event id: %v", err)
 		}
 		above := strconv.FormatInt(highest+1, 10)
-		refused(t, "/events", nil, url.Values{"after": {above}})
+		if past := read(t, "/events", nil, url.Values{"after": {above}}); len(past.Items) != 0 || string(past.Total) != "null" {
+			t.Fatalf("after one past the highest id: %d items, total %s, want none and null", len(past.Items), past.Total)
+		}
 		refused(t, "/references", nil, url.Values{"to": {"dispatch://" + forty["key"]}, "after": {above}})
 		if answer := read(t, "/events", nil, url.Values{"after": {strconv.FormatInt(highest, 10)}}); string(answer.Total) != "null" {
 			t.Fatalf("after the highest id itself: total %s, want null", answer.Total)

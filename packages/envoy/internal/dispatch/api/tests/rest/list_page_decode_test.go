@@ -122,7 +122,8 @@ func TestTheV2DecoderLeavesAListsOwnPageToItsHandler(t *testing.T) {
 
 // TestAListWhoseOrdersTheV2DecoderCannotPageRefusesToMount holds a row's orders to its query: each
 // name that sort takes has an order, each order has a name that sort takes, and each ends in a place
-// that no two rows share.
+// that no two rows share. A query without page_token is taken only for one fixed order of a list that
+// reads its own page.
 func TestAListWhoseOrdersTheV2DecoderCannotPageRefusesToMount(t *testing.T) {
 	t.Parallel()
 	if faults := usecases.UndecodableRoutesForTest([]core.ApiRouteForTest{pagedWidgetRoute(func(*core.RouteRowForTest) {})}); len(faults) > 0 {
@@ -132,7 +133,36 @@ func TestAListWhoseOrdersTheV2DecoderCannotPageRefusesToMount(t *testing.T) {
 		core.PageQueryForTest
 		PageToken *string `query:"page_token"`
 	}
+	type positioned struct {
+		core.PageQueryForTest
+		Sort core.QuerySort `query:"sort" enum:"made" default:"made"`
+	}
+	type positionedTwice struct {
+		core.PageQueryForTest
+		Sort core.QuerySort `query:"sort" enum:"name,made" default:"name"`
+	}
+	ownPosition := func(row *core.RouteRowForTest) {
+		row.Query, row.Orders, row.OwnPage = positioned{}, widgetOrders()[1:], func(url.Values) bool { return true }
+	}
+	if faults := usecases.UndecodableRoutesForTest([]core.ApiRouteForTest{pagedWidgetRoute(ownPosition)}); len(faults) > 0 {
+		t.Fatalf("a list with one fixed order and a page of its own was refused for its missing page_token: %q", faults)
+	}
 	for name, change := range map[string]func(*core.RouteRowForTest){
+		"no page_token and no page of its own": func(row *core.RouteRowForTest) {
+			ownPosition(row)
+			row.OwnPage = nil
+		},
+		"no page_token and two orders": func(row *core.RouteRowForTest) {
+			ownPosition(row)
+			row.Query, row.Orders = positionedTwice{}, widgetOrders()
+			for index := range row.Orders {
+				row.Orders[index].Fixed = true
+			}
+		},
+		"no page_token and an order that changes": func(row *core.RouteRowForTest) {
+			ownPosition(row)
+			row.Orders[0].Fixed = false
+		},
 		"a query that takes no page_token": func(row *core.RouteRowForTest) { row.Query = widgetQuery{} },
 		"a sort without an order":          func(row *core.RouteRowForTest) { row.Orders = row.Orders[:1] },
 		"an order that no sort names": func(row *core.RouteRowForTest) {

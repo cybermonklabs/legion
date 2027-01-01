@@ -17,6 +17,7 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"GET /api/v2/dashboard-builds",
 	"GET /api/v2/events",
 	"GET /api/v2/events: a page above an id, newest first",
+	"GET /api/v2/events: the events that ids names",
 	"GET /api/v2/limit-set",
 	"GET /api/v2/me/push",
 	"GET /api/v2/request-keys/{key}/received",

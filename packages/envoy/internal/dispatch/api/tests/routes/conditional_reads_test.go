@@ -33,9 +33,13 @@ var routeCacheControls = map[string]string{}
 
 var routesWithTheirOwnValidator = map[string]bool{}
 
+// stepsWithTheirOwnValidator are the steps of the route tour that a case with a validator of its own
+// answers, where another case of the route has none.
+var stepsWithTheirOwnValidator = map[string]bool{}
+
 type conditionalRead func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder
 
-func requireConditionalReads(t *testing.T, route core.ApiRouteForTest, read conditionalRead) bool {
+func requireConditionalReads(t *testing.T, route core.ApiRouteForTest, ownValidator bool, read conditionalRead) bool {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	noETag := route.Shape.NoETag != ""
@@ -70,7 +74,7 @@ func requireConditionalReads(t *testing.T, route core.ApiRouteForTest, read cond
 		return true
 	}
 
-	ownValidator := routesWithTheirOwnValidator[name]
+	ownValidator = ownValidator || routesWithTheirOwnValidator[name]
 	for index, answer := range []*httptest.ResponseRecorder{plain, gzipped} {
 		wantCacheControl := cmp.Or(routeCacheControls[name], api.TaggedAnswerCacheControlForTest)
 		if wantCacheControl == openAPICacheControl && answer.Header().Get(callerheadertest.Header) != "" {
@@ -161,7 +165,7 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 				t.Fatalf("the server mounts no GET %s", read.pattern)
 			}
 			route := routes[index]
-			held := requireConditionalReads(t, route, func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
+			held := requireConditionalReads(t, route, false, func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
 				return testserver.ListRead(t, handler, read.target, apitest.ListReadOptions{Gzip: gzip, Etag: ifNoneMatch})
 			})
 			if !held {

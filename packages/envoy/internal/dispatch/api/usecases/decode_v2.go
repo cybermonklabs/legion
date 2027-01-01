@@ -78,7 +78,7 @@ func buildV2Decoder(key requestkit.V2DecoderKey, route core.ApiRoute) (*V2Decode
 		(key.List.Default < 1 || key.List.Max < key.List.Default) {
 		return nil, fmt.Errorf("its List bounds %+v: a list's default limit is 1 or more, and its largest limit no smaller", key.List)
 	}
-	if err := query.CheckOrders(route.Orders); err != nil {
+	if err := query.CheckOrders(route.Orders, route.OwnPage); err != nil {
 		return nil, fmt.Errorf("its Orders: %w", err)
 	}
 	if err := requestkit.CheckV2Body(route.Body); err != nil {

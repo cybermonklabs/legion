@@ -226,6 +226,22 @@ agent	GET /api/v2/issues/{key}/comments	items[].mentions[].session_id
 agent	GET /api/v2/issues/{key}/comments	items[].mentions[].target
 agent	GET /api/v2/issues/{key}/comments	items[].resolved_by.id
 agent	GET /api/v2/issues/{key}/decisions	entries[].resolution.actor.id
+agent	GET /api/v2/issues/{key}/event-list	items[].actor.act.session
+agent	GET /api/v2/issues/{key}/event-list	items[].actor.id
+agent	GET /api/v2/issues/{key}/event-list	items[].payload.answer.act.session
+agent	GET /api/v2/issues/{key}/event-list	items[].payload.author.act.session
+agent	GET /api/v2/issues/{key}/event-list	items[].payload.author.id
+agent	GET /api/v2/issues/{key}/event-list	items[].payload.claim.actor.id
+agent	GET /api/v2/issues/{key}/event-list	items[].payload.deleted_by.id
+agent	GET /api/v2/issues/{key}/event-list	items[].payload.edited_by.id
+agent	GET /api/v2/issues/{key}/event-list	items[].payload.mentions[].session_id
+agent	GET /api/v2/issues/{key}/event-list	items[].payload.mentions[].target
+agent	GET /api/v2/issues/{key}/event-list	items[].payload.resolution.actor.id
+agent	GET /api/v2/issues/{key}/event-list	items[].payload.resolved_by.id
+agent	GET /api/v2/issues/{key}/event-list	items[].payload.session_id
+agent	GET /api/v2/issues/{key}/event-list	items[].payload.target
+agent	GET /api/v2/issues/{key}/event-list	items[].payload.thread_target
+agent	GET /api/v2/issues/{key}/event-list	items[].payload.version.authors[].id
 agent	GET /api/v2/issues/{key}/events	items[].actor.act.session
 agent	GET /api/v2/issues/{key}/events	items[].actor.id
 agent	GET /api/v2/issues/{key}/events	items[].payload.answer.act.session
@@ -346,6 +362,8 @@ collaborator	GET /api/v1/issues/{key}/collaborators	agents[].session_id
 collaborator	GET /api/v2/issues/{key}/collaborators	items[].session_id
 counted	POST /api/v1/issues/{key}/status-change	(status 409 PARENT_STATUS_CONFLICT)
 item	GET /api/v1/issues/{key}/events	[].payload.result_id
+item	GET /api/v2/events	items[].payload.result_id
+item	GET /api/v2/issues/{key}/event-list	items[].payload.result_id
 item	GET /api/v2/issues/{key}/events	items[].payload.result_id
 person	GET /api/v1/people	[].email
 person	GET /api/v1/people	[].name

@@ -355,7 +355,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					}
 					return
 				}
-				if requireConditionalReads(t, route, read) {
+				if requireConditionalReads(t, route, stepsWithTheirOwnValidator[step.NameMethod()], read) {
 					held++
 				}
 			})

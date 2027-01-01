@@ -686,7 +686,7 @@ dispatch api --path '/api/v2/events?after=<id - 1>&limit=1'
 ```
 
 The page's `items` holds the first event after `<id - 1>`.
-A `400` with `POSITION_INVALID` means that `<id - 1>` is above every event id Dispatch has written, so it stores no event of that id yet.
+An empty page means that Dispatch has no event above `<id - 1>` that it can show yet.
 
 An empty global-log page proves neither a hit nor a gap, because the log stops at its safe horizon.
 The daemon treats it as a failed read and retries until the event becomes readable or the intake gives up at its bound.

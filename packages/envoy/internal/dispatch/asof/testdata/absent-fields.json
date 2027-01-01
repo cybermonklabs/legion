@@ -422,6 +422,13 @@
     "/blocks/*/token",
     "/token"
   ],
+  "GET /api/v2/events": [
+    "/items/*/payload/answer/id",
+    "/items/*/payload/body",
+    "/items/*/payload/options/*/id",
+    "/items/*/payload/referenced_by_count",
+    "/items/*/payload/revision"
+  ],
   "GET /api/v2/issues": [
     "/items/*/claim_liveness",
     "/items/*/components/ids",
@@ -466,6 +473,13 @@
     "/items/*/blocks/*/table/rows/*/cells/*/id",
     "/items/*/blocks/*/table/rows/*/id",
     "/items/*/blocks/*/token"
+  ],
+  "GET /api/v2/issues/{key}/event-list": [
+    "/items/*/payload/answer/id",
+    "/items/*/payload/body",
+    "/items/*/payload/options/*/id",
+    "/items/*/payload/referenced_by_count",
+    "/items/*/payload/revision"
   ],
   "GET /api/v2/issues/{key}/runs": [
     "/holders",
