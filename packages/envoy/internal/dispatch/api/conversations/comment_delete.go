@@ -209,6 +209,14 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	removed, err := s.RemoveDeletedThreadCheckIn(r.Context(), tx, ledger, comment, actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if removed != nil {
+		events = append(events, removed)
+	}
 	if settled != nil {
 		versionEvent, err := documentkit.Of(s.Server).CommitArtifactVersionEvent(ledger, core.OwnerOf(comment.IssueKey, comment.ArtifactID), actor, comment.Anchor.ArtifactID, artifactName, *settled, nil)
 		if err != nil {

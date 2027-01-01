@@ -533,7 +533,7 @@ func TestOSSVFindConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
 
 func topologyPublish(t *testing.T) []string {
 	t.Helper()
-	publish := []string{"$JS.API.INFO", "$SYS.REQ.USER.INFO"}
+	publish := []string{"$JS.API.INFO"}
 	for _, store := range topology.Declared() {
 		var stream string
 		switch {
@@ -1077,7 +1077,6 @@ func TestNamesSystemSubject(t *testing.T) {
 			"RoleStorage()":   {"$SYS.REQ.USER.INFO"},
 			"CatchupAnswer()": {"$SYS.REQ.USER.INFO"},
 			"Fanout()":        {"$SYS.REQ.USER.INFO"},
-			"Topology()":      {"$SYS.REQ.USER.INFO"},
 		}[name]
 		var system []string
 		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
@@ -1087,7 +1086,7 @@ func TestNamesSystemSubject(t *testing.T) {
 		}
 		require.Equal(t, want, system, name)
 		_, found := natsgrant.NamesSystemSubject(grant)
-		require.Equal(t, name == "HoldCensus()" || name == "ConnectionCut()" || name == "Topology()", found, name)
+		require.Equal(t, name == "HoldCensus()" || name == "ConnectionCut()", found, name)
 	}
 	require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grants["HoldCensus()"].Subscribe)
 	for name, widened := range map[string]natsgrant.Permissions{"RoleStorage()": natsgrant.RoleStorage(), "CatchupAnswer()": natsgrant.CatchupAnswer(), "Fanout()": natsgrant.Fanout()} {
@@ -1101,6 +1100,18 @@ func TestNamesSystemSubject(t *testing.T) {
 	loosened.PublishDeny = nil
 	_, found = natsgrant.NamesSystemSubject(loosened)
 	require.True(t, found, "the role storage grant without its deny passes")
+}
+
+// Not parallel: testing.AllocsPerRun counts each value that the process makes.
+func TestALoginThatNamesNoSystemSubjectBuildsNoOtherGrant(t *testing.T) {
+	session, err := natsgrant.Session("01a294ea-93f5-736f-bfff-c003ea7fcb8f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := float64(len(session.Publish) + len(session.Subscribe))
+	if made := testing.AllocsPerRun(100, func() { natsgrant.NamesSystemSubject(session) }); made > entries {
+		t.Errorf("the guard makes %.0f values for a session's %.0f rights; want one for each at most, since each sign-in passes it", made, entries)
+	}
 }
 
 var tableProjects = []string{"PRIV"}

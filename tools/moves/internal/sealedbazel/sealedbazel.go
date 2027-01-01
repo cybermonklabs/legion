@@ -9,6 +9,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -268,4 +269,23 @@ func Unpack(archive, dir string) error {
 			return err
 		}
 	}
+}
+
+// RemoveAll removes dir as os.RemoveAll does. Where that fails, as it does on the read-only output
+// tree a nested Bazel leaves when its clean --expunge did not run, it makes every directory under
+// dir writable and removes dir again.
+func RemoveAll(dir string) error {
+	if os.RemoveAll(dir) == nil {
+		return nil
+	}
+	walked := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			err = os.Chmod(p, 0o755)
+		}
+		return err
+	})
+	if errors.Is(walked, fs.ErrNotExist) {
+		walked = nil
+	}
+	return errors.Join(walked, os.RemoveAll(dir))
 }

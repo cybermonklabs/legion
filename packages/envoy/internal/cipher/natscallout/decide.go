@@ -300,6 +300,8 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.TopologyOwner()
 	case config.NATSFanout:
 		return natsgrant.FanoutOwner()
+	case config.NATSCatchupStore:
+		return natsgrant.CatchupStoreOwner()
 	default:
 		return natsgrant.ConsumerOwner{}
 	}
@@ -521,7 +523,7 @@ func guard(account string, d Decision) *Refusal {
 	if system && natsgrant.IsConnectionCut(d.Grant) {
 		return nil
 	}
-	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) && !natsgrant.IsTopology(d.Grant) {
+	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
 	}
 	if system && !census {
