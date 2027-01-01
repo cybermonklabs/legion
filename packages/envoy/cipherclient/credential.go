@@ -62,6 +62,6 @@ func DispatchTokenFiles(getenv func(string) string) (TokenFiles, bool, error) {
 
 // NewTokenFilesTransport reads the token and key files on each request to the configured origin.
 // It uses http.DefaultTransport when base is nil.
-func NewTokenFilesTransport(files TokenFiles, base http.RoundTripper) http.RoundTripper {
+func NewTokenFilesTransport(files TokenFiles, base http.RoundTripper) (http.RoundTripper, error) {
 	return internal.NewTokenFilesTransport(files, base)
 }

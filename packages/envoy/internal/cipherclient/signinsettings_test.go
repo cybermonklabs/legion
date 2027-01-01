@@ -502,10 +502,13 @@ func dispatchFileSetting(t *testing.T, pick func(TokenFiles) string) fileSetting
 	credentialFileWrite(t, files.TokenFile, []byte("example-one\n"))
 	credentialFileWrite(t, files.KeyFile, credentialPEM(t, testKey(t)))
 	var sent atomic.Int64
-	transport := NewTokenFilesTransport(files, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	transport, err := NewTokenFilesTransport(files, roundTripFunc(func(*http.Request) (*http.Response, error) {
 		sent.Add(1)
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	}))
+	if err != nil {
+		t.Fatal("the transport refused valid settings")
+	}
 	return fileSettingCase{path: pick(files), call: func(ctx context.Context) error {
 		_, err := credentialCall(ctx, transport, files.URL+"/issues")
 		return err

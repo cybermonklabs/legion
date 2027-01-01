@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -279,17 +281,20 @@ func TestSessionCredentialCacheModesAndRoundTrip(t *testing.T) {
 		Session string `json:"trade_session"`
 		Key     []byte `json:"key"`
 		Token   struct {
-			AccessToken      string          `json:"access_token"`
-			CredentialID     string          `json:"credential_id"`
-			CredentialExpiry time.Time       `json:"credential_expires_at"`
-			Expiry           time.Time       `json:"expiry"`
-			RenewsAt         time.Time       `json:"renews_at"`
-			Authority        json.RawMessage `json:"authority"`
-			PathPlace        *int64          `json:"envoy_path_place"`
+			AccessToken string    `json:"access_token"`
+			Expiry      time.Time `json:"expiry"`
+			RenewsAt    time.Time `json:"renews_at"`
 		} `json:"token"`
 	}
-	if err := json.Unmarshal(data, &entry); err != nil {
+	var stored struct {
+		Token map[string]json.RawMessage `json:"token"`
+	}
+	if json.Unmarshal(data, &entry) != nil || json.Unmarshal(data, &stored) != nil {
 		t.Fatal("entry did not hold valid JSON")
+	}
+	fields := slices.Sorted(maps.Keys(stored.Token))
+	if want := []string{"access_token", "expiry", "renews_at", "scope", "token_type"}; !slices.Equal(fields, want) {
+		t.Errorf("the cache entry stores the token fields %q; want only the fields a cache read uses, %q", fields, want)
 	}
 	parsed, err := x509.ParsePKCS8PrivateKey(entry.Key)
 	key, ok := parsed.(*ecdsa.PrivateKey)
@@ -298,11 +303,8 @@ func TestSessionCredentialCacheModesAndRoundTrip(t *testing.T) {
 	}
 	const target = "https://example.test/service"
 	assertCredentialProof(t, first[0], first[1], "GET", target, key)
-	var authority map[string]string
-	if json.Unmarshal(entry.Token.Authority, &authority) != nil || authority["fixture"] != "present" ||
-		entry.Token.AccessToken != "fixture-0" || entry.Token.CredentialID != "example" || entry.Token.CredentialExpiry.Year() != 2050 ||
-		entry.Token.RenewsAt.IsZero() || entry.Token.Expiry.Sub(entry.Token.RenewsAt) != 30*time.Minute ||
-		entry.Session != "from-env" || entry.Token.PathPlace == nil || *entry.Token.PathPlace != 3 {
+	if entry.Token.AccessToken != "fixture-0" || entry.Token.RenewsAt.IsZero() || entry.Token.Expiry.Sub(entry.Token.RenewsAt) != 30*time.Minute ||
+		entry.Session != "from-env" {
 		t.Error("entry did not preserve the traded token fields")
 	}
 	second := cacheFixtureRequest(t, cfg)
