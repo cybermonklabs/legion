@@ -16,19 +16,17 @@ func TestAnOpenItemOfATableCopyIsReadByItsReasonAndClosedOnlyUnderIt(t *testing.
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	ask := OpenTableCopyItem{Kind: "ask", ID: "2", Detail: "42703"}
-	comment := OpenTableCopyItem{Kind: "comment", ID: "1", Detail: "no index"}
-	later := OpenTableCopyItem{Kind: "comment", ID: "3", Detail: "body"}
-	mark := func(copied, why string, item OpenTableCopyItem) {
+	ask := OpenTableCopyItem{Kind: "ask", ID: "2", Why: TableCopyFailed, Detail: "42703"}
+	comment := OpenTableCopyItem{Kind: "comment", ID: "1", Why: TableCopyToBuild, Detail: "no index"}
+	later := OpenTableCopyItem{Kind: "comment", ID: "3", Why: TableCopyDiffers, Detail: "body"}
+	mark := func(copied string, items ...OpenTableCopyItem) {
 		t.Helper()
-		if err := MarkTableCopyOpen(ctx, tx, copied, why, []OpenTableCopyItem{item}); err != nil {
+		if err := MarkTableCopyOpen(ctx, tx, copied, items); err != nil {
 			t.Fatal(err)
 		}
 	}
-	mark("probe", TableCopyDiffers, later)
-	mark("probe", TableCopyToBuild, comment)
-	mark("probe", TableCopyFailed, ask)
-	mark("other", TableCopyDiffers, later)
+	mark("probe", later, comment, ask)
+	mark("other", later)
 
 	every, again := []string{TableCopyFailed, TableCopyToBuild, TableCopyDiffers}, []string{TableCopyFailed, TableCopyToBuild}
 	var start OpenTableCopyItem
@@ -47,17 +45,17 @@ func TestAnOpenItemOfATableCopyIsReadByItsReasonAndClosedOnlyUnderIt(t *testing.
 	expect("the first page", every, start, 2, ask, comment)
 	expect("the page behind it", every, comment, 2, later)
 
-	mark("probe", TableCopyDiffers, OpenTableCopyItem{Kind: "ask", ID: "2", Detail: "body"})
+	mark("probe", OpenTableCopyItem{Kind: "ask", ID: "2", Why: TableCopyDiffers, Detail: "body"})
 	later.Detail = "body, at"
-	mark("probe", TableCopyDiffers, later)
+	mark("probe", later)
+	mark("probe", OpenTableCopyItem{Kind: "comment", ID: "3", Why: TableCopyFailed, Detail: "42703"})
 	expect("the items that the job does again, once the comparison found one of them different", again, start, 10, ask, comment)
-	expect("the different item, with the detail of the newer comparison", []string{TableCopyDiffers}, start, 10, later)
+	expect("the different item, with the detail of the newer comparison, once a save failed on it too", []string{TableCopyDiffers}, start, 10, later)
 
-	for _, closed := range []struct {
-		why  string
-		item OpenTableCopyItem
-	}{{TableCopyDiffers, ask}, {TableCopyDiffers, later}} {
-		if err := CloseTableCopyOpen(ctx, tx, "probe", closed.why, closed.item); err != nil {
+	differs := ask
+	differs.Why = TableCopyDiffers
+	for _, closed := range []OpenTableCopyItem{differs, later} {
+		if err := CloseTableCopyOpen(ctx, tx, "probe", closed); err != nil {
 			t.Fatal(err)
 		}
 	}

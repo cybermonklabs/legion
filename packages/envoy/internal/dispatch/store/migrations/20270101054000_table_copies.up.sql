@@ -6,12 +6,12 @@
 -- copy brings tables of its own.
 --
 -- table_copies has one row for each copy. Its migration adds the row before it makes a trigger, and
--- the row stays until no build that has the job can come back, since that build would start the copy
--- again. place is where the copy or the comparison goes on. compared_at is the end of the last
--- comparison that began at the first row, reached the last one and found no difference. proved_at is
--- for a copy whose next release asks for a proof before it drops the old table. A job locks only its
--- own row, with `for no key update`, which leaves room for the key check of an insert into the other
--- table.
+-- the row stays as long as a trigger of the copy can mark an item: without the row, the foreign key of
+-- table_copy_open refuses that save. place is where the copy or the comparison goes on. compared_at is
+-- the end of the last comparison that began at the first row, reached the last one and found no
+-- difference. proved_at is for a copy whose next release asks for a proof before it drops the old
+-- table. A job locks only its own row, with `for no key update`, which leaves room for the key check of
+-- an insert into the other table.
 --
 -- table_copy_open has one row for each item that is not right in the new table yet: one whose copy
 -- failed, one to copy again, and one that the comparison found different. detail holds the names of

@@ -71,32 +71,38 @@ func (c TableCopy) Save(ctx context.Context, tx pgx.Tx) error {
 // found different. The table's own check lists the other reasons.
 const TableCopyDiffers = "differs"
 
-// OpenTableCopyItem is an item that a copy does not have right yet. Detail names columns or the code
-// of an error, and holds no word of a text.
+// OpenTableCopyItem is an item that a copy does not have right yet. Why is TableCopyFailed,
+// TableCopyToBuild or TableCopyDiffers. Detail names columns or the code of an error, and holds no word
+// of a text.
 type OpenTableCopyItem struct {
-	Kind, ID, Detail string
+	Kind, ID, Why, Detail string
 }
 
-// MarkTableCopyOpen stores items in table_copy_open for the copy name, all for the reason why. An item
-// that stands there for the same reason takes the new detail. One that stands there for another reason
-// stays as it is.
-func MarkTableCopyOpen(ctx context.Context, tx pgx.Tx, name, why string, items []OpenTableCopyItem) error {
-	kinds, ids, details := make([]string, len(items)), make([]string, len(items)), make([]string, len(items))
+// MarkTableCopyOpen stores items in table_copy_open for the copy name. Each item stands once in items:
+// PostgreSQL refuses a second one with the same kind and id. An item that stands in the table for the
+// same reason takes the new detail. One that stands there for another reason stays as it is, so the
+// caller logs the code of an error that it marks.
+func MarkTableCopyOpen(ctx context.Context, tx pgx.Tx, name string, items []OpenTableCopyItem) error {
+	kinds, ids := make([]string, len(items)), make([]string, len(items))
+	whys, details := make([]string, len(items)), make([]string, len(items))
 	for index, item := range items {
-		kinds[index], ids[index], details[index] = item.Kind, item.ID, item.Detail
+		kinds[index], ids[index], whys[index], details[index] = item.Kind, item.ID, item.Why, item.Detail
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into public.table_copy_open as held (copy, kind, id, why, detail)
-		select $1, item.kind, item.id, $2, item.detail from unnest($3::text[], $4::text[], $5::text[]) as item(kind, id, detail)
+		select $1, item.kind, item.id, item.why, item.detail
+		from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as item(kind, id, why, detail)
 		on conflict (copy, kind, id) do update set detail = excluded.detail, at = excluded.at where held.why = excluded.why`,
-		name, why, kinds, ids, details); err != nil {
+		name, kinds, ids, whys, details); err != nil {
 		return fmt.Errorf("mark items of the copy %s as open: %w", name, err)
 	}
 	return nil
 }
 
 // ClearTableCopyOpen takes each item of the copy name out of table_copy_open that stands there for the
-// reason why.
+// reason why. Only TableCopyDiffers is safe here, because only the comparison writes it. With another
+// reason this also takes out the mark of a save that committed a moment ago, and no job does that item
+// again.
 func ClearTableCopyOpen(ctx context.Context, tx pgx.Tx, name, why string) error {
 	if _, err := tx.Exec(ctx, `delete from public.table_copy_open where copy = $1 and why = $2`, name, why); err != nil {
 		return fmt.Errorf("clear the open items of the copy %s: %w", name, err)

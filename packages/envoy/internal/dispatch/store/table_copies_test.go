@@ -38,7 +38,7 @@ func TestAStepOfATableCopyHoldsUpNoSaveThatMarksAnItem(t *testing.T) {
 		if _, err := HoldTableCopy(ctx, save, "probe"); !errors.Is(err, ErrTableCopyHeld) {
 			t.Errorf("a second job holds the copy too: %v", err)
 		}
-		return MarkTableCopyOpen(ctx, save, "probe", TableCopyDiffers, []OpenTableCopyItem{{Kind: "step", ID: "s1", Detail: "state"}})
+		return MarkTableCopyOpen(ctx, save, "probe", []OpenTableCopyItem{{Kind: "step", ID: "s1", Why: TableCopyDiffers, Detail: "state"}})
 	})
 	if err != nil {
 		t.Errorf("a save beside the step cannot mark an item: %v", err)

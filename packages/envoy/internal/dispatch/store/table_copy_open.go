@@ -18,7 +18,7 @@ const (
 // the reasons whys, in the order of their kind and id, from the first one behind after.
 func ReadTableCopyOpen(ctx context.Context, tx pgx.Tx, name string, whys []string, after OpenTableCopyItem, limit int) ([]OpenTableCopyItem, error) {
 	rows, err := tx.Query(ctx, `
-		select kind, id, detail from public.table_copy_open
+		select kind, id, why, detail from public.table_copy_open
 		where copy = $1 and why = any($2) and (kind, id) > ($3, $4)
 		order by kind, id limit $5`, name, whys, after.Kind, after.ID, limit)
 	if err != nil {
@@ -32,11 +32,11 @@ func ReadTableCopyOpen(ctx context.Context, tx pgx.Tx, name string, whys []strin
 }
 
 // CloseTableCopyOpen takes one item of the copy name out of table_copy_open. An item that stands there
-// for another reason than why by now stays. tx must hold the lock that a save of the item takes, from
-// before it read the item's text: otherwise this takes out the mark of a newer save too.
-func CloseTableCopyOpen(ctx context.Context, tx pgx.Tx, name, why string, item OpenTableCopyItem) error {
+// for another reason than item.Why by now stays. tx must hold the lock that a save of the item takes,
+// from before it read the item's text: otherwise this takes out the mark of a newer save too.
+func CloseTableCopyOpen(ctx context.Context, tx pgx.Tx, name string, item OpenTableCopyItem) error {
 	if _, err := tx.Exec(ctx, `delete from public.table_copy_open where copy = $1 and kind = $2 and id = $3 and why = $4`,
-		name, item.Kind, item.ID, why); err != nil {
+		name, item.Kind, item.ID, item.Why); err != nil {
 		return fmt.Errorf("close %s %s of the copy %s: %w", item.Kind, item.ID, name, err)
 	}
 	return nil
