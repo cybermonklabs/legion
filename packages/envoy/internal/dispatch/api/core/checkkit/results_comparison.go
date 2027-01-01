@@ -490,8 +490,12 @@ func (c *ComparisonReader) branchesIn(ctx context.Context, check displaymodel.Ch
 	if defaultBranch == noDefaultBranchNamed {
 		if idRead && target.at.crossed {
 			// The read crosses names, and GitHub did not give the repository's current name
-			// (currentName), the one name the read may ask about its branches under.
-			return comparison{at: target.at, unread: branchReadReason(target.read)}
+			// (currentName), the one name the read may ask about its branches under, so it compares
+			// with nothing, for the reason the issue's name could not be read, as a read of an
+			// unreadable repository does (branchNothingReason).
+			compared := noBases(branchReadReason(target.read))
+			compared.at = target.at
+			return compared
 		}
 		return comparison{}
 	}
