@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // MessageShapesOn is what SeedMessageShapes writes its shapes on, each of which the caller's
@@ -252,10 +253,7 @@ func (w *shapeWriter) unrequestedShapes() {
 	w.exec("the kept-delivery expiry", `
 		insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ('env-' || $1::uuid || '-1', $2, 'message', $1::uuid)`, kept, on.Role)
 
-	request := w.id("the going request", `
-		insert into going_requests (author, project, words, ends_at)
-		values ($1::jsonb, (select project_key from issues where key = $2), 'seed words', now() + interval '1 day') returning id::text`,
-		w.person, on.IssueKey)
+	request := w.goingRequest()
 	going := w.message(ShapeGoingPost, seededMessage{issue: issue, author: w.person, body: "A message the going request posted."})
 	w.exec("the going request's post", `insert into going_request_posts (request_id, message_id) values ($1, $2)`, request, going)
 }
@@ -349,6 +347,27 @@ func (w *shapeWriter) id(what, sql string, args ...any) string {
 		w.t.Fatalf("seed %s: %v", what, err)
 	}
 	return id
+}
+
+// goingRequest writes a going request as the database's own release does: with its facts in the graph
+// where the release holds the row to them, and the row alone on a schema before that.
+func (w *shapeWriter) goingRequest() string {
+	w.t.Helper()
+	const insert = `
+		insert into going_requests (author, project, words, ends_at)
+		values ($1::jsonb, (select project_key from issues where key = $2), 'seed words', now() + interval '1 day') returning id::text`
+	var held bool
+	if err := w.database.Pool.QueryRow(w.ctx, `
+		select exists (select from pg_trigger where tgrelid = 'going_requests'::regclass and tgname = 'item_guard_insert')
+	`).Scan(&held); err != nil {
+		w.t.Fatalf("read whether the database holds a going request to its facts: %v", err)
+	}
+	if !held {
+		return w.id("the going request", insert, w.person, w.on.IssueKey)
+	}
+	var request string
+	facts.Row(w.t, w.database.Pool, &request, insert, w.person, w.on.IssueKey)
+	return request
 }
 
 func (w *shapeWriter) message(shape MessageShape, m seededMessage) string {
