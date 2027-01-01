@@ -40,8 +40,8 @@ import {
 } from "../src/codex/codex-inbox"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { ancestorRollout } from "../src/codex/codex-rollouts"
-import { type CodexSourceReads, codexSourceReads } from "../src/codex/codex-source-reads"
 import { closeRecordStores } from "../src/codex/codex-server"
+import { type CodexSourceReads, codexSourceReads } from "../src/codex/codex-source-reads"
 import { findTranscripts } from "../src/codex/codex-transcript"
 import { hostFileSteps, withHostFileLock } from "../src/host-file-records"
 import { blockedPaths } from "./blocked-paths"
@@ -182,22 +182,31 @@ test("Codex stops waiting at the 250 ms rollout close bound even while a file is
   let returned = false
   const setTimer = wallClock.setTimer
   const timer = spyOn(wallClock, "setTimer").mockImplementation((ms, callback, options) =>
-    setTimer(ms, () => {
-      fired.push(ms)
-      callback()
-    }, options),
+    setTimer(
+      ms,
+      () => {
+        fired.push(ms)
+        callback()
+      },
+      options,
+    ),
   )
   try {
-    const closing = closeRecordStores([
-      { close: () => Promise.reject(new Error("the first file could not close")) },
-      { close: async () => {
-        await pending.promise
-        closed = true
-      } },
-    ], (line) => {
-      warned.push(line)
-      failure.resolve()
-    }).then(() => {
+    const closing = closeRecordStores(
+      [
+        { close: () => Promise.reject(new Error("the first file could not close")) },
+        {
+          close: async () => {
+            await pending.promise
+            closed = true
+          },
+        },
+      ],
+      (line) => {
+        warned.push(line)
+        failure.resolve()
+      },
+    ).then(() => {
       returned = true
     })
     await settled("the first close failure to be reported", failure.promise)

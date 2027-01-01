@@ -86,8 +86,11 @@ type Session = Awaited<ReturnType<typeof start>>
 
 const ENDINGS = [
   ["shut down", (session) => session.stop({ processLives: true })],
-  ["moved to another id", ({ identity }) => identity.set("ses_after_clear")],
-] as const satisfies readonly (readonly [string, (session: Session) => Ending | void])[]
+  ["moved to another id", ({ identity }) => {
+    identity.set("ses_after_clear")
+    return undefined
+  }],
+] as const satisfies readonly (readonly [string, (session: Session) => Ending | undefined])[]
 
 const bodies = ({ tries }: DirectReplyStandIn) => tries.map(({ body }) => body)
 
@@ -114,7 +117,9 @@ function finishAnswer(session: Session, answers: RelayAnswers, within: number): 
 }
 
 function expectNoArming(mark: number, steps: readonly string[] = ["answer pause"]): void {
-  const armed = clock().since(mark).armed.map(({ name }) => name)
+  const armed = clock()
+    .since(mark)
+    .armed.map(({ name }) => name)
   for (const step of steps) expect(armed).not.toContain(step)
 }
 
@@ -383,7 +388,10 @@ for (const { host, as } of HOSTS) {
         const machine = await machineOf(host)
         const row = gate()
         machine.rowsWait = row.promise
-        const { notices, relay } = await start(machine, directReplyStandIn(() => answer))
+        const { notices, relay } = await start(
+          machine,
+          directReplyStandIn(() => answer),
+        )
 
         const answers = relay(SIDE_QUESTION)
         await waitUntil("the notice", () => notices().length > 0)
@@ -451,22 +459,30 @@ test.each(["Codex", "Claude Code"] as const)(
   "a %s completion whose save waits on the records lock holds the clock until the lock is free",
   async (host) => {
     const { machine, holdLockBefore } = await machineWithLockHolder(host)
-    const session = await start(machine, directReplyStandIn(() => "stored"))
+    const session = await start(
+      machine,
+      directReplyStandIn(() => "stored"),
+    )
     const lock = holdLockBefore("completion")
     const answers = session.relay(SIDE_QUESTION)
     await waitThrough("the records lock to be held", lock.held)
     const append = await until("the completion append to retry the records lock", () =>
-      stored().active().find(({ id, name }) => name === "append" && stored().lockTries(id) > 0),
+      stored()
+        .active()
+        .find(({ id, name }) => name === "append" && stored().lockTries(id) > 0),
     )
     const before = clock().now()
     const initialTries = stored().lockTries(append.id)
     let advanced = false
-    const passed = clock().advance(before + 1_000).then(() => {
-      advanced = true
-    })
+    const passed = clock()
+      .advance(before + 1_000)
+      .then(() => {
+        advanced = true
+      })
     try {
-      await waitUntil("the locked append to retry during the clock drive", () =>
-        stored().lockTries(append.id) > initialTries || advanced,
+      await waitUntil(
+        "the locked append to retry during the clock drive",
+        () => stored().lockTries(append.id) > initialTries || advanced,
       )
       expect(advanced).toBe(false)
       expect(clock().now()).toBe(before)
@@ -503,10 +519,16 @@ test.each([
     await appendFile(transcript, `${JSON.stringify(held)}\n`)
     const after = stored().mark()
     await waitUntil("the notice poll to finish a read begun after the append", () =>
-      stored().since(after).some(({ name, result }) =>
-        name === "findRow" && typeof result === "object" && result !== null &&
-        "kind" in result && result.kind === "absent",
-      ),
+      stored()
+        .since(after)
+        .some(
+          ({ name, result }) =>
+            name === "findRow" &&
+            typeof result === "object" &&
+            result !== null &&
+            "kind" in result &&
+            result.kind === "absent",
+        ),
     )
     const scanner = createClaudeRecordRows({
       binding: { sessionId: SESSION, journalId: SESSION },
@@ -590,10 +612,14 @@ test("a notice that a Stop takes from the pane before Claude Code confirms it is
   )
 
   const answers = relay(COMMAND_POST)
-  await clock().advanceUntil("the notice to be confirmed on the third attempt", relayDone(answers), {
-    owner: `${scope}/notice:${SESSION}`,
-    within: 2_000,
-  })
+  await clock().advanceUntil(
+    "the notice to be confirmed on the third attempt",
+    relayDone(answers),
+    {
+      owner: `${scope}/notice:${SESSION}`,
+      within: 2_000,
+    },
+  )
   expect(recorded).toEqual([[], []])
   expect(atBridge).toHaveLength(3)
   expect(notices()).toEqual([{ as: "card", text: expect.stringContaining("did not store") }])
@@ -683,8 +709,11 @@ test("a Codex session that ends while its transcript is unread gets no further t
   await clock().armed("unread transcript retry", { owner: `${scope}/notice:${SESSION}` })
   identity.set("ses_after_clear")
   await clock().advance(clock().now() + MINUTE)
-  expect(clock().since(mark).armed.filter(({ name }) => name === "unread transcript retry"))
-    .toHaveLength(1)
+  expect(
+    clock()
+      .since(mark)
+      .armed.filter(({ name }) => name === "unread transcript retry"),
+  ).toHaveLength(1)
 
   expect(reads()).toBe(1)
   expect(notices()).toEqual([])
@@ -726,20 +755,32 @@ async function driveWrite(
     attempts = ROUTE_TRIES,
     within = NO_ROUTE_RETRY_LONGEST_MS,
     beforeRetry,
-  }: { readonly attempts?: number; readonly within?: number; readonly beforeRetry?: () => void } = {},
+  }: {
+    readonly attempts?: number
+    readonly within?: number
+    readonly beforeRetry?: () => void
+  } = {},
 ): Promise<void> {
   await waitUntil(`try ${from} at Dispatch`, () => standIn.tries.length >= from)
   const key = standIn.keys[from - 1]
   if (key === undefined) throw new Error(`try ${from} at Dispatch had no idempotency key`)
   const owner = `${session.scope}/dispatch:${key}`
-  await clock().advanceUntil(`try ${from + attempts - 1} at Dispatch`, () => {
-    const tried = standIn.keys.slice(from - 1).filter((each) => each === key).length
-    if (tried >= attempts) return true
-    if (beforeRetry !== undefined && clock().pending().some((timer) =>
-      timer.owner === owner && timer.name === "Dispatch route wait",
-    )) beforeRetry()
-    return false
-  }, { within, owner })
+  await clock().advanceUntil(
+    `try ${from + attempts - 1} at Dispatch`,
+    () => {
+      const tried = standIn.keys.slice(from - 1).filter((each) => each === key).length
+      if (tried >= attempts) return true
+      if (
+        beforeRetry !== undefined &&
+        clock()
+          .pending()
+          .some((timer) => timer.owner === owner && timer.name === "Dispatch route wait")
+      )
+        beforeRetry()
+      return false
+    },
+    { within, owner },
+  )
 }
 
 describe("an answer that Dispatch did not store, in Claude Code without host records", () => {
@@ -765,12 +806,22 @@ describe("an answer that Dispatch did not store, in Claude Code without host rec
 
   test("an answer to a post in the form of a message is told after Dispatch refused it, with the command of its card", async () => {
     const standIn = directReplyStandIn(() => "unknown post")
-    const session = await start(machineWithoutRecords(), standIn)
+    const noticeStarted = gate()
+    const releaseNotice = gate()
+    const session = await start(machineWithoutRecords(), standIn, {
+      beforeNotice: async () => {
+        noticeStarted.resolve()
+        await releaseNotice.promise
+      },
+    })
     const { notices, relay } = session
     const raw = asMessageFrame(SIDE_QUESTION)
 
     relay(raw)
     await firstTry(standIn)
+    await waitThrough("the first notice to reach the notifier", noticeStarted.promise)
+    expect(notices()).toEqual([])
+    releaseNotice.resolve()
     await waitThrough("the replies and notices", session.noticesDone())
 
     expect(bodies(standIn)).toEqual([ANSWER, undefined])
@@ -876,7 +927,10 @@ describe("an answer that Dispatch did not store, in Claude Code without host rec
     await driveWrite(session, standIn, 1)
     await driveWrite(session, standIn, 5)
     await waitUntil("the notice at the bridge", () => session.atBridge.length > 0)
-    await waitUntil("the replies to settle while the bridge holds the notice", session.repliesSettled)
+    await waitUntil(
+      "the replies to settle while the bridge holds the notice",
+      session.repliesSettled,
+    )
     expect({ notices: notices(), heldRows }).toEqual({ notices: [], heldRows: [] })
 
     running.resolve()
@@ -897,7 +951,9 @@ describe("an answer that Dispatch did not store, in Claude Code without host rec
 
     relay(post(body, "steer"))
     await waitUntil("the command to run", () => ran() > 0)
-    await clock().armed("command still running", { owner: `${session.scope}/command:${DIRECT_POST}` })
+    await clock().armed("command still running", {
+      owner: `${session.scope}/command:${DIRECT_POST}`,
+    })
     await clock().advance(clock().now() + COMMAND_WAITING_MS)
     await driveWrite(session, standIn, 1)
     await waitThrough("the running reply and notices", session.noticesDone())

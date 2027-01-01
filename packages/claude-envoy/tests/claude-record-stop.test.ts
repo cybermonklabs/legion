@@ -73,7 +73,10 @@ for (const { name, body, mode, words, recorded } of CASES) {
       due: ending.startedAt + 1_000,
     })
     await ending.advanceTo(ending.startedAt + 900)
-    expect({ isEnded: ending.isEnded(), tries: standIn.tries }).toEqual({ isEnded: false, tries: [] })
+    expect({ isEnded: ending.isEnded(), tries: standIn.tries }).toEqual({
+      isEnded: false,
+      tries: [],
+    })
 
     release()
     await ending.finish()
@@ -123,7 +126,10 @@ for (const { name, body, mode, words, recorded } of CASES) {
 
     running.resolve(words)
     await waitUntil("the late answer", () => standIn.tries.length === 1)
-    await waitUntil(`the record of ${recorded}`, async () => (await machine.completions()).length > 0)
+    await waitUntil(
+      `the record of ${recorded}`,
+      async () => (await machine.completions()).length > 0,
+    )
     expect(standIn.tries).toEqual([expect.objectContaining({ body: words })])
     expect(await machine.completions()).toEqual([recorded])
   })
@@ -132,7 +138,10 @@ for (const { name, body, mode, words, recorded } of CASES) {
 test("a Claude Code stop's three-second deadline excludes real time waiting for a locked record read", async () => {
   const body = "what blocks it?"
   const { machine, holdLockNow, openedRecords } = await machineWithLockHolder("Claude Code")
-  const held = heldResponses(directReplyStandIn(() => "stored", body), REPLIES_PATH)
+  const held = heldResponses(
+    directReplyStandIn(() => "stored", body),
+    REPLIES_PATH,
+  )
   const session = await start(machine, held.standIn)
   session.relay(post(body, "btw"))
   await waitUntil("the answer to reach Dispatch", () => held.keys.length === 1)
@@ -142,15 +151,19 @@ test("a Claude Code stop's three-second deadline excludes real time waiting for 
   const mark = stored().mark()
   const reading = openedRecords().read({ sessionId: SESSION, journalId: SESSION })
   void reading.catch(() => undefined)
-  const read = stored().active().find(({ began, name }) => began > mark && name === "read")
+  const read = stored()
+    .active()
+    .find(({ began, name }) => began > mark && name === "read")
   const moving = ending.advanceTo(ending.startedAt + 2_999)
   void moving.catch(() => undefined)
   try {
     if (read === undefined) throw new Error("the locked read was not tracked")
-    await waitUntil("the clock to wait for the locked record read", () =>
-      clock().waiting().startsWith("store calls:") &&
-      clock().waiting().includes("read") &&
-      stored().lockTries(read.id) > 0,
+    await waitUntil(
+      "the clock to wait for the locked record read",
+      () =>
+        clock().waiting().startsWith("store calls:") &&
+        clock().waiting().includes("read") &&
+        stored().lockTries(read.id) > 0,
     )
     await span(3_100, "hold the record lock longer than the manual stop deadline")
   } finally {

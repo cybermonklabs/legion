@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher"
 import { messageFor } from "@legion/envoy-client/errors"
+import type { NativeClock } from "@legion/envoy-client/native/clock"
 import { readSecretFile } from "@legion/envoy-client/secret-file"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
 import { claimFirstTurnBoundMs } from "@legion/pi-shared/claim-first-turn-bound"
@@ -130,6 +131,7 @@ export function startLegionClaim(deps: {
   readonly log: (line: string) => void
   readonly stop: () => void
   readonly onFirstTurn: (claim: () => void) => void
+  readonly firstTurnClock?: NativeClock
   readonly replayTaskReports?: (sessionID: string, signal: AbortSignal) => void
   readonly roleWaitMs?: number
   readonly roleRetryMs?: number
@@ -138,7 +140,7 @@ export function startLegionClaim(deps: {
   readonly delay?: Delay
 }): LegionClaim {
   let capability: ClaimCapability | undefined
-  const { sessionID } = deps
+  const { sessionID, firstTurnClock } = deps
   const env = deps.env ?? process.env
   const launcherRuns = configuredValue(env[LAUNCHER_SOCKET_VARIABLE]) !== undefined
 
@@ -180,6 +182,7 @@ export function startLegionClaim(deps: {
       },
       onFirstTurn: deps.onFirstTurn,
       firstTurnBoundMs: claimFirstTurnBoundMs(env, paneReminderLog(deps.log)),
+      ...(firstTurnClock === undefined ? {} : { firstTurnClock }),
       onRoleRegained: (listener) => {
         deps.session.onRoleRegained(async (role, reason) => {
           await listener(role, reason)

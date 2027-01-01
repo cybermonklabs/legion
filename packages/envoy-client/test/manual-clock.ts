@@ -20,11 +20,21 @@ interface DriveOptions {
 export interface ManualClock extends NativeClock {
   scope(label: string): NativeClock;
   pending(): readonly ManualTimer[];
-  armed(name: string, options?: { readonly owner?: string; readonly due?: number }): Promise<ManualTimer>;
+  armed(
+    name: string,
+    options?: { readonly owner?: string; readonly due?: number }
+  ): Promise<ManualTimer>;
   advance(to: number, options?: DriveOptions): Promise<void>;
-  advanceUntil(what: string, done: () => boolean, options: { readonly within: number; readonly owner?: string }): Promise<void>;
+  advanceUntil(
+    what: string,
+    done: () => boolean,
+    options: { readonly within: number; readonly owner?: string }
+  ): Promise<void>;
   mark(): number;
-  since(mark: number): { readonly armed: readonly ManualTimer[]; readonly fired: readonly ManualTimer[] };
+  since(mark: number): {
+    readonly armed: readonly ManualTimer[];
+    readonly fired: readonly ManualTimer[];
+  };
   waiting(): string;
   violations(): readonly string[];
 }
@@ -46,14 +56,29 @@ export function manualClock({
   const failures: string[] = [];
   const arming = new Set<() => void>();
   const byDue = (): ManualTimer[] => [...timers.keys()].sort((a, b) => a.due - b.due);
-  const state = (): string => Bun.inspect({ now, running, waiting, pending: byDue(), storeCalls: storeCalls(), violations: failures });
+  const state = (): string =>
+    Bun.inspect({
+      now,
+      running,
+      waiting,
+      pending: byDue(),
+      storeCalls: storeCalls(),
+      violations: failures,
+    });
   const check = (): void => {
     if (failures.length > 0) throw new Error(state());
   };
   const setTimer: NativeClock["setTimer"] = (ms, run, options) => {
     const call = storeCall();
     const frames = new Error().stack?.split("\n").slice(1) ?? [];
-    const site = frames.find((frame) => /\/packages\/[^/]+\/src\//.test(frame) && !frame.includes("/native/clock.ts:"))?.trim() ?? frames.find((frame) => !frame.includes("/manual-clock.ts:"))?.trim() ?? "unknown site";
+    const site =
+      frames
+        .find(
+          (frame) => /\/packages\/[^/]+\/src\//.test(frame) && !frame.includes("/native/clock.ts:")
+        )
+        ?.trim() ??
+      frames.find((frame) => !frame.includes("/manual-clock.ts:"))?.trim() ??
+      "unknown site";
     const name = options?.name ?? `unnamed timer at ${site}`;
     if (call !== undefined) {
       const failure = `${call} armed ${name} (${ms} ms)`;
@@ -72,13 +97,19 @@ export function manualClock({
     timers.set(timer, run);
     journal.push({ event: "armed", timer });
     for (const notify of arming) notify();
-    return () => { timers.delete(timer); };
+    return () => {
+      timers.delete(timer);
+    };
   };
 
-  const advance = async (to: number, { owner, done, what = `advance to ${to}` }: DriveOptions = {}): Promise<void> => {
+  const advance = async (
+    to: number,
+    { owner, done, what = `advance to ${to}` }: DriveOptions = {}
+  ): Promise<void> => {
     if (running !== undefined) throw new Error(`the row already drives the clock: ${running}`);
     if (!Number.isFinite(to) || to < now) throw new Error(`cannot advance from ${now} to ${to}`);
-    if (owner !== undefined && done === undefined) throw new Error(`the drive of ${owner} needs a settlement fact`);
+    if (owner !== undefined && done === undefined)
+      throw new Error(`the drive of ${owner} needs a settlement fact`);
     running = what;
     try {
       for (;;) {
@@ -96,7 +127,8 @@ export function manualClock({
         if (storeCalls().length > 0) continue;
         if (done?.() === true) return;
         const due = byDue();
-        const owned = owner === undefined ? undefined : due.find((timer) => timer.owner.startsWith(owner));
+        const owned =
+          owner === undefined ? undefined : due.find((timer) => timer.owner.startsWith(owner));
         const limit = owner === undefined ? to : Math.min(to, owned?.due ?? now);
         const next = due[0];
         if (next !== undefined && next.due <= limit) {
@@ -120,7 +152,9 @@ export function manualClock({
         });
       }
     } catch (error) {
-      throw new Error(`${error instanceof Error ? error.message : String(error)}\n${state()}`, { cause: error });
+      throw new Error(`${error instanceof Error ? error.message : String(error)}\n${state()}`, {
+        cause: error,
+      });
     } finally {
       running = undefined;
       waiting = "idle";
@@ -141,8 +175,12 @@ export function manualClock({
       const notify = (): void => {
         try {
           check();
-          const timer = byDue().find((entry) => entry.name === name &&
-            (owner === undefined || entry.owner.startsWith(owner)) && (due === undefined || entry.due === due));
+          const timer = byDue().find(
+            (entry) =>
+              entry.name === name &&
+              (owner === undefined || entry.owner.startsWith(owner)) &&
+              (due === undefined || entry.due === due)
+          );
           if (timer !== undefined) report.resolve(timer);
         } catch (error) {
           report.reject(error);
@@ -153,7 +191,9 @@ export function manualClock({
       try {
         return await settled(`the ${name} timer to arm`, report.promise);
       } catch (error) {
-        throw new Error(`${error instanceof Error ? error.message : String(error)}\n${state()}`, { cause: error });
+        throw new Error(`${error instanceof Error ? error.message : String(error)}\n${state()}`, {
+          cause: error,
+        });
       } finally {
         arming.delete(notify);
       }

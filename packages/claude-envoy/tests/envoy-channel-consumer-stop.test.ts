@@ -128,18 +128,15 @@ test("control: a heartbeat that runs after the connection closed the relay with 
     expect(nats.liveSubscriptions(RELAY)).toBe(0)
     hold.resolve()
     await following.catch(() => [])
-    await waitFor(
-      async () => {
-        for (const write of notifier.pending) write.resolve()
-        return (
-          notices().length > 0 &&
-          stderr.mock.calls.some(([chunk]) =>
-            String(chunk).includes("registry heartbeat failed (this session holds no relay subject"),
-          )
+    await waitFor(async () => {
+      for (const write of notifier.pending) write.resolve()
+      return (
+        notices().length > 0 &&
+        stderr.mock.calls.some(([chunk]) =>
+          String(chunk).includes("registry heartbeat failed (this session holds no relay subject"),
         )
-      },
-      "the heartbeat's failed registration and the outage notice",
-    )
+      )
+    }, "the heartbeat's failed registration and the outage notice")
 
     expect(notices().map((written) => written.content)).toEqual([
       expect.stringContaining("Envoy inbound unavailable"),

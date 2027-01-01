@@ -2,6 +2,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import type { LegionRegistration } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
+import { type NativeClock, wallClock } from "@legion/envoy-client/native/clock";
 import type { RoleClaimRetryState } from "@legion/envoy-client/transport";
 import {
   callReadyWithRetry,
@@ -27,6 +28,7 @@ export interface LegionClaimHost {
   ) => Promise<void>;
   readonly onFirstTurn: (started: () => void) => void;
   readonly firstTurnBoundMs: number;
+  readonly firstTurnClock?: NativeClock;
   readonly recordClaimStep?: ((step: ClaimStep) => void) | undefined;
   readonly roleClaimRetryFirstDelayMs?: number;
   readonly registerRetryBudgetMs?: number;
@@ -167,13 +169,13 @@ function claimRoleAtFirstTurn(
   const stop = (): void => {
     if (ran) return;
     ran = true;
-    clearTimeout(bound);
+    cancelBound();
     done.resolve();
   };
   const claim = (by: "bound" | "first-turn"): void => {
     if (ran) return;
     ran = true;
-    clearTimeout(bound);
+    cancelBound();
     host.signal?.removeEventListener("abort", stop);
     host.recordClaimStep?.({ claimedBy: by, at: Date.now() });
     void (async () => {
@@ -194,8 +196,11 @@ function claimRoleAtFirstTurn(
     })();
   };
   host.recordClaimStep?.({ armed: Date.now(), boundMs: host.firstTurnBoundMs });
-  const bound = setTimeout(() => claim("bound"), host.firstTurnBoundMs);
-  bound.unref?.();
+  const cancelBound = (host.firstTurnClock ?? wallClock).setTimer(
+    host.firstTurnBoundMs,
+    () => claim("bound"),
+    { name: "claim first turn", owner: `claim:${host.registration.sessionId}`, keepsAlive: false }
+  );
   if (host.signal?.aborted === true) stop();
   else host.signal?.addEventListener("abort", stop, { once: true });
   firstTurn(() => claim("first-turn"));

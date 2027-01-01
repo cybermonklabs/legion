@@ -62,9 +62,13 @@ test("the record outage notice appears one millisecond after a minute on its own
     owner: "outage:test",
   });
   outage.openRefused(DOWN, PLACE);
-  expect(clock.pending()).toContainEqual(expect.objectContaining({
-    name: "records outage", owner: "outage:test", due: 60_101,
-  }));
+  expect(clock.pending()).toContainEqual(
+    expect.objectContaining({
+      name: "records outage",
+      owner: "outage:test",
+      due: 60_101,
+    })
+  );
   try {
     await clock.advance(60_100);
     expect(notices).toEqual([]);

@@ -152,7 +152,6 @@ export interface CodexHostRecords extends HostFileRecords {
     olderRuns?: readonly CodexQueueRun[],
     olderPeople?: readonly HandledIdentity[],
   ): Promise<HostRead<TakenLines>>
-  close(): Promise<void>
 }
 
 export interface CodexHostRecordsOptions {

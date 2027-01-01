@@ -1,4 +1,8 @@
-import { IDEMPOTENCY_KEY_COMMITTED, IDEMPOTENCY_KEY_HEADER, NO_ROUTE_RETRY_DELAYS_MS } from "@legion/contracts";
+import {
+  IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_HEADER,
+  NO_ROUTE_RETRY_DELAYS_MS,
+} from "@legion/contracts";
 import { decode } from "@toon-format/toon";
 import { renderInbound } from "../src/delivery";
 import { keyedLayer } from "./keyed-layer";
@@ -75,7 +79,7 @@ function replyAnswer(kind: ReplyAnswer, body: string | undefined): Response {
 export function directReplyStandIn(
   answers: DirectReplyStandIn["answers"],
   storedBody = "",
-  { now = Date.now }: { readonly now?: () => number } = {},
+  { now = Date.now }: { readonly now?: () => number } = {}
 ): DirectReplyStandIn {
   const tries: DirectReplyStandIn["tries"] = [];
   const triedAt: number[] = [];

@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { setImmediate as turn } from "node:timers/promises";
-import * as timers from "../native/clock";
 import type { NativeClock } from "../native/clock";
+import * as timers from "../native/clock";
 import { settledWithin } from "../registration-lane";
 
 function timerStandIn() {
@@ -10,10 +10,20 @@ function timerStandIn() {
     now: () => 0,
     setTimer(ms, run, options) {
       due = { ms, run, keepsAlive: options?.keepsAlive };
-      return () => { due = undefined; };
+      return () => {
+        due = undefined;
+      };
     },
   };
-  return { clock, pending: () => due, fire: () => { const timer = due; due = undefined; timer?.run(); } };
+  return {
+    clock,
+    pending: () => due,
+    fire: () => {
+      const timer = due;
+      due = undefined;
+      timer?.run();
+    },
+  };
 }
 
 test("an unref'd clock timer lets the process exit", () => {
@@ -70,7 +80,9 @@ test("settledWithin stops waiting at the clock deadline and leaves the work alon
   const { clock, pending, fire } = timerStandIn();
   const work = Promise.withResolvers<void>();
   let finished = false;
-  const waiting = settledWithin(work.promise, 10_000, clock).then(() => { finished = true; });
+  const waiting = settledWithin(work.promise, 10_000, clock).then(() => {
+    finished = true;
+  });
   expect(pending()?.ms).toBe(10_000);
   await turn();
   expect(finished).toBe(false);

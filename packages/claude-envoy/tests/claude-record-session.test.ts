@@ -23,8 +23,8 @@ import {
   type ChannelSessionOptions,
   claudeTurnStopParts,
   type OpenHostRecords,
-  startChannelSession,
   STOP_ANSWERS_WAIT_MS,
+  startChannelSession,
 } from "../src/envoy-channel-server"
 import { ModRequestNotSentError } from "../src/mod-link"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
@@ -37,13 +37,13 @@ import {
 } from "../src/session-identity"
 import { userTurnStateFile } from "../src/user-turn-state"
 import {
+  settled as eventLoopTurn,
   FakeNats,
   noInterest,
   optionsWithoutRecords,
   recordingClient,
-  sessionOptions,
-  settled as eventLoopTurn,
   type StoreCalls,
+  sessionOptions,
   storeCalls,
   storeContext,
   useScratchState,
@@ -446,8 +446,9 @@ test("a save that finds another process in charge of the session ends this one's
     nats.emitRelay(FIRST, { ...peerMail("evt-open", "open at the end"), reply: "_INBOX.open" })
     await until("the refused save", () => refused > 0)
     await settled("the stale owner's relay reply", nats.settled("_INBOX.open"))
-    await until("the stale owner's relay to close", () =>
-      nats.liveSubscriptions(deliverSubject(FIRST)) === 0,
+    await until(
+      "the stale owner's relay to close",
+      () => nats.liveSubscriptions(deliverSubject(FIRST)) === 0,
     )
     const before = calls.length
     await outlive(nats, clock)
@@ -825,13 +826,16 @@ function recordsBesideClock(
   return {
     store,
     refusedSince: (mark: number, operation?: string) =>
-      store.since(mark).some(({ name, result }) =>
-        (operation === undefined || operation === name) &&
-        typeof result === "object" &&
-        result !== null &&
-        "kind" in result &&
-        result.kind === "unavailable",
-      ),
+      store
+        .since(mark)
+        .some(
+          ({ name, result }) =>
+            (operation === undefined || operation === name) &&
+            typeof result === "object" &&
+            result !== null &&
+            "kind" in result &&
+            result.kind === "unavailable",
+        ),
     hostRecords: {
       file: (sessionId: string) => claudeHostRecordsFile(configDir, sessionId),
       async open(request: Parameters<OpenHostRecords>[0]) {
@@ -899,7 +903,11 @@ test.each([
       save: async (request) => (isDown ? refuses() : await pod.keeper.save(request)),
     }
     const stateDirectory = scratch()
-    const { hostRecords, store, refusedSince } = recordsBesideClock(pod.configDir, stateDirectory, keeper)
+    const { hostRecords, store, refusedSince } = recordsBesideClock(
+      pod.configDir,
+      stateDirectory,
+      keeper,
+    )
     const clock = clockBesideRecords(store)
     const scope = clock.scope("s")
     const progressClock: NativeClock = {
@@ -969,7 +977,11 @@ test.each([
 test("a start whose record file is damaged says so after a minute, and takes its mail once the file is whole", async () => {
   const pod = await launcherPod()
   const stateDirectory = scratch()
-  const { hostRecords, store, refusedSince } = recordsBesideClock(pod.configDir, stateDirectory, pod.keeper)
+  const { hostRecords, store, refusedSince } = recordsBesideClock(
+    pod.configDir,
+    stateDirectory,
+    pod.keeper,
+  )
   const clock = clockBesideRecords(store)
   const scope = clock.scope("s")
   const recordsFile = claudeHostRecordsFile(pod.configDir, FIRST)
@@ -1029,7 +1041,12 @@ test("a start whose store never answers says so after a minute, and takes its ma
   const pod = await launcherPod()
   const opening = Promise.withResolvers<void>()
   const stateDirectory = scratch()
-  const { hostRecords } = recordsBesideClock(pod.configDir, stateDirectory, pod.keeper, opening.promise)
+  const { hostRecords } = recordsBesideClock(
+    pod.configDir,
+    stateDirectory,
+    pod.keeper,
+    opening.promise,
+  )
   const clock = manualClock({ start: Date.now(), storeCall: () => storeContext.getStore()?.name })
   const nats = new FakeNats()
   const startedAt = clock.now()
@@ -1132,7 +1149,10 @@ test("a person's message that comes before the terminal's mod connects waits for
   }
 })
 
-async function sessionWithHeldStore(clock: ManualClock, extra: Partial<ChannelSessionOptions> = {}) {
+async function sessionWithHeldStore(
+  clock: ManualClock,
+  extra: Partial<ChannelSessionOptions> = {},
+) {
   const configDir = scratch()
   const release = Promise.withResolvers<void>()
   const reading = Promise.withResolvers<void>()
@@ -1201,7 +1221,7 @@ async function sessionWithHeldStore(clock: ManualClock, extra: Partial<ChannelSe
       return {
         began,
         reading: reading.promise,
-        readEnded: readEnded.promise,
+        readEnded,
         shutdown,
         hasReturned: () => left !== undefined,
       }
@@ -1296,7 +1316,11 @@ test("a store call that never ends holds a shutdown no longer than its limit", a
 async function sessionWithShownMessage(clock?: NativeClock) {
   const pod = await launcherPod()
   const shown = Promise.withResolvers<string>()
-  const start = (nats: FakeNats, notifier: ChannelSessionOptions["notifier"], timing?: NativeClock) =>
+  const start = (
+    nats: FakeNats,
+    notifier: ChannelSessionOptions["notifier"],
+    timing?: NativeClock,
+  ) =>
     startChannelSession(
       sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
         connection: nats,
@@ -1346,7 +1370,9 @@ test("a shutdown waits for no row, neither of a shown message nor of one behind 
     reply: "_INBOX.behind",
   })
   await until("the frame behind the shown message to be queued", () =>
-    clock.since(before).armed.some(({ name, owner }) => name === "relay progress" && owner === "s/relay"),
+    clock
+      .since(before)
+      .armed.some(({ name, owner }) => name === "relay progress" && owner === "s/relay"),
   )
   await settled("a shutdown that needs no timer", f.session.shutdown())
   expect(answersOn(f.nats, "_INBOX.first")).toEqual(["nak"])

@@ -437,7 +437,10 @@ const BINDING = { sessionId: SESSION, journalId: SESSION }
 
 test("a Codex stop's three-second deadline excludes real time waiting for a locked record read", async () => {
   const { machine, holdLockNow, openedRecords } = await machineWithLockHolder("Codex")
-  const held = heldResponses(directReplyStandIn(() => "stored", SIDE_QUESTION), REPLIES_PATH)
+  const held = heldResponses(
+    directReplyStandIn(() => "stored", SIDE_QUESTION),
+    REPLIES_PATH,
+  )
   const session = await start(machine, held.standIn)
   session.relay(post(SIDE_QUESTION, "btw"))
   await waitUntil("the answer to reach Dispatch", () => held.keys.length === 1)
@@ -447,15 +450,19 @@ test("a Codex stop's three-second deadline excludes real time waiting for a lock
   const mark = stored().mark()
   const reading = openedRecords().read(BINDING)
   void reading.catch(() => undefined)
-  const read = stored().active().find(({ began, name }) => began > mark && name === "read")
+  const read = stored()
+    .active()
+    .find(({ began, name }) => began > mark && name === "read")
   const moving = ending.advanceTo(ending.startedAt + 2_999)
   void moving.catch(() => undefined)
   try {
     if (read === undefined) throw new Error("the locked read was not tracked")
-    await waitUntil("the clock to wait for the locked record read", () =>
-      clock().waiting().startsWith("store calls:") &&
-      clock().waiting().includes("read") &&
-      stored().lockTries(read.id) > 0,
+    await waitUntil(
+      "the clock to wait for the locked record read",
+      () =>
+        clock().waiting().startsWith("store calls:") &&
+        clock().waiting().includes("read") &&
+        stored().lockTries(read.id) > 0,
     )
     await span(3_100, "hold the record lock longer than the manual stop deadline")
   } finally {
@@ -472,38 +479,61 @@ test("a Codex stop's three-second deadline excludes real time waiting for a lock
 
 test("a Codex stop's clock stays still while a real record append retries the lock", async () => {
   const { machine, holdLockNow, openedRecords } = await machineWithLockHolder("Codex")
-  const held = heldResponses(directReplyStandIn(() => "stored", SIDE_QUESTION), REPLIES_PATH)
+  const held = heldResponses(
+    directReplyStandIn(() => "stored", SIDE_QUESTION),
+    REPLIES_PATH,
+  )
   const session = await start(machine, held.standIn)
   session.relay(post(SIDE_QUESTION, "btw"))
   await waitUntil("the answer to reach Dispatch", () => held.keys.length === 1)
 
-  const record = hostRecord(BINDING, "relay-position", { consumer: "locked-append", sequence: 1 }, 1)
+  const record = hostRecord(
+    BINDING,
+    "relay-position",
+    { consumer: "locked-append", sequence: 1 },
+    1,
+  )
   const lock = await holdLockNow()
   const records = openedRecords()
   const mark = stored().mark()
   const appending = records.append(BINDING, [record])
   void appending.catch(() => undefined)
-  const append = stored().active().find(({ began, name }) => began > mark && name === "append")
+  const append = stored()
+    .active()
+    .find(({ began, name }) => began > mark && name === "append")
   if (append === undefined) throw new Error("the locked append was not tracked")
-  await waitUntil("the append's first lock acquisition attempt", () => stored().lockTries(append.id) >= 1)
+  await waitUntil(
+    "the append's first lock acquisition attempt",
+    () => stored().lockTries(append.id) >= 1,
+  )
   const firstTries = stored().lockTries(append.id)
   const ending = session.stop()
   const moving = ending.advanceTo(ending.startedAt + 2_999)
   let moveSettled = false
-  const markMoveSettled = () => { moveSettled = true }
+  const markMoveSettled = () => {
+    moveSettled = true
+  }
   void moving.then(markMoveSettled, markMoveSettled)
   try {
-    await waitUntil("another append lock try while the clock waits, or the drive to settle", () =>
-      moveSettled || (
-        clock().waiting().startsWith("store calls:") &&
-        clock().waiting().includes("append") &&
-        stored().lockTries(append.id) > firstTries
-      ),
+    await waitUntil(
+      "another append lock try while the clock waits, or the drive to settle",
+      () =>
+        moveSettled ||
+        (clock().waiting().startsWith("store calls:") &&
+          clock().waiting().includes("append") &&
+          stored().lockTries(append.id) > firstTries),
     )
     if (moveSettled) await moving
-    expect(moveSettled, "the clock drive settled while the append waited for the record lock").toBe(false)
-    expect(clock().now(), "manual time moved while the append waited for the record lock").toBe(ending.startedAt)
-    expect(stored().lockTries(append.id), "the real append retried while the clock waited").toBeGreaterThan(firstTries)
+    expect(moveSettled, "the clock drive settled while the append waited for the record lock").toBe(
+      false,
+    )
+    expect(clock().now(), "manual time moved while the append waited for the record lock").toBe(
+      ending.startedAt,
+    )
+    expect(
+      stored().lockTries(append.id),
+      "the real append retried while the clock waited",
+    ).toBeGreaterThan(firstTries)
   } finally {
     await lock.release()
     await waitThrough("the clock drive after the append unlocks", moving)
@@ -536,7 +566,9 @@ test("a Codex session joins its deferred records close when the unanswered side 
     const session = await start(machine, standIn, { ask: () => asking.promise })
     const timer = await stopWithSideQuestion(session)
     let closeSettled = false
-    const markClosed = () => { closeSettled = true }
+    const markClosed = () => {
+      closeSettled = true
+    }
     void session.recordsClosed().then(markClosed, markClosed)
 
     await clock().advance(timer.due - 1)
@@ -617,7 +649,9 @@ test("two Codex sessions on one clock each join their own deferred records close
     const secondTimer = await stopWithSideQuestion(second)
     expect(secondTimer.due).toBeGreaterThan(firstTimer.due)
 
-    await lateAnswer(firstMachine, standIn, "answered-side-question", () => firstAsk.resolve(ANSWER))
+    await lateAnswer(firstMachine, standIn, "answered-side-question", () =>
+      firstAsk.resolve(ANSWER),
+    )
     await waitThrough("the first records close to wait for release", closeStarted.promise)
     expect(clock().pending()).not.toContain(firstTimer)
     const beforeJoin = clock().now()
@@ -625,20 +659,32 @@ test("two Codex sessions on one clock each join their own deferred records close
     const joined = first.joinClose()
     void joined.catch(() => undefined)
     try {
-      await waitUntil("the first close to wait in real time or the second timer to fire", () =>
-        clock().waiting() === `owner ${first.scope}/late close: a real step` ||
-        clock().since(mark).fired.includes(secondTimer),
+      await waitUntil(
+        "the first close to wait in real time or the second timer to fire",
+        () =>
+          clock().waiting() === `owner ${first.scope}/late close: a real step` ||
+          clock().since(mark).fired.includes(secondTimer),
       )
-      expect(clock().pending(), "joining the first close fired the second close's timer").toContain(secondTimer)
-      expect(clock().now(), "joining the first close moved time before its real work ended").toBe(beforeJoin)
+      expect(clock().pending(), "joining the first close fired the second close's timer").toContain(
+        secondTimer,
+      )
+      expect(clock().now(), "joining the first close moved time before its real work ended").toBe(
+        beforeJoin,
+      )
     } finally {
       releaseClose.resolve()
       await waitThrough("the first session to join its close", joined)
     }
 
     await second.joinClose()
-    expect(clock().now(), "the second close joined at its own late-answer deadline").toBe(secondTimer.due)
-    expect(clock().since(mark).fired.filter(({ name }) => name === "late answers")).toEqual([secondTimer])
+    expect(clock().now(), "the second close joined at its own late-answer deadline").toBe(
+      secondTimer.due,
+    )
+    expect(
+      clock()
+        .since(mark)
+        .fired.filter(({ name }) => name === "late answers"),
+    ).toEqual([secondTimer])
     expect(standIn.tries).toEqual([expect.objectContaining({ body: ANSWER })])
   } finally {
     secondAsk.resolve(ANSWER)

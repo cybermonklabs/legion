@@ -102,9 +102,11 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
                   return await answerOnce({ error: CODEX_BETWEEN_SESSIONS_REFUSAL })
                 }
                 if (options.clock === undefined) await delay(MOVE_POLL_MS)
-                else await clockDelay(options.clock, MOVE_POLL_MS, {
-                  name: "Codex move poll", owner: `codex move:${delivery.id}`,
-                })
+                else
+                  await clockDelay(options.clock, MOVE_POLL_MS, {
+                    name: "Codex move poll",
+                    owner: `codex move:${delivery.id}`,
+                  })
                 checked()
               }
               start()

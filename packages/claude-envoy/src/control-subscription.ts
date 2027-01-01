@@ -8,6 +8,7 @@ import {
   parseAgentStreamInterrupt,
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
+import { type NativeClock, wallClock } from "@legion/envoy-client/native/clock"
 import type { ChannelConnection, ChannelTopicSubscription } from "./channel-topics"
 
 const encoder = new TextEncoder()
@@ -19,6 +20,7 @@ export interface ControlSubscriptionOptions {
   readonly connection: ChannelConnection
   readonly session: () => string
   readonly admitted?: (session: string) => Promise<void>
+  readonly clock?: NativeClock
   readonly liveView?: boolean
   readonly warn: (text: string) => void
   readonly answer: (
@@ -44,10 +46,17 @@ export interface ControlSubscription {
 }
 
 export function controlSubscription(options: ControlSubscriptionOptions): ControlSubscription {
+  const clock = options.clock ?? wallClock
   let connection = options.connection
   let subscription: ChannelTopicSubscription | undefined
+  let cancelRetry: (() => void) | undefined
   let stopped = false
   let sessionEpoch = 0
+
+  const cancelResubscribe = (): void => {
+    cancelRetry?.()
+    cancelRetry = undefined
+  }
 
   const publish = (subject: string, payload: string): void => {
     if (!stopped && !connection.isClosed()) connection.publish(subject, encoder.encode(payload))
@@ -113,15 +122,20 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
     } catch {}
     if (stopped || subscription !== taken || options.session() !== forSession) return
     subscription = undefined
-    const retry = setTimeout(() => {
-      if (stopped || options.session() !== forSession || subscription !== undefined) return
-      subscribeWhenAdmitted(forSession)
-    }, RESUBSCRIBE_MS)
-    retry.unref()
+    cancelRetry = clock.setTimer(
+      RESUBSCRIBE_MS,
+      () => {
+        cancelRetry = undefined
+        if (stopped || options.session() !== forSession || subscription !== undefined) return
+        subscribeWhenAdmitted(forSession)
+      },
+      { keepsAlive: false, name: "control resubscribe", owner: `control:${forSession}` },
+    )
   }
 
   function subscribe(): void {
     if (stopped || options.liveView === false || connection.isClosed()) return
+    cancelResubscribe()
     subscription?.unsubscribe()
     const forSession = options.session()
     const taken = connection.subscribe(agentStreamControlSubject(forSession))
@@ -150,6 +164,7 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
     },
     moved(): void {
       sessionEpoch += 1
+      cancelResubscribe()
       subscription?.unsubscribe()
       subscription = undefined
       subscribeWhenAdmitted(options.session())
@@ -157,6 +172,7 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
     useConnection(next: ChannelConnection): void {
       connection = next
       if (stopped) return
+      cancelResubscribe()
       subscription?.unsubscribe()
       subscription = undefined
       subscribeWhenAdmitted(options.session())
@@ -164,6 +180,7 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
     stop(): void {
       if (stopped) return
       stopped = true
+      cancelResubscribe()
       subscription?.unsubscribe()
       subscription = undefined
     },

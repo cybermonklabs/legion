@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, spyOn, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import {
   appendFileSync,
   closeSync,
@@ -16,12 +16,11 @@ import { join } from "node:path"
 import type { AgentStreamFrame } from "@legion/contracts"
 import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
-import { settled, until } from "@legion/test-fixtures/wait"
+import { settled, span, until } from "@legion/test-fixtures/wait"
 import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
 import {
   type CodexDeliveries,
@@ -1458,34 +1457,29 @@ describe("the sender of a row this plugin delivered", () => {
 })
 
 describe("followTranscript", () => {
-  afterEach(() => {
-    jest.useRealTimers()
-  }, 150_000)
-
   test("waits for the file, reads it from the start, then each whole line appended", async () => {
     const path = join(directory, "rollout.jsonl")
     const lines: string[] = []
-    jest.useFakeTimers()
-    const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
+    const pollMs = 20
+    const firstRead = Promise.withResolvers<void>()
+    const follower = followTranscript(path, (line) => lines.push(line), {
+      caughtUp: firstRead.resolve,
+      pollMs,
+    })
     try {
-      jest.advanceTimersByTime(60)
-      await turn()
+      await settled("the follower's first read of the missing transcript", firstRead.promise)
+      await span(3 * pollMs, "nothing is delivered while the transcript is missing")
       expect(lines).toEqual([])
       writeFileSync(path, '{"a":1}\n{"b":')
-      await turnsUntil("the first whole line", () => lines.length === 1, {
-        each: () => jest.advanceTimersByTime(20),
-      })
-      jest.advanceTimersByTime(60)
-      await follower.read()
+      await until("the first whole line discovered by the poll", () => lines.length >= 1)
+      await span(3 * pollMs, "the unfinished line stays unread across polls")
+      await settled("the follower to read the unfinished transcript again", follower.read())
       expect(lines).toEqual(['{"a":1}'])
       appendFileSync(path, '2}\n{"c":3}\n')
-      await turnsUntil("the appended whole lines", () => lines.length === 3, {
-        each: () => jest.advanceTimersByTime(20),
-      })
+      await until("the appended whole lines", () => lines.length >= 3)
       expect(lines).toEqual(['{"a":1}', '{"b":2}', '{"c":3}'])
     } finally {
       follower.stop()
-      jest.useRealTimers()
     }
   })
 

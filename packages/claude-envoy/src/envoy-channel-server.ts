@@ -80,7 +80,12 @@ import {
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
 import { lostAnswerNotice } from "@legion/envoy-client/lost-answer"
 import { machineID } from "@legion/envoy-client/machine"
-import { clockDelay, clockEvery, type NativeClock, wallClock } from "@legion/envoy-client/native/clock"
+import {
+  clockDelay,
+  clockEvery,
+  type NativeClock,
+  wallClock,
+} from "@legion/envoy-client/native/clock"
 import {
   type RegistrationLane,
   type RegistrationSend,
@@ -1358,6 +1363,7 @@ interface ChannelDeliveryInputOf<Notification, Routing, Take> {
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
   readonly bridgeQueue?: boolean
   readonly unreadPersonMessages?: (timeoutMs: number) => Promise<readonly string[]>
+  readonly unreadRetryClock?: NativeClock | undefined
   readonly stderr: (line: string) => void
   readonly stopping?: () => boolean
 }
@@ -1495,6 +1501,7 @@ type PersonQueuePart = ReturnType<typeof installPersonQueue>
 
 function installPersonReplies(input: ChannelDeliveryInput, scope: PersonQueuePart) {
   const { waiting, reservations, stopHolds, stopsInFlight, namedByStops, releaseSlot } = scope
+  const unreadRetryClock = input.unreadRetryClock ?? wallClock
   let readingUnread:
     | { readonly recipient: string; readonly promise: Promise<readonly string[]> }
     | undefined
@@ -1520,7 +1527,7 @@ function installPersonReplies(input: ChannelDeliveryInput, scope: PersonQueuePar
     )
     const gone = (): boolean => entry.withdrawn || entry.full || !entry.lifetime.isOpen()
     for (const timeoutMs of UNREAD_READ_MS) {
-      const began = Date.now()
+      const began = unreadRetryClock.now()
       const read = await Promise.race([
         readUnread(entry.recipient, timeoutMs, unread).then(
           (ids) => ({ ids }),
@@ -1531,8 +1538,16 @@ function installPersonReplies(input: ChannelDeliveryInput, scope: PersonQueuePar
       if (read === "gone" || gone()) return "gone"
       if (read !== undefined) return read.ids
       const wait = Promise.withResolvers<undefined>()
-      setTimeout(wait.resolve, Math.max(0, began + timeoutMs - Date.now())).unref()
-      if ((await Promise.race([wait.promise, withdrawn])) === "gone" || gone()) return "gone"
+      const cancel = unreadRetryClock.setTimer(
+        Math.max(0, began + timeoutMs - unreadRetryClock.now()),
+        wait.resolve,
+        { name: "unread state retry", owner: "unread-state", keepsAlive: false },
+      )
+      try {
+        if ((await Promise.race([wait.promise, withdrawn])) === "gone" || gone()) return "gone"
+      } finally {
+        cancel()
+      }
     }
     return "unanswered"
   }
@@ -2535,15 +2550,10 @@ function dispatchReplies(context: DispatchRepliesContext) {
   const userAgent = options.userAgent ?? CLAUDE_ENVOY_USER_AGENT
   const clockOptions = options.clock === undefined ? {} : { clock: options.clock }
   const reply: UserTurnRouterOptions["reply"] = (target, result, acceptingSessionId, client) =>
-    postDispatchReply(
-      identity,
-      options.configFile,
-      target,
-      result,
-      userAgent,
-      acceptingSessionId,
-      { ...clockOptions, ...client },
-    )
+    postDispatchReply(identity, options.configFile, target, result, userAgent, acceptingSessionId, {
+      ...clockOptions,
+      ...client,
+    })
   const deliveryReply: ChannelReply = (target, result, recipient, client) =>
     postDispatchReply(
       { id: recipient, directory: identity.directory },
@@ -2731,10 +2741,23 @@ function installChannelSetup<Host extends object, Mod>(
   const sessionStderr = gatedStderr(() => vars.shuttingDown)
   const terminalMod = turnStopParts?.terminalMod({ options })
   const { landing, routers, taken } = personTurnSetup({ options, sessionStderr })
-  const { recordRuntimes, recordSteps, retireRecords, recordsEnd, closeRecords, closed, answersInFlight, endRecords } =
-    claudeRecordLifetime(options.clock, (line) => process.stderr.write(`envoy-channel: ${line}\n`))
-  if (vars.shuttingDown) void closeRecords()
-  else options.startSignal?.addEventListener("abort", () => { void closeRecords() }, { once: true })
+  const {
+    recordRuntimes,
+    recordSteps,
+    retireRecords,
+    recordsEnd,
+    closeRecords,
+    closed,
+    answersInFlight,
+    endRecords,
+  } = claudeRecordLifetime(options.clock, (line) =>
+    process.stderr.write(`envoy-channel: ${line}\n`),
+  )
+  const closeRecordsOnStartAbort = (): void => {
+    void closeRecords()
+  }
+  if (vars.shuttingDown) closeRecordsOnStartAbort()
+  else options.startSignal?.addEventListener("abort", closeRecordsOnStartAbort, { once: true })
   const legacyInput: ChannelDeliveryInput = {
     identity,
     notifier: options.notifier,
@@ -2905,6 +2928,7 @@ function installChannelSetup<Host extends object, Mod>(
     retireRecords,
     recordsEnd,
     closeRecords,
+    closeRecordsOnStartAbort,
     recordsClosed: closed,
     answersInFlight,
     noticeLife,
@@ -3361,12 +3385,15 @@ function installRelay(
     const records = vars.recorded
     const consumer: ConsumerDelivery = createConsumerDelivery({
       sessionID,
-      ...(options.clock === undefined ? {} : {
-        every: (ms, run) => clockEvery(options.clock ?? wallClock, ms, run, {
-          name: "relay progress",
-          owner: "relay",
-        }),
-      }),
+      ...(options.clock === undefined
+        ? {}
+        : {
+            every: (ms, run) =>
+              clockEvery(options.clock ?? wallClock, ms, run, {
+                name: "relay progress",
+                owner: "relay",
+              }),
+          }),
       ledger:
         options.hostRecords === undefined
           ? ledger
@@ -3843,10 +3870,12 @@ function installRecordRestore(
     if (outage === undefined) {
       outage = recordsOutage({
         ...(removalLoses === undefined ? {} : { removalLoses }),
-        ...(options.outageClock === undefined ? {} : {
-          clock: options.outageClock,
-          owner: `outage:${sessionId}`,
-        }),
+        ...(options.outageClock === undefined
+          ? {}
+          : {
+              clock: options.outageClock,
+              owner: `outage:${sessionId}`,
+            }),
         show: (text, isOver, began) => {
           const line = { of: "records", session: sessionId, outage: began, isOver } as const
           showStatus(text, line).catch((error: unknown) => {
@@ -3885,7 +3914,9 @@ function installRecordRestore(
         ? config.open
         : openClaudeRecords(config, options.stateDirectory, (reason) => later.replaced(reason))
     const store = createStoreHold({
-      ...(options.outageClock === undefined ? {} : { now: () => (options.outageClock ?? wallClock).now() }),
+      ...(options.outageClock === undefined
+        ? {}
+        : { now: () => (options.outageClock ?? wallClock).now() }),
       awaitRetry: (reason) => Promise.reject(new RecordsRefusedError(reason)),
       refused: (answer, askedAt) => outage.openRefused(answer, file, askedAt),
     })
@@ -4967,6 +4998,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     landing,
     routers,
     closeRecords,
+    closeRecordsOnStartAbort,
     recordsClosed,
     answersInFlight,
     noticeLife,
@@ -5154,14 +5186,17 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     })
   }
   if (!vars.shuttingDown) {
-    const tick = (): void => { void heartbeat() }
+    const tick = (): void => {
+      void heartbeat()
+    }
     const clock = options.heartbeatClock
-    const cancelHeartbeat = clock === undefined
-      ? (() => {
-          const timer = setInterval(tick, options.heartbeatMs)
-          return () => clearInterval(timer)
-        })()
-      : clockEvery(clock, options.heartbeatMs, tick, { name: "heartbeat", owner: "heartbeat" })
+    const cancelHeartbeat =
+      clock === undefined
+        ? (() => {
+            const timer = setInterval(tick, options.heartbeatMs)
+            return () => clearInterval(timer)
+          })()
+        : clockEvery(clock, options.heartbeatMs, tick, { name: "heartbeat", owner: "heartbeat" })
     const unwatchHandoffFile = watchHandoffFile({ handoffFile, requestHeartbeat })
     endHeartbeats = () => {
       cancelHeartbeat()
@@ -5264,7 +5299,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
   }
   watchConnection(vars.connection)
 
-  options.startSignal?.removeEventListener("abort", closeRecords)
+  options.startSignal?.removeEventListener("abort", closeRecordsOnStartAbort)
 
   const channel: ChannelSession = {
     delivery,
@@ -5414,10 +5449,15 @@ export async function startChannelSession<Host extends object = never, Mod = nev
           () => undefined,
           (error: unknown) => ({ error }),
         )
-      await settledWithin(Promise.all(closing), Math.max(0, settleBy - shutdownClock.now()), shutdownClock, {
-        name: "relays close",
-        owner: "stop",
-      })
+      await settledWithin(
+        Promise.all(closing),
+        Math.max(0, settleBy - shutdownClock.now()),
+        shutdownClock,
+        {
+          name: "relays close",
+          owner: "stop",
+        },
+      )
       await followedTopics.close()
       const failure = await deregistered
       if (failure !== undefined) {

@@ -17,8 +17,8 @@ import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import {
   type ChannelSession,
   type OpenHostRecords,
-  startChannelSession,
   STOP_ANSWERS_WAIT_MS,
+  startChannelSession,
 } from "../src/envoy-channel-server"
 import { INBOUND_RESTORED_LINES } from "../src/inbound-outage-lines"
 import * as sessionIdentity from "../src/session-identity"
@@ -639,7 +639,11 @@ test.each([
     const told = () =>
       ["unavailable", "restored"].map((word) => notices(notifier, `Envoy inbound ${word}`).length)
     const until = (what: string, done: () => boolean) =>
-      waitFor(async () => done(), what, () => JSON.stringify({ told: told(), registered }))
+      waitFor(
+        async () => done(),
+        what,
+        () => JSON.stringify({ told: told(), registered }),
+      )
     const registersAgain = async (): Promise<void> => {
       const before = registered.length
       await until("two more registrations", () => registered.length >= before + 2)
@@ -1020,7 +1024,10 @@ interface RefusingStoreRig {
 }
 
 async function inSessionOfRefusingStore(
-  { nextAnswers, heartbeatMs = HEARTBEAT_MS }: {
+  {
+    nextAnswers,
+    heartbeatMs = HEARTBEAT_MS,
+  }: {
     readonly nextAnswers: boolean
     readonly heartbeatMs?: number
   },
@@ -1179,7 +1186,17 @@ test("a save that the store of a left session takes at last ends no outage of th
   useRowGuard(30_000)
   await inSessionOfRefusingStore(
     { nextAnswers: false },
-    async ({ session, left, next, goTo, messageWaits, told, until, noticeWindow, outageToldFor }) => {
+    async ({
+      session,
+      left,
+      next,
+      goTo,
+      messageWaits,
+      told,
+      until,
+      noticeWindow,
+      outageToldFor,
+    }) => {
       await goTo(NEXT)
       await messageWaits(NEXT)
       void session.follow([FOLLOWED_LATER])

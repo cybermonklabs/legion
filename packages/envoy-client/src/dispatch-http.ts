@@ -1691,9 +1691,13 @@ export class DispatchClient {
     const deadlineMs = options.deadlineMs ?? DISPATCH_TOOL_DEADLINE_MS;
     this.#signal = requestSignal(options.signal, deadlineMs);
     this.#clock = options.clock;
-    this.#pacing = options.clock === undefined
-      ? undefined
-      : clockTimeout(options.clock, deadlineMs, { name: "Dispatch pacing budget", owner: "dispatch" });
+    this.#pacing =
+      options.clock === undefined
+        ? undefined
+        : clockTimeout(options.clock, deadlineMs, {
+            name: "Dispatch pacing budget",
+            owner: "dispatch",
+          });
     this.#extendable = options.deadlineMs === undefined;
     this.#stop = options.signal;
     this.#onRunWait = options.onRunWait;
@@ -4166,7 +4170,11 @@ export class DispatchClient {
       runPauseMs,
       runWithinMs,
     } = this.writeRetry;
-    const pace = (name: string, ms: number, wait: (ms: number, signal: AbortSignal) => Promise<void>): Promise<void> => {
+    const pace = (
+      name: string,
+      ms: number,
+      wait: (ms: number, signal: AbortSignal) => Promise<void>
+    ): Promise<void> => {
       if (this.#clock === undefined || this.#pacing === undefined) return wait(ms, limit);
       return clockDelay(this.#clock, ms, {
         name,
@@ -4222,7 +4230,12 @@ export class DispatchClient {
       }
       if (state === "nothing-sent") beforeSend?.();
       const at = this.#now();
-      const sent = { as: identity, with: presented, at, pacedAt: this.#clock === undefined ? at : this.#pacingNow() };
+      const sent = {
+        as: identity,
+        with: presented,
+        at,
+        pacedAt: this.#clock === undefined ? at : this.#pacingNow(),
+      };
       progress.sent += 1;
       let response: Response;
       try {
@@ -4306,7 +4319,10 @@ export class DispatchClient {
           runUntil = Math.max(lastAsk, mayStartRunAt + runWithinMs);
           progress.running = true;
           const realLastAsk = lastAskAt ?? this.#madeAt + inFlightWithinMs;
-          const realRunUntil = Math.max(realLastAsk, (mayStartRealRunAt ?? this.#now()) + runWithinMs);
+          const realRunUntil = Math.max(
+            realLastAsk,
+            (mayStartRealRunAt ?? this.#now()) + runWithinMs
+          );
           this.#extendOnce(realRunUntil - this.#now() + silenceMs);
           limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
         }

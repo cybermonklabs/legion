@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { join } from "node:path"
 import {
   AGENT_STREAM_LIMITS,
@@ -11,8 +11,8 @@ import {
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
+import { manualClock } from "@legion/envoy-client/test/manual-clock"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
-import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import {
   type ModAppendOrigin,
@@ -1641,6 +1641,7 @@ test.each(["ordinary", "recovered"] as const)(
       const finishing = Promise.withResolvers<ModCallResults["composer.run"]>()
       const requested = Promise.withResolvers<string>()
       const resultRead = Promise.withResolvers<void>()
+      const clock = manualClock({ start: 0 })
       const answers: Partial<{ [N in ModCallName]: ModCallResults[N] }> = {
         "command.run": { stopped: true },
         "composer.prepare": {},
@@ -1648,6 +1649,7 @@ test.each(["ordinary", "recovered"] as const)(
         "composer.finish": { kind: "command" },
       }
       const session = modSession({
+        clock: clock.scope("command"),
         link: {
           connected: () => true,
           request: <N extends ModCallName>(
@@ -1689,8 +1691,7 @@ test.each(["ordinary", "recovered"] as const)(
       const printed = session.runCommand("cost", "", "/cost")
       try {
         const token = await settled("the command request reaching the fake link", requested.promise)
-        jest.useFakeTimers()
-        jest.advanceTimersByTime(3_001)
+        await clock.advance(3_001)
         feed(commandEcho("config", "", "row-terminal-panel"))
         if (early) {
           feed({ kind: "command-complete", token })
@@ -1703,10 +1704,7 @@ test.each(["ordinary", "recovered"] as const)(
           },
         })
         if (!early) {
-          await settledInRealTime(
-            "the product's read of the native result's text",
-            resultRead.promise,
-          )
+          await settled("the product's read of the native result's text", resultRead.promise)
           feed({ kind: "command-complete", token })
           output()
         }
@@ -1721,7 +1719,6 @@ test.each(["ordinary", "recovered"] as const)(
           ["user", "/config"],
         ])
       } finally {
-        jest.useRealTimers()
         finishing.resolve({})
       }
     }

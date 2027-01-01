@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { messageFor } from "@legion/envoy-client/errors"
 import { readCardMarks } from "@legion/envoy-client/host/card-correlation"
+import { type NativeClock, wallClock } from "@legion/envoy-client/native/clock"
 import {
   type ComposerRecovery,
   type ComposerRecoveryResult,
@@ -124,6 +125,8 @@ export interface ModSessionOptions {
   readonly pane?: TmuxPaneInput
   readonly sessionId?: () => string
   readonly warn: (text: string) => void
+  readonly clock?: NativeClock | undefined
+  readonly stateRetryClock?: NativeClock | undefined
   readonly commandOutputMs?: number
   readonly commandEchoMs?: number
   readonly showMs?: number
@@ -176,6 +179,8 @@ const ROW_ENDS: ReadonlyMap<ModEvent["kind"], RowEnd> = new Map<ModEvent["kind"]
 
 export function modSession(options: ModSessionOptions): ModSession {
   const { link, warn } = options
+  const clock = options.clock ?? wallClock
+  const stateRetryClock = options.stateRetryClock ?? wallClock
   let turnRevision = 0
   let stateRefresh = 0
   let lastStopEvent: ModStopEvent | undefined
@@ -200,11 +205,11 @@ export function modSession(options: ModSessionOptions): ModSession {
     const revision = turnRevision
     await pane.verify()
     const token = randomUUID()
-    const deadline = Date.now() + COMPOSER_TIMEOUT_MS
+    const deadline = clock.now() + COMPOSER_TIMEOUT_MS
     const signal = AbortSignal.timeout(COMPOSER_TIMEOUT_MS)
-    const remaining = (): number => Math.max(1, deadline - Date.now())
+    const remaining = (): number => Math.max(1, deadline - clock.now())
     const stillCurrent = (): boolean =>
-      revision === turnRevision && !signal.aborted && Date.now() < deadline
+      revision === turnRevision && !signal.aborted && clock.now() < deadline
     let sent = false
     let isTyped = false
     try {
@@ -312,10 +317,13 @@ export function modSession(options: ModSessionOptions): ModSession {
     }
     try {
       const echoed = Promise.withResolvers<void>()
-      const echoTimer = setTimeout(echoed.resolve, echoMs)
-      echoTimer.unref()
+      const cancelEcho = clock.setTimer(echoMs, echoed.resolve, {
+        name: "command echo deadline",
+        owner: `command:${run.token}`,
+        keepsAlive: false,
+      })
       run.claimed = () => {
-        clearTimeout(echoTimer)
+        cancelEcho()
         echoed.resolve()
       }
       release = run.claimed
@@ -325,10 +333,13 @@ export function modSession(options: ModSessionOptions): ModSession {
       if (cancelled || run.echo === undefined) return ""
       if (run.output === undefined) {
         const waited = Promise.withResolvers<void>()
-        const timer = setTimeout(waited.resolve, outputMs)
-        timer.unref()
+        const cancelOutput = clock.setTimer(outputMs, waited.resolve, {
+          name: "command output deadline",
+          owner: `command:${run.token}`,
+          keepsAlive: false,
+        })
         run.arrived = () => {
-          clearTimeout(timer)
+          cancelOutput()
           waited.resolve()
         }
         release = run.arrived
@@ -505,16 +516,16 @@ export function modSession(options: ModSessionOptions): ModSession {
       const refresh = ++stateRefresh
       const read = (timeoutMs: number): void => {
         const revision = turnRevision
-        const began = Date.now()
+        const began = stateRetryClock.now()
         const again = (): void => {
-          const wait = setTimeout(
+          stateRetryClock.setTimer(
+            Math.max(0, began + timeoutMs - stateRetryClock.now()),
             () => {
               if (refresh !== stateRefresh || !link.connected()) return
               read(Math.min(timeoutMs * 2, STATE_READ_MAX_MS))
             },
-            Math.max(0, began + timeoutMs - Date.now()),
+            { name: "mod state retry", owner: "state-read", keepsAlive: false },
           )
-          wait.unref()
         }
         void stopState(timeoutMs).then((state) => {
           if (refresh !== stateRefresh) return

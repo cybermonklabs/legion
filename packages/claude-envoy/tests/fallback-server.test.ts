@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { once } from "node:events"
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer, type Server, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { manualClock } from "@legion/envoy-client/test/manual-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { settled, until as waitUntil } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
@@ -2919,47 +2919,53 @@ describe("relay delivery", () => {
     const relay = mockRelay("test-cleanup-session")
     cleanups.push(() => relay.close())
 
+    const clock = manualClock({ start: 0 })
     const server = createFallbackServer({
       socketPath: launcher.socketPath,
       warn: () => {},
       relay: { connection: relay.connection, sessionId: "test-cleanup-session" },
       progressIntervalMs: 50,
+      progressClock: clock.scope("fallback"),
     })
+    cleanups.push(() => server.shutdown())
 
-    await launcher.nextRequest("conversation")
+    await settled("the launcher conversation request", launcher.nextRequest("conversation"))
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-cleanup",
       cwd: "/work",
     })
-    await server.whenReady()
+    await settled("the fallback relay to subscribe", server.whenReady())
 
-    jest.useFakeTimers()
-    try {
-      relay.deliver("cleanup-msg-1", "agent", "only copy")
-      await turnsUntil("received", () => relay.published.some((p) => p.body === "received"))
+    const messageId = "cleanup-msg-1"
+    relay.deliver(messageId, "agent", "only copy")
+    await waitUntil("received", () => relay.published.some((p) => p.body === "received"))
+    const request = await settled("the held launcher turn request", launcher.nextRequest("turn"))
+    expect(request.message).toBe(messageId)
+    expect(clock.pending()).toEqual([
+      expect.objectContaining({
+        name: "relay progress",
+        owner: `fallback/relay:${messageId}`,
+        due: 50,
+      }),
+    ])
 
-      expect(relay.published.filter((p) => p.body === "progress")).toHaveLength(0)
+    const progressCount = () => relay.published.filter((p) => p.body === "progress").length
+    expect(progressCount()).toBe(0)
+    await clock.advance(49)
+    expect(progressCount()).toBe(0)
+    await clock.advance(50)
+    expect(progressCount()).toBe(1)
+    await clock.advance(99)
+    expect(progressCount()).toBe(1)
+    await clock.advance(100)
+    expect(progressCount()).toBe(2)
+    expect(clock.pending().map(({ due }) => due)).toEqual([150])
 
-      jest.advanceTimersByTime(50)
-      await turn()
-      const progressAfterTick = relay.published.filter((p) => p.body === "progress")
-      expect(progressAfterTick).toHaveLength(1)
-
-      jest.advanceTimersByTime(50)
-      await turn()
-      expect(relay.published.filter((p) => p.body === "progress")).toHaveLength(2)
-      const countBefore = relay.published.filter((p) => p.body === "progress").length
-
-      server.shutdown()
-
-      jest.advanceTimersByTime(200)
-      await turn()
-      const countAfter = relay.published.filter((p) => p.body === "progress").length
-      expect(countAfter - countBefore).toBe(0)
-    } finally {
-      jest.useRealTimers()
-    }
+    server.shutdown()
+    expect(clock.pending()).toEqual([])
+    await clock.advance(300)
+    expect(progressCount()).toBe(2)
   })
 })
 

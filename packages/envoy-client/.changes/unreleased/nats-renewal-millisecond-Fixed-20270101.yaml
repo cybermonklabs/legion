@@ -1,0 +1,4 @@
+kind: Fixed
+body: Round fractional NATS token renewal times up to the next millisecond so the keeper does not request a token before the broker can renew it.
+custom:
+  Issue: INFRA-8090

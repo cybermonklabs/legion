@@ -916,7 +916,10 @@ describe("the Codex router of a person's messages", () => {
 
   test("a BTW whose Codex stays between two sessions is asked in neither, and its asker is told once no hook can still end the move", async () => {
     const clock = manualClock({ start: 0 })
-    const session = await harness("unused", { running: "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5c", clock })
+    const session = await harness("unused", {
+      running: "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5c",
+      clock,
+    })
     const turn = await session.prepare(send("btw", "which file?"))
     if (turn === undefined) throw new Error("the side question was not prepared")
     const effect = turn.work().effect

@@ -28,7 +28,7 @@ export const wallClock: NativeClock = {
 export async function clockDelay(
   clock: NativeClock,
   ms: number,
-  options?: TimerOptions & { readonly signal?: AbortSignal },
+  options?: TimerOptions & { readonly signal?: AbortSignal }
 ): Promise<void> {
   const signal = options?.signal;
   signal?.throwIfAborted();
@@ -48,7 +48,7 @@ export function clockEvery(
   clock: NativeClock,
   ms: number,
   run: () => void,
-  options?: TimerOptions,
+  options?: TimerOptions
 ): () => void {
   let stopped = false;
   const tick = (): void => {
@@ -64,9 +64,13 @@ export function clockEvery(
 
 export function clockTimeout(clock: NativeClock, ms: number, options?: TimerOptions): AbortSignal {
   const controller = new AbortController();
-  clock.setTimer(ms, () => controller.abort(new DOMException("The operation timed out.", "TimeoutError")), {
-    ...options,
-    keepsAlive: false,
-  });
+  clock.setTimer(
+    ms,
+    () => controller.abort(new DOMException("The operation timed out.", "TimeoutError")),
+    {
+      ...options,
+      keepsAlive: false,
+    }
+  );
   return controller.signal;
 }

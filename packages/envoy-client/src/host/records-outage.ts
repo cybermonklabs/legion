@@ -92,7 +92,11 @@ export function recordsOutage({
     if (told !== undefined && (advice === "" || advice === told)) return;
     const remaining = TOLD_AFTER_MS + 1 - (now() - Math.max(began, heldSince));
     if (remaining > 0) {
-      cancelTimer = clock.setTimer(remaining, check, { keepsAlive: false, name: "records outage", owner });
+      cancelTimer = clock.setTimer(remaining, check, {
+        keepsAlive: false,
+        name: "records outage",
+        owner,
+      });
       return;
     }
     told = advice;

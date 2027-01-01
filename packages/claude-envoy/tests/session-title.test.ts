@@ -1,9 +1,8 @@
-import { expect, jest, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
-import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { skipWithout } from "@legion/test-fixtures/host-tools"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -688,7 +687,7 @@ test("Linux reads the actual group leader, not the inspected native child", asyn
 })
 
 test("a pane that names no limit for tmux asks and writes under the one that ships", async () => {
-  const { input } = foregroundPane(
+  const { input, sent } = foregroundPane(
     {
       platform: "linux",
       parentPid: () => 900,
@@ -698,7 +697,7 @@ test("a pane that names no limit for tmux asks and writes under the one that shi
     undefined,
     {},
   )
-  jest.useFakeTimers()
+  const timeout = spyOn(globalThis, "setTimeout")
   try {
     const wrote = input.key(
       "Escape",
@@ -707,10 +706,17 @@ test("a pane that names no limit for tmux asks and writes under the one that shi
         () => true,
       ),
     )
-    jest.advanceTimersByTime(999)
-    expect(await settledInRealTime("the key to reach the stand-in tmux", wrote)).toBe(true)
+    const inspectionBounds = timeout.mock.calls.map(([, ms]) => ms)
+    const result = settled("the key to reach the stand-in tmux", wrote)
+    const callsBeforeWrite = timeout.mock.calls.length
+    expect(await result).toBe(true)
+    expect(inspectionBounds).toEqual([1_000])
+    expect(timeout.mock.calls.slice(callsBeforeWrite).map(([, ms]) => ms)).toEqual([1_000])
+    expect(readFileSync(sent, "utf8").split("\n")).toContain(
+      "send-keys -t %3 Escape ; display-message -p -t %3 sent",
+    )
   } finally {
-    jest.useRealTimers()
+    timeout.mockRestore()
   }
 })
 

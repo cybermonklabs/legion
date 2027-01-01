@@ -142,6 +142,7 @@ export function running(
     Pick<
       AgentStreamOptions,
       | "appendedRow"
+      | "controlClock"
       | "followChild"
       | "followsSessionId"
       | "isPane"

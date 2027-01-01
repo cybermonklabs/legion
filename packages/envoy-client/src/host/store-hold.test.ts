@@ -85,7 +85,9 @@ test("a refusal reports the time of its question on both clocks", async () => {
   const hold = createStoreHold({
     now: () => elapsedTime,
     askedOn: () => noticeTime,
-    awaitRetry: async () => { throw new Error("enough attempts"); },
+    awaitRetry: async () => {
+      throw new Error("enough attempts");
+    },
     refused: (_answer, askedAt, askedOn) => reported.push([askedAt, askedOn]),
   });
   const asked = hold.ask(() => response.promise, whole);

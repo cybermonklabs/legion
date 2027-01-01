@@ -506,7 +506,9 @@ export function storeCalls(): StoreCalls {
     of<Records extends object>(records: Records): Records {
       const watched = Object.entries(records).map(([name, member]) => [
         name,
-        typeof member === "function" ? (...args: unknown[]) => during(name, () => member.apply(records, args)) : member,
+        typeof member === "function"
+          ? (...args: unknown[]) => during(name, () => member.apply(records, args))
+          : member,
       ])
       return { ...records, ...Object.fromEntries(watched) }
     },

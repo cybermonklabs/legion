@@ -1,14 +1,15 @@
-import { expect, jest, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { once } from "node:events"
 import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { clockDelay, type NativeClock } from "@legion/envoy-client/native/clock"
+import { manualClock } from "@legion/envoy-client/test/manual-clock"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
-import { settledInRealTime, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { settled as waitSettled } from "@legion/test-fixtures/wait"
+import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
 import type {
   ModCallArguments,
   ModCallName,
@@ -528,49 +529,39 @@ test("the bridge's withdrawal of a later attempt of a message a Stop named is re
 // If this test fails because it is brittle, delete it.
 test("a stop the bridge answers not_taken, or does not answer by 3.5 s, is answered cannot_stop with its reason, keeps the turn stoppable, and is logged", async () => {
   const rig = await bridge()
-  jest.useFakeTimers()
   try {
     const stop = rig.stop(rig.socketPath, rig.socketPath)
     for (const [index, answers] of [true, false].entries()) {
+      const began = performance.now()
       const pending = stop.stopTurn(TURN)
-      const request = await settledInRealTime(
-        `stop line ${index + 1} at the bridge`,
-        rig.next(index),
-      )
+      const request = await waitSettled(`stop line ${index + 1} at the bridge`, rig.next(index))
+      expect(rig.logs).toHaveLength(index)
       if (answers) request.answer({ ok: true, outcome: "not_taken" })
-      else {
-        jest.advanceTimersByTime(3_499)
-        await Promise.resolve()
-        expect(rig.logs).toHaveLength(1)
-        jest.advanceTimersByTime(1)
-      }
-      expect(await pending).toMatchObject({
+      expect(await waitSettled("the bridge stop outcome", pending)).toMatchObject({
         outcome: "cannot_stop",
         reason: expect.stringContaining("the turn runs on"),
       })
+      if (!answers) expect(Math.round(performance.now() - began)).toBeGreaterThanOrEqual(3_500)
       expect(stop.capability.stoppable).toBe(true)
       expect(rig.logs[index]).toContain('"outcome":"not_taken"')
     }
     const retried = stop.stopTurn(TURN)
-    const request = await settledInRealTime("the retried stop line at the bridge", rig.next(2))
+    const request = await waitSettled("the retried stop line at the bridge", rig.next(2))
     request.answer({ ok: true, outcome: "nothing" })
     expect(await retried).toEqual({ outcome: "nothing" })
   } finally {
-    jest.useRealTimers()
     await rig.close()
   }
 })
 
 test("a delivery the bridge withdraws after this server gave up on its stop at 3.5 s is answered on Dispatch with the bridge's reason", async () => {
   const rig = await bridge()
-  jest.useFakeTimers()
   try {
     const first = rig.delivery.enqueue(send(1), openDelivery)
-    const active = await settledInRealTime("the first delivery at the bridge", rig.next(0))
+    const active = await waitSettled("the first delivery at the bridge", rig.next(0))
     const pending = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
-    await settledInRealTime("the stop line at the bridge", rig.next(1))
-    jest.advanceTimersByTime(3_500)
-    expect(await pending).toMatchObject({
+    await waitSettled("the unanswered stop line at the bridge", rig.next(1))
+    expect(await waitSettled("the bridge stop giving up", pending)).toMatchObject({
       outcome: "cannot_stop",
       reason: expect.stringContaining("the turn runs on"),
     })
@@ -580,7 +571,6 @@ test("a delivery the bridge withdraws after this server gave up on its stop at 3
     expect(rig.replies).toEqual([{ id: messageId(1), error: expect.stringContaining(reason) }])
     expect(rig.delivery.inbox()).toEqual([])
   } finally {
-    jest.useRealTimers()
     await rig.close()
   }
 })
@@ -738,6 +728,7 @@ test("a closed relay's reservations neither refuse nor enter the next relay's St
 
 function terminalStop(
   input: {
+    readonly clock?: NativeClock
     readonly mark?: () => StopQueueMark
     readonly key?: TmuxPaneInput["key"]
     readonly interactive?: boolean
@@ -800,6 +791,7 @@ function terminalStop(
     log: (line) => logs.push(line),
     tmux: { mod, pane },
     ...(input.signal === undefined ? {} : { signal: input.signal }),
+    ...(input.clock === undefined ? {} : { clock: input.clock }),
   })
   return {
     stop,
@@ -983,55 +975,55 @@ test("a tmux stop whose turn ends naturally or whose key fails restores its mark
 
 // If this test fails because it is brittle, delete it.
 test("a tmux stop without a completion answers cannot_stop within three seconds and does not send another Esc", async () => {
-  jest.useFakeTimers()
-  try {
-    const terminal = terminalStop()
-    const stop = terminal.stop.stopTurn(TURN)
-    await terminal.keyed
-    jest.advanceTimersByTime(3_000)
-    expect(await stop).toMatchObject({
-      outcome: "cannot_stop",
-      reason: expect.stringContaining("runs on"),
-    })
-    expect(terminal.keys).toEqual(["Escape"])
-    expect(terminal.logs[0]).toContain('"outcome":"not_taken"')
-    const { token } = await settledInRealTime(
-      "the mod accepting the withdrawal reservation",
-      terminal.armed,
-    )
-    expect(terminal.cancellations).toEqual([token])
-    expect(terminal.cancelBounds).toEqual([1_000])
-  } finally {
-    jest.useRealTimers()
-  }
+  const clock = manualClock({ start: 0 })
+  const terminal = terminalStop({ clock: clock.scope("terminal") })
+  const stop = terminal.stop.stopTurn(TURN)
+  await waitSettled("the guarded Esc reaching submission", terminal.keyed)
+  await clock.advance(2_999)
+  expect(terminal.cancellations).toEqual([])
+  expect(terminal.logs).toEqual([])
+  await clock.advance(3_000)
+  expect(await waitSettled("the terminal stop timing out", stop)).toMatchObject({
+    outcome: "cannot_stop",
+    reason: expect.stringContaining("runs on"),
+  })
+  expect(terminal.keys).toEqual(["Escape"])
+  expect(terminal.logs[0]).toContain('"outcome":"not_taken"')
+  const { token } = await waitSettled(
+    "the mod accepting the withdrawal reservation",
+    terminal.armed,
+  )
+  expect(terminal.cancellations).toEqual([token])
+  expect(terminal.cancelBounds).toEqual([1_000])
 })
 
 test("a withdrawal the mod committed before the deadline, whose note lands after the timer, answers the stop stopped", async () => {
-  jest.useFakeTimers()
-  try {
-    const cancelled = Promise.withResolvers<void>()
-    const committing = Promise.withResolvers<ModWithdrawal | undefined>()
-    const finishes: (readonly string[] | undefined)[] = []
-    const terminal = terminalStop({
-      cancel: () => {
-        cancelled.resolve()
-        return committing.promise
+  const clock = manualClock({ start: 0 })
+  const cancelled = Promise.withResolvers<void>()
+  const committing = Promise.withResolvers<ModWithdrawal | undefined>()
+  const finishes: (readonly string[] | undefined)[] = []
+  const terminal = terminalStop({
+    clock: clock.scope("terminal"),
+    cancel: () => {
+      cancelled.resolve()
+      return committing.promise
+    },
+    mark: () => ({
+      finish: (stopped) => {
+        finishes.push(stopped)
+        return stopped === undefined ? [] : [messageId(12)]
       },
-      mark: () => ({
-        finish: (stopped) => {
-          finishes.push(stopped)
-          return stopped === undefined ? [] : [messageId(12)]
-        },
-      }),
-    })
-    const stop = terminal.stop.stopTurn(TURN)
-    await settledInRealTime("the guarded Esc reaching submission", terminal.keyed)
-    const { token } = await settledInRealTime(
+    }),
+  })
+  const stop = terminal.stop.stopTurn(TURN)
+  try {
+    await waitSettled("the guarded Esc reaching submission", terminal.keyed)
+    const { token } = await waitSettled(
       "the mod accepting the withdrawal reservation",
       terminal.armed,
     )
-    jest.advanceTimersByTime(3_000)
-    await settledInRealTime("the cancel after the Stop deadline", cancelled.promise)
+    await clock.advance(3_000)
+    await waitSettled("the cancel after the Stop deadline", cancelled.promise)
     expect(terminal.cancelBounds).toEqual([1_000])
     expect(finishes).toEqual([])
     committing.resolve({ token, withdrawn: [messageId(11)] })
@@ -1041,7 +1033,7 @@ test("a withdrawal the mod committed before the deadline, whose note lands after
     expect(terminal.logs).toHaveLength(1)
     expect(terminal.logs[0]).toContain('"outcome":"stopped"')
   } finally {
-    jest.useRealTimers()
+    committing.resolve(undefined)
   }
 })
 
@@ -1060,24 +1052,21 @@ test("a withdrawal whose note the mod could not append withdraws nothing and ans
   const { token } = await waitSettled("the mod accepting the withdrawal reservation", ended.armed)
   ended.complete({ stopReason: "aborted", stop: { token, withdrawn: [], error: reason } })
   expect(await stop).toEqual({ outcome: "cannot_stop", reason })
-  jest.useFakeTimers()
-  try {
-    const cancelled = Promise.withResolvers<void>()
-    const late = terminalStop({
-      mark,
-      cancel: async (cancelToken) => {
-        cancelled.resolve()
-        return { token: cancelToken, withdrawn: [], error: reason }
-      },
-    })
-    const lateStop = late.stop.stopTurn(TURN)
-    await late.keyed
-    jest.advanceTimersByTime(3_000)
-    await settledInRealTime("the late cancel", cancelled.promise)
-    expect(await lateStop).toEqual({ outcome: "cannot_stop", reason })
-  } finally {
-    jest.useRealTimers()
-  }
+  const clock = manualClock({ start: 0 })
+  const cancelled = Promise.withResolvers<void>()
+  const late = terminalStop({
+    clock: clock.scope("terminal"),
+    mark,
+    cancel: async (cancelToken) => {
+      cancelled.resolve()
+      return { token: cancelToken, withdrawn: [], error: reason }
+    },
+  })
+  const lateStop = late.stop.stopTurn(TURN)
+  await waitSettled("the guarded Esc reaching submission", late.keyed)
+  await clock.advance(3_000)
+  await waitSettled("the late cancel", cancelled.promise)
+  expect(await lateStop).toEqual({ outcome: "cannot_stop", reason })
   expect(finishes).toEqual([undefined, undefined])
 })
 
@@ -1168,14 +1157,15 @@ test.each(["turn", "state", "session", "abort", "deadline", "aborted-completion"
   async (change) => {
     const checking = Promise.withResolvers<void>()
     const resume = Promise.withResolvers<void>()
+    const checked = Promise.withResolvers<void>()
     const abort = new AbortController()
     const finishes: boolean[] = []
     let session = SESSION
     let writes = 0
-    if (change === "deadline") jest.useFakeTimers()
-    const awaitFact: typeof waitSettled = change === "deadline" ? settledInRealTime : waitSettled
+    const clock = manualClock({ start: 0 })
     try {
       const terminal = terminalStop({
+        clock: clock.scope("terminal"),
         sessionId: () => session,
         signal: abort.signal,
         mark: () => ({
@@ -1188,21 +1178,25 @@ test.each(["turn", "state", "session", "abort", "deadline", "aborted-completion"
           expect(await ready()).toBe(true)
           checking.resolve()
           await resume.promise
-          if (!current()) return false
-          beforeWrite()
-          writes += 1
-          throw new Error("stale Esc reached submission")
+          try {
+            if (!current()) return false
+            beforeWrite()
+            writes += 1
+            throw new Error("stale Esc reached submission")
+          } finally {
+            checked.resolve()
+          }
         },
       })
       const stopped = terminal.stop.stopTurn(TURN)
-      await awaitFact("withdrawal readiness reaching the held key boundary", checking.promise)
+      await waitSettled("withdrawal readiness reaching the held key boundary", checking.promise)
       if (change === "turn") terminal.move("next-turn")
       if (change === "state") {
         terminal.reportState({ interactive: true, idle: false, turnId: "next-turn", unread: [] })
       }
       if (change === "session") session = "another-session"
       if (change === "abort") abort.abort()
-      if (change === "deadline") jest.advanceTimersByTime(3_000)
+      if (change === "deadline") await clock.advance(3_000)
       if (change === "aborted-completion") {
         const { token } = await waitSettled(
           "the mod accepting the withdrawal reservation",
@@ -1211,11 +1205,12 @@ test.each(["turn", "state", "session", "abort", "deadline", "aborted-completion"
         terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [messageId(10)] } })
       }
       resume.resolve()
+      await waitSettled("the key rechecking the reservation", checked.promise)
       expect(await stopped).toMatchObject({
         outcome: change === "deadline" ? "cannot_stop" : "nothing",
       })
       expect(terminal.arms).toHaveLength(1)
-      const reservation = await awaitFact(
+      const reservation = await waitSettled(
         "the mod accepting the withdrawal reservation",
         terminal.armed,
       )
@@ -1224,7 +1219,6 @@ test.each(["turn", "state", "session", "abort", "deadline", "aborted-completion"
       expect(finishes).toEqual([false])
     } finally {
       resume.resolve()
-      if (change === "deadline") jest.useRealTimers()
     }
   },
   150_000,
@@ -1347,10 +1341,14 @@ test("a state report of the running turn that says the session is not interactiv
   })
 })
 
-function stateReads(answer: (read: number) => Promise<ModCallResults["session.state"]>) {
+function stateReads(
+  answer: (read: number) => Promise<ModCallResults["session.state"]>,
+  stateRetryClock?: NativeClock,
+) {
   const reads: (number | undefined)[] = []
   let linked = true
   const session = modSession({
+    ...(stateRetryClock === undefined ? {} : { stateRetryClock }),
     link: {
       connected: () => linked,
       request: <N extends ModCallName>(
@@ -1390,11 +1388,10 @@ function stateReads(answer: (read: number) => Promise<ModCallResults["session.st
 const RUNNING = { interactive: true, idle: false, turnId: TURN, unread: [] }
 const unansweredState = (): Promise<never> =>
   Promise.reject(new Error("the mod did not answer session.state"))
-const advanced = { each: () => jest.advanceTimersByTime(1_000) }
 
 test("a state read the mod does not answer keeps the Stop it allowed, and reads again with a doubled bound while the mod is linked", async () => {
-  jest.useFakeTimers()
-  const rig = stateReads(unansweredState)
+  const clock = manualClock({ start: 0 })
+  const rig = stateReads(unansweredState, clock.scope("mod"))
   try {
     rig.session.observe({
       kind: "hello",
@@ -1403,85 +1400,76 @@ test("a state read the mod does not answer keeps the Stop it allowed, and reads 
       interactive: true,
     })
     rig.session.observe({ kind: "turn-start", turnId: TURN })
-    await turnsUntil("Stop allowed", () => rig.stop.capability.stoppable)
+    await until("Stop allowed", () => rig.stop.capability.stoppable)
     rig.session.refreshStopState()
     rig.session.refreshStopState()
     await settled()
     expect(rig.reads).toEqual([1_000, 1_000])
     expect(rig.stop.capability).toEqual({ stoppable: true, path: "tmux" })
-    jest.advanceTimersByTime(999)
-    await settled()
+    await clock.advance(999)
     expect(rig.reads).toEqual([1_000, 1_000])
-    await turnsUntil("eight reads of the mod's state", () => rig.reads.length >= 8, advanced)
-    expect(rig.reads.slice(0, 8)).toEqual([
-      1_000, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000,
-    ])
+    await clock.advance(1_000)
+    expect(rig.reads).toEqual([1_000, 1_000, 2_000])
+    await clock.advance(61_000)
+    expect(rig.reads).toEqual([1_000, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000])
     expect(rig.stop.capability).toEqual({ stoppable: true, path: "tmux" })
     expect(rig.turns.at(-1)).toEqual({ running: true, turn: TURN })
     rig.unlink()
     const read = rig.reads.length
-    jest.advanceTimersByTime(60_000)
-    await settled()
+    await clock.advance(121_000)
     expect(rig.reads).toHaveLength(read)
   } finally {
     rig.unlink()
-    jest.useRealTimers()
   }
 })
 
 test("a session with no earlier answer reads the mod's state again until it answers, and then allows Stop", async () => {
-  jest.useFakeTimers()
-  const rig = stateReads((read) => (read < 3 ? unansweredState() : Promise.resolve(RUNNING)))
+  const clock = manualClock({ start: 0 })
+  const rig = stateReads(
+    (read) => (read < 3 ? unansweredState() : Promise.resolve(RUNNING)),
+    clock.scope("mod"),
+  )
   try {
     rig.session.refreshStopState()
-    await turnsUntil("the third read", () => rig.reads.length >= 3, advanced)
-    await turnsUntil("Stop allowed", () => rig.stop.capability.stoppable)
+    await clock.advance(3_000)
+    await until("Stop allowed", () => rig.stop.capability.stoppable)
     expect(rig.stop.capability).toEqual({ stoppable: true, path: "tmux" })
     expect(rig.turns.at(-1)).toEqual({ running: true, turn: TURN })
     expect(rig.reads).toEqual([1_000, 2_000, 4_000])
   } finally {
     rig.unlink()
-    jest.useRealTimers()
   }
 })
 
 test("the wait before the mod's state is read again does not hold the process open", async () => {
-  const waits: { readonly ms: number; readonly timer: ReturnType<typeof setTimeout> }[] = []
-  const realSetTimeout = globalThis.setTimeout
-  globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
-    const timer = realSetTimeout(...args)
-    waits.push({ ms: args[1] ?? 0, timer })
-    return timer
-  }) as typeof setTimeout
-  const rig = stateReads(unansweredState)
+  const clock = manualClock({ start: 0 })
+  const rig = stateReads(unansweredState, clock.scope("mod"))
   try {
     rig.session.refreshStopState()
-    await turnsUntil("the wait before the next read", () => waits.some(({ ms }) => ms >= 900))
+    const retry = await clock.armed("mod state retry", { owner: "mod/state-read", due: 1_000 })
+    expect(retry.keepsAlive).toBe(false)
   } finally {
-    globalThis.setTimeout = realSetTimeout
     rig.unlink()
   }
-  const wait = waits.find(({ ms }) => ms >= 900)
-  const holdsTheProcess = wait?.timer.hasRef()
-  clearTimeout(wait?.timer)
-  expect(holdsTheProcess).toBe(false)
 })
 
 test("a state answer that a turn event overtook is read again, so Stop does not wait for a reconnect", async () => {
-  jest.useFakeTimers()
+  const clock = manualClock({ start: 0 })
   const first = Promise.withResolvers<ModCallResults["session.state"]>()
-  const rig = stateReads((read) => (read === 1 ? first.promise : Promise.resolve(RUNNING)))
+  const rig = stateReads(
+    (read) => (read === 1 ? first.promise : Promise.resolve(RUNNING)),
+    clock.scope("mod"),
+  )
   try {
     rig.session.refreshStopState()
     rig.session.observe({ kind: "turn-start", turnId: TURN })
     first.resolve(RUNNING)
-    await turnsUntil("the second read", () => rig.reads.length >= 2, advanced)
-    await turnsUntil("Stop allowed", () => rig.stop.capability.stoppable)
+    await clock.advance(1_000)
+    await until("Stop allowed", () => rig.stop.capability.stoppable)
     expect(rig.stop.capability).toEqual({ stoppable: true, path: "tmux" })
     expect(rig.reads).toEqual([1_000, 2_000])
   } finally {
     rig.unlink()
-    jest.useRealTimers()
   }
 })
 
@@ -1491,7 +1479,7 @@ test("an answer to a state read that a newer refresh superseded is not reported"
   try {
     rig.session.refreshStopState()
     rig.session.refreshStopState()
-    await turnsUntil("Stop allowed", () => rig.stop.capability.stoppable)
+    await until("Stop allowed", () => rig.stop.capability.stoppable)
     older.resolve({ ...RUNNING, turnId: "an-older-turn" })
     await settled()
     expect(rig.turns.at(-1)).toEqual({ running: true, turn: TURN })
@@ -1504,6 +1492,7 @@ test("an answer to a state read that a newer refresh superseded is not reported"
 function admissionRig(
   answer: (read: number, timeoutMs: number) => Promise<readonly string[]>,
   beforeAccept?: (call: number) => Promise<void>,
+  unreadRetryClock?: NativeClock,
 ) {
   const reads: number[] = []
   const written: string[] = []
@@ -1562,16 +1551,16 @@ function admissionRig(
       reads.push(timeoutMs)
       return answer(reads.length, timeoutMs)
     },
+    ...(unreadRetryClock === undefined ? {} : { unreadRetryClock }),
     reply,
     stderr: () => undefined,
   })
   return { delivery, router, reads, written, accepted, replies, notices }
 }
 
-function unansweredUnread(timeoutMs: number | undefined): Promise<never> {
-  const { promise, reject } = Promise.withResolvers<never>()
-  setTimeout(() => reject(new Error("the mod did not answer session.state")), timeoutMs ?? 1_000)
-  return promise
+async function unansweredUnread(clock: NativeClock, timeoutMs: number): Promise<never> {
+  await clockDelay(clock, timeoutMs, { name: "unanswered unread state", owner: "state-request" })
+  throw new Error("the mod did not answer session.state")
 }
 
 function outcomeOf<T>(promise: Promise<T>) {
@@ -1588,54 +1577,61 @@ function outcomeOf<T>(promise: Promise<T>) {
 }
 
 test("a Send whose state read the mod does not answer is read again with a doubled bound and delivered, not given back", async () => {
-  jest.useFakeTimers()
-  const rig = admissionRig((read, timeoutMs) =>
-    read === 1 ? unansweredUnread(timeoutMs) : Promise.resolve([]),
+  const clock = manualClock({ start: 0 })
+  const rig = admissionRig(
+    (read, timeoutMs) => (read === 1 ? unansweredUnread(clock, timeoutMs) : Promise.resolve([])),
+    undefined,
+    clock.scope("admission"),
   )
   try {
     const first = outcomeOf(rig.delivery.enqueue(send(1), openDelivery))
-    await turnsUntil("message 1's delivery", () => first.settled !== undefined, advanced)
+    await until("the first unread-state request", () => rig.reads.length === 1)
+    await clock.advance(999)
+    expect(rig.reads).toEqual([1_000])
+    expect(first.settled).toBeUndefined()
+    await clock.advance(1_000)
+    await until("message 1's delivery", () => first.settled !== undefined)
     expect(first.settled).toEqual({ value: true })
     expect(rig.reads).toEqual([1_000, 2_000])
     expect(rig.written).toEqual([messageId(1)])
     expect(rig.replies).toEqual([])
   } finally {
     await rig.router.idle()
-    jest.useRealTimers()
   }
 })
 
 test("a Stop takes back a Send whose admission still waits for the mod's state, without waiting for the read", async () => {
-  jest.useFakeTimers()
-  const rig = admissionRig((_read, timeoutMs) => unansweredUnread(timeoutMs))
+  const held = Promise.withResolvers<readonly string[]>()
+  const rig = admissionRig(() => held.promise)
   try {
     const first = rig.delivery.enqueue(send(1), openDelivery)
-    await settled()
+    await until("the first unread-state request", () => rig.reads.length === 1)
     const terminal = terminalStop({ mark: rig.delivery.markWaitingPersonMessages })
     const stop = terminal.stop.stopTurn(TURN)
-    let keyed = false
-    void terminal.keyed.then(() => {
-      keyed = true
-    })
-    await turnsUntil("the Esc while the admission's read is unanswered", () => keyed)
-    const armed = await settledInRealTime("the mod's withdrawal reservation", terminal.armed)
+    await waitSettled("the Esc while the admission's read is unanswered", terminal.keyed)
+    const armed = await waitSettled("the mod's withdrawal reservation", terminal.armed)
     expect(armed.waiting).toEqual([])
     terminal.complete({
       stopReason: "aborted",
       stop: { token: armed.token, withdrawn: [...armed.waiting] },
     })
-    expect(await stop).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
-    expect(await first).toBe("withdrawn")
+    expect(await waitSettled("the Stop completing while the read is held", stop)).toEqual({
+      outcome: "stopped",
+      withdrawn: [messageId(1)],
+    })
+    expect(await waitSettled("the Send withdrawing while the read is held", first)).toBe(
+      "withdrawn",
+    )
     const behind = rig.delivery.notice("a notice behind the withdrawn Send")
-    await settledInRealTime("the notice behind the withdrawn Send", behind)
+    await waitSettled("the notice behind the withdrawn Send", behind)
     expect(rig.notices).toEqual(["a notice behind the withdrawn Send"])
     expect(rig.reads).toEqual([1_000])
     expect(rig.accepted).toEqual([])
     expect(rig.written).toEqual([])
     expect(rig.replies).toEqual([])
   } finally {
+    held.resolve([])
     await rig.router.idle()
-    jest.useRealTimers()
   }
 })
 
@@ -1656,61 +1652,58 @@ test.each([
 ] as const)(
   "a Send whose state reads end unanswered during a Stop that %s waits for that Stop's end",
   async (_name, stopped, outcome, replies) => {
-    jest.useFakeTimers()
-    const rig = admissionRig((_read, timeoutMs) => unansweredUnread(timeoutMs))
+    const clock = manualClock({ start: 0 })
+    const rig = admissionRig(
+      (_read, timeoutMs) => unansweredUnread(clock, timeoutMs),
+      undefined,
+      clock.scope("admission"),
+    )
     try {
       const first = outcomeOf(rig.delivery.enqueue(send(1), openDelivery))
-      await settled()
+      await until("the first unread-state request", () => rig.reads.length === 1)
       const mark = rig.delivery.markWaitingPersonMessages()
-      let seconds = 0
-      await turnsUntil("90 s past the first state read", () => seconds >= 90, {
-        each: () => {
-          seconds += 1
-          jest.advanceTimersByTime(1_000)
-        },
-      })
+      await clock.advance(90_000)
       expect(rig.reads).toHaveLength(6)
       expect(first.settled).toBeUndefined()
       expect(rig.replies).toEqual([])
       expect(mark.finish(stopped)).toEqual(stopped ?? [])
-      await turnsUntil("message 1's outcome", () => first.settled !== undefined, advanced)
+      await until("message 1's outcome", () => first.settled !== undefined)
       expect(first.settled).toEqual({ value: outcome })
       expect(rig.replies).toEqual([...replies])
       expect(rig.written).toEqual([])
     } finally {
       await rig.router.idle()
-      jest.useRealTimers()
     }
   },
 )
 
 test("a redelivery of a Send that a Stop took back while it waited for its admission is not delivered", async () => {
-  jest.useFakeTimers()
-  const rig = admissionRig((read, timeoutMs) =>
-    read === 1 ? unansweredUnread(timeoutMs) : Promise.resolve([]),
-  )
+  const held = Promise.withResolvers<readonly string[]>()
+  const rig = admissionRig((read) => (read === 1 ? held.promise : Promise.resolve([])))
   try {
     const first = rig.delivery.enqueue(send(1), openDelivery)
-    await settled()
+    await until("the first unread-state request", () => rig.reads.length === 1)
     const terminal = terminalStop({ mark: rig.delivery.markWaitingPersonMessages })
     const stop = terminal.stop.stopTurn(TURN)
-    const armed = await settledInRealTime("the mod's withdrawal reservation", terminal.armed)
+    const armed = await waitSettled("the mod's withdrawal reservation", terminal.armed)
     terminal.complete({
       stopReason: "aborted",
       stop: { token: armed.token, withdrawn: [...armed.waiting] },
     })
-    expect(await stop).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
-    expect(await first).toBe("withdrawn")
-    const again = outcomeOf(rig.delivery.enqueue(send(1), openDelivery))
-    await turnsUntil("the redelivery's outcome", () => again.settled !== undefined, advanced)
-    expect(again.settled).toEqual({ value: "withdrawn" })
+    expect(await waitSettled("the Stop completing while the read is held", stop)).toEqual({
+      outcome: "stopped",
+      withdrawn: [messageId(1)],
+    })
+    expect(await waitSettled("the first Send withdrawing", first)).toBe("withdrawn")
+    const again = rig.delivery.enqueue(send(1), openDelivery)
+    expect(await waitSettled("the same attempt being refused again", again)).toBe("withdrawn")
     expect(rig.reads).toEqual([1_000])
     expect(rig.accepted).toEqual([])
     expect(rig.written).toEqual([])
     expect(rig.replies).toEqual([])
   } finally {
+    held.resolve([])
     await rig.router.idle()
-    jest.useRealTimers()
   }
 })
 
@@ -1721,16 +1714,18 @@ test.each([
 ] as const)(
   "after a Stop takes back a Send that waited for its admission, the person's next send runs (%s)",
   async (_button, firstMode, nextSequence, nextAttempt) => {
-    jest.useFakeTimers()
-    const rig = admissionRig((read, timeoutMs) =>
-      read === 1 ? unansweredUnread(timeoutMs) : Promise.resolve([]),
+    const clock = manualClock({ start: 0 })
+    const rig = admissionRig(
+      (read, timeoutMs) => (read === 1 ? unansweredUnread(clock, timeoutMs) : Promise.resolve([])),
+      undefined,
+      clock.scope("admission"),
     )
     try {
       const first = rig.delivery.enqueue(send(1, { mode: firstMode }), openDelivery)
-      await settled()
+      await until("the first unread-state request", () => rig.reads.length === 1)
       const terminal = terminalStop({ mark: rig.delivery.markWaitingPersonMessages })
       const stop = terminal.stop.stopTurn(TURN)
-      const armed = await settledInRealTime("the mod's withdrawal reservation", terminal.armed)
+      const armed = await waitSettled("the mod's withdrawal reservation", terminal.armed)
       terminal.complete({
         stopReason: "aborted",
         stop: { token: armed.token, withdrawn: [...armed.waiting] },
@@ -1743,18 +1738,18 @@ test.each([
           openDelivery,
         ),
       )
-      await turnsUntil("the next send's outcome", () => next.settled !== undefined, advanced)
+      await clock.advance(1_000)
+      await until("the next Send's outcome", () => next.settled !== undefined)
       expect(next.settled).toEqual({ value: true })
       expect(rig.accepted).toEqual([messageId(nextSequence)])
       expect(rig.written).toEqual([messageId(nextSequence)])
       const again = outcomeOf(rig.delivery.enqueue(send(1, { mode: firstMode }), openDelivery))
-      await turnsUntil("attempt 1's redelivery", () => again.settled !== undefined, advanced)
+      await until("attempt 1's redelivery", () => again.settled !== undefined)
       expect(again.settled).toEqual({ value: "withdrawn" })
       expect(rig.written).toEqual([messageId(nextSequence)])
       expect(rig.replies).toEqual([])
     } finally {
       await rig.router.idle()
-      jest.useRealTimers()
     }
   },
 )
@@ -1837,14 +1832,14 @@ test.each([
 ] as const)(
   "a Stop whose mod takes back %i queued messages names a Send still waiting for its admission only while its answer holds at most 100 ids",
   async (rows, outcome, replies) => {
-    jest.useFakeTimers()
-    const rig = admissionRig((_read, timeoutMs) => unansweredUnread(timeoutMs))
+    const held = Promise.withResolvers<readonly string[]>()
+    const rig = admissionRig(() => held.promise)
     try {
       const waiting = outcomeOf(rig.delivery.enqueue(send(101), openDelivery))
-      await settled()
+      await until("the first unread-state request", () => rig.reads.length === 1)
       const terminal = terminalStop({ mark: rig.delivery.markWaitingPersonMessages })
       const stop = terminal.stop.stopTurn(TURN)
-      const armed = await settledInRealTime("the mod's withdrawal reservation", terminal.armed)
+      const armed = await waitSettled("the mod's withdrawal reservation", terminal.armed)
       const queued = Array.from({ length: rows }, (_, index) => messageId(index + 1))
       terminal.complete({
         stopReason: "aborted",
@@ -1854,25 +1849,34 @@ test.each([
         outcome: "stopped",
         withdrawn: outcome === "withdrawn" ? [...queued, messageId(101)] : queued,
       })
-      await turnsUntil("message 101's outcome", () => waiting.settled !== undefined, advanced)
+      await until("message 101's outcome", () => waiting.settled !== undefined)
       expect(waiting.settled).toEqual({ value: outcome })
       expect(rig.replies).toEqual([...replies])
       expect(rig.reads).toEqual([1_000])
       expect(rig.accepted).toEqual([])
       expect(rig.written).toEqual([])
     } finally {
+      held.resolve([])
       await rig.router.idle()
-      jest.useRealTimers()
     }
   },
 )
 
 test("a Send whose state reads the mod never answers is refused after the longest bound, and Dispatch's record says why", async () => {
-  jest.useFakeTimers()
-  const rig = admissionRig((_read, timeoutMs) => unansweredUnread(timeoutMs))
+  const clock = manualClock({ start: 0 })
+  const rig = admissionRig(
+    (_read, timeoutMs) => unansweredUnread(clock, timeoutMs),
+    undefined,
+    clock.scope("admission"),
+  )
   try {
     const first = outcomeOf(rig.delivery.enqueue(send(1), openDelivery))
-    await turnsUntil("message 1's refusal", () => first.settled !== undefined, advanced)
+    await until("the first unread-state request", () => rig.reads.length === 1)
+    await clock.advance(60_999)
+    expect(first.settled).toBeUndefined()
+    expect(rig.replies).toEqual([])
+    await clock.advance(61_000)
+    await until("message 1's refusal", () => first.settled !== undefined)
     expect(first.settled).toEqual({ value: "refused" })
     expect(rig.reads).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000])
     expect(rig.replies).toEqual([
@@ -1882,34 +1886,31 @@ test("a Send whose state reads the mod never answers is refused after the longes
           "Claude Code did not run this message: the session did not report its waiting messages for over a minute. Send it again to run it.",
       },
     ])
-    jest.advanceTimersByTime(120_000)
-    await settled()
+    await clock.advance(181_000)
     expect(rig.reads).toHaveLength(6)
     expect(rig.accepted).toEqual([])
     expect(rig.written).toEqual([])
   } finally {
     await rig.router.idle()
-    jest.useRealTimers()
   }
 })
 
 test("the wait before a Send's state read is read again does not hold the process open", async () => {
-  const waits: { readonly ms: number; readonly timer: ReturnType<typeof setTimeout> }[] = []
-  const realSetTimeout = globalThis.setTimeout
-  globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
-    const timer = realSetTimeout(...args)
-    waits.push({ ms: args[1] ?? 0, timer })
-    return timer
-  }) as typeof setTimeout
-  const rig = admissionRig(() => Promise.reject(new Error("the mod is not linked")))
-  try {
-    void rig.delivery.enqueue(send(1), openDelivery).catch(() => undefined)
-    await turnsUntil("the wait before the next read", () => waits.some(({ ms }) => ms >= 900))
-  } finally {
-    globalThis.setTimeout = realSetTimeout
-  }
-  const wait = waits.find(({ ms }) => ms >= 900)
-  const holdsTheProcess = wait?.timer.hasRef()
-  for (const { timer } of waits) clearTimeout(timer)
-  expect(holdsTheProcess).toBe(false)
+  const clock = manualClock({ start: 0 })
+  const rig = admissionRig(
+    () => Promise.reject(new Error("the mod is not linked")),
+    undefined,
+    clock.scope("admission"),
+  )
+  const delivery = outcomeOf(rig.delivery.enqueue(send(1), openDelivery))
+  const retry = await clock.armed("unread state retry", {
+    owner: "admission/unread-state",
+    due: 1_000,
+  })
+  expect(retry.keepsAlive).toBe(false)
+  const mark = rig.delivery.markWaitingPersonMessages()
+  expect(mark.finish([messageId(1)])).toEqual([messageId(1)])
+  await until("the Send's withdrawal", () => delivery.settled !== undefined)
+  expect(delivery.settled).toEqual({ value: "withdrawn" })
+  await until("the unread-state retry to be cancelled", () => clock.pending().length === 0)
 })

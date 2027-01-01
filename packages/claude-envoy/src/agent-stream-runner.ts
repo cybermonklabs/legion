@@ -13,6 +13,7 @@ import {
   type TranscriptSources,
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
+import type { NativeClock } from "@legion/envoy-client/native/clock"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ModConfigRow, ModEffort, ModEvent } from "../hooks/mod-protocol"
 import {
@@ -82,6 +83,7 @@ export interface AgentStreamOptions {
   }
   readonly followsSessionId: boolean
   readonly admitted?: (session: string) => Promise<void>
+  readonly controlClock?: NativeClock
   readonly liveView?: boolean
   readonly isPane?: boolean
   readonly paneCards?: Pick<PaneCardInbox, "take" | "move">
@@ -150,6 +152,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     connection,
     session: () => session,
     ...(options.admitted === undefined ? {} : { admitted: options.admitted }),
+    ...(options.controlClock === undefined ? {} : { clock: options.controlClock }),
     ...(options.liveView === undefined ? {} : { liveView: options.liveView }),
     warn,
     answer: answerControl,

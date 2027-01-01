@@ -1,6 +1,6 @@
-import { describe, expect, jest, spyOn, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { readFileSync } from "node:fs"
-import { appendFile, mkdir, rm, writeFile } from "node:fs/promises"
+import { appendFile, type FileHandle, mkdir, open, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_LIMITS,
@@ -12,10 +12,11 @@ import {
   agentStreamFramesSubject,
   type TranscriptSources,
 } from "@legion/contracts"
+import { manualClock } from "@legion/envoy-client/test/manual-clock"
 import type { AgentStreamHistorySource } from "@legion/pi-shared/agent-stream"
 import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { followCodexChild } from "../src/codex/codex-child-rollouts"
 import { CodexRollout, followRollout } from "../src/codex/codex-history"
@@ -472,39 +473,66 @@ describe("a Codex subagent's own pages", () => {
     const directory = directories()
     const paths = ["a", "b", "c", "d", "e"].map((name) => join(directory, `${name}.jsonl`))
     for (const path of paths) await writeFile(path, body(lines(`${NESTED}/${CHILD}.jsonl`)))
+    const clock = manualClock({ start: 0 })
     const rollouts = new CodexSubagentRollouts(
       () => undefined,
       () => SOURCES,
+      clock.scope("subagent-rollouts"),
     )
-    jest.useFakeTimers()
     try {
       const sources = paths.map((path) => rollouts.source(path))
       const whole = (await sources[0]?.read())?.messages.length
       expect(whole).toBeGreaterThan(0)
       for (const source of sources.slice(1)) await source.read()
       expect(rollouts.kept()).toBe(4)
-      jest.advanceTimersByTime(59_000)
+      await clock.advance(59_999)
       expect(rollouts.kept()).toBe(4)
-      jest.advanceTimersByTime(1_000)
+      await clock.advance(60_000)
       expect(rollouts.kept()).toBe(0)
       expect((await sources[0]?.read())?.messages.length).toBe(whole)
       expect(await rollouts.source(join(directory, "missing.jsonl")).read()).toBeUndefined()
       expect(rollouts.kept()).toBe(1)
     } finally {
       rollouts.clear()
-      jest.useRealTimers()
     }
   })
 
   test("a child record stays open while its page is read, through the read of its rows, and closes a minute after that read ends", async () => {
     const directory = directories()
-    const paths = ["a", "b", "c", "d", "e"].map((name) => join(directory, `${name}.jsonl`))
-    for (const path of paths) await writeFile(path, body(lines(`${NESTED}/${CHILD}.jsonl`)))
+    const firstPath = join(directory, "a.jsonl")
+    const otherPaths = ["b", "c", "d", "e"].map((name) => join(directory, `${name}.jsonl`))
+    for (const path of [firstPath, ...otherPaths]) {
+      await writeFile(path, body(lines(`${NESTED}/${CHILD}.jsonl`)))
+    }
+    const clock = manualClock({ start: 0 })
     const rollouts = new CodexSubagentRollouts(
       () => undefined,
       () => SOURCES,
+      clock.scope("subagent-rollouts"),
     )
-    const [first, ...others] = paths.map((path) => rollouts.source(path))
+    const probe = await open(firstPath, "r")
+    const handles = Object.getPrototypeOf(probe) as FileHandle
+    const firstFile = await probe.stat().finally(() => probe.close())
+    const readStarted = Promise.withResolvers<void>()
+    const releaseRead = Promise.withResolvers<void>()
+    const readFile = handles.read
+    let held = false
+    const reads = spyOn(handles, "read").mockImplementation(function (
+      this: FileHandle,
+      ...args: unknown[]
+    ) {
+      const reading = Reflect.apply(readFile, this, args)
+      if (held) return reading
+      return Promise.resolve(reading).then(async (result) => {
+        const file = await this.stat().catch(() => undefined)
+        if (!held && file?.dev === firstFile.dev && file.ino === firstFile.ino) {
+          held = true
+          readStarted.resolve()
+          await releaseRead.promise
+        }
+        return result
+      })
+    } as never)
     const paused = Promise.withResolvers<void>()
     const resumed = Promise.withResolvers<void>()
     const read = CodexRollout.prototype.read
@@ -522,31 +550,39 @@ describe("a Codex subagent's own pages", () => {
         },
       }
     })
-    jest.useFakeTimers()
     try {
-      const reading = first?.read()
-      jest.advanceTimersByTime(60_000)
-      const rows = await reading
+      const reading = rollouts.source(firstPath).read()
+      const reachedRead = await settled(
+        "the first subagent rollout to reach its read gate",
+        Promise.race([readStarted.promise.then(() => true), reading.then(() => false)]),
+      )
+      expect(reachedRead).toBe(true)
+      await clock.advance(60_000)
+      expect(rollouts.kept()).toBe(1)
+      releaseRead.resolve()
+      const rows = await settled("the first subagent page to read its rollout", reading)
       expect(rows?.messages.length).toBeGreaterThan(0)
       const bodies = rows?.withMessageBodies((materialize) =>
         Promise.all(rows.messages.map(materialize)),
       )
-      await paused.promise
-      for (const other of others) await other.read()
-      await rm(paths[0] ?? "")
-      jest.advanceTimersByTime(60_000)
+      await settled("the subagent page to start reading its bodies", paused.promise)
+      for (const path of otherPaths) await rollouts.source(path).read()
+      await rm(firstPath)
+      await clock.advance(120_000)
+      expect(rollouts.kept()).toBe(1)
       resumed.resolve()
       expect((await bodies)?.length).toBe(rows?.messages.length)
       expect(rollouts.kept()).toBe(1)
-      jest.advanceTimersByTime(59_000)
+      await clock.advance(179_999)
       expect(rollouts.kept()).toBe(1)
-      jest.advanceTimersByTime(1_000)
+      await clock.advance(180_000)
       expect(rollouts.kept()).toBe(0)
     } finally {
+      releaseRead.resolve()
       resumed.resolve()
       pausing.mockRestore()
+      reads.mockRestore()
       rollouts.clear()
-      jest.useRealTimers()
     }
   })
 

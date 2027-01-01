@@ -166,7 +166,8 @@ export interface DeliveryRecords extends ConfirmedHostRecords {
   carried?(identity: HandledIdentity): void
 }
 
-export interface ClaudeRecordRuntimeOptions extends Omit<StoreHoldOptions, "awaitRetry" | "askedOn" | "refused"> {
+export interface ClaudeRecordRuntimeOptions
+  extends Omit<StoreHoldOptions, "awaitRetry" | "askedOn" | "refused"> {
   readonly binding: Binding
   readonly records: DeliveryRecords
   readonly now?: () => number
@@ -775,14 +776,17 @@ export function createClaudeRecordRuntime(
         tell: tellAnswer,
         log: options.log,
         mayBeStored,
-        ...(clock === undefined ? {} : {
-          now: () => clock.now(),
-          pause: (ms, signal) => clockDelay(clock, ms, {
-            signal,
-            name: "answer pause",
-            owner: `answer:${delivery.id}`,
-          }),
-        }),
+        ...(clock === undefined
+          ? {}
+          : {
+              now: () => clock.now(),
+              pause: (ms, signal) =>
+                clockDelay(clock, ms, {
+                  signal,
+                  name: "answer pause",
+                  owner: `answer:${delivery.id}`,
+                }),
+            }),
       })
       answersUntilRecorded(delivery, sending)
       const end = await sending
@@ -814,11 +818,20 @@ export function createClaudeRecordRuntime(
           options.clock === undefined
             ? delay(saveMs, undefined, { ref: false, signal: bound })
             : clockDelay(clock, saveMs, {
-                keepsAlive: false, signal: bound, name: "answer save", owner,
+                keepsAlive: false,
+                signal: bound,
+                name: "answer save",
+                owner,
               }),
-          stopping.promise.then(() => bound.aborted
-            ? undefined
-            : settledWithin(saving, SAVE_AT_STOP_MS, clock, { name: "save at stop", owner, signal: bound })),
+          stopping.promise.then(() =>
+            bound.aborted
+              ? undefined
+              : settledWithin(saving, SAVE_AT_STOP_MS, clock, {
+                  name: "save at stop",
+                  owner,
+                  signal: bound,
+                }),
+          ),
         ])
       } finally {
         race.abort()
@@ -1926,12 +1939,17 @@ export function claudeRecordLifetime(
     const due = Array.from(recordRuntimes).flatMap((active) => active.answersDue())
     if (due.length > 0) {
       void settledWithin(Promise.allSettled(due), LATE_ANSWER_MS, clock, {
-        name: "late answers", owner: "late close", signal: lateWait.signal,
-      }).then(() => { void closeRecords() }, closed.reject)
+        name: "late answers",
+        owner: "late close",
+        signal: lateWait.signal,
+      }).then(() => {
+        void closeRecords()
+      }, closed.reject)
       return
     }
     await settledWithin(closeRecords(), Math.max(closeMs, settleBy - clock.now()), clock, {
-      name: "records close", owner: "stop",
+      name: "records close",
+      owner: "stop",
     })
   }
   return {
@@ -1941,7 +1959,8 @@ export function claudeRecordLifetime(
     recordsEnd,
     closeRecords,
     closed: () => closed.promise,
-    answersInFlight: () => Array.from(recordRuntimes).reduce((count, active) => count + active.answersDue().length, 0),
+    answersInFlight: () =>
+      Array.from(recordRuntimes).reduce((count, active) => count + active.answersDue().length, 0),
     endRecords,
   }
 }

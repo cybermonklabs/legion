@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, expect, jest, setDefaultTimeout, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { SESSION_HEARTBEAT_MS, SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher"
+import type { NativeClock } from "@legion/envoy-client/native/clock"
+import { manualClock } from "@legion/envoy-client/test/manual-clock"
 import {
   createEnvoyClient,
   type SetRoleInput,
@@ -12,10 +14,10 @@ import {
 } from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
-import { settled } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import pkg from "../package.json" with { type: "json" }
 import type { RoleRegainHook } from "../src/envoy-channel-server"
 import {
@@ -38,12 +40,12 @@ beforeEach(() => useRowGuard(HANG_GUARD_MS))
 
 const SESSION = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"
 const INSTANCE = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+const CLAIM_OWNER = `claim:${SESSION}`
 const firstTurnNow = (started: () => void): void => {
   started()
 }
 const scratch: string[] = []
 afterEach(async () => {
-  jest.useRealTimers()
   for (const dir of scratch.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
@@ -65,7 +67,7 @@ interface Posted {
   readonly body: Record<string, unknown>
 }
 
-function daemonAnswering(answer: (path: string) => Response): {
+function daemonAnswering(answer: (path: string) => Response | Promise<Response>): {
   readonly posted: Posted[]
   readonly fetch: typeof fetch
 } {
@@ -832,7 +834,7 @@ async function bootOn(
   return { posted, transcript, booted: claim.booted }
 }
 
-async function coldClaim(env: NodeJS.ProcessEnv) {
+async function coldClaim(env: NodeJS.ProcessEnv, firstTurnClock?: NativeClock) {
   const configDir = await tempDir()
   const pane = await legionPane({
     LEGION_BOOT_TOKEN: "boot-1",
@@ -885,6 +887,7 @@ async function coldClaim(env: NodeJS.ProcessEnv) {
       firstTurn = started
     },
     env,
+    ...(firstTurnClock === undefined ? {} : { firstTurnClock }),
     delay: async () => {
       const poll = Promise.withResolvers<void>()
       polls.push(poll)
@@ -910,14 +913,17 @@ async function coldClaim(env: NodeJS.ProcessEnv) {
 }
 
 test("a launcher socket registers and readies a cold session without a transcript or a first turn", async () => {
-  jest.useFakeTimers()
-  const pane = await coldClaim({
-    [LAUNCHER_SOCKET_VARIABLE]: "/tmp/launcher.sock",
-    LEGION_CLAUDE_SESSION_ID: "an-old-launcher-id",
-    LEGION_CLAIM_FIRST_TURN_BOUND_MS: "25",
-  })
+  const clock = manualClock({ start: 0 })
+  const pane = await coldClaim(
+    {
+      [LAUNCHER_SOCKET_VARIABLE]: "/tmp/launcher.sock",
+      LEGION_CLAUDE_SESSION_ID: "an-old-launcher-id",
+      LEGION_CLAIM_FIRST_TURN_BOUND_MS: "25",
+    },
+    clock,
+  )
   try {
-    await turnsUntil(
+    await until(
       "registration or a transcript wait",
       () => pane.posted.length > 0 || pane.polls.length > 0,
     )
@@ -930,7 +936,7 @@ test("a launcher socket registers and readies a cold session without a transcrip
         pluginContract: PLUGIN_CONTRACT,
       },
     })
-    await pane.claim.booted
+    await settled("the cold pane to register and report ready", pane.claim.booted)
     expect(pane.posted[1]).toEqual({
       path: "/legion/v1/claims/ready",
       body: {
@@ -942,15 +948,26 @@ test("a launcher socket registers and readies a cold session without a transcrip
     })
     expect(pane.roles).toEqual([])
     await expect(stat(pane.transcript)).rejects.toMatchObject({ code: "ENOENT" })
-    jest.advanceTimersByTime(24)
-    await turn()
+    expect(clock.pending()).toEqual([
+      expect.objectContaining({
+        name: "claim first turn",
+        owner: CLAIM_OWNER,
+        due: 25,
+        keepsAlive: false,
+      }),
+    ])
+    await clock.advance(24)
     expect(pane.roles).toEqual([])
-    jest.advanceTimersByTime(1)
-    await pane.claim.claimed
+    await clock.advance(25)
     expect(pane.roles.map(({ role, sessionID }) => ({ role, sessionID }))).toEqual([
       { role: String(registeredClaim["claimToken"]), sessionID: SESSION },
     ])
+    await settled("the cold pane's role claim to finish", pane.claim.claimed)
     await expect(stat(pane.transcript)).rejects.toMatchObject({ code: "ENOENT" })
+    expect(pane.roles).toHaveLength(1)
+    expect(pane.posted).toHaveLength(2)
+    expect(pane.polls).toEqual([])
+    expect(clock.pending()).toEqual([])
     expect(pane.stopped()).toBe(false)
     expect(pane.lines).toEqual([])
   } finally {
@@ -1028,7 +1045,8 @@ test("a pane no launcher keeps registers once the transcript exists, waiting for
 
 async function registeredPane(options: {
   readonly env: Record<string, string>
-  readonly beforeRegistration?: (submitPrompt: () => void) => void
+  readonly whileRegistering?: (submitPrompt: () => void) => void
+  readonly firstTurnClock?: NativeClock
   readonly registration?: Record<string, unknown>
   readonly signal?: AbortSignal
   readonly setRole?: (input: SetRoleInput) => Promise<SetRoleResult>
@@ -1044,11 +1062,12 @@ async function registeredPane(options: {
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })
   await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
-  const { posted, fetch } = daemonAnswering((path) =>
-    path.endsWith("/claims/register")
-      ? Response.json(options.registration ?? registeredClaim)
-      : new Response(null, { status: 204 }),
-  )
+  const registrationReply = options.whileRegistering && Promise.withResolvers<void>()
+  const { posted, fetch } = daemonAnswering(async (path) => {
+    if (!path.endsWith("/claims/register")) return new Response(null, { status: 204 })
+    if (registrationReply !== undefined) await registrationReply.promise
+    return Response.json(options.registration ?? registeredClaim)
+  })
   const setRoles: SetRoleInput[] = []
   const remembered: string[] = []
   const lines: string[] = []
@@ -1092,9 +1111,19 @@ async function registeredPane(options: {
     },
     env: options.env,
     pollMs: 5,
+    ...(options.firstTurnClock === undefined ? {} : { firstTurnClock: options.firstTurnClock }),
   })
-  options.beforeRegistration?.(submitPrompt)
-  await claim.booted
+  if (registrationReply !== undefined) {
+    try {
+      await until("the daemon to receive the pending registration", () =>
+        posted.some(({ path }) => path === "/legion/v1/claims/register"),
+      )
+      options.whileRegistering?.(submitPrompt)
+    } finally {
+      registrationReply.resolve()
+    }
+  }
+  await settled("the pane to register and report ready", claim.booted)
   return { submitPrompt, claim, posted, setRoles, remembered, lines, stops: () => stops }
 }
 
@@ -1176,14 +1205,20 @@ test("the server's stop cancels a role claim that is still on its way, and does 
 })
 
 test("a prompt submitted before the boot registered its step takes no name, the next one does", async () => {
-  jest.useFakeTimers()
+  const clock = manualClock({ start: 0 })
   const pane = await registeredPane({
     env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
-    beforeRegistration: (submitPrompt) => submitPrompt(),
+    whileRegistering: (submitPrompt) => {
+      expect(clock.pending()).toEqual([])
+      submitPrompt()
+    },
+    firstTurnClock: clock,
   })
 
-  jest.advanceTimersByTime(599_999)
-  await turn()
+  expect(clock.pending()).toEqual([
+    expect.objectContaining({ name: "claim first turn", owner: CLAIM_OWNER, due: 600_000 }),
+  ])
+  await clock.advance(599_999)
   expect(pane.posted.map(({ path }) => path)).toEqual([
     "/legion/v1/claims/register",
     "/legion/v1/claims/ready",
@@ -1191,8 +1226,13 @@ test("a prompt submitted before the boot registered its step takes no name, the 
   expect(pane.setRoles).toEqual([])
 
   pane.submitPrompt()
-  await pane.claim.claimed
+  await settled("the first prompt after registration to claim the role", pane.claim.claimed)
   expect(pane.remembered).toEqual([String(registeredClaim["claimToken"])])
+  expect(clock.pending()).toEqual([])
+  pane.submitPrompt()
+  await clock.advance(600_000)
+  expect(pane.posted).toHaveLength(2)
+  expect(pane.setRoles).toHaveLength(1)
   expect(pane.stops()).toBe(0)
 })
 

@@ -159,7 +159,11 @@ export function createStoreHold(options: StoreHoldOptions): StoreHold {
         waiting = true;
         options.refused?.(answer, askedAt, askedOn);
       };
-      const answered = async <T>(work: Promise<T>, askedAt: number, askedOn: number): Promise<T> => {
+      const answered = async <T>(
+        work: Promise<T>,
+        askedAt: number,
+        askedOn: number
+      ): Promise<T> => {
         let silentMs = 0;
         const silence = setInterval(() => {
           silentMs += SILENCE_MS;

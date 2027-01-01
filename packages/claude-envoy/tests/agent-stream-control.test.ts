@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, onTestFinished, spyOn, test } from "bun:test"
+import { describe, expect, onTestFinished, spyOn, test } from "bun:test"
 import * as fs from "node:fs/promises"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -21,9 +21,8 @@ import {
 import { gapNoticeText } from "@legion/envoy-client/consumer-delivery"
 import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger"
 import { inboundUnavailableNoticeText } from "@legion/envoy-client/inbound-outage"
+import { manualClock } from "@legion/envoy-client/test/manual-clock"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
-import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { errors } from "@nats-io/nats-core"
@@ -68,10 +67,6 @@ const transcriptState = useScratchState()
 const temp = temporaryDirectories("claude-live-control-")
 const TURN = "bridge-turn"
 const WITHDRAWN = "33000000-0000-4000-8000-000000000001"
-
-afterEach(() => {
-  jest.useRealTimers()
-}, 150_000)
 
 const interruptRequest = (turnId = TURN) =>
   ({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL }) as const
@@ -3436,51 +3431,59 @@ test("a row that arrives twice is read once", async () => {
   live.runner.stop()
 })
 
-// If this test fails because it is brittle, delete it.
 test("a control subscription that ends on a live connection is taken again a second later, and not after a clear or a stop", async () => {
-  useRowGuard(15_000)
-  jest.useFakeTimers()
-  const live = running()
+  const clock = manualClock({ start: 0 })
+  const clearedAdmission = Promise.withResolvers<void>()
+  const live = running(
+    (session) => (session === CLEARED ? clearedAdmission.promise : Promise.resolve()),
+    SESSION,
+    { controlClock: clock.scope("stream") },
+  )
+  onTestFinished(() => {
+    live.runner.stop()
+    live.mod.close()
+  })
   const subject = agentStreamControlSubject(SESSION)
   const cleared = agentStreamControlSubject(CLEARED)
   const takes = (taken: string): number =>
     live.nats.calls.filter((call) => call === `nats.subscribe ${taken}`).length
+  const retry = (session: string) =>
+    clock.armed("control resubscribe", { owner: `stream/control:${session}` })
   const refusal = new errors.PermissionViolationError(
     "Permissions Violation for Subscription",
     "subscription",
     subject,
   )
-  await settle()
+  await until("the original control subject to be taken", () => takes(subject) > 0)
   expect(takes(subject)).toBe(1)
 
   live.nats.failSubscription(subject, refusal)
-  await settle()
-  jest.advanceTimersByTime(999)
-  await settle()
+  expect(await retry(SESSION)).toMatchObject({ due: 1_000, keepsAlive: false })
+  await clock.advance(999)
   expect(takes(subject)).toBe(1)
-  jest.advanceTimersByTime(1)
-  await settle()
+  await clock.advance(1_000)
   expect(takes(subject)).toBe(2)
   expect(live.nats.liveSubscriptions(subject)).toBe(1)
 
   live.nats.failSubscription(subject, refusal)
-  await settle()
+  expect(await retry(SESSION)).toMatchObject({ due: 2_000 })
   live.mod.moveSession(CLEARED)
-  await settle()
+  expect(clock.pending()).toEqual([])
+  clearedAdmission.resolve()
+  await until("the cleared control subject to be taken", () => takes(cleared) > 0)
   expect(takes(cleared)).toBe(1)
-  jest.advanceTimersByTime(1_500)
-  await settle()
+  await clock.advance(2_500)
   expect(takes(subject)).toBe(2)
   expect(takes(cleared)).toBe(1)
 
   live.nats.failSubscription(cleared, refusal)
-  await settle()
+  expect(await retry(CLEARED)).toMatchObject({ due: 3_500 })
   live.runner.stop()
-  jest.advanceTimersByTime(1_500)
-  await settle()
+  expect(clock.pending()).toEqual([])
+  await clock.advance(4_000)
   expect(takes(cleared)).toBe(1)
   expect(live.nats.liveSubscriptions(cleared)).toBe(0)
-}, 15_000)
+})
 
 test("Claude native event rows remain pageable after the bounded replay", async () => {
   const configDir = await transcriptState()
@@ -4454,25 +4457,19 @@ test("a reported row whose transcript line the follower reads long after the rep
   const live = running(undefined, SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
-    jest.useFakeTimers()
-    try {
-      live.mod.push(
-        pluginNote("note", words, 1_099),
-        stepAt("turn", "A draft.", 1_500, false),
-        responseRow("answer-row", "OK"),
-      )
-      await turnsUntil("the step that answers the note", () =>
-        placesById(live.frames(SESSION)).has("a:turn:0"),
-      )
-      jest.advanceTimersByTime(10_000)
-      await settle()
-    } finally {
-      jest.useRealTimers()
-    }
-    await waitFor(
-      async () => (await identityPlaces(identities, ["answer-row"])).length === 1,
-      "the step's row noted without a place",
+    live.mod.push(
+      pluginNote("note", words, 1_099),
+      stepAt("turn", "A draft.", 1_500, false),
+      responseRow("answer-row", "OK"),
     )
+    await until("the step that answers the note", () =>
+      placesById(live.frames(SESSION)).has("a:turn:0"),
+    )
+    await until(
+      "the step's row noted without a place",
+      async () => (await identityPlaces(identities, ["answer-row"])).length === 1,
+    )
+    expect(placesById(live.frames(SESSION)).has("e:note")).toBe(false)
     await appendFile(
       path,
       pluginNoteLine("note", "ready", 1_101, words) +
@@ -4483,11 +4480,13 @@ test("a reported row whose transcript line the follower reads long after the rep
       stopReason: "answer",
       turnId: "turn",
     })
-    await waitFor(
-      async () => (await identityPlaces(identities, ["answer-row"])).length === 2,
+    await until(
       "the step's row noted with its place",
+      async () => (await identityPlaces(identities, ["answer-row"])).length === 2,
     )
-    await settle()
+    await until("the transcript follower to publish the note", () =>
+      placesById(live.frames(SESSION)).has("e:note"),
+    )
     expect(await identityPlaces(identities, ["note", "answer-row"])).toEqual([
       ["note", null],
       ["answer-row", null],

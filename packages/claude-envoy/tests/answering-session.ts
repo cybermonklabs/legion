@@ -14,7 +14,11 @@ import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
 import { createClaudeHostRecords } from "../src/claude-host-records"
-import { type DeliveryRecords, LATE_ANSWER_MS, RECORDS_CLOSE_MS } from "../src/claude-record-delivery"
+import {
+  type DeliveryRecords,
+  LATE_ANSWER_MS,
+  RECORDS_CLOSE_MS,
+} from "../src/claude-record-delivery"
 import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeHostRecordsFile } from "../src/claude-session"
 import { codexHostRecordsFile, createCodexHostRecords } from "../src/codex/codex-host-records"
@@ -29,15 +33,19 @@ import {
   type ChannelSessionOptions,
   claudeNotifier,
   type OpenHostRecords,
-  startChannelSession,
   STOP_ANSWERS_WAIT_MS,
+  startChannelSession,
   userTurnDispatchClient,
 } from "../src/envoy-channel-server"
 import { withHostFileLock } from "../src/host-file-records"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import { StartupDeferral } from "../src/startup-deferral"
-import { createUserTurnRouter, type UserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
+import {
+  createUserTurnRouter,
+  type UserTurnRouter,
+  type UserTurnRouterOptions,
+} from "../src/user-turn-router"
 import {
   FakeNats,
   optionsWithoutRecords,
@@ -161,11 +169,13 @@ export function observeEnding(
     startedAt,
     isEnded,
     endedAt,
-    advanceTo: (to) => clock.advance(to, { owner: `${session}/stop`, done: isEnded, what: `the end of ${session}` }),
+    advanceTo: (to) =>
+      clock.advance(to, { owner: `${session}/stop`, done: isEnded, what: `the end of ${session}` }),
     async finish() {
       if (!isEnded()) {
         await clock.advanceUntil(`the end of ${session}`, isEnded, {
-          within: STOP_BUDGET, owner: `${session}/stop`,
+          within: STOP_BUDGET,
+          owner: `${session}/stop`,
         })
       }
       return await joined()
@@ -219,7 +229,8 @@ export function useAnsweringSessions() {
       for (const session of ending.sessions) await attempt("the records to close", session.close)
       failures.push(...ending.clock.violations().map((violation) => new Error(violation)))
       const pending = ending.clock.pending().filter(({ keepsAlive }) => keepsAlive)
-      if (pending.length > 0) failures.push(new Error(`timers still pending: ${Bun.inspect(pending)}`))
+      if (pending.length > 0)
+        failures.push(new Error(`timers still pending: ${Bun.inspect(pending)}`))
       for (const join of ending.joins.splice(0)) await attempt("a holder to let go", () => join)
       for (const close of ending.closes.splice(0).reverse()) await attempt("a close", close)
     } finally {
@@ -251,7 +262,10 @@ export function useAnsweringSessions() {
   const clock = (): ManualClock => row().clock
   const stored = (): StoreCalls => row().stored
 
-  async function waitUntil(what: string, done: () => unknown | PromiseLike<unknown>): Promise<void> {
+  async function waitUntil(
+    what: string,
+    done: () => unknown | PromiseLike<unknown>,
+  ): Promise<void> {
     await until(what, done)
   }
 
@@ -340,13 +354,15 @@ export function useAnsweringSessions() {
         file: (session) => codexHostRecordsFile(directory, session),
         knowsTakes: true,
         async open({ binding, listenerTopics, steps }) {
-          const records = guarded(createCodexHostRecords({
-            binding,
-            codexHome: home,
-            stateDirectory: directory,
-            transcriptPath: () => rollout.path,
-            steps,
-          }))
+          const records = guarded(
+            createCodexHostRecords({
+              binding,
+              codexHome: home,
+              stateDirectory: directory,
+              transcriptPath: () => rollout.path,
+              steps,
+            }),
+          )
           closes.push(() => records.close())
           const view = await takeOverCodexRecords({
             binding,
@@ -412,6 +428,7 @@ export function useAnsweringSessions() {
       managed = false,
       queueRefuses = () => false,
       closeRuntime,
+      beforeNotice,
     }: {
       readonly linked?: boolean
       readonly inPane?: boolean
@@ -427,6 +444,7 @@ export function useAnsweringSessions() {
       readonly managed?: boolean
       readonly queueRefuses?: (content: string) => boolean
       readonly closeRuntime?: (close: () => Promise<void>) => Promise<void>
+      readonly beforeNotice?: () => Promise<void>
     } = {},
   ) {
     const { directory, host, hostRecords } = machine
@@ -523,14 +541,17 @@ export function useAnsweringSessions() {
       },
     }
     const dispatch = (ms: number) => userTurnDispatchClient(identity, configFile, ms, sessionClock)
-    const notifier: ChannelNotifier = host === "Codex"
-      ? queued
-      : claudeNotifier(claude, undefined, undefined, inPane ? pane : undefined)
+    const notifier: ChannelNotifier =
+      host === "Codex"
+        ? queued
+        : claudeNotifier(claude, undefined, undefined, inPane ? pane : undefined)
     const notices = new Set<Promise<unknown>>()
     const trackNotice = <Result extends Promise<unknown> | undefined>(notice: Result): Result => {
       if (notice === undefined) return notice
       notices.add(notice)
-      const remove = () => { notices.delete(notice) }
+      const remove = () => {
+        notices.delete(notice)
+      }
       void notice.then(remove, remove)
       return notice
     }
@@ -542,8 +563,16 @@ export function useAnsweringSessions() {
       clock: sessionClock,
       notifier: {
         ...notifier,
-        notification: (...args: Parameters<ChannelNotifier["notification"]>) => trackNotice(notifier.notification(...args)),
-        ...(note === undefined ? {} : { note: (text: string) => trackNotice(note(text)) }),
+        notification: (...args: Parameters<ChannelNotifier["notification"]>) =>
+          trackNotice(notifier.notification(...args)),
+        ...(note === undefined
+          ? {}
+          : {
+              note: (text: string) =>
+                trackNotice(
+                  beforeNotice === undefined ? note(text) : beforeNotice().then(() => note(text)),
+                ),
+            }),
       },
     }
     let hasEnded = false
@@ -584,7 +613,9 @@ export function useAnsweringSessions() {
         : undefined
     const sending = new Set<() => boolean>()
     const routers = new Set<UserTurnRouter & { answersPosted?(): Promise<void> }>()
-    const observeRouter = <Router extends UserTurnRouter & { answersPosted?(): Promise<void> }>(router: Router): Router => {
+    const observeRouter = <Router extends UserTurnRouter & { answersPosted?(): Promise<void> }>(
+      router: Router,
+    ): Router => {
       routers.add(router)
       return router
     }
@@ -605,18 +636,20 @@ export function useAnsweringSessions() {
         }
       }
     const claudeRouter = (turns: Turns) =>
-      observeRouter(createUserTurnRouter({
-        ...NO_TRANSCRIPT,
-        ...turns,
-        dispatch,
-        clock: sessionClock,
-        effortPicked: () => undefined,
-        refreshSettings: () => undefined,
-        reply: watched(turns.reply),
-        session: claude,
-        sessionId: () => identity.id,
-        warn: () => undefined,
-      }))
+      observeRouter(
+        createUserTurnRouter({
+          ...NO_TRANSCRIPT,
+          ...turns,
+          dispatch,
+          clock: sessionClock,
+          effortPicked: () => undefined,
+          refreshSettings: () => undefined,
+          reply: watched(turns.reply),
+          session: claude,
+          sessionId: () => identity.id,
+          warn: () => undefined,
+        }),
+      )
     const session = await startChannelSession(
       hostRecords === undefined
         ? optionsWithoutRecords(identity, directory, {
@@ -634,21 +667,23 @@ export function useAnsweringSessions() {
                 records.close = () => closeRuntime(close)
               }
               return host === "Codex"
-                ? observeRouter(createCodexUserTurnRouter({
-                    ask: async () => {
-                      asked += 1
-                      return await ask()
-                    },
-                    deliver: codex.deliver,
-                    dispatch,
-                    clock: sessionClock,
-                    ...(managed ? { managedAcceptance: managedAcceptance() } : {}),
-                    records,
-                    reply: watched(reply),
-                    runningSession: () => identity.id,
-                    sessionId: () => identity.id,
-                    warn: () => undefined,
-                  }))
+                ? observeRouter(
+                    createCodexUserTurnRouter({
+                      ask: async () => {
+                        asked += 1
+                        return await ask()
+                      },
+                      deliver: codex.deliver,
+                      dispatch,
+                      clock: sessionClock,
+                      ...(managed ? { managedAcceptance: managedAcceptance() } : {}),
+                      records,
+                      reply: watched(reply),
+                      runningSession: () => identity.id,
+                      sessionId: () => identity.id,
+                      warn: () => undefined,
+                    }),
+                  )
                 : claudeRouter({ state, reply, taken, tell, records })
             },
           }),
@@ -658,13 +693,26 @@ export function useAnsweringSessions() {
     let closeSettled = false
     let closeJoined = false
     const closed = session.recordsClosed()
-    const markClosed = (): void => { closeSettled = true }
+    const markClosed = (): void => {
+      closeSettled = true
+    }
     void closed.then(markClosed, markClosed)
-    const stop = ({ processLives = false, onEnd }: { processLives?: boolean; onEnd?: () => void } = {}): Ending => {
-      ending ??= observeEnding(scope, started.clock, () => Promise.all([session.shutdown(), codex.stop()]), () => {
-        if (!processLives) hasEnded = true
-        onEnd?.()
-      })
+    const stop = ({
+      processLives = false,
+      onEnd,
+    }: {
+      processLives?: boolean
+      onEnd?: () => void
+    } = {}): Ending => {
+      ending ??= observeEnding(
+        scope,
+        started.clock,
+        () => Promise.all([session.shutdown(), codex.stop()]),
+        () => {
+          if (!processLives) hasEnded = true
+          onEnd?.()
+        },
+      )
       return ending
     }
     const end = async (options?: { processLives?: boolean }): Promise<void> => {
@@ -672,8 +720,9 @@ export function useAnsweringSessions() {
       await stop(options).finish()
       joined = true
       if (hasEnded) {
-        await waitUntil("the last post of the ended process to reach Dispatch", () =>
-          started.stored.areOver() && [...sending].every((isAtDispatch) => isAtDispatch()),
+        await waitUntil(
+          "the last post of the ended process to reach Dispatch",
+          () => started.stored.areOver() && [...sending].every((isAtDispatch) => isAtDispatch()),
         )
       }
     }
@@ -681,7 +730,8 @@ export function useAnsweringSessions() {
       if (closeJoined) return
       if (!closeSettled) {
         await started.clock.advanceUntil(`the records to close for ${scope}`, () => closeSettled, {
-          within: LATE_ANSWER_MS, owner: `${scope}/late close`,
+          within: LATE_ANSWER_MS,
+          owner: `${scope}/late close`,
         })
       }
       closeJoined = true
@@ -855,7 +905,8 @@ export function useAnsweringSessions() {
         return holder
       },
       openedRecords(): DeliveryRecords {
-        if (openedRecords === undefined) throw new Error("the test session has not opened its records")
+        if (openedRecords === undefined)
+          throw new Error("the test session has not opened its records")
         return openedRecords
       },
       lockWaits: () => waits,

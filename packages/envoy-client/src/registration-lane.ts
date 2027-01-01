@@ -94,7 +94,7 @@ export async function settledWithin(
   settling: Promise<unknown>,
   ms: number,
   clock: NativeClock = wallClock,
-  options?: TimerOptions & { readonly signal?: AbortSignal },
+  options?: TimerOptions & { readonly signal?: AbortSignal }
 ): Promise<void> {
   const signal = options?.signal;
   if (signal?.aborted === true) {

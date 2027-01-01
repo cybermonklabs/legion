@@ -1,11 +1,10 @@
-import { afterEach, expect, jest, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { once } from "node:events"
 import { createServer, type Server, type Socket } from "node:net"
 import { join } from "node:path"
-import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { settled } from "@legion/test-fixtures/wait"
+import { settled, span } from "@legion/test-fixtures/wait"
 import {
   createInboxNotifier,
   InboxCapabilityMissingError,
@@ -551,34 +550,35 @@ test("a turns watch drops a wrong id, reconnects with a new id, and clears a los
 })
 
 test("a silent watch is closed at its first-answer deadline and disposal cancels its retry", async () => {
-  const connected = Promise.withResolvers<Socket>()
+  let unwatch: (() => void) | undefined
+  const closed = Promise.withResolvers<number>()
   const { socketPath, lines } = await inbox((_line, socket) => {
-    connected.resolve(socket)
+    socket.once("close", () => {
+      closed.resolve(performance.now())
+      unwatch?.()
+    })
     return undefined
   })
-  jest.useFakeTimers()
   const updates: unknown[] = []
-  const unwatch = watchTurns(socketPath, (update) => updates.push(update))
+  const started = performance.now()
   try {
-    const socket = await settledInRealTime(
-      "the silent watch's request at the bridge",
-      connected.promise,
+    const timeout = spyOn(globalThis, "setTimeout")
+    try {
+      unwatch = watchTurns(socketPath, (update) => updates.push(update))
+      expect(timeout.mock.calls.map(([, ms]) => ms)).toEqual([3_500])
+    } finally {
+      timeout.mockRestore()
+    }
+    const ended = await settled(
+      "the silent watch's close at its first-answer deadline",
+      closed.promise,
     )
-    let closed = false
-    const ended = once(socket, "close").then(() => {
-      closed = true
-    })
-    jest.advanceTimersByTime(3_499)
-    expect(closed).toBe(false)
-    jest.advanceTimersByTime(1)
-    await settledInRealTime("the silent watch's close at its first-answer deadline", ended)
-    unwatch()
-    jest.advanceTimersByTime(1_000)
-    expect(lines).toHaveLength(1)
+    expect(ended - started).toBeGreaterThanOrEqual(3_499)
+    await span(1_000, "a disposed watch's retry would reach the bridge during this window")
+    expect(lines).toEqual([{ id: expect.any(String), kind: "turns" }])
     expect(updates).toEqual([])
   } finally {
-    unwatch()
-    jest.useRealTimers()
+    unwatch?.()
   }
 })
 

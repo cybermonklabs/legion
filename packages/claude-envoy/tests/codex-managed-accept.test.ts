@@ -74,7 +74,10 @@ for (const outage of [401, 503, "no answer"] as const) {
         const answers = relay(POST, 1, delivered)
         const what = `the relay's answer to delivery ${delivered}`
         const done = settledIn(answers)
-        await waitUntil("the take to reach Dispatch or settle", () => takeKeys.length > first || done())
+        await waitUntil(
+          "the take to reach Dispatch or settle",
+          () => takeKeys.length > first || done(),
+        )
         const key = takeKeys[first]
         if (!done()) {
           expect(key).toBeString()
@@ -83,7 +86,8 @@ for (const outage of [401, 503, "no answer"] as const) {
             owner: `${scope}/dispatch:${key}`,
           })
         }
-        if (outage === 503 && (answersReads || key !== undefined)) expect(takeKeys.length - first).toBe(5)
+        if (outage === 503 && (answersReads || key !== undefined))
+          expect(takeKeys.length - first).toBe(5)
         given.push(answers().at(-1) ?? "")
         counted.push(...answers().filter((answer) => answer === "refused:busy"))
       }

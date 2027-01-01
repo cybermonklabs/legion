@@ -328,10 +328,14 @@ test("a queue save that answers after six store-silence notices lets the run con
     target: `session:${thread}`,
   } as const
   try {
-    const saved = await settledBeforeDeadline("the save to answer after the store-silence reports", hold.ask(
-      () => records.recordRun({ sessionId: thread, source: "dispatch", person }, "words", undefined),
-      (work) => work,
-    ))
+    const saved = await settledBeforeDeadline(
+      "the save to answer after the store-silence reports",
+      hold.ask(
+        () =>
+          records.recordRun({ sessionId: thread, source: "dispatch", person }, "words", undefined),
+        (work) => work,
+      ),
+    )
     expect(saved.kind).toBe("found")
     expect(told).toEqual([
       ...[5, 10, 15, 20, 25, 30].map((s) => `the store has not answered for ${s} seconds`),

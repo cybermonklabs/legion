@@ -1,5 +1,6 @@
 import { open } from "node:fs/promises"
 import { type TranscriptSources, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
+import { type NativeClock, wallClock } from "@legion/envoy-client/native/clock"
 import {
   type AgentStreamHistoryRead,
   type AgentStreamHistorySource,
@@ -25,7 +26,7 @@ interface SubagentRecord {
   readonly opened: Promise<void>
   readonly tools: CodexToolFacts
   reads: number
-  idle: Timer | undefined
+  cancelIdle: (() => void) | undefined
 }
 
 interface RolloutRecord {
@@ -102,7 +103,7 @@ function followSubagent(path: string, warn: (text: string) => void): SubagentRec
     },
     { caughtUp: opened.resolve, name: "Codex subagent", warn },
   )
-  return { follower, idle: undefined, opened: opened.promise, reads: 0, rollout, tools }
+  return { cancelIdle: undefined, follower, opened: opened.promise, reads: 0, rollout, tools }
 }
 
 export class CodexSubagentRollouts {
@@ -111,10 +112,16 @@ export class CodexSubagentRollouts {
     codexToolDescriber((callId) => this.#records.get(path)?.tools.get(callId))
   readonly #warn: (text: string) => void
   readonly #sources: (path: string) => TranscriptSources
+  readonly #idleClock: NativeClock
 
-  constructor(warn: (text: string) => void, sources: (path: string) => TranscriptSources) {
+  constructor(
+    warn: (text: string) => void,
+    sources: (path: string) => TranscriptSources,
+    idleClock: NativeClock = wallClock,
+  ) {
     this.#warn = warn
     this.#sources = sources
+    this.#idleClock = idleClock
   }
 
   source(path: string): AgentStreamHistorySource<unknown> {
@@ -166,7 +173,7 @@ export class CodexSubagentRollouts {
 
   clear(): void {
     for (const record of this.#records.values()) {
-      clearTimeout(record.idle)
+      record.cancelIdle?.()
       record.follower.stop()
     }
     this.#records.clear()
@@ -184,11 +191,14 @@ export class CodexSubagentRollouts {
   #release(path: string, record: SubagentRecord): void {
     record.reads -= 1
     if (record.reads > 0 || this.#records.get(path) !== record) return
-    clearTimeout(record.idle)
-    record.idle = setTimeout(() => {
-      if (record.reads === 0) this.#drop(path, record)
-    }, IDLE_MS)
-    record.idle.unref?.()
+    record.cancelIdle?.()
+    record.cancelIdle = this.#idleClock.setTimer(
+      IDLE_MS,
+      () => {
+        if (record.reads === 0) this.#drop(path, record)
+      },
+      { keepsAlive: false, name: "subagent rollout eviction", owner: path },
+    )
   }
 
   #trim(): void {
@@ -200,7 +210,7 @@ export class CodexSubagentRollouts {
 
   #drop(path: string, record: SubagentRecord): void {
     if (this.#records.get(path) !== record) return
-    clearTimeout(record.idle)
+    record.cancelIdle?.()
     this.#records.delete(path)
     record.follower.stop()
   }

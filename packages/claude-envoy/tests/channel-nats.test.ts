@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import { connect, createServer, type Socket } from "node:net"
 import { join } from "node:path"
@@ -11,6 +11,7 @@ import {
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled, span } from "@legion/test-fixtures/wait"
 import {
   type Authenticator,
   type ConnectionOptions,
@@ -22,6 +23,7 @@ import { dialChannelNats } from "../src/channel-connection"
 import { channelConnectionName } from "../src/installed-build"
 
 const makeDirectory = temporaryDirectories("channel-nats")
+const SHORT_TOKEN_LIFE_SECONDS = 2
 
 const unresolved = (host: string): Error =>
   Object.assign(new Error(`getaddrinfo EAI_AGAIN ${host}`), {
@@ -32,7 +34,6 @@ const unresolved = (host: string): Error =>
 
 const servers: { stop: (closeActive?: boolean) => void }[] = []
 afterEach(() => {
-  jest.useRealTimers()
   forgetBrokerClients()
   for (const server of servers.splice(0)) server.stop(true)
 }, 150_000)
@@ -49,7 +50,7 @@ function shortTokenBroker() {
         access_token: token,
         issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
         token_type: "DPoP",
-        expires_in: 2,
+        expires_in: SHORT_TOKEN_LIFE_SECONDS,
       })
     },
   })
@@ -66,6 +67,7 @@ function turn(): Promise<void> {
 function fakeDial() {
   const presented: string[] = []
   let reconnects = 0
+  let statusReads = 0
   const reconnected = Promise.withResolvers<void>()
   const ended = Promise.withResolvers<void>()
   const unread = Promise.withResolvers<void>()
@@ -93,12 +95,21 @@ function fakeDial() {
       },
       isClosed: () => false,
       closed: () => ended.promise,
-      status: () => statuses,
+      status: () => {
+        statusReads += 1
+        return statuses
+      },
       flush: async () => {},
       stats: () => ({ inBytes: 0, outBytes: 0, inMsgs: 0, outMsgs: 0 }),
     } as unknown as NatsConnection
   }
-  return { dial, presented, reconnects: () => reconnects, reconnected: reconnected.promise }
+  return {
+    dial,
+    presented,
+    reconnects: () => reconnects,
+    reconnected: reconnected.promise,
+    statusReads: () => statusReads,
+  }
 }
 
 function renewalsOf(credential: BrokerNatsCredential): {
@@ -119,7 +130,6 @@ function renewalsOf(credential: BrokerNatsCredential): {
 }
 
 test("dialChannelNats keeps the broker token renewed until it is stopped", async () => {
-  jest.useFakeTimers()
   const broker = shortTokenBroker()
   const home = makeDirectory()
   const tokenFile = join(home, "token")
@@ -147,25 +157,36 @@ test("dialChannelNats keeps the broker token renewed until it is stopped", async
     (text) => warnings.push(text),
     fake.dial,
   )
-  const [first] = broker.minted
-  if (first === undefined) throw new Error("the broker minted no token before the dial")
-  expect(fake.presented).toEqual([first])
-  expect(opened.followSession).toBeDefined()
-  jest.advanceTimersByTime(1_000)
+  try {
+    const [first] = broker.minted
+    if (first === undefined) throw new Error("the broker minted no token before the dial")
+    expect(fake.presented).toEqual([first])
+    expect(opened.followSession).toBeDefined()
+    await settled(
+      "the NATS connection to reconnect after the broker renews its token",
+      fake.reconnected,
+    )
+    expect(asked).toHaveLength(1)
+    expect(fake.reconnects()).toBe(1)
+    const [, renewed] = broker.minted
+    if (renewed === undefined) throw new Error("the broker minted no token for the reconnect")
+    expect(renewed).not.toBe(first)
+    expect(fake.presented).toEqual([first, renewed])
+    expect(broker.minted).toHaveLength(2)
+    await turn()
+  } finally {
+    opened.stop()
+  }
+  await span(
+    SHORT_TOKEN_LIFE_SECONDS * 1_000,
+    "a live keeper would renew the second token before it expires",
+  )
+  await turn()
   expect(asked).toHaveLength(1)
-  await fake.reconnected
-  opened.stop()
   expect(fake.reconnects()).toBe(1)
-  expect(fake.presented.at(-1)).not.toBe(first)
+  expect(broker.minted).toHaveLength(2)
   expect(warnings).toEqual([])
-  const minted = broker.minted.length
-  await turn()
-  jest.advanceTimersByTime(60_000)
-  await turn()
-  expect(asked).toHaveLength(1)
-  expect(fake.reconnects()).toBe(1)
-  expect(broker.minted).toHaveLength(minted)
-}, 15_000)
+})
 
 // If this test fails because it is brittle, delete it.
 test("a pod session registered past the trade deadline still comes up, admitted", async () => {
@@ -404,27 +425,25 @@ test("a first dial whose broker token the hub refuses twice drops it, presents t
 }, 15_000)
 
 test("dialChannelNats runs no keeper and no follow for a connection with no broker token", async () => {
-  jest.useFakeTimers()
+  const fake = fakeDial()
+  const opened = await dialChannelNats(
+    {
+      natsUrls: ["nats://nats.test:4222"],
+      natsServersSetting: "ENVOY_NATS_URL",
+      natsCredential: { kind: "none" },
+    },
+    "claude-envoy-channel-ses_plain",
+    () => {},
+    fake.dial,
+  )
   try {
-    const fake = fakeDial()
-    const opened = await dialChannelNats(
-      {
-        natsUrls: ["nats://nats.test:4222"],
-        natsServersSetting: "ENVOY_NATS_URL",
-        natsCredential: { kind: "none" },
-      },
-      "claude-envoy-channel-ses_plain",
-      () => {},
-      fake.dial,
-    )
     expect(opened.followSession).toBeUndefined()
     expect(fake.presented).toEqual([])
-    jest.advanceTimersByTime(60 * 60_000)
     await turn()
+    expect(fake.statusReads()).toBe(0)
     expect(fake.reconnects()).toBe(0)
-    opened.stop()
   } finally {
-    jest.useRealTimers()
+    opened.stop()
   }
 })
 

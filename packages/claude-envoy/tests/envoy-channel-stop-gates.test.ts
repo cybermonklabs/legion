@@ -15,7 +15,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
-import { settled as waitSettled, until } from "@legion/test-fixtures/wait"
+import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
 import pkg from "../package.json" with { type: "json" }
 import { LIVE_VIEW_READ_FAILED } from "../src/agent-stream-runner"
 import {
@@ -148,7 +148,14 @@ test("a Legion claim made while the listener is unreachable registers the sessio
   try {
     await waitSettled("the claim to boot", run.claim.booted)
     let ended = false
-    void run.claim.claimed.then(() => { ended = true }, () => { ended = true })
+    void run.claim.claimed.then(
+      () => {
+        ended = true
+      },
+      () => {
+        ended = true
+      },
+    )
     await until("two failed tries, or the claim's end", () => run.lines.length >= 2 || ended)
     expect(ended).toBe(false)
     expect(written()).toEqual([])
@@ -858,7 +865,11 @@ test("a stop closes the mod link before it ends the session, so the error of a c
   await run.server.exited
   await run.stderrEnded
 
-  expect(run.stderr()).not.toContain("session deregistration failed")
+  expect(
+    run.stderr(),
+    `Listener requests: ${JSON.stringify(run.requests)}\nDispatch replies: ${JSON.stringify(replies)}`,
+  ).not.toContain("session deregistration failed")
+  expect(run.requests).toContain(`DELETE /v1/sessions/${sessionId}`)
   expect(replies).toEqual([expect.stringContaining("mod link closed")])
   expect(await readRecordedTakes(run.stateDirectory, sessionId)).toEqual(new Set([messageId]))
 })

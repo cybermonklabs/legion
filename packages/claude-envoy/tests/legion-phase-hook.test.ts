@@ -1,10 +1,12 @@
-import { afterEach, expect, jest, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { setImmediate as turn } from "node:timers/promises"
 import { legacyAgentSubject, roleTopic } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { LegionWaitNewsRequest } from "@legion/contracts/legion-api"
+import { type ManualClock, manualClock } from "@legion/envoy-client/test/manual-clock"
 import {
   EnvoyApiError,
   type PublishInput,
@@ -16,8 +18,7 @@ import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
-import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { settled, span, until } from "@legion/test-fixtures/wait"
 import pkg from "../package.json" with { type: "json" }
 import { startChannelSession } from "../src/envoy-channel-server"
 import {
@@ -56,6 +57,8 @@ const QUICK_LIMITS: Record<string, string> = {
   LEGION_STALL_RESUME_MS: "20",
   LEGION_STALL_ARCHITECT_AFTER: "9",
 }
+
+const phaseClock = () => manualClock({ start: Date.now() })
 
 function recorded(state: string, count: number, extra: Record<string, unknown> = {}): string {
   return JSON.stringify({ state, count, reported: false, ...extra })
@@ -99,6 +102,7 @@ async function harness(
     readonly news?: (init: RequestInit | undefined) => Response | Promise<Response>
     readonly unreportedTaskBoundMs?: number
     readonly unlistedTaskSafetyBoundMs?: number
+    readonly clock?: ManualClock
     readonly now?: () => number
     readonly claimAfterBoot?: boolean
   } = {},
@@ -201,6 +205,7 @@ async function harness(
     ...(options.unlistedTaskSafetyBoundMs === undefined
       ? {}
       : { unlistedTaskSafetyBoundMs: options.unlistedTaskSafetyBoundMs }),
+    ...(options.clock === undefined ? {} : { clock: options.clock.scope("phase hook") }),
     ...(options.now === undefined ? {} : { now: options.now }),
     timerRan: (run) => {
       const entry: (typeof runs)[number] = { ended: false }
@@ -222,13 +227,9 @@ async function harness(
     record,
     recordAtDaemonRead: () => atRead,
     drained: async () => {
-      await turnsUntil(
+      await until(
         "every fired timer's run ended and everything the endpoint sent answered",
         () => pending === 0 && runs.every((entry) => entry.ended),
-        {
-          state: () =>
-            `${runs.filter((entry) => !entry.ended).length} timer run(s) open, ${pending} send(s) pending`,
-        },
       )
       await turn()
       const failures = runs.flatMap((entry) => (entry.failure === undefined ? [] : [entry.failure]))
@@ -258,10 +259,6 @@ async function harness(
     },
   }
 }
-
-afterEach(() => {
-  jest.useRealTimers()
-})
 
 test("a turn settling while the daemon says the claim owes work is blocked once, with the reminder naming that work, and the count is recorded before the answer", async () => {
   const { endpoint, record, recordAtDaemonRead, inbox, asked, daemonPaths, close } = await harness({
@@ -310,8 +307,9 @@ test("a turn settling while the daemon says the claim owes work is blocked once,
 })
 
 test("a turn the daemon says owes nothing is blocked by nothing, from the Stop or its timer", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
   const { endpoint, record, inbox, asked, reports, close } = await harness({
+    clock,
     record: recorded("active", 1),
     claim: implementer,
     owed: owesNothing,
@@ -320,8 +318,8 @@ test("a turn the daemon says owes nothing is blocked by nothing, from the Stop o
     expect(
       await endpoint.handle({ event: "Stop", lastAssistantMessage: "Completed the phase." }),
     ).toEqual({})
-    jest.advanceTimersByTime(20)
-    await turnsUntil("the timer's check to end", () => reports.length === 2 || inbox.length > 0)
+    await clock.advance(clock.now() + 20)
+    await until("the timer's check to end", () => reports.length === 2 || inbox.length > 0)
     expect(asked).toHaveLength(1)
     expect(inbox).toEqual([])
     expect(await record()).toEqual({
@@ -332,7 +330,6 @@ test("a turn the daemon says owes nothing is blocked by nothing, from the Stop o
     })
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
@@ -363,8 +360,9 @@ test("a daemon that does not say what the claim owes blocks no Stop and sends no
     ["a refusal", () => Response.json({ error: "the daemon is restarting" }, { status: 503 })],
     ["an answer the contract refuses", () => Response.json({ owes: true, work: "" })],
   ] as const) {
-    jest.useFakeTimers()
+    const clock = phaseClock()
     const { endpoint, inbox, reports, boot, lines, close } = await harness({
+      clock,
       record: recorded("active", 0),
       claim: implementer,
       owed: answer,
@@ -375,9 +373,9 @@ test("a daemon that does not say what the claim owes blocks no Stop and sends no
         failure,
       ).toEqual({})
       boot()
-      await turn()
-      jest.advanceTimersByTime(20)
-      await turnsUntil(
+      await clock.armed("phase reminder")
+      await clock.advance(clock.now() + 20)
+      await until(
         `the resume timer's check to end (${failure})`,
         () => reports.length === 2 || inbox.length > 0,
       )
@@ -392,7 +390,6 @@ test("a daemon that does not say what the claim owes blocks no Stop and sends no
       ).toHaveLength(1)
     } finally {
       await close()
-      jest.useRealTimers()
     }
   }
 })
@@ -624,8 +621,9 @@ test("the report a timer sends after clearing the wake is not cut off at the tur
     releases.push(answer.resolve)
     return answer.promise
   }
-  jest.useFakeTimers()
-  const { endpoint, reports, lines, close } = await harness({
+  const clock = phaseClock()
+  const { endpoint, reports, lines, drained, close } = await harness({
+    clock,
     record: recorded("active", 1),
     claim: implementer,
     owed: owesNothing,
@@ -633,22 +631,26 @@ test("the report a timer sends after clearing the wake is not cut off at the tur
   })
   try {
     expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })).toEqual({})
-    jest.advanceTimersByTime(20)
-    await turnsUntil("the timer's report to reach the daemon", () => signals.length === 2)
+    await clock.advance(clock.now() + 20)
+    await until("the timer's report to reach the daemon", () => signals.length === 2)
     expect(reports[1]?.activity.phase).toEqual({ nextReminderAt: null })
 
-    jest.advanceTimersByTime(ACTIVITY_REPORT_BOUND_MS + 300)
-    await turnsUntil("the next timer's report to reach the daemon", () => signals.length === 3)
+    await clock.advance(clock.now() + 20)
+    await until("the next timer's report to reach the daemon", () => signals.length === 3)
+    await span(
+      ACTIVITY_REPORT_BOUND_MS + 300,
+      "the turn-end request bound to pass while the timer's report remains unanswered",
+    )
     expect(signals[1]?.aborted).toBe(false)
 
     for (const release of releases) release(new Response(null, { status: 204 }))
-    await turn()
+    await drained()
     expect(
       lines.filter((line) => line.includes("activity report did not reach the daemon")),
     ).toEqual([])
   } finally {
+    for (const release of releases) release(new Response(null, { status: 204 }))
     await close()
-    jest.useRealTimers()
   }
 })
 
@@ -962,8 +964,9 @@ const safetyWarnings = (lines: readonly string[]): number =>
   lines.filter((line) => line.includes(SAFETY_BOUND_PASSED)).length
 
 test("a task owed at a StopFailure is still held when the bound of an ended task has passed", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
   const { endpoint, reports, lines, drained, close } = await harness({
+    clock,
     record: recorded("active", 0),
     claim: implementer,
     owed: owesNothing,
@@ -977,7 +980,7 @@ test("a task owed at a StopFailure is still held when the bound of an ended task
       backgroundTaskId: "b8k2m4q1x",
     })
     await endpoint.handle({ event: "StopFailure", lastAssistantMessage: "API Error: 529" })
-    jest.advanceTimersByTime(400)
+    await clock.advance(clock.now() + 400)
     await drained()
     expect(boundWarnings(lines) + safetyWarnings(lines)).toBe(0)
     expect(reports.at(-1)?.activity.backgroundWork).toEqual({
@@ -989,11 +992,14 @@ test("a task owed at a StopFailure is still held when the bound of an ended task
       lastAssistantMessage: "Done.",
       backgroundTasks: "[]",
     })
-    jest.advanceTimersByTime(50)
-    await turnsUntil("the bound the Stop started", () => boundWarnings(lines) === 1)
+    const due = clock.now() + 50
+    await clock.armed("background task bound", { due })
+    await clock.advance(due - 1)
+    expect(boundWarnings(lines)).toBe(0)
+    await clock.advance(due)
+    await until("the bound the Stop started", () => boundWarnings(lines) === 1)
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
@@ -1076,14 +1082,15 @@ for (const [label, between, kept] of [
 }
 
 test("a server Claude Code restarts runs on the bound of a task its predecessor recorded", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
   const { reports, lines, boot, close } = await harness({
+    clock,
     record: recorded("active", 0, {
       backgroundReading: {
         generation: implementer.generation,
         backgroundWork: false,
         toolSince: false,
-        unreported: [{ id: "b8k2m4q1x", owedSince: Date.now() - 1_000 }],
+        unreported: [{ id: "b8k2m4q1x", owedSince: clock.now() - 1_000 }],
       },
     }),
     claim: implementer,
@@ -1092,28 +1099,29 @@ test("a server Claude Code restarts runs on the bound of a task its predecessor 
     claimAfterBoot: true,
   })
   try {
-    jest.advanceTimersByTime(50)
+    await clock.advance(clock.now() + 50)
     boot()
-    await turnsUntil("the recorded task's bound at the boot", () => boundWarnings(lines) === 1)
-    await turnsUntil("the boot's report", () => reports.length > 0)
+    await until("the recorded task's bound at the boot", () => boundWarnings(lines) === 1)
+    await until("the boot's report", () => reports.length > 0)
     expect(reports.at(-1)?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
 // If this test fails because it is brittle, delete it.
 test("a relaunch arms no bound of a task the launch before it owed", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
+  const mark = clock.mark()
   let clockReads = 0
   const { lines, boot, drained, close } = await harness({
+    clock,
     record: recorded("active", 0, {
       backgroundReading: {
         generation: implementer.generation,
         backgroundWork: false,
         toolSince: false,
-        unreported: [{ id: "b8k2m4q1x", owedSince: Date.now() - 1_000 }],
+        unreported: [{ id: "b8k2m4q1x", owedSince: clock.now() - 1_000 }],
       },
     }),
     claim: { ...implementer, generation: implementer.generation + 1 },
@@ -1121,19 +1129,21 @@ test("a relaunch arms no bound of a task the launch before it owed", async () =>
     unreportedTaskBoundMs: 50,
     now: () => {
       clockReads += 1
-      return Date.now()
+      return clock.now()
     },
   })
   try {
     boot()
-    await turn()
-    jest.advanceTimersByTime(300)
+    await clock.armed("phase reminder")
+    await clock.advance(clock.now() + 300)
     await drained()
     expect(boundWarnings(lines)).toBe(0)
     expect(clockReads).toBeLessThan(10)
+    expect(clock.since(mark).armed.some((timer) => timer.name === "background task bound")).toBe(
+      false,
+    )
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
@@ -1202,53 +1212,53 @@ test("a report the daemon refuses still leaves the worker its reminder", async (
 })
 
 // If this test fails because it is brittle, delete it.
-test(
-  "a Stop finishes inside its bound when the daemon answers no route",
-  async () => {
-    useRowGuard(OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000)
-    const owed = answersNever()
-    const activity = answersNever()
-    const { endpoint, inbox, lines, close } = await harness({
-      record: recorded("active", 0),
-      claim: implementer,
-      owed: owed.route,
-      activity: activity.route,
-      env: { LEGION_STALL_REMINDER_MS: "600000" },
-    })
-    try {
-      const started = performance.now()
-      const answer = await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })
-      const elapsed = performance.now() - started
+test("a Stop finishes inside its bound when the daemon answers no route", async () => {
+  const clock = phaseClock()
+  const owed = answersNever()
+  const activity = answersNever()
+  const { endpoint, inbox, lines, close } = await harness({
+    clock,
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: owed.route,
+    activity: activity.route,
+    env: { LEGION_STALL_REMINDER_MS: "600000" },
+  })
+  try {
+    const started = performance.now()
+    const answer = await settled(
+      "the Stop to finish under both real daemon request bounds",
+      endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." }),
+    )
+    const elapsed = performance.now() - started
 
-      expect(elapsed).toBeLessThan(7_000)
-      expect(answer).toEqual({})
-      expect(inbox).toEqual([])
-      expect(owed.signals).toHaveLength(1)
-      expect(owed.signals[0]?.aborted).toBe(true)
-      expect(activity.signals).toHaveLength(1)
-      expect(activity.signals[0]?.aborted).toBe(true)
-      expect(
-        lines.filter(
-          (line) =>
-            line.startsWith(
-              "warn: legion: the daemon did not say what this claim owes; no reminder is sent",
-            ) && line.includes(`"cause":"no answer within ${OWED_READ_BOUND_MS}ms"`),
-        ),
-      ).toHaveLength(1)
-      expect(
-        lines.filter(
-          (line) =>
-            line.startsWith(
-              "warn: legion: this session's activity report did not reach the daemon",
-            ) && line.includes(`"error":"no answer within ${ACTIVITY_REPORT_BOUND_MS}ms"`),
-        ),
-      ).toHaveLength(1)
-    } finally {
-      await close()
-    }
-  },
-  OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000,
-)
+    expect(elapsed).toBeLessThan(7_000)
+    expect(answer).toEqual({})
+    expect(inbox).toEqual([])
+    expect(owed.signals).toHaveLength(1)
+    expect(owed.signals[0]?.aborted).toBe(true)
+    expect(activity.signals).toHaveLength(1)
+    expect(activity.signals[0]?.aborted).toBe(true)
+    expect(
+      lines.filter(
+        (line) =>
+          line.startsWith(
+            "warn: legion: the daemon did not say what this claim owes; no reminder is sent",
+          ) && line.includes(`"cause":"no answer within ${OWED_READ_BOUND_MS}ms"`),
+      ),
+    ).toHaveLength(1)
+    expect(
+      lines.filter(
+        (line) =>
+          line.startsWith(
+            "warn: legion: this session's activity report did not reach the daemon",
+          ) && line.includes(`"error":"no answer within ${ACTIVITY_REPORT_BOUND_MS}ms"`),
+      ),
+    ).toHaveLength(1)
+  } finally {
+    await close()
+  }
+})
 
 test("a session holding no claim reports nothing", async () => {
   const { endpoint, reports, close } = await harness({ record: recorded("active", 0) })
@@ -1275,13 +1285,13 @@ test("a settle with a WAITING line buys no quiet wait: the run's first reminder 
     expect(await record()).toMatchObject({ state: "active", count: 1 })
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
 test("a turn that ended on an API error carries no continuation, and is woken once by its timer", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
   const { endpoint, record, inbox, drained, close } = await harness({
+    clock,
     record: recorded("active", 0, { lastMessage: "I pushed the branch." }),
     claim: implementer,
   })
@@ -1299,10 +1309,10 @@ test("a turn that ended on an API error carries no continuation, and is woken on
       lastMessage: "I pushed the branch.",
     })
     expect(inbox).toEqual([])
-    jest.advanceTimersByTime(20)
-    await turnsUntil("the reminder the refused turn's timer carries", () => inbox.length > 0)
+    await clock.advance(clock.now() + 20)
+    await until("the reminder the refused turn's timer carries", () => inbox.length > 0)
     expect(inbox).toEqual([REMINDER])
-    jest.advanceTimersByTime(60)
+    await clock.advance(clock.now() + 60)
     await drained()
     expect(inbox).toEqual([REMINDER])
     expect(await record()).toEqual({
@@ -1313,14 +1323,15 @@ test("a turn that ended on an API error carries no continuation, and is woken on
     })
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
 test("a stop that ends a worker's turn reports its activity and arms the reminder at its pace, as StopFailure does", async () => {
+  const clock = phaseClock()
   const daemon = Promise.withResolvers<Response>()
   const reportStarted = Promise.withResolvers<void>()
   const { endpoint, reports, asked, inbox, close } = await harness({
+    clock,
     claim: implementer,
     activity: () => {
       reportStarted.resolve()
@@ -1329,79 +1340,73 @@ test("a stop that ends a worker's turn reports its activity and arms the reminde
   })
   try {
     await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
-    jest.useFakeTimers()
-    const stoppedAt = Date.now()
+    const stoppedAt = clock.now()
     expect(endpoint.bridgeStopSettled("stopped")).toBeUndefined()
-    await settledInRealTime(
-      "the stop-settled activity report reaching the fake daemon",
-      reportStarted.promise,
-    )
+    await settled("the stop-settled activity report to reach the daemon", reportStarted.promise)
     const wake = Date.parse(reports[0]?.activity.phase.nextReminderAt ?? "")
     const pace = Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"])
     expect(wake).toBe(stoppedAt + pace)
-    jest.advanceTimersByTime(pace)
-    jest.useRealTimers()
-    await waitFor(async () => inbox.length === 1, "the usual reminder while activity is unanswered")
+    await clock.advance(stoppedAt + pace)
+    await until("the usual reminder while activity is unanswered", () => inbox.length === 1)
     expect(inbox).toEqual([REMINDER])
     expect(asked).toHaveLength(1)
   } finally {
-    jest.useRealTimers()
     daemon.resolve(new Response(null, { status: 204 }))
     await close()
   }
 })
 
 test("a stop that ends a worker's turn gives no Stop continuation", async () => {
+  const clock = phaseClock()
   const { endpoint, record, asked, inbox, close } = await harness({
+    clock,
     claim: implementer,
     record: recorded("active", 0),
   })
   try {
     await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
-    jest.useFakeTimers()
     expect(endpoint.bridgeStopSettled("stopped")).toBeUndefined()
     await Promise.resolve()
     expect(asked).toEqual([])
     expect(inbox).toEqual([])
     expect(await record()).toMatchObject({ count: 0 })
-    jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
-    jest.useRealTimers()
-    await waitFor(async () => inbox.length === 1, "the timer's own delivery")
+    await clock.advance(clock.now() + Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
+    await until("the timer's own delivery", () => inbox.length === 1)
     expect(inbox).toEqual([REMINDER])
   } finally {
-    jest.useRealTimers()
     await close()
   }
 })
 
 test("a stop answered nothing to stop, or one that did not take, changes nothing in the reminder", async () => {
-  const { endpoint, record, reports, asked, inbox, close } = await harness({ claim: implementer })
+  const clock = phaseClock()
+  const { endpoint, record, reports, asked, inbox, close } = await harness({
+    clock,
+    claim: implementer,
+  })
   try {
     await endpoint.handle({ event: "UserPromptSubmit", prompt: "Implement LEGION-208." })
     const before = await record()
-    jest.useFakeTimers()
     endpoint.bridgeStopSettled("nothing")
     endpoint.bridgeStopSettled("not_taken")
-    jest.advanceTimersByTime(3 * Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
-    await Promise.resolve()
+    await clock.advance(clock.now() + 3 * Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
     expect(await record()).toEqual(before)
     expect(reports).toEqual([])
     expect(asked).toEqual([])
     expect(inbox).toEqual([])
-    jest.useRealTimers()
     expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })).toEqual({
       decision: "block",
       reason: REMINDER,
     })
   } finally {
-    jest.useRealTimers()
     await close()
   }
 })
 
 test("a refused turn whose claim the daemon has failed is reminded of nothing", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
   const { endpoint, record, inbox, reports, lines, close } = await harness({
+    clock,
     record: recorded("active", 1),
     claim: implementer,
     owed: owesNothing,
@@ -1413,8 +1418,8 @@ test("a refused turn whose claim the daemon has failed is reminded of nothing", 
         lastAssistantMessage: "API Error: Refusal (reasoning_extraction)",
       }),
     ).toEqual({})
-    jest.advanceTimersByTime(20)
-    await turnsUntil(
+    await clock.advance(clock.now() + 20)
+    await until(
       "the owed check the refused turn's timer runs to end",
       () => reports.length === 1 || inbox.length > 0,
     )
@@ -1425,13 +1430,14 @@ test("a refused turn whose claim the daemon has failed is reminded of nothing", 
     )
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
 test("a ready_for_update answer blocks no Stop: the answering turn ends, and nothing is armed in the wait", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
+  const mark = clock.mark()
   const { endpoint, record, inbox, drained, close } = await harness({
+    clock,
     record: recorded("active", 1),
     claim: implementer,
   })
@@ -1450,13 +1456,13 @@ test("a ready_for_update answer blocks no Stop: the answering turn ends, and not
     expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: answered })).toEqual({})
     const said = { reported: false, lastMessage: answered }
     expect(await record()).toEqual({ state: "waiting", count: 0, ...said })
-    jest.advanceTimersByTime(200)
+    await clock.advance(clock.now() + 200)
     await drained()
+    expect(clock.since(mark).armed).toEqual([])
     expect(inbox).toEqual([])
     expect(await record()).toEqual({ state: "waiting", count: 0, ...said })
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
@@ -1554,8 +1560,9 @@ test("every other prompt is an inbound message, which starts the count again", a
 })
 
 test("an update message sent to a role whose phase is closed produces no reminder", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
   const { endpoint, inbox, asked, drained, close } = await harness({
+    clock,
     record: recorded("active", 0),
     claim: implementer,
     owed: owesNothing,
@@ -1580,13 +1587,14 @@ test("an update message sent to a role whose phase is closed produces no reminde
     expect(
       await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still nothing." }),
     ).toEqual({})
-    jest.advanceTimersByTime(200)
+    await clock.advance(clock.now() + 20)
     await drained()
     expect(asked).toHaveLength(4)
+    await clock.advance(clock.now() + 180)
+    await drained()
     expect(inbox).toEqual([])
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
@@ -1724,8 +1732,9 @@ test("the architect notice of a child goes to the architect the daemon names as 
 })
 
 test("a timer whose turn has started again writes nothing", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
   const { endpoint, record, inbox, drained, close } = await harness({
+    clock,
     record: recorded("active", 1),
     claim: implementer,
   })
@@ -1733,10 +1742,12 @@ test("a timer whose turn has started again writes nothing", async () => {
     expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still here." })).toEqual(
       {},
     )
+    await clock.armed("phase reminder")
     expect(
       await endpoint.handle({ event: "UserPromptSubmit", prompt: "Carry on with INFRA-220." }),
     ).toEqual({})
-    jest.advanceTimersByTime(60)
+    expect(clock.pending()).toEqual([])
+    await clock.advance(clock.now() + 60)
     await drained()
     expect(inbox).toEqual([])
     expect(await record()).toEqual({
@@ -1747,35 +1758,63 @@ test("a timer whose turn has started again writes nothing", async () => {
     })
   } finally {
     await close()
-    jest.useRealTimers()
+  }
+})
+
+test("stopping the endpoint cancels both pending timers", async () => {
+  const clock = phaseClock()
+  const { endpoint, record, inbox, daemonPaths, drained, close } = await harness({
+    clock,
+    claim: implementer,
+    unlistedTaskSafetyBoundMs: 50,
+  })
+  try {
+    await endpoint.handle({ event: "PostToolUse", toolName: "Bash", backgroundTaskId: "bg-1" })
+    await endpoint.handle({ event: "StopFailure", lastAssistantMessage: "API Error: 529" })
+    const before = await record()
+    expect(clock.pending().map((timer) => timer.name)).toEqual([
+      "phase reminder",
+      "background task bound",
+    ])
+
+    endpoint.stop()
+    expect(clock.pending()).toEqual([])
+    await clock.advance(clock.now() + 50)
+    await drained()
+    expect(daemonPaths).toEqual([])
+    expect(inbox).toEqual([])
+    expect(await record()).toEqual(before)
+  } finally {
+    await close()
   }
 })
 
 test("a resumed session the daemon says owes work is reminded once its claim has booted", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
   const { record, inbox, boot, drained, close } = await harness({
+    clock,
     record: recorded("active", 0),
     claim: implementer,
   })
   try {
-    jest.advanceTimersByTime(40)
+    await clock.advance(clock.now() + 40)
     await drained()
     expect(inbox).toEqual([])
     boot()
-    await turn()
-    jest.advanceTimersByTime(20)
-    await turnsUntil("the resume reminder", () => inbox.length > 0)
+    await clock.armed("phase reminder")
+    await clock.advance(clock.now() + 20)
+    await until("the resume reminder", () => inbox.length > 0)
     expect(inbox).toEqual([REMINDER])
     expect(await record()).toEqual({ state: "active", count: 1, reported: false })
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
 test("a resumed session whose standing wait only the daemon names is sent nothing by its resume timer", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
   const { asked, inbox, boot, drained, close } = await harness({
+    clock,
     record: recorded("active", 0),
     claim: implementer,
     owed: () =>
@@ -1791,22 +1830,23 @@ test("a resumed session whose standing wait only the daemon names is sent nothin
   })
   try {
     boot()
-    await turn()
-    jest.advanceTimersByTime(20)
-    await turnsUntil("the resume timer's read of what the claim owes", () => asked.length === 1)
-    jest.advanceTimersByTime(40)
+    await clock.armed("phase reminder")
+    await clock.advance(clock.now() + 20)
+    await until("the resume timer's read of what the claim owes", () => asked.length === 1)
+    await drained()
+    await clock.advance(clock.now() + 40)
     await drained()
     expect(inbox).toEqual([])
     expect(asked).toHaveLength(1)
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
 test("a resumed session whose task arrives first is not reminded on top of it", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
   const { endpoint, inbox, boot, drained, close } = await harness({
+    clock,
     record: recorded("active", 0),
     claim: implementer,
   })
@@ -1815,19 +1855,18 @@ test("a resumed session whose task arrives first is not reminded on top of it", 
       await endpoint.handle({ event: "UserPromptSubmit", prompt: "Carry on with INFRA-220." }),
     ).toEqual({})
     boot()
-    await turn()
-    jest.advanceTimersByTime(60)
+    await clock.advance(clock.now() + 60)
     await drained()
     expect(inbox).toEqual([])
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
 test("a worker whose workspace was recreated is told once, as a turn of its own", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
   const { endpoint, record, inbox, boot, drained, close } = await harness({
+    clock,
     record: recorded("active", 0),
     claim: implementer,
     env: { LEGION_WORKSPACE_RECREATED: "true" },
@@ -1835,7 +1874,7 @@ test("a worker whose workspace was recreated is told once, as a turn of its own"
   })
   try {
     boot()
-    await turn()
+    await until("the recreated-workspace notice to be written", () => inbox.length > 0)
     expect(inbox[0]).toContain("`legion/LEGION-208`")
     expect(inbox[0]).toContain("dispatch handoff-read --issue LEGION-208")
     expect(await record()).toEqual({
@@ -1851,18 +1890,18 @@ test("a worker whose workspace was recreated is told once, as a turn of its own"
       reported: false,
       recreatedNoticeSent: true,
     })
-    jest.advanceTimersByTime(40)
+    await clock.advance(clock.now() + 40)
     await drained()
     expect(inbox.length).toBe(1)
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
 test("a record that already says the recreated-workspace notice was sent earns no second one", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
   const { inbox, reports, boot, close } = await harness({
+    clock,
     record: recorded("active", 0, { recreatedNoticeSent: true }),
     claim: implementer,
     env: { LEGION_WORKSPACE_RECREATED: "true" },
@@ -1870,21 +1909,16 @@ test("a record that already says the recreated-workspace notice was sent earns n
   })
   try {
     boot()
-    await turn()
-    jest.advanceTimersByTime(20)
-    await turnsUntil(
-      "the resume timer's check to end",
-      () => reports.length === 1 || inbox.length > 0,
-    )
+    await clock.armed("phase reminder")
+    await clock.advance(clock.now() + 20)
+    await until("the resume timer's check to end", () => reports.length === 1 || inbox.length > 0)
     expect(inbox).toEqual([])
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
 test("a workspace recreated again, after a launch that recreated nothing, is told again", async () => {
-  useRowGuard(20_000)
   const launch = async (record: string, recreated: "true" | "false") => {
     const {
       inbox,
@@ -1910,7 +1944,7 @@ test("a workspace recreated again, after a launch that recreated nothing, is tol
   expect(second.told).toBe(0)
   const third = await launch(second.record, "true")
   expect(third.told).toBe(1)
-}, 20_000)
+})
 
 test("the architect notice a resumed worker's reminder earns names what the worker last said before its relaunch", async () => {
   const before = await harness({
@@ -1952,47 +1986,46 @@ test("the architect notice a resumed worker's reminder earns names what the work
 })
 
 test("a launcher that recreated nothing sends no notice and records no key", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
   const { record, inbox, reports, boot, close } = await harness({
+    clock,
     record: recorded("active", 0),
     claim: implementer,
     owed: owesNothing,
   })
   try {
     boot()
-    await turn()
-    jest.advanceTimersByTime(20)
-    await turnsUntil(
-      "the resume timer's check to end",
-      () => reports.length === 1 || inbox.length > 0,
-    )
+    await clock.armed("phase reminder")
+    await clock.advance(clock.now() + 20)
+    await until("the resume timer's check to end", () => reports.length === 1 || inbox.length > 0)
     expect(inbox).toEqual([])
     expect(await record()).toEqual({ state: "active", count: 0, reported: false })
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
 test("a reminder made afresh reports nothing while the daemon answers that the claim owes nothing", async () => {
   for (const record of [undefined, recorded("closed", 0), recorded("open", 3)]) {
     const label = record ?? "no record"
-    jest.useFakeTimers()
+    const clock = phaseClock()
     const { endpoint, inbox, asked, boot, answersOwed, drained, close } = await harness({
+      clock,
       ...(record === undefined ? {} : { record }),
       claim: implementer,
       owed: owesNothing,
     })
     try {
       boot()
-      await turn()
-      jest.advanceTimersByTime(20)
-      await turnsUntil(`the resume timer to ask the daemon (${label})`, () => asked.length === 1)
+      await clock.armed("phase reminder")
+      await clock.advance(clock.now() + 20)
+      await until(`the resume timer to ask the daemon (${label})`, () => asked.length === 1)
+      await drained()
       expect(
         await endpoint.handle({ event: "Stop", lastAssistantMessage: "Idle." }),
         label,
       ).toEqual({})
-      jest.advanceTimersByTime(60)
+      await clock.advance(clock.now() + 60)
       await drained()
       expect(inbox, label).toEqual([])
 
@@ -2007,7 +2040,6 @@ test("a reminder made afresh reports nothing while the daemon answers that the c
       ).toEqual({ decision: "block", reason: REMINDER })
     } finally {
       await close()
-      jest.useRealTimers()
     }
   }
 })
@@ -2044,9 +2076,10 @@ const recordedTask = (task: string) =>
   `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${task}`
 
 test("an architect's session is never asked what it owes, and its timer writes the task the daemon records for it", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
   const ownerTask = "Accept LEGION-208: read its record and sign off or send it back."
   const { endpoint, record, asked, inbox, drained, close } = await harness({
+    clock,
     record: recorded("active", 0),
     claim: { ...implementer, role: "architect" },
     task: () => Response.json({ task: ownerTask }),
@@ -2055,43 +2088,43 @@ test("an architect's session is never asked what it owes, and its timer writes t
     expect(
       await endpoint.handle({ event: "Stop", lastAssistantMessage: "Started the tester." }),
     ).toEqual({})
-    jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
+    await clock.advance(clock.now() + Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
     await drained()
     expect(inbox).toEqual([recordedTask(ownerTask)])
     expect(await record()).toEqual({ state: "active", count: 0, reported: false })
     expect(asked).toEqual([])
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
 test("the Claude Code host writes the task the daemon records for a worker's step from its resume timer", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
   const task = "Working copy: /workspace/LEGION-208\n\nImplement task a of the plan."
   const { inbox, daemonPaths, boot, drained, close } = await harness({
+    clock,
     record: recorded("active", 0),
     claim: implementer,
     task: () => Response.json({ task }),
   })
   try {
     boot()
-    await turn()
-    jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_RESUME_MS"]))
+    await clock.armed("phase reminder")
+    await clock.advance(clock.now() + Number(QUICK_LIMITS["LEGION_STALL_RESUME_MS"]))
     await drained()
     expect(inbox).toEqual([recordedTask(task)])
     expect(daemonPaths).toContain("/legion/v1/claims/task")
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
 test("the Claude Code host names a written task's delivery when its line starts a turn, and no other prompt does", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
   const task = "Working copy: /workspace/LEGION-208\n\nImplement task a of the plan."
   const bodies: unknown[] = []
   const { inbox, inboxCarried, endpoint, boot, drained, close } = await harness({
+    clock,
     record: recorded("active", 0),
     claim: implementer,
     task: (init) => {
@@ -2105,8 +2138,8 @@ test("the Claude Code host names a written task's delivery when its line starts 
     )
   try {
     boot()
-    await turn()
-    jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_RESUME_MS"]))
+    await clock.armed("phase reminder")
+    await clock.advance(clock.now() + Number(QUICK_LIMITS["LEGION_STALL_RESUME_MS"]))
     await drained()
     expect(inbox).toEqual([recordedTask(task)])
     expect(inboxCarried).toEqual(["outbox:42"])
@@ -2121,17 +2154,17 @@ test("the Claude Code host names a written task's delivery when its line starts 
     expect(carried()).toEqual(["outbox:42"])
   } finally {
     await close()
-    jest.useRealTimers()
   }
 })
 
 test("a pending delivery read while Claude Code starts a turn of its own is named back to forget, and no line is written", async () => {
-  jest.useFakeTimers()
+  const clock = phaseClock()
   const task = "Working copy: /workspace/LEGION-208\n\nImplement task a of the plan."
   const bodies: Record<string, unknown>[] = []
   const reading = Promise.withResolvers<void>()
   const answer = Promise.withResolvers<Response>()
   const { inbox, endpoint, boot, drained, close } = await harness({
+    clock,
     record: recorded("active", 0),
     claim: implementer,
     task: (init) => {
@@ -2145,10 +2178,10 @@ test("a pending delivery read while Claude Code starts a turn of its own is name
   const named = (word: string) => bodies.flatMap((body) => (word in body ? [body[word]] : []))
   try {
     boot()
-    await turn()
-    jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_RESUME_MS"]))
-    await turnsUntil("the resume timer's task read", () => bodies.length === 1)
-    await reading.promise
+    await clock.armed("phase reminder")
+    await clock.advance(clock.now() + Number(QUICK_LIMITS["LEGION_STALL_RESUME_MS"]))
+    await settled("the resume timer's task read to reach the daemon", reading.promise)
+    expect(bodies).toHaveLength(1)
     expect(
       await endpoint.handle({
         event: "UserPromptSubmit",
@@ -2157,14 +2190,14 @@ test("a pending delivery read while Claude Code starts a turn of its own is name
       }),
     ).toEqual({})
     answer.resolve(Response.json({ task, deliveryId: "outbox:42" }))
-    await turnsUntil("the answer named back to forget", () => named("forget").length === 1)
+    await until("the answer named back to forget", () => named("forget").length === 1)
     await drained()
     expect(named("forget")).toEqual(["outbox:42"])
     expect(inbox).toEqual([])
     expect(named("carried")).toEqual([])
   } finally {
+    answer.resolve(Response.json({ task: "" }))
     await close()
-    jest.useRealTimers()
   }
 })
 
@@ -2175,9 +2208,10 @@ test("a timer whose answer is empty asks again, and writes the task once the dae
     ["an architect", { ...implementer, role: "architect" as const }, ownerTask],
     ["a worker the daemon answers owes nothing", implementer, workerTask],
   ] as const) {
-    jest.useFakeTimers()
+    const clock = phaseClock()
     let task = ""
     const { endpoint, inbox, answersOwed, drained, close } = await harness({
+      clock,
       record: recorded("active", 1),
       claim,
       owed: owesNothing,
@@ -2188,18 +2222,17 @@ test("a timer whose answer is empty asks again, and writes the task once the dae
         await endpoint.handle({ event: "Stop", lastAssistantMessage: "Started the tester." }),
         label,
       ).toEqual({})
-      jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
+      await clock.advance(clock.now() + Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
       await drained()
       expect(inbox, label).toEqual([])
 
       task = written
       answersOwed(owesWork)
-      jest.advanceTimersByTime(Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
+      await clock.advance(clock.now() + Number(QUICK_LIMITS["LEGION_STALL_REMINDER_MS"]))
       await drained()
       expect(inbox, label).toEqual([recordedTask(written)])
     } finally {
       await close()
-      jest.useRealTimers()
     }
   }
 })

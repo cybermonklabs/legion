@@ -1,8 +1,9 @@
-import { afterAll, beforeAll, expect, jest, test } from "bun:test"
+import { afterAll, beforeAll, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
+import { setImmediate as turn } from "node:timers/promises"
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
 import {
   type DeliveryReplyArgs,
@@ -19,9 +20,10 @@ import {
   stillRunningText,
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
+import { clockDelay, type NativeClock } from "@legion/envoy-client/native/clock"
+import { manualClock } from "@legion/envoy-client/test/manual-clock"
 import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
-import { settledInRealTime, turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
 import {
@@ -40,7 +42,7 @@ import {
   WITHDRAWABLE_MESSAGE_LIMIT,
 } from "../hooks/mod-protocol"
 import type { ChannelNotifier } from "../src/envoy-channel-server"
-import { ModRequestUnansweredError, startModLink } from "../src/mod-link"
+import { ModRequestNotSentError, ModRequestUnansweredError, startModLink } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import {
   commandPrintedNothing,
@@ -191,6 +193,7 @@ async function harness(input: {
   readonly pane?: TmuxPaneInput
   readonly accept?: (id: string, attempt: number) => unknown
   readonly inbox?: UserTurnRouterOptions["inbox"]
+  readonly clock?: NativeClock
   readonly commandWaitingMs?: number
   readonly commandOutputMs?: number
   readonly commandEchoMs?: number
@@ -216,6 +219,7 @@ async function harness(input: {
   const dispatchBounds: number[] = []
   const warnings: string[] = []
   const session = modSession({
+    ...(input.clock === undefined ? {} : { clock: input.clock }),
     link: input.link,
     ...(input.pane === undefined ? {} : { pane: input.pane }),
     warn: () => undefined,
@@ -279,6 +283,7 @@ async function harness(input: {
     warn: (text) => {
       warnings.push(text)
     },
+    ...(input.clock === undefined ? {} : { clock: input.clock }),
     ...(input.commandWaitingMs === undefined ? {} : { commandWaitingMs: input.commandWaitingMs }),
     ...(input.inbox === undefined ? {} : { inbox: input.inbox }),
     holdsRow: input.holdsRow ?? NO_TRANSCRIPT.holdsRow,
@@ -2234,58 +2239,60 @@ test("a recovered command prefers returned text, then context, then its claimed 
 })
 
 test("recovery arms the echo deadline only at native completion, after all input guards", async () => {
-  jest.useFakeTimers()
-  try {
-    const terminalCommand = (name: string): void => {
-      jest.advanceTimersByTime(20)
-      session.observe(commandEcho(name, ""))
-      session.observe(commandOutput(`terminal ${name}`))
-      expect(session.runsCommandRow(`row-echo-${name}`)).toBe(false)
-    }
-    const mod = fakeMod({
-      "command.run": () => ({ stopped: true }),
-      "composer.prepare": () => {
-        terminalCommand("prepare")
-        return {}
-      },
-      "composer.ready": () => {
-        terminalCommand("ready")
-        return { ready: true }
-      },
-      "composer.finish": () => {
-        terminalCommand("admission")
-        return { kind: "command" }
-      },
-      "composer.run": ({ token }) => {
-        terminalCommand("native-panel")
-        session.observe({ kind: "command-complete", token })
-        session.observe(commandEcho("usage", ""))
-        session.observe(commandOutput("recovered stdout"))
-        return {}
-      },
-    })
-    const session = modSession({
-      link: mod.link,
-      warn: () => undefined,
-      commandEchoMs: 10,
-      commandOutputMs: 10,
-      pane: {
-        verify: async () => terminalCommand("verify"),
-        key: async (_, { ready, current, beforeWrite }) => {
-          terminalCommand("inspect")
-          if (!(await ready()) || !current()) return false
-          terminalCommand("foreground")
-          beforeWrite()
-          return true
-        },
-      },
-    })
-
-    expect(await session.runCommand("cost", "", "/cost")).toBe("recovered stdout")
-    expect(session.runsCommandRow("row-echo-usage")).toBe(true)
-  } finally {
-    jest.useRealTimers()
+  const clock = manualClock({ start: 0 })
+  const mark = clock.mark()
+  const terminalCommand = async (name: string): Promise<void> => {
+    await clock.advance(clock.now() + 20)
+    expect(clock.since(mark).armed).toEqual([])
+    session.observe(commandEcho(name, ""))
+    session.observe(commandOutput(`terminal ${name}`))
+    expect(session.runsCommandRow(`row-echo-${name}`)).toBe(false)
   }
+  const mod = fakeMod({
+    "command.run": () => ({ stopped: true }),
+    "composer.prepare": async () => {
+      await terminalCommand("prepare")
+      return {}
+    },
+    "composer.ready": async () => {
+      await terminalCommand("ready")
+      return { ready: true }
+    },
+    "composer.finish": async () => {
+      await terminalCommand("admission")
+      return { kind: "command" }
+    },
+    "composer.run": async ({ token }) => {
+      await terminalCommand("native-panel")
+      session.observe({ kind: "command-complete", token })
+      expect(clock.pending()).toMatchObject([
+        { name: "command echo deadline", due: clock.now() + 10 },
+      ])
+      session.observe(commandEcho("usage", ""))
+      session.observe(commandOutput("recovered stdout"))
+      return {}
+    },
+  })
+  const session = modSession({
+    clock: clock.scope("command"),
+    link: mod.link,
+    warn: () => undefined,
+    commandEchoMs: 10,
+    commandOutputMs: 10,
+    pane: {
+      verify: () => terminalCommand("verify"),
+      key: async (_, { ready, current, beforeWrite }) => {
+        await terminalCommand("inspect")
+        if (!(await ready()) || !current()) return false
+        await terminalCommand("foreground")
+        beforeWrite()
+        return true
+      },
+    },
+  })
+
+  expect(await session.runCommand("cost", "", "/cost")).toBe("recovered stdout")
+  expect(session.runsCommandRow("row-echo-usage")).toBe(true)
 })
 
 test("a failed guarded Enter cancels its collector before composer cleanup answers", async () => {
@@ -2376,8 +2383,7 @@ test.each(["turn", "deadline"] as const)(
     const checking = Promise.withResolvers<void>()
     const resume = Promise.withResolvers<void>()
     let writes = 0
-    if (change === "deadline") jest.useFakeTimers()
-    const awaitFact: typeof waitSettled = change === "deadline" ? settledInRealTime : waitSettled
+    const clock = manualClock({ start: 0 })
     try {
       const mod = fakeMod({
         "command.run": () => ({ stopped: true }),
@@ -2389,6 +2395,7 @@ test.each(["turn", "deadline"] as const)(
         },
       })
       const session = modSession({
+        clock: clock.scope("composer"),
         link: mod.link,
         warn: () => undefined,
         pane: {
@@ -2406,12 +2413,12 @@ test.each(["turn", "deadline"] as const)(
       })
       const printed = session.runCommand("cost", "", "/cost")
       const rejected = printed.catch((error: unknown) => error)
-      await awaitFact("the recovery key passing readiness", checking.promise)
+      await waitSettled("the recovery key passing readiness", checking.promise)
       session.observe(commandEcho("config", ""))
       session.observe(commandOutput("terminal dialog"))
       expect(session.runsCommandRow("row-echo-config")).toBe(false)
       if (change === "turn") session.observe({ kind: "turn-start", turnId: "another-turn" })
-      else jest.advanceTimersByTime(3_000)
+      else await clock.advance(3_000)
       resume.resolve()
       expect(await rejected).toBeInstanceOf(Error)
       expect(writes).toBe(0)
@@ -2421,7 +2428,6 @@ test.each(["turn", "deadline"] as const)(
       expect(session.runsCommandRow("row-echo-help")).toBe(false)
     } finally {
       resume.resolve()
-      if (change === "deadline") jest.useRealTimers()
     }
   },
 )
@@ -2434,6 +2440,7 @@ test.each([
 ] as const)(
   "a %s command keeps late native rows with %s without claiming an open panel",
   async (kind, order) => {
+    const clock = manualClock({ start: 0 })
     const finishing = Promise.withResolvers<ModCallResults["composer.run"]>()
     const resultRead = Promise.withResolvers<void>()
     const mod = fakeMod({
@@ -2444,6 +2451,7 @@ test.each([
       "composer.run": () => finishing.promise,
     })
     const session = await harness({
+      clock: clock.scope("command"),
       link: mod.link,
       accept: () => accepted("/cost"),
       commandEchoMs: 10,
@@ -2462,8 +2470,7 @@ test.each([
       await waitFor(async () => mod.madeOf(call).length === 1, "the pending native command")
       const token = mod.madeOf(call)[0]?.token
       if (token === undefined) throw new Error("the recovered command has no owner")
-      jest.useFakeTimers()
-      jest.advanceTimersByTime(3_001)
+      await clock.advance(3_001)
       session.observe({ kind: "command-complete", token: randomUUID() })
       session.observe(commandEcho("config", ""))
       session.observe(commandOutput("another command"))
@@ -2476,10 +2483,7 @@ test.each([
             return ""
           },
         })
-        await settledInRealTime(
-          "the product's read of the held native result's text",
-          resultRead.promise,
-        )
+        await waitSettled("the product's read of the held native result's text", resultRead.promise)
       }
       session.observe({ kind: "command-complete", token })
       session.observe(commandEcho("usage", ""))
@@ -2487,14 +2491,12 @@ test.each([
       expect(session.session.runsCommandRow("row-echo-usage")).toBe(true)
       expect(session.replies).toEqual([])
       finishing.resolve({})
-      jest.useRealTimers()
       await waitFor(async () => session.replies.length === 1, "the eventual native output")
       expect(session.replies.map(({ body }) => body)).toEqual(["the command's eventual output"])
       session.observe({ kind: "command-complete", token })
       session.observe(commandEcho("help", ""))
       expect(session.session.runsCommandRow("row-echo-help")).toBe(false)
     } finally {
-      jest.useRealTimers()
       finishing.resolve({})
       await session.close()
     }
@@ -2502,74 +2504,93 @@ test.each([
 )
 
 // If this test fails because it is brittle, delete it.
-test("an unanswered admission delivers the normal command failure at three seconds, not a running reply", async () => {
-  const server = await startModLink({
-    sessionId: "unanswered-admission",
-    env: { XDG_RUNTIME_DIR: admissionHome },
-  })
-  const requested = Promise.withResolvers<void>()
-  const replied = Promise.withResolvers<void>()
-  let ran = false
-  const mod = fakeMod({
-    "command.run": () => ({ stopped: true }),
-    "composer.prepare": () => ({}),
-    "composer.ready": () => ({ ready: true }),
-    "composer.finish": () => ({ kind: "refused", reason: "cancelled" }),
-    "composer.run": () => {
-      ran = true
-      return {}
-    },
-  })
-  const session = await harness({
-    link: {
-      connected: () => true,
-      request: (call, args, options) => {
-        if (call === "composer.finish" && (args as ModCallArguments["composer.finish"]).sent) {
-          const pending = server.request(call, args, options)
-          requested.resolve()
-          return pending
-        }
-        return mod.link.request(call, args, options)
+test.each(["bounded fake", "socket"] as const)(
+  "an unanswered admission on the %s delivers the normal command failure, with a three-second bound",
+  async (transport) => {
+    const server =
+      transport === "socket"
+        ? await startModLink({
+            sessionId: "unanswered-admission",
+            env: { XDG_RUNTIME_DIR: admissionHome },
+          })
+        : undefined
+    const clock = manualClock({ start: 0 })
+    const requested = Promise.withResolvers<number | undefined>()
+    const replied = Promise.withResolvers<void>()
+    let ran = false
+    const mod = fakeMod({
+      "command.run": () => ({ stopped: true }),
+      "composer.prepare": () => ({}),
+      "composer.ready": () => ({ ready: true }),
+      "composer.finish": () => ({ kind: "refused", reason: "cancelled" }),
+      "composer.run": () => {
+        ran = true
+        return {}
       },
-    },
-    accept: () => accepted("/cost"),
-    replied: replied.resolve,
-    pane: {
-      verify: async () => undefined,
-      key: async (_, { ready, current, beforeWrite }) => {
-        if (!(await ready()) || !current()) return false
-        beforeWrite()
-        return true
+    })
+    const session = await harness({
+      clock: clock.scope("composer"),
+      link: {
+        connected: () => true,
+        request: (call, args, options) => {
+          if (call === "composer.finish" && (args as ModCallArguments["composer.finish"]).sent) {
+            requested.resolve(options?.timeoutMs)
+            if (server !== undefined) return server.request(call, args, options)
+            return clockDelay(clock, options?.timeoutMs ?? 0, {
+              name: "composer admission request",
+              owner: "admission",
+            }).then(() => {
+              throw new ModRequestNotSentError("the composer admission request expired")
+            })
+          }
+          return mod.link.request(call, args, options)
+        },
       },
-    },
-  })
-  jest.useFakeTimers()
-  try {
-    expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
-    await settledInRealTime("the composer admission at ModLink.request", requested.promise)
-    jest.advanceTimersByTime(2_999)
-    expect(session.replies).toEqual([])
-    jest.advanceTimersByTime(1)
-    await settledInRealTime("the admission failure's reply", replied.promise)
-    expect(session.replies).toHaveLength(1)
-    expect(session.replies[0]?.body?.startsWith("/cost was not run: ")).toBe(true)
-    expect(session.replies[0]?.followUp).not.toBe(true)
-    expect(ran).toBe(false)
-    session.observe(commandEcho("config", ""))
-    expect(session.session.runsCommandRow("row-echo-config")).toBe(false)
-  } finally {
-    jest.useRealTimers()
-    await server.close()
-    await session.close()
-  }
-})
+      accept: () => accepted("/cost"),
+      replied: replied.resolve,
+      pane: {
+        verify: async () => undefined,
+        key: async (_, { ready, current, beforeWrite }) => {
+          if (!(await ready()) || !current()) return false
+          beforeWrite()
+          return true
+        },
+      },
+    })
+    try {
+      expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
+      const timeoutMs = await waitSettled(
+        "the composer admission reaching the link",
+        requested.promise,
+      )
+      expect(timeoutMs).toBe(3_000)
+      if (server === undefined) {
+        await clock.advance(2_999)
+        expect(session.replies).toEqual([])
+        await clock.advance(3_000)
+      }
+      await waitSettled("the admission failure's reply", replied.promise)
+      expect(session.replies).toHaveLength(1)
+      expect(session.replies[0]?.body?.startsWith("/cost was not run: ")).toBe(true)
+      expect(session.replies[0]?.followUp).not.toBe(true)
+      expect(session.replies[0]?.command_outcome).toBe("not_sent")
+      expect(ran).toBe(false)
+      session.observe(commandEcho("config", ""))
+      expect(session.session.runsCommandRow("row-echo-config")).toBe(false)
+    } finally {
+      await server?.close()
+      await session.close()
+    }
+  },
+)
 
 test("an admitted command keeps the ten-second waiting reply and the ordinary 24-hour completion budget", async () => {
   const server = await startModLink({
     sessionId: "held-command-completion",
     env: { XDG_RUNTIME_DIR: admissionHome },
   })
-  const requested = Promise.withResolvers<string>()
+  const clock = manualClock({ start: 0 })
+  const requested = Promise.withResolvers<{ token: string; timeoutMs: number | undefined }>()
   const waitingReply = Promise.withResolvers<void>()
   const finalReply = Promise.withResolvers<void>()
   let replies = 0
@@ -2580,12 +2601,16 @@ test("an admitted command keeps the ten-second waiting reply and the ordinary 24
     "composer.finish": () => ({ kind: "command" }),
   })
   const session = await harness({
+    clock: clock.scope("command"),
     link: {
       connected: () => true,
       request: (call, args, options) => {
         if (call !== "composer.run") return mod.link.request(call, args, options)
         const pending = server.request(call, args, options)
-        requested.resolve((args as ModCallArguments["composer.run"]).token)
+        requested.resolve({
+          token: (args as ModCallArguments["composer.run"]).token,
+          timeoutMs: options?.timeoutMs,
+        })
         return pending
       },
     },
@@ -2604,19 +2629,21 @@ test("an admitted command keeps the ten-second waiting reply and the ordinary 24
       },
     },
   })
-  jest.useFakeTimers()
   try {
     expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
-    const token = await settledInRealTime("the completion RPC's request", requested.promise)
-    jest.advanceTimersByTime(3_001)
+    const { token, timeoutMs } = await waitSettled("the completion request", requested.promise)
+    expect(timeoutMs).toBe(24 * 60 * 60 * 1_000)
+    await clock.advance(3_001)
     session.observe(commandEcho("config", ""))
     session.observe(commandOutput("terminal dialog"))
     expect(session.session.runsCommandRow("row-echo-config")).toBe(false)
     expect(session.replies).toEqual([])
-    jest.advanceTimersByTime(6_999)
-    await settledInRealTime("the ten-second waiting reply", waitingReply.promise)
+    await clock.advance(9_999)
+    expect(session.replies).toEqual([])
+    await clock.advance(10_000)
+    await waitSettled("the ten-second waiting reply", waitingReply.promise)
     expect(session.replies.map(({ body }) => body)).toEqual([commandStillRunning("/cost")])
-    jest.advanceTimersByTime(24 * 60 * 60 * 1_000 - 10_000 - 1)
+    await clock.advance(24 * 60 * 60 * 1_000 - 1)
     expect(session.replies).toHaveLength(1)
     const polled = await fetch(`${MOD_URL_BASE}${MOD_ROUTE_REQUESTS}`, {
       method: "POST",
@@ -2637,7 +2664,7 @@ test("an admitted command keeps the ten-second waiting reply and the ordinary 24
       body: JSON.stringify({ results: [{ id: request.id, ok: true, value: {} }] }),
     })
     expect(result.ok).toBe(true)
-    await settledInRealTime("the final native-output reply", finalReply.promise)
+    await waitSettled("the final native-output reply", finalReply.promise)
     expect(session.replies.map(({ body }) => body)).toEqual([
       commandStillRunning("/cost"),
       "completed native stdout",
@@ -2645,7 +2672,6 @@ test("an admitted command keeps the ten-second waiting reply and the ordinary 24
     expect(session.replies[1]?.followUp).toBe(true)
     expect(session.session.runsCommandRow("row-echo-usage")).toBe(true)
   } finally {
-    jest.useRealTimers()
     await server.close()
     await session.close()
   }

@@ -323,14 +323,22 @@ export function createRecordedUserTurns<Effort>(
                     : mod.runCommand(name, value, body)
               admit()
               let running = true
-              const cancelWaiting = (options.clock ?? wallClock).setTimer(waitingMs, () => {
-                if (!running) return
-                void reply(
-                  delivery,
-                  { body: commandStillRunning(`/${name}`) },
-                  acceptingSessionId,
-                ).catch((error: unknown) => warn(replyWarning(delivery.id, error)))
-              }, { name: "command still running", owner: `command:${delivery.id}`, keepsAlive: false })
+              const cancelWaiting = (options.clock ?? wallClock).setTimer(
+                waitingMs,
+                () => {
+                  if (!running) return
+                  void reply(
+                    delivery,
+                    { body: commandStillRunning(`/${name}`) },
+                    acceptingSessionId,
+                  ).catch((error: unknown) => warn(replyWarning(delivery.id, error)))
+                },
+                {
+                  name: "command still running",
+                  owner: `command:${delivery.id}`,
+                  keepsAlive: false,
+                },
+              )
               let said: string
               let told: DeliveryReplyArgs["command_outcome"]
               try {

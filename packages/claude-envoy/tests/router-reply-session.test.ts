@@ -38,10 +38,14 @@ for (const host of ["Claude Code", "Codex"] as const satisfies readonly Host[]) 
 
       session.identity.set("ses_after_new")
       standIn.answers = () => "stored"
-      await clock().advanceUntil("the original answer to be confirmed", () => answers().includes("done"), {
-        within: 1000,
-        owner: `${session.scope}/answer:${DIRECT_POST}`,
-      })
+      await clock().advanceUntil(
+        "the original answer to be confirmed",
+        () => answers().includes("done"),
+        {
+          within: 1000,
+          owner: `${session.scope}/answer:${DIRECT_POST}`,
+        },
+      )
 
       expect(requests).toHaveLength(2)
       expect(requests[0]?.key).toBeString()

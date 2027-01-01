@@ -1,0 +1,4 @@
+kind: Added
+body: Legion claim hosts can supply a clock for the first-turn deadline. Launcher and daemon requests continue to use real time.
+custom:
+  Issue: INFRA-8090

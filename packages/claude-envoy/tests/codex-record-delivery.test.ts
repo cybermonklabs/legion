@@ -1179,24 +1179,26 @@ test("a person's message whose accept is under way when an outage begins is queu
   expect(run.queuedRuns()).toBe(1)
 })
 
-test.each([false, true])("a Codex server reports a failing rollout close when a sibling is held: %s", async (held) => {
-  const run = open("01a2b5d3-56bd-7681-b489-339810d0ce49")
-  const first = run.rollout({ made: 1 })
-  first.append(...typedRows("the first rollout"))
-  const rollout = run.rollout({
-    made: 2,
-    suffix: "01a2b5eb-c405-7902-98a7-2a8fe916f19d",
-    base: first.here(),
-  })
-  rollout.append(...typedRows("the second rollout"))
-  const preload = join(run.root, "close-preload.ts")
-  const armed = join(run.root, "arm-close")
-  const attempted = join(run.root, "close-attempts")
-  const failure = "planted failure closing the rollout as the server stops"
-  const control = "stderr capture control as the server stops"
-  writeFileSync(
-    preload,
-    `
+test.each([false, true])(
+  "a Codex server reports a failing rollout close when a sibling is held: %s",
+  async (held) => {
+    const run = open("01a2b5d3-56bd-7681-b489-339810d0ce49")
+    const first = run.rollout({ made: 1 })
+    first.append(...typedRows("the first rollout"))
+    const rollout = run.rollout({
+      made: 2,
+      suffix: "01a2b5eb-c405-7902-98a7-2a8fe916f19d",
+      base: first.here(),
+    })
+    rollout.append(...typedRows("the second rollout"))
+    const preload = join(run.root, "close-preload.ts")
+    const armed = join(run.root, "arm-close")
+    const attempted = join(run.root, "close-attempts")
+    const failure = "planted failure closing the rollout as the server stops"
+    const control = "stderr capture control as the server stops"
+    writeFileSync(
+      preload,
+      `
     import { appendFileSync, existsSync, readlinkSync } from "node:fs"
     import { open } from "node:fs/promises"
     const probe = await open(import.meta.path)
@@ -1224,13 +1226,16 @@ test.each([false, true])("a Codex server reports a failing rollout close when a 
       }
     }
   `,
-  )
-  await run.start(rollout, { preload })
-  writeFileSync(armed, "armed")
-  await run.end()
-  expect(readFileSync(attempted, "utf8").trim().split("\n").sort()).toEqual(
-    [first.path, rollout.path].sort(),
-  )
-  expect(run.timesLogged(control)).toBe(1)
-  expect(run.timesLogged(`Codex rollout files did not close as Envoy stopped — ${failure}`)).toBe(1)
-})
+    )
+    await run.start(rollout, { preload })
+    writeFileSync(armed, "armed")
+    await run.end()
+    expect(readFileSync(attempted, "utf8").trim().split("\n").sort()).toEqual(
+      [first.path, rollout.path].sort(),
+    )
+    expect(run.timesLogged(control)).toBe(1)
+    expect(run.timesLogged(`Codex rollout files did not close as Envoy stopped — ${failure}`)).toBe(
+      1,
+    )
+  },
+)

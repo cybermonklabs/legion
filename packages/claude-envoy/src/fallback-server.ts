@@ -1,4 +1,5 @@
 import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
+import { clockEvery, type NativeClock } from "@legion/envoy-client/native/clock"
 import { z } from "zod"
 import { renderInbound } from "../../envoy-client/src/delivery"
 import type {
@@ -77,6 +78,7 @@ export interface FallbackServerOptions {
     readonly sessionId: string
   }
   readonly progressIntervalMs?: number
+  readonly progressClock?: NativeClock
 }
 
 const ENDED_TURNS_CAP = 50
@@ -562,10 +564,11 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
   if (options.relay !== undefined) {
     const { connection, sessionId } = options.relay
     const progressMs = options.progressIntervalMs ?? 20_000
+    const progressClock = options.progressClock
     const encoder = new TextEncoder()
     const delivered = new Set<string>()
     const inFlight = new Map<string, string[]>()
-    const progressTimers = new Map<string, ReturnType<typeof setInterval>>()
+    const progressTimers = new Map<string, () => void>()
 
     const ack = (reply: string, body: string): void => {
       connection.publish(reply, encoder.encode(body))
@@ -573,28 +576,38 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
 
     const startProgress = (msgId: string): void => {
       if (progressTimers.has(msgId)) return
-      const timer = setInterval(() => {
+      const tick = (): void => {
         const replies = inFlight.get(msgId)
         if (replies === undefined) {
-          clearInterval(timer)
-          progressTimers.delete(msgId)
+          stopProgress(msgId)
           return
         }
         for (const r of replies) ack(r, "progress")
-      }, progressMs)
-      progressTimers.set(msgId, timer)
+      }
+      if (progressClock === undefined) {
+        const timer = setInterval(tick, progressMs)
+        progressTimers.set(msgId, () => clearInterval(timer))
+      } else {
+        progressTimers.set(
+          msgId,
+          clockEvery(progressClock, progressMs, tick, {
+            name: "relay progress",
+            owner: `relay:${msgId}`,
+          }),
+        )
+      }
     }
 
     const stopProgress = (msgId: string): void => {
-      const timer = progressTimers.get(msgId)
-      if (timer !== undefined) {
-        clearInterval(timer)
+      const cancel = progressTimers.get(msgId)
+      if (cancel !== undefined) {
+        cancel()
         progressTimers.delete(msgId)
       }
     }
 
     const stopAllProgress = (): void => {
-      for (const timer of progressTimers.values()) clearInterval(timer)
+      for (const cancel of progressTimers.values()) cancel()
       progressTimers.clear()
     }
     cleanupProgress = stopAllProgress

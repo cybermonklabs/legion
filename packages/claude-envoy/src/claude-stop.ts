@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { messageFor } from "@legion/envoy-client/errors"
+import { type NativeClock, wallClock } from "@legion/envoy-client/native/clock"
 import type { ModWithdrawal } from "../hooks/mod-protocol"
 import {
   type BridgeStopOutcome,
@@ -58,6 +59,7 @@ interface ClaudeStopOptions extends ClaudeStopHost {
   readonly markWaiting: () => StopQueueMark
   readonly log: (line: string) => void
   readonly signal?: AbortSignal | undefined
+  readonly clock?: NativeClock | undefined
 }
 
 export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
@@ -139,6 +141,7 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
 
 function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmux"]>): ClaudeStop {
   const { mod, pane } = tmux
+  const clock = host.clock ?? wallClock
   const inFlight = new Map<string, Promise<ClaudeStopOutcome>>()
   const watchers = new Set<(turn: BridgeTurn | undefined) => void>()
   let current: BridgeTurn | undefined
@@ -213,18 +216,24 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
     const revision = turnRevision
     const marked = host.markWaiting()
     const token = randomUUID()
-    const began = Date.now()
+    const began = clock.now()
     const deadline = began + TMUX_STOP_MS
     const answerBy = began + TMUX_ANSWER_MS
-    const clock = new AbortController()
+    const interrupt = new AbortController()
     const signal =
-      host.signal === undefined ? clock.signal : AbortSignal.any([clock.signal, host.signal])
+      host.signal === undefined
+        ? interrupt.signal
+        : AbortSignal.any([interrupt.signal, host.signal])
     const expired = Promise.withResolvers<ClaudeStopOutcome>()
-    const timer = setTimeout(() => {
-      clock.abort()
-      expired.resolve({ outcome: "cannot_stop", reason: NOT_TAKEN })
-    }, TMUX_STOP_MS)
-    const remaining = (): number => Math.max(1, deadline - Date.now())
+    const cancelDeadline = clock.setTimer(
+      TMUX_STOP_MS,
+      () => {
+        interrupt.abort()
+        expired.resolve({ outcome: "cannot_stop", reason: NOT_TAKEN })
+      },
+      { name: "terminal stop deadline", owner: "stop" },
+    )
+    const remaining = (): number => Math.max(1, deadline - clock.now())
     const completion = Promise.withResolvers<ClaudeStopOutcome>()
     const withdrawalOutcome = (stop: ModWithdrawal): ClaudeStopOutcome => {
       if (stop.error === undefined) return { outcome: "stopped", withdrawn: stop.withdrawn }
@@ -246,7 +255,7 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
     const stillCurrent = (): boolean =>
       !ended &&
       !signal.aborted &&
-      Date.now() < deadline &&
+      clock.now() < deadline &&
       revision === turnRevision &&
       session === host.sessionId()
     const send = async (): Promise<ClaudeStopOutcome> => {
@@ -280,12 +289,12 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
         ? await completion.promise
         : { outcome: "cannot_stop", reason: messageFor(error) }
     } finally {
-      clock.abort()
-      clearTimeout(timer)
+      interrupt.abort()
+      cancelDeadline()
       unwatch()
     }
     if (outcome.outcome !== "stopped" && armRequested) {
-      const committed = await mod.cancelStop(token, Math.max(1, answerBy - Date.now()))
+      const committed = await mod.cancelStop(token, Math.max(1, answerBy - clock.now()))
       if (committed !== undefined) outcome = withdrawalOutcome(committed)
     }
     const waiting = marked.finish(outcome.outcome === "stopped" ? outcome.withdrawn : undefined)

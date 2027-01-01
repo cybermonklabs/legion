@@ -3,6 +3,7 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import type { LegionClaimTask, LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api"
 import { messageFor } from "@legion/envoy-client/errors"
+import { type NativeClock, wallClock } from "@legion/envoy-client/native/clock"
 import type {
   ActivityInput,
   OwedInput,
@@ -103,6 +104,7 @@ export interface PhaseHookDeps {
   readonly reportNews: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>
   readonly reportActivity: (input: ActivityInput, signal: AbortSignal) => Promise<void>
   readonly inbox: ((text: string, carried?: string) => Promise<void>) | undefined
+  readonly clock?: NativeClock
   readonly now?: () => number
   readonly unreportedTaskBoundMs?: number
   readonly unlistedTaskSafetyBoundMs?: number
@@ -264,6 +266,8 @@ export function writePhaseStallRecord(
 }
 
 export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint {
+  const clock = deps.clock ?? wallClock
+  const clockNow = () => clock.now()
   const limits = stallLimits(deps.env, deps.log)
   const restored = readPhaseStallRecord(deps.stateFile, deps.log)
   let entry: PhaseStallEntry = restored.entry ?? { state: "active", count: 0, reported: false }
@@ -283,19 +287,22 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     saveRecord(entry)
   }
 
-  let timer: ReturnType<typeof setTimeout> | undefined
+  let timer: (() => void) | undefined
   const dropTimer = (): void => {
-    if (timer === undefined) return
-    clearTimeout(timer)
+    timer?.()
     timer = undefined
   }
   const armTimer = (callback: () => void | Promise<void>, delayMs: number): void => {
     dropTimer()
-    timer = setTimeout(() => {
-      timer = undefined
-      const run = callback()
-      deps.timerRan?.(Promise.resolve(run))
-    }, delayMs)
+    timer = clock.setTimer(
+      delayMs,
+      () => {
+        timer = undefined
+        const run = callback()
+        deps.timerRan?.(Promise.resolve(run))
+      },
+      { name: "phase reminder", owner: "reminder" },
+    )
   }
 
   let lastReminder: string | undefined
@@ -333,7 +340,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
         : undefined
     saveRecord(entry)
   }
-  const now = deps.now ?? Date.now
+  const now = deps.now ?? clockNow
   const bounds = workBounds({
     unreportedBoundMs: deps.unreportedTaskBoundMs ?? UNREPORTED_TASK_BOUND_MS,
     safetyBoundMs: deps.unlistedTaskSafetyBoundMs ?? UNLISTED_TASK_SAFETY_BOUND_MS,
@@ -346,10 +353,9 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     keepReading(claim, settled)
     return sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
   }
-  let owedTimer: ReturnType<typeof setTimeout> | undefined
+  let owedTimer: (() => void) | undefined
   const dropOwedBound = (): void => {
-    if (owedTimer === undefined) return
-    clearTimeout(owedTimer)
+    owedTimer?.()
     owedTimer = undefined
   }
   const armOwedBound = (): void => {
@@ -358,7 +364,8 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     if (closed || claim === undefined) return
     const due = bounds.nextDue(readingOf(claim))
     if (due === undefined) return
-    owedTimer = setTimeout(
+    owedTimer = clock.setTimer(
+      Math.max(0, due - now()),
       () => {
         owedTimer = undefined
         const current = deps.claim()
@@ -367,7 +374,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
         armOwedBound()
         deps.timerRan?.(run)
       },
-      Math.max(0, due - now()),
+      { name: "background task bound", owner: "background work" },
     )
   }
   const reminder = createPhaseReminder({
@@ -386,6 +393,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     publisher: async () => deps.publish,
     project: configuredValue(deps.env["LEGION_PROJECT"]),
     limits,
+    now: clockNow,
     log: deps.log,
   })
   reminder.restore(restored.entry)

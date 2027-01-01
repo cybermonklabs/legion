@@ -1518,16 +1518,20 @@ export async function closeRecordStores(
   warn: (line: string) => void,
 ): Promise<void> {
   const report = (error: unknown): void => {
-    warn(`envoy-channel: Codex rollout files did not close as Envoy stopped — ${messageFor(error)}\n`)
+    warn(
+      `envoy-channel: Codex rollout files did not close as Envoy stopped — ${messageFor(error)}\n`,
+    )
   }
   await settledWithin(
-    Promise.all(Array.from(stores, async (store) => {
-      try {
-        await store.close(report)
-      } catch (error) {
-        report(error)
-      }
-    })),
+    Promise.all(
+      Array.from(stores, async (store) => {
+        try {
+          await store.close(report)
+        } catch (error) {
+          report(error)
+        }
+      }),
+    ),
     SHUTDOWN_SETTLE_MS,
   )
 }

@@ -229,7 +229,7 @@ export function brokerNatsCredential(
   };
   const expiresAt = (): Date => held?.token.expiresAt ?? new Date(0);
   const renewsAt = (): Date | undefined =>
-    held?.renewsAt === undefined ? undefined : new Date(held.renewsAt);
+    held?.renewsAt === undefined ? undefined : new Date(Math.ceil(held.renewsAt));
   const presentsHeld = (): boolean =>
     presented.last()?.token.accessToken === held?.token.accessToken;
   const needsReconnect = (): boolean =>

@@ -8,6 +8,7 @@ import {
   type ServerResponse,
 } from "node:http"
 import { dirname } from "node:path"
+import { type NativeClock, wallClock } from "@legion/envoy-client/native/clock"
 import { z } from "zod"
 import {
   MOD_APPEND_DOORS,
@@ -88,11 +89,12 @@ export interface ModLinkOptions {
   readonly handoffFile?: string
   readonly warn?: (text: string) => void
   readonly attribute?: (row: ModRowAttribution) => Promise<ModRowAttributionAnswer>
+  readonly pollClock?: NativeClock
 }
 
 interface HeldPoll {
   readonly answer: (requests: readonly ModRequest[]) => void
-  readonly timer: ReturnType<typeof setTimeout>
+  readonly cancel: () => void
 }
 
 interface PendingRequest {
@@ -305,18 +307,19 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
   const sessionIdListeners: ((sessionId: string) => void)[] = []
   const connectedListeners: (() => void)[] = []
   const holdMs = shorterInterval(options.env, MOD_POLL_HOLD_VARIABLE, MOD_POLL_HOLD_MS, warn)
+  const pollClock = options.pollClock ?? wallClock
   let instance: string | undefined
   let reportedSessionId: string | undefined
-  let lastPollAt = 0
+  let lastPollAt = Number.NEGATIVE_INFINITY
   let turnEndedAt = Number.NEGATIVE_INFINITY
   let closed = false
 
   const isConnected = (): boolean =>
-    !closed && (held.size > 0 || Date.now() - lastPollAt < MOD_POLL_HOLD_MS * 2)
+    !closed && (held.size > 0 || pollClock.now() - lastPollAt < MOD_POLL_HOLD_MS * 2)
 
   const heard = (): void => {
     const before = isConnected()
-    lastPollAt = Date.now()
+    lastPollAt = pollClock.now()
     if (!before) for (const listener of connectedListeners) listener()
   }
 
@@ -336,14 +339,14 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     const [poll] = held
     if (poll === undefined || queued.length === 0) return
     held.delete(poll)
-    clearTimeout(poll.timer)
+    poll.cancel()
     poll.answer(takeQueued())
   }
 
   const turnEnded = (): void => {
-    turnEndedAt = Date.now()
+    turnEndedAt = pollClock.now()
     for (const poll of held) {
-      clearTimeout(poll.timer)
+      poll.cancel()
       poll.answer([])
     }
     held.clear()
@@ -461,21 +464,21 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       answerJson(response, 200, { requests: takeQueued() } satisfies ModRequestsBody)
       return
     }
-    const afterTurn = Date.now() - turnEndedAt < TURN_END_MS
+    const afterTurn = pollClock.now() - turnEndedAt < TURN_END_MS
     const poll: HeldPoll = {
       answer: (requests) => answerJson(response, 200, { requests } satisfies ModRequestsBody),
-      timer: setTimeout(
+      cancel: pollClock.setTimer(
+        afterTurn ? Math.min(holdMs, TURN_END_HOLD_MS) : holdMs,
         () => {
           held.delete(poll)
           answerJson(response, 200, { requests: [] } satisfies ModRequestsBody)
         },
-        afterTurn ? Math.min(holdMs, TURN_END_HOLD_MS) : holdMs,
+        { name: "mod poll hold", owner: "poll", keepsAlive: false },
       ),
     }
-    poll.timer.unref()
     held.add(poll)
     incoming.on("close", () => {
-      if (held.delete(poll)) clearTimeout(poll.timer)
+      if (held.delete(poll)) poll.cancel()
     })
   }
 
@@ -514,7 +517,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     pending.clear()
     queued.length = 0
     for (const poll of held) {
-      clearTimeout(poll.timer)
+      poll.cancel()
       poll.answer([])
     }
     held.clear()
