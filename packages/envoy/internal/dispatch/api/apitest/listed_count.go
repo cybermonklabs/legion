@@ -32,14 +32,14 @@ func ReopenForCutCounts(t testing.TB, database *store.Store) *store.Store {
 // the count's query, and it holds no other statement. database is one that ReopenForCutCounts opened.
 func CutListedCounts(t testing.TB, database *store.Store, word string) {
 	t.Helper()
-	holdQuotedWord(t, database, word, searchkit.RelatedTermCountsSQLForTest)
+	holdQuotedWord(t, database, word, searchkit.RelatedTermCountsSQLForTest, searchkit.RelatedTermShownCountsSQLForTest)
 }
 
 // CutListedCountsAndScores holds each later live count of a listed project at its first word, as
 // CutListedCounts does, and each later score of the near-copy gate too, until a limit ends it.
 func CutListedCountsAndScores(t testing.TB, database *store.Store) {
 	t.Helper()
-	holdQuotedWord(t, database, "", searchkit.RelatedTermCountsSQLForTest, graphkit.DuplicateScoreQueryForTest)
+	holdQuotedWord(t, database, "", searchkit.RelatedTermCountsSQLForTest, searchkit.RelatedTermShownCountsSQLForTest, graphkit.DuplicateScoreQueryForTest)
 }
 
 func holdQuotedWord(t testing.TB, database *store.Store, word string, statements ...string) {

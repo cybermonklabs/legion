@@ -276,11 +276,11 @@ func TestBuildTimeFromFile(t *testing.T) {
 		fault string
 	}{
 		{"pass", nil, 0, "launch 1 of staging a100000b-0000-4000-8000-00000000000b never pushed"},
-		// A read that began before the week's end may miss runs of its last minutes (review 6584002954, 1).
+		// A read that began before the week's end may miss runs of its last minutes.
 		{"read-before-the-weeks-end", setField("read_at", "2026-12-16T04:59:59Z"), 3,
 			"the reading began at 2026-12-16T04:59:59Z, before the window's end 2026-12-16T05:00:00Z"},
 		{"read-time-not-recorded", setField("read_at", nil), 3, "the record holds no time at which its reading began"},
-		// advanceMainBuild's run of main is a launch of the journal, and no group run (review 6584002954, 3).
+		// advanceMainBuild's run of main is a launch of the journal, and no group run.
 		{"landed-groups-main-run", withMainRun(weekly, weeklyMain, "2026-12-10T06:12:00Z"), 0,
 			"the 90th percentile of the week's 10 group runs is 10m0s, at most 10 minutes"},
 		{"main-run-plan-job-of-another-uid", allEdits(withMainRun(weekly, weeklyMain, "2026-12-10T06:12:00Z"),
@@ -626,8 +626,8 @@ func TestBuildTimeLiveReadsTheJournalActivityAndAuditLog(t *testing.T) {
 	}
 }
 
-// A live read of a window that has not ended is UNKNOWN: review 6584002954's probe, a read on
-// 1 January of the 60 days from 9 December.
+// A live read of a window that has not ended is UNKNOWN, as a read on 1 January of the 60 days
+// from 9 December is.
 func TestBuildTimeLiveReadOfAnOpenWindowIsUnknown(t *testing.T) {
 	fixture := readFixture[map[string]any](t, "build-time", "week")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -755,6 +755,20 @@ func TestBuildTimeActivityPagesStayOnTheGitHubOrigin(t *testing.T) {
 				fault = "leaves " + server.URL
 			}
 			checkResult(t, fixtureCase{tc.name, tc.code, fault}, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
+func TestBuildTimeReplayInvalidSelectors(t *testing.T) {
+	t.Parallel()
+	for _, arg := range []string{
+		"--cluster=", "--project=", "--namespace=", "--principal=", "--ref-prefix=", "--from=", "--days=0",
+	} {
+		t.Run(arg, func(t *testing.T) {
+			name, _, _ := strings.Cut(arg, "=")
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"build-time", "--from-file", "testdata/build-time/week.json", arg}, &stdout, &stderr)
+			checkReplayUsage(t, name, code, stdout.String()+stderr.String())
 		})
 	}
 }

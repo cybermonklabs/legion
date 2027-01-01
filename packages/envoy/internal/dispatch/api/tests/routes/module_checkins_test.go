@@ -47,15 +47,3 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "an ID that names no check-in of the issue", Change: refusalBody("check_in_id", "00000000-0000-4000-8000-000000000000"), Code: apicode.CheckInNotFound},
 	},
 })
-
-var _ = callerWriteRows.Add("callerWriteRows",
-	map[string]callerWrite{
-		"POST /api/v2/issues/{key}/check-in/reminders": func(t *testing.T, tour *testserver.RouteTour) callerSend {
-			issueKey, id := testserver.TourDueCheckInOf(t, tour, apitest.TourSession)
-			return callerSend{target: "/api/v2/issues/" + issueKey + "/check-in/reminders", body: map[string]any{"check_in_id": id}}
-		},
-	},
-	callerHook("POST /api/v1/check-ins/_test/clock", func(_ *testing.T, _ *testserver.RouteTour, pattern string) callerSend {
-		return callerSend{target: pattern, body: map[string]any{"offset_seconds": 0}}
-	}),
-)

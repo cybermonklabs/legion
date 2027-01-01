@@ -28,7 +28,9 @@ type Mail[T Copy] struct {
 // New returns a reader that requests no range while it holds most bytes; a zero most sets no limit.
 // A range has as many copies as the room left takes if each has average bytes, so the reader exceeds
 // the limit only by what larger copies of one range take more, and by the copy that each completed
-// leader lookup adds. The caller supplies retry delays and handles alerts.
+// leader lookup adds. After PageKeep without room, sessions that can give no page give their copies
+// back, the one that came last first, until half of most is free. They hear when to ask again.
+// The caller supplies retry delays and handles alerts.
 func New[T Copy](most, average int, ahead, within uint64, retry func() time.Duration, alert func(sid, what string)) *Mail[T] {
 	return &Mail[T]{position: position[T]{ahead: ahead, within: within}, most: most, average: average, sessions: map[int]*session[T]{}, served: map[int]time.Time{}, pages: sessionDue[T]{page: true}, retry: retry, alert: alert}
 }
@@ -642,6 +644,13 @@ func (m *Mail[T]) answersPage(now time.Time, w *session[T]) {
 	question(answer)
 }
 
+func (w *session[T]) why() string {
+	if w.wrong != 0 {
+		return WrongRow
+	}
+	return Reading
+}
+
 func (m *Mail[T]) waits(w *session[T], why string) {
 	if question := w.question; question != nil {
 		w.question = nil
@@ -664,11 +673,7 @@ func (m *Mail[T]) expires(now time.Time, w *session[T]) {
 	m.touch(w)
 	m.goesOut(now, w)
 	if w.question != nil && now.Sub(w.asked) >= QuestionHold {
-		why := Reading
-		if w.wrong != 0 {
-			why = WrongRow
-		}
-		m.waits(w, why)
+		m.waits(w, w.why())
 	}
 	if len(w.page) != 0 && now.Sub(w.pageAt) > PageKeep {
 		m.forgetsPage(w)
