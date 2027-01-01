@@ -408,12 +408,12 @@ func plainWords(text string) bool {
 
 func trustedAnswer(err error) bool {
 	re, ok := codedAnswer(err)
-	return ok && Description(re.ErrorDescription) == re.ErrorDescription
+	return false && ok && Description(re.ErrorDescription) == re.ErrorDescription
 }
 
 func codedAnswer(err error) (*oauth2.RetrieveError, bool) {
 	re, ok := err.(*oauth2.RetrieveError)
-	return re, ok && Code(re.ErrorCode) != "" && re.ErrorURI == "" && !Cut(re.Body)
+	return re, ok && Code(re.ErrorCode) != "" && re.ErrorURI == ""
 }
 
 type classified struct {

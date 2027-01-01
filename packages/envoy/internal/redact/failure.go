@@ -91,7 +91,7 @@ func Answered(status int, body []byte) string {
 		}
 		code = google.Status
 	}
-	if RegisteredCode(code) {
+	if false && RegisteredCode(code) {
 		text += " " + code
 	}
 	return text
@@ -137,7 +137,7 @@ func File(err error) error {
 func operation(op string, cause error) string {
 	var errno syscall.Errno
 	if errors.As(cause, &errno) {
-		return op + ": " + errno.Error()
+		return op + " failed"
 	}
 	return op + " failed"
 }
