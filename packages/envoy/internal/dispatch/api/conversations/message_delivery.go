@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -1303,9 +1304,10 @@ func (s *Server) LoadMessageDeliveries(ctx context.Context, q core.Queryer, mess
 	}
 	defer rows.Close()
 	withheld := map[string]bool{}
+	var reader []byte
 	for rows.Next() {
 		var hidden, replyHidden bool
-		delivery, err := conversationkit.ScanMessageDelivery(rows, &hidden, &replyHidden)
+		delivery, err := conversationkit.ScanMessageDelivery(rows, &hidden, &replyHidden, &reader)
 		if err != nil {
 			return nil, err
 		}
@@ -1319,6 +1321,9 @@ func (s *Server) LoadMessageDeliveries(ctx context.Context, q core.Queryer, mess
 		return nil, err
 	}
 	rows.Close()
+	if err := access.KeepArgument(ctx, reader); err != nil {
+		return nil, err
+	}
 	for id, hidden := range withheld {
 		if hidden {
 			deliveries[id] = core.AttemptsAsCommitted(deliveries[id])
