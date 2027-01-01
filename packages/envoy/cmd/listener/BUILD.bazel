@@ -2469,10 +2469,6 @@ go_test_part(
     name = "listener_role_text_test",
     size = "small",
     timeout = "short",
-    tags = [
-        "cpu:4",
-        "resources:memory:5000",
-    ],
     of = "listener_order_norace_test",
     args = [
         "-test.run",
@@ -2481,6 +2477,10 @@ go_test_part(
     deadline = 60,
     services = [],
     shared = True,
+    tags = [
+        "cpu:4",
+        "resources:memory:5000",
+    ],
 )
 
 # keep
