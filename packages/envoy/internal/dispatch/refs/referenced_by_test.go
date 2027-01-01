@@ -57,10 +57,7 @@ var (
 	referencedByReaders = []referencedByReader{
 		referencedByAlice, referencedByBob, referencedByListingSession, referencedByUnlistedSession, referencedByAllAlice, referencedByAllBob,
 	}
-	referencedBySurfaces = []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails}
-	// A list's pages are read for each of these halves of referencedByReaders in a test of its
-	// own, so that each test stays under the time one test may take; each half holds a reader who
-	// reads PRIV, one who does not and one whose viewer reads every row.
+	referencedBySurfaces     = []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails}
 	referencedByFirstReaders = []referencedByReader{referencedByAlice, referencedByUnlistedSession, referencedByAllBob}
 	referencedByOtherReaders = []referencedByReader{referencedByBob, referencedByListingSession, referencedByAllAlice}
 )
@@ -482,9 +479,12 @@ const (
 // surface, counted from the candidates each check names to the whole read's statement
 // (checkRead) as the statement recorder sees them; and ReferencedByCount's plan, run, reads
 // each link table and graph_tuples through an index keyed by the link's target, but for the tuple
-// arm's probe of block_refs, which is keyed by the block's node, and the reads of the block_refs
-// rows that name no node, which read no more rows than the seed holds of those. It logs each
-// read's time and asserts none.
+// arm's probe of block_refs, which reads block_refs_node_address by the block's node, and the reads
+// of the block_refs rows that name no node, which read no more rows than the seed holds of those.
+// Each document also links the issue itself, as the store writes it, so the count runs the read
+// that leaves such a link out for its blocks' links (alias b). It links nine other issues too: over
+// a refs table that holds only this issue's links, a scan of the table is the cheaper plan. The test
+// logs each read's time and asserts none.
 func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -558,7 +558,16 @@ func firstPageCandidateKey(node model.GraphNode) string {
 
 var firstPageLinkTables = []string{"refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs", "graph_tuples"}
 
-var projectedAlias = regexp.MustCompile(`^projected(_[0-9]+)*$`)
+var (
+	projectedAlias = regexp.MustCompile(`^projected(_[0-9]+)*$`)
+	ownBlocksAlias = regexp.MustCompile(`^b(_[0-9]+)*$`)
+)
+
+const blockNodeProbes = "block_refs_node_address"
+
+func probesByBlockNode(index explaintest.Node) bool {
+	return index.Index == blockNodeProbes && strings.Contains(index.IndexCond, "node_address")
+}
 
 const nullNodeKey = "(node_kind IS NULL)"
 
@@ -570,9 +579,21 @@ func requireLinksReadByTarget(t *testing.T, plan json.RawMessage, unnoded float6
 				read, scan, scan.Alias, scan.Loops, keyed, unnoded, explaintest.Outline(t, plan))
 		}
 	}
+	probed, leftOut := false, false
 	for _, node := range explaintest.Nodes(t, plan) {
-		if !slices.Contains(firstPageLinkTables, node.Relation) || node.Loops == 0 || projectedAlias.MatchString(node.Alias) ||
-			node.Type == "Bitmap Heap Scan" {
+		if !slices.Contains(firstPageLinkTables, node.Relation) || node.Loops == 0 {
+			continue
+		}
+		probed = probed || projectedAlias.MatchString(node.Alias)
+		leftOut = leftOut || node.Relation == "block_refs" && ownBlocksAlias.MatchString(node.Alias)
+		if node.Type == "Bitmap Heap Scan" {
+			continue
+		}
+		if projectedAlias.MatchString(node.Alias) {
+			if !probesByBlockNode(node) {
+				t.Errorf("the count probes a tuple's block through %s (alias %s, loops %g) with Index Cond %q, not through %s by the block's node:\n%s",
+					node, node.Alias, node.Loops, node.IndexCond, blockNodeProbes, explaintest.Outline(t, plan))
+			}
 			continue
 		}
 		if node.Relation == "block_refs" && (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.IndexCond == nullNodeKey {
@@ -586,7 +607,14 @@ func requireLinksReadByTarget(t *testing.T, plan json.RawMessage, unnoded float6
 	}
 	for _, relation := range firstPageLinkTables {
 		for _, scan := range explaintest.BitmapHeapScans(t, plan, relation) {
-			if scan.Scan.Loops == 0 || projectedAlias.MatchString(scan.Scan.Alias) {
+			if scan.Scan.Loops == 0 {
+				continue
+			}
+			if projectedAlias.MatchString(scan.Scan.Alias) {
+				if !slices.ContainsFunc(scan.BitmapIndexScans, probesByBlockNode) {
+					t.Errorf("the count probes a tuple's block through a bitmap of %s that is not %s by the block's node:\n%s",
+						scan.Scan, blockNodeProbes, explaintest.Outline(t, plan))
+				}
 				continue
 			}
 			if relation == "block_refs" && len(scan.BitmapIndexScans) > 0 &&
@@ -598,6 +626,10 @@ func requireLinksReadByTarget(t *testing.T, plan json.RawMessage, unnoded float6
 				t.Errorf("the count reads %s through a bitmap keyed by none of its targets:\n%s", scan.Scan, explaintest.Outline(t, plan))
 			}
 		}
+	}
+	if !probed || !leftOut {
+		t.Errorf("the count ran its probe of a tuple's block: %v; and its read of the target's block links that leaves a document's own link out: %v; want both, or the test judges neither:\n%s",
+			probed, leftOut, explaintest.Outline(t, plan))
 	}
 }
 

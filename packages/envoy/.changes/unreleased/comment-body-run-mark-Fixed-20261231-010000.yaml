@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A comment edited through `PUT /api/v2/comments/{id}/body` with the `Dispatch-Going-Run`
+  header now names that run in a `changed_by_run` tuple, so the run lists and counts the
+  comment. The route stored the edit and left the run out. `PATCH /api/v1/comments/{id}` and
+  `PATCH /api/v2/comments/{id}` named it already.
+time: 2026-12-31T01:00:00Z
+custom:
+  Issue: INFRA-7284

@@ -7,6 +7,7 @@ import {
   type NamedCase,
   SETUPS,
   type Setup,
+  setupNamed,
   setupsOf,
 } from "./referenced-by-model-catalogue-fixture";
 import {
@@ -24,6 +25,27 @@ const ROWS = 20;
 const RUN = {
   depth: Number(process.env.MODEL_DEPTH ?? 3),
   report: process.env.MODEL_REPORT === "1",
+  seed: process.env.MODEL_SEED,
+  walks: process.env.MODEL_WALKS,
+};
+
+const WEIGHTS: Readonly<Partial<Record<ModelEvent["kind"], number>>> = {
+  "add-first": 1.5,
+  "add-last": 0.7,
+  answer: 5,
+  close: 2,
+  "count-refresh": 0.7,
+  edit: 1,
+  evict: 0.15,
+  fail: 3,
+  mount: 2,
+  "move-last": 0.7,
+  open: 4,
+  press: 4,
+  "remove-first": 1.5,
+  retry: 5,
+  "sign-out": 0.15,
+  unmount: 0.4,
 };
 
 function selected(setups: readonly Setup[]): readonly Setup[] {
@@ -124,12 +146,16 @@ function failureOf(setup: Setup, events: readonly ModelEvent[], error: unknown):
   };
 }
 
+function stepName(event: ModelEvent): string {
+  return eventName(event).replace(/#\d+$/u, "");
+}
+
 function stepEvents(model: Model, step: string): ModelEvent[] {
   if (step === "answer all") {
     const read = model.driver.reads.held()[0];
     return read === undefined ? [] : [{ kind: "answer", read: readName(read), seq: read.seq }];
   }
-  const event = model.enabled().find((each) => eventName(each).replace(/#\d+$/u, "") === step);
+  const event = model.enabled().find((each) => stepName(each) === step);
   if (event === undefined) {
     fail(
       "prefix",
@@ -139,11 +165,14 @@ function stepEvents(model: Model, step: string): ModelEvent[] {
   return [event];
 }
 
+type Half = 0 | 1;
+
 async function explore(
   maker: DriverMaker,
   setup: Setup,
   depth: number,
-  prefix: readonly string[] = []
+  prefix: readonly string[] = [],
+  half?: Half
 ): Promise<Report> {
   const kept = 20;
   const failures: Failure[] = [];
@@ -192,7 +221,8 @@ async function explore(
         record(path, error);
         continue;
       }
-      for (const event of model.enabled()) {
+      for (const [index, event] of model.enabled().entries()) {
+        if (level === 0 && half !== undefined && index % 2 !== half) continue;
         const steps = [...path, event];
         transitions += 1;
         try {
@@ -241,37 +271,89 @@ function random(seed: number): () => number {
 }
 
 interface Walked {
-  readonly steps: number;
-  readonly failures: readonly Failure[];
+  readonly events: readonly ModelEvent[];
+  readonly failure: Failure | undefined;
 }
 
-async function walk(
+async function walked(
   maker: DriverMaker,
-  setups: readonly Setup[],
-  seed: number,
-  length: number
+  setup: Setup,
+  next: (enabled: readonly ModelEvent[], taken: number) => ModelEvent | undefined
 ): Promise<Walked> {
-  const pick = random(seed);
-  const failures: Failure[] = [];
-  let steps = 0;
-  for (const setup of setups) {
-    const model = await built(maker, setup);
-    const path: ModelEvent[] = [];
-    try {
-      for (let step = 0; step < length; step += 1) {
-        const events = model.enabled();
-        const event = events[Math.floor(pick() * events.length)] as ModelEvent;
-        path.push(event);
-        steps += 1;
-        await model.apply(event);
-      }
-    } catch (error) {
-      failures.push(failureOf(setup, path, error));
-    } finally {
-      await model.driver.dispose();
+  const model = await built(maker, setup);
+  const events: ModelEvent[] = [];
+  try {
+    for (
+      let event = next(model.enabled(), 0);
+      event !== undefined;
+      event = next(model.enabled(), events.length)
+    ) {
+      events.push(event);
+      await model.apply(event);
     }
+    return { events, failure: undefined };
+  } catch (error) {
+    return { events, failure: failureOf(setup, events, error) };
+  } finally {
+    await model.driver.dispose();
   }
-  return { failures, steps };
+}
+
+function weighted(pick: () => number, enabled: readonly ModelEvent[]): ModelEvent | undefined {
+  const weights = enabled.map((event) => WEIGHTS[event.kind] ?? 1);
+  let left = pick() * weights.reduce((sum, weight) => sum + weight, 0);
+  return enabled.find((_, index) => {
+    left -= weights[index] ?? 0;
+    return left <= 0;
+  });
+}
+
+function sort(failure: Failure): string {
+  return `${failure.check} ${failure.message.replace(/\[[^\]]*\]|\d+/gu, "")}`;
+}
+
+async function shrunk(
+  maker: DriverMaker,
+  setup: Setup,
+  found: Failure,
+  events: readonly ModelEvent[]
+): Promise<Failure> {
+  let failure = found;
+  let steps = events.map(stepName);
+  for (let at = 0; at < steps.length; ) {
+    const fewer = steps.filter((_, index) => index !== at);
+    const tried = await walked(maker, setup, (enabled, taken) =>
+      enabled.find((event) => stepName(event) === fewer[taken])
+    );
+    if (tried.failure !== undefined && sort(tried.failure) === sort(found)) {
+      failure = tried.failure;
+      steps = tried.events.map(stepName);
+      at = 0;
+    } else at += 1;
+  }
+  return failure;
+}
+
+async function randomWalks(
+  maker: DriverMaker,
+  seed: number,
+  walks: number,
+  length: number
+): Promise<{ readonly events: number; readonly failures: readonly Failure[] }> {
+  const pick = random(seed);
+  const setups = selected(SETUPS);
+  const failures = new Map<string, Failure>();
+  let events = 0;
+  for (let walk = 0; walk < walks; walk += 1) {
+    const setup = setups[Math.floor(pick() * setups.length)] as Setup;
+    const { events: taken, failure } = await walked(maker, setup, (enabled, count) =>
+      count < length ? weighted(pick, enabled) : undefined
+    );
+    events += taken.length;
+    if (failure === undefined || failures.has(sort(failure))) continue;
+    failures.set(sort(failure), await shrunk(maker, setup, failure, taken));
+  }
+  return { events, failures: [...failures.values()] };
 }
 
 function described(failures: readonly Failure[]): string {
@@ -312,29 +394,42 @@ export function testEverySequence(
   }
 }
 
-export function testNamedCases(maker: DriverMaker, group: NamedCase["group"]): void {
+export function testNamedCases(maker: DriverMaker, group: NamedCase["group"], half?: Half): void {
   withFakeTime();
+  const part = half === undefined ? "" : `, half ${half + 1} of 2 by their first event,`;
   for (const named of NAMED_CASES.filter((each) => each.group === group)) {
-    test(`${named.name} (${named.setup.name}, then ${named.prefix.join(", ")}): every sequence of up to ${RUN.depth} more events holds the model's invariants (${maker.name})`, async () => {
-      const report = await explore(maker, named.setup, RUN.depth, named.prefix);
+    test(`${named.name} (${named.setup.name}, then ${named.prefix.join(", ")}): every sequence of up to ${RUN.depth} more events${part} holds the model's invariants (${maker.name})`, async () => {
+      const report = await explore(maker, named.setup, RUN.depth, named.prefix, half);
       expect(verdict(maker, report)).toBe("");
     });
   }
 }
 
-export function testSeededWalks(
+export function testSteps(maker: DriverMaker, setup: string, steps: readonly string[]): void {
+  withFakeTime();
+  test(`${setup}: ${steps.join(", ")} holds the model's invariants after each event (${maker.name})`, async () => {
+    expect(verdict(maker, await explore(maker, setupNamed(setup), 0, steps))).toBe("");
+  });
+}
+
+export function testRandomWalks(
   maker: DriverMaker,
-  seed: number,
+  walks: number,
   length: number,
   perTest: number
 ): void {
   withFakeTime();
-  for (let start = 0; start < SETUPS.length; start += perTest) {
-    const setups = SETUPS.slice(start, start + perTest);
-    test(`a seeded walk through ${maker.name} (seed ${seed + start}, one walk of ${length} events from each setup from ${setups[0]?.name} to ${setups.at(-1)?.name}) holds the model's invariants after each event`, async () => {
-      const walked = await walk(maker, setups, seed + start, length);
-      expect(described(walked.failures)).toBe("");
-      expect(walked.steps).toBe(setups.length * length);
+  const seed = Number(RUN.seed ?? 7284);
+  const total = Number(RUN.walks ?? walks);
+  for (let start = 0; start < total; start += perTest) {
+    const count = Math.min(perTest, total - start);
+    test(`${count} random walks of ${length} events through ${maker.name} (seed ${seed + start}) hold the model's invariants after each event`, async () => {
+      const { events, failures } = await randomWalks(maker, seed + start, count, length);
+      if (RUN.report) {
+        console.info(`${maker.name}: seed ${seed + start}: ${count} walks, ${events} events`);
+      }
+      expect(described(failures)).toBe("");
+      expect(events).toBe(count * length);
     });
   }
 }

@@ -105,3 +105,78 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswersTheWholeFootnotedText(t 
 		})
 	}
 }
+
+//nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
+func TestEachReferenceListTwoInstallsOvertakeAnswersTheWholeFootnotedText(t *testing.T) {
+	built := pmdoc.BuiltSchemaVersion() + 1
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, built))
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, BrowserPeers: true})
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	reference := "dispatch://" + apitest.CreateReferenceAPIIssue(t, handler, "CORE").Key
+	notes := testserver.CreateProjectDocument(t, handler, "CORE", "Notes",
+		"Intro paragraph.\n\nA plain paragraph reads the note[^k1] and cites "+reference+".\n\n"+apitest.FootnoteDefinedOutside)
+	service := deps.Docs.(*docs.Service)
+	peer := apitest.ConnectBrowserPeer(t, service, notes.ID)
+	testcleanup.Add(t, peer.Close)
+	if _, err := database.Pool.Exec(t.Context(), `update artifact_versions set renderer_version = null where artifact_id = $1`, notes.ID); err != nil {
+		t.Fatalf("leave the document's text to its checked resident read: %v", err)
+	}
+	later := true
+	install := func() {
+		later = !later
+		since := 1
+		if later {
+			since = built
+		}
+		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
+			t.Errorf("install: %v", err)
+		}
+	}
+	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
+	list, rows := "?"+url.Values{"to": {reference}}.Encode(), "?"+apitest.ReferenceRowsQuery(reference, "header").Encode()
+	for _, row := range []struct{ path, query, tree string }{
+		{"/api/v1/references", list, "edges.0.excerpt.text_tree"},
+		{"/api/v2/references", list, "items.0.excerpt.text_tree"},
+		{"/api/v2/reference-rows", rows, "items.0.excerpt.text_tree"},
+	} {
+		read := func() *httptest.ResponseRecorder {
+			request := httptest.NewRequest(http.MethodGet, row.path+row.query, nil)
+			request.Header.Set("X-Dispatch-User", "alice")
+			request.Header.Set("Dispatch-Trees", "1")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			return response
+		}
+		install()
+		builds := 0
+		service.OnResidentBuildForTest(func(room string) {
+			if room != notes.ID {
+				return
+			}
+			builds++
+			if builds <= 2 {
+				install()
+			}
+		})
+		overtaken := read()
+		service.OnResidentBuildForTest(nil)
+		if overtaken.Code != http.StatusOK {
+			t.Errorf("%s, which two installs overtook, answered %d %.200s, want 200", row.path, overtaken.Code, overtaken.Body.String())
+			continue
+		}
+		if builds != 3 {
+			t.Errorf("%s, which two installs overtook, built the document %d times, want once and once more after each install", row.path, builds)
+		}
+		tree, held := apitest.ValueAt(t, overtaken, row.tree)
+		if !held {
+			t.Errorf("%s, which two installs overtook, carries no %s: %s", row.path, row.tree, overtaken.Body.String())
+			continue
+		}
+		apitest.RequireFootnotedTree(t, row.path+"'s overtaken "+row.tree, tree,
+			&apitest.FootnotedReference{Label: "k1", Follows: "A plain paragraph reads the note"}, "A plain paragraph reads the note", " and cites ")
+		quiet := read()
+		if want, held := apitest.ValueAt(t, quiet, row.tree); quiet.Code != http.StatusOK || !held || string(tree) != string(want) {
+			t.Errorf("%s, which two installs overtook, answered the tree\n  %s\nwant what a read made after the installs answers (%d)\n  %s", row.path, tree, quiet.Code, want)
+		}
+	}
+}
