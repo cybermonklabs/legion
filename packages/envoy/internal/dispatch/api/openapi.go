@@ -32,6 +32,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/swaggest/jsonschema-go"
 	"github.com/swaggest/openapi-go/openapi31"
@@ -336,6 +337,18 @@ func openAPIReach(t reflect.Type, into map[reflect.Type]bool, carried *[]reflect
 			openAPIReach(arm, into, carried)
 		}
 	}
+}
+
+var typesReached sync.Map
+
+func typesReachedFrom(body reflect.Type) map[reflect.Type]bool {
+	if known, held := typesReached.Load(body); held {
+		return known.(map[reflect.Type]bool)
+	}
+	reached := map[reflect.Type]bool{}
+	openAPIReach(body, reached, nil)
+	typesReached.Store(body, reached)
+	return reached
 }
 
 func openAPIReachFields(t reflect.Type, into map[reflect.Type]bool, carried *[]reflect.Type) {

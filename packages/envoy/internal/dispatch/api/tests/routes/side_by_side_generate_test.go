@@ -7,11 +7,13 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -442,17 +444,23 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 	template := sideBySideTemplate(t, callerReleaseProof(t, mount, valid.kind, built.send))
 	variants, unmade := generate.Variants(sideBySideDeclared(mount, built.target, w.cut, template), template, valid.answer)
 	rec.cannot(mount.Name(), unmade...)
+	takes := true
 	for _, variant := range variants {
-		send(variant)
+		if !variant.Follows {
+			takes = rec.share.takes()
+		}
+		if takes {
+			send(variant)
+		}
 	}
 	for _, kind := range sideBySideCallers() {
-		if kind.only == nil || slices.Contains(kind.only, mount.Name()) {
+		if (kind.only == nil || slices.Contains(kind.only, mount.Name())) && rec.share.takes() {
 			send(generate.Variant{Kind: sidebyside.KindCredential, Detail: kind.what, As: kind.id, Make: func(valid generate.Template) generate.Template { return valid }})
 		}
 	}
 	if slices.Contains(sideBySideSessionMounts, mount.Name()) {
 		for _, kind := range capturedCallers {
-			if kind.only == nil || slices.Contains(kind.only, mount.Name()) {
+			if (kind.only == nil || slices.Contains(kind.only, mount.Name())) && rec.share.takes() {
 				send(generate.SessionAs(kind.id))
 			}
 		}
@@ -464,7 +472,7 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 		return built
 	}
 	for _, state := range sideBySideStates {
-		if rec.inState(t, w, mount, valid.kind, state, target) {
+		if rec.share.takes() && rec.inState(t, w, mount, valid.kind, state, target) {
 			spent = true
 		}
 	}
@@ -628,8 +636,7 @@ func TestTheGeneratorReadsEachRoutesDeclaration(t *testing.T) {
 func TestTheRecorderSendsEachKindOfRequestADocumentEditDeclares(t *testing.T) {
 	t.Parallel()
 	const edits = "POST /api/v2/artifacts/{id}/edits"
-	world := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
-	requireRecordedAnswers(t, recordEachKind(t, world, edits), map[string]int{
+	requireRecordedAnswers(t, recordEachKind(t, newCallerWrites, edits), map[string]int{
 		edits + ": " + string(sidebyside.KindKeyRepeated) + ": first":                                             http.StatusOK,
 		edits + ": " + string(sidebyside.KindKeyRepeated) + ": again":                                             http.StatusOK,
 		edits + ": " + string(sidebyside.KindKeyReused) + ": ":                                                    http.StatusUnprocessableEntity,
@@ -652,8 +659,7 @@ func TestTheRecorderSendsEachKindOfRequestADocumentEditDeclares(t *testing.T) {
 func TestTheRecorderSendsEachKindOfRequestAnAskDeclares(t *testing.T) {
 	t.Parallel()
 	const asks = "POST /api/v1/issues/{key}/asks"
-	world := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
-	requireRecordedAnswers(t, recordEachKind(t, world, asks), map[string]int{
+	requireRecordedAnswers(t, recordEachKind(t, newCallerWrites, asks), map[string]int{
 		asks + ": " + string(sidebyside.KindMissingRecord) + ": {key}": http.StatusNotFound,
 	})
 }
@@ -661,8 +667,7 @@ func TestTheRecorderSendsEachKindOfRequestAnAskDeclares(t *testing.T) {
 func TestTheRecorderSendsEachKindOfRequestACommentEditDeclares(t *testing.T) {
 	t.Parallel()
 	const comment = "PATCH /api/v2/comments/{id}"
-	world := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
-	requireRecordedAnswers(t, recordEachKind(t, world, comment), map[string]int{
+	requireRecordedAnswers(t, recordEachKind(t, newCallerWrites, comment), map[string]int{
 		comment + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateSharedPrefix: http.StatusConflict,
 		comment + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedPost:  http.StatusConflict,
 	})
@@ -675,9 +680,8 @@ func TestTheRecorderSendsAPersonsReleaseOfATaskWithItsProof(t *testing.T) {
 	t.Parallel()
 	const release, proof = "POST /api/v2/issues/{key}/tasks/{task}/release/open", `"verified_team_stop":true`
 	persons := []string{"cookie", "cookie-changed-login", "iap", "outsider", "restricted"}
-	world := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
 	valid, made := map[string]int{}, 0
-	for _, line := range recordEachKind(t, world, release) {
+	for _, line := range recordEachKind(t, newCallerWrites, release) {
 		if line.Setup > 0 || !line.Sent() || !strings.Contains(string(line.Body), `"release_id":`) {
 			continue
 		}
@@ -704,8 +708,7 @@ func TestTheRecorderSendsAPersonsReleaseOfATaskWithItsProof(t *testing.T) {
 func TestTheRecorderSendsEachKindOfRequestADeleteAndARunDeclare(t *testing.T) {
 	t.Parallel()
 	const runs, deletes = "POST /api/v2/going-runs", "DELETE /api/v2/artifacts/{id}"
-	world := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
-	requireRecordedAnswers(t, recordEachKind(t, world, runs, deletes), map[string]int{
+	requireRecordedAnswers(t, recordEachKind(t, newCallerWrites, runs, deletes), map[string]int{
 		deletes + ": " + string(sidebyside.KindKeyRepeated) + ": first":            http.StatusNoContent,
 		deletes + ": " + string(sidebyside.KindHeader) + ": Accept-Encoding: gzip": http.StatusNoContent,
 	})
@@ -714,8 +717,7 @@ func TestTheRecorderSendsEachKindOfRequestADeleteAndARunDeclare(t *testing.T) {
 func TestTheRecorderSendsEachKindOfRequestAReadDeclares(t *testing.T) {
 	t.Parallel()
 	const comments, remark, message = "GET /api/v2/issues/{key}/comments", "GET /api/v2/comments/{id}", "GET /api/v1/issues/{key}/messages/{id}"
-	world := newCallerReads(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
-	lines := recordEachKind(t, world, comments, remark, message)
+	lines := recordEachKind(t, newCallerReads, comments, remark, message)
 	requireRecordedAnswers(t, lines, map[string]int{
 		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, matching":        http.StatusNotModified,
 		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, stale":           http.StatusOK,
@@ -730,9 +732,9 @@ func TestTheRecorderSendsEachKindOfRequestAReadDeclares(t *testing.T) {
 	}
 }
 
-func recordEachKind(t *testing.T, w *callerWorld, mounts ...string) []sidebyside.Request {
+func recordEachKind(t *testing.T, world newCallerWorld, mounts ...string) []sidebyside.Request {
 	t.Helper()
-	lines, unmade := recordMounts(t, w, mounts, func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+	lines, unmade := recordInWorlds(t, world, mounts, func(t *testing.T, w *callerWorld, rec *sideBySideRecording, mount callerMount, request callerRequest) {
 		rec.generate(t, w, mount, request, rec.Callers(t, w, mount, request))
 	})
 	type sent struct {
@@ -834,9 +836,8 @@ func TestTheRecorderFiltersAListToNoItems(t *testing.T) {
 	const asks = "GET /api/v1/artifacts/{id}/asks"
 	const artifacts = "GET /api/v1/projects/{key}/artifacts"
 	const tree = "GET /api/v2/issues/{key}/tree"
-	w := newCallerReads(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
-	lines, _ := recordMounts(t, w, []string{asks, artifacts, tree},
-		func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+	lines, _ := recordInWorlds(t, newCallerReads, []string{asks, artifacts, tree},
+		func(t *testing.T, w *callerWorld, rec *sideBySideRecording, mount callerMount, request callerRequest) {
 			rec.generate(t, w, mount, request, rec.Callers(t, w, mount, request))
 		})
 	filters := map[string]string{asks: "state=answered", artifacts: "unlinked=true", tree: "kind=issue"}
@@ -918,11 +919,50 @@ func recordInMemory(t *testing.T, w *callerWorld) (*sideBySideRecording, *bytes.
 	return rec, written
 }
 
+type newCallerWorld func(t *testing.T, server callerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger) *callerWorld
+
+type recordingShare struct{ of, at, next int }
+
+func (share *recordingShare) takes() bool {
+	if share.of == 0 {
+		return true
+	}
+	mine := share.next%share.of == share.at
+	share.next++
+	return mine
+}
+
+func recordInWorlds(t *testing.T, world newCallerWorld, names []string, send func(t *testing.T, w *callerWorld, rec *sideBySideRecording, mount callerMount, request callerRequest)) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
+	t.Helper()
+	const worlds = 3
+	lines, unmade := make([][]sidebyside.Request, worlds), make([][]sidebyside.UnmadeFor, worlds)
+	var recorded sync.WaitGroup
+	for at := range worlds {
+		recorded.Go(func() {
+			t.Run(strconv.Itoa(at+1), func(t *testing.T) {
+				w := world(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+				lines[at], unmade[at] = recordShare(t, w, recordingShare{of: worlds, at: at}, names,
+					func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+						send(t, w, rec, mount, request)
+					})
+			})
+		})
+	}
+	recorded.Wait()
+	return slices.Concat(lines...), slices.Concat(unmade...)
+}
+
 func recordMounts(t *testing.T, w *callerWorld, names []string, send func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest)) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
+	t.Helper()
+	return recordShare(t, w, recordingShare{}, names, send)
+}
+
+func recordShare(t *testing.T, w *callerWorld, share recordingShare, names []string, send func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest)) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
 	t.Helper()
 	mounts := callerMounts(t)
 	requests := callerRequests(t, mounts)
 	rec, written := recordInMemory(t, w)
+	rec.share = share
 	for _, mount := range mounts {
 		if slices.Contains(names, mount.Name()) {
 			t.Run(mount.Name(), func(t *testing.T) {

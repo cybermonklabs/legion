@@ -8,7 +8,8 @@ none, needs no edit of a BUILD file.
 A part runs the binary of its package's go_test, which the race detector instruments. The parts that
 hold a test to a plan, a count or a time that the race detector changes run one plain build of the
 package, which they share. So does each part that _PARTS lists after the package's first plain part: a
-part whose tests need the race detector comes before it.
+part whose tests need the race detector comes before it. The parts caller_writes_N and sight_walk_N run
+plain because the race detector makes them too slow, and no other target runs their tests.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
