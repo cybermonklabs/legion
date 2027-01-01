@@ -124,14 +124,15 @@ Never delete the cutover's row: it revokes every grant of the role before it gra
 The `issues.search` rollback, `20261231101500_issues_search_spec_trigger_off.down.sql`, commits inside its `DO` block, which PostgreSQL refuses inside a transaction: run it with the command its header gives, without `--single-transaction`.
 A run of it that stops keeps what it committed and leaves its version row, so run it again until that row is gone.
 
-**A cold migration of the whole set stays under 20 s.**
+**A cold migration of the whole set stays under 40 s.**
+`cmd/coldmigration/calibration/calibration.go` holds that time (`Limit`) and the time at which a new baseline is due (`Mark`).
 `//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` counts the shared-buffer blocks that the migration of an empty database hits or reads; it times nothing, and its result is cached on its inputs.
-It fails above the bound, which is the 20 s figure of the recorded calibration (`cmd/coldmigration/calibration/calibration.json`), rounded down to a thousand.
+It fails above the bound, which is the figure of the recorded calibration (`cmd/coldmigration/calibration/calibration.json`) for that time, rounded down to a thousand.
 It fails too while that calibration measured another baseline than the newest of the set, because a block of a baseline takes less time than a block of the files that it replaces.
 `store_calibration_test` refuses such a set too, because the required check `ci` runs only the small tests of the packages that a change touches, and a new baseline touches this package and not that of `coldmigration_test`.
 `calibration_test` makes the same check for a change of `calibration.json` alone, which touches the package of the calibration and not this one.
 `ci` does not run `coldmigration_test` for a new migration, because a count above the bound would then stop every author of one.
-A calibration times the migration in three CI jobs, each on a runner of its own, with the race detector on as in the store's tests (`cmd/coldmigration/calibration.workflow.yaml`); the job with the lowest 20 s figure counts.
+A calibration times the migration in three CI jobs, each on a runner of its own, with the race detector on as in the store's tests (`cmd/coldmigration/calibration.workflow.yaml`); the job with the lowest figure counts.
 The jobs run on `ubuntu-24.04`, the runner of the job `ci`, also while `ci` sends those tests to the build service.
 The correction gives each record the pace of `ci`, and `ciOverReference` is that of its slower place.
 No test target runs a calibration, because it replays every migration file, and its time grows with each one.
@@ -310,7 +311,9 @@ alter table issues
 Write the release on a line of its own: Squawk reads plain text after `squawk-ignore` on its line as names of rules.
 Squawk does not read a `do` block or the body of a function, so write each removal as a statement of its own.
 The reviewer checks that the named release has already shipped.
-In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the newest published release that is at least a day older than the tested commit on the new schema, so a removal waits until the release that its waiver names is that old.
+In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts an older release on the new schema.
+It takes the newest published release that is at least a day older than the tested commit, or the one that `PREVIOUS_RELEASE_COMMIT` in `packages/envoy/scripts/dispatch-build-pins.txt` names where that one is newer.
+So a removal whose waiver names a younger release pins that release, and merges once production runs it.
 For a same-name view replacement, the waiver names a shipped release whose reads the view preserves.
 
 **A migration that adds or drops a table changes that table's line in `table_statements.txt`.**
@@ -422,6 +425,19 @@ After an hour without a worker, a search for one word takes about 0.5 s at the m
 These times are of made-up rows on a build machine, read off a straight line between measured counts of notes.
 The lists of each kind read no note, so a server without `DISPATCH_SEARCH_KEYWORD_LIST=one` keeps its speed.
 Do not let the count of notes choose between the two ways: it counts rows that the reader may not see, so hidden rows would then change what a search answers.
+
+**The count of the texts' lengths.**
+The job `search item lengths` counts how many items of each kind `search_items` holds and how many words their texts have, and writes one row for each kind to `search_item_lengths` (`store.CountSearchItemLengths`).
+It runs in a worker with `DISPATCH_SEARCH_KEYWORD_MEAN=live` alone, one process at a time, and only the one keyword list of a server with that setting reads the table.
+[The search guide](https://github.com/cybermonklabs/legion/blob/main/docs/site/src/content/docs/dispatch/server/search.md) says what the list takes from it and how to compare the count with the index's own mean.
+The count takes no lock that a write waits for, and no trigger keeps it, so a save of an item does nothing for it.
+It sums the stored lengths of the long texts (`search_items_bm25_terms`), and of the texts without one, which are the short ones, it reads a sample of 4,000 to 8,000 of each kind.
+On 1.38 million and on 13.8 million made-up rows, 21 samples of 4,000 each put the mean at most 1.2% off for all kinds together and 3.9% for one kind. At the median a count took 1.4 s and 5.9 s.
+Between two counts the job waits for a minute, or for 20 times what the last one took.
+Files that are written one after the other at full speed move the mean by less than 3% in a minute, so it stays within about 5%.
+After one deletion of a large part of the rows it can be further off, until the next count.
+A count that fails is logged as `dispatch: counting the lengths of the search items failed; …`, and the last one holds for an hour (`store.SearchItemLengthsKept`).
+To turn `live` on, set it for the `worker` role first, and for the other roles after its first count. To turn it off, set the `worker` role last.
 
 **An index whose definition changes keeps its name.**
 A search of this release or the one before reads an index by its name and reads around a name it finds missing, so the builder makes the new index as `<name>_next` while the old one serves, and swaps the names in one transaction.
@@ -579,7 +595,7 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
   (`TestALateParentsInsertReachesItsRowsAlone`).
 
 - An update that only completes a row's keys passes nothing on, and takes no stronger lock on the row, while no fill of the tables below has begun: a row below that reads those keys waits for them itself, and its fill reads them. Such an update gives a row its first home or owner, or its first list of second projects while its home, its owner, its parties and the columns by which other rows find it stay as they are. Every other change of keys passes on at once (`firstKeys`).
-- From the start of a table's fill on, such an update passes the keys on at once, because the fill may have walked past the rows below. So while the fill of `messages` has not reached a message, the deletion of that message and the relay of its delivery can meet in a deadlock. The delete runs its whole transaction again after `40P01`, at most five attempts, and writes no error response before deciding whether to retry. If PostgreSQL ends the relay, the relay tries again by itself. The tables below `messages` are filled after it, and not while it is unfinished (`holdDependents`), so they bring no such case of their own.
+- From the start of a table's fill on, such an update passes the keys on at once, because the fill may have walked past the rows below. So while the fill of `messages` has not reached a message, the deletion of that message and the relay of its delivery can meet in a deadlock. The delete is a write like any other, so it runs again as a new attempt, at most three times in all. If PostgreSQL ends the relay, the relay tries again by itself. The tables below `messages` are filled after it, and not while it is unfinished (`holdDependents`), so they bring no such case of their own.
 - While `dispatch.key_fill` is set and `JudgedTriggers` names a trigger of the table, the propagation also counts the rows in which more than the keys changed. It reads each row as it stood before with a query in `returning` (`storedRow`): PostgreSQL 17 has no `old` there.
 - While the key fill works, it locks those rows in a separate statement before comparing them, so a change that another writer commits during the wait is not counted as the fill's own.
 - An update leaves a row that lacks its source rule to the fill, because its item can be in a transaction that is not committed yet (`leftToFill`).
@@ -697,7 +713,7 @@ A statement on the pool itself, or on a connection that `Acquire` or a separate 
 
 ### Where Postgres reads the text otherwise
 
-A class is right only where Postgres reads the text as `ClassOf` did, with `standard_conforming_strings` on and `client_encoding` `UTF8`: under another value a backslash can end a string elsewhere, and the rest of the string runs.
+A class is right only where Postgres reads the text as `sqlclass.Inspect` did, with `standard_conforming_strings` on and `client_encoding` `UTF8`: under another value a backslash can end a string elsewhere, and the rest of the string runs.
 Before each send, the pool and the transaction compare the values that Postgres last reported for the connection, which takes no round trip.
 Where one differs, the transaction refuses the statement (`TextSettingError`), and the pool closes the connection and takes another one.
 
@@ -731,6 +747,14 @@ The tests hold the record to the database: under the write oracle (`storetest.Un
 `storetest.SentStatements` leaves out the oracle's own statement, so a test that counts what the code sends counts the same with it.
 `DISPATCH_TEST_WRITE_ORACLE=off` turns the oracle off.
 A write in a function that the test itself creates is a miss too, since the record knows the functions of the migrations alone: run such a call on a connection from `Acquire`.
+
+### The attempt that a transaction writes to
+
+Each run of a write route's handler is an `Attempt`, which its context carries (`WithAttempt`) and the type and the `Pool` write to: each serialization failure (40001) and deadlock (40P01) that Postgres answered, wherever the caller read it, and each reason why the handler must not run again.
+Such a reason is a commit that wrote or that had no answer, a write on the pool itself, work that goes on without the request (`RecordDurable`), and a read that still runs when the handler returns (`StartRead`).
+The Legion fence's step (`WithFenceStep`) runs in the transactions of each run, so a fence raised between two runs refuses the second. That refusal is an answer, and no run follows it.
+`AsideFromRequest` leaves the attempt too, so a new attempt makes that write again: say in the pull request why that is safe.
+Two things that such work leaves still count: a document room that it failed holds the next attempt until the room is back, and no attempt follows while a read that it started still runs (`RoomAttemptFrom`).
 
 ## Row security switch
 

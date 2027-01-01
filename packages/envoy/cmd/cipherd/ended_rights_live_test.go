@@ -161,6 +161,12 @@ type rightsStand struct {
 
 func newRightsStand(t *testing.T) *rightsStand {
 	t.Helper()
+	return newRightsStandWith(t, func(*rightsStand) {})
+}
+
+// newRightsStandWith has settle add to the stand's settings before its copies start.
+func newRightsStandWith(t *testing.T, settle func(s *rightsStand)) *rightsStand {
+	t.Helper()
 	s := &rightsStand{
 		cutStand: newStoppedCutStand(t, deployedTimesBuild()),
 		dispatch: projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "public"}}, map[string]string{person: projectaccess.MemberFull}),
@@ -168,6 +174,7 @@ func newRightsStand(t *testing.T) *rightsStand {
 	s.apiToken = accountToken(t, s.cluster, s.key, apiAccount)
 	s.env = append(s.env, "BROKER_PROJECT_ACCESS_URL="+s.dispatch.URL,
 		"BROKER_PROJECT_ACCESS_TOKEN_FILE="+writeTempFile(t, "dispatch-token", []byte(s.dispatch.Token+"\n")))
+	settle(s)
 	s.startCutting(t, []string{offersNative, startsOnNative}, []string{offersNative, startsOnNative})
 	s.apart = s.startWithoutAHub(t, offersNative, startsOnNative, namesPrograms)
 	return s

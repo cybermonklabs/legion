@@ -2782,6 +2782,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
 		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, err)
 	}
+	composed := record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}
 	if payload.Kind == record.ProductionVerificationEndedNotice {
 		publish, err := r.verificationNoticeCurrent(ctx, row.Issue, payload.Reason)
 		if err != nil {
@@ -2795,10 +2796,14 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				"row", row.ID, "issue", row.Issue)
 			return nil
 		}
+		composed.Topic = topic
 	}
-	first, sent, err := r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}, notice, withholding, nil)
+	first, sent, err := r.firstPublish(ctx, row, composed, notice, withholding, nil)
 	if err != nil {
 		return err
+	}
+	if first.Topic != "" {
+		topic = first.Topic
 	}
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, first.DedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)

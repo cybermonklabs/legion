@@ -879,6 +879,62 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	}
 	applyResult(another)
 	await("reattributed-after-architect-already-received-the-list")
+	for i, lostReply := range []bool{false, true} {
+		label := "cut-before-request"
+		var arrived []string
+		if lostReply {
+			label = "reply-lost-after-delivery"
+			arrived = []string{reason(43, laterMerge, second)}
+		}
+		recordResult(second, "fail", github.commitOnMain(fmt.Sprintf("%040x", 1060+i*2)))
+		_, row := queueNotice(43, laterMerge)
+		checks := outstanding(43, laterMerge)
+		probe := &verificationNoticePublisher{Roles: publisher, fail: errors.New("the publication had no answer"), failBefore: !lostReply}
+		probe.before = func(call record.FirstPublish) {
+			var pinned *record.FirstPublish
+			err := pool.QueryRow(ctx, `select first_publish from outbox where id = $1`, row.ID).Scan(&pinned)
+			if err != nil || pinned == nil || pinned.DedupeKey != call.DedupeKey ||
+				pinned.Message != call.Message || pinned.Payload != call.Payload {
+				t.Fatalf("%s: the request approached Envoy before its identity was committed: %+v, %v", label, pinned, err)
+			}
+			t.Logf("%s: row %d committed publication %q to %s before the cut", label, row.ID, call.DedupeKey, call.Topic)
+		}
+		r := runner()
+		r.notices = probe
+		if err := r.runRow(ctx, row); err != nil || probe.calls != 1 || probe.err != nil {
+			t.Fatalf("%s: the cut returned %v with %d attempts and Envoy error %v", label, err, probe.calls, probe.err)
+		}
+		withdrawAttribution(43)
+		outboxClockAdvance += 2 * time.Minute
+		apply(intake.DaemonBooted{Boot: int64(9 + i)}, "boot-after-"+label)
+		await("withdrawn-after-"+label, arrived...)
+		checkNoticeFinished(row)
+		restoreAttribution(43)
+		result := recordResult(first, "pass", github.commitOnMain(fmt.Sprintf("%040x", 1061+i*2)))
+		if restored := outstanding(43, laterMerge); !slices.Equal(restored, checks) {
+			t.Fatalf("%s: reattribution changed the outstanding checks or result ids from %+v to %+v", label, checks, restored)
+		}
+		applyResult(result)
+		retried := &verificationNoticePublisher{Roles: publisher}
+		r = runner()
+		r.notices = retried
+		resent := receiveFrom(r, "reattributed-after-"+label)
+		if total := append(arrived, resent...); !slices.Equal(total, []string{reason(43, laterMerge, second)}) {
+			t.Errorf("%s: the architect received %q across withdrawal and return, want one outstanding list", label, total)
+		}
+		if retried.calls != 1 || retried.attempt != probe.attempt || retried.err != nil {
+			t.Errorf("%s: the restored list sent %d attempts, %+v, %v, want one under the original publication %+v",
+				label, retried.calls, retried.attempt, retried.err, probe.attempt)
+		} else {
+			t.Logf("%s: retry reused publication %q to %s with the original message and payload", label, retried.attempt.DedupeKey, retried.attempt.Topic)
+		}
+		applyResult(result)
+		applyFinalized(finalized(43, laterMerge))
+		await("replayed-after-" + label)
+	}
+	recordResult(second, "pass", github.commitOnMain(fmt.Sprintf("%040x", 1064)))
+	applyResult(recordResult(first, "fail", github.commitOnMain(fmt.Sprintf("%040x", 1065))))
+	await("a-different-list-after-restoration", reason(43, laterMerge, first))
 	if state, err := client.ReadCloseState(ctx, issue); err != nil || state.State != "open" || state.Request != nil {
 		t.Fatalf("the architect's notices must arrive before a close request: %+v, %v", state, err)
 	}
@@ -886,14 +942,32 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 
 type verificationNoticePublisher struct {
 	notify.Roles
-	calls int
-	err   error
+	calls      int
+	err        error
+	attempt    record.FirstPublish
+	before     func(record.FirstPublish)
+	fail       error
+	failBefore bool
 }
 
 func (p *verificationNoticePublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
 	p.calls++
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return notify.Published{}, err
+	}
+	p.attempt = record.FirstPublish{Topic: topic, Message: message, Payload: string(raw), DedupeKey: key}
+	if p.before != nil {
+		p.before(p.attempt)
+	}
+	if p.failBefore {
+		return notify.Published{}, p.fail
+	}
 	published, err := p.Roles.Publish(ctx, topic, message, payload, key)
 	p.err = err
+	if err == nil && p.fail != nil {
+		return notify.Published{}, p.fail
+	}
 	return published, err
 }
 
