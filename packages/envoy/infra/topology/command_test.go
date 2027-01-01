@@ -867,8 +867,9 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 		var stderr bytes.Buffer
 		returned := startWait(testwait.Context(t), fake, &stderr, 0, apply.apply)
 		for pause := 1; pause <= 3; pause++ {
-			fake.AwaitArmedAt(t, fmt.Sprintf("pause %d", pause), start.Add(time.Duration(pause)*command.MomentaryPause))
-			fake.Set(start.Add(time.Duration(pause) * command.MomentaryPause))
+			at := start.Add(time.Duration(pause) * time.Second)
+			require.Equal(t, []time.Time{at}, fake.AwaitArmed(t, fmt.Sprintf("pause %d", pause), 1), "momentary apply retries every second")
+			fake.Set(at)
 		}
 		got := testwait.Receive(t, "the wait's return after the fourth apply", returned)
 		require.NoError(t, got.err)
