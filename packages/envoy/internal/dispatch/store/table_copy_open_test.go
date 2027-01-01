@@ -52,6 +52,12 @@ func TestAnOpenItemOfATableCopyIsReadByItsReasonAndClosedOnlyUnderIt(t *testing.
 	expect("the items that the job does again, once the comparison found one of them different", again, start, 10, ask, comment)
 	expect("the different item, with the detail of the newer comparison, once a save failed on it too", []string{TableCopyDiffers}, start, 10, later)
 
+	comment.Why, comment.Detail = TableCopyFailed, "23514"
+	mark("probe", comment)
+	expect("an item to build, once a copy of it failed", again, start, 10, ask, comment)
+	mark("probe", OpenTableCopyItem{Kind: "comment", ID: "1", Why: TableCopyToBuild, Detail: "locked"})
+	expect("a failed item that the fill leaves for later", again, start, 10, ask, comment)
+
 	differs := ask
 	differs.Why = TableCopyDiffers
 	for _, closed := range []OpenTableCopyItem{differs, later} {

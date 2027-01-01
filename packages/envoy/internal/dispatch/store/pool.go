@@ -971,7 +971,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // search-index-compaction in the same way (CompactSearchIndex). Nor is the suggestion
 // outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
-// (api/asks/suggestion_outcomes.go). Nor is the job of a one-time table copy (docs.RunTableCopy), each of
+// (api/asks/suggestion_outcomes.go). Nor is the job of a one-time table copy (TableCopyJob), each of
 // whose steps holds the row of its copy in table_copies in the same way.
 //
 // The check states settler (api's runCheckStates) is one caller too, with leases of a name per

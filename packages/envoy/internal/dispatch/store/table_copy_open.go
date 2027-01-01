@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -29,6 +30,17 @@ func ReadTableCopyOpen(ctx context.Context, tx pgx.Tx, name string, whys []strin
 		return nil, fmt.Errorf("read the open items of the copy %s: %w", name, err)
 	}
 	return items, nil
+}
+
+func readTableCopyFailure(ctx context.Context, tx pgx.Tx, name string, item OpenTableCopyItem) (string, error) {
+	var detail string
+	err := tx.QueryRow(ctx, `
+		select detail from public.table_copy_open where copy = $1 and kind = $2 and id = $3 and why = $4`,
+		name, item.Kind, item.ID, TableCopyFailed).Scan(&detail)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("read the failure of %s %s of the copy %s: %w", item.Kind, item.ID, name, err)
+	}
+	return detail, nil
 }
 
 // CloseTableCopyOpen takes one item of the copy name out of table_copy_open. An item that stands there

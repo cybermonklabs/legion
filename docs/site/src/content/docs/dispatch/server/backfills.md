@@ -321,7 +321,7 @@ Postgres reuses that space for the rows written after it, so new versions fill i
 ### Copying old tables into a new one
 
 Where a new table takes the place of old ones, a release first makes both stand side by side.
-Triggers on the old tables copy each new write at its commit, and one job for each copy brings over the rows from before the triggers and then compares both places (`docs.Service.RunTableCopy`).
+Triggers on the old tables copy each new write at its commit, and one job for each copy brings over the rows from before the triggers and then compares both places (`store.TableCopyJob`).
 No answer reads the new table in that release.
 
 | Copy | Old tables | Job |
@@ -334,6 +334,7 @@ A job takes no lease: each of its steps is one short transaction that holds the 
 
 The job fills the new table under the lock that a save of the same text takes, so a save waits for at most one batch.
 Then it compares every row in both directions, and once a day again.
+At the end of each comparison it reads every text that stands as `differs` once more, under that same lock, and takes the mark away if both places are equal by now.
 To read where a copy stands:
 
 - `select copied_at, compared_at, counts from table_copies where copy = 'text_links'`: when the fill ended, when the last comparison ended that found both places equal, and what it counted.

@@ -58,7 +58,7 @@ func TestAStepOfATableCopyHoldsUpNoSaveThatMarksAnItem(t *testing.T) {
 		if string(next.Place) != `{"after": 7}` || next.CopyStartedAt == nil || !next.CopyStartedAt.Equal(now) || next.Counts["rows"] != 7 || next.ProvedAt != nil {
 			t.Errorf("the next step reads %+v with the place %s", next, next.Place)
 		}
-		return ClearTableCopyOpen(ctx, tx, "probe", TableCopyDiffers)
+		return CloseTableCopyOpen(ctx, tx, "probe", OpenTableCopyItem{Kind: "step", ID: "s1", Why: TableCopyDiffers})
 	}); err != nil {
 		t.Fatal(err)
 	}
