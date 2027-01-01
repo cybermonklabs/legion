@@ -86,7 +86,7 @@ var ownerRunFunctions = []string{
 var (
 	sqlCommentLine = regexp.MustCompile(`(?m)^\s*--.*$`)
 	functionRights = regexp.MustCompile(`(?is)\balter function (?:public\.)?"?(\w+)"?\s*\([^)]*\)([^;]*);` +
-		`|\bcreate (?:or replace )?function (?:public\.)?"?(\w+)"?\s*\((.*?)\b(?:as \$|begin atomic\b)`)
+		`|\bcreate (?:or replace )?function (?:public\.)?"?(\w+)"?\s*\((.*?)\b(?:as \$|begin atomic\b|return\b)`)
 	runsAsOwner  = regexp.MustCompile(`(?i)\bsecurity definer\b`)
 	runsAsCaller = regexp.MustCompile(`(?i)\bsecurity invoker\b`)
 )
@@ -177,6 +177,7 @@ func TestAReplacedFunctionKeepsRunningAsItsOwner(t *testing.T) {
 	control := []pgmigrate.Migration{
 		{Name: "1_make", SQL: `create function public.probe_kept() returns integer language sql as $$ select 1 $$;
 			create function public.probe_lost() returns integer language sql as $$ select 1 $$;
+			create function public.probe_returned() returns integer language sql return 1;
 			create function public.probe_given_back() returns integer language sql security definer as $$ select 1 $$;`},
 		{Name: "2_rights", SQL: `alter function public.probe_kept() security definer; alter function public.probe_lost() security definer;`},
 		{Name: "3_replace", SQL: `create or replace function public.probe_kept() returns integer language sql security definer as $$ select 2 $$;
@@ -187,7 +188,7 @@ func TestAReplacedFunctionKeepsRunningAsItsOwner(t *testing.T) {
 		execFixture(t, t.Context(), database, migration.Name, migration.SQL)
 	}
 	if lost := functionsWithTheirCallersRights(t, database.Pool, slices.Collect(maps.Keys(functionsGivenToTheirOwner(control)))); !slices.Equal(lost, []string{"probe_lost"}) {
-		t.Errorf("of three replaced functions %q count as lost, want probe_lost alone", lost)
+		t.Errorf("of the replaced functions %q count as lost, want probe_lost alone", lost)
 	}
 }
 
