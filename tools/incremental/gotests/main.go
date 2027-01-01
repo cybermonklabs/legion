@@ -11,8 +11,9 @@
 // the package and the first test in it. So an edit that changes nothing in a program but a comment ends there.
 //
 // What nobody here hears is what go test doesn't hear either: what code reads before the first test, what a server answers, and a
-// variable that code asks for by other ways than os.Getenv. A process that started another program counts as one that used all of
-// the test program's code, as under go test. The result is that of the tests and not that of go vet, which go test runs first.
+// variable that code asks for by other ways than os.Getenv. A process in which code ran that can start another program runs each time,
+// because nobody hears what that one uses. With -programs it is kept while all of the test program's code is as it was, which is all
+// that go test asks for. The result is that of the tests and not that of go vet, which go test runs first.
 package main
 
 import (
@@ -73,12 +74,16 @@ type plugin struct {
 	time           time.Duration
 	// byUse lets a start-up variable whose first value does nothing else count only for its users (groups.Rule).
 	byUse bool
+	// programs lets a process that can have started another program be kept as go test keeps it.
+	programs bool
 	// makers are the tests that run first and alone, by package, and what each has to have run for its record to be whole.
 	makers map[string]maker
 	// where are the variables that only say where a server is.
 	where []string
-	began time.Time
-	say   *speaker
+	// shard and shards choose one of several parts of the groups, for machines that share the work.
+	shard, shards uint64
+	began         time.Time
+	say           *speaker
 	// processes holds a place for each process of tests, and builds one for each package that is analysed or built.
 	processes, builds chan struct{}
 
@@ -132,6 +137,7 @@ func run() error {
 	flag.IntVar(&p.parallel, "parallel", 4, "how many tests of a process that call t.Parallel run at the same time")
 	flag.DurationVar(&p.time, "timeout", 10*time.Minute, "how long one process may take")
 	flag.BoolVar(&p.byUse, "start-by-use", false, "let a start-up variable whose first value does nothing else count only for a process that uses it")
+	flag.BoolVar(&p.programs, "programs", false, "keep a process that can have started another program while all code of its own program is as it was, as go test does; without it such a process runs each time")
 	at := flag.Int("p", max(1, processors/4), "how many processes of tests run at the same time")
 	flag.Func("maker", "<package>=<test>[,<declaration>]: a test that makes what the others of its package copy, such as a database, and what it runs only then", func(text string) error {
 		of, rest, ok := strings.Cut(text, "=")
@@ -146,6 +152,13 @@ func run() error {
 		p.where = append(p.where, strings.Split(text, ",")...)
 		return nil
 	})
+	flag.Func("shard", "<k>/<n>: only each n-th group of tests, from the k-th on, counted from 0", func(text string) error {
+		if n, err := fmt.Sscanf(text, "%d/%d", &p.shard, &p.shards); n != 2 || err != nil || p.shard >= p.shards {
+			return errors.New("it is no part such as 0/4")
+		}
+		return nil
+	})
+	only := flag.Bool("list", false, "print which tests share a process, a line for each, and run nothing")
 	flag.Parse()
 	if p.size < 1 || p.parallel < 1 || *at < 1 {
 		return errors.New("-size, -parallel and -p take a number from 1 on")
@@ -171,6 +184,15 @@ func run() error {
 	// Where the input ends, the engine is gone, and the next one works in the same tree.
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
+	if *only {
+		units, err := p.list(ctx)
+		for _, u := range units {
+			if w := p.units[u.Unit]; len(w.tests) > 0 {
+				fmt.Println(u.Unit + ": " + membersOf(w))
+			}
+		}
+		return err
+	}
 	if err := p.say.tell("plugin", map[string]any{"speaks": 3, "name": "gotests", "version": version[:min(16, len(version))], "takes": 64}); err != nil {
 		return err
 	}
@@ -288,6 +310,9 @@ func (p *plugin) list(ctx context.Context) ([]unit, error) {
 			tests, needs = slices.DeleteFunc(slices.Clone(tests), func(t string) bool { return t == m.test }), []string{made, first}
 		}
 		for _, group := range groups.Cut(tests, p.size) {
+			if p.shards > 0 && numberOf(group[0])/16%p.shards != p.shard {
+				continue
+			}
 			add(unit{Unit: of.Name + " " + group[0], Needs: needs, Sees: code}, work{kind: aGroup, of: of, tests: group})
 		}
 	}

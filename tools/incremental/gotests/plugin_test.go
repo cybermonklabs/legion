@@ -145,7 +145,7 @@ func TestSkips(t *testing.T) { t.Skip("not here") }
 func TestTheEngineRunsWhatUsedAChange(t *testing.T) {
 	const made = "program m"
 	all := []string{"m TestOne", "m TestTwo", "m TestReads", "m TestLists", "m TestVariable", "m TestStarts", "m TestSkips", made}
-	h := newHost(t, project)
+	h := newHost(t, project, "-programs")
 	h.expect("nothing was there", all...)
 	h.expect("no edit")
 	for _, c := range []struct {
@@ -183,7 +183,8 @@ func TestTheEngineRunsWhatUsedAChange(t *testing.T) {
 func TestAStartUpVariableCountsForItsUsersWhereThatIsSaid(t *testing.T) {
 	h := newHost(t, project, "-start-by-use")
 	h.run()
-	h.expect("no edit")
+	// Without -programs a test that starts one runs each time.
+	h.expect("no edit", "m TestStarts")
 	h.write("low/low.go", strings.Replace(project["low/low.go"], `New("two")`, `New("2")`, 1))
 	h.expect("a first value that no test uses", "program m", "start m", "m TestStarts")
 	h.write("low/low.go", strings.Replace(project["low/low.go"], `"errors"`, "\"errors\"\n\t\"os\"", 1)+"\nfunc init() { os.Exit(3) }\n")

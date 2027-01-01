@@ -209,10 +209,13 @@ func (p *plugin) record(b *binary, w work, r *ran, log, flagged, temp string) er
 	for _, test := range w.tests {
 		keys[keyTest] = append(keys[keyTest], numberOf(test))
 	}
-	if !all {
-		// Without this the process counts as one that used all of the table.
+	switch {
+	case !all:
 		r.Used = &used{Keys: keysOf(keys)}
+	case !p.programs:
+		return incomplete("code ran in it that can start another program, and nobody hears what that one uses")
 	}
+	// Where used is missing, the process counts as one that used all of the table.
 	if w.kind == aMaker {
 		if must := p.makers[w.of.Path].ran; must != "" && record.Ran[must] == "" {
 			return incomplete("it did not run " + must + ", so what the others copy was there already, and nobody knows what made it")
