@@ -240,6 +240,60 @@ func checkDelayedLinkRead(t *testing.T, pauseAt int32) {
 	linkedAll(t, rig, b, "a current event that moves the link back")
 }
 
+func TestADelayedLinkReadDoesNotRestoreARemovedLink(t *testing.T) {
+	rig := newIssueReconcileRig(t)
+	rig.useTaskIssueWorker(t)
+	a, b := reconcileRunning, reconcileWaiting
+	for range 4 {
+		rig.client.move(t, b, "title", func(*dispatch.IssueSummary) {})
+	}
+	original := rig.client.linkPullRequest(t, a, aloneLinkURL)
+	wrapped := &pausedLinkRead{
+		droppingTaskDispatch: rig.w.dispatch.(*droppingTaskDispatch),
+		event:                original, at: 2, read: make(chan dispatch.Issue, 1), resume: make(chan struct{}),
+	}
+	rig.w.dispatch = wrapped
+	rig.w.taskIssues.client = wrapped
+	done := make(chan error, 1)
+	hint := intake.IssueHint{Issue: a, Revision: original.Seq, Event: 1000 + original.Seq, Kind: "issue.updated", Links: true}
+	if !rig.w.taskIssues.offer(t.Context(), hint, func(err error) { done <- err }) {
+		t.Fatal("the issue worker refused the former owner's link event")
+	}
+	row := testwait.Receive(t, "the former owner's confirming read", wrapped.read)
+	if len(row.Links) != 1 || row.Links[0].URL != aloneLinkURL {
+		t.Fatalf("the former owner's confirmation shows %v, want the link before transfer", row.Links)
+	}
+	hideAloneLinks(rig, a)
+	rig.client.move(t, a, "external_links", func(*dispatch.IssueSummary) {})
+	want := linkedPull{Repo: "acme/widgets", Number: 8}
+	rig.receiveWithTaskWorker(t, rig.client.linkPullRequest(t, b, aloneLinkURL))
+	linked(t, rig, b, "after the new owner takes the link", want)
+
+	hideAloneLinks(rig, b)
+	rig.receiveWithTaskWorker(t, rig.client.move(t, b, "external_links", func(*dispatch.IssueSummary) {}))
+	linkedAll(t, rig, b, "after the new owner removes the link")
+	linkedAll(t, rig, a, "after the new owner removes the link and before the former read resumes")
+
+	close(wrapped.resume)
+	if err := testwait.Receive(t, "the former owner's confirming read to finish", done); err != nil {
+		t.Fatalf("the former owner's confirming read: %v", err)
+	}
+	if got := linksOf(t, rig, a); len(got) != 0 {
+		t.Errorf("the former owner's delayed confirmation restored links %+v after the new owner removed them", got)
+	}
+	linkedAll(t, rig, b, "after the former owner's delayed confirmation resumes")
+	if got := readIssue(t, rig.w.pool, a); got == nil || got.LinksSeq != 0 {
+		t.Errorf("the rejected link read left %s at %+v, want its link sequence to remain zero", a, got)
+	}
+
+	current := rig.client.linkPullRequest(t, a, aloneLinkURL)
+	rig.receiveWithTaskWorker(t, current)
+	linked(t, rig, a, "after a current Dispatch event attaches the link again", want)
+	if got := readIssue(t, rig.w.pool, a); got == nil || got.LinksSeq != current.Seq {
+		t.Errorf("the current link event left %s at %+v, want link sequence %d", a, got, current.Seq)
+	}
+}
+
 type failedAdmissionLinkRead struct {
 	*droppingTaskDispatch
 	issue   string

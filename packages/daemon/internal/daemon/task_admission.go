@@ -43,7 +43,7 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, reads map[string]intake.DispatchIssue, boot bool, owe func(string)) error {
 	reads = maps.Clone(reads)
 	listed = slices.Clone(listed)
-	owners := make(map[string]record.PullRequestLinkOwners, len(reads))
+	versions := make(map[string]record.PullRequestLinkVersions, len(reads))
 	for _, key := range slices.Sorted(maps.Keys(reads)) {
 		confirmed, err := w.confirmIssueLinkRead(ctx, reads[key])
 		if err != nil {
@@ -56,9 +56,9 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 			owe(key)
 			continue
 		}
-		owners[key] = confirmed
+		versions[key] = confirmed
 	}
-	ctx = record.WithPullRequestLinkOwners(ctx, owners)
+	ctx = record.WithPullRequestLinkVersions(ctx, versions)
 	records, ancestry, err := w.listingAncestry(ctx, listed)
 	if err != nil {
 		return err

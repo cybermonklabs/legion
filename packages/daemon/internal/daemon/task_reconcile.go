@@ -1298,9 +1298,9 @@ func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*
 
 func (q *taskIssueQueue) takeCurrentLinks(ctx context.Context, hint intake.IssueHint) error {
 	read, err := q.work.readIssueLinks(ctx, hint.Issue)
-	var owners record.PullRequestLinkOwners
+	var versions record.PullRequestLinkVersions
 	if err == nil {
-		owners, err = q.work.confirmIssueLinkRead(ctx, read)
+		versions, err = q.work.confirmIssueLinkRead(ctx, read)
 	}
 	if err != nil {
 		if ctx.Err() != nil {
@@ -1311,7 +1311,7 @@ func (q *taskIssueQueue) takeCurrentLinks(ctx context.Context, hint intake.Issue
 		q.work.wakeIssueReconcile(hint.Issue)
 		return nil
 	}
-	ctx = record.WithPullRequestLinkOwners(ctx, map[string]record.PullRequestLinkOwners{hint.Issue: owners})
+	ctx = record.WithPullRequestLinkVersions(ctx, map[string]record.PullRequestLinkVersions{hint.Issue: versions})
 	err = store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return q.work.engine.TakeReadLinks(ctx, tx, read)
 	})
@@ -1333,12 +1333,12 @@ func (w *workflowRuntime) readIssueLinks(ctx context.Context, key string) (intak
 	return intake.ObservedIssue(row), nil
 }
 
-func (w *workflowRuntime) confirmIssueLinkRead(ctx context.Context, read intake.DispatchIssue) (record.PullRequestLinkOwners, error) {
+func (w *workflowRuntime) confirmIssueLinkRead(ctx context.Context, read intake.DispatchIssue) (record.PullRequestLinkVersions, error) {
 	if !read.LinksKnown || len(read.Links) == 0 {
 		return nil, nil
 	}
-	owners, err := store.ReadOnly(ctx, w.pool, "read owners before confirming Dispatch links", func(ctx context.Context, tx pgx.Tx) (record.PullRequestLinkOwners, error) {
-		return w.engine.ReadLinkOwners(ctx, tx, read)
+	versions, err := store.ReadOnly(ctx, w.pool, "read versions before confirming Dispatch links", func(ctx context.Context, tx pgx.Tx) (record.PullRequestLinkVersions, error) {
+		return w.engine.ReadLinkVersions(ctx, tx, read)
 	})
 	if err != nil {
 		return nil, err
@@ -1357,7 +1357,7 @@ func (w *workflowRuntime) confirmIssueLinkRead(ctx context.Context, read intake.
 			return nil, &record.PullRequestLinkOwnershipChanged{Issue: read.Key}
 		}
 	}
-	return owners, nil
+	return versions, nil
 }
 
 func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) (bool, error) {
@@ -1771,11 +1771,11 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	if snapshot.Project != q.work.dispatchProject || fact.Key != snapshot.Issue || fact.Seq != snapshot.Revision || fact.Status != snapshot.Status {
 		return false, nil
 	}
-	owners, err := q.work.confirmIssueLinkRead(ctx, fact)
+	versions, err := q.work.confirmIssueLinkRead(ctx, fact)
 	if err != nil {
 		return false, err
 	}
-	ctx = record.WithPullRequestLinkOwners(ctx, map[string]record.PullRequestLinkOwners{fact.Key: owners})
+	ctx = record.WithPullRequestLinkVersions(ctx, map[string]record.PullRequestLinkVersions{fact.Key: versions})
 	var scan missedStopScan
 	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &scan); err != nil {
 		return false, err

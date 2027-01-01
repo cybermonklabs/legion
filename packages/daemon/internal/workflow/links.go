@@ -121,8 +121,8 @@ func (e *Engine) issueLinks(issue record.Issue, links []intake.PullRequestLink) 
 	return given
 }
 
-// ReadLinkOwners reads the ownership state before the daemon confirms the Dispatch link set.
-func (e *Engine) ReadLinkOwners(ctx context.Context, tx pgx.Tx, read intake.DispatchIssue) (record.PullRequestLinkOwners, error) {
+// ReadLinkVersions reads the ownership versions before the daemon confirms the Dispatch link set.
+func (e *Engine) ReadLinkVersions(ctx context.Context, tx pgx.Tx, read intake.DispatchIssue) (record.PullRequestLinkVersions, error) {
 	issue, err := e.store.Issue(ctx, tx, read.Key)
 	if err != nil {
 		return nil, err
@@ -130,7 +130,7 @@ func (e *Engine) ReadLinkOwners(ctx context.Context, tx pgx.Tx, read intake.Disp
 	if issue == nil {
 		issue = &record.Issue{Key: read.Key, GitHubRepo: read.ResolvedRepo}
 	}
-	return record.ReadPullRequestLinkOwners(ctx, tx, e.issueLinks(*issue, read.Links))
+	return record.ReadPullRequestLinkVersions(ctx, tx, e.issueLinks(*issue, read.Links))
 }
 
 func linkedRow(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
