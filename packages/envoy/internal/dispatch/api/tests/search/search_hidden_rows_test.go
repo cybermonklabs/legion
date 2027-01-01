@@ -764,16 +764,16 @@ func (w *hiddenTwinWorld) pairOrder(named []string) string {
 	return "b before A"
 }
 
-func (w *hiddenTwinWorld) relatedAnswer(t *testing.T, method, target string, body any, login string) hiddenTwinAnswer {
+func (w *hiddenTwinWorld) relatedAnswer(t *testing.T, target string, ofOneProject bool, body any, login string) hiddenTwinAnswer {
 	t.Helper()
 	w.takeRead()
-	response := apitest.WantStatus(t, w.side+": "+method+" "+target+" as "+login, apitest.DispatchRequest(t, w.handler, method, target, body, login), http.StatusOK)
+	response := apitest.WantStatus(t, w.side+": POST "+target+" as "+login, apitest.DispatchRequest(t, w.handler, http.MethodPost, target, body, login), http.StatusOK)
 	want := []string{"issue of HOME", "ask of HOME", "message of HOME"}
-	if method == http.MethodPost {
+	if !ofOneProject {
 		want = append(want, "ask of SIDE")
 	}
-	if read := w.requireRead(t, method+" "+target, want...); method == http.MethodGet && read["ask of SIDE"] {
-		t.Errorf("%s: %s %s read SIDE's questions by the vector arms, want no other project's", w.side, method, target)
+	if read := w.requireRead(t, "POST "+target, want...); ofOneProject && read["ask of SIDE"] {
+		t.Errorf("%s: POST %s read SIDE's questions by the vector arms, want no other project's", w.side, target)
 	}
 	offered := apitest.DecodeBody[displaymodel.Suggestions](t, response)
 	var answer hiddenTwinAnswer
@@ -938,11 +938,10 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 			hiddenRowsReader, hiddenRowsNarrow),
 	)
 	check := map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}
-	checkQuery := url.Values{"title": {hiddenRowsCheckTitle}, "text": {hiddenRowsCheckText}}.Encode()
-	related := func(name, method, target string, body any) hiddenRowsRead {
+	related := func(name, target string, ofOneProject bool) hiddenRowsRead {
 		return hiddenRowsRead{name: name, reader: hiddenRowsReader,
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
-				return w.relatedAnswer(t, method, target, body, hiddenRowsReader)
+				return w.relatedAnswer(t, target, ofOneProject, check, hiddenRowsReader)
 			}}
 	}
 	answerer := func(name string, family hiddenRowsReaderFamily) hiddenRowsRead {
@@ -952,9 +951,9 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 			}}
 	}
 	reads = append(reads,
-		related("the related-item check, POST /api/v1/projects/{key}/related", http.MethodPost, "/api/v1/projects/HOME/related", check),
-		related("the related-item check, GET /api/v1/projects/{key}/related", http.MethodGet, "/api/v1/projects/HOME/related?"+checkQuery, nil),
-		related("the related-item check, POST /api/v2/projects/{key}/related-searches", http.MethodPost, "/api/v2/projects/HOME/related-searches?include=other_projects", check),
+		related("the related-item check, POST /api/v1/projects/{key}/related", "/api/v1/projects/HOME/related", false),
+		related("the related-item check of one project, POST /api/v2/projects/{key}/related-searches", "/api/v2/projects/HOME/related-searches", true),
+		related("the related-item check, POST /api/v2/projects/{key}/related-searches", "/api/v2/projects/HOME/related-searches?include=other_projects", false),
 		answerer("the answerer's search of HOME", hiddenRowsOtherReaders),
 		answerer("the answerer's search of HOME, beside the full searches", hiddenRowsFullReaders),
 		hiddenRowsRead{name: "the refused create through POST /api/v1/issues", reader: hiddenRowsReader,
@@ -1394,7 +1393,7 @@ func hiddenRowsMadeReadableAppear(t *testing.T, lists searchkit.SearchKeywordLis
 	every := append([]string{added.issue, added.issueSpec, added.document, added.comment, added.ask, added.openAsk, added.message}, added.tidewaterOnly...)
 	requireSearchesHold(t, w, "once the rows are readable", every, every)
 	w.requireWholeGraphsWalked(t)
-	answered := w.relatedAnswer(t, http.MethodPost, "/api/v1/projects/HOME/related", map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}, hiddenRowsReader)
+	answered := w.relatedAnswer(t, "/api/v1/projects/HOME/related", false, map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}, hiddenRowsReader)
 	if !slices.Contains(answered.named, added.ask) {
 		t.Errorf("the related-item check offers %s once PRIV is public, want PRIV's answered question %s among them", w.labelled(answered.named), added.ask)
 	}

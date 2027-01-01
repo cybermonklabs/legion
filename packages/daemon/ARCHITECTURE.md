@@ -39,7 +39,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the native app server reports managed input in the parent turn, the bridge reads the role's published `wait-declaration-sequence` file and records the sequence in the consumption receipt before forwarding the input to the lifecycle.
   A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
 
-- The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`) and the agent's records on the disk (`journal`).
+- The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`, `ohmypi`) and the agent's records on the disk (`journal`).
   The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_turn_ended` goes out on it and its answer comes back past the command loop.
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
   When a person stops a turn after the program took its prompt, a result that comes after the end of that turn still belongs to it, so it starts no new try and does not touch the next message's turn.
@@ -75,6 +75,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher answers the admission orders of a connection one at a time and in their order, beside its other commands, so a stop never waits for them.
   A launcher without an agent run for the generation answers `unsupported`; an order that breaks the protocol gets `malformed`, an agent that has not opened its conversation yet `not-known`, and a generation that does not run or has ended `stale`.
   A compaction is a turn of the runner of its own kind, so the daemon sees an ordinary start and end.
+  Claude Code and Codex send an update that says what became of it, and Oh My Pi shows it only in its saved conversation.
   The launcher does not try a failed one again, and work that failed before it keeps its own new try.
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
 
@@ -151,6 +152,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The count of the failed tries goes on in that turn, so after a last new try it has one try.
   No message gets a second such turn: when it fails for good, the next turn has the messages.
   Only a message that the launcher found in the conversation after that turn began gets one of its own.
+  A message that Oh My Pi keeps when its turn ends is unread too, although the conversation does not show it: the turn that points to unread messages is the prompt that Oh My Pi gives it to the model with, so that prompt has none of its words.
+  Oh My Pi 19 puts the message right behind that prompt, so the prompt names both places.
+  The journal keeps that mark until the next run, because the message is only in the memory of the program.
+  For a program that keeps messages, the journal therefore also has the words of each message that went into a turn, until the conversation shows it: when the program ends first, the next run gives each such message a turn with its words, the oldest one first, also when its sender does not repeat it.
+  After a person's stop that turn starts only after the next prompt's, and a stop of that turn itself drops the message when the conversation does not show it.
   After a person's stop, a full context or a refusal of the model no such turn starts before the turn of another prompt has ended.
   The end of a job that went into a turn that ran follows the same rule, and the journal has it before the program gets it.
   When that turn is over and the conversation does not show it, the launcher looks for it for at least 1.5 seconds more before it gives it to another turn: after a stopped or failed turn, Claude Code can run a message that waited in a turn of its own, and writes it after the answer to the prompt.
@@ -176,6 +182,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - When a person stops a turn and the conversation does not show a message that went into it, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
   A prompt with it before that is refused and starts nothing.
   Its sender can still send it into a turn that runs, and when that turn fails without it, the stop holds it as before.
+  Oh My Pi keeps a message that the model did not read and gives it to the model with the next prompt, whoever sends that, so there the clients see that the message is waiting, the stop holds it until that prompt, and a repeat does not go in.
+  When the program ends first, the message is gone, and it is dropped as above.
   A message whose own turn failed is dropped too, once that turn gets no new try and the conversation does not show the message.
   After a full context or a refusal of the model no turn starts by itself, because the next one would end in the same way.
   A command that would put the agent into a mode of its own, such as Codex's `/plan`, is refused and is not among the commands that clients see.
@@ -689,11 +697,14 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Otherwise, releasing the slot would hold starts for tasks that are not waiting.
   A release for declared waits writes its time on each of them, and that time on any run of the issue's current generation lets the slot come back without a free one.
 
-- Envoy's report `delivery_ready` says that messages reach a session again after they may not have.
-  The daemon then says at once, and not at the end of the growing gap, that a task waits for that session (`taskwayNotices.reached`).
-  The message names the task's attempt and launch, so a report brings no task a second time.
-  It goes only to an agent that has not read its task, or that asked to start it and got no leave yet.
-  The daemon keeps no record of what it sent before the report, and the report wakes no agent.
+- An agent that takes its tasks by command gets one message for each launch, and the daemon repeats none on a timer (`taskwayNotices`).
+  The idempotency key names the issue, the attempt and the launch, and Envoy gives a message whose key it knows to nobody a second time.
+  The daemon publishes the same message again, with the same key, when the publish failed, when the daemon starts, and when a pause of the project ends.
+  It sends nothing to an agent that has read its task, which Dispatch says.
+  Envoy's report `delivery_ready` says that messages reach a session again after they may not have, so a message from before it can be lost.
+  The daemon then sends the message again at once, under a key that also carries the time of the report (`taskwayNotices.reached`).
+  The message names the task's attempt and launch, so a second one brings no task a second time.
+  The daemon keeps no record of what it sent, and the report wakes no agent.
 
 - The review launch pins the head and base revisions its Dispatch task names.
   A reviewer posts its own GitHub review; the daemon posts none.

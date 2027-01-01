@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The first letter typed in the blank line of a long conversation tree no longer waits for the page to check
+  what lies under the controls at its foot; that check runs once the typing pauses.
+time: 2027-01-01T16:43:59Z
+custom:
+    Issue: INFRA-1253

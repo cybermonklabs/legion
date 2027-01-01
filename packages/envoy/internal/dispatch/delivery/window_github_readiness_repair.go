@@ -35,7 +35,8 @@ type windowReadinessRepair struct {
 // windowReadinessDue selects the facts rows of repository $1 the readiness repair owes a read at $2:
 // the open pull requests whose facts an invalidation or a ruleset wake made unread, those whose read
 // stayed uncovered or got no conflict result and whose asked time (retry_at) has come, and the landing
-// members whose read is behind the base or left their conflict unknown.
+// members whose read is behind the base, answered at an older commit than it saw, or left their
+// conflict unknown.
 const windowReadinessDue = `with landing as (` + windowReadinessLandingMembers + `)
 	select f.number, l.number is not null as landing, coalesce(w.default_branch, '') from pull_request_window_facts f
 	join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
@@ -49,6 +50,7 @@ const windowReadinessDue = `with landing as (` + windowReadinessLandingMembers +
 			and coalesce((f.github_readiness_fence->>'retry_at')::timestamptz, '-infinity') <= $2
 		or l.number is not null and h.base_ref = w.default_branch and (
 			f.github_readiness->>'base' is distinct from w.base_sha
+			or f.github_readiness->>'base_behind_read' = 'true'
 			or f.github_readiness->>'conflict' = 'UNKNOWN'))`
 
 func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) <-chan struct{} {
@@ -355,15 +357,20 @@ func (r *WindowReconcile) readMergedReviewChecks(ctx context.Context, repo windo
 			join workflow_task_attempts a on a.issue_key = r.issue_key and a.id = r.run_id
 			join workflow_task_slots s on s.issue_key = a.issue_key and s.task_key = a.task_key
 			    and (s.attempt = a.id or s.attempt is null and s.result_attempt = a.id)
+			cross join lateral (
+				select coalesce(nullif(a.task->>'type', ''), a.task->'launch_role_types'->>(l.launch::text)) as kind
+			) task_type
 			where r.issue_key = coalesce(b.issue_key, case when h.attribution_complete then h.issue_key end)
 			  and r.task_decision = 'waiting' and r.verdict = 'pass' and r.state in ('accepted', 'applied')
 			  and r.commit_id = h.head_sha and r.commit_id = l.placement->>'revision'
 			  and lower(l.placement->>'repository') = f.repo
 			  and coalesce(l.placement->>'pull_request', '0') in ('0', f.number::text)
 			  and (not l.retired or s.attempt is null) and s.closed_at is null and not s.cancelled
-			  and (a.task->>'role' = 'reviewer' or a.task->>'type' in ('review', 'reviewing'))
+			  and (a.task->>'role' = 'reviewer' or task_type.kind in ('review', 'reviewing')
+			       or (a.task->'attests' not in ('[]'::jsonb, 'null'::jsonb) and
+			           (a.task->>'role' in ('implementer', 'joiner') or task_type.kind in ('implementation', 'joining'))))
 			  and coalesce(a.task->>'role', '') not in ('acceptance', 'tester')
-			  and a.task->>'type' is distinct from 'testing')
+			  and task_type.kind is distinct from 'testing')
 		order by (f.github_readiness->>'read_at')::timestamptz, f.number limit $2`,
 		repo.full, windowRepairReads, windowReadinessSweepInterval.Seconds())
 	if err != nil {
