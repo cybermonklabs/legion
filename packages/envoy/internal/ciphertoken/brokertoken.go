@@ -212,9 +212,9 @@ func New(options Options) (*Verifier, error) {
 	}
 	client := options.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: introspectTimeout}
+		client = &http.Client{Transport: NewTransport(), Timeout: introspectTimeout}
 		if options.WaitArm != nil {
-			client = &http.Client{}
+			client.Timeout = 0
 		}
 	}
 	now := options.Now
@@ -249,6 +249,16 @@ func New(options Options) (*Verifier, error) {
 		asksStoredPath:      options.AsksStoredPath,
 		asksCurrentProjects: options.AsksCurrentProjects,
 	}, nil
+}
+
+// keptConnections is far above Go's two, since each question past it opens a connection of its
+// own: a handshake, and a port that stays taken for a minute after the close.
+const keptConnections = 1024
+
+func NewTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns, transport.MaxIdleConnsPerHost = keptConnections, keptConnections
+	return transport
 }
 
 func (v *Verifier) RetryAfter() time.Duration { return v.addresses.Every() }
