@@ -329,7 +329,7 @@ func daemonAnswers(j *judge) {
 		return
 	}
 	for _, o := range j.placed(natslayout.ClientsAccount) {
-		if o.hasGrant && !j.dispatch(o.Occupant) && hears(o.grant, native.DaemonInboxPrefix+">") {
+		if o.hasGrant && hears(o.grant, native.DaemonInboxPrefix+">") {
 			j.refuse(RuleDaemonAnswers, o.account, occupantName(o.Occupant), "it hears the answers of daemons under %s", native.DaemonInboxPrefix)
 		}
 	}

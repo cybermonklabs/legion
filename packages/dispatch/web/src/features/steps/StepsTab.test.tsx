@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import type { IssueSteps } from "@legion/contracts";
 import { screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
@@ -6,7 +7,6 @@ import { renderWithQueries } from "../../__tests__/query-provider";
 import { requestsNaming, titleLookupsStarted } from "../../__tests__/requests-naming";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
-import type { IssueSteps } from "../../api/types";
 import { PlanTab } from "../plan/PlanTab";
 import { defaultRuns, stepRecord as record } from "./step-record-fixture";
 
