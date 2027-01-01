@@ -485,7 +485,7 @@ func TestAnAfterReadNamesACatchUpRowBeforeItsFullReadsStart(t *testing.T) {
 			earlier := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Microsecond)
 			apitest.SeedExec(t, f.Database, "date the comment and its published event two hours back",
 				`update events set created_at = $2, published_at = $2 where id = $1`, id, earlier)
-			apitest.SeedExec(t, f.Database, "date the comment two hours back",
+			facts.ExecItems(t, f.Database.Pool,
 				`update comments set created_at = $2 where id = $1::uuid`, comment, earlier)
 			apitest.SeedExec(t, f.Database, "clear the catch-up cursor", `delete from event_recipients_catch_up`)
 			if hasCursor {
