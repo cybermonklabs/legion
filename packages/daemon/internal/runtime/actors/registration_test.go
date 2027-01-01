@@ -255,7 +255,7 @@ func TestLaunchSessionAnswersTheSessionTheStartFrameGaveTheAgent(t *testing.T) {
 
 	resumed := g.spec(testIssue, claim.RoleTester, 2)
 	resumed.ResumeSession = "5f0c5a34-2b56-4d0e-9a53-6a1f0c1f7a10"
-	second, err := g.r.Spawn(g.ctx, resumed)
+	second, err := g.r.Resume(g.ctx, &first, resumed)
 	if err != nil {
 		t.Fatal(err)
 	}

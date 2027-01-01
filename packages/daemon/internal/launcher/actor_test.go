@@ -729,8 +729,11 @@ func TestTheActorLinkAnswersNoSavedListBeforeTheIssueVolumeIsMounted(t *testing.
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
 			stateRoot := t.TempDir()
-			writeSaved(t, filepath.Join(stateRoot, "controller", agentSavedDir), "held.json",
-				savedReport("held", time.Date(2026, time.December, 31, 6, 0, 0, 0, time.UTC)))
+			saved := filepath.Join(stateRoot, "controller", agentSavedDir)
+			if err := os.MkdirAll(saved, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeSaved(t, saved, "held.json", savedReport("held", time.Date(2026, time.December, 31, 6, 0, 0, 0, time.UTC)))
 			r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, func(cfg *Config) {
 				cfg.StateHome, cfg.volumeMounted = stateRoot, tc.mounted
 			})
