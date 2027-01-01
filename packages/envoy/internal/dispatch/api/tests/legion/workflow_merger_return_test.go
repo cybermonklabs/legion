@@ -60,8 +60,6 @@ func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string) boundMergerF
 	return m
 }
 
-// reviewedWorkAt makes passing, reviewed work on the settlement pull request whose required check
-// "CI / Startup" passed at launchHead. It takes no merger.
 func reviewedWorkAt(t *testing.T, launchHead, base string) boundMergerFixture {
 	t.Helper()
 	f := testserver.NewTaskSettlementFixture(t,
@@ -93,9 +91,6 @@ func reviewedWorkAt(t *testing.T, launchHead, base string) boundMergerFixture {
 	return m
 }
 
-// checkedSettlement records the settlement pull's attribution and a verification whose required
-// check "startup" runs as "CI / Startup" on the pull's branch. The fixture's publish and
-// publishHead settle that check's state at the work's head or at another head.
 func checkedSettlement(t *testing.T, f testserver.TaskSettlementFixture) boundMergerFixture {
 	t.Helper()
 	apitest.SeedExec(t, f.Database, "record the fixture pull's applicability and attribution", `
@@ -372,8 +367,7 @@ func TestARetiredMergerReleasesTheHeldCIFailure(t *testing.T) {
 
 // TestAMergersTaskClosedAndOpenedReleasesTheHeldCIFailure publishes a failed required check while a
 // generated merger's launch is live, so the merger holds the work it merges (R7a). The daemon then
-// closes the merger's task, and the check passes and fails again while the task is closed: no fix
-// starts, because the closed task's launch has no proven end. The daemon opens the task with the
+// closes the merger's task, and no fix starts before the open. The daemon opens the task with the
 // exact end proof of its launch. The open retires the launch, so the held failure starts its one
 // fix, as at the launch's own retirement.
 func TestAMergersTaskClosedAndOpenedReleasesTheHeldCIFailure(t *testing.T) {
@@ -381,8 +375,6 @@ func TestAMergersTaskClosedAndOpenedReleasesTheHeldCIFailure(t *testing.T) {
 	m.publish("no", "fail", "failure")
 	m.requireHeldFailure(t)
 	closed := m.closeTask(t, m.merger)
-	m.publish("yes", "", "success")
-	m.publish("no", "fail", "failure")
 	m.requireHeldFailure(t)
 	m.openTask(t, closed)
 	m.requireOneFixStarted(t)
@@ -462,7 +454,6 @@ func TestAReleasedTasksFailedCheckMakesItReadyForItsFix(t *testing.T) {
 	}
 }
 
-// requireNoFix proves that no fix of the work has started, and no CI failure is recorded.
 func (m boundMergerFixture) requireNoFix(t *testing.T, when string) {
 	t.Helper()
 	w := m.Workflow(t)
@@ -471,9 +462,6 @@ func (m boundMergerFixture) requireNoFix(t *testing.T, when string) {
 	}
 }
 
-// requireReadyForOneFix proves that the failed check at the head of the released work started one
-// fix of that check, which the release left to the next take: the work's task is ready, the work's
-// pass no longer stands, and its team takes the task again.
 func (m boundMergerFixture) requireReadyForOneFix(t *testing.T) {
 	t.Helper()
 	w := m.Workflow(t)

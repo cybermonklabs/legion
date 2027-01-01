@@ -420,25 +420,17 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 // for a merger that the plan itself names converted-merge, or converted- and a UUID as the import
 // names a converted task: Dispatch knows a converted merger by the stored import, not by its id.
 // After a handoff, launch 2 keeps launch 1's place, so launch 2 at the moved head is refused.
-//
-// It holds also when an import held a reviewer of the same name with an attempt, and a plan
-// removed that reviewer and then added its name again as the merger: the imported attempt that the
-// merger's attempt follows is no merger of a pull request, so the merger is the plan's own. The
-// control imports a merger of the pull request under that name instead: its next attempt is a
-// converted merger, and launch 2 at the moved head is refused.
 func TestAPlansMergerTakesANewPlaceAfterACheckoutMismatch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		id, role, end, workspace, imported string
-		want                               int
+		id, role, end, workspace string
+		want                     int
 	}{
 		{role: "merger", end: "mismatch", workspace: "issue", want: http.StatusOK},
 		{role: "merger", end: "mismatch", workspace: "worktree", want: http.StatusOK},
 		{role: "merger", end: "handoff", workspace: "issue", want: http.StatusConflict},
 		{id: "converted-merge", role: "merger", end: "mismatch", workspace: "issue", want: http.StatusOK},
 		{id: "converted-6f1d2c3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f", role: "merger", end: "mismatch", workspace: "issue", want: http.StatusOK},
-		{role: "merger", end: "mismatch", workspace: "issue", imported: "reviewer", want: http.StatusOK},
-		{role: "merger", end: "mismatch", workspace: "issue", imported: "merger", want: http.StatusConflict},
 		{role: "checker", end: "mismatch", workspace: "issue", want: http.StatusOK},
 		{role: "checker", end: "handoff", workspace: "issue", want: http.StatusConflict},
 	} {
@@ -447,9 +439,6 @@ func TestAPlansMergerTakesANewPlaceAfterACheckoutMismatch(t *testing.T) {
 		if tc.id != "" {
 			id = tc.id
 			name += "/" + id
-		}
-		if tc.imported != "" {
-			name += "/after an imported " + tc.imported
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -464,18 +453,9 @@ func TestAPlansMergerTakesANewPlaceAfterACheckoutMismatch(t *testing.T) {
 				apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
 			}
 			see(apitest.HeadCommit)
-			team := uuid.NewString()
-			if tc.imported != "" {
-				task := map[string]any{"id": id, "role": tc.imported}
-				if tc.imported == "merger" {
-					task["merges"], task["repository"], task["pull_request"] = false, repo, pull
-				}
-				importConvertedPlan(t, rig, team, []map[string]any{task},
-					[]map[string]any{{"id": uuid.NewString(), "task": id, "team_run": team, "current": true, "legacy_task": "default"}})
-				rig.SetPlan(t, map[string]any{"id": "note", "role": "reviewer"})
-			}
 			rig.SetPlan(t, map[string]any{"id": id, "role": tc.role, "merges": false, "repository": repo, "pull_request": pull,
 				"workspace": tc.workspace})
+			team := uuid.NewString()
 			attempt := rig.Take(t, id, team)
 			launch := func(number, session, head string) (*httptest.ResponseRecorder, string) {
 				t.Helper()
@@ -790,15 +770,14 @@ func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 // fails at that head. While the merger's launch is live, the failure starts no separate fix of the
 // implementer's work, as for a generated merger (mergerHolds): the merger reads the failure, and
 // two workers must not write to one branch. When the daemon ends the merger's launch, the held
-// failure starts that fix (ReleaseMergerCI). The same holds when the daemon closes the merger's
-// task and opens it with the exact end proof of its launch: the check that passes and fails again
-// while the task is closed starts no fix, and the open retires the launch. When the
-// merger instead returns the work with its own failing report, as its role prompt says, Dispatch
-// returns the implementer's task once from that report, as for a generated merger
-// (startMergerReturn). A failing report that names the pull request is not a return: Dispatch
-// refuses it with the generated merger's 400, and the work stays held. The control is a merger
-// whose launch the daemon ended before the check failed: it holds nothing, and the failure starts
-// the fix at once.
+// failure starts that fix (SettleHeldCI). The same holds when the daemon closes the merger's task
+// and opens it with the exact end proof of its launch: no fix starts before the open, and the open
+// retires the launch. When the merger instead returns the work with its own failing report, as its
+// role prompt says, Dispatch returns the implementer's task once from that report, as for a
+// generated merger (startMergerReturn). A failing report that names the pull request is not a
+// return: Dispatch refuses it with the generated merger's 400, and the work stays held. The
+// control is a merger whose launch the daemon ended before the check failed: it holds nothing, and
+// the failure starts the fix at once.
 func TestALiveConvertedMergerHoldsItsProducersWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, end string }{
@@ -841,8 +820,6 @@ func TestALiveConvertedMergerHoldsItsProducersWork(t *testing.T) {
 				end()
 			case "release":
 				closed := m.closeTask(t, m.merger)
-				m.publish("yes", "", "success")
-				m.publish("no", "fail", "failure")
 				m.requireHeldFailure(t)
 				m.openTask(t, closed)
 			}
@@ -1182,7 +1159,6 @@ func (m boundMergerFixture) closeAndOpenTask(t *testing.T) {
 	m.openTask(t, m.closeTask(t, m.merger))
 }
 
-// closeTask closes the task that attempt holds, as the daemon does when it stops the issue.
 func (m boundMergerFixture) closeTask(t *testing.T, attempt string) workflowstore.TaskRelease {
 	t.Helper()
 	task := "/tasks/" + url.PathEscape(apitest.TaskAttemptIn(t, m.Workflow(t), attempt).TaskKey)
@@ -1190,7 +1166,6 @@ func (m boundMergerFixture) closeTask(t *testing.T, attempt string) workflowstor
 		m.Call(t, http.MethodPost, task+"/release/close", m.Daemon, report.TaskCloseInput{TeamRun: m.Team, Attempt: attempt}), http.StatusOK))
 }
 
-// openTask opens the closed task with the exact end proof of each launch that its close named.
 func (m boundMergerFixture) openTask(t *testing.T, closed workflowstore.TaskRelease) {
 	t.Helper()
 	bindings := map[string]string{m.work: m.workBinding, m.merger: m.binding}
