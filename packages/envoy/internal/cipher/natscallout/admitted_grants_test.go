@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
@@ -72,11 +73,13 @@ func admittedGrantsOf(t testing.TB, inventory *natsgrant.ProtectedConsumers, kin
 }
 
 // admittedGrant is one grant this service admits: the kind's, under one hold phase for the
-// operator, or a session's token.
+// operator, or a session's token, on legacy and on native.
 type admittedGrant struct {
 	name  string
 	grant natsgrant.Permissions
 }
+
+const admittedOnNative = "session ses_a on native"
 
 func everyAdmittedGrant(t *testing.T) []admittedGrant {
 	t.Helper()
@@ -91,7 +94,10 @@ func everyAdmittedGrant(t *testing.T) []admittedGrant {
 			}
 		}
 	}
-	return append(admitted, admittedGrant{"session ses_a", sessionAnswer(t, newSession(t, "ses_a", time.Hour))})
+	session := newSession(t, "ses_a", time.Hour)
+	onNative, err := Decide(t.Context(), Deps{Introspect: introspector(session), Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession, Lists: listAnswer("a-list", nil, nil)}, nil, session.request(t, "nonce"))
+	require.NoError(t, err)
+	return append(admitted, admittedGrant{"session ses_a", sessionAnswer(t, session)}, admittedGrant{admittedOnNative, onNative.Grant})
 }
 
 // matchesAny reports whether a literal subject matches an entry of entries by nats-server's own
@@ -124,23 +130,38 @@ func TestEveryAdmittedKindIsDeniedTheBarriers(t *testing.T) {
 	}
 }
 
-// At each step and in each hold phase, no client this service places in CLIENTS publishes on
-// catch-up's session subjects, a session's own among them: an allow entry that meets them outside a
-// deny covering that meeting is refused. The clients are a session, ClickHouse's reader and the service
-// user of every kind config declares, each as this service answers it, but for connection-cut, which no
-// step places in CLIENTS and a hold refuses. Each grant that this service admits with no step, wherever
-// a step would place its client, is held to the same.
-func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
-	t.Parallel()
-	requireNoCatchupSession := func(t *testing.T, grant natsgrant.Permissions, whose string) {
-		t.Helper()
-		for _, entry := range grant.Publish {
-			meet, ok := natsgrant.SubjectsMeet(entry, "envoy.catchup.v1.*.session.>")
-			require.True(t, !ok || matchesAny(grant.PublishDeny, meet, false), "%s publishes %q on a catch-up session's subjects", whose, meet)
+func catchupSessionPublishes(grant natsgrant.Permissions) []string {
+	var publishes []string
+	for _, entry := range grant.Publish {
+		if meet, ok := natsgrant.SubjectsMeet(entry, "envoy.catchup.v1.*.session.>"); ok && !matchesAny(grant.PublishDeny, meet, false) {
+			publishes = append(publishes, meet)
 		}
 	}
+	return publishes
+}
+
+// At each step and in each hold phase, no client this service places in CLIENTS publishes on
+// catch-up's session subjects: an allow entry that meets them outside a deny covering that meeting is
+// refused. The clients are a session, ClickHouse's reader and the service user of every kind config
+// declares, each as this service answers it, but for connection-cut, which no step places in CLIENTS
+// and a hold refuses. A session on native has such a subject, so this service refuses it there. Each
+// grant that this service admits with no step, wherever a step would place its client, is held to the
+// same, but for that session's: it publishes the subjects that this test names, under its own id and
+// its own context, and no other.
+func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
+	t.Parallel()
+	contextID := roleContextID(t, newSession(t, "ses_a", time.Hour))
+	allowed := map[string][]string{
+		admittedOnNative: {
+			"envoy.catchup.v1.heartbeat.session.ses_a." + contextID,
+			"envoy.catchup.v1.list.session.ses_a." + contextID,
+			"envoy.catchup.v1.mail.session.ses_a." + contextID,
+			"envoy.catchup.v1.receipt.session.ses_a." + contextID,
+			"envoy.catchup.v1.refuse.session.ses_a." + contextID,
+		},
+	}
 	for _, admitted := range everyAdmittedGrant(t) {
-		requireNoCatchupSession(t, admitted.grant, admitted.name)
+		require.Equal(t, allowed[admitted.name], catchupSessionPublishes(admitted.grant), "the catch-up session subjects that %s publishes", admitted.name)
 	}
 	kinds := config.NATSServiceKinds()
 	occupants := []natslayout.Occupant{sessionOccupant, clickHouseOccupant}
@@ -153,8 +174,12 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
 			r := newPlacementRig(t, kinds...)
+			onNative := *r
+			onNative.deps.Paths, onNative.deps.NativeGrant = onPath(sessionpath.Native), natsgrant.NativeSession
+			onNative.deps.Lists = listAnswer("a-list", nil, nil)
 			for _, phase := range operatorPhases {
 				r.setPhase(t, phase)
+				onNative.refusedAs(t, labelPathTryAgain, sessionOccupant, tag)
 				var clients []natslayout.Occupant
 				for _, occupant := range occupants {
 					decision, user, refused := r.placed(t, occupant, tag)
@@ -163,7 +188,7 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 						continue
 					}
 					clients = append(clients, occupant)
-					requireNoCatchupSession(t, decision.Grant, fmt.Sprintf("%+v under %s", occupant, phase))
+					require.Empty(t, catchupSessionPublishes(decision.Grant), "the catch-up session subjects that %+v publishes under %s", occupant, phase)
 				}
 				require.Contains(t, clients, sessionOccupant)
 			}

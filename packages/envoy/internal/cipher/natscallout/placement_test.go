@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -222,6 +224,44 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 				}
 				require.Equal(t, row.want[occupant], r.account(t, occupant, row.tags...), "%+v from a server tagged %q", occupant, row.tags)
 			}
+		})
+	}
+}
+
+// Each step this release carries places every session in CLIENTS, where no client may publish on
+// catch-up's session subjects (TestNoAdmittedKindPublishesACatchupSession), so a session on native is
+// refused there. With no step tag it is admitted. A session on legacy and a program too old for native,
+// which publishes nothing, are placed where the server's tags say.
+func TestASessionOnNativeIsRefusedWhereAStepPlacesItInClients(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, account string
+		tags          []string
+	}{
+		{"no-tag", placementAccount, nil},
+		{"only-private-projects", placementAccount, []string{natsgrant.PrivateProjectsServerTag}},
+		{"first-hold", "CLIENTS", []string{firstHoldTag}},
+		{"containment", "CLIENTS", []string{containmentTag}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPlacementRig(t)
+			r.setPhase(t, natsgrant.OperatorPhaseReleased)
+			r.deps.NativeGrant, r.deps.Lists = natsgrant.NativeSession, listAnswer("a-list", nil, nil)
+			for _, admission := range []sessionpath.Admission{{Path: sessionpath.Legacy}, {Path: sessionpath.Native, TwoSubscribes: true}} {
+				r.deps.Paths = pathAnswer(admission, nil, nil)
+				require.Equal(t, row.account, r.account(t, sessionOccupant, row.tags...), "%+v", admission)
+			}
+			r.deps.Paths = onPath(sessionpath.Native)
+			if row.account != "CLIENTS" {
+				require.Equal(t, row.account, r.account(t, sessionOccupant, row.tags...))
+				return
+			}
+			decision, user, refused := r.placed(t, sessionOccupant, row.tags...)
+			require.NotNil(t, refused, "the session on native was admitted into %s", audience(user))
+			require.Equal(t, labelPathTryAgain, refused.Label)
+			require.ErrorContains(t, refused.Cause, "places a session on the path native in CLIENTS")
+			require.Equal(t, Decision{}, decision)
 		})
 	}
 }
@@ -647,7 +687,8 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 // server's own tag: on a server that names no step, in the configured account;
 // on a server whose render names the first hold, in that step's CLIENTS. The two servers carry
 // their own configuration, as the pods of a rolling hub do, and the auth service's replicas decide
-// with the same Decide and BROKER_NATS_ACCOUNT, $G, for both.
+// with the same Decide and BROKER_NATS_ACCOUNT, $G, for both. A session on native gets into the first
+// server alone.
 func TestServersOfTwoStepsAreEachAnsweredByTheirOwn(t *testing.T) {
 	t.Parallel()
 	before := testnats.NewCalloutKeys(t)
@@ -657,6 +698,7 @@ func TestServersOfTwoStepsAreEachAnsweredByTheirOwn(t *testing.T) {
 		withHubTimeout(t, "server_tags: ["+fmt.Sprintf("%q", firstHoldTag)+"]\n"+testnats.CalloutAccountsConfig(after, testnats.CalloutAccounts{JetStream: "JETSTREAM", Clients: "CLIENTS"}), patientTimeout(t)),
 		[]string{"-js"}, false, testnats.AwaitSeed(after.ServiceSeed))
 	r := newPlacementRig(t, config.NATSListener)
+	onNative := newSession(t, "ses_native", 15*time.Minute)
 	for _, server := range []struct {
 		url  string
 		keys testnats.CalloutKeys
@@ -664,7 +706,13 @@ func TestServersOfTwoStepsAreEachAnsweredByTheirOwn(t *testing.T) {
 		settings := serviceSettings(t, server.url, server.keys)
 		settings.Services = r.services
 		settings.Account = config.GlobalNATSAccount
-		startServiceWith(t, settings, Deps{Introspect: r.deps.Introspect, ServiceToken: r.deps.ServiceToken}, Decide)
+		startServiceWith(t, settings, Deps{Introspect: introspector(r.session, onNative), ServiceToken: r.deps.ServiceToken, NativeGrant: natsgrant.NativeSession, Lists: listAnswer("a-list", nil, nil),
+			Paths: func(_ context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+				if login.Session == onNative.id {
+					return sessionpath.Admission{Path: sessionpath.Native}, nil, nil
+				}
+				return sessionpath.Admission{Path: sessionpath.Legacy}, nil, nil
+			}}, Decide)
 	}
 	for url, want := range map[string]string{beforeURL: config.GlobalNATSAccount, afterURL: "CLIENTS"} {
 		listener, err := connectWithServiceToken(t, url, string(config.NATSListener)+"-token")
@@ -673,6 +721,13 @@ func TestServersOfTwoStepsAreEachAnsweredByTheirOwn(t *testing.T) {
 		session, err := connectSession(t, url, r.session, nil)
 		require.NoError(t, err, "the session was not admitted by the server whose account is %s", want)
 		require.Equal(t, want, testnats.ConnAccount(t, session), "the session")
+		native, err := connectSession(t, url, onNative, nil)
+		if want == "CLIENTS" {
+			require.ErrorIs(t, err, nats.ErrAuthorization, "the session on native at the server whose account is %s", want)
+			continue
+		}
+		require.NoError(t, err, "the session on native was not admitted by the server whose account is %s", want)
+		require.Equal(t, want, testnats.ConnAccount(t, native), "the session on native")
 	}
 }
 

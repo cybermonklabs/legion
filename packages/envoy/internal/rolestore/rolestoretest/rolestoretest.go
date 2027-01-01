@@ -4,6 +4,7 @@ package rolestoretest
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -38,11 +39,8 @@ func Buckets() []string {
 func Configs() map[string]nats.StreamConfig {
 	configs := map[string]nats.StreamConfig{
 		bus.Stream: {
-			Subjects: []string{
-				"notifications.agent.>", "notifications.legion.>", "notifications.envoy.notice.>",
-				bus.KeptExpiredSubjectPrefix + ">", bus.KeptDaemonPrefix + ">", "private.*." + bus.LegionWakeTopic,
-			},
-			MaxAge: 72 * time.Hour, Duplicates: 72 * time.Hour,
+			Subjects: append(bus.StreamCarriedSubjects(), bus.RoleNoticeSubjects),
+			MaxAge:   72 * time.Hour, Duplicates: 72 * time.Hour,
 		},
 	}
 	for n := range topology.RoleMailStreams {
@@ -77,14 +75,19 @@ func Configs() map[string]nats.StreamConfig {
 func Make(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, config nats.StreamConfig) {
 	t.Helper()
 	config.Replicas = len(cluster.Servers)
-	config.Metadata = maps.Clone(config.Metadata)
-	if config.Metadata == nil {
-		config.Metadata = map[string]string{}
-	}
-	config.Metadata[bus.StreamIDMetadataKey] = id.New()
+	config.Metadata = withID(config.Metadata)
 	testnats.CreateStreamOn(t, conn, config)
 	testnats.AwaitStreamCopies(t, jetStream(t, conn), config.Name, config.Replicas)
 	awaitWriters(t, cluster, config)
+}
+
+func withID(metadata map[string]string) map[string]string {
+	metadata = maps.Clone(metadata)
+	if metadata == nil {
+		metadata = map[string]string{}
+	}
+	metadata[bus.StreamIDMetadataKey] = id.New()
+	return metadata
 }
 
 // awaitWriters returns once each server passes a write to the stream on. A server that does not know of a
@@ -103,6 +106,38 @@ func Provision(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
 	for _, config := range Configs() {
 		Make(t, cluster, conn, config)
 	}
+}
+
+// ProvisionOn makes, on one server whose groups have no record yet, each store of Configs that is missing,
+// and leaves both groups to the listeners, as a deployment stands before it moves a group.
+func ProvisionOn(js nats.JetStreamContext) error {
+	for name, config := range Configs() {
+		switch _, err := js.StreamInfo(name); {
+		case err == nil:
+			continue
+		case !errors.Is(err, nats.ErrStreamNotFound):
+			return fmt.Errorf("read stream %s: %w", name, err)
+		}
+		config.Metadata = withID(config.Metadata)
+		if _, err := js.AddStream(&config); err != nil {
+			return fmt.Errorf("make stream %s: %w", name, err)
+		}
+	}
+	for _, key := range []string{bus.RoleGroupSmall, bus.RoleGroupRest} {
+		value, err := roles.EncodeGroup(key, roles.Group{Side: roles.GroupListener})
+		if err != nil {
+			return err
+		}
+		for _, bucket := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
+			if _, err := js.PublishMsg(&nats.Msg{
+				Subject: "$KV." + bucket + "." + key, Data: value,
+				Header: nats.Header{nats.ExpectedLastSubjSeqHdr: {"0"}},
+			}); err != nil {
+				return fmt.Errorf("write role group %s of %s: %w", key, bucket, err)
+			}
+		}
+	}
+	return nil
 }
 
 // ProvisionMissing makes each of those stores that the servers lack.

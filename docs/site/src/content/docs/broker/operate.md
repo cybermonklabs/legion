@@ -2369,6 +2369,7 @@ identity.
 Set `BROKER_ACTOR_PILOT` to `account=subject=actor-uid=registrar=owner=project=person=session=audience`.
 The value `subject` is the account ID in Google's signed `sub` claim.
 Give the registrar a service login.
+The value `owner` is 1 to 64 lower-case letters, digits and `-`; the broker refuses to start with another one.
 The setting names what the registrar may grant the dedicated account: the person and one project, for one fixed session.
 Do not list the pilot account in `BROKER_VM_SERVICES` or `BROKER_VM_EXCHANGE_ACCOUNTS`. A broker that does not understand actor bindings must not exchange its token.
 Do not list it in `BROKER_API_ACCOUNTS`, `BROKER_NATS_SERVICES`, `BROKER_NATS_HOLD_READERS` or `BROKER_PANE_REGISTRARS`. The pilot audience enables the exchange only.

@@ -44,7 +44,7 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) (e
 	before := conn.LastError()
 	prefix := apiPrefix(js.Options())
 	info := prefix + "STREAM.INFO." + presenceStream
-	legacy, err := conn.JetStream(nats.APIPrefix(prefix))
+	legacy, err := bus.JetStreamOn(conn, nats.APIPrefix(prefix))
 	if err != nil {
 		return nil, last, failure(op, err, nil, nil)
 	}
