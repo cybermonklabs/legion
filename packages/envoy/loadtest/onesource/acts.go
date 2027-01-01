@@ -23,6 +23,7 @@ type Acts struct {
 	Issue, Moved, Long string
 	LongBytes          int
 	Person, Token      string
+	Quotes, InBlock    string
 
 	Changed [2]string
 
@@ -48,6 +49,8 @@ type Act struct {
 const (
 	longestAddress = 512
 	named          = "named"
+	placedWithin   = time.Minute
+	choices        = plainWords + "\n\n:::ask{#choice urgency=\"med\" multiple=\"false\"}\nWhich one?\n\n- First: The first of two.\n- Second: The second of two.\n:::\n"
 )
 
 // OpenActs makes the project with its issues and its document.
@@ -84,6 +87,9 @@ func OpenActs(ctx context.Context, db *pgx.Conn, client *Client, domain string) 
 	if err := a.long(ctx, db); err != nil {
 		return nil, Fail("the document with a long address", err)
 	}
+	if err := a.places(ctx, db); err != nil {
+		return nil, Fail("the questions that stand at a document in two other ways", err)
+	}
 	return a, nil
 }
 
@@ -113,6 +119,36 @@ func (a *Acts) long(ctx context.Context, db *pgx.Conn) error {
 		return Refuse("its address has another length than wanted")
 	}
 	return nil
+}
+
+func (a *Acts) places(ctx context.Context, db *pgx.Conn) error {
+	answer, err := a.Client.Do(ctx, post(a.Person, "/api/v1/projects/"+a.Project+"/artifacts", map[string]string{"name": "choices.md", "content": choices}))
+	if err != nil {
+		return err
+	}
+	document := inside(answer.Body, "artifact", "id")
+	if a.Quotes, err = a.made(ctx, doAsk, post("", onDocument(a.Long, "asks"), by("asks", map[string]any{
+		"question": a.words(), "options": []map[string]string{{"label": "First"}, {"label": "Second"}},
+		"anchor": map[string]string{"artifact": document, "quote": plainWords},
+	}))); err != nil {
+		return err
+	}
+	for end := time.Now().Add(placedWithin); ; {
+		var quotes bool
+		if err := db.QueryRow(ctx, `select coalesce((select id::text from public.asks where block_artifact_id::text = $1), ''),
+			exists(select 1 from public.asks where id::text = $2 and anchor ->> 'artifact_id' = $1)`, document, a.Quotes).Scan(&a.InBlock, &quotes); err != nil {
+			return Fail("their rows", err)
+		}
+		if quotes && a.InBlock != "" {
+			return nil
+		}
+		if time.Now().After(end) {
+			return Refuse("no question quotes a passage, or none stands in a block")
+		}
+		if err := pause(ctx, time.Second); err != nil {
+			return err
+		}
+	}
 }
 
 func (a *Acts) do(ctx context.Context, name Word, call Call) (Answer, error) {

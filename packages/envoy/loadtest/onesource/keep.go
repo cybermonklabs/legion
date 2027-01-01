@@ -201,7 +201,8 @@ func (k *Keep) seed(ctx context.Context, serving *Serving) (acts *Acts, seeded S
 	if err != nil {
 		return nil, seeded, err
 	}
-	k.Log.Say("the rows of the first step are there", ID("project", acts.Project), Count("bytes_of_the_address", acts.LongBytes), ID("answered_for_a_person", seeded.ByAgent), ID("answered_again", seeded.Again))
+	k.Log.Say("the rows of the first step are there", ID("project", acts.Project), Count("bytes_of_the_address", acts.LongBytes), ID("answered_for_a_person", seeded.ByAgent), ID("answered_again", seeded.Again),
+		ID("quotes_a_passage", acts.Quotes), ID("stands_in_a_block", acts.InBlock))
 	return acts, seeded, nil
 }
 
