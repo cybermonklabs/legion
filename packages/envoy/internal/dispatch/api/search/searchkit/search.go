@@ -810,10 +810,8 @@ var searchMeaningScan = []string{
 	searchIndexCacheOff,
 	`set local hnsw.ef_search = 400`,
 	`set local hnsw.iterative_scan = relaxed_order`,
-	SearchCustomPlans,
+	core.SearchCustomPlans,
 }
-
-const SearchCustomPlans = `set local plan_cache_mode = force_custom_plan`
 
 var searchKeywordScan = []string{
 	searchClientConnectionCheck,
@@ -1123,7 +1121,7 @@ func (p SearchParameters) readScan(scan []string) []string {
 		return scan
 	}
 	if p.builtin {
-		return append(slices.Clip(scan), SearchCustomPlans)
+		return append(slices.Clip(scan), core.SearchCustomPlans)
 	}
 	return append(slices.Clip(scan), searchBM25ReadPlanSettings)
 }
@@ -1135,7 +1133,7 @@ func (p SearchParameters) countScan() (set, reset []string) {
 	case p.countsAuthorFirst():
 		return searchAuthorCountScan, searchAuthorCountReset
 	case p.lists == SearchOneKeywordList:
-		set, reset = []string{SearchCustomPlans}, []string{core.SearchDefaultPlans}
+		set, reset = []string{core.SearchCustomPlans}, []string{core.SearchDefaultPlans}
 		if p.namesProjects() {
 			set, reset = append(set, searchCountWorkMem), append(reset, searchCountWorkMemReset)
 		}
@@ -2018,17 +2016,19 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	bound, keywordBound := s.SearchBounds(ctx)
 	boundClock := parameters.boundClock()
 	deadline := boundClock.Now().Add(bound)
-	fills := searchReads{pool: s.Deps.Store.Pool, deadline: deadline, clock: boundClock}.within(core.FillRecordReadBound)
-	fill := s.meaningVectorArmsFill(ctx, fills, parameters.VectorArms)
+	fill := core.FillNotDone
+	if parameters.Versions == nil {
+		fills := searchReads{pool: s.Deps.Store.Pool, deadline: deadline, clock: boundClock}.within(core.FillRecordReadBound)
+		fill = s.meaningVectorArmsFill(ctx, fills, parameters.VectorArms)
+	}
 	queueArms := meaningQueueArms(parameters, fill != core.FillNotDone)
 	var marks []context.Context
 	if len(queueArms) > 0 {
 		marks = s.meaningHelperMarks(ctx, parameters)
 	}
 	ranksFirst := parameters.Versions != nil && parameters.ranksFirstAtACut()
-	sharesReads := ranksFirst && len(queueArms) == 0
 	remaining := func() time.Duration { return deadline.Sub(boundClock.Now()) }
-	tx, snapshot, err := s.beginMeaningSearch(ctx, parameters, remaining, len(marks) > 0 || sharesReads)
+	tx, snapshot, err := s.beginMeaningSearch(ctx, parameters, remaining, len(marks) > 0 || ranksFirst)
 	if err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
@@ -2048,25 +2048,15 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	var statement, shape string
 	var read searchBM25Read
 	var queue *meaningQueue
-	var cutUnread []int
 	if parameters.Versions != nil {
 		shape = meaningShapeAtACut(parameters)
-		if len(queueArms) > 0 {
-			scope := meaningEveryProject
-			if parameters.Project != "" {
-				scope = meaningOneProject
-			}
-			statement, cutUnread = searchAsOfMeaningBoundQuery(*parameters.Versions, parameters.ranksFirstAtACut(), parameters.Kinds)
-			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(parameters), deadline, identity,
-				searchAsOfMeaningItems(searchAsOfLiteral(*parameters.Versions), scope, parameters.Kinds))
-		}
 	} else {
 		filtered := parameters.filtered()
 		set := parameters.pageStatements()
 		statements := &set.searchMeaningForms
 		if len(queueArms) > 0 {
 			statements = set.bound
-			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(parameters), deadline, identity, nil)
+			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(parameters), deadline, identity)
 		}
 		several := parameters.projectScope() == searchSeveralProjects
 		statement, shape = meaningStatementFor(statements, parameters.Project, filtered)
@@ -2093,11 +2083,11 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		queue.startHelpers(marks, snapshot, embedding)
 	}
 	embeddedBy := deadline.Add(-searchEmbedWaitReserve)
-	var words RankedWords
+	var words rankedWords
 	var shared *sharedReads
 	if ranksFirst {
 		kinds, until := parameters.Kinds, deadline
-		if sharesReads && snapshot != "" {
+		if snapshot != "" {
 			left := func() time.Duration { return cmp.Or(s.MeaningStatementBound, until.Sub(boundClock.Now())) }
 			if shared, err = s.shareSearchReads(ctx, apart, snapshot, parameters, embedding, identity, left); err != nil {
 				return searchPage{}, SearchEndedAt(err, bound)
@@ -2119,15 +2109,15 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 			if vector, _, err := embedding.collect(embeddedBy); err == nil {
 				return vector, nil
 			}
-			return nil, core.ErrNoSearchVector
+			return nil, errNoSearchVector
 		})
-		if err != nil && !errors.Is(err, core.ErrNoSearchVector) {
+		if err != nil && !errors.Is(err, errNoSearchVector) {
 			return searchPage{}, SearchEndedAt(err, bound)
 		}
 	}
 	if parameters.Versions == nil {
 		step := SearchTraceOf(ctx).startRead(searchStepBM25Read)
-		read, err = readBM25By(ctx, tx, parameters, deadline, searchBM25ReadPlanReset+"; "+SearchCustomPlans)
+		read, err = readBM25By(ctx, tx, parameters, deadline, searchBM25ReadPlanReset+"; "+core.SearchCustomPlans)
 		step.finishRead(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return searchPage{}, SearchEndedAt(err, bound)
@@ -2140,7 +2130,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	if !meaning {
 		if shared != nil {
 			shared.end(ctx)
-			if _, err := tx.Exec(ctx, SearchCustomPlans); err != nil {
+			if _, err := tx.Exec(ctx, core.SearchCustomPlans); err != nil {
 				return searchPage{}, SearchEndedAt(err, bound)
 			}
 		}
@@ -2155,14 +2145,11 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		SearchTraceOf(ctx).noteVectorSet(identity)
 		if shared == nil {
 			arguments = searchMeaningQueryArguments(ctx, parameters, vector, identity)
-			if parameters.Versions != nil && queue == nil {
+			if parameters.Versions != nil {
 				statement, _ = meaningStatementAtACut(parameters)
 			}
-			switch {
-			case ranksFirst:
-				arguments = append(arguments, words.Encoded())
-			case parameters.Versions != nil && queue != nil:
-				arguments = append(arguments, nil)
+			if ranksFirst {
+				arguments = append(arguments, words.encoded())
 			}
 		}
 		if queue != nil {
@@ -2178,14 +2165,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		arguments = searchBM25StatementArguments(arguments, parameters.beforeCount(read), s.Deps.SearchAddedIssues)
 	}
 	if meaning && queue != nil {
-		if parameters.Versions == nil {
-			arguments = searchMeaningUnreadBound(statement, meaningPageBindings(arguments, queue))
-		} else {
-			arguments = append(arguments, queue.answers(searchMeaningVectorArms)...)
-		}
-		for _, number := range cutUnread {
-			arguments[number-1] = nil
-		}
+		arguments = searchMeaningUnreadBound(statement, meaningPageBindings(arguments, queue))
 	}
 	if meaning && shared != nil {
 		if tx, err = shared.join(ctx, tx); err != nil {

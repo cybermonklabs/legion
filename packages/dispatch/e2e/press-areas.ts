@@ -126,17 +126,23 @@ export function readPresses(
           const hit = document.elementFromPoint(left + x, y);
           above[x] = hit !== null && control.contains(hit) ? (above[x] ?? 0) + 1 : 0;
         }
-        for (let from = 0; from < across; from += 1) {
-          let height = Number.POSITIVE_INFINITY;
-          for (let to = from; to < across && height > 0; to += 1) {
-            height = Math.min(height, above[to] ?? 0);
-            const width = to - from + 1;
-            const here = { height, width };
+        const open: { from: number; height: number }[] = [];
+        for (let to = 0; to <= across; to += 1) {
+          const height = above[to] ?? 0;
+          let from = to;
+          for (let at = open.at(-1); at !== undefined && at.height >= height; at = open.at(-1)) {
+            const here = { height: at.height, width: to - at.from };
             const better = fits(here) - fits(free);
-            if (better > 0 || (better === 0 && height * width > free.height * free.width)) {
+            if (
+              better > 0 ||
+              (better === 0 && here.height * here.width > free.height * free.width)
+            ) {
               free = here;
             }
+            from = at.from;
+            open.pop();
           }
+          open.push({ from, height });
         }
       }
       return free;
