@@ -366,6 +366,9 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	if err != nil {
 		return unitOpen, "", nil, err
 	}
+	if reason == "" && len(commits) > 0 && len(commits[0].Parents) == 1 && commits[0].Parents[0] != parent {
+		reason = fmt.Sprintf("control: #%d's merge %s is not one commit on %s", unit[0].Number, layers[0].Commit, parent)
+	}
 	if reason != "" {
 		named := make([]int, len(unit))
 		for i, m := range unit {
