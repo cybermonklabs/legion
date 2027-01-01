@@ -5,6 +5,7 @@ package documents_test
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -223,6 +224,9 @@ func TestReviewOpenDocumentTimes(t *testing.T) {
 	measure := &editTimeMeasure{times: make(map[editCell][]editTimes), controls: make(map[string]editControl), runs: 3}
 	shapes := builtInShapes()
 	for _, name := range []string{"table", "blocks", "prose"} {
+		if os.Getenv("WALL_ONLY") != "" && name == "prose" {
+			continue
+		}
 		if !t.Run(name+"/control", func(t *testing.T) { measure.controls[name] = newEditControl(t, shapes[name]) }) {
 			return
 		}
@@ -249,6 +253,9 @@ func TestReviewOpenDocumentTimes(t *testing.T) {
 		{"table", editDeleteRow, situationPage},
 		{"table", editDeleteRow, situationNone},
 	}
+	if os.Getenv("WALL_ONLY") != "" {
+		cells = nil
+	}
 	for run := 1; run <= measure.runs+repeats; run++ {
 		for _, cell := range cells {
 			if !measure.wants(t, cell, run) {
@@ -271,9 +278,11 @@ func TestReviewOpenDocumentTimes(t *testing.T) {
 		{"table", editChange, situationPageTyping},
 		{"table", editChange, situationPage},
 	} {
+		t.Run(fmt.Sprintf("unwatched/%s/%s/%s", cell.shape, cell.operation, cell.situation), func(t *testing.T) { measure.openEdits(t, cell, shapes[cell.shape], 80) })
 		measure.wall = newWallProfile()
 		t.Run(fmt.Sprintf("wall/%s/%s/%s", cell.shape, cell.operation, cell.situation), func(t *testing.T) { measure.openEdits(t, cell, shapes[cell.shape], 90) })
 		measure.wall.print(cell)
+		measure.wall = nil
 	}
 }
 
