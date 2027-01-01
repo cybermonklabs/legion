@@ -345,7 +345,7 @@ test("a live address opens that session's view, in front of everything else", as
 test("a mounted workspace hands Stop focus to Delivery mode when a timed-out turn ends", async () => {
   mockDispatch();
   const answer = Promise.withResolvers<AgentInterruptResponse>();
-  answerRoute<typeof api.interruptAgent>("POST", "/api/v1/agents/*/interrupts").mockReturnValue(
+  answerRoute<typeof api.interruptAgent>("POST", "/api/v2/agents/*/interrupts").mockReturnValue(
     answer.promise
   );
   const user = userEvent.setup();
@@ -393,7 +393,7 @@ test("a mounted workspace hands Stop focus to Delivery mode when a timed-out tur
 test("a mounted Stop landing leaves focus where the reader moved after its timeout", async () => {
   mockDispatch();
   const answer = Promise.withResolvers<AgentInterruptResponse>();
-  answerRoute<typeof api.interruptAgent>("POST", "/api/v1/agents/*/interrupts").mockReturnValue(
+  answerRoute<typeof api.interruptAgent>("POST", "/api/v2/agents/*/interrupts").mockReturnValue(
     answer.promise
   );
   const user = userEvent.setup();

@@ -1415,11 +1415,11 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const askRead = (id: string) => `${api}/asks/${id}`;
   const shell = new Set([
     `${api}/agents`,
-    `${api}/agents/states`,
     `${api}/credential-requests`,
     `${api}/issues`,
     `${api}/me/agents/state`,
     `${api}/projects`,
+    "/api/v2/agents/states",
     `/api/v2/issues/${data.key}/subscribers`,
     "/api/v2/me/inbox",
     "/api/v2/priorities",
@@ -1503,7 +1503,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
         return path === askRead(data.asks.byOption.id);
       }
       if (surface === "Inbox drawer") {
-        if (path === `${api}/me/asks/by-session`) return true;
+        if (path === "/api/v2/me/asks/by-session") return true;
         if (threadReads.has(path) || path === specArtifact) return true;
         return replyPaneReads.has(path) || askReads.has(path) || path === picture;
       }

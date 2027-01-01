@@ -1319,7 +1319,7 @@ test("a timed-out Stop hands focus to Delivery mode when the workspace turn ends
   );
   const answer = Promise.withResolvers<void>();
   const interrupts: unknown[] = [];
-  await page.route(`**/api/v1/agents/${first.id}/interrupts`, async (route) => {
+  await page.route(`**/api/v2/agents/${first.id}/interrupts`, async (route) => {
     if (route.request().method() !== "POST") return route.continue();
     interrupts.push(route.request().postDataJSON());
     await answer.promise;

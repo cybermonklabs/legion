@@ -740,7 +740,7 @@ const AFTER_LOAD_MS = 15_000;
 
 const SHELL_POLL = "/api/v1/credential-requests";
 
-const AGENT_POLL = "/api/v1/agents/states";
+const AGENT_POLL = "/api/v2/agents/states";
 
 const ONE_THREAD_READS: readonly string[] = [
   "/api/v1/asks/:id",

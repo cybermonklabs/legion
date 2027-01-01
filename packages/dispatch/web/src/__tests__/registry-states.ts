@@ -51,7 +51,7 @@ export function seedChunk(
 
 export function answerStatesRequests(agents: readonly Agent[]): void {
   answerRequests(
-    http.get("/api/v1/agents/states", ({ request }) => {
+    http.get("/api/v2/agents/states", ({ request }) => {
       const query = new URL(request.url).searchParams;
       const items = statesOfList(agents, query.getAll("id"), query.getAll("role"));
       return Response.json({ items, limit: 100, offset: 0, total: items.length });
