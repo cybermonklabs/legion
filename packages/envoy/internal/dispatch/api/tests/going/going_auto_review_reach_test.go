@@ -114,6 +114,81 @@ func TestAutoReviewWaitsForAStopOfWorkBeneathTheIssue(t *testing.T) {
 	}
 }
 
+// TestAutoReviewWaitsForAPriorityThatAClaimedChildTakes: a priority set on an issue changes the
+// priority of each issue beneath it that takes its priority from it, and the write stores an
+// issue.updated on each. So in Auto-review the row waits where an agent session claims such a
+// child: agent_session where the person can read the child, unsure where they cannot. The claim is
+// read again inside the write: a claim taken after the plan puts the row back and no priority is
+// written. Where nobody claims the child, the priority passes and is written.
+func TestAutoReviewWaitsForAPriorityThatAClaimedChildTakes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		private bool
+		claim   string
+		want    string
+	}{
+		{"a session claims the child", false, "before", going.ReviewAgentSessionForTest},
+		{"a session claims a child the person cannot read", true, "before", going.ReviewUnsureForTest},
+		{"a session claims the child after the plan", false, "after", going.ReviewAgentSessionForTest},
+		{"nobody claims the child", false, "", going.ReviewAskedForTest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, _ := testserver.NewAutoReviewWitness(t, map[string]string{"row_0": "yes"})
+			w.SaveMode(t, w.Alice, goingrun.ModeAutoReview)
+			parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Overhaul the ferry")
+			child := autoReviewOtherIssue(t, w, tc.private)
+			apitest.SeedExec(t, w.Db, "the parent has no priority", `update issues set priority = null where key = $1`, parent)
+			apitest.SeedExec(t, w.Db, "the child takes its parent's priority", `update issues set parent_key = $1, priority = null where key = $2`, parent, child)
+			claim := func() {
+				apitest.SeedExec(t, w.Db, "a session claims the child", `update issues set claimed_by = '{"kind":"session","id":"s-child"}'::jsonb,
+					claimed_at = now() where key = $1`, child)
+			}
+			if tc.claim == "before" {
+				claim()
+			}
+			priority := func() string {
+				var set string
+				if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(priority::text, '') from issues where key = $1`, parent).Scan(&set); err != nil {
+					t.Fatal(err)
+				}
+				return set
+			}
+			r := w.ProposeReviewed(t, "set the priority of "+parent, apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+parent, map[string]any{"priority": 1}))
+			switch {
+			case tc.claim == "after":
+				if got := r.Released(); !slices.Equal(got, []int{0}) {
+					t.Fatalf("the plan answer releases %v, want the passed row", got)
+				}
+				claim()
+				apitest.RequireAgentCode(t, r.Write(t, 0), apicode.AgentRowWaits.FrameName())
+			case tc.want == going.ReviewAskedForTest:
+				if got := r.Released(); !slices.Equal(got, []int{0}) {
+					t.Fatalf("the plan answer releases %v, want the passed row", got)
+				}
+				if err := r.Write(t, 0); err != nil {
+					t.Fatalf("the priority was not written: %v", err)
+				}
+			default:
+				if got := r.Released(); len(got) != 0 {
+					t.Fatalf("the plan answer releases %v, want none", got)
+				}
+			}
+			if review := apitest.ReviewOf(t, w.ReadPlan(t, r.Path).Rows[0]); review.Reason != tc.want {
+				t.Fatalf("the row's review is %+v, want %s", review, tc.want)
+			}
+			want := ""
+			if tc.want == going.ReviewAskedForTest {
+				want = "1"
+			}
+			if got := priority(); got != want {
+				t.Fatalf("the parent's priority is %q after the row, want %q", got, want)
+			}
+		})
+	}
+}
+
 // TestGoingRowEventsListAPriorityEventOnlyWhereTheWriteStoresOne: a priority set on an issue, or a
 // move of it, stores an issue.updated on each issue beneath it that takes its priority from it, where
 // the write moves what the issue passes down; none on an issue with its own priority or beneath such
