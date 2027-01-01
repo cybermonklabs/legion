@@ -60,6 +60,7 @@ type admittedParkRig struct {
 	teams  map[string]admittedParkTeam
 	active []string
 	takes  *admittedParkTakes
+	since  uint64
 }
 
 type admittedParkTree struct {
@@ -704,6 +705,7 @@ func (p *admittedParkRig) release(t *testing.T, tree admittedParkTree) {
 		p.unseen(t, func() {
 			p.takes.holdFor(t, tree.root, func() {
 				p.registerPlanAt(t, p.idleWakeRig, tree.root, architect, grant, plan)
+				p.forceOwnRead(t, tree.root)
 				p.takeHeld(t, tree, tree.root, claim.RoleTester)
 			})
 		})
@@ -755,10 +757,37 @@ func (p *admittedParkRig) registerPlanAt(t *testing.T, r *idleWakeRig, key strin
 
 func (p *admittedParkRig) unseen(t *testing.T, do func()) {
 	t.Helper()
-	since := p.holdDispatch(t)
+	p.since = p.holdDispatch(t)
 	do()
 	p.transform(t, nil)
-	p.deliver(t, p.heldSince(t, since))
+	p.deliver(t, p.heldSince(t, p.since))
+}
+
+// forceOwnRead (CONTROL ONLY, not for the PR): it delivers the Dispatch messages unseen holds so far,
+// so the daemon reads source while its plan holds held, and waits until source's own team asked for
+// held: the proxy refused that take, or Dispatch shows an attempt on held. Then it holds again.
+func (p *admittedParkRig) forceOwnRead(t *testing.T, source string) {
+	t.Helper()
+	p.transform(t, nil)
+	p.deliver(t, p.heldSince(t, p.since))
+	if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), admittedParkPoll, func() bool {
+		p.takes.mu.Lock()
+		refused := p.takes.refused[source]
+		p.takes.mu.Unlock()
+		if refused > 0 {
+			return true
+		}
+		var snapshot dispatch.WorkflowSnapshot
+		dispatchCallAs(t, p.board.base, http.MethodGet, "/api/v2/issues/"+source+"/workflow", nil, &snapshot, asPerson)
+		return slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == "held" && slot.Attempt != "" })
+	}) {
+		t.Fatalf("control: after the daemon read %s, its own team asked for task held in no way the rig saw", source)
+	}
+	p.takes.mu.Lock()
+	refused := p.takes.refused[source]
+	p.takes.mu.Unlock()
+	t.Logf("control: the daemon read %s before the outside take, and its own team asked for task held (refused by the rig %d times)", source, refused)
+	p.since = p.holdDispatch(t)
 }
 
 // admittedParkTakes carries the calls of a rig with an outside team to the scratch Dispatch: its
@@ -934,6 +963,7 @@ func (p *admittedParkRig) holdOutside(t *testing.T, tree admittedParkTree) {
 	p.unseen(t, func() {
 		p.takes.holdFor(t, tree.child, func() {
 			p.registerPlanAt(t, p.idleWakeRig, tree.child, architect, p.currentGrant(t, tree.child, tree.root), plan)
+			p.forceOwnRead(t, tree.child)
 			p.takeHeld(t, tree, tree.child, claim.RoleReviewer)
 		})
 	})
