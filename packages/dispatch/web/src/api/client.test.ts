@@ -18,6 +18,7 @@ import {
   type UploadImplementation,
 } from "./client";
 import { dispatchNow } from "./dispatch-clock";
+import { webSocketParameters } from "./request-context";
 import type { CommentRead, MessageRead } from "./types";
 
 function noRoute(method: string, path: string): Response {
@@ -496,7 +497,7 @@ test("aborting a read stops forwarding slices already buffered by the browser", 
 
 const CAPABILITIES = "document-delete,send-at-commit,unsubscribe-request";
 
-test("every request names the page build and each web capability", async () => {
+test("every request names the page build, its browser, its tab, its purpose and each web capability", async () => {
   const script = runningPage("/assets/index-current.js");
   const stub = scriptedFetch([
     () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
@@ -523,14 +524,20 @@ test("every request names the page build and each web capability", async () => {
     expect(
       [...stub.requests.map((request) => request.init), ...uploads].map((init) => {
         const headers = new Headers(init?.headers);
-        return [headers.get("Dispatch-Web-Build"), headers.get("Dispatch-Web-Capabilities")];
+        return [
+          ...["Build", "Browser", "Tab", "Read"].map((name) => headers.get(`Dispatch-Web-${name}`)),
+          headers.get("Dispatch-Web-Capabilities"),
+        ];
       })
-    ).toEqual([
-      ["/assets/index-current.js", CAPABILITIES],
-      ["/assets/index-current.js", CAPABILITIES],
-      ["/assets/index-current.js", CAPABILITIES],
-      ["/assets/index-current.js", CAPABILITIES],
-    ]);
+    ).toEqual(
+      ["initial", "write", "write", "write"].map((read) => [
+        "/assets/index-current.js",
+        webSocketParameters().web_browser,
+        webSocketParameters().web_tab,
+        read,
+        CAPABILITIES,
+      ])
+    );
   } finally {
     script.remove();
   }

@@ -1,6 +1,7 @@
 package nativeclient
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -16,6 +17,8 @@ type refusedPlay struct {
 	named            leaseAnswer
 	isUnread         bool
 	readTakes        time.Duration
+	isLookedAt       bool
+	answersEach      int
 }
 
 type refusedAnswer struct {
@@ -25,9 +28,13 @@ type refusedAnswer struct {
 }
 
 func (p refusedPlay) plays(t *testing.T) (words []leaseNotice, claims []leaseCall, at, looks []float64) {
+	words, claims, at, looks, _ = p.playsWith(newLeaseHand(t))
+	return words, claims, at, looks
+}
+
+func (p refusedPlay) playsWith(h *leaseHand) (words []leaseNotice, claims []leaseCall, at, looks []float64, isOpen bool) {
 	const most = 700
 	readTakes := max(p.readTakes, 100*time.Millisecond)
-	h := newLeaseHand(t)
 	h.previous = leaseLast.session
 	if p.wasHeld {
 		h.claim(false, scriptTime(0))
@@ -51,6 +58,11 @@ func (p refusedPlay) plays(t *testing.T) (words []leaseNotice, claims []leaseCal
 				open = append(open, refusedAnswer{now.Add(300 * time.Millisecond), h.sent(leaseCall{verb: "read"}, 0, now), p.named})
 			}
 			number := h.sent(due.call, 0, now)
+			if due.call.verb == native.RoleCallVerbClaim && p.isLookedAt {
+				crossing = h.sent(leaseCall{verb: "read"}, 0, now)
+				open = append(open, refusedAnswer{now.Add(100 * time.Millisecond), crossing, p.named})
+				crossing = 0
+			}
 			if due.call.verb == native.RoleCallVerbRead {
 				look := leaseOf(p.answer.holder, epoch)
 				look.handedBack, look.isAway = p.answer.handedBack, p.answer.isAway
@@ -66,7 +78,7 @@ func (p refusedPlay) plays(t *testing.T) (words []leaseNotice, claims []leaseCal
 				open = append(open, refusedAnswer{now.Add(100 * time.Millisecond), crossing, leaseOf(leaseC, epoch)})
 			}
 			claims, at = append(claims, due.call), append(at, now.Sub(scriptTime(10)).Seconds())
-			if !p.isSilent || len(claims)%2 != 0 {
+			if (!p.isSilent || len(claims)%2 != 0) && (p.answersEach == 0 || len(claims)%p.answersEach == 1) {
 				open = append(open, refusedAnswer{now.Add(200 * time.Millisecond), number, p.answer})
 			}
 		}
@@ -91,7 +103,7 @@ func (p refusedPlay) plays(t *testing.T) (words []leaseNotice, claims []leaseCal
 			words = append(words, last)
 		}
 	}
-	return words, claims, at, looks
+	return words, claims, at, looks, h.isWishOpen()
 }
 
 func looksWithin(d time.Duration) int {
@@ -368,13 +380,61 @@ func TestLeaseAnotherProcessIsToldBesideAnOpenClaim(t *testing.T) {
 	first := h.goesAt(10, "claim")
 	open := h.goesAt(15, "claim")
 	h.answered(first, waitsFor(time.Minute), scriptTime(15.1))
-	h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(15.2)), leaseOf(leasePast, 2), scriptTime(15.3))
+	h.beats(scriptTime(16))
+	h.answered(h.goesAt(20, "read"), leaseOf(leasePast, 2), scriptTime(20.1))
 	h.heardLast(heardPending, leasePast)
 	if !h.isWishOpen() {
 		t.Fatal("pending ends the wish")
 	}
-	h.answered(open, leaseHeldAnswer(3), scriptTime(15.5))
+	h.answered(open, leaseHeldAnswer(3), scriptTime(20.5))
 	h.heardLast(heardHeld, leaseHolder{})
+}
+
+func TestLeaseAnotherProcessIsToldBesideAYoungClaim(t *testing.T) {
+	h := newLeaseHand(t)
+	h.claim(false, scriptTime(10))
+	first := h.sent(h.callAt(10, "claim"), leaseWhole, scriptTime(10))
+	h.beats(scriptTime(14))
+	look := h.goesAt(15, "read")
+	h.goesAt(20, "claim")
+	h.answered(first, waitsFor(time.Minute), scriptTime(20.5))
+	h.answered(look, leaseOf(leasePast, 2), scriptTime(21))
+	h.heardLast(heardPending, leasePast)
+}
+
+func TestLeaseALookBehindEachClaimLeavesThePauses(t *testing.T) {
+	marked := func(h leaseHolder, isBack, isAway bool) leaseAnswer {
+		a := refusalBy(h)
+		a.handedBack, a.isAway = isBack, isAway
+		return a
+	}
+	looks := map[string]leaseAnswer{
+		"B": leaseOf(leaseB, 2), "B, gone": awayOf(leaseB, 2, true), "B, back": awayOf(leaseB, 2, false), "C": leaseOf(leaseC, 2),
+		"nobody": leaseOf(leaseHolder{}, 2), "no lease": {result: "no_lease"}, "another process": leaseOf(leasePast, 2),
+	}
+	refusals := map[string]leaseAnswer{
+		"B": refusalBy(leaseB), "B, gone": marked(leaseB, false, true), "B, back": marked(leaseB, true, false),
+		"B, gone and back": marked(leaseB, true, true), "another process": refusalBy(leasePast),
+	}
+	for seen, look := range looks {
+		for said, refusal := range refusals {
+			for _, p := range []refusedPlay{{}, {isForce: true}, {wasHeld: true}} {
+				for _, p.answersEach = range []int{0, 2, 3} {
+					p.isLookedAt, p.named, p.answer = true, look, refusal
+					_, claims, at, _, isOpen := p.playsWith(newLeaseHand(t))
+					what := fmt.Sprintf("a read names %s, a claim is refused by %s, by force %v, held %v, one answer in %d", seen, said, p.isForce, p.wasHeld, max(p.answersEach, 1))
+					if len(claims) > 40 {
+						t.Errorf("%s: %d claims in ten minutes", what, len(claims))
+					}
+					for i, last := range append(at, 600)[1:] {
+						if last-at[i] > 90 && (i+1 < len(at) || isOpen) {
+							t.Errorf("%s: no claim goes for %.0f seconds after %.0f, and the wish is open", what, last-at[i], at[i])
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 func TestLeaseAClaimThatIsToldToWaitMayHaveWon(t *testing.T) {
@@ -569,8 +629,7 @@ func TestLeaseAYoungClaimByForceOutlivesALookBehindIt(t *testing.T) {
 		h := newLeaseHand(t)
 		h.tellsLost, h.wrong = true, func(what string) { t.Errorf("stored %v: %s", isStored, what) }
 		h.claim(true, scriptTime(10))
-		h.answered(h.goesAt(10, "read"), leaseAnswer{result: "no_lease"}, scriptTime(10.1))
-		h.goesAt(10.1, "claim")
+		h.blindAt(10, 10.1)
 		h.disconnects(scriptTime(10.8))
 		h.connects(scriptTime(10.9))
 		h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(10.9)), leaseOf(leaseB, 2), scriptTime(11))
@@ -718,8 +777,8 @@ func TestLeaseNoClaimGoesWhileAYoungOneCanStillWin(t *testing.T) {
 
 func TestLeaseTheLooksGoOnWhileAForceWaits(t *testing.T) {
 	playLeaseScripts(t, []leaseScript{
-		{"S95 a claim by force has to wait for half an hour, and the read behind it is lost", "none", 90, "claim@0-0.5 lost, claim@4.9-9 waits 1800 answers 13.4, read@9-12.9 lost", "0 host claim, 1 host force, 400 B takes", 1000, "lost B@451", "B", "none", ""},
-		{"the same, and that read says nobody: the soft claim wins", "none", 90, "claim@0-0.5 lost, claim@4.9-9 waits 1800 answers 13.4", "0 host claim, 1 host force, 400 B takes", 1000, "held@12, lost B@451", "B", "none", ""},
+		{"S95 a claim by force has to wait for half an hour, and the read behind it is lost", "none", 90, "claim@0-0.5 lost, claim@4.9-12 waits 1800 answers 13.4, read@9-12.9 lost", "0 host claim, 1 host force, 400 B takes", 1000, "lost B@451", "B", "", ""},
+		{"only the first try has to wait, and the next one wins", "none", 90, "claim@0-0.5 lost, claim@4.9-9 waits 1800 answers 13.4", "0 host claim, 1 host force, 400 B takes", 1000, "held@12, lost B@451", "B", "", ""},
 	})
 }
 
@@ -829,12 +888,13 @@ func TestLeaseAForceThatNamesAnEpochOutlivesALookThatNamesANewerHolder(t *testin
 func TestLeaseAYoungClaimByForceIsNotFollowedWhileItCanWin(t *testing.T) {
 	h := newLeaseHand(t)
 	h.claim(true, scriptTime(0))
-	h.answered(h.goesAt(0, "read"), leaseAnswer{result: "no_lease"}, scriptTime(0.25))
-	h.goesAt(0.25, "claim")
+	h.blindAt(0, 0.25)
 	h.changesRights(scriptTime(0.5))
 	h.connects(scriptTime(0.5))
-	h.answered(h.goesAt(0.5, "read"), leaseAnswer{result: "no_lease"}, scriptTime(0.75))
-	if due := h.dueAt(0.75); due.call.verb != "" || due.at.Before(scriptTime(5.25)) {
+	for _, at := range []float64{0.5, 0.75} {
+		h.answered(h.goesAt(at, "read"), leaseNone, scriptTime(at+0.25))
+	}
+	if due := h.dueAt(1); due.call.verb != "" || due.at.Before(scriptTime(5.25)) {
 		t.Errorf("the claim by force is half a second old, and %+v is due", due)
 	}
 }

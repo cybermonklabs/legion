@@ -106,8 +106,6 @@ func TestCIWaitIsEmptyOnEveryRead(t *testing.T) {
 	root := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(3)).
 		observeString(legion.FieldPhase, hour(0), "implementing").
 		observeString(legion.FieldPhase, hour(3), "done")
-	merged := hour(3)
-	root.MergedAt = &merged
 	bar := barOf(t, windowOf(fixture(hour(-24), hour(24), root), ScopeAll), "implementer")
 	if bar.Segments.CIWait != 0 {
 		t.Fatalf("CI wait = %g hours, want 0: the spec's phase time does not measure segment 3, so no read books a CI-wait hour: %+v", bar.Segments.CIWait, bar.Segments)

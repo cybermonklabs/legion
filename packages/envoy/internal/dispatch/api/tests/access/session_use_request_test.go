@@ -53,6 +53,9 @@ func holdSessionUse(t *testing.T, database *store.Store, session string) (releas
 	if _, err := store.RecordSessionUse(t.Context(), hold, store.SessionUse{Session: session}); err != nil {
 		t.Fatalf("hold the first use of %s: %v", session, err)
 	}
+	if _, err := hold.Exec(t.Context(), `set local transaction_timeout = 0`); err != nil {
+		t.Fatalf("let the hold of %s last until its release: %v", session, err)
+	}
 	return release
 }
 
@@ -468,7 +471,7 @@ func TestNoProofIsAcceptedWhileAnotherPersonsOlderTieStands(t *testing.T) {
 	testserver.SeedSessionProjects(t, rig.Database, apitest.BrokerTestProject)
 	issue := testserver.CreateProjectIssue(t, rig.Handler, apitest.BrokerTestProject, "An issue that a handed-over session writes on", "")
 	path := "/api/v1/issues/" + issue + "/comments"
-	if err := access.TieSession(t.Context(), rig.Database.Pool, apitest.BrokerTestSession, apitest.SessionPersonOther); err != nil {
+	if _, err := access.TieSession(t.Context(), rig.Database.Pool, apitest.BrokerTestSession, apitest.SessionPersonOther, access.ProofHeld); err != nil {
 		t.Fatalf("tie the session to its former person: %v", err)
 	}
 	former := apitest.MintPersonalToken(t, rig.Handler, apitest.SessionPersonOther, "the former person's token", nil).Token

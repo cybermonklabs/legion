@@ -17,7 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
-	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 
@@ -176,7 +176,7 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 			}
 			var handedOn <-chan time.Time
 			if readsRoom != nil {
-				handedOn = apiMoveDocuments.RoomReadsFrom(check)
+				handedOn = documents.RoomReadsFrom(check)
 			}
 			var readAt time.Time
 			var reads clock.Timer

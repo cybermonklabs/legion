@@ -4,13 +4,9 @@ package routes_test
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"log/slog"
@@ -332,6 +328,14 @@ func callerReadsListener(t *testing.T) string {
 		"notifications.dispatch.issue." + apitest.DriveProject + "-1.>", "notifications.dispatch.document." + apitest.DriveProject + ".>"}})
 }
 
+func newCallerWorld(t *testing.T, server callerServer, mount callerMount, service *apitest.ServiceTokenIssuer, iap *callerIAP) *callerWorld {
+	t.Helper()
+	if mount.method == http.MethodGet {
+		return newCallerReads(t, server, service, iap, callerQuiet)
+	}
+	return newCallerWrites(t, server, service, iap, callerQuiet)
+}
+
 func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP, logs *slog.Logger) *callerWorld {
 	t.Helper()
 	raw := storetest.Open(t)
@@ -347,7 +351,7 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 		ServiceIssuer: service.URL(),
 		IAPKeys:       iap.keysURL,
 	}
-	appKey := callerAppKey(t)
+	appKey := apitest.FixtureAppPEM(t)
 	options := callerReadsOptions(t, server, fakes, raw, appKey)
 	options.Logger, options.DocumentLogger = logs, logs
 	options.Metrics = metrics.New()
@@ -395,8 +399,8 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	world.placeSession(t, callerSentSession, apitest.DriveProject)
 	world.equip(t, service, iap)
 	apitest.SeedSession(t, raw, apitest.PlannerSessionID, apitest.DriveProject)
-	apitest.SeedExec(t, raw, "tie the agent of the history read to alice",
-		`insert into session_owners (session_id, login) values ($1, 'alice')`, apitest.PlannerSessionID)
+	apitest.SeedExec(t, raw, "tie the sessions that the reads name to alice, as the last person whose credential proved them",
+		`insert into session_owners (session_id, login) values ($1, 'alice'), ($2, 'alice')`, apitest.PlannerSessionID, apitest.DriveSession)
 	return world
 }
 
@@ -443,7 +447,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 		IAPKeys:       iap.keysURL,
 		Model:         stand.URL,
 	}
-	appKey := callerAppKey(t)
+	appKey := apitest.FixtureAppPEM(t)
 	options := callerWritesOptions(t, server, fakes, database, appKey)
 	options.Logger, options.DocumentLogger = logs, logs
 	options.Metrics = metrics.New()
@@ -589,15 +593,6 @@ func callerWritesGitHub(t *testing.T, tour *apitest.TourGitHub) string {
 	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }
 
-func callerAppKey(t *testing.T) string {
-	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate the GitHub App's key: %v", err)
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-}
-
 func (w *callerWorld) equip(t *testing.T, service *apitest.ServiceTokenIssuer, iap *callerIAP) {
 	t.Helper()
 	w.said, w.personalTokens = map[string]bool{}, map[string]string{}
@@ -676,7 +671,7 @@ func (w *callerWorld) placeSession(t *testing.T, session, project string) {
 			delete from session_projects where session_id = $1 and project_key <> $2
 		)
 		insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, session, project)
-	if err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson); err != nil {
+	if _, err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson, access.ProofHeld); err != nil {
 		t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
 	}
 }

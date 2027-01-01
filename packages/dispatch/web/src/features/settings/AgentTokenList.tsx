@@ -154,7 +154,7 @@ function CardFacts({
 }
 
 export interface TokenActions {
-  readonly edit: (token: AgentToken) => void;
+  readonly edit: (token: AgentToken, opener: HTMLElement) => void;
   readonly revoke: (token: AgentToken) => void;
   readonly revoking: boolean;
 }
@@ -170,7 +170,8 @@ function TokenButtons({
     <>
       <Button
         aria-label={`Edit ${token.name}`}
-        onClick={actions === null ? undefined : () => actions.edit(token)}
+        data-edit-token={actions === null ? undefined : token.id}
+        onClick={actions === null ? undefined : (event) => actions.edit(token, event.currentTarget)}
         variant="link"
       >
         Edit
@@ -276,7 +277,7 @@ function TokenCard({
     <li className={`border-b px-3 py-3 last:border-0 touch-floor:pt-0 ${borderDefault}`}>
       <div className="flex items-center gap-4">
         <TextButton
-          onClick={() => actions.edit(token)}
+          onClick={(event) => actions.edit(token, event.currentTarget)}
           title={`${token.name} · ${tokenPrefix(token)}`}
           tone={live ? "default" : "muted"}
         >
