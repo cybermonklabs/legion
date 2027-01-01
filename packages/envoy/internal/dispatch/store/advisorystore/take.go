@@ -49,11 +49,11 @@ type Querier interface {
 // that needs the text, such as a tracked batch or a test's wait in pg_stat_activity, reads the
 // statement the take sends from the take (SQL), and an embed reads the row's statement (Fragment).
 type Take struct {
+	takeSpelling
 	row           *Row
 	statement     Statement
 	args          []any
 	key           string
-	spelled       string
 	keys          []string
 	modes         []Mode
 	owners        bool
@@ -197,11 +197,11 @@ func LockSessionOwners(logins []string) Take {
 }
 
 func LockSessionOwnerShared(login string) Take {
-	return take(&SessionOwner, Shared, Transaction, login, login)
+	return TakeOf(&SessionOwner, Shared, Transaction, login)
 }
 
 func LockSessionTie(session string) Take {
-	return take(&SessionTie, Exclusive, Transaction, session, session)
+	return TakeOf(&SessionTie, Exclusive, Transaction, session)
 }
 
 func LockAccessGroupName(name string) Take {
@@ -219,7 +219,7 @@ func LockDependencyTree(root string, mode Mode) Take {
 }
 
 func LockIssueRank(project string) Take {
-	return take(&IssueRank, Exclusive, Transaction, project, project)
+	return TakeOf(&IssueRank, Exclusive, Transaction, project)
 }
 
 // TryIssueRanks tries the issue rank key of each of projects once, in ascending key order, and
@@ -256,7 +256,7 @@ func LockDeployProgram(repo, program string, mode Mode) Take {
 // write, before its program's lock (LockDeployProgram), and exclusive for a close whose check of
 // the live deploy names no program.
 func LockDeployProgramSet(repo string, mode Mode) Take {
-	return take(&DeployProgramSet, mode, Transaction, repo, repo)
+	return TakeOf(&DeployProgramSet, mode, Transaction, repo)
 }
 
 func LockDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Exclusive, Transaction, "") }
@@ -286,7 +286,7 @@ func TryProjectCopies(project string) Take {
 }
 
 func LockDocumentRoom(room string, mode Mode, scope Scope) Take {
-	return take(&DocumentRoom, mode, scope, room, room)
+	return TakeOf(&DocumentRoom, mode, scope, room)
 }
 
 func LockDutyLease(lease string) Take {
@@ -325,24 +325,11 @@ func distinctKeys(keys []string) []string {
 	return slices.Compact(keys)
 }
 
-// LockPullRequestLinkReads takes the link-read locks of numbers of repo in one statement, each key
-// once and in the order of the keys, as the park of owed link reads does before it locks any of
-// their rows.
-func LockPullRequestLinkReads(repo string, numbers []int64) Take {
-	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[1], args: []any{repo, numbers}}
-	t.keys = make([]string, 0, len(numbers))
-	for _, number := range numbers {
-		t.keys = append(t.keys, linkReadIdentity(repo, number))
-	}
-	t.keys = distinctKeys(t.keys)
-	return t
-}
-
 // LockPullRequestLinkReadPairs takes the link-read locks of the pull requests numbers[i] of
 // repos[i] in one statement, each key once and in the order of the keys, as a plan that binds its
 // tasks to pull requests does before it reads them.
 func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
-	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[2], args: []any{repos, numbers}}
+	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[1], args: []any{repos, numbers}}
 	t.keys = make([]string, 0, len(numbers))
 	for i, number := range numbers {
 		t.keys = append(t.keys, linkReadIdentity(repos[i], int64(number)))
@@ -358,17 +345,17 @@ func LockMergeWindowPostBudget(installation string) Take {
 
 // LockGoingAgent takes the lock of instance's working command-bar runs.
 func LockGoingAgent(instance string) Take {
-	return take(&GoingAgent, Exclusive, Transaction, instance, instance)
+	return TakeOf(&GoingAgent, Exclusive, Transaction, instance)
 }
 
 // LockGoingRuns takes the lock of login's command-bar runs.
 func LockGoingRuns(login string) Take {
-	return take(&GoingRuns, Exclusive, Transaction, login, login)
+	return TakeOf(&GoingRuns, Exclusive, Transaction, login)
 }
 
 // TryGoingRuns tries the lock of login's command-bar runs.
 func TryGoingRuns(login string) Take {
-	return take(&GoingRuns, Tried, Transaction, login, login)
+	return TakeOf(&GoingRuns, Tried, Transaction, login)
 }
 
 // TryEventIDsRaise tries the lock of the event id raise until the transaction it is sent in ends.
@@ -376,7 +363,7 @@ func TryEventIDsRaise() Take { return take(&EventIDsRaise, Tried, Transaction, "
 
 // LockMergeBotStagingStart takes the lock of the start of repo's merge bot staging.
 func LockMergeBotStagingStart(repo string) Take {
-	return take(&MergeBotStagingStart, Exclusive, Transaction, repo, repo)
+	return TakeOf(&MergeBotStagingStart, Exclusive, Transaction, repo)
 }
 
 // LockCILaneControls takes the lock of the CI lane's controls.
@@ -387,7 +374,7 @@ func LockCILaneControls() Take {
 // LockCILoss takes the lock of one receipt debt, receipt being its copy stream, its stream epoch
 // and the receipted object's key, joined by colons.
 func LockCILoss(receipt string) Take {
-	return take(&CILoss, Exclusive, Transaction, receipt, receipt)
+	return TakeOf(&CILoss, Exclusive, Transaction, receipt)
 }
 
 // LockCILosses takes the locks of receipts in one statement, each key once and in the order of the
@@ -406,7 +393,7 @@ func TryCILosses(receipts []string) Take {
 
 // LockMergeWindowBase takes the lock of repo's merge-window base.
 func LockMergeWindowBase(repo string) Take {
-	return take(&MergeWindowBase, Exclusive, Transaction, repo, repo)
+	return TakeOf(&MergeWindowBase, Exclusive, Transaction, repo)
 }
 
 // LockMergeWindowReadinessCheck takes the lock of the recorded GitHub readiness check runs of

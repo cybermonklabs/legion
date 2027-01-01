@@ -62,7 +62,7 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 		passedOver(t, pool, logged.String(),
 			fmt.Sprintf(`msg="%s" issue=LEGION-209 generation=0 version=1 document=%s giver=%s runs="default steps"`, notTaken, planArtifact, earlier),
 			"The first step of LEGION-209 took no plan of an earlier owner: version 1 of document "+planArtifact+", given by "+string(earlier)+
-				". It runs the default steps. To run a plan it did not take, give it again with register_plan as your own.")
+				". It runs the default steps. To run a plan it did not take, register it again as your own.")
 		if got := planRowsOf(t, pool, "LEGION-209"); got != [3]int{1, 1, 5} {
 			t.Fatalf("the plan rows of LEGION-209 after its first step = %v, want none of the old plan: the default steps alone, one version, one task, five steps", got)
 		}
@@ -84,7 +84,7 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 		passedOver(t, pool, logged.String(),
 			fmt.Sprintf(`msg="%s" issue=LEGION-209 generation=1 version=1 document=%s giver=%s runs="default steps"`, notTaken, planArtifact, earlier),
 			"The first step of LEGION-209 took no plan of an earlier owner: version 1 of document "+planArtifact+", given by "+string(earlier)+
-				". It runs the default steps. To run a plan it did not take, give it again with register_plan as your own.")
+				". It runs the default steps. To run a plan it did not take, register it again as your own.")
 		if got := planRowsOf(t, pool, "LEGION-209"); got != [3]int{1, 1, 5} {
 			t.Fatalf("the plan rows of LEGION-209 after its first step = %v, want none of the old plan: the default steps alone, one version, one task, five steps", got)
 		}
@@ -105,7 +105,7 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 		passedOver(t, pool, logged.String(),
 			fmt.Sprintf(`msg="%s" issue=LEGION-209 generation=0 version=1 document=%s giver=%s runs="%s"`, notTaken, planArtifact, earlier, runs),
 			"The first step of LEGION-209 took no plan of an earlier owner: version 1 of document "+planArtifact+", given by "+string(earlier)+
-				". It runs "+runs+". To run a plan it did not take, give it again with register_plan as your own.")
+				". It runs "+runs+". To run a plan it did not take, register it again as your own.")
 		if got := planRowsOf(t, pool, "LEGION-209"); got != [3]int{1, 1, 2} {
 			t.Fatalf("the plan rows of LEGION-209 after its first step = %v, want the new owner's alone: one version, one task, two steps", got)
 		}
@@ -164,7 +164,7 @@ func TestAnEarlierOwnersPlanCarriedToSeveralGenerationsIsNamedOnce(t *testing.T)
 	firstStep(t, pool, engine, "LEGION-209")
 
 	want := []record.Notice{{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: "The first step of LEGION-209 took no plan of an earlier owner: version 1 of document " +
-		planArtifact + ", given by " + string(earlier) + ". It runs the default steps. To run a plan it did not take, give it again with register_plan as your own."}}
+		planArtifact + ", given by " + string(earlier) + ". It runs the default steps. To run a plan it did not take, register it again as your own."}}
 	if got := noticesOf(t, pool, "LEGION-209", "plan-not-taken"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the plan-not-taken notices = %+v, want %+v, the version named once", got, want)
 	}
@@ -202,7 +202,7 @@ func TestAVersionWhoseCopiesNameDifferentGiversIsNamedOnceWithEveryGiver(t *test
 
 	want := []record.Notice{{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: "The first step of LEGION-209 took no plan of an earlier owner: version 1 of document " +
 		planArtifact + ", given by " + string(root) + " and " + string(sub) +
-		". It runs the default steps. To run a plan it did not take, give it again with register_plan as your own."}}
+		". It runs the default steps. To run a plan it did not take, register it again as your own."}}
 	if got := noticesOf(t, pool, "LEGION-209", "plan-not-taken"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the plan-not-taken notices = %+v, want %+v, the version named once with the givers of both copies", got, want)
 	}
@@ -231,7 +231,7 @@ func TestTwoVersionsOfAnEarlierOwnerAreBothNamed(t *testing.T) {
 
 	want := []record.Notice{{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: "The first step of LEGION-209 took no plan of an earlier owner: version 1 of document " +
 		planArtifact + ", given by " + string(earlier) + "; version 2 of document " + planArtifact + ", given by " + string(earlier) +
-		". It runs the default steps. To run a plan it did not take, give it again with register_plan as your own."}}
+		". It runs the default steps. To run a plan it did not take, register it again as your own."}}
 	if got := noticesOf(t, pool, "LEGION-209", "plan-not-taken"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the plan-not-taken notices = %+v, want %+v, both versions named in the order given", got, want)
 	}

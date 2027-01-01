@@ -81,6 +81,9 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 	if !recorded.Behind(listed.Seq) {
 		return nil, todoProof{}, nil
 	}
+	if change := w.listedRootTodoReceipt(ctx, *recorded, listed); change != nil {
+		return change, todoProof{move: change.Seq}, nil
+	}
 	var events []json.RawMessage
 	read := false
 	if recorded.StoppedBy != "" {
@@ -152,6 +155,28 @@ func (w *workflowRuntime) listedTodoAfterParentStop(ctx context.Context, recorde
 		return todoProof{}, err
 	}
 	return w.authorizedTodoMove(recorded, events, listed.Seq)
+}
+
+func (w *workflowRuntime) listedRootTodoReceipt(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) *intake.StatusChange {
+	if w.taskIssues == nil || w.taskIssues.client == nil || recorded.Status != record.DoneStatus || recorded.ClosedOnChecksAt != nil ||
+		listed.Parent != "" || !listingReadmits(recorded, listed) || !claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		return nil
+	}
+	snapshot, err := w.taskIssues.workflowSnapshot(ctx, listed.Key)
+	if err != nil || snapshot.Issue != listed.Key || snapshot.Project != recorded.Project ||
+		snapshot.Revision != listed.Seq || snapshot.Status != "todo" || !snapshot.Open || !snapshot.Labeled {
+		return nil
+	}
+	snapshot = workflowReadmissionForIssue(snapshot, &recorded)
+	receipt := rootTodoAfterListedClose(snapshot, recorded)
+	if receipt == nil {
+		return nil
+	}
+	todo, err := readRootTodoReceipt(ctx, w.dispatch.IssueEvent, listed.Key, *receipt)
+	if err != nil {
+		return nil
+	}
+	return &intake.StatusChange{Seq: todo.Issue.Seq, Changed: true, Actor: dispatch.Actor{Kind: "user", ID: todo.Issue.DispatchUser()}}
 }
 
 func (w *workflowRuntime) authorizedTodoMove(recorded record.Issue, events []json.RawMessage, upTo int64) (todoProof, error) {
