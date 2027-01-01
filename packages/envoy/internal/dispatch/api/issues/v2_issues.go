@@ -334,11 +334,6 @@ type IssueDecisionsV2 struct {
 	IndexOwed                        *displaymodel.IndexOwed `json:"index_owed,omitempty"`
 }
 
-type keepDecisionStateInput struct {
-	State      string `json:"state"`
-	TextSHA256 string `json:"text_sha256" required:"true"`
-}
-
 type issueReferencesV2Query struct {
 	core.PageQuery `dispatch:"private"`
 	Relation       []string `query:"relation,comma" enum:"members,links,linked_from,mentions_out,mentions_in"`
@@ -648,40 +643,9 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	body := core.V2Body[keepDecisionStateInput](r)
-	if body.TextSHA256 == "" {
-		core.WriteError(w, r, apicode.InvalidKeep, "text_sha256 is the text_sha256 the decision was read at")
-		return
-	}
-	document, decision, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if refusal := core.ArtifactDeletedError(document); refusal != nil {
-		s.WriteHandlerError(w, r, refusal)
-		return
-	}
-	if decision.TextSHA256 != body.TextSHA256 {
-		core.WriteError(w, r, apicode.DecisionChanged,
-			"the decision changed since it was read; read it again and keep what it says now")
-		return
-	}
-	if kept := decision.Kept; kept != nil {
-		present := body
-		present.TextSHA256 = kept.TextSHA256
-		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
-		if apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor)) {
-			core.WriteJSON(w, http.StatusOK, *kept)
-			return
-		}
-	}
-	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, keep)
+	issuekit.Of(s.Server).KeepDecisionV2(w, r, actor, func() (model.Artifact, displaymodel.Decision, error) {
+		return s.issueDecisionOf(r.Context(), actor, key, blockID)
+	})
 }
 
 func issueReferencesV2ETag(relations string, answer core.Page[referenceRowV2]) (string, error) {
