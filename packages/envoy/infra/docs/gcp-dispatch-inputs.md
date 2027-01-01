@@ -828,11 +828,13 @@ With two or more pods, one is active and the others are Ready standbys when:
 
 - The listener's NATS user may read and write its machine's keys in the bucket `envoy_listener`:
   the lease, the hand-back and standby marks, the delivery ledger and the renewal records (`natsgrant.ListenerState`).
-  It may also read and write every session's record in the bucket `envoy_last_seen` (`natsgrant.LastSeen`), which no listener in this repository opens yet (`bus.LastSeenBucket`).
+  It may also read and write every session's record in the bucket `envoy_last_seen` (`natsgrant.LastSeen`).
   The hub's renderer gives these grants to a static user, and the NATS auth service gives them to a pod behind it under a `dispatch` entry (`natsgrant.Dispatch`), since both read `natsgrant`;
   the envoy image does not (`packages/envoy/infra/docs/nats-hub.md`, "Updating a hub").
-  Under a `dispatch-listener` entry the auth service's grant (`natsgrant.DispatchListener`) holds the keys in `envoy_listener` and leaves out `envoy_last_seen`.
-  The listener of #17818 opens `envoy_last_seen`: under that entry it logs `last-seen bucket refused by the NATS grant; keeping last-seen in process and retrying`, and each pod keeps its sessions' last-seen times in its own memory.
+  Under a `dispatch-listener` entry the auth service's grant (`natsgrant.DispatchListener`) holds the same calls of both buckets but the create of `envoy_last_seen`.
+  No session registers at this listener.
+  A role claim sent to it refreshes the claimant's entry and its last-seen record.
+  Deploy an auth service that gives the calls of `envoy_last_seen` before the listener: under an older one the listener logs `last-seen bucket refused by the NATS grant; keeping last-seen in process and retrying`, and each pod keeps its sessions' last-seen times in its own memory.
   A pod that starts before its user holds the grant logs `listener lease unavailable` once and delivers without a lease until it restarts.
 
 `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period (`newDispatchDrain`, `packages/envoy/infra/gcp/dispatch.go`).
@@ -972,7 +974,7 @@ Its bounded startup check still refuses a confirmed missing notification stream 
 The hub must hold every store that these programs need before you turn the input on.
 Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the auth service runs in that mode.
 The auth service then removes stream create, update, delete and restore permissions from every client's grant but the operator's and the topology Job's.
-The topology Job (`envoy-infra topology apply`) keeps the create and update of each stream in its table and the update of `ENVOY_NOTIFICATIONS`, by name, and holds no delete or restore.
+The topology Job (`envoy-infra topology apply`) keeps the create and update of each stream in its table and the update of `ENVOY_NOTIFICATIONS`, by name, and holds no restore and no delete of a stream but `ENVOY_CI_REVISIONS`, [a leftover](nats-hub.md#the-auth-service).
 The two audit drills, `audit-drill` and `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist.
 [The auth service](nats-hub.md#the-auth-service) says how to make a store that the Job does not make.
 Unset or `false` renders no `ENVOY_STREAMS_OPERATOR_MADE` variable.

@@ -34,8 +34,9 @@ const (
 // One process of all loads them, under a lease.
 // duty_passes records the pass by the time of the server's start, so a process that starts later does not repeat it.
 // A pass in which a read failed is not recorded, and the process tries again a minute later, searchPagesWarmTries times for one start.
-func RunSearchPagesWarm(ctx context.Context, database *store.Store) {
-	c, warmer := clock.Real(), searchPagesWarmer{logger: slog.Default()}
+// It loads room bytes at most, and effective_cache_size where room is 0.
+func RunSearchPagesWarm(ctx context.Context, database *store.Store, room int64) {
+	c, warmer := clock.Real(), searchPagesWarmer{logger: slog.Default(), room: room}
 	for ctx.Err() == nil {
 		warmer.turn(ctx, c, database)
 		if c.Sleep(ctx, duty.Jittered(searchPagesWarmEvery)) != nil {
@@ -46,6 +47,7 @@ func RunSearchPagesWarm(ctx context.Context, database *store.Store) {
 
 type searchPagesWarmer struct {
 	logger  *slog.Logger
+	room    int64
 	started time.Time
 	done    bool
 	failed  int
@@ -92,7 +94,7 @@ func (w *searchPagesWarmer) pass(ctx context.Context, c clock.Clock, database *s
 	defer leaveUnserved()
 	lease := &duty.HeldLease{Leases: database.Pool}
 	done = duty.ExclusiveOn(passing, c, w.logger, lease, searchPagesWarmLease, started, searchPagesWarmPeriod, func(ctx context.Context) {
-		if blocks, err = loadSearchPages(ctx, c, w.logger, lease.Conn); err != nil {
+		if blocks, err = loadSearchPages(ctx, c, w.logger, lease.Conn, w.room); err != nil {
 			w.warn(ctx, err)
 			leaveUnserved()
 		}
@@ -104,9 +106,9 @@ func searchPagesWarmLimit(blocks int64) time.Duration {
 	return max(searchPagesWarmBound, time.Duration(blocks*8192/searchPagesWarmRate)*time.Second)
 }
 
-func loadSearchPages(ctx context.Context, c clock.Clock, logger *slog.Logger, q store.Queryer) (blocks int64, err error) {
+func loadSearchPages(ctx context.Context, c clock.Clock, logger *slog.Logger, q store.Queryer, room int64) (blocks int64, err error) {
 	began := c.Now()
-	relations, err := store.ReadSearchPages(ctx, q)
+	relations, err := store.ReadSearchPages(ctx, q, room)
 	if err != nil {
 		return 0, err
 	}
