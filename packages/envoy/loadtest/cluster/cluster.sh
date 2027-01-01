@@ -946,7 +946,8 @@
 #       --regional, --storage-type PD_SSD|HYPERDISK_BALANCED, --storage-gb N, --iops N, --throughput
 #       MBPS, --data-cache, --no-data-cache and --flag NAME=VALUE (again for each flag). Every NAME
 #       and SOURCE starts with P (lower-case letters, digits and '-', at most 78 characters),
-#       DELETE_AFTER is a UTC time YYYY-MM-DDTHH:MM:SSZ after now and at most 36 hours ahead (the
+#       DELETE_AFTER is a UTC time YYYY-MM-DDTHH:MM:SSZ after now and at most 36 hours ahead, or 85
+#       for a create whose PART starts with prepared-, which clone refuses (the
 #       deployment's sweeper deletes the instance and its Secret then; it is never moved), and each
 #       value is checked before the Job: the verb and its arguments are the container's args list,
 #       never read by a shell. The Job mounts the whole ConfigMap, whose file source-instance the tool
@@ -2424,6 +2425,8 @@ SCRATCH_SQL_MARGIN_SECONDS=$POD_WAIT_SECONDS
 SCRATCH_SQL_POLL_SECONDS=10
 SCRATCH_CLONE_TRIES=3 SCRATCH_CLONE_PAUSE_SECONDS=300
 SCRATCH_DELETE_AFTER_MAX_HOURS=36
+# The tool's limit for a prepared copy, which it knows by the part that its name starts with.
+SCRATCH_PREPARED_PART=prepared- SCRATCH_PREPARED_MAX_HOURS=85
 SCRATCH_PART_MAX=39
 SCRATCH_CHECK_ADDRESS=192.0.2.1
 SCRATCH_SQL_IMAGE="" SCRATCH_TOOL_CONFIGMAP="" SCRATCH_TOOL_KEY="" SCRATCH_PREFIX="" SCRATCH_SQL_RECORD="" SCRATCH_SQL_NAME="" SCRATCH_SQL_RETRY="" SCRATCH_SQL_DIR=""
@@ -5061,10 +5064,15 @@ scratch_shape_check() {
   done
 }
 
+scratch_max_hours() {
+  if [[ $1 == "$SCRATCH_PREPARED_PART"* ]]; then echo "$SCRATCH_PREPARED_MAX_HOURS"; else echo "$SCRATCH_DELETE_AFTER_MAX_HOURS"; fi
+}
+
+# scratch_delete_after TIME PART
 scratch_delete_after() {
   local t
   [[ $1 =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && t=$(date -u -d "$1" +%s 2>/dev/null) &&
-    [ "$(date -u -d "@$t" +%Y-%m-%dT%H:%M:%SZ)" = "$1" ] && ((t > $(now) && t <= $(now) + SCRATCH_DELETE_AFTER_MAX_HOURS * 3600))
+    [ "$(date -u -d "@$t" +%Y-%m-%dT%H:%M:%SZ)" = "$1" ] && ((t > $(now) && t <= $(now) + $(scratch_max_hours "$2") * 3600))
 }
 
 scratch_part() {
@@ -5096,8 +5104,10 @@ scratch_sql_check() {
     create | clone)
       n=$2
       [ "$verb" = create ] || n=$3
-      scratch_delete_after "$n" ||
-        die "$cmd: DELETE_AFTER '$n' is not a UTC time YYYY-MM-DDTHH:MM:SSZ after now and at most $SCRATCH_DELETE_AFTER_MAX_HOURS hours ahead: the time the deployment's sweeper deletes the instance"
+      [ "$verb" = create ] || [[ $part != "$SCRATCH_PREPARED_PART"* ]] ||
+        die "$cmd: PART '$part' starts with $SCRATCH_PREPARED_PART, the name of a prepared copy, which only create gives"
+      scratch_delete_after "$n" "$part" ||
+        die "$cmd: DELETE_AFTER '$n' is not a UTC time YYYY-MM-DDTHH:MM:SSZ after now and at most $(scratch_max_hours "$part") hours ahead: the time the deployment's sweeper deletes the instance"
       ;;
   esac
   case $verb in
@@ -5608,6 +5618,19 @@ copy_multiple_flags() {
   printf '%s\n' "$flags"
 }
 
+# What a prepare does after its multiply until its copy is ready: at most this long, assumed.
+COPY_STEPS_AFTER_SECONDS=21600
+copy_step_bound() {
+  local left
+  [ "$CMD" = prepare ] || {
+    echo 86400
+    return 0
+  }
+  left=$(date -u -d "${OPT[delete-after]}" +%s) || die "prepare: reading --delete-after '${OPT[delete-after]}' failed"
+  left=$((left - $(now)))
+  echo $((left > COPY_STEPS_AFTER_SECONDS ? left - COPY_STEPS_AFTER_SECONDS : left))
+}
+
 copy_step() {
   # shellcheck disable=SC2016
   COPY_STEPS=$(jq -c --arg n "$1" --arg a "$2" --arg b "$(utc_ms)" '. + [{step: $n, started_at: $a, ended_at: $b}]' <<<"$COPY_STEPS") ||
@@ -5615,7 +5638,7 @@ copy_step() {
 }
 
 copy_run() {
-  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 script tail write_targets="" source_flags="" started delete_words
+  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 bound script tail write_targets="" source_flags="" started delete_words
   COPY_MULTIPLE=$1 COPY_BASELINES=$2
   [ -z "${7:-}" ] || write_targets=" -write-targets-from $7 -write-targets-to $8"
   [ -z "$snapshot" ] || source_flags+=" -recovery-point $snapshot"
@@ -5662,13 +5685,15 @@ copy_run() {
   tail="$(copy_multiple_flags) -private-projects $private -out $COPY_DIR -copy-id $RUN$source_flags$write_targets ${PUBLIC_PROJECTS_FLAG% }"
   [ -z "${COPY_TITLE_CHECK_ACCEPT:-}" ] || tail="${tail% } -title-check-accept $COPY_TITLE_CHECK_ACCEPT"
   started=$(utc_ms)
-  copy_detached copy-multiply 86400 "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "${tail% }")" "$delete_words"
+  bound=$(copy_step_bound) || exit 1
+  copy_detached copy-multiply "$bound" "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "${tail% }")" "$delete_words"
   copy_step multiply "$started"
   if copy_image_migrated dispatch; then
     started=$(utc_ms)
     script=$(copy_script copy-fills dispatch "" "-copy-id $RUN -out $COPY_DIR")
     script=${script/\/work\/loadgen copy /\/work\/loadgen copy-fills }
-    copy_detached copy-fills 86400 "the explicit search_items copy fill (loadgen copy-fills)" "$script"
+    bound=$(copy_step_bound) || exit 1
+    copy_detached copy-fills "$bound" "the explicit search_items copy fill (loadgen copy-fills)" "$script"
     copy_fill_counts_check
     copy_step search-items-rebuild "$started"
   fi

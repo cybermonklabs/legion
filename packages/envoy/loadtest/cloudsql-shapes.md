@@ -156,7 +156,7 @@ recall.json's `outcome` comes from the check's one `V|` line: pass, miss, invali
 Before a counted check, the Job waits up to `--ready-max` (default 30m) for the copy's `search_items_fill` and its pass indexes, matched by their key columns, never by name: the check starts only once they are ready, and a copy not ready by then runs no check and is no_result with `not_ready` naming what is missing.
 On a dry run (`--dry-run`), a check that stops at its setup (`STOPPED|not_ready|<what>`, exit 4), on a head without those indexes or on a server that has not read a large meaning graph since PostgreSQL's last start (`graphs`), is `setup_stop`, neither a pass nor a failure of the dry run; on a counted copy the same end is no_result.
 `prepare --mark-sql FILE --guard-sql FILE --neighbour-prefix P` marks each restored copy before anything else connects: the guard, the mark, then the guard again; prepare.json records `mark`, `guard_before`, `guard_after` and `frozen_at`, the copy server's own `now()` taken after VACUUM and CHECKPOINT.
-The sweeper deletes each instance at its `--delete-after` time, at most 36 hours on.
+The sweeper deletes each instance at its `--delete-after` time, at most 36 hours on, or 85 for a prepared copy, whose `--instance-part` starts with `prepared-`.
 A copy's build starts at its restore, at most 24 hours after the dump's snapshot, and ends at its freeze, when `prepare` writes copy.json's `ready_at` once (`loadgen copy -mark-ready`; its ranking runs with `-defer-ready`); each run on that copy starts sending load at most 24 hours after it is ready (the run's window).
 `prepare` refuses to freeze a copy that holds a private project, naming it, or a limited member (`loadgen copy -check-visibility public`), and has no flag that lets one through.
 `shape` holds its clone to the same before it starts a server and before each of its replays; with `--probe` it makes the clone's `PROBEA` and `PROBEB` private first, and each replay needs them private.
@@ -279,7 +279,13 @@ If that wait fails, it requests deletion of the cleanup Job and creates no run J
 After a crash between those creates, it applies the same wait to the matching cleanup Job it finds.
 It fails, naming them, where parts named as the run's carry no run label, and ends early once the run has ended and cleared itself.
 It never deletes recall evidence, the campaign's records or a part of another run.
-A copy's and a run's instance is deleted `-copy-life` and `-run-life` after its create, 35 hours where they are not given, so each at its price is the most that a copy or a run costs.
+The sweeper deletes a copy's and a run's instance `-copy-life` and `-run-life` after its create, 72 and 35 hours where they are not given, so each at its price is the most that a copy or a run costs.
+`-copy-life` takes at most 84 hours, and a copy made from the prepared one, a clone, lives 35 at most.
+The campaign deletes a prepared copy itself, once every run of its dump has its verdict and no other can follow, and at the latest 26 hours after the copy was ready.
+A campaign that stops or waits for an input leaves the copy, and a `-resume` after those 26 hours deletes it.
+`-keep-copy d<dump>-c<copy>` names the one prepared copy that another issue clones, `d2-c1` for the second dump's: it stands until 38 hours after it was ready, or until one hour before its delete time where that comes first.
+A copy whose preparation and those 38 hours need more than 72 hours needs a longer `-copy-life` at the start, since its create fixes its life; a second name is refused.
+The campaign says which of the two times it is when the copy is ready, and waits for that time at its end.
 A run reads its own clone, and so does the recall check that it hosts, so a copy needs to live only until its last run has cloned it.
 Preparation gives its clone at multiple 1 a separate life with `-m1-life`, passed as `prepare --m1-life`.
 It defaults to 12h, accepts whole minutes or hours from 30m, and never ends after the prepared copy's `--delete-after`.

@@ -39,10 +39,17 @@ const (
 	campaignEstimateFile = "estimate.json"
 
 	campaignDeleteAfter = 35 * time.Hour
-	campaignCloneLife   = 12 * time.Hour
-	campaignFetchReads  = 10
-	campaignDelayFault  = "GET /api/v1/search=2s"
-	campaignRegion      = "us-west1"
+	// The scratch-instance tool lets an instance live 85 hours where its name's part starts with
+	// campaignPreparedPart, which only a create may give, and 36 hours otherwise.
+	campaignCopyDeleteAfter = 72 * time.Hour
+	campaignCopyLifeMax     = 84 * time.Hour
+	campaignPreparedPart    = "prepared-"
+	campaignCopyStands      = 26 * time.Hour
+	campaignKeptCopyStands  = 38 * time.Hour
+	campaignCloneLife       = 12 * time.Hour
+	campaignFetchReads      = 10
+	campaignDelayFault      = "GET /api/v1/search=2s"
+	campaignRegion          = "us-west1"
 
 	campaignExitStopped  = 3
 	campaignExitNextDump = 4
@@ -221,6 +228,7 @@ type campaignState struct {
 	StopResolutions []string                 `json:"stop_resolutions,omitempty"`
 	CaseNone        []string                 `json:"case_none,omitempty"`
 	CopyRulings     []string                 `json:"copy_rulings,omitempty"`
+	KeepCopy        string                   `json:"keep_copy,omitempty"`
 	RecallFixes     []string                 `json:"recall_fixes,omitempty"`
 	RecallVersions  []*campaignRecallVersion `json:"recall_versions,omitempty"`
 	SwapAgain       []string                 `json:"swap_again,omitempty"`
@@ -1304,6 +1312,9 @@ func (c *campaign) run(ctx context.Context) error {
 			}
 			c.say("dump %d (snapshot %s) runs no more: %s; take the campaign up on the next dump with -resume -dump-bucket, -dump-prefix and -dump-snapshot",
 				d.Index, stampUTC(d.Snapshot), d.Done)
+			if err := c.awaitKeptCopy(ctx); err != nil {
+				return err
+			}
 			if waits := c.deadCopies(d); waits != "" {
 				return fmt.Errorf("%w: %s", errCampaignWaits, waits)
 			}
@@ -1341,6 +1352,12 @@ func (c *campaign) run(ctx context.Context) error {
 		if err := c.reportDue(ctx); err != nil {
 			return err
 		}
+	}
+	if err := c.writeResults(); err != nil {
+		return err
+	}
+	if err := c.awaitKeptCopy(ctx); err != nil {
+		return err
 	}
 	if err := c.instancesAfter(ctx); err != nil {
 		return err
@@ -1407,6 +1424,9 @@ func (c *campaign) recallOnly(ctx context.Context, d *campaignDump) error {
 		}
 	}
 	if err := c.finishJobs(ctx); err != nil {
+		return err
+	}
+	if err := c.awaitKeptCopy(ctx); err != nil {
 		return err
 	}
 	if err := c.instancesAfter(ctx); err != nil {
@@ -1616,14 +1636,18 @@ func (c *campaign) estimate(ctx context.Context) error {
 		USD   float64 `json:"usd"`
 	}
 	var copies []copyCost
-	for _, cp := range c.copiesOf(nil) {
+	for i, cp := range c.copiesOf(nil) {
 		usd, err := c.priceSetting(ctx, "estimate-copy-"+cp.Key, cp.Tier, tableEditionEnterprise, cp.DiskType, cfg.CopyStorageGB, c.copyIOPS(cp), c.copyThroughput(cp), false)
 		if err != nil {
 			return err
 		}
-		hours := cfg.copyLife().Hours()
+		hours := cfg.deriveLife().Hours()
 		if cp.Role == campaignRolePrepare {
-			hours += cfg.m1Life().Hours()
+			stands := campaignCopyStands
+			if c.st.KeepCopy == fmt.Sprintf("d1-c%d", i+1) {
+				stands = campaignKeptCopyStands
+			}
+			hours = min(time.Duration(cfg.CopyTime)+stands, cfg.copyLife()).Hours() + cfg.m1Life().Hours()
 		}
 		copies = append(copies, copyCost{Copy: cp.Key, Tier: cp.Tier, Hours: hours, USD: hours * usd / campaignMonthHours})
 	}
@@ -1683,7 +1707,8 @@ func (c *campaign) estimate(ctx context.Context) error {
 		USD           float64    `json:"usd"`
 		Basis         string     `json:"basis"`
 	}{Plan: c.path("estimate-plan.json"), ShapesMonthly: monthly, Copies: copies,
-		Basis: fmt.Sprintf("the first runs of the table's shapes as campaign-plan times them, each at its shape's zonal list price from shape-price; each copy until the sweeper deletes it, %s after its create, and prepare's 1x clone for at most %s", cfg.copyLife(), cfg.m1Life())}
+		Basis: fmt.Sprintf("the first runs of the table's shapes as campaign-plan times them, each at its shape's zonal list price from shape-price; each copy that is prepared for the %s of -copy-time and the %s after which the campaign deletes it (%s for the one that -keep-copy names), at most %s after its create, each copy made from it until the sweeper deletes it, %s after its create, and prepare's 1x clone for at most %s",
+			time.Duration(cfg.CopyTime), campaignCopyStands, campaignKeptCopyStands, cfg.copyLife(), cfg.deriveLife(), cfg.m1Life())}
 	est.Runs.InstanceHours, est.Runs.USD = plan.InstanceHours, plan.InstanceUSD
 	if plan.InstanceUSD == nil {
 		return errors.New("campaign-plan priced no instance-hours, though -price named every run")
@@ -1894,6 +1919,9 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 		d.Copies = c.copiesOf(routes)
 		for i, cp := range d.Copies {
 			cp.Job = fmt.Sprintf("%s-d%d-c%d", c.st.ID, d.Index, i+1)
+			if err := c.refuseKeptClone(cp); err != nil {
+				return err
+			}
 		}
 		if err := c.save(); err != nil {
 			return err
@@ -2148,6 +2176,11 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 		}
 		cp.Instance = inst.Name
 		c.say("dump %d: the copy %s is ready on %s", d.Index, cp.Key, inst.Name)
+		if cp.Role == campaignRolePrepare {
+			if err := c.sayCopyEnds(d, cp); err != nil {
+				return err
+			}
+		}
 		if why := rec.breaks(); cp.Role == campaignRolePrepare && why != "" {
 			cp.SearchIndex = &campaignSearchIndexHold{Read: rec.text(), Breaks: why}
 			c.say("FOR INFRA-7302'S ARCHITECT AND INFRA-7170'S ARCHITECT: dump %d's copy %s on %s makes no clone: %s. Its read before the freeze: %s. Its runs wait for INFRA-7302's fix, -resume -search-index-fix %s@%s=REFERENCE, and a run that wait makes late counts toward no stop and no hold",
@@ -2835,7 +2868,20 @@ func (c *campaign) scratchToolArgs() []string {
 // copyLife and runLife are how long after its create the instance of a copy and of a shape's run is
 // deleted.
 func (cfg campaignConfig) copyLife() time.Duration {
-	return cmp.Or(time.Duration(cfg.CopyLife), campaignDeleteAfter)
+	return cmp.Or(time.Duration(cfg.CopyLife), campaignCopyDeleteAfter)
+}
+
+// deriveLife is the life of a copy made from the prepared one: a clone, which takes no longer life.
+func (cfg campaignConfig) deriveLife() time.Duration {
+	return min(cfg.copyLife(), campaignDeleteAfter)
+}
+
+// jobDeadline is a Job's activeDeadlineSeconds, which its pods take and which outlasts its instance.
+func (cfg campaignConfig) jobDeadline(role string) time.Duration {
+	if role == campaignRolePrepare {
+		return max(time.Duration(cfg.JobDeadline), campaignCopyLifeMax+campaignLifeMargin)
+	}
+	return time.Duration(cfg.JobDeadline)
 }
 
 func (cfg campaignConfig) m1Life() time.Duration {
@@ -2866,7 +2912,7 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 		}
 		first, _ := c.table.shape(cp.Shapes[0])
 		args := []string{campaignRoleDerive, "--namespace", cfg.Namespace, "--prepared", prepared.Instance, "--instance-part", cp.Job,
-			"--delete-after", c.deleteAfter(cfg.copyLife()), "--tier", first.Derive.Tier, "--storage-type", first.Derive.DiskType}
+			"--delete-after", c.deleteAfter(cfg.deriveLife()), "--tier", first.Derive.Tier, "--storage-type", first.Derive.DiskType}
 		args = append(args, diskArgs(first.Derive.DiskType, first.Derive.IOPS, first.Derive.ThroughputMiBps)...)
 		args = append(args, c.toolArgs()...)
 		args = append(args, "--shapes", strings.Join(cp.Shapes, ","), "--dispatch-commit", cfg.ServerCommit, "--dispatch-image", cfg.DispatchImage)
@@ -2876,7 +2922,7 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 		}
 		return append(args, cfg.UpArgs...), nil
 	}
-	args := []string{campaignRolePrepare, "--namespace", cfg.Namespace, "--instance-part", cp.Job, "--delete-after", c.deleteAfter(cfg.copyLife()),
+	args := []string{campaignRolePrepare, "--namespace", cfg.Namespace, "--instance-part", campaignPreparedPart + cp.Job, "--delete-after", c.deleteAfter(cfg.copyLife()),
 		"--m1-life", strconv.FormatInt(int64(cmp.Or(time.Duration(cfg.M1Life), campaignCloneLife)/time.Minute), 10) + "m",
 		"--tier", cp.Tier, "--edition", tableEditionEnterprise, "--zonal", "--storage-type", cp.DiskType,
 		"--storage-gb", strconv.FormatInt(cfg.CopyStorageGB, 10)}
@@ -3072,6 +3118,11 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 		if err != nil {
 			return err
 		}
+		copies, err := c.releaseCopies(ctx)
+		if err != nil {
+			return err
+		}
+		released = append(released, copies...)
 		jobs, waiting = append(slices.Concat(jobs, fixed), released...), waiting+len(fixed)+len(released)
 		if err := c.loseHosts(c.st.Dumps[len(c.st.Dumps)-1]); err != nil {
 			return err
@@ -4226,21 +4277,148 @@ func (c *campaign) releaseInstances(ctx context.Context) ([]*campaignJob, error)
 			}
 			name, why = listed[i], "failed and left its instance %s"
 		}
-		job := c.deleteName(j)
-		if last != nil {
-			job, why = fmt.Sprintf("%s%d", job, tries+1), "left its instance %s, whose delete "+last.Name+" failed"
-		}
-		del, err := c.record(&campaignJob{Name: job, Role: campaignRoleDelete, Dump: j.Dump, Copy: name, Host: j.Name, Dir: c.path("runs", job), Args: c.deleteInstanceArgs(name)})
+		del, err := c.deleteInstance(ctx, j, name, "the run "+j.Name, why)
 		if err != nil {
-			return nil, err
-		}
-		c.say("dump %d: the run %s "+why+": it is deleted", j.Dump, j.Name, name)
-		if err := c.create(ctx, del); err != nil {
 			return nil, err
 		}
 		made = append(made, del)
 	}
 	return made, nil
+}
+
+func (c *campaign) deleteInstance(ctx context.Context, j *campaignJob, name, what, why string) (*campaignJob, error) {
+	job := c.deleteName(j)
+	if last, tries := c.deletion(j); last != nil {
+		job, why = fmt.Sprintf("%s%d", job, tries+1), "left its instance %s, whose delete "+last.Name+" failed"
+	}
+	del, err := c.record(&campaignJob{Name: job, Role: campaignRoleDelete, Dump: j.Dump, Copy: name, Host: j.Name, Dir: c.path("runs", job), Args: c.deleteInstanceArgs(name)})
+	if err != nil {
+		return nil, err
+	}
+	c.say("dump %d: %s "+why+": it is deleted", j.Dump, what, name)
+	return del, c.create(ctx, del)
+}
+
+// releaseCopies deletes each copy that this campaign prepared at its end (copyDeleted), or once its dump
+// is over, unless -keep-copy names it.
+func (c *campaign) releaseCopies(ctx context.Context) ([]*campaignJob, error) {
+	var made []*campaignJob
+	for _, d := range c.st.Dumps {
+		for _, cp := range d.Copies {
+			j := c.job(cp.Job)
+			if !c.copyStands(cp) {
+				continue
+			}
+			last, tries := c.deletion(j)
+			if last != nil && (last.State != jobFailed || tries == campaignDeleteTries) {
+				continue
+			}
+			ends, err := c.copyDeleted(cp)
+			if err != nil {
+				return nil, err
+			}
+			if c.now().Before(ends) && (c.keptCopy(cp) || !c.dumpOver(d)) {
+				continue
+			}
+			if held, err := c.cloning(ctx, cp.Instance); err != nil {
+				return nil, err
+			} else if held || slices.ContainsFunc(c.st.Jobs, func(o *campaignJob) bool {
+				return o.Role == campaignRoleRecall && o.Host == cp.Job && !o.Fetched
+			}) {
+				continue
+			}
+			_, listed, err := c.scratchInstances(ctx)
+			if err != nil {
+				c.say("dump %d: the copy %s is not deleted yet: listing the scratch instances: %v", d.Index, cp.Key, err)
+				return made, nil
+			}
+			if !slices.Contains(listed, cp.Instance) {
+				j.NoInstance = true
+				if err := c.save(); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			del, err := c.deleteInstance(ctx, j, cp.Instance, "the copy "+cp.Key, "on its instance %s has served its runs")
+			if err != nil {
+				return nil, err
+			}
+			made = append(made, del)
+		}
+	}
+	return made, nil
+}
+
+// copyStands is whether a copy that this campaign prepared was ready and no Job has deleted it.
+func (c *campaign) copyStands(cp *campaignCopy) bool {
+	j := c.job(cp.Job)
+	if cp.Role != campaignRolePrepare || cp.Instance == "" || j == nil || j.NoInstance {
+		return false
+	}
+	last, _ := c.deletion(j)
+	return last == nil || last.State != jobSucceeded
+}
+
+// dumpOver is whether no run can be cloned from the dump's copies any more. A void run is made again from
+// the same copy, so each run's verdict counts and not its end; and a stop can be resolved, so a stopped
+// campaign's last dump is not over.
+func (c *campaign) dumpOver(d *campaignDump) bool {
+	over := d.Done != "" || (c.st.Outcome != nil && c.st.Outcome.Stopped == "")
+	if c.st.Config.RecallOnly {
+		prepared, _ := c.copyOf(d, "")
+		rc := prepared.Recall
+		over = over || (rc != nil && lastHosted(rc) != nil && !waitsForFix(rc))
+	}
+	if !over {
+		return false
+	}
+	return !slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool {
+		return j.Role == campaignRoleShape && j.Dump == d.Index && j.State != jobQueued && j.State != jobLate && !j.Decided
+	})
+}
+
+func (c *campaign) keptCopy(cp *campaignCopy) bool {
+	return c.st.KeepCopy != "" && cp.Job == c.st.ID+"-"+c.st.KeepCopy
+}
+
+func (c *campaign) sayCopyEnds(d *campaignDump, cp *campaignCopy) error {
+	ends, err := c.copyDeleted(cp)
+	if err != nil {
+		return err
+	}
+	switch full := cp.Ready.Add(campaignKeptCopyStands); {
+	case !c.keptCopy(cp):
+		c.say("dump %d: the copy %s is deleted at %s, or sooner once every run of its dump has its verdict and no other follows", d.Index, cp.Key, stampUTC(ends))
+	case ends.Before(full):
+		c.say("dump %d: the copy %s, which -keep-copy names, is deleted at %s, one hour before its instance's delete time, and not at %s, %s after it was ready: its preparation took too long for that",
+			d.Index, cp.Key, stampUTC(ends), stampUTC(full), campaignKeptCopyStands)
+	default:
+		c.say("dump %d: the copy %s, which -keep-copy names, is deleted at %s, %s after it was ready", d.Index, cp.Key, stampUTC(ends), campaignKeptCopyStands)
+	}
+	return nil
+}
+
+// awaitKeptCopy waits for the end of the copy that -keep-copy names, so that the campaign itself deletes it.
+func (c *campaign) awaitKeptCopy(ctx context.Context) error {
+	for _, d := range c.st.Dumps {
+		for _, cp := range d.Copies {
+			if !c.keptCopy(cp) || !c.copyStands(cp) {
+				continue
+			}
+			ends, err := c.copyDeleted(cp)
+			if err != nil {
+				return err
+			}
+			if left := ends.Sub(c.now()); left > 0 {
+				c.say("the campaign waits until %s, when it deletes the copy %s that -keep-copy names", stampUTC(ends), cp.Job)
+				if err := c.sleep(ctx, left); err != nil {
+					return err
+				}
+			}
+			return c.finishJobs(ctx)
+		}
+	}
+	return nil
 }
 
 // leavesInstance is whether -leave-instance names a run of this shape: a first run that ends well
@@ -4888,17 +5066,22 @@ func (c *campaign) instancesLeft(names []string) []campaignLeft {
 			continue
 		}
 		j := c.st.Jobs[i]
-		why := fmt.Sprintf("it is dump %d's copy %s, and the campaign deletes no copy", j.Dump, j.Copy)
+		why, what := fmt.Sprintf("it is dump %d's copy %s, which the sweeper alone deletes", j.Dump, j.Copy), "the run "+j.Name
+		if j.Role != campaignRoleShape {
+			what = fmt.Sprintf("dump %d's copy %s", j.Dump, j.Copy)
+		}
 		last, tries := c.deletion(j)
 		switch {
-		case j.Role == campaignRoleShape && last != nil && last.State == jobFailed:
-			why = fmt.Sprintf("the run %s left it, and %d Jobs failed to delete it, the last %s: %s", j.Name, tries, last.Name, cmp.Or(last.Failure, "no reason given"))
+		case last != nil && last.State == jobFailed:
+			why = fmt.Sprintf("%s left it, and %d Jobs failed to delete it, the last %s: %s", what, tries, last.Name, cmp.Or(last.Failure, "no reason given"))
 		case j.Role == campaignRoleShape && !c.keptForFix(j):
 			continue
 		case j.Role == campaignRoleShape:
 			why = fmt.Sprintf("the run %s kept it for a fix of its copy's recall check", j.Name)
 		case j.State == jobFailed:
 			why = fmt.Sprintf("it is dump %d's copy %s, whose Job failed, left for a person to read", j.Dump, j.Copy)
+		case j.Role == campaignRolePrepare:
+			why = fmt.Sprintf("it is dump %d's copy %s, from which a run can still be made; a -resume deletes it once it has stood %s", j.Dump, j.Copy, campaignCopyStands)
 		}
 		left = append(left, campaignLeft{Kind: "Cloud SQL instance", Name: name, Why: why, DeleteAfter: argAfterFlag(j.Args, "--delete-after"),
 			Delete: "cluster.sh " + strings.Join(c.deleteInstanceArgs(name), " ")})
@@ -7780,7 +7963,7 @@ func campaignStorageCap(v, source string) (float64, string, error) {
 }
 
 var campaignResumeFlags = []string{"state", "resume", "namespace", "campaign", "dump-bucket", "dump-prefix", "dump-snapshot", "public-projects", "title-check-accept", "second-run", "taken", "held-ruling",
-	"window-ruling", "stop-resolution", "case-none", "poll", "server-commit", "base-commit", "dispatch-image", "campaign-storage-cap",
+	"keep-copy", "window-ruling", "stop-resolution", "case-none", "poll", "server-commit", "base-commit", "dispatch-image", "campaign-storage-cap",
 	"campaign-storage-cap-source", "recall-fix", "recall-decision", "depth-constant", "dry-run-stand-in", "degraded-ruling", "copy-ruling",
 	"load-ruling", "neighbour-releases", "search-index-fix", "swap-again", "room-reserve", "first-passed", "first-cutoff", "first-pause", "first-defect", "first-review",
 	"hand-over", "google-later"}
@@ -7876,7 +8059,8 @@ In order:
      priced zonal by shape-price, the alone case's neighbours' own instance by shape-price
      -neighbour-tier (the file shapes-report takes as -alone-extra), the first runs timed by
      campaign-plan with -price,
-     and each copy until the sweeper deletes it.
+     each prepared copy for -copy-time and 26 hours after it, and each copy made from it until the
+     sweeper deletes it.
      Preparation's 1x clone is priced for -m1-life, capped at the copy's life.
      Its default is 12h, and prepare records its delete time in prepare.json.
      A meaning-graph build still running five minutes before that time stops preparation.
@@ -7953,7 +8137,7 @@ In order:
      from its own steps (copy_fits false), and with it its second run's or controls' not made yet
      (a second run and its controls move to the next dump together), and the plan, given to
      shapes-report, owes them to the next dump; a run that shape stopped past its --start-by is a
-     late run, not a Job that ended. A copy the sweeper deletes before it is ready, or before a run
+     late run, not a Job that ended. A copy that is deleted before it is ready, or before a run
      of it is cloned, sends its runs to the next dump, counting toward no stop and no hold; n4-48's
      move that fails or dies makes its runs late from their own steps. One that dies on two dumps
      in a row waits for INFRA-7170's architect's ruling (-copy-ruling), with both dumps' steps
@@ -8187,7 +8371,8 @@ In order:
      records' pod is deleted and their claim kept, which recall-dispose needs while an attempt's
      claim is retained; instances-after.json and shapes-result.md name it as left, with why and the
      loadgen campaign-records command that deletes it. instances-after.json and stdout also name each
-     instance left on purpose (each copy's, and a run's clone kept for a fix of its copy's check),
+     instance left on purpose (a derived copy's, a prepared copy's where the campaign stopped, and a
+     run's clone kept for a fix of its copy's check),
      with why, the time the sweeper deletes it (delete_after) and the cluster.sh instance command
      that deletes it sooner, run as a Job. A dry run chooses no shape: its result files open with
      that and with how each copy's recall check ended.
@@ -8304,8 +8489,8 @@ A common defect stays held until -first-passed.`)
 	image := fs.String("image", "", "the loadtest image the Jobs run, REF@sha256:<digest> (required)")
 	dispatchImage := fs.String("dispatch-image", "", "the head's Dispatch build every run but the base's control serves, REF@sha256:<digest> (required)")
 	baseCommit := fs.String("base-commit", "", "the main commit the head's build merged, as the storage change's post names it, whose image the base's control serves: the full commit, which must be git merge-base -server-commit origin/main in -repo (required)")
-	jobDeadline := fs.Duration("job-deadline", 36*time.Hour, "each Job's activeDeadlineSeconds, which every pod of a copy's or a run's Job takes and which must outlast an instance's life (-copy-life, -run-life)")
-	copyLife := fs.Duration("copy-life", campaignDeleteAfter, "how long after its create a copy's instance is deleted: what a copy costs at most is this time at its price; its runs must have cloned it by then")
+	jobDeadline := fs.Duration("job-deadline", 36*time.Hour, "each Job's activeDeadlineSeconds, which every pod of a copy's or a run's Job takes and which must outlast a run's instance (-run-life); a prepare's Job takes at least 85 hours, so that it outlasts each prepared copy")
+	copyLife := fs.Duration("copy-life", campaignCopyDeleteAfter, "how long after its create the sweeper deletes a copy's instance: what a copy costs at most is this time at its price. At most 84 hours. The campaign deletes a prepared copy itself, 26 hours after it is ready or sooner; a copy made from a prepared one lives 35 hours at most")
 	m1Life := fs.Duration("m1-life", campaignCloneLife, "the preparation's 1x clone's life, in whole minutes or hours from 30m, capped at the copy's delete time; a graph build still running five minutes before that time stops preparation")
 	runLife := fs.Duration("run-life", campaignDeleteAfter, "how long after its create a run's instance is deleted, and 20 minutes later whatever is left of the run: what a run costs at most is this time at its price; a life too short for a shape's planned steps is refused")
 	upArgsFile := fs.String("up-args", "", "a JSON array of up's flags every Job takes, such as --listener-image; none the campaign sets (required)")
@@ -8389,8 +8574,9 @@ A common defect stays held until -first-passed.`)
 	fs.Var(&swapAgain, "swap-again", "with -resume, INFRA-7302's architect's request on the issue for one more index swap under load, as the REFERENCE where it was posted: the next first or second run of n4-48-inrow at the head's build whose instance's life holds the servers' start's own bound and the swap's 2 hours runs it (repeated, one more swap each)")
 	var recallDecisions repeatedValues
 	fs.Var(&recallDecisions, "recall-decision", "with -resume, the decision by hand on a check that had no proof, or on one that missed on the campaign's server commit, as COPY@SNAPSHOT=pass:REFERENCE or COPY@SNAPSHOT=miss:REFERENCE: the copy's check on that dump, recorded with decided_by REFERENCE; a pass takes up a campaign that a miss stopped, a miss records that the miss stands (repeated)")
+	keepCopy := fs.String("keep-copy", "", "the one copy that this campaign prepares and another issue clones, as d<dump>-c<copy>, the end of its Job's name, given before its create: it stands 38 hours after it is ready, or to one hour before its instance's delete time if that comes first, and the campaign waits for that. A second copy is refused")
 	var copyRulings repeatedValues
-	fs.Var(&copyRulings, "copy-ruling", "with -resume, the architect's ruling on a copy the sweeper deleted on two dumps in a row (before it was ready, or before a run of it could clone it), as KEY@SNAPSHOT=REFERENCE, the copy's key (prepared, aprime, derive-N or restore-DISK) and the second dump's snapshot: the next dump waits for it (repeated)")
+	fs.Var(&copyRulings, "copy-ruling", "with -resume, the architect's ruling on a copy that was deleted on two dumps in a row (before it was ready, or before a run of it could clone it), as KEY@SNAPSHOT=REFERENCE, the copy's key (prepared, aprime, derive-N or restore-DISK) and the second dump's snapshot: the next dump waits for it (repeated)")
 	var searchIndexFixes repeatedValues
 	fs.Var(&searchIndexFixes, "search-index-fix", "with -resume, INFRA-7302's fix of a copy whose search index build broke the rule, as COPY@SNAPSHOT=REFERENCE, the copy's instance and its dump's snapshot: its derives and the runs still queued on it clone it from then on, each given --prepare-record and --search-index-fix REFERENCE (repeated)")
 	recallVersionCommand := fs.String("recall-version-command", "", "with -resume and the one -recall-fix it is, the fix's own version of the check's script, which runs from then on beside its -recall-version-input files, each kept under its own name in inputs/recall/<the version's hash>/")
@@ -8508,6 +8694,9 @@ A common defect stays held until -first-passed.`)
 	if c.prepareRecall == nil {
 		c.prepareRecall = c.preparedRecallStage
 	}
+	if given["keep-copy"] && !campaignKeepCopyShape.MatchString(*keepCopy) {
+		return fmt.Errorf("-keep-copy %q is not d<dump>-c<copy>, the end of the name of a copy's Job", *keepCopy)
+	}
 	if !*resume {
 		for _, name := range []string{"taken", "held-ruling", "window-ruling", "stop-resolution", "case-none", "recall-fix", "recall-decision", "degraded-ruling", "copy-ruling", "load-ruling", "search-index-fix", "swap-again", "first-passed", "first-pause", "first-defect", "first-review"} {
 			if given[name] {
@@ -8600,6 +8789,11 @@ A common defect stays held until -first-passed.`)
 				return err
 			}
 			rereport = true
+		}
+		if *keepCopy != "" {
+			if err := c.keepCopy(*keepCopy); err != nil {
+				return err
+			}
 		}
 		for _, v := range copyRulings {
 			key, ref, ok := strings.Cut(v, "=")
@@ -8857,7 +9051,7 @@ A common defect stays held until -first-passed.`)
 		if err := c.start(ctx, c.dir, given, campaignStart{
 			table: *tablePath, bucket: *dumpBucket, prefix: *dumpPrefix, snapshot: snapshot, seedManifest: *seedManifest, seedIssue: *seedIssue, titleColumns: *titleColumns,
 			upArgs: *upArgsFile, replayArgs: *replayArgsFile,
-			prepareArgs: *prepareArgsFile, aprimeSQL: *aprimeSQL, neighbourProfile: *neighbourProfile, neighbourSchemaArgs: *neighbourSchemaArgs, secondRun: secondRun,
+			prepareArgs: *prepareArgsFile, aprimeSQL: *aprimeSQL, neighbourProfile: *neighbourProfile, neighbourSchemaArgs: *neighbourSchemaArgs, secondRun: secondRun, keepCopy: *keepCopy,
 			storageCap: *storageCap, storageCapSource: *storageCapSource,
 			config: campaignConfig{Project: *project, LogView: *logView, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
 				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, SQLProxy: sqlProxy, Namespace: *namespace, ClusterSh: *clusterSh,
@@ -8920,6 +9114,7 @@ type campaignStart struct {
 	catalogStore, catalogSnapshots        string
 	storageCap, storageCapSource          string
 	secondRun                             []string
+	keepCopy                              string
 	values                                map[string]string
 	config                                campaignConfig
 }
@@ -9070,7 +9265,10 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if cfg.M1Life < campaignDuration(30*time.Minute) || cfg.M1Life%campaignDuration(time.Minute) != 0 {
 		return fmt.Errorf("-m1-life %s must be whole minutes or hours, at least 30m", time.Duration(cfg.M1Life))
 	}
-	lives := map[string]time.Duration{"-copy-life": cfg.copyLife(), "-run-life": cfg.runLife(tableShape{})}
+	if life := cfg.copyLife(); life <= campaignLifeMargin || life > campaignCopyLifeMax {
+		return fmt.Errorf("-copy-life %s is not over %s, which the campaign leaves free at an instance's end, and at most %s, the longest life of a prepared copy", life, campaignLifeMargin, campaignCopyLifeMax)
+	}
+	lives := map[string]time.Duration{"a derived copy's life": cfg.deriveLife(), "-run-life": cfg.runLife(tableShape{})}
 	for _, s := range table.Shapes {
 		lives[s.Name+"'s run_life"] = cfg.runLife(s)
 		if s.RateMultiple != 0 && !cfg.DryRun {
@@ -9421,7 +9619,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	c.table = table
 	id, at := "c"+hex.EncodeToString(drawn), c.now()
 	c.st = &campaignState{Schema: campaignSchema, ID: id, StartedAt: at, LogRun: firstLogRun(id, at), Config: cfg, RecallVersions: versions,
-		CatalogPair: pair, Dumps: []*campaignDump{dump}, SecondRun: in.secondRun,
+		CatalogPair: pair, Dumps: []*campaignDump{dump}, SecondRun: in.secondRun, KeepCopy: in.keepCopy,
 		FailureStops: map[string]string{}}
 	if cfg.FirstAuto {
 		c.st.FirstGate = &campaignFirstGate{Kind: firstGateReview, Dump: dump.Index, Since: c.now()}
@@ -9681,7 +9879,7 @@ func (k kubeCampaignCluster) Create(ctx context.Context, name string, args []str
 	if err := k.createEndRun(ctx, name, args); err != nil {
 		return err
 	}
-	return k.runJob(ctx, name, time.Duration(k.cfg.JobDeadline), []string{"--own-names"}, args, "LOADTEST_LOG_RUN="+logRun)
+	return k.runJob(ctx, name, k.cfg.jobDeadline(args[0]), []string{"--own-names"}, args, "LOADTEST_LOG_RUN="+logRun)
 }
 
 // campaignEndRunAfter is how long a copy's or a run's pods may outlast its instance's --delete-after,
