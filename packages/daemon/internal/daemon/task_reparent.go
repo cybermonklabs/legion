@@ -77,7 +77,7 @@ func (w *workflowRuntime) rootLogUnusable(ctx context.Context, recorded record.I
 	if !errors.Is(err, intake.ErrTaskLogUnusable) {
 		return false, err
 	}
-	w.log.Warn("workflow: the event log of a root cannot be used up to an edit of its parent link",
+	w.log.Warn("workflow: the event log of a root cannot be used up to its next event",
 		"issue", recorded.Key, "recorded", recorded.LastDispatchSeq, "through", through, "error", err)
 	return true, nil
 }
