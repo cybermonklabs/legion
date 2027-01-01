@@ -88,6 +88,8 @@ This package has no `AGENTS.md`.
   If such a record stands when the host finds that its record of messages was lost, or is saved after that, the host itself tells once what may be missing.
   The host never saves such a time as a confirmed one, so a line on missing mail still says "or earlier" where nothing was confirmed.
   If Envoy names a last handled message that the record does not know, the record counts as lost, from its first time on, unless a completion in it is of the session's own mailbox (`logStoredAt`): then the conversation was put back.
+  Without a name, a gap `lost` of the session's own mailbox shows the same where Envoy knew a list of the session before the start that found no record (`isRecordNew`): the host keeps that word (`knewList`), so a kill between the word and the gap hides nothing.
+  A program that already ran the relay counts as one with a record, since the relay writes the same one.
   Each message of that mailbox waits for this check, also where a Stop takes it back, so a start that stopped before the check leaves no such completion.
   A saved list, `repeats`, and completions of the relay or of a role can stand without the check, so they do not count.
   After a role that this session held is lost without a name, nobody may hold it, and the library claims nothing by itself.

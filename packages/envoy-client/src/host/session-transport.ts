@@ -99,7 +99,10 @@ export interface SessionTransportSetup extends NativePath {
   readonly view: () => Promise<RecordView>;
   readonly save: (payload: NativeSessionPayload) => Promise<void>;
   readonly mail: () => Promise<
-    Pick<SessionMailHostSetup, "binding" | "records" | "hold" | "startsFirst" | "recordOf">
+    Pick<
+      SessionMailHostSetup,
+      "binding" | "records" | "hold" | "startsFirst" | "isRecordNew" | "recordOf"
+    >
   >;
   readonly removals: NativeRemovalHost;
   readonly turnAdmission?: SessionMailHostSetup["turnAdmission"];
@@ -368,12 +371,15 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     if (hasLeft) throw new LoggableError("another session has taken the place of this one");
   };
 
+  let wasOnRelay = false;
   const startNative = async (given: Start): Promise<TransportConnection> => {
     let session: SessionMail | undefined;
     await unfinished?.close();
     let hasRights = false;
+    const record = await setup.mail();
     const mail = await openSessionMailHost({
-      ...(await setup.mail()),
+      ...record,
+      isRecordNew: record.isRecordNew === true && !wasOnRelay,
       harness,
       outage,
       claimRole: (role, previous) => open?.native.wantRole(role, previous),
@@ -495,6 +501,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
         ),
         async startRelay(given) {
           refuseAfterLeaving();
+          wasOnRelay = true;
           markOpen();
           answered.resolve();
           const relay = await setup.startRelay({ ...given, connection: reportOf("relay", given) });
