@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/notice-comments", Caller: core.CallerRule{Kind: core.CallerNoticeDaemonForAPI}, Versions: core.OnlyV2ForAPI, TargetsPathIssue: true,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/notice-comments", Caller: routing.Caller{Kind: routing.CallerNoticeDaemon}, Versions: routing.OnlyV2, TargetsPathIssue: true,
+		Sight: routing.SightPath,
 		Description: "Post one raw queued notice as an ordinary root issue comment, including on a closed issue. " +
 			"Only a credential proving legion-daemon:<PROJECT> for the issue's project may call it, with that exact actor; legion-status is not required. " +
 			"body ends with \\n\\n<!-- legion-outbox:N --> for a positive int64 N. Normalize line endings once, then apply ordinary raw block count, 32000 UTF-16 units per block and decision-block rules. " +

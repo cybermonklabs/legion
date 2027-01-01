@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -19,8 +20,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodPost, "/comments/{id}/deliveries"),
-	WriteClass:  core.ScopeProjectForAPI,
-	ID:          &core.IdRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
+	WriteClass:  routing.ScopeProject,
+	ID:          &routing.IDRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: model.CommentDelivery{}, Request: createCommentDeliveryInput{},
 	},

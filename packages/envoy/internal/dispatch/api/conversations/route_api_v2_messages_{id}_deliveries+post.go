@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -20,10 +21,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			" For a message to an agent that the caller may not see, it answers the first attempt as it was stored and write_recipients with known false and no item, whatever becomes of the new one." +
 			" A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
 		Handler:  (&Server{Server: s}).createMessageDeliveryV2,
-		Resource: "deliveries", Kind: core.KindCollectionForAPI, Key: "{attempt}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createDeliveryInput{}},
+		Resource: "deliveries", Kind: routing.KindCollection, Key: "{attempt}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: createDeliveryInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: model.MessageDelivery{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathMessageForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathMessage,
 		IDs: v2MessageIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversationkit.MessageMissingRefusal, conversationkit.MessageInputRefusal, core.PostDeletedRefusal, directThreadOutsideRefusal,

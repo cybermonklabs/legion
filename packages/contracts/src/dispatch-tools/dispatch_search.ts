@@ -5,6 +5,7 @@ import {
   type DispatchToolSpec,
   projectKeyValidation,
   SEARCH_QUERY_HINT,
+  SEARCH_RANKED_WORDS_MAX,
   SEARCH_TOTAL_CAP,
 } from "./shared";
 
@@ -19,7 +20,9 @@ export function dispatch_search() {
       "If the server has a reranker, it reorders the top 50 results of a full live search, not keywords_only, that asks for it, and of every such search when the server is set to rerank every search, but a named issue stays first, and a search whose every word is a key such as SAIL-1 of a project you can read, or that is a bare run ID, one number of 10 or more digits with no kind named, keeps its order. " +
       "Each page makes its own reranker call, so when one call fails or orders the results otherwise, a result can appear on two pages or on none. " +
       "If the reranker fails or times out, Dispatch keeps the original order.\n\n" +
-      "A live query of plain words can match any query word, or match by meaning alone. A phrase, exclusion or OR filters both kinds of match. " +
+      "A live query of plain words can match any query word, or match by meaning alone. " +
+      `Live keyword search uses at most ${SEARCH_RANKED_WORDS_MAX} different words, and the answer says how many it left out. ` +
+      "A phrase, exclusion or OR filters both kinds of match. " +
       "Each OR alternative has its own conditions. In `alpha OR beta gamma`, `alpha` alone can match. " +
       `If no item matches the conditions and a search by the positive words finds hits, Dispatch can drop the conditions and print: "${SEARCH_BROADENED_NOTICE}" ` +
       "Open a result to check that it meets the original conditions.\n\n" +
