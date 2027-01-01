@@ -237,7 +237,8 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		planned[e.correlation] = true
 	}
 	if planned[correlateBlock] {
-		if p.blockPairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, block_id from public.document_block_texts order by md5(artifact_id::text) limit $1`); err != nil {
+		// document_block_texts also keeps the blocks that a later version removed, and the server answers 404 for those.
+		if p.blockPairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, block_id from public.document_blocks order by md5(artifact_id::text) limit $1`); err != nil {
 			return p, fmt.Errorf("mix pools: document blocks: %w", err)
 		}
 	}
