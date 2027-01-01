@@ -1496,7 +1496,7 @@ worker_backends:
 Each key is one of Legion's issue roles (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`).
 A role left out runs on Oh My Pi, and the controller always uses Oh My Pi.
 Each value is `omp`, `claude`, or `codex`.
-Claude Code runs the phase workers under either runtime.
+Claude Code runs the phase workers under either runtime, and the architect where `acp_roles` names it.
 Its Kubernetes worker image carries the claude-envoy plugin and the pin from which the pod installs and verifies Claude Code at launch.
 Codex runs the implementer alone.
 The loader refuses a role on a harness that cannot run it and names both.
