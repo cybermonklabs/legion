@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "github",
     srcs = [
-        "bridge_github_evictions_testhooks.go",
         "bridge_github_testhooks.go",
         "bridge_shared_testhooks.go",
         "github_account.go",
