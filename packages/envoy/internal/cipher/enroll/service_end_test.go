@@ -1,0 +1,516 @@
+package enroll
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"authelia.com/provider/oauth2"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	endingPod        = "ending-pod"
+	daemonsPod       = "daemons-pod"
+	endSkew          = time.Minute
+	neighbourAccount = "example-fleet@example-project.iam.gserviceaccount.com.example.com"
+)
+
+type endRig struct {
+	podRig
+	tokens *oauthstore.Store
+}
+
+func newEndRig(t *testing.T) endRig {
+	t.Helper()
+	r := newPodRig(t)
+	r.svc.Skew = endSkew
+	r.svc.Policy = fleets(map[string]string{machineAccountEmail: machineFleet, neighbourAccount: machineFleet})
+	r.svc.ServiceEnrollers = map[string][]string{machineFleet: {podLoginService}}
+	return endRig{podRig: r, tokens: oauthstore.New(r.svc.Store.Pool)}
+}
+
+func (r endRig) on(t *testing.T, pool *pgxpool.Pool) endRig {
+	t.Helper()
+	other := serviceOn(t, &store.Store{Pool: pool})
+	other.Skew, other.Policy, other.Pod, other.Issuers = r.svc.Skew, r.svc.Policy, r.svc.Pod, r.svc.Issuers
+	other.ServiceLogins, other.ServicesByAccount = r.svc.ServiceLogins, r.svc.ServicesByAccount
+	return endRig{podRig: podRig{svc: other, issuer: r.issuer, key: r.key}, tokens: oauthstore.New(pool)}
+}
+
+func podEnd(uid string) serviceends.End {
+	return serviceends.End{Kind: serviceends.KindPod, Record: uid, Reason: "its token leaked", By: "operator@example.com"}
+}
+
+func accountEnd() serviceends.End {
+	return serviceends.End{Kind: serviceends.KindAccount, Record: machineAccountEmail, Reason: "its token leaked", By: "operator@example.com"}
+}
+
+func (r endRig) endIn(ctx context.Context, end serviceends.End) (done Ended, err error) {
+	err = pgx.BeginTxFunc(ctx, r.svc.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (err error) {
+		done, err = r.svc.EndService(ctx, tx, end)
+		return err
+	})
+	return done, err
+}
+
+func (r endRig) end(t *testing.T, end serviceends.End) Ended {
+	t.Helper()
+	done, err := r.endIn(t.Context(), end)
+	require.NoError(t, err)
+	return done
+}
+
+func machineLoginOf(key loginKey, issued, expires time.Time) TokenLogin {
+	return TokenLogin{
+		Subject: google.MachineSubject(google.Identity{Account: machineAccountEmail}, key.thumbprint), Service: machineFleet,
+		Host: "example-machine", Issued: issued, TokenExpires: expires, Expires: expires, Thumbprint: key.thumbprint, JWK: key.jwk,
+	}
+}
+
+func (r endRig) issue(t *testing.T, login TokenLogin) Credential {
+	t.Helper()
+	id, err := r.svc.IssueTokenLogin(t.Context(), login)
+	require.NoError(t, err)
+	cred, err := r.svc.CredentialForKey(t.Context(), id.String(), login.Thumbprint)
+	require.NoError(t, err)
+	return cred
+}
+
+func (r endRig) machine(t *testing.T) Credential {
+	t.Helper()
+	return r.issue(t, machineLoginOf(newLoginKey(t), time.Now().Add(-time.Minute), time.Now().Add(59*time.Minute)))
+}
+
+func (r endRig) session(t *testing.T, cred Credential, runtime string) Enrollment {
+	t.Helper()
+	name := "session-" + runtime
+	enrolled, err := r.svc.Create(t.Context(), cred, Enrollment{Kind: "session", RuntimeID: runtime, Thumbprint: "tp-" + runtime, SessionID: &name})
+	require.NoError(t, err)
+	return enrolled
+}
+
+func (r endRig) grantWithAPassword(t *testing.T, of Enrollment) uuid.UUID {
+	t.Helper()
+	grant := insertLiveGrant(t, r.svc, of.ID)
+	_, err := r.svc.Store.Pool.Exec(t.Context(), `insert into airlock_placeholders (placeholder_sha256, placeholder, grant_id, name, slot)
+		values ($1, $1, $2, 'EXAMPLE_TOKEN', 'value')`, "password-of-"+grant.String(), grant)
+	require.NoError(t, err)
+	return grant
+}
+
+func (r endRig) worker(t *testing.T, cred Credential, runtime, slot, session string) Enrollment {
+	t.Helper()
+	in := r.podEnrollment(t, cred, workerPodAccount, runtime)
+	in.Slot, in.Thumbprint = slot, "tp-"+runtime+slot
+	if session != "" {
+		in.SessionID = &session
+	}
+	enrolled, err := r.svc.Create(t.Context(), cred, in)
+	require.NoError(t, err)
+	return enrolled
+}
+
+func (r endRig) serves(t *testing.T, cred Credential) bool {
+	t.Helper()
+	_, live, err := r.svc.AuthenticateLauncher(t.Context(), cred.ID.String())
+	require.NoError(t, err)
+	return live
+}
+
+func (r endRig) isLive(t *testing.T, enrolled Enrollment) bool {
+	t.Helper()
+	_, live, err := r.svc.Lookup(t.Context(), enrolled.ID.String())
+	require.NoError(t, err)
+	return live
+}
+
+func (r endRig) count(t *testing.T, sql string, args ...any) (rows int) {
+	t.Helper()
+	require.NoError(t, r.svc.Store.Pool.QueryRow(t.Context(), sql, args...).Scan(&rows))
+	return rows
+}
+
+func (r endRig) tokenRequest(t *testing.T, signature string, origin oauthstore.Origin, credential string) *oauth2.Request {
+	t.Helper()
+	client, err := r.tokens.GetClient(t.Context(), oauthwire.ExchangeClientID)
+	require.NoError(t, err)
+	session := oauthstore.NewExchangeSession()
+	session.Origin = origin
+	if credential != "" {
+		session.Extra[oauthwire.ExtraCredentialID] = credential
+	}
+	session.SetExpiresAt(oauth2.AccessToken, time.Now().Add(time.Hour))
+	request := oauth2.NewRequest()
+	request.SetID(signature)
+	request.Client = client
+	request.SetSession(session)
+	return request
+}
+
+func (r endRig) storeToken(t *testing.T, signature string, origin oauthstore.Origin, credential string) {
+	t.Helper()
+	require.NoError(t, r.tokens.CreateAccessTokenSession(r.pinned(t, t.Context()), signature, r.tokenRequest(t, signature, origin, credential)))
+}
+
+func (r endRig) pinned(t *testing.T, ctx context.Context) context.Context {
+	t.Helper()
+	_, err := r.tokens.Secret(ctx)
+	require.NoError(t, err)
+	pinned, err := r.tokens.PinIssuer(ctx)
+	require.NoError(t, err)
+	return pinned
+}
+
+func (r endRig) tokenStored(t *testing.T, signature string) bool {
+	t.Helper()
+	return r.count(t, `select count(*) from oauth_access_tokens where active and signature = $1`, signature) == 1
+}
+
+type rightWriter struct {
+	name       string
+	end        serviceends.End
+	table      string
+	atConflict bool
+	prepare    func(t *testing.T, r endRig) (write func(ctx context.Context, r endRig) error)
+	refusal    error
+	written    string
+	after      func(t *testing.T, r endRig)
+}
+
+const (
+	renewedLeases = `select count(*) from enrollments where lease_expires_at > now() + interval '50 minutes'`
+	liveLogins    = `select count(*) from launcher_credentials where revoked_at is null and expires_at > now()`
+	liveRuntimes  = `select count(*) from enrollments where revoked_at is null`
+)
+
+func shortenLeases(t *testing.T, r endRig) {
+	t.Helper()
+	_, err := r.svc.Store.Pool.Exec(t.Context(), `update enrollments set lease_expires_at = now() + interval '10 minutes'`)
+	require.NoError(t, err)
+}
+
+func rightWriters() []rightWriter {
+	issue := func(login func(t *testing.T, r endRig) TokenLogin) func(t *testing.T, r endRig) func(ctx context.Context, r endRig) error {
+		return func(t *testing.T, r endRig) func(ctx context.Context, r endRig) error {
+			made := login(t, r)
+			return func(ctx context.Context, r endRig) error {
+				_, err := r.svc.IssueTokenLogin(ctx, made)
+				return err
+			}
+		}
+	}
+	create := func(make func(t *testing.T, r endRig) (Credential, Enrollment)) func(t *testing.T, r endRig) func(ctx context.Context, r endRig) error {
+		return func(t *testing.T, r endRig) func(ctx context.Context, r endRig) error {
+			cred, in := make(t, r)
+			return func(ctx context.Context, r endRig) error {
+				_, err := r.svc.Create(ctx, cred, in)
+				return err
+			}
+		}
+	}
+	renew := func(make func(t *testing.T, r endRig) (Enrollment, string)) func(t *testing.T, r endRig) func(ctx context.Context, r endRig) error {
+		return func(t *testing.T, r endRig) func(ctx context.Context, r endRig) error {
+			enrolled, token := make(t, r)
+			shortenLeases(t, r)
+			return func(ctx context.Context, r endRig) error {
+				_, err := r.svc.Renew(ctx, enrolled.ID.String(), token)
+				return err
+			}
+		}
+	}
+	noLogin := func(t *testing.T, r endRig) {
+		require.Zero(t, r.count(t, liveLogins), "a login that came before the end is still live")
+	}
+	noRuntime := func(t *testing.T, r endRig) {
+		require.Zero(t, r.count(t, liveRuntimes), "an enrollment that the end takes is still live")
+	}
+	return []rightWriter{
+		{name: "a machine's login", end: accountEnd(), table: "launcher_credentials", refusal: serviceends.ErrEnded, written: liveLogins, after: noLogin,
+			prepare: issue(func(t *testing.T, r endRig) TokenLogin {
+				return machineLoginOf(newLoginKey(t), time.Now().Add(-time.Minute), time.Now().Add(59*time.Minute))
+			})},
+		{name: "an enrollment of the runtime by another pod's launcher", end: podEnd(endingPod), table: "enrollments", refusal: serviceends.ErrEnded, written: liveRuntimes, after: noRuntime,
+			prepare: create(func(t *testing.T, r endRig) (Credential, Enrollment) {
+				cred := r.login(t, launcherAccount, daemonsPod)
+				return cred, r.podEnrollment(t, cred, workerPodAccount, endingPod)
+			})},
+		{name: "the answer that an enrollment exists", end: accountEnd(), table: "enrollments", atConflict: true, refusal: serviceends.ErrEnded, written: liveRuntimes, after: noRuntime,
+			prepare: create(func(t *testing.T, r endRig) (Credential, Enrollment) {
+				cred := r.machine(t)
+				r.session(t, cred, "box")
+				return cred, Enrollment{Kind: "session", RuntimeID: "box", Thumbprint: "tp-box"}
+			})},
+		{name: "a renewal with the runtime's key alone", end: podEnd(endingPod), table: "enrollments", refusal: ErrNotLive, written: renewedLeases, after: noRuntime,
+			prepare: renew(func(t *testing.T, r endRig) (Enrollment, string) {
+				return r.worker(t, r.login(t, launcherAccount, daemonsPod), endingPod, "", ""), ""
+			})},
+		{name: "a renewal of a machine's own session", end: accountEnd(), table: "enrollments", refusal: ErrMachineLoginEnded, written: renewedLeases, after: noRuntime,
+			prepare: renew(func(t *testing.T, r endRig) (Enrollment, string) { return r.session(t, r.machine(t), "box"), "" })},
+	}
+}
+
+func awaitBehind[A any](t *testing.T, pool *pgxpool.Pool, holder pgx.Tx, waiters int, call string, answered <-chan A) {
+	t.Helper()
+	pid := holder.Conn().PgConn().PID()
+	testwait.UntilBeforeAnswer(t, "it waits for the lock of the transaction before it", call, answered, func() ([]int32, bool) {
+		waiting := storetest.LockWaitersBehind(t, pool, pid)
+		return waiting, len(waiting) >= waiters
+	})
+}
+
+func beginOn(t *testing.T, pool *pgxpool.Pool) pgx.Tx {
+	t.Helper()
+	tx, err := pool.BeginTx(testwait.Context(t), pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	return tx
+}
+
+func TestNoRightEscapesAnEnd(t *testing.T) {
+	t.Parallel()
+	each := func(t *testing.T, run func(t *testing.T, r endRig, w rightWriter, write func(ctx context.Context, r endRig) error)) {
+		for _, w := range rightWriters() {
+			t.Run(strings.ReplaceAll(w.name, "'", ""), func(t *testing.T) {
+				t.Parallel()
+				r := newEndRig(t)
+				run(t, r, w, w.prepare(t, r))
+			})
+		}
+	}
+	start := func(t *testing.T, r endRig, w rightWriter, write func(ctx context.Context, r endRig) error, block func()) <-chan error {
+		t.Helper()
+		if w.atConflict {
+			r.svc.testConflictHook = block
+		} else {
+			block()
+		}
+		wrote := make(chan error, 1)
+		ctx := testwait.Context(t)
+		go func() { wrote <- write(ctx, r) }()
+		return wrote
+	}
+	t.Run("the end waits for", func(t *testing.T) {
+		t.Parallel()
+		each(t, func(t *testing.T, r endRig, w rightWriter, write func(ctx context.Context, r endRig) error) {
+			pool, holder := r.svc.Store.Pool, beginOn(t, r.svc.Store.Pool)
+			wrote := start(t, r, w, write, func() {
+				if _, err := holder.Exec(context.Background(), `lock table `+w.table+` in exclusive mode`); err != nil {
+					t.Errorf("hold %s: %v", w.table, err)
+				}
+			})
+			awaitBehind(t, pool, holder, 1, "the write", wrote)
+			ending := beginOn(t, pool)
+			stored, ended := make(chan error, 1), make(chan error, 1)
+			ctx := testwait.Context(t)
+			go func() {
+				_, err := serviceends.StoreEnd(ctx, ending, w.end)
+				stored <- err
+				if err == nil {
+					if _, err = r.svc.EndService(ctx, ending, w.end); err == nil {
+						err = ending.Commit(ctx)
+					}
+				}
+				ended <- err
+			}()
+			awaitBehind(t, pool, holder, 2, "the end", stored)
+			require.NoError(t, holder.Rollback(t.Context()))
+			require.NoError(t, testwait.Receive(t, "the write that came before the end", wrote))
+			require.NoError(t, testwait.Receive(t, "the end that came after the write", ended))
+			w.after(t, r)
+		})
+	})
+	t.Run("the end refuses", func(t *testing.T) {
+		t.Parallel()
+		each(t, func(t *testing.T, r endRig, w rightWriter, write func(ctx context.Context, r endRig) error) {
+			pool, ending := r.svc.Store.Pool, beginOn(t, r.svc.Store.Pool)
+			wrote := start(t, r.on(t, storetest.RepeatableReadByDefault(t, r.svc.Store)), w, write, func() {
+				if _, err := serviceends.StoreEnd(context.Background(), ending, w.end); err != nil {
+					t.Errorf("end the pod or the account: %v", err)
+				}
+			})
+			awaitBehind(t, pool, ending, 1, "the write", wrote)
+			_, err := r.svc.EndService(t.Context(), ending, w.end)
+			require.NoError(t, err, "the end waits for a row that the waiting write holds")
+			require.NoError(t, ending.Commit(t.Context()))
+			require.ErrorIs(t, testwait.Receive(t, "the write that waited for the end", wrote), w.refusal)
+			require.Zero(t, r.count(t, w.written), "the refused write left something")
+		})
+	})
+	t.Run("two ends at once", func(t *testing.T) {
+		t.Parallel()
+		r := newEndRig(t)
+		first, second := r.login(t, launcherAccount, endingPod), r.login(t, launcherAccount, "second-pod")
+		r.worker(t, second, endingPod, "", "")
+		r.worker(t, first, "second-pod", "", "")
+		answers := make(chan error, 3)
+		ctx := testwait.Context(t)
+		for _, uid := range []string{endingPod, "second-pod", endingPod} {
+			go func() {
+				_, err := r.endIn(ctx, podEnd(uid))
+				answers <- err
+			}()
+		}
+		for range 3 {
+			require.NoError(t, testwait.Receive(t, "one of the ends", answers))
+		}
+		require.Zero(t, r.count(t, liveRuntimes))
+		require.Zero(t, r.count(t, liveLogins))
+	})
+}
+
+func TestWhatAnEndEnds(t *testing.T) {
+	t.Parallel()
+	t.Run("a pod", func(t *testing.T) {
+		t.Parallel()
+		r := newEndRig(t)
+		own, daemon := r.login(t, launcherAccount, endingPod), r.login(t, launcherAccount, daemonsPod)
+		r.storeToken(t, "of-its-login", oauthstore.Origin{Own: oauthstore.OwnPane}, own.ID.String())
+		r.storeToken(t, "of-another-login", oauthstore.Origin{Own: oauthstore.OwnPane}, daemon.ID.String())
+		started := r.worker(t, own, "started-pod", "", "")
+		dormant := r.worker(t, daemon, endingPod, "tester-g1", "session-dormant")
+		dormantRequest := insertPendingRequest(t, r.svc, dormant.ID)
+		insertLiveGrant(t, r.svc, dormant.ID)
+		endLeavingDormant(t, r.svc, daemon, dormant)
+		plain := r.worker(t, daemon, endingPod, "", "session-plain")
+		insertLiveGrant(t, r.svc, plain.ID)
+		request := insertPendingRequest(t, r.svc, plain.ID)
+		lapsed := r.worker(t, daemon, endingPod, "planner-g1", "session-lapsed")
+		insertLiveGrant(t, r.svc, lapsed.ID)
+		lapseLease(t, r.svc, lapsed.ID)
+		other := r.worker(t, daemon, "other-pod", "", "session-other")
+		insertLiveGrant(t, r.svc, other.ID)
+
+		require.Equal(t, Ended{Logins: 1, Enrollments: 3}, r.end(t, podEnd(endingPod)))
+		require.Equal(t, Ended{}, r.end(t, podEnd(endingPod)), "a second call ended something again")
+		require.False(t, r.serves(t, own))
+		require.False(t, r.tokenStored(t, "of-its-login"))
+		for name, enrolled := range map[string]Enrollment{"dormant": dormant, "plain": plain, "lapsed": lapsed} {
+			state := readCarryState(t, r.svc, enrolled.ID)
+			state.EndedAt = time.Time{}
+			require.Equal(t, carryState{Ended: true}, state, "the %s enrollment of the ended pod", name)
+		}
+		for _, id := range []string{request, dormantRequest} {
+			state, _, _, _ := requestState(t, r.svc, id)
+			require.Equal(t, "cancelled", state)
+		}
+		replacement := r.worker(t, daemon, "replacement-pod", "tester-g1", "session-dormant")
+		require.Zero(t, readCarryState(t, r.svc, replacement.ID).LiveGrants, "the replacement took over a grant of the ended pod")
+
+		require.True(t, r.serves(t, daemon))
+		require.True(t, r.tokenStored(t, "of-another-login"))
+		require.Equal(t, 1, readCarryState(t, r.svc, other.ID).LiveGrants)
+		for uid, enrolled := range map[string]Enrollment{"other-pod": other, "started-pod": started} {
+			_, err := r.svc.Renew(t.Context(), enrolled.ID.String(), r.token(t, workerPodAccount, uid))
+			require.NoError(t, err, "%s does not renew after the end of another pod", uid)
+		}
+	})
+	t.Run("an account", func(t *testing.T) {
+		t.Parallel()
+		r := newEndRig(t)
+		now := time.Now()
+		issued, expires := now.Add(-time.Minute), now.Add(59*time.Minute)
+		box := newLoginKey(t)
+		lapsed := r.issue(t, machineLoginOf(newLoginKey(t), issued, expires))
+		_, err := r.svc.Store.Pool.Exec(t.Context(), `update launcher_credentials set expires_at = now() - interval '1 second' where id = $1`, lapsed.ID)
+		require.NoError(t, err)
+		ending := map[string]Credential{
+			"a login":                  r.issue(t, machineLoginOf(box, issued, expires)),
+			"another machine's login":  r.issue(t, machineLoginOf(newLoginKey(t), issued, expires)),
+			"a login that has run out": lapsed,
+		}
+		neighbour := machineLoginOf(newLoginKey(t), issued, expires)
+		neighbour.Subject = google.MachineSubject(google.Identity{Account: neighbourAccount}, neighbour.Thumbprint)
+		signIn := machineLoginOf(newLoginKey(t), issued, expires)
+		signIn.Subject, signIn.Operator = google.PersonSubject("ada@example.com", machineAccountEmail, signIn.Thumbprint), "ada@example.com"
+		staying := map[string]Credential{
+			"an account whose address begins with the ended one's": r.issue(t, neighbour),
+			"a person who signed in on the machine":                r.issue(t, signIn),
+			"the account with a newer token":                       r.issue(t, machineLoginOf(newLoginKey(t), now, now.Add(time.Hour+5*time.Minute))),
+		}
+		for _, logins := range []map[string]Credential{ending, staying} {
+			for name, cred := range logins {
+				r.storeToken(t, name, oauthstore.Origin{Own: oauthstore.OwnPane}, cred.ID.String())
+			}
+		}
+		own, started := r.session(t, ending["a login"], "box"), r.worker(t, ending["a login"], "started-pod", "", "")
+		approved := r.grantWithAPassword(t, own)
+		dormant := r.session(t, ending["a login"], "dormant-box")
+		kept := r.grantWithAPassword(t, dormant)
+		lapseLease(t, r.svc, dormant.ID)
+		slept, err := r.svc.EndLapsed(t.Context())
+		require.NoError(t, err)
+		require.Len(t, slept, 1)
+		require.True(t, slept[0].Dormant, "the session whose lease ran out is not dormant")
+		dormantSince := func() (since time.Time) {
+			require.NoError(t, r.svc.Store.Pool.QueryRow(t.Context(), `select dormant_since from enrollments where id = $1`, dormant.ID).Scan(&since))
+			return since
+		}
+		since := dormantSince()
+		passwords := func(grants ...uuid.UUID) int {
+			return r.count(t, `select count(*) from airlock_placeholders where grant_id = any($1)`, grants)
+		}
+		loggedOut := r.machine(t)
+		left := r.session(t, loggedOut, "logged-out-box")
+		require.NoError(t, r.svc.RetireCredential(t.Context(), loggedOut.ID.String(), "broker"))
+		goOn := map[string]Enrollment{"a pod that the ended account started": started}
+		for name, cred := range staying {
+			goOn["a session of "+name] = r.session(t, cred, "box-"+cred.ID.String())
+		}
+		goingOn := r.grantWithAPassword(t, goOn["a session of the account with a newer token"])
+		machine := r.svc.Subjects.MachinePrincipal(machineAccountEmail)
+		for session, registrar := range map[string]string{
+			"second-pane": machine, "first-pane": machine, "released-pane": machine, "neighbours-pane": r.svc.Subjects.MachinePrincipal(neighbourAccount),
+		} {
+			_, err := r.tokens.RegisterPaneSession(t.Context(), oauthstore.PaneRegistrant{Machine: registrar, Person: "ada@example.com"}, session, "key-of-"+session, 1)
+			require.NoError(t, err)
+		}
+		_, err = r.tokens.ReleasePaneSession(t.Context(), machine, "released-pane", 1)
+		require.NoError(t, err)
+
+		panes := []string{"first-pane", "second-pane"}
+		require.Equal(t, Ended{Logins: 2, Enrollments: 2, PanesThatGoOn: panes}, r.end(t, accountEnd()))
+		require.Equal(t, Ended{PanesThatGoOn: panes}, r.end(t, accountEnd()), "a second call ended something again")
+		for name := range ending {
+			require.False(t, r.tokenStored(t, name), "%s keeps its token", name)
+		}
+		for name, cred := range staying {
+			require.True(t, r.serves(t, cred), "%s is refused", name)
+			require.True(t, r.tokenStored(t, name), "%s lost a token", name)
+		}
+		require.Equal(t, 2, r.count(t, `select count(*) from oauth_pane_sessions where released_at is null and machine = $1`, machine), "the end released a pane")
+		require.False(t, r.isLive(t, own), "a session of the ended account goes on until its lease ends")
+		require.False(t, r.isLive(t, left), "a session goes on whose login was retired before the end of its account")
+		for name, enrolled := range goOn {
+			require.True(t, r.isLive(t, enrolled), "%s was ended", name)
+		}
+		require.Equal(t, since, dormantSince(), "a session that was dormant before the end was ended once more")
+		require.Zero(t, passwords(approved), "an airlock password of an ended session is still stored")
+		require.Zero(t, passwords(kept), "an airlock password of a session that was dormant before the end is still stored")
+		require.Equal(t, 1, passwords(goingOn), "a session that goes on lost its airlock password")
+		_, err = r.svc.Renew(t.Context(), started.ID.String(), r.token(t, workerPodAccount, "started-pod"))
+		require.NoError(t, err, "a pod that the ended account started does not renew")
+		_, err = r.svc.IssueTokenLogin(t.Context(), machineLoginOf(newLoginKey(t), issued, now.Add(time.Hour)))
+		require.ErrorIs(t, err, serviceends.ErrEnded, "a token from before the end logs a machine in")
+
+		newer := r.issue(t, machineLoginOf(box, time.Now().Add(time.Minute), time.Now().Add(time.Hour+5*time.Minute)))
+		again := r.session(t, newer, "box")
+		require.NotEqual(t, own.ID, again.ID, "the ended enrollment is live again")
+		require.Equal(t, again.ID, grantHolder(t, r.svc, approved), "the session has lost its approved secret")
+		require.Equal(t, 1, readCarryState(t, r.svc, again.ID).LiveGrants, "the session's approved secret was revoked")
+		require.Equal(t, r.session(t, newer, "dormant-box").ID, grantHolder(t, r.svc, kept), "the dormant session has lost its approved secret")
+		require.Zero(t, passwords(approved, kept), "an airlock password came back with the session")
+	})
+}
