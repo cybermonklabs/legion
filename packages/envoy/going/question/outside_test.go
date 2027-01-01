@@ -92,6 +92,7 @@ func TestAMixedQuestionWhoseWebPagesAnswerTheGeneralHalfSaysDispatchHoldsNoAnswe
 		run.yes[answersAsk+strconv.Itoa(ref+1)] = true
 	}
 	run.records = []string{"FERRY"}
+	run.picks = map[string]string{meantPrefix + "FERRY": meantPublic}
 	run.outside = map[string]string{"web_search " + words: consistencyResults}
 	outcome := ask(t, run, words)
 	if !slices.ContainsFunc(run.went, func(read OutsideRead) bool { return read.Kind == OutsideWebSearch }) {
@@ -111,6 +112,7 @@ func TestAQuestionTheWebAnswersIsSearchedWithThePersonsOwnWords(t *testing.T) {
 	const words = "when is high tide at the ferry harbour"
 	run := ferryRun("High tide is at 14:20, per [the harbour's tide page](1).")
 	run.yes = map[string]bool{askWebSearch: true}
+	run.picks = map[string]string{meantPrefix + "FERRY": meantPublic}
 	run.outside = map[string]string{"web_search " + words: harbourResults}
 	outcome := ask(t, run, words)
 	if want := []OutsideRead{{Kind: OutsideWebSearch, Query: words}}; !slices.Equal(run.went, want) {
@@ -275,7 +277,7 @@ func TestTheWordsOfASearchAreThePersonsOwn(t *testing.T) {
 	run := ferryRun("Dispatch holds no answer to this.")
 	run.reads["/api/v2/issues/FERRY-7/comments?limit=100"] = `{"items":[{"id":"c1","author":{"kind":"user","id":"ana@example.com"},"body":"Codename BLUEFIN stays private.","created_at":"2026-11-02T09:00:00Z"}],"total":1}`
 	run.yes = map[string]bool{aspectDiscussion: true, askWebSearch: true}
-	run.picks = map[string]string{pickSearch: "quoted1"}
+	run.picks = map[string]string{pickSearch: "quoted1", meantPrefix + "FERRY": meantPublic}
 	askOn(t, run, Request{Words: words, Earlier: []Turn{{Words: "tell me about the winter ferries", Answer: "BLUEFIN runs in winter."}}})
 	if !strings.Contains(run.inputs[0], "BLUEFIN") {
 		t.Fatalf("the run did not read the comment whose words a search must not take:\n%s", run.inputs[0])
@@ -416,6 +418,7 @@ func TestARecordsSearchChoosesItsWordsUnderTheFirstDecisionsRuleOnEarlierTurns(t
 	const words = `Is "Ferry Cafe" open on Sundays? Check the FERRY-7 timetable too.`
 	run := ferryRun("Dispatch holds no answer to this.")
 	run.yes = map[string]bool{aspectDiscussion: true, askWebSearch: true}
+	run.picks = map[string]string{meantPrefix + "FERRY": meantPublic}
 	request := Request{Words: words, Earlier: []Turn{{Words: "what is the budget of the BLUEFIN acquisition", Answer: "An answer."}}, Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)}
 	if _, err := Answer(t.Context(), followsTheRule{run}, request); err != nil {
 		t.Fatal(err)

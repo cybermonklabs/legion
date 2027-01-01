@@ -478,7 +478,7 @@ func (a *answer) webFirst(ctx context.Context) (bool, error) {
 	words := a.chosenSearchWords()
 	if named := a.meantUnknown(a.namedIn(words)); len(named) > 0 {
 		questions := map[string]agentloop.Question{}
-		a.askMeant(questions, named)
+		a.askMeant(questions, named, words)
 		state, err := json.Marshal(outsideState{Request: a.request.Words, Earlier: a.earlierWords(), Named: namedProjects(named)})
 		if err != nil {
 			return false, err
@@ -524,10 +524,24 @@ func (a *answer) meantUnknown(named []projectRead) []projectRead {
 	return left
 }
 
-func (a *answer) askMeant(questions map[string]agentloop.Question, named []projectRead) {
+func (a *answer) askMeant(questions map[string]agentloop.Question, named []projectRead, words ...string) {
 	for _, project := range named {
-		questions[meantPrefix+project.Key] = choice(meantOptions, "What does `request` mean where it says %q or %q, the key and the name of the project %s of Dispatch in `named_projects`?", project.Key, project.Name, project.Key)
+		questions[meantPrefix+project.Key] = choice(meantOptions, "Which is true of `request` where it says %q, which is also the key or the name of the project %s (%s) of Dispatch in `named_projects`?", saidOf(project, words), project.Key, project.Name)
 	}
+}
+
+func saidOf(project projectRead, words []string) string {
+	for _, text := range words {
+		for _, name := range []string{project.Name, project.Key} {
+			if name = strings.TrimSpace(name); name == "" {
+				continue
+			}
+			if found := wholeWords(name).FindStringSubmatch(text); found != nil {
+				return found[1]
+			}
+		}
+	}
+	return project.Name
 }
 
 func (a *answer) keepMeant(judged decisions, named []projectRead) {
@@ -638,7 +652,7 @@ func (a *answer) projectNames() []*regexp.Regexp {
 }
 
 func wholeWords(words string) *regexp.Regexp {
-	return regexp.MustCompile(`(?i)(?:^|[^\pL\pN])` + regexp.QuoteMeta(words) + `(?:$|[^\pL\pN])`)
+	return regexp.MustCompile(`(?i)(?:^|[^\pL\pN])(` + regexp.QuoteMeta(words) + `)(?:$|[^\pL\pN])`)
 }
 
 func searchOptions(words []searchWords) map[string]string {
@@ -658,10 +672,10 @@ const (
 )
 
 var meantOptions = map[string]string{
-	meantProject: "the project of that key or name in Dispatch, in `named_projects`",
-	meantPublic:  "something public outside Dispatch that has that name, such as a product, a library, a company, a place or a common word",
-	meantUnsaid:  "`request` does not say which of the two it means",
-	meantOrdered: "whatever it means, the person orders in so many words a search of the web for it",
+	meantOrdered: "it orders, in so many words, a search of the web, whatever the name means",
+	meantProject: "it means that project in Dispatch, and orders no search of the web",
+	meantPublic:  "it means something public outside Dispatch that has that name, such as a product, a library, a company, a place or a common word",
+	meantUnsaid:  "it does not say which of the two it means, and orders no search of the web",
 }
 
 const barredFact = "Dispatch did not search the web for this question, because its words name a project in Dispatch. Dispatch says so below your answer: write nothing about it, and answer from what Dispatch holds."
@@ -771,11 +785,13 @@ func (a *answer) readOutside(ctx context.Context) error {
 	}
 	questions := a.outsideQuestions(things, pages, words)
 	var projects []projectRead
-	for _, offered := range words {
-		projects = append(projects, a.namedIn(offered.words)...)
+	var offered []string
+	for _, each := range words {
+		projects = append(projects, a.namedIn(each.words)...)
+		offered = append(offered, each.words)
 	}
 	projects = a.meantUnknown(projects)
-	a.askMeant(questions, projects)
+	a.askMeant(questions, projects, offered...)
 	given := a.outsideState(things, pages)
 	given.Named = namedProjects(projects)
 	state, err := json.Marshal(given)

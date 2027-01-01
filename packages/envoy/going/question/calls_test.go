@@ -59,6 +59,7 @@ func TestAFastQuestionWritesItsAnswerWithinItsCalls(t *testing.T) {
 		{name: "the web", request: Request{Words: "when is high tide at the ferry harbour"}, run: func() *fakeRun {
 			run := ferryRun("High tide is at 14:20, per [the harbour's tide page](1).")
 			run.yes = map[string]bool{askWebSearch: true}
+			run.picks = map[string]string{meantPrefix + "FERRY": meantPublic}
 			run.outside = map[string]string{"web_search when is high tide at the ferry harbour": harbourResults}
 			return run
 		}},

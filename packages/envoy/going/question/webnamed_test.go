@@ -99,6 +99,22 @@ func TestAWebSearchThatNamesAProjectGoesOutOnlyWhenThePersonMeansSomethingPublic
 	}
 }
 
+// TestTheChoiceIsGivenTheWordsAsTheRequestWritesThem: the choice of what a request means by a
+// project's name quotes the name as the request writes it, so that "a good bet" reads as the common
+// word it is, not as the project Bet.
+func TestTheChoiceIsGivenTheWordsAsTheRequestWritesThem(t *testing.T) {
+	bet := projectRead{Key: "BET", Name: "Bet"}
+	for words, want := range map[string]string{
+		"Is Rust a good bet for a new web backend?": "bet",
+		"what is new in BET-4?":                     "BET",
+		"control: words that name no project":       "Bet",
+	} {
+		if got := saidOf(bet, []string{words}); got != want {
+			t.Errorf("the choice for %q quotes %q, want %q", words, got, want)
+		}
+	}
+}
+
 // TestAWebQuestionIsNotSearchedBeforeTheSecondQuestionWhenNotEveryProjectWasRead: where the read of
 // the projects failed, or stopped before the end of the list, no name of a project is known for
 // certain, so the panel sends nothing to the web before the second question, which is told that not
