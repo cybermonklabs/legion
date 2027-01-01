@@ -1,12 +1,15 @@
 package issues
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -76,18 +79,15 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 		By: writer.Actor, Daemon: provesIssueDaemon(writer.Credential, key), Open: open, OpenPresent: openSent,
 	}
 
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
 	var issue string
-	err = lockFoundIssueAndRead(r.Context(), tx, key, issueKeyQuery, &issue)
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		return lockFoundIssueAndRead(ctx, tx, key, issueKeyQuery, &issue)
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return
 	}
+	defer tx.Rollback(r.Context())
 	var stored issueDesignGates
 	stored.PublishedAt, stored.Open, err = issuekit.WriteDesignGates(r.Context(), tx, issue, gates, publication)
 	if err != nil {

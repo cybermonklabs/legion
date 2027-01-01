@@ -754,6 +754,36 @@ test("rewrite draft that loses its stream shows the final rewrite from the ask's
   }
 });
 
+// SLOW(>=2s): a decision block's rewrite, which the stand-in holds after its code.
+test("code in the draft of a decision block's rewrite is 12 px on lines of 20 px", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("decision block");
+  const rest = "The rest of the draft.";
+  const text = await keptRewrite(seeded.askId, (question) =>
+    question.replace(
+      QUESTION,
+      `${REWRITTEN}\n\n\`\`\`sh\nlegion status CORE\nlegion run CORE\n\`\`\`\n\n${rest}`
+    )
+  );
+  const rule = rewriteRule(text);
+  await setModelRules([{ ...rule, reply: { ...rule.reply, pauseAfter: text.indexOf(rest) } }]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const hand = await openSurface(page, "decision block", seeded);
+    await pressRewrite(page, hand, seeded.askId);
+    const code = hand.frame.locator("[data-dispatch-ask-question] pre");
+    await expect(code.locator("code")).toContainText("legion run CORE", { timeout: 20_000 });
+    await expect(code.locator("code")).toHaveCSS("font-size", "12px");
+    await expect(code).toHaveCSS("line-height", "20px");
+  } finally {
+    await resetFakeModel();
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): a decision block's rewrite, written in pieces, with the document read beside it.
 test("a decision block shows the draft where its text stands and keeps the document's text", async ({
   browser,

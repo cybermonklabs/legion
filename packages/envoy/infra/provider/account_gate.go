@@ -48,11 +48,13 @@ type AccountGateInputs struct {
 	StoresJob         *AccountGateStoresJob `pulumi:"storesJob,optional"`
 }
 
-// AccountGateState is the inputs of the last update that passed, and the hub's StatefulSet as its comparison saw it.
+// AccountGateState is the inputs of the last update that passed, the hub's StatefulSet as its comparison
+// saw it, and the mark of that comparison's proof.
 type AccountGateState struct {
 	AccountGateInputs
 	PassedUID        string `pulumi:"passedUid,optional"`
 	PassedGeneration int    `pulumi:"passedGeneration,optional"`
+	PassedRun        string `pulumi:"passedRun,optional"`
 }
 
 // AccountGate fails an update in which a server of the hub does not run the accounts of the hub's file.
@@ -70,8 +72,10 @@ func (*AccountGate) Check(ctx context.Context, request infer.CheckRequest) (infe
 	if err != nil || len(failures) != 0 {
 		return infer.CheckResponse[AccountGateInputs]{Inputs: inputs, Failures: failures}, err
 	}
-	if input, problem := requestOf(inputs).Refusal(); input != "" && !request.NewInputs.Get(input).HasComputed() {
-		failures = append(failures, p.CheckFailure{Property: input, Reason: problem})
+	for _, refusal := range requestOf(inputs).Refusals() {
+		if !request.NewInputs.Get(refusal.Input).HasComputed() {
+			failures = append(failures, p.CheckFailure{Property: refusal.Input, Reason: refusal.Problem})
+		}
 	}
 	return infer.CheckResponse[AccountGateInputs]{Inputs: inputs, Failures: failures}, nil
 }
@@ -107,11 +111,11 @@ func requestOf(inputs AccountGateInputs) accountgate.Request {
 }
 
 func askAccountGate(ctx context.Context, inputs AccountGateInputs, last AccountGateState, preview bool) (AccountGateState, error) {
-	state := AccountGateState{AccountGateInputs: inputs, PassedUID: last.PassedUID, PassedGeneration: last.PassedGeneration}
+	state := AccountGateState{AccountGateInputs: inputs, PassedUID: last.PassedUID, PassedGeneration: last.PassedGeneration, PassedRun: last.PassedRun}
 	if preview {
 		return state, nil
 	}
-	before := accountgate.Passed{UID: last.PassedUID, Generation: int64(last.PassedGeneration)}
+	before := accountgate.Passed{UID: last.PassedUID, Generation: int64(last.PassedGeneration), Run: last.PassedRun}
 	if stores := requestOf(last.AccountGateInputs).Stores; stores != nil {
 		before.Stores = *stores
 	}
@@ -119,6 +123,6 @@ func askAccountGate(ctx context.Context, inputs AccountGateInputs, last AccountG
 	if err != nil {
 		return AccountGateState{}, err
 	}
-	state.PassedUID, state.PassedGeneration = passed.UID, int(passed.Generation)
+	state.PassedUID, state.PassedGeneration, state.PassedRun = passed.UID, int(passed.Generation), passed.Run
 	return state, nil
 }
