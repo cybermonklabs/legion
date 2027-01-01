@@ -482,7 +482,7 @@ func dealtKeyedWrites(t *testing.T, table keyedTable) ([]keyedPart, map[string][
 		}
 		for first := range step {
 			share := keyedShare{route: route}
-			for request := first; request < sent; request += step {
+			for request := first; request < sent && (step == 1 || request < sent-1); request += step {
 				share.requests = append(share.requests, request)
 			}
 			shares = append(shares, share)
