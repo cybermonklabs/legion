@@ -33,7 +33,9 @@ import (
 // Route files contain an array of FakeAnswer values; the last answer repeats. An expectation
 // file contains an array of FakeRequest values. fake-refuse NAME N closes the next N connections
 // before the fake reads a byte; fake-count NAME METHOD PATH N counts the requests to a route;
-// fake-contacts NAME MIN [MAX] bounds the connections the fake accepted, refused ones included;
+// fake-contacts NAME MIN [MAX] bounds the connections the fake accepted, refused ones included,
+// and first waits up to 2 s for MIN, since a program can exit before the fake accepts its last
+// connection;
 // fake-contact-gaps NAME MINMS MAXMS [mean] bounds each gap between two accepted connections, or
 // their mean; fake-request-gaps NAME METHOD PATH MINMS MAXMS bounds each gap between two requests
 // to a route; fake-field NAME METHOD PATH POINTER INDEX REGEX matches the JSON Pointer of the
@@ -512,7 +514,12 @@ func fakeContacts(ts *testscript.TestScript, neg bool, args []string) {
 		most, err = strconv.Atoi(args[2])
 		ts.Check(err)
 	}
-	if got := fixture(ts, args[0]).Contacts(); got < least || got > most {
+	fake := fixture(ts, args[0])
+	got := fake.Contacts()
+	for deadline := time.Now().Add(2 * time.Second); got < least && time.Now().Before(deadline); got = fake.Contacts() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got < least || got > most {
 		ts.Fatalf("fake-contacts %s: %d connections, want %d to %d", args[0], got, least, most)
 	}
 }
