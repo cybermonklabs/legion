@@ -9,6 +9,11 @@ import {
   type DispatchEvent,
   issueClaimEventPayloadFields,
 } from "@legion/contracts";
+import {
+  DISPATCH_WEB_BROWSER_HEADER,
+  DISPATCH_WEB_READ_HEADER,
+  DISPATCH_WEB_TAB_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Page, Route } from "@playwright/test";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
@@ -1194,6 +1199,23 @@ describe("every committed recording answers what the generated contract declares
       log.entries.map(({ request }) => `${request.method} ${request.url.slice(origin.length)}`);
     expect(kept(har, live)).toEqual(asked.map(({ method, path }) => `${method} ${path}`));
     expect(kept(normalise(har, live), recordedOrigin).sort()).toEqual(kept(har, live).sort());
+  });
+
+  test("a read that two loads of a page sent is recorded once, though each load names itself anew", () => {
+    const sentBy = (load: string, read: string): HarEntry => {
+      const entry = answered("GET", `${live}/api/v1/whoami`, 200, {});
+      const headers = [
+        { name: "Accept", value: "*/*" },
+        { name: DISPATCH_WEB_BROWSER_HEADER, value: `browser ${load}` },
+        { name: DISPATCH_WEB_TAB_HEADER, value: `tab ${load}` },
+        { name: DISPATCH_WEB_READ_HEADER, value: read },
+      ];
+      return { ...entry, request: { ...entry.request, headers } };
+    };
+    const entries = [sentBy("one", "initial"), sentBy("two", "background")];
+    expect(
+      normalise({ log: { entries } }, live).log.entries.map(({ request }) => request.headers)
+    ).toEqual([[{ name: "Accept", value: "*/*" }]]);
   });
 
   test("a read sent alone takes its answer from the batches that hold it, when they agree", () => {
