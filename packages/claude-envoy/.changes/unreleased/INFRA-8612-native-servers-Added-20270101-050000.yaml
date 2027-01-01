@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `envoy.nativeNatsUrls` in `envoy.json`, or `ENVOY_NATIVE_NATS_URL`, names the NATS servers of Envoy's
+  native path, in the form of `envoy.natsUrls` and `ENVOY_NATS_URL`, which name those of the relay. A
+  session without a server for the native path asks only for the relay. Where one set of servers
+  carries both paths, name it in both settings. No release has the native path yet, so nothing
+  changes for a session. An earlier release refuses an `envoy.json` that has the new key, so update
+  each program that reads the file first.
+time: 2027-01-01T05:00:00Z
+custom:
+  Issue: INFRA-8612

@@ -3,7 +3,14 @@ import { endWait, otherMailbox, reread } from "./mailbox";
 import { beginAnew, mailboxOf } from "./other-mailboxes";
 import { forget, putBefore, type Row, readAgain } from "./row";
 import { restore as restoreRefusals } from "./session-refusals";
-import { outdate, type Queued, type Session, type Turn, update } from "./session-state";
+import {
+  outdate,
+  type Queued,
+  type Session,
+  type Turn,
+  update,
+  withoutFullPage,
+} from "./session-state";
 
 export const isOwnMail = ({ name }: Session, item: Queued): boolean =>
   "mail" in item && item.mail.session === name;
@@ -66,7 +73,9 @@ export function movedStore(turn: Turn): void {
     atHost: new Map(),
     handledAnswered: null,
     gapDemand: undefined,
+    full: withoutFullPage(turn.state.full, turn.state.mailbox.store),
     hostPause: undefined,
+    ci: { ...turn.state.ci, open: new Map() },
   });
   outdate(turn, ({ kind }) => kind === "refuse");
 }

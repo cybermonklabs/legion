@@ -142,7 +142,7 @@ import {
 } from "./file-insertion";
 import { firstTextTimingPlugin } from "./first-text-timing";
 import { saveInputBeforeTeardown } from "./flush-input";
-import { foldAnchor } from "./fold-anchor";
+import { foldAnchor, scrollAnchorIntoView } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
 import { type EditorLineHosts, lineHostsPlugin, setLineHosts } from "./line-hosts";
@@ -313,8 +313,6 @@ export {
   readingsInOpenAsksPlugin,
   SlottedBlockView,
 } from "./typed-block-views";
-
-const FOCUS_SCROLL: ScrollIntoViewOptions = { behavior: "auto", block: "center" };
 
 export interface ProofEditorUser {
   name: string;
@@ -888,7 +886,7 @@ async function theConstruction(
       if (elements.length === 0) return false;
       if (reveal) revealFoldsAt(view, elements[0]);
       // `features/doc/refocus-when-settled.ts`).
-      foldAnchor(elements[0]).scrollIntoView(FOCUS_SCROLL);
+      scrollAnchorIntoView(elements[0]);
       pulseHighlight(view, "mark", markId);
       return true;
     },
@@ -898,7 +896,7 @@ async function theConstruction(
       if (element === null) return false;
       if (reveal) revealFoldsAt(view, element);
       // The editor's own focus scroll again, for a block, at its fold where one still hides it.
-      foldAnchor(element).scrollIntoView(FOCUS_SCROLL);
+      scrollAnchorIntoView(element);
       pulseHighlight(view, "block", blockId);
       return true;
     },

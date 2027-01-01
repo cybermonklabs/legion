@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type capturedRequest struct {
@@ -326,10 +327,6 @@ func TestTransportFailureIsNotATypedError(t *testing.T) {
 	}
 }
 
-type testTransport func(*http.Request) (*http.Response, error)
-
-func (send testTransport) RoundTrip(r *http.Request) (*http.Response, error) { return send(r) }
-
 func brokerResponse(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
 }
@@ -340,7 +337,7 @@ func TestARewrittenTokenFileReachesTheBrokerOnceTheCacheLapses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := New("http://broker.example", path)
 		var auth string
-		client.HTTP.Transport = testTransport(func(r *http.Request) (*http.Response, error) {
+		client.HTTP.Transport = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			auth = r.Header.Get("Authorization")
 			return brokerResponse(http.StatusOK, `{"requests":[]}`), nil
 		})
@@ -371,7 +368,7 @@ func TestOnlyTheLossesOutlastTheCallTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := New("http://broker.example", path)
 		var takes time.Duration
-		client.HTTP.Transport = testTransport(func(r *http.Request) (*http.Response, error) {
+		client.HTTP.Transport = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			select {
 			case <-time.After(takes):
 				return brokerResponse(http.StatusNoContent, ""), nil
@@ -503,7 +500,7 @@ func TestCapabilitiesReadTheMetadataOnceAndKeepWhatItRead(t *testing.T) {
 			reads := 0
 			status, body := http.StatusOK, withSignIn
 			client := New("http://broker.example", path)
-			client.HTTP.Transport = testTransport(func(r *http.Request) (*http.Response, error) {
+			client.HTTP.Transport = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				if r.Method != http.MethodGet || r.URL.Path != "/.well-known/oauth-authorization-server" {
 					t.Errorf("request = %s %s; want GET /.well-known/oauth-authorization-server", r.Method, r.URL.Path)
 				}
@@ -544,7 +541,7 @@ func TestCapabilitiesReadTheMetadataOnceAndKeepWhatItRead(t *testing.T) {
 	t.Run("a document that is not the broker's is a failed read", func(t *testing.T) {
 		client := New("http://broker.example", tokenFile(t, "account-token"))
 		reads := 0
-		client.HTTP.Transport = testTransport(func(*http.Request) (*http.Response, error) {
+		client.HTTP.Transport = roundtrip.Func(func(*http.Request) (*http.Response, error) {
 			reads++
 			if reads == 1 {
 				return brokerResponse(http.StatusOK, "not json"), nil

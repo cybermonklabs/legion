@@ -69,6 +69,7 @@ type Config struct {
 	SessionDatabase                                   ompsessions.Database
 	SessionDialer                                     func(ctx context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error)
 	LeakCheckDir                                      string
+	ProbeAddress                                      string
 	Workspace                                         string
 	StateHome                                         string
 	GHDir                                             string
@@ -111,6 +112,7 @@ type Config struct {
 	forgetCodegraphBuild                                 func(dir, run string) error
 	resumeLookup                                         resumeLookup
 	keeperSaved                                          func()
+	probeServed                                          func(address string)
 	runAgent                                             func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon, agentrun.Dispatch) error
 	leakCheckTag                                         string
 	credentialPoll                                       time.Duration
@@ -183,6 +185,8 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := cfg.validate(); err != nil {
 		return err
 	}
+	probe, stopProbe := serveProbe(cfg)
+	defer stopProbe()
 	var address string
 	network := "tcp"
 	var err error
@@ -248,6 +252,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
+	probe.managers.Store(&managers)
 	if drain != nil {
 		drain.setManagers(managers)
 	}
@@ -469,7 +474,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	hello := shimwire.LauncherHello{
 		Token: token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
-		TaskWorktrees: m.namespaced,
+		TaskWorktrees: m.namespaced, SendsReports: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -515,6 +520,8 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	}
 	m.openMemoryReports(writer, carried, ack.AgentKills)
 	commands := newCommandQueue()
+	admissions := m.answerAdmissions(writer)
+	defer admissions.end()
 	go func() {
 		commands.read(reader, m.frameDecoded, m.agentAnswerFrame(calls))
 		m.agentCallsEnded(calls)
@@ -552,6 +559,9 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 			continue
 		case shimwire.LauncherCancelTurn, shimwire.LauncherCompact:
 			go m.controllerOrder(ctx, writer, command)
+			continue
+		case shimwire.LauncherAdmission:
+			admissions.take(command)
 			continue
 		default:
 			return true, fmt.Errorf("command: got %T", next.frame)

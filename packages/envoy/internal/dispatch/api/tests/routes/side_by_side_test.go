@@ -119,8 +119,9 @@ func TestSideBySideList(t *testing.T) {
 	requests := callerRequests(t, mounts)
 	list := sidebyside.List{Form: sidebyside.Form}
 	for _, mount := range mounts {
+		method, pattern, caseName := mount.address()
 		list.Mounts = append(list.Mounts, sidebyside.Mount{
-			Method: mount.method, Pattern: mount.pattern, Hook: mount.hook, Writes: mount.Writes(), Socket: mount.socket,
+			Method: method, Pattern: pattern, Case: caseName, Hook: mount.hook, Writes: mount.Writes(), Socket: mount.socket,
 			Driven: requests[mount.Name()] != nil, Refusals: sideBySideRefusals(mount), Optional: sideBySideOptional(mount),
 		})
 	}
@@ -352,7 +353,7 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	holdSideBySideRooms(t, registered, of.Rooms)
 	armSideBySidePauses(t, handler, of.Armed)
 	world.handler, world.Served, world.database = handler, registered, served
-	testserver.RunRelayBesideUntil(registered, world.outbox, apitest.CleanupsOf(t))
+	testserver.RunRelayBesideUntil(t, registered, world.outbox, apitest.CleanupsOf(t))
 	for _, quiet := range testserver.QuietServersOn(served.Pool.Config().ConnConfig.Database) {
 		if quiet.Served == registered {
 			quiet.Relaying.Store(true)

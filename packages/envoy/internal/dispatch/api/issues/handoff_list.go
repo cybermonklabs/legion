@@ -11,17 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-var handoffListBounds = core.ListBoundsForAPI{Default: core.DefaultListLimit, Max: core.MaxListLimit, Counts: true}
+var handoffListBounds = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
 
 type issueHandoffListQuery struct {
-	Phase   string         `query:"phase"`
-	IDs     *string        `query:"ids"`
-	Include []string       `query:"include,comma" enum:"body" renders:"body"`
-	Sort    core.QuerySort `query:"sort" enum:"created_at,version" default:"-created_at"`
-	Limit   int            `query:"limit"`
+	Phase   string            `query:"phase"`
+	IDs     *string           `query:"ids"`
+	Include []string          `query:"include,comma" enum:"body" renders:"body"`
+	Sort    routing.QuerySort `query:"sort" enum:"created_at,version" default:"-created_at"`
+	Limit   int               `query:"limit"`
 }
 
 type handoffListQuery struct {
@@ -59,7 +60,7 @@ func (kept *handoffSelection) and(condition string, value any) {
 	kept.Where += " and " + fmt.Sprintf(condition, len(kept.Args))
 }
 
-func handoffListOrderByID(sort core.QuerySort) string {
+func handoffListOrderByID(sort routing.QuerySort) string {
 	direction := core.SqlDirection(sort)
 	if sort.Field == "version" {
 		return fmt.Sprintf("version %[1]s, created_at %[1]s, id %[1]s", direction)
@@ -86,7 +87,7 @@ func (s *Server) listHandoffsOfIssue(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, list)
+	routing.WriteJSON(w, http.StatusOK, list)
 }
 
 func handoffsAsked(issue string, query issueHandoffListQuery) (handoffSelection, error) {

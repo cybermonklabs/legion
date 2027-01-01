@@ -381,6 +381,26 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 			first: mergeMain, says: []string{"main changed a statement in these files", "     " + migrationsPath + "/" + newer + "\n"},
 		},
 		{
+			name: "a calibrated cut, and main deleted the files that it covers",
+			state: func(c *baselinedCheckout) {
+				c.calibratedCut()
+				c.set = c.set.without(nextA, nextB)
+				c.mainGets(nil)
+			},
+			first: mergeMain, not: []string{"main changed a statement", nextA, nextB},
+			runs: []string{"git merge"}, then: addEntry,
+		},
+		{
+			name: "a calibrated cut, and main deleted a migration that no baseline covers",
+			state: func(c *baselinedCheckout) {
+				c.calibratedCut()
+				c.mainGets(crafted{newer: "select 3;\n"})
+				c.set = c.set.without(newer)
+				c.mainGets(nil)
+			},
+			code: exitNoAnswer, says: []string{migrationsPath + "/" + newer, "main must get"}, not: []string{nextA, nextB},
+		},
+		{
 			name: "a cut over a file whose older name its replaces line gives, and main changed a statement of that file",
 			state: func(c *baselinedCheckout) {
 				renamed := strings.Replace(newer, "newer", "renamed", 1)

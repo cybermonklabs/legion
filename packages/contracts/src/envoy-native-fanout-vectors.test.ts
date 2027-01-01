@@ -12,6 +12,8 @@ const codecs = {
   FanoutBehind: [fanout.decodeFanoutBehind, fanout.encodeFanoutBehind],
   FanoutSign: [fanout.decodeFanoutSign, fanout.encodeFanoutSign],
   FanoutLoss: [fanout.decodeFanoutLoss, fanout.encodeFanoutLoss],
+  FanoutQuestion: [fanout.decodeFanoutQuestion, fanout.encodeFanoutQuestion],
+  FanoutAnswer: [fanout.decodeFanoutAnswer, fanout.encodeFanoutAnswer],
   FanoutGap: [copy.decodeFanoutGap, copy.encodeFanoutGap],
 } as const;
 
@@ -169,10 +171,16 @@ const ZERO_ALLOWED = [
   "FanoutRow change",
   "FanoutRow steps.0",
   "FanoutPlace log_seq",
+  "FanoutPlace look_seq",
+  "FanoutPlace look_at",
+  "FanoutSign look_seq",
+  "FanoutSign look_at",
   "FanoutPlace began.log_seq",
   "FanoutPlace mailbox_seq",
   "FanoutPlace named_seq",
   "FanoutPlace empty_at",
+  "FanoutAnswer log_seq",
+  "FanoutAnswer slice",
   "FanoutBehind log_seq",
   "FanoutBehind list_count_from",
   "FanoutBehind change",
@@ -192,8 +200,8 @@ test("the number fields that hold 0 are the ones the contract names", () => {
 
 for (const c of numbers.numbers) {
   const docPath = c.header === undefined ? c.path : [c.header];
-  const stored = (text: string) => (c.kind === "ms" ? Number(text) : text);
-  const held = (text: string) => (c.kind === "ms" ? Number(text) : BigInt(text));
+  const stored = (text: string) => (c.kind === "int" ? Number(text) : text);
+  const held = (text: string) => (c.kind === "int" ? Number(text) : BigInt(text));
   test(`${c.form} ${c.path.join(".")} holds ${c.zero ? 0 : 1} to ${c.most} and nothing past`, () => {
     const walk = walks[c.form];
     if (walk === undefined) throw new Error(`no codec reads ${c.form}`);

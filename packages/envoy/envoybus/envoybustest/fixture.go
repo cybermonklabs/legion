@@ -1,6 +1,7 @@
 package envoybustest
 
 import (
+	"log/slog"
 	"testing"
 	"time"
 
@@ -41,6 +42,13 @@ func StorageMsgID(logical string) string {
 
 func ExactAbsenceCases() []ExactAbsenceCase {
 	return bustest.ExactAbsenceCases()
+}
+
+// Logger is internal/bus/bustest.Logger: a logger over a buffer the test owns, printed when the
+// test fails, for a bus client the test opens.
+func Logger(t testing.TB) *slog.Logger {
+	t.Helper()
+	return bustest.Logger(t)
 }
 
 // TestClient is internal/bus/bustest.Client: a client named for the test, connected and closed

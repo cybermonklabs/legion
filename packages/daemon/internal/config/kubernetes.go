@@ -2372,6 +2372,9 @@ func checkPodReachable(cfg Config) error {
 	for _, raw := range cfg.NatsURLs {
 		addresses = append(addresses, struct{ key, value string }{"nats_urls", raw})
 	}
+	for _, raw := range cfg.NativeNatsURLs {
+		addresses = append(addresses, struct{ key, value string }{"native_nats_urls", raw})
+	}
 	for _, address := range addresses {
 		parsed, err := url.Parse(address.value)
 		if err != nil {

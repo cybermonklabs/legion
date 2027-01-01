@@ -186,7 +186,7 @@ func boundPull(t *testing.T, g *guarding) apitest.OriginalPullSnapshot {
 
 func deploysAt(t *testing.T, g *guarding, generation int64) {
 	t.Helper()
-	g.alice(t, http.MethodPost, "/api/v1/deploys", apitest.WithFields(g.members(t), map[string]any{"generation": generation}))
+	g.alice(t, http.MethodPost, "/api/v2/deploys", apitest.WithFields(g.members(t), map[string]any{"generation": generation}))
 }
 
 func deployedAt(t *testing.T, g *guarding) int64 {

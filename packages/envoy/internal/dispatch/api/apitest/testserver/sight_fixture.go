@@ -47,6 +47,16 @@ type SightFixture struct {
 	nobodysAgents             int
 	HiddenNoLonger            func(t *testing.T)
 	kinds                     map[string][]string
+	t                         *testing.T
+	listing                   sync.Once
+	table                     []core.ApiRouteForTest
+}
+
+// At is a request of a walk over core.RoutesAndEntries for target, an address of route, as a client
+// sends it to the fixture's server.
+func (f *SightFixture) At(route core.ApiRouteForTest, target string, body any) Asked {
+	f.listing.Do(func() { f.table = ServedRoutes(f.Rig.Served) })
+	return AtPublicAddress(f.t, f.table, route, target, body)
 }
 
 type SightPlanted struct{ Word, What, Where string }
@@ -122,7 +132,7 @@ func NewSightFixtureServing(t *testing.T, register RegisterServer) *SightFixture
 
 func SightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture)) *SightFixture {
 	t.Helper()
-	fixture := &SightFixture{Rig: rig, HiddenSession: apitest.SightHiddenSession, WalkValues: map[string]string{}, seenValues: map[string]string{},
+	fixture := &SightFixture{t: t, Rig: rig, HiddenSession: apitest.SightHiddenSession, WalkValues: map[string]string{}, seenValues: map[string]string{},
 		PlantedIDs: map[string][]string{}, DriveValues: map[string]string{}, WalkCalls: map[string][]apitest.SightCall{}}
 	plant := func(string, string, string) string { return "" }
 	file := "HIDDEN.png"
@@ -150,6 +160,9 @@ func SightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture))
 	apitest.SeedExec(t, rig.Database, "place the session in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
 		apitest.SightHiddenSession, apitest.SightHidden)
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	apitest.SeedExec(t, rig.Database, "turn a check-in on for HIDDEN's comment", `insert into check_ins
+		(issue_key, thread_id, owner_login, session_id, prompt, interval_hours, state, anchor_at, created_at, updated_at)
+		values ($1, $2, 'alice', $3, 'Report here.', 2, 'active', now(), now(), now())`, fixture.Hidden.Issue, fixture.Hidden.Comment, apitest.SightHiddenSession)
 	if seed != nil {
 		seed(fixture)
 		fixture.whilePublic = time.Now().UTC()

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -125,8 +126,8 @@ func (s *Server) CallerSession(r *http.Request) (string, bool, error) {
 
 type ProjectResolver func(ctx context.Context, q Queryer, path PathValues) (project string, private bool, err error)
 
-func ProjectPathOf(stated ProjectPathForAPI, pattern string) ProjectPathForAPI {
-	if stated != ProjectPathNoneForAPI {
+func ProjectPathOf(stated routing.ProjectPath, pattern string) routing.ProjectPath {
+	if stated != routing.ProjectPathNone {
 		return stated
 	}
 	for _, prefix := range []string{VersionPrefix(ApiV1), VersionPrefix(ApiV2)} {
@@ -137,21 +138,21 @@ func ProjectPathOf(stated ProjectPathForAPI, pattern string) ProjectPathForAPI {
 	}
 	switch {
 	case Addresses(pattern, "/issues/{key}"):
-		return ProjectPathIssueForAPI
+		return routing.ProjectPathIssue
 	case Addresses(pattern, "/projects/{key}"):
-		return ProjectPathProjectForAPI
+		return routing.ProjectPathProject
 	case Addresses(pattern, "/artifacts/{id}"):
-		return ProjectPathArtifactForAPI
+		return routing.ProjectPathArtifact
 	case Addresses(pattern, "/asks/{id}"):
-		return ProjectPathAskForAPI
+		return routing.ProjectPathAsk
 	case Addresses(pattern, "/comments/{id}"):
-		return ProjectPathCommentForAPI
+		return routing.ProjectPathComment
 	case Addresses(pattern, "/messages/{id}"):
-		return ProjectPathMessageForAPI
+		return routing.ProjectPathMessage
 	case Addresses(pattern, "/results/{id}"):
-		return ProjectPathResultForAPI
+		return routing.ProjectPathResult
 	}
-	return ProjectPathNoneForAPI
+	return routing.ProjectPathNone
 }
 
 func Addresses(pattern, prefix string) bool {

@@ -19,18 +19,18 @@ const roleFailedKeysDownHead = `-- Puts back events_row_security_stamp as 202612
 // beforeRoleFailed is classes as the migrations before issue.role_failed render them: the stamp of
 // events does not judge issue.role_failed.
 func beforeRoleFailed(classes RowSecurityList) RowSecurityList {
-	staged := cloneRowSecurityClasses(classes)
+	staged := beforeCheckIns(cloneRowSecurityClasses(classes))
 	events := staged["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
+	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(withoutCheckInEvents(judgedEventTypes), func(kind string) bool {
 		return kind == roleFailedEventType
-	}))
+	}), withoutCheckInEvents(ownerlessEventTypes))
 	staged["events"] = events
 	return staged
 }
 
 // RowSecurityRoleFailedSQL replaces the stamp of events by one that judges issue.role_failed.
 func RowSecurityRoleFailedSQL() (string, error) {
-	return eventsStampSQL(roleFailedKeysHead, RowSecurityClasses)
+	return eventsStampSQL(roleFailedKeysHead, beforeCheckIns(cloneRowSecurityClasses(RowSecurityClasses)))
 }
 
 // RowSecurityRoleFailedDownSQL puts back the stamp of events that stood before.

@@ -5,7 +5,6 @@ package access_test
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -135,6 +134,8 @@ func (w *sightWalk) answers(writer sightCaller) {
 			if !first {
 				ask("a word of the question looked up", post, v+"/definitions", v+"/definitions", map[string]any{"ask_id": asked, "words": []string{"way"}})
 				ask("the question reworded by the model", post, v+"/asks/{id}/rewrites", at+"/rewrites", nil)
+				testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
+				ask("the question's rewrite put", put, v+"/asks/{id}/rewrite", at+"/rewrite", nil)
 				testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 			}
 			ask("the question reworded as told", post, v+"/asks/{id}/instructed-rewrites", at+"/instructed-rewrites", map[string]any{"instructions": "Make it shorter."})
@@ -266,9 +267,6 @@ func (w *sightWalk) asAgent(writer sightCaller) {
 		} else {
 			handoff["phase"] = apitest.SightHandoffPhase
 			ask("a handoff that cites a hidden issue", post, v+"/issues/{key}/handoffs", on+"/handoffs", handoff)
-			named := maps.Clone(handoff)
-			named["issue"] = visible
-			ask("a handoff that cites a hidden issue", post, v+"/handoffs", v+"/handoffs", named)
 		}
 	}
 }

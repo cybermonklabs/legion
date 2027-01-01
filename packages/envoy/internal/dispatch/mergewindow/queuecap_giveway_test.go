@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -26,7 +25,7 @@ func TestWindowGivesWayUnderAQueueCap(t *testing.T) {
 		s := snapshotOf(readAt, now, linked(1, "ACME-2", &read, queued), linked(2, "ACME-2", &read, queued),
 			linked(3, "ACME-2", &read, queued), linked(10, "ACME-1", &read))
 		s.QueueCap, s.Queue, s.QueueUnread = limit, inQueue(1, 2, 3), queueUnread
-		s.RequiredChecks = append(s.RequiredChecks, checknames.MergeWindowCheck)
+		requireNativeCheck(&s)
 		return s
 	}
 	requireQueued := func(t *testing.T, verdicts []mergewindow.HeadVerdict) {

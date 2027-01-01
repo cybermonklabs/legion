@@ -13,6 +13,23 @@ export type TaskCommentScope =
       readonly eligible: readonly number[];
     };
 
+declare global {
+  const __DISPATCH_TEST_HOOKS__: boolean | undefined;
+
+  interface Window {
+    __taskDrawingProbe?: (
+      name:
+        | "paintInlineMarkdown"
+        | "paintBlock"
+        | "replaceBlockInSlices"
+        | "buildBlockInSlices"
+        | "plainLines",
+      doc: ProseMirrorNode,
+      scope: TaskCommentScope
+    ) => void;
+  }
+}
+
 export const WHOLE_TEXT: TaskCommentScope = Object.freeze({ kind: "whole" });
 
 export const EMPTY_CUT: TaskCommentScope = Object.freeze({ kind: "cut", eligible: [] });

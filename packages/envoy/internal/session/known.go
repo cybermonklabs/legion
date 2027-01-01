@@ -505,18 +505,24 @@ func (s *KnownSessions) retireRepair() {
 }
 
 func (s *KnownSessions) awaitOpened() {
+	if s.awaitFirstRead() {
+		s.logger().Info("the known-session bucket is open; this listener writes and reads the 30-day records from now on",
+			slog.String("bucket", bus.KnownSessionBucket))
+	}
+}
+
+func (s *KnownSessions) awaitFirstRead() bool {
 	watcher := s.watch()
 	if watcher == nil {
-		return
+		return false
 	}
 	ctx, cancel := s.untilStopped()
 	defer cancel()
 	if err := watcher.WaitComplete(ctx); err != nil {
 		s.armRepair(s.retryFirst)
-		return
+		return false
 	}
-	s.logger().Info("the known-session bucket is open; this listener writes and reads the 30-day records from now on",
-		slog.String("bucket", bus.KnownSessionBucket))
+	return true
 }
 
 func (s *KnownSessions) untilStopped() (context.Context, context.CancelFunc) {
@@ -543,6 +549,12 @@ func (s *KnownSessions) watch() *kvwatch.Watcher {
 func (s *KnownSessions) Opened() bool {
 	watcher := s.watch()
 	return watcher != nil && watcher.Servable() == nil
+}
+
+// Refilling says that the copy of an opened bucket cannot be served now.
+func (s *KnownSessions) Refilling() bool {
+	watcher := s.watch()
+	return watcher != nil && watcher.Servable() != nil
 }
 
 // ReadErr is the store's watcher's report of its reads that have not completed, as
@@ -586,7 +598,8 @@ func (s *KnownSessions) Get(sessionID string) (KnownSession, bool) {
 }
 
 // Lookup answers a session's record, or that the store holds none, from one look at a copy that could
-// be served, and ErrKnownSessionsUnavailable where it could not. A missing bucket holds no record.
+// be served, and ErrKnownSessionsUnavailable where it could not, which is kvwatch.ErrRefilling too where
+// the copy of an opened bucket fills again. A missing bucket holds no record.
 func (s *KnownSessions) Lookup(sessionID string) (KnownSession, bool, error) {
 	watcher := s.watch()
 	if watcher == nil {
@@ -598,8 +611,8 @@ func (s *KnownSessions) Lookup(sessionID string) (KnownSession, bool, error) {
 	cutoff := s.cutoff()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if watcher.Servable() != nil {
-		return KnownSession{}, false, ErrKnownSessionsUnavailable
+	if err := watcher.Servable(); err != nil {
+		return KnownSession{}, false, fmt.Errorf("%w: %w", ErrKnownSessionsUnavailable, err)
 	}
 	row, held := s.rowSinceLocked(sessionID, cutoff)
 	return row.session(), held, nil

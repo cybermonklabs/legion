@@ -240,6 +240,13 @@ func withoutOriginsOf(value any, hidden []string) any {
 			delete(value, "origin")
 			delete(value, "project")
 		}
+		if act, acts := value["act"].(map[string]any); acts {
+			if session, _ := act["session"].(string); slices.Contains(hidden, session) {
+				delete(act, "token_id")
+				delete(act, "token_name")
+				delete(act, "scopes")
+			}
+		}
 		if value["kind"] == "session" && slices.Contains(hidden, collaborator) {
 			delete(value, "title")
 			if _, nulls := value["legion"]; nulls {
@@ -499,7 +506,7 @@ func (rig *originRig) pastTheOrigins(t *testing.T, target string) (with, without
 		Actor: model.Actor{Kind: "user", ID: apitest.UnlistedPerson, Credential: core.PersonCredentialForTest, Proven: true}})
 	answer := func(layers []api.RouteLayerForTest) *httptest.ResponseRecorder {
 		mux := http.NewServeMux()
-		for _, route := range api.ServerRoutesForTest(rig.Served) {
+		for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(rig.Served)) {
 			if route.Method != http.MethodGet {
 				continue
 			}
@@ -568,8 +575,7 @@ func TestTheWorkflowAndTheStatusEventNameOneActor(t *testing.T) {
 
 	rig.MakePrivate(t)
 	for _, before := range public {
-		delete(before.event, "origin")
-		delete(before.event, "project")
+		withoutOriginsOf(before.event, []string{agentNamingPrivate, agentOnceInPrivate})
 		if got := rig.statusActors(t, before.child); !reflect.DeepEqual(got, before) {
 			t.Errorf("the daemon of the open project reads that %v set the status of %s, and in the event %v, want %v and %v",
 				got.workflow, before.child, got.event, before.workflow, before.event)

@@ -220,7 +220,14 @@ func (g *GateReads) watched(by string, handler http.HandlerFunc) http.HandlerFun
 func (g *GateReads) Serve(served *api.ServerForTest) http.Handler {
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(served) {
-		route.Handler = g.watched("its handler", route.Handler)
+		if !route.HasCases() {
+			route.Handler = g.watched("its handler", route.Handler)
+		}
+		route.Entries = slices.Clone(route.Entries)
+		for index := range route.Entries {
+			entry := &route.Entries[index].Route
+			entry.Handler = g.watched("its handler", entry.Handler)
+		}
 		mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
 	}
 	return g.watched("a layer of its route", mux.ServeHTTP)
@@ -285,13 +292,13 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 			apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
 			return response
 		}},
-		{What: "the same approval, sent again", Gate: "going.(*Server).requireOwnGoingRun", Status: http.StatusOK, Send: approve},
+		{What: "the same approval, sent again", Gate: "going.(*Server).ownGoingRun", Status: http.StatusOK, Send: approve},
 		{What: "what its rows name, read again", Gate: "going.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: approve},
 		{What: "their sign-in, read again", Gate: "going.(*Server).OwnGoingSignInStands", Status: http.StatusOK, Send: approve},
-		{What: "a person's stream of a run's events", Gate: "going.(*Server).requireOwnGoingRun", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's stream of a run's events", Gate: "going.(*Server).ownGoingRun", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/events", nil, "")
 		}},
-		{What: "a person's start of a run, sent again", Gate: "going.(*Server).RequireStartedRun", Status: http.StatusCreated, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's start of a run, sent again", Gate: "going.(*Server).ownGoingRun", Status: http.StatusCreated, Send: func() *httptest.ResponseRecorder {
 			again := start()
 			if !apitest.Replayed(again) {
 				t.Errorf("the start sent again is not the kept answer: %s", again.Body.String())

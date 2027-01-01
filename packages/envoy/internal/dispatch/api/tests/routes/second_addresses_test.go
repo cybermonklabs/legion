@@ -46,7 +46,9 @@ func secondAddresses(t *testing.T, mounts []callerMount) []secondAddress {
 			continue
 		}
 		method, pattern := route.KeyedAddress()
-		at := slices.IndexFunc(mounts, func(mount callerMount) bool { return mount.method == method && mount.pattern == pattern })
+		at := slices.IndexFunc(mounts, func(mount callerMount) bool {
+			return mount.at == nil && mount.method == method && mount.pattern == pattern
+		})
 		if at < 0 {
 			t.Fatalf("no server mounts %s %s, the public address of %s %s", method, pattern, route.Method, route.Pattern)
 		}

@@ -43,7 +43,7 @@ func TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 		})
 	}
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
-	routes := api.ServerRoutesForTest(served)
+	routes := core.RoutesAndEntries(api.ServerRoutesForTest(served))
 	if len(routes) == 0 {
 		t.Fatal("the table holds no route")
 	}
@@ -99,8 +99,8 @@ func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 		want              testserver.LayerVerdict
 	}{
 		{"the Dispatch judge's read-only credential on a write", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1", dispatchJudge, true, unauthorized},
-		{"the Dispatch judge's credential that is not read-only on caller introspection", apitest.IntrospectionCheck, apitest.CapabilityChecksPath, writingJudge, true, unauthorized},
-		{"the Dispatch judge's credential that names a project on caller introspection", apitest.IntrospectionCheck, apitest.CapabilityChecksPath, projectJudge, true, unauthorized},
+		{"the Dispatch judge's credential that is not read-only on caller introspection", apitest.IntrospectionInvocation, "/api/v2/me/invocations/one", writingJudge, true, unauthorized},
+		{"the Dispatch judge's credential that names a project on caller introspection", apitest.IntrospectionInvocation, "/api/v2/me/invocations/one", projectJudge, true, unauthorized},
 		{"the Legion publisher's writing credential on a write", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1", writingPublisher, true, publisherRefused},
 		{"the Legion publisher's read-only credential on a read other than its staging records", "GET /api/v2/issues/{key}", "/api/v2/issues/D-1", readingPublisher, true, publisherRefused},
 		{"a service-account token whose subject is the Legion publisher's name, which the gate does not resolve", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1",
@@ -149,7 +149,7 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 		{name: "the shared token naming another session", actor: model.Actor{Credential: core.ScopelessCredentialForTest}, viewer: member, names: &model.Actor{Kind: "session", ID: "s-other"}},
 	}
 	refused := map[core.CallerKindForTest]bool{}
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(served)) {
 		name := route.Method + " " + route.Pattern
 		if _, judged := core.JudgedRoutesForTest[name]; !judged {
 			continue

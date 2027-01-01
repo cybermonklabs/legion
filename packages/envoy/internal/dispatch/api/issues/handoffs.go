@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -73,12 +74,12 @@ func (s *Server) recordHandoffInput(w http.ResponseWriter, r *http.Request, call
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, handoff)
+	routing.WriteJSON(w, http.StatusCreated, handoff)
 }
 
 func HandoffBodyText(body *string) (string, error) {
 	if body == nil {
-		return "", core.Errorf(apicode.HandoffInput, "body is required: the handoff, one JSON object")
+		return "", core.InputErrorf("body", apicode.HandoffInput, "body is required: the handoff, one JSON object")
 	}
 	text := pmdoc.LineFeeds(*body)
 	if length := len(text); length > contracts.DispatchHandoffBodyMax {
@@ -86,7 +87,7 @@ func HandoffBodyText(body *string) (string, error) {
 			length-contracts.DispatchHandoffBodyMax, contracts.DispatchHandoffBodyMax, length, contracts.DispatchHandoffBodyMax)
 	}
 	if !json.Valid([]byte(text)) || !strings.HasPrefix(strings.TrimLeft(text, " \t\r\n"), "{") {
-		return "", core.Errorf(apicode.HandoffInput, "body is not one JSON object: a handoff body is a JSON object")
+		return "", core.InputErrorf("body", apicode.HandoffInput, "body is not one JSON object: a handoff body is a JSON object")
 	}
 	return text, nil
 }
@@ -102,7 +103,7 @@ func HandoffStepSession(caller model.Actor, key string, author model.Actor, supp
 			daemon, model.ScopeLegionStatus, author.Kind, author.ID)
 	}
 	if strings.TrimSpace(*supplied) == "" {
-		return nil, core.Errorf(apicode.HandoffInput,
+		return nil, core.InputErrorf("step_session", apicode.HandoffInput,
 			"step_session is blank: it names the session of the step the handoff reports")
 	}
 	return supplied, nil
@@ -159,7 +160,7 @@ func (s *Server) listHandoffs(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, handoffs)
+	routing.WriteJSON(w, http.StatusOK, handoffs)
 }
 
 func (s *Server) readHandoffSummaries(ctx context.Context, key string) ([]model.HandoffSummary, error) {

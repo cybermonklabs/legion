@@ -39,7 +39,7 @@ func TestEachCallerWritesAHandoffAtBothAddressesAlike(t *testing.T) {
 				{"naming a session as its writer", map[string]any{"actor": map[string]any{"kind": "session", "id": w.session}}},
 				{"naming the session of a step", map[string]any{"step_session": "ses_caller_step0001"}},
 			} {
-				for _, kind := range capturedCallers {
+				for _, kind := range capturedCallers() {
 					if kind.only != nil {
 						continue
 					}

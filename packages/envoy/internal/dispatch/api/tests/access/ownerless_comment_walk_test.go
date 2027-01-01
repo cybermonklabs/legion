@@ -58,7 +58,7 @@ func newOwnerlessWalk(t *testing.T, thread ownerlessThread) *ownerlessWalk {
 	walk.asOf = testserver.DatabaseNow(t, tour.Database.Pool).UTC().Format(time.RFC3339Nano)
 
 	rooted := map[string]core.ApiRouteForTest{}
-	for _, route := range api.ServerRoutesForTest(tour.Served) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(tour.Served)) {
 		name := route.Method + " " + route.Pattern
 		if route.IDs != nil && route.IDs.Kind == "comment" {
 			walk.kinded[name] = route
@@ -221,6 +221,7 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 		code     string
 		asAbsent bool
 		keyless  bool
+		session  bool
 	}
 	testserver.AwaitBackgroundWrites(t, tour.Served)
 	before := apitest.DatabaseFingerprint(t, tour.Database)
@@ -241,8 +242,8 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 		sends := []refusedSend{
 			{under: "its own credential", as: step.request.As, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
 			{under: "a person's credential", as: person, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
-			{under: "the mentioned session's token, which names no project", as: walk.agent, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
-			{under: "a session's token that names a project", as: walk.scoped, query: query, status: forbidden, code: scopedCode},
+			{under: "the mentioned session's token, which names no project", as: walk.agent, query: query, status: forbidden, code: "THREAD_FORBIDDEN", session: true},
+			{under: "a session's token that names a project", as: walk.scoped, query: query, status: forbidden, code: scopedCode, session: true},
 			{under: "no credential", as: testserver.TourCaller{}, query: query, status: http.StatusUnauthorized, asAbsent: true},
 			{under: "a bearer no credential matches", as: testserver.TourBearer("ownerless-guard-no-such-token"), query: query,
 				status: http.StatusUnauthorized, asAbsent: true},
@@ -251,6 +252,14 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 			inactiveOn[name] = false
 			sends = append(sends, refusedSend{under: "a broker-issued token the broker answers inactive", as: walk.inactive, query: query,
 				status: http.StatusUnauthorized, asAbsent: true})
+		}
+		if step.route.Caller.Kind == core.CallerPersonForTest {
+			status, code := answerOn(step.route, apicode.OAuthScopeRequired)
+			for index := range sends {
+				if sends[index].session {
+					sends[index].status, sends[index].code, sends[index].asAbsent = status, code, true
+				}
+			}
 		}
 		if step.route.Caller.Kind == core.CallerBearerForTest {
 			status, code := answerOn(step.route, apicode.ReplyForbidden)
@@ -661,8 +670,11 @@ func (walk *ownerlessWalk) listAnswers(t *testing.T) {
 
 func (walk *ownerlessWalk) sendOtherRoutes(t *testing.T) {
 	tour, other := walk.tour, walk.tour.Issue(t).Key
-	for _, route := range api.ServerRoutesForTest(tour.Served) {
-		if _, kinded := walk.kinded[route.Method+" "+route.Pattern]; kinded || !strings.Contains(route.Pattern, "{id}") {
+	tour.ServeBeside(testserver.OnlyACaseOf(t, tour.Served, http.MethodGet, "/asks/{id}"))
+	answers := map[string]string{}
+	for _, route := range core.RoutesAndEntries(tour.Table()) {
+		name := route.Method + " " + route.Pattern
+		if _, kinded := walk.kinded[name]; kinded || !strings.Contains(route.Pattern, "{id}") {
 			continue
 		}
 		var body any
@@ -687,8 +699,13 @@ func (walk *ownerlessWalk) sendOtherRoutes(t *testing.T) {
 					path[name] = "x"
 				}
 			}
-			requireNoOwnerlessText(t, route.Method+" "+route.Pattern+" of "+id, tour.Send(t, route, testserver.TourRequest{Path: path, Body: body, As: walk.person(route)}, ""))
+			answer := tour.Send(t, route, testserver.TourRequest{Path: path, Body: body, As: walk.person(route)}, "")
+			requireNoOwnerlessText(t, name+" of "+id, answer)
+			answers[name] = fmt.Sprint(answer.Code, " ", apitest.RefusalCode(answer.Body.Bytes()))
 		}
+	}
+	if got, want := answers["GET /api/v2/_test/asks/{id}"], answers["GET /api/v2/asks/{id}"]; got == "" || got != want {
+		t.Errorf("the read of an ask that only a case serves is answered %q, want what it is at an address of its own: %q", got, want)
 	}
 }
 
