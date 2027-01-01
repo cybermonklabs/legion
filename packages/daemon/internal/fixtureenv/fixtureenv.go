@@ -54,9 +54,13 @@ func withoutImageWrappers(path string) string {
 	return strings.Join(entries, string(filepath.ListSeparator))
 }
 
+func runsDeadline(key string) bool {
+	return key == "LEGION_DEADLINE_END" || key == "LEGION_DEADLINE_BUDGET"
+}
+
 func testInput(key string, keep []string) bool {
 	return strings.HasPrefix(key, "LEGION_TEST_") || strings.HasPrefix(key, "LEGION_E2E") ||
-		key == "LEGION_GO_JOB_ARTIFACTS" || key == "GITHUB_ACTIONS" || slices.Contains(keep, key)
+		key == "LEGION_GO_JOB_ARTIFACTS" || key == "GITHUB_ACTIONS" || runsDeadline(key) || slices.Contains(keep, key)
 }
 
 var guardedKeep []string
