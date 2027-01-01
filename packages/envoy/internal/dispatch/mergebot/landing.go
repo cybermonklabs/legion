@@ -608,8 +608,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		pr := prs[m.Number]
 		checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef])
 		if errors.Is(err, errLandingAwaitsStack) {
-			awaits = awaits || slices.ContainsFunc(unit, func(u Member) bool { return u.Number == m.Number })
-			err = nil
+			err = errLandingWaits
 		}
 		if errors.Is(err, errPeerReadPending) {
 			readinessErr = errPeerReadPending
