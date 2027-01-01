@@ -213,7 +213,7 @@ func plantConsumerRecreated(t *testing.T) {
 	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
 }
 
-func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *clocktest.Fake) uint64 {
+func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *clocktest.Fake, created ...func()) uint64 {
 	t.Helper()
 	ctx := testwait.Context(t)
 	var answering atomic.Bool
@@ -254,6 +254,9 @@ func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *c
 		}
 		return fmt.Sprintf("start %d", info.Config.OptStartSeq), info.Config.OptStartSeq == unanswered
 	})
+	for _, then := range created {
+		then()
+	}
 	requireFrames(t, standIn.receive(t, 1), missed)
 	acked(unanswered)
 	return unanswered

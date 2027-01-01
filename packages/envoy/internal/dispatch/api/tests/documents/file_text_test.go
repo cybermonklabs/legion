@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -556,6 +557,24 @@ func TestAnIdleFileTextExtractorSendsNoStatement(t *testing.T) {
 				t.Errorf("an hour at rest and one wake that owes nothing sent %d statements, want 1", sent)
 			}
 		})
+	}
+}
+
+func TestAFileTextLaneThatKeepsFailingWaitsASecondDoubledUpToAMinute(t *testing.T) {
+	t.Parallel()
+	unreachable := storetest.SecondProcess(t, storetest.Open(t))
+	unreachable.Pool.Close()
+	fake := clocktest.New(fileTextClockStart)
+	lane := documents.FileTextExtractorFreshForTest(documents.NewFileTextExtractorForTest(unreachable, "", fake), nil)
+	want := []time.Duration{
+		time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute,
+	}
+	var got []time.Duration
+	for range want {
+		got = append(got, lane.Pass(t.Context()).Sub(fake.Now()))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("a file text lane that keeps failing waits %v, want %v", got, want)
 	}
 }
 

@@ -63,6 +63,7 @@ export interface OutlineWriter {
 export type WriterKind = "ask" | "comment";
 
 export interface Landing {
+  readonly made?: string;
   readonly mayFocus?: () => boolean;
   readonly to: "newest" | "self";
   readonly under:
@@ -89,6 +90,9 @@ export function newOwnNode<T extends { readonly author?: Actor | undefined; read
   candidates: readonly T[],
   reader: string | undefined
 ): { readonly sight: LandingSight } | { readonly made: T | undefined } {
+  if (landing.made !== undefined) {
+    return { made: candidates.find((candidate) => candidate.id === landing.made) };
+  }
   if (sight?.landing !== landing) {
     return { sight: { before: new Set(candidates.map((candidate) => candidate.id)), landing } };
   }
