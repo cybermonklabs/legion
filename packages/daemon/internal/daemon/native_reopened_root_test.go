@@ -269,6 +269,9 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 			}
 			// The grant queues any status write in the transaction that gives the slot, so the outbox's record of its
 			// inserts holds it once the root holds the slot, whether or not the outbox has delivered it yet.
+			if tc.childOnly {
+				t.Logf("diagnostic: the daemon's log (child %s, root %s):\n%s", child, root, r.logs.String())
+			}
 			if queued := outboxWrites(t, r.st.Pool(), root, record.OutboxKindDispatchStatus); queued != 0 {
 				t.Fatalf("the daemon queued %d status writes of %s; an active issue reserves its slot without moving its status again (R48)", queued, root)
 			}
@@ -476,6 +479,7 @@ func TestAChildsTodoWaitsForNoReopenedRootTheDaemonDoesNotReadmit(t *testing.T) 
 			}
 			if tc.late {
 				t.Logf("the person's edit landed after the daemon's first read of the root's row: %t", edited.Load())
+				t.Logf("diagnostic: the daemon's log (child %s, root %s):\n%s", child, root, r.logs.String())
 			}
 		})
 	}
