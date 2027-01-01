@@ -396,7 +396,6 @@ func (state *startupState) serve() {
 
 func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregister func()) shutdownPlan {
 	background := state.background
-	grace := shutdownGrace(state.boot)
 	return shutdownPlan{
 		progress: &state.stopping, server: state.server, documents: state.documentService, pool: state.database.Pool,
 		background: slices.Concat([]stopStep{
@@ -413,10 +412,11 @@ func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregiste
 			{jobs[jobTesterWaitNotices].name, func() { waitForJob(state.testerWaitsStopped) }},
 			{jobs[jobEmbeddingQueue].name, func() { waitForJob(state.embeddingStopped) }},
 			{jobs[jobPushSender].name, state.waitPush},
+			{"count of committed events", state.stopCount},
 		}),
 		intakes: state.intakes, stopAdmission: background.Stop, running: background.Running,
 		deregister: deregister, outboxStopped: state.outboxStopped,
-		grace: grace, httpDrain: cmp.Or(state.boot.HTTPDrain, httpDrainWithin(grace)),
+		grace: state.boot.StopGrace, httpDrain: state.boot.HTTPDrain,
 		probes: shutdownProbes(state.boot.ShutdownProbe), lines: state.accessLines,
 	}
 }
