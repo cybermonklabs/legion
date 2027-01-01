@@ -54,9 +54,11 @@ func TestARowWrittenBetweenTwoFilesOfTheReleaseEndsWithTheLastKeys(t *testing.T)
 				}
 				changeRow(t, database, stamp)
 			}
-			migrateAbove(t, database, stampsStand, latestVersion)
+			if err := database.Migrate(t.Context()); err != nil {
+				t.Fatalf("migrate over the rows written at migration %d: %v", stampsStand, err)
+			}
 			changeRow(t, database, unpauseKeyFill)
-			fillRowSecurityKeys(t, database)
+			fillKeysOf(t, database, tables)
 			for _, name := range tables {
 				rows := countRowSecurityRows(t, database, name, rowSecurityExpectedKeyDifferenceSQL(rowSecurityMetadataOf(t, name)))
 				if stale := slices.Contains(stage.stale, name); (rows != 0) != stale {
@@ -116,13 +118,23 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 			t.Errorf("every row of %s has its keys at migration %d, so the fill has nothing to do", name, others)
 		}
 	}
-	migrateAbove(t, database, others, latestVersion)
+	if err := database.Migrate(t.Context()); err != nil {
+		t.Fatalf("migrate over the rows written at migration %d: %v", others, err)
+	}
 	changeRow(t, database, unpauseKeyFill)
-	fillRowSecurityKeys(t, database)
+	fillKeysOf(t, database, tables)
 	requireRowSecurityExpectedKeys(t, database, tables)
 	contentWant(t, database, `select string_agg(coalesce(subject_project, array_to_string(target_project_keys, ',')), ' ' order by seq) from events where seq in (900001, 900002)`, "SEEDB *")
 	contentWant(t, database, `select concat_ws(' ', c.project_key, x.project_key, w.subject_project) from events e join project_access_changes c on c.event_id = e.id
 		join outbox_role_copy_expiries x on x.event_id = e.id join word_questions w on w.event_id = e.id where e.seq = 900001`, "SEEDB SEEDB SEEDB")
+}
+
+func fillKeysOf(t *testing.T, database *Store, tables []string) {
+	t.Helper()
+	fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return !slices.Contains(tables, fill.table) })
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills); err != nil {
+		t.Fatalf("fill the keys of %v: %v", tables, err)
+	}
 }
 
 // firstOfRequestRoles begins the migrations that put requests under row policies.
