@@ -99,7 +99,9 @@ type RowReview struct {
 	NeedsRow *int   `json:"needs_row,omitempty"`
 }
 
-// Plan is the persisted, person-visible review and execution state of one proposal.
+// Plan is the persisted, person-visible review and execution state of one proposal. Titles maps
+// each issue key its rows name to the issue's title, and People each login its rows name to the
+// person's name, as a read of the plan gives them; People is not sent.
 type Plan struct {
 	Run     string            `json:"run"`
 	Number  int               `json:"plan"`
@@ -109,6 +111,7 @@ type Plan struct {
 	Rows    []Row             `json:"rows"`
 	Version string            `json:"version"`
 	Titles  map[string]string `json:"titles,omitempty"`
+	People  map[string]string `json:"-"`
 }
 
 // Backend is bound to the authenticated person for the run. None of its methods
