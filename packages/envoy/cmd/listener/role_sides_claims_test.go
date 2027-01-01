@@ -4,9 +4,13 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,12 +19,14 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const sidesThird = "ses_sides_third"
@@ -261,6 +267,126 @@ func TestAClaimThatTheServiceDoesNotSettleCountsAsLostUnlessItHasACondition(t *t
 			requireStatus(t, repeat, want, "the repeat that the released client makes after a lost answer")
 			if lease := rig.lease(t, sidesRole); lease.Holder == nil || lease.Holder.Session != holder || lease.HolderEpoch != epoch {
 				t.Errorf("after the repeat the lease is %+v (holder %+v), want %s with epoch %d", lease, lease.Holder, holder, epoch)
+			}
+		})
+	}
+}
+
+// clientTransport names another copy of the client's transport.ts than the repository's: a release's, or a bundle below
+// the runfiles.
+const clientTransport = "ENVOY_CLIENT_TRANSPORT"
+
+const clientClaims = `
+const { createEnvoyClient } = await import(process.env.TRANSPORT);
+const requests = [];
+const client = createEnvoyClient({
+  baseUrl: process.env.LISTENER,
+  fetch: async (input, init) => {
+    const response = await fetch(input, init);
+    requests.push(new URL(response.url).pathname + " " + response.status);
+    return response;
+  },
+  credential: {
+    headers: () => ({ authorization: "Bearer " + process.env.TOKEN }),
+    secret: () => process.env.TOKEN,
+    allowAnonymousFallback: false,
+  },
+});
+const { claimed, holder } = await client.setRole({
+  sessionID: process.env.SESSION,
+  role: process.env.ROLE,
+  clientInstanceID: "epoch-1",
+  retryUnansweredConditionally: true,
+});
+console.log(JSON.stringify({ requests, claimed, holder }));
+`
+
+func clientCommand(t *testing.T, env ...string) *exec.Cmd {
+	t.Helper()
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := os.Getenv(clientTransport)
+	switch {
+	case transport == "":
+		transport = filepath.Join(testcheckout.RepositoryRoot(t), "packages", "envoy-client", "src", "transport.ts")
+	case !filepath.IsAbs(transport):
+		transport = filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(transport), "transport.js")
+	}
+	command := exec.CommandContext(testwait.Context(t), bun, "-e", clientClaims)
+	command.Dir = t.TempDir()
+	command.Env = append(env, "TRANSPORT="+transport, "PATH="+os.Getenv("PATH"), "HOME="+command.Dir, "TMPDIR="+command.Dir, "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0")
+	return command
+}
+
+func TestTheClientRepeatsAClaimThatTheServiceLeftOpenWithAConditionAndTakesTheRoleFromNobody(t *testing.T) {
+	t.Parallel()
+	for _, overtaken := range []bool{false, true} {
+		t.Run(map[bool]string{false: "nobody claims before the repeat", true: "another session claims before the repeat"}[overtaken], func(t *testing.T) {
+			t.Parallel()
+			rig := onlyService(t)
+			for _, session := range []string{sidesHolder, sidesOther} {
+				rig.register(t, session, "epoch-1", "INFRA")
+			}
+			service := rig.deps.sides.service
+			subject, err := native.RoleServiceSubject(native.RoleCallVerbClaim, native.RoleCallerListener, service.identity, service.contextID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unsettled, err := native.EncodeRoleClaimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultUnavailable, RetryAfterMs: 1000})
+			if err != nil {
+				t.Fatal(err)
+			}
+			const aside = "test.the-first-claim"
+			relay := testnats.StartUnansweredRelayOn(t, rig.url, subject)
+			relay.Misdirect(0, 1, aside)
+			through, between := testnats.Connect(t, relay.URL()), testnats.Connect(t, rig.url, natsgo.CustomInboxPrefix(service.replies))
+			service.conn = func() *natsgo.Conn { return through }
+			claims := make(chan *natsgo.Msg, 1)
+			if _, err := between.ChanSubscribe(aside, claims); err != nil {
+				t.Fatal(err)
+			}
+			if err := between.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.Host = "127.0.0.1:9020"
+				rig.shared.ServeHTTP(w, r)
+			}))
+			t.Cleanup(server.Close)
+
+			said := make(chan string, 1)
+			command := clientCommand(t, "LISTENER="+server.URL, "TOKEN="+privShared, "SESSION="+sidesHolder, "ROLE="+sidesRole)
+			go func() {
+				output, err := command.CombinedOutput()
+				if err != nil {
+					output = append(output, err.Error()...)
+				}
+				said <- string(output)
+			}()
+			claim := testwait.Receive(t, "the client's first claim on its way to the service", claims)
+			written, err := between.RequestMsgWithContext(testwait.Context(t), &natsgo.Msg{Subject: subject, Header: claim.Header, Data: claim.Data})
+			if err != nil {
+				t.Fatal(err)
+			}
+			granted, err := native.DecodeRoleClaimAnswer(written.Data)
+			if err != nil || granted.Result != native.RoleClaimResultHeld {
+				t.Fatalf("UNKNOWN: the service answered the first claim with %s (%v), want it written", written.Data, err)
+			}
+			holder, epoch, answer := sidesHolder, granted.HolderEpoch, `{"requests":["/v1/roles/set 503","/v1/roles/set-if-holder 200"],"claimed":true}`
+			if overtaken {
+				holder, epoch = sidesOther, rig.claimsDirectly(t, sidesOther, sidesRole)
+				answer = fmt.Sprintf(`{"requests":["/v1/roles/set 503","/v1/roles/set-if-holder 409"],"claimed":false,"holder":%q}`, sidesOther)
+			}
+			if err := claim.Respond(unsettled); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(testwait.Receive(t, "the client to end", said)); got != answer {
+				t.Errorf("the client says %s, want %s", got, answer)
+			}
+			if lease := rig.lease(t, sidesRole); lease.Holder == nil || lease.Holder.Session != holder || lease.HolderEpoch != epoch {
+				t.Errorf("the lease is %+v (holder %+v), want %s with epoch %d", lease, lease.Holder, holder, epoch)
 			}
 		})
 	}

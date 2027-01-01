@@ -32,7 +32,7 @@ groups:
         annotations:
           summary: The delivery probe's session on the native path has had no standing heartbeat for 80 seconds.
       - alert: envoy_role_group_listeners_differ
-        expr: max by (group) (envoy_listener_role_group_number) - min by (group) (envoy_listener_role_group_number) > 0
+        expr: max by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) - min by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) > 0
         for: 1m
         annotations:
           summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.

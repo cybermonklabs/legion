@@ -11,6 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -27,6 +28,13 @@ var groupStores = []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket}
 // it and from nobody else.
 func newLateSidesRig(t *testing.T, via func(url string) string, before func(admin *natsgo.Conn)) *sidesRig {
 	t.Helper()
+	rig := newStillSidesRig(t, via, before)
+	rig.followSides(t)
+	return rig
+}
+
+func newStillSidesRig(t *testing.T, via func(url string) string, before func(admin *natsgo.Conn)) *sidesRig {
+	t.Helper()
 	hub, url := testnats.StartConfig(t, "", []string{"-js"}, true)
 	rig := &sidesRig{privateRig: newPrivateRigWith(t, privateRigOptions{url: via(url)}), serviceLogs: &logtest.Buffer{}}
 	rig.url = url
@@ -34,11 +42,63 @@ func newLateSidesRig(t *testing.T, via func(url string) string, before func(admi
 	rolestoretest.ProvisionMissing(t, &testnats.Cluster{Servers: []*testnats.Server{hub}}, rig.admin)
 	rolestoretest.Private(t, rig.admin)
 	before(rig.admin)
-	rig.followSides(t)
 	return rig
 }
 
 func straight(url string) string { return url }
+
+// silent gives the URL of the hub where the reads of these stores of the groups' records can hang, and nothing else.
+func silent(t *testing.T, url string, buckets []string) (through string, hang func(bool)) {
+	t.Helper()
+	var relays []*testnats.UnansweredRelay
+	for _, bucket := range buckets {
+		relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO.KV_"+bucket)
+		relays, url = append(relays, relay), relay.URL()
+	}
+	return url, func(hangs bool) {
+		for _, relay := range relays {
+			if hangs {
+				relay.Arm(1 << 30)
+			} else {
+				relay.Arm(0)
+			}
+		}
+	}
+}
+
+// timePasses moves clk to the next moment that the listener waits for. Before that a store that answers has the time of
+// fifty round trips on the listener's connection, which grows with the load of the machine as no pause would.
+func (r *sidesRig) timePasses(clk *clocktest.Fake) {
+	for range 50 {
+		_ = r.harness.client.Connection().Flush()
+	}
+	clk.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+		if len(armed) == 0 {
+			return now, false
+		}
+		return armed[0], true
+	})
+}
+
+func (r *sidesRig) whileTimePasses(clk *clocktest.Fake, do func()) {
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				r.timePasses(clk)
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-stopped
+	}()
+	do()
+}
 
 func numbered(group roles.Group, number uint64) roles.Group {
 	group.Number = number

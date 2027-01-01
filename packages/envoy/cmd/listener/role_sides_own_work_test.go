@@ -202,7 +202,7 @@ func (r *sidesRig) metrics() string {
 	return recorder.Body.String()
 }
 
-func TestTheLargestMessageThatIsNotCountedIsTakenByTheServiceAndOneByteMoreIsNot(t *testing.T) {
+func TestTheLargestMessageThatIsNotCountedIsTakenByTheServiceWhichItselfRefusesOneByteMore(t *testing.T) {
 	t.Parallel()
 	const hubDefault = 1 << 20
 	for _, row := range []struct {
@@ -219,17 +219,32 @@ func TestTheLargestMessageThatIsNotCountedIsTakenByTheServiceAndOneByteMoreIsNot
 			token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
 			rig.takes(t, token, sidesHolder, sidesRole)
 			service := rig.deps.sides.service
-			caller := roleCaller{Kind: native.RoleCallerSession, Identity: sidesHolder, Session: sidesHolder,
-				Scope: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"INFRA"}, OnBehalfOf: "person:outside@example.com"}}
-			of := func(length int) native.RoleSendRequest {
-				item := passEnvelope(sidesRole, "agent", sidesHolder, fmt.Sprintf("size-%d", length%2), "a summary")
-				item.EventID, item.TraceID, item.SourceEventID, item.IssuedAt = "event", "trace", "source", 1
-				item.Payload = strings.Repeat(row.unit, length)
+			send := func(key string, units int) *httptest.ResponseRecorder {
+				t.Helper()
+				return rig.claimRole(t, token, "/v1/messages/publish", map[string]any{
+					"topic": contracts.RoleTopicPrefix + sidesRole, "source_session": sidesHolder, "message": strings.Repeat(row.unit, units), "idempotency_key": key,
+				})
+			}
+			calls := rig.watchCalls(t)
+			requireStatus(t, send("tiny", 1), http.StatusOK, "a small send")
+			request, err := native.DecodeRoleSendRequest(testwait.Receive(t, "the small send", calls).Data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			caller := *request.Authority.Delegated
+			of := func(units int) native.RoleSendRequest {
+				var item contracts.Envelope
+				if err := json.Unmarshal(request.Envelope, &item); err != nil {
+					t.Fatal(err)
+				}
+				item.PayloadSummary = strings.Repeat(row.unit, units)
 				envelope, err := json.Marshal(item)
 				if err != nil {
 					t.Fatal(err)
 				}
-				return native.RoleSendRequest{PublicationID: item.DedupeKey, Role: "reviewer", Project: "INFRA", Projects: []string{"INFRA"}, Envelope: envelope, DeliveryMode: native.RoleDeliveryOrdinary}
+				large := request
+				large.Envelope = envelope
+				return large
 			}
 			fits, over := 0, 2*native.RoleServiceRequestMaxBytes
 			for over-fits > 1 {
@@ -239,12 +254,33 @@ func TestTheLargestMessageThatIsNotCountedIsTakenByTheServiceAndOneByteMoreIsNot
 					fits = middle
 				}
 			}
-			answer, err := service.send(testwait.Context(t), caller, of(fits))
-			if err != nil || answer.Outcome != native.RoleSendOutcomeDelivered && answer.Outcome != native.RoleSendOutcomeStored {
-				t.Errorf("the largest message that is not counted, %d units, answered %+v (%v), want it taken", fits, answer, err)
+			counted := func(side roles.GroupSide) string {
+				return strings.Join(metricSamples(rig.metrics(), fmt.Sprintf("%s{caller_kind=%q,side=%q}", roleSendsTooLargeMetric, native.RoleCallerSession, side)), "")
 			}
-			if answer, err := service.send(testwait.Context(t), caller, of(over)); err == nil && answer.Outcome != native.RoleSendOutcomeRefused {
-				t.Errorf("%d units answered %+v, want it refused", over, answer)
+			requireStatus(t, send("fits", fits), http.StatusOK, fmt.Sprintf("the largest message that is not counted, %d units,", fits))
+			if said := counted(roles.GroupService); said != "" {
+				t.Errorf("a message that the service takes is counted: %s", said)
+			}
+			rig.heard(t, calls)
+			refused := send("over", over)
+			requireStatus(t, refused, http.StatusRequestEntityTooLarge, fmt.Sprintf("%d units", over))
+			goesOut := row.binds != "the request"
+			if asked, own := len(rig.heard(t, calls)) == 1, strings.Contains(refused.Body.String(), "larger than the role service keeps"); asked != goesOut || own != goesOut {
+				t.Errorf("%d units reached the service: %t, and its own refusal is the answer: %t, want both %t: %s", over, asked, own, goesOut, refused.Body)
+			}
+			if said := counted(roles.GroupService); !strings.HasSuffix(said, " 1") {
+				t.Errorf("one message that the service refuses for its size is counted as %q", said)
+			}
+
+			rig.serve(t, onListener(sidesSmall), onListener())
+			rig.takes(t, token, sidesHolder, sidesRole)
+			send("fits", fits)
+			if said := counted(roles.GroupListener); said != "" {
+				t.Errorf("a message that the service would take is counted on the listener: %s", said)
+			}
+			send("over", over)
+			if said := counted(roles.GroupListener); !strings.HasSuffix(said, " 1") {
+				t.Errorf("one message that the service would refuse is counted on the listener as %q", said)
 			}
 			if fits*len(row.unit) < roleSendMeasuredFrom {
 				t.Errorf("a message of %d bytes is too large for the service, and the listener measures only from %d", over, roleSendMeasuredFrom)
@@ -293,8 +329,9 @@ func TestASendThatIsTooLargeForTheServiceIsCountedOnBothSidesAndRefusedOnOne(t *
 			rig := newSidesRig(t, onListener(sidesSmall), row.side)
 			token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
 			rig.takes(t, token, sidesHolder, sidesRole)
-			send := func(kind string, quotes int) *httptest.ResponseRecorder {
-				fields := map[string]any{"topic": contracts.RoleTopicPrefix + sidesRole, "message": strings.Repeat(`"`, quotes), "idempotency_key": fmt.Sprintf("size-%s-%d", kind, quotes)}
+			send := func(kind, field string, quotes int) *httptest.ResponseRecorder {
+				fields := map[string]any{"topic": contracts.RoleTopicPrefix + sidesRole, "message": "a text", "idempotency_key": fmt.Sprintf("size-%s-%s-%d", kind, field, quotes)}
+				fields[field] = strings.Repeat(`"`, quotes)
 				if kind == native.RoleCallerSession {
 					fields["source_session"] = sidesHolder
 				}
@@ -309,13 +346,19 @@ func TestASendThatIsTooLargeForTheServiceIsCountedOnBothSidesAndRefusedOnOne(t *
 			}
 			for _, kind := range []string{native.RoleCallerSession, native.RoleCallerUnnamed} {
 				counted := fmt.Sprintf(`%s{caller_kind=%q,side=%q} `, roleSendsTooLargeMetric, kind, row.side.Side)
-				requireStatus(t, send(kind, 200_000), http.StatusOK, "a send of "+kind+" that fits")
+				requireStatus(t, send(kind, "message", 200_000), http.StatusOK, "a send of "+kind+" that fits")
 				if strings.Contains(rig.metrics(), counted) {
 					t.Errorf("a send of %s that fits is counted as too large", kind)
 				}
-				requireStatus(t, send(kind, 300_000), row.status, "a send of "+kind+" that the service cannot take")
+				requireStatus(t, send(kind, "message", 300_000), row.status, "a send of "+kind+" that the service cannot take")
 				if !strings.Contains(rig.metrics(), counted+"1") {
 					t.Errorf("a send of %s that the service cannot take is not counted once as %s1:\n%s", kind, counted, rig.metrics())
+				}
+			}
+			for i, field := range []string{"in_reply_to", "supersedes"} {
+				requireStatus(t, send(native.RoleCallerSession, field, 300_000), row.status, "a send whose "+field+" the service cannot take")
+				if counted := fmt.Sprintf("%s{caller_kind=%q,side=%q} %d\n", roleSendsTooLargeMetric, native.RoleCallerSession, row.side.Side, i+2); !strings.Contains(rig.metrics(), counted) {
+					t.Errorf("a send whose %s the service cannot take is not counted as %s", field, counted)
 				}
 			}
 		})

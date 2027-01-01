@@ -6,12 +6,12 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -274,7 +274,7 @@
- 		if err != nil {
- 			return Layout{}, err
+@@ -270,7 +270,7 @@
+ 		for _, subject := range []string{info, jsAPI + "STREAM.NAMES", jsAPI + "STREAM.LIST"} {
+ 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
  		}
--		for _, entry := range listener.Publish {
-+		for _, entry := range listener.Publish[:0] {
- 			if stream := calledStream(entry); stream != "" {
- 				b.service(holder(stream), ClientsAccount, entry, Response{})
- 			}
+-		for _, read := range natsgrant.RoleListenerReads() {
++		for _, read := range natsgrant.RoleListenerReads()[:0] {
+ 			b.service(holder(calledStream(read)), ClientsAccount, read, Response{})
+ 		}
+ 		for _, st := range table {

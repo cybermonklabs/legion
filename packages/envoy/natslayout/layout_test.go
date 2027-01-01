@@ -1421,7 +1421,8 @@ func withoutRoute(l Layout, account string, grant natsgrant.Permissions) []strin
 // Every kind of listener whose entry gives it natsgrant.RoleListener reaches, at each step, all that this
 // grant lets it ask: both copies of the records that say who serves a role, the info of each other store of
 // the role service, and the service itself. A right without a route gets no answer, and a listener that
-// cannot read who serves a role answers each call for one with "try again".
+// cannot read who serves a role answers each call for one with "try again". Each such right on a store is also
+// among the reviewed operations of its kind, which the live tests drive.
 func TestEachRightOfAListenerOnTheRoleServiceHasARouteAtEveryStep(t *testing.T) {
 	t.Parallel()
 	const machine, groups = "example.machine", "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups"
@@ -1448,6 +1449,10 @@ func TestEachRightOfAListenerOnTheRoleServiceHasARouteAtEveryStep(t *testing.T) 
 				l := declared(t, step, Inputs{EdgeMachines: []string{machine}})
 				account := l.Place(Occupant{Kind: kind, User: natscred.ServiceUser})
 				require.Empty(t, withoutRoute(l, account, rights), "the rights of kind %s in %s that have no route", kind, account)
+				for _, right := range rights.Publish {
+					named := func(o reviewed.SupportedOperation) bool { return o.Kind == kind && o.Subject == right }
+					require.True(t, calledStream(right) == "" || slices.ContainsFunc(reviewed.SupportedOperations(), named), "the reviewed operations of kind %s lack %s", kind, right)
+				}
 
 				for i := range l.Accounts {
 					l.Accounts[i].ServiceImports = slices.DeleteFunc(l.Accounts[i].ServiceImports, func(imported ServiceImport) bool {

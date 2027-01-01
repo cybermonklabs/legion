@@ -5,6 +5,10 @@ body: |-
   The step now imports every read of the role service's stores that the entry of a `listener`,
   `webhook-listener`, `edge-listener` or `dispatch-listener` allows. The render of the other steps
   stays as it was.
+  On a hub at that step, release the auth service first, then the hub's accounts on every server, and
+  then the listeners, and go back in the other order. With the new auth service and the old accounts, a
+  listener of this release starts, stays ready and answers "try again" for every role, also before any
+  group of roles has moved.
 time: 2026-12-31T23:15:00Z
 custom:
   Issue: INFRA-9913

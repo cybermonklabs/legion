@@ -1,4 +1,5 @@
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load(":listener_variant.bzl", "listener_variant")
 load(":test_groups.bzl", "GROUPS", "listener_notice_previous", "listener_test_parts")  # keep
@@ -22,6 +23,9 @@ _MISSING_STORE_LINE = [
 
 # keep
 _NATSLIVE_PROJECT_LOSS = ["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]
+
+# keep
+_CLIENT_CLAIMS = ["TestTheClientRepeatsAClaimThatTheServiceLeftOpenWithAConditionAndTakesTheRoleFromNobody"]
 
 # keep
 _DISPATCH_STORE = [
@@ -1801,7 +1805,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1822,6 +1826,7 @@ go_test(
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubbody",
+        "//packages/envoy/hosttool",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
@@ -1956,6 +1961,39 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+bun_build(
+    name = "client_transport_bundle",
+    srcs = ["//packages/envoy-client:srcs"],
+    command = [
+        "bun",
+        "build",
+        "packages/envoy-client/src/transport.ts",
+        "--target=bun",
+        "--format=esm",
+        "--outfile=bundle/transport.js",
+    ],
+    directory = ".",
+    out_dir = "bundle",
+)
+
+# keep
+go_test_part(
+    name = "listener_client_claims_test",
+    size = "small",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_CLIENT_CLAIMS),
+    ],
+    data = [":client_transport_bundle"],
+    deadline = 60,
+    env = dict(_LISTENER_TEST_ENV, ENVOY_CLIENT_TRANSPORT = "$(rlocationpath :client_transport_bundle)"),
+    services = [],
+    shared = True,
+    tools = ["bun"],
 )
 
 _NATSLIVE_BINARIES = json.encode({

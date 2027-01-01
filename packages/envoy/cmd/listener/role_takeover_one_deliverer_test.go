@@ -702,7 +702,7 @@ func newRelayBench(b *testing.B) *relayBench {
 	held := newHeldBounds()
 	cfg := wireRoleForwarder(listenerDeliveryHandlerConfig{
 		client:              client,
-		forwardRole:         startRoleForward(client, held),
+		forwardRole:         startRoleForward(client, held, servesEachRole),
 		registry:            registry,
 		sessions:            sessions,
 		machineID:           "test-machine",

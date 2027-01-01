@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func (r *sidesRig) serve(t *testing.T, small, rest roles.Group) {
@@ -170,7 +171,7 @@ func TestAListShowsNoRoleOfAProjectThatItsReaderMayNotSee(t *testing.T) {
 	t.Parallel()
 	const private = "PRIV.reviewer"
 	rig := newSidesRig(t, onListener(sidesSmall), onService())
-	owner := rig.register(t, sidesHolder, "epoch-1", "PRIV")
+	owner := rig.registerAs(t, sidesHolder, sidesPerson, native.TokenMemberFull, "INFRA", "PRIV")
 	reader := rig.register(t, sidesOther, "epoch-1", "INFRA")
 	for _, role := range []string{sidesRole, private} {
 		requireStatus(t, rig.claimRole(t, owner, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": role}), http.StatusOK, "the claim of "+role)
@@ -179,8 +180,11 @@ func TestAListShowsNoRoleOfAProjectThatItsReaderMayNotSee(t *testing.T) {
 	if got := rig.listedRoles(t, owner, sidesHolder); !slices.Equal(got, []string{sidesRole, private}) {
 		t.Errorf("the owner reads %v, want both roles", got)
 	}
-	if body := rig.call(t, http.MethodGet, reader, "/v1/sessions?ids="+sidesHolder, "").Body.String(); strings.Contains(body, private) {
-		t.Errorf("a reader with no right to PRIV is told %s", body)
+	for _, path := range []string{"/v1/sessions", "/v1/sessions?ids=" + sidesHolder} {
+		answer := rig.call(t, http.MethodGet, reader, path, "")
+		if got := listed(t, answer)[sidesHolder].Roles; !slices.Equal(got, []string{sidesRole}) || strings.Contains(answer.Body.String(), private) {
+			t.Errorf("%s tells a reader with no right to PRIV %s, want %s as the one role of %s", path, answer.Body, sidesRole, sidesHolder)
+		}
 	}
 	for _, act := range []struct{ name, method, path, body string }{
 		{"a lookup", http.MethodGet, "/v1/roles/" + private, ""},

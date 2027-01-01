@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	sidesPrivate = "legion-priv-priv-7-reviewer"
-	sidesPublic  = "legion-infra-infra-7-reviewer"
+	sidesPrivate      = "legion-priv-priv-7-reviewer"
+	sidesPublic       = "legion-infra-infra-7-reviewer"
+	sidesPrivateSmall = "PRIV.small"
 )
 
 func TestADispatchAtItsListenerHearsTryAgainForEachRoleThatTheListenerDoesNotServe(t *testing.T) {
@@ -32,15 +33,18 @@ func TestADispatchAtItsListenerHearsTryAgainForEachRoleThatTheListenerDoesNotSer
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newSidesRig(t, onListener(sidesSmall), row.held)
+			small := onListener(sidesSmall, sidesPrivateSmall)
+			rig := newSidesRig(t, small, row.held)
 			owner, other := rig.register(t, sidesHolder, "epoch-1", "PRIV"), rig.register(t, sidesOther, "epoch-1", "INFRA")
-			rig.takes(t, owner, sidesHolder, sidesPrivate)
+			for _, role := range []string{sidesPrivate, sidesPrivateSmall} {
+				rig.takes(t, owner, sidesHolder, role)
+			}
 			for _, role := range []string{sidesPublic, sidesSmall} {
 				rig.takes(t, other, sidesOther, role)
 			}
 			rig.makePrivate(t, "PRIV")
 			if row.asked.Side != row.held.Side {
-				rig.serve(t, onListener(sidesSmall), row.asked)
+				rig.serve(t, small, row.asked)
 			}
 			calls := rig.watchCalls(t)
 
@@ -64,17 +68,20 @@ func TestADispatchAtItsListenerHearsTryAgainForEachRoleThatTheListenerDoesNotSer
 				requireTryAgain(t, marked, "Dispatch's send to the session that held "+role, listenerwire.CodeNotSent, notSentPrefix, why)
 			}
 
-			want := map[string][]string{sidesHolder: {}, sidesOther: {sidesSmall}}
+			want := map[string][]string{sidesHolder: {sidesPrivateSmall}, sidesOther: {sidesSmall}}
 			if row.held.Side == roles.GroupListener {
-				want = map[string][]string{sidesHolder: {sidesPrivate}, sidesOther: {sidesSmall, sidesPublic}}
+				want = map[string][]string{sidesHolder: {sidesPrivateSmall, sidesPrivate}, sidesOther: {sidesSmall, sidesPublic}}
 			}
-			byRoute, byEndpoint := map[string][]string{}, map[string][]string{}
-			for id, session := range listed(t, rig.callDispatch(t, http.MethodGet, "/v1/sessions", "")) {
-				byRoute[id] = append([]string{}, slices.Sorted(slices.Values(session.Roles))...)
+			for _, path := range []string{"/v1/sessions", "/v1/sessions?ids=" + sidesHolder + "," + sidesOther} {
+				byRoute := map[string][]string{}
+				for id, session := range listed(t, rig.callDispatch(t, http.MethodGet, path, "")) {
+					byRoute[id] = slices.Sorted(slices.Values(session.Roles))
+				}
+				if !maps.EqualFunc(byRoute, want, slices.Equal) {
+					t.Errorf("Dispatch's %s names %v, want %v", path, byRoute, want)
+				}
 			}
-			if !maps.EqualFunc(byRoute, want, slices.Equal) {
-				t.Errorf("Dispatch's list of the sessions names %v, want %v", byRoute, want)
-			}
+			byEndpoint := map[string][]string{}
 			_, answer, err := sessionRoles(rig.deps, listenerwire.SessionsRolesRequest{RequestID: "row-23"})
 			if err != nil {
 				t.Fatal(err)
@@ -82,7 +89,6 @@ func TestADispatchAtItsListenerHearsTryAgainForEachRoleThatTheListenerDoesNotSer
 			for _, session := range answer.(listenerwire.SessionsRolesAnswer).Sessions {
 				byEndpoint[session.SessionID] = slices.Sorted(slices.Values(session.Roles))
 			}
-			maps.DeleteFunc(want, func(_ string, named []string) bool { return len(named) == 0 })
 			if !maps.EqualFunc(byEndpoint, want, slices.Equal) {
 				t.Errorf("the endpoint of the sessions' roles names %v, want %v", byEndpoint, want)
 			}

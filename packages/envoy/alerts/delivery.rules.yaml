@@ -64,7 +64,7 @@ rules:
 
   - name: envoy_role_group_listeners_differ
     summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.
-    expr: max by (group) (envoy_listener_role_group_number) - min by (group) (envoy_listener_role_group_number) > ${differ}
+    expr: max by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) - min by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) > ${differ}
     for: 1m
     params:
       differ:

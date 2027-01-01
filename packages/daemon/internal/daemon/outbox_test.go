@@ -2774,6 +2774,7 @@ const (
 	listenerFieldRequired      = `{"error":"` + listenerFieldRequiredError + `","expected":["message"]}`
 	listenerNoHolder           = `{"error":"no holder for the role","reason":"unclaimed","claim_revision":0}`
 	listenerReceiptTimeout     = `{"error":"event evt-1 was not confirmed by its holder within 4s (receipt_timeout)","reason":"receipt_timeout","event_id":"evt-1","dedupe_key":"legion-outbox:1","holder":"ses_live","attempts":2}`
+	listenerEndedUnread        = `{"error":"envoy: the message to role legion-legion-legion-1-architect under this key has ended unread (expired); a repeat stores nothing, so send it under a new key if it still matters"}`
 	listenerBusDown            = `{"error":"envoy: the message bus did not answer: context deadline exceeded"}`
 )
 

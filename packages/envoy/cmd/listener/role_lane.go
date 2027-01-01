@@ -199,11 +199,7 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 	return f.pending.wait(ctx)
 }
 
-func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
-	return startServedRoleForward(client, clk, func(string) error { return nil })
-}
-
-func startServedRoleForward(client *bus.Client, clk clock.Timeouts, serves func(role string) error) roleForwardStart {
+func startRoleForward(client *bus.Client, clk clock.Timeouts, serves func(role string) error) roleForwardStart {
 	start := func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (*bus.PendingForward, error) {
 		if role := roleframe.RoleOf(item); role != "" {
 			if err := serves(role); err != nil {

@@ -27,13 +27,13 @@ type serviceGrant struct {
 	former string
 }
 
-type roleHeldAtService struct {
+type roleHeld struct {
 	role, holder string
 	epoch        uint64
 	condition    bool
 }
 
-func (e *roleHeldAtService) Error() string {
+func (e *roleHeld) Error() string {
 	if e.condition {
 		return "role held by another session"
 	}
@@ -59,7 +59,7 @@ func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, cl
 			former = read.Holder.Session
 		}
 		if claim.conditional && former != "" && former != claim.session && former != claim.replaced {
-			return serviceGrant{}, &roleHeldAtService{role: claim.role, holder: former, epoch: read.HolderEpoch, condition: true}
+			return serviceGrant{}, &roleHeld{role: claim.role, holder: former, epoch: read.HolderEpoch, condition: true}
 		}
 		ask := native.RoleClaimRequest{
 			Role: name.Role, Project: name.Project, ClientInstanceID: claim.process,
@@ -94,7 +94,7 @@ func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, cl
 			tested = claim.conditional
 			continue
 		}
-		held := &roleHeldAtService{role: claim.role}
+		held := &roleHeld{role: claim.role}
 		if answer.Holder != nil {
 			held.holder = answer.Holder.Session
 			if held.holder == former {
@@ -124,18 +124,14 @@ type landedClaim struct {
 	drains           bool
 }
 
-func (d *listenerDeps) claimPassed(ctx context.Context, w http.ResponseWriter, r *http.Request, logger *logging.Logger, claim serviceClaim, present session.SessionEntry, landed landedClaim) bool {
-	caller, err := callerForRoleService(r, claim.session, claim.process)
-	if err != nil {
-		writeRoleActRefused(w, err, roleActClaim)
-		return false
-	}
+func (d *listenerDeps) claimPassed(ctx context.Context, w http.ResponseWriter, r *http.Request, logger *logging.Logger, caller roleCaller, claim serviceClaim, present session.SessionEntry, landed landedClaim) bool {
+	caller.Process = claim.process
 	if err := d.claimPresent(ctx, present, claim.process); err != nil {
 		writeRoleClaimNotWritten(w, fmt.Sprintf("%s: the role service serves role %s and gives it to no session without a presence record, which was not written: %s", busUnansweredPrefix, claim.role, err))
 		return false
 	}
 	granted, err := d.claimAtService(ctx, caller, claim)
-	var held *roleHeldAtService
+	var held *roleHeld
 	switch {
 	case errors.As(err, &held):
 		d.answerRoleHeld(ctx, w, r, logger, held)
@@ -157,7 +153,7 @@ func (d *listenerDeps) claimPassed(ctx context.Context, w http.ResponseWriter, r
 	return true
 }
 
-func (d *listenerDeps) answerRoleHeld(ctx context.Context, w http.ResponseWriter, r *http.Request, logger *logging.Logger, held *roleHeldAtService) {
+func (d *listenerDeps) answerRoleHeld(ctx context.Context, w http.ResponseWriter, r *http.Request, logger *logging.Logger, held *roleHeld) {
 	if held.holder == "" {
 		writeJSON(w, http.StatusConflict, roleHeldElsewhere(held.role))
 		return
@@ -186,14 +182,7 @@ func (d *listenerDeps) roleReleaserFor(r *http.Request, sessionID, process strin
 		return func(context.Context) (bool, error) { return stands, nil }
 	}
 	return func(ctx context.Context, role string, epoch uint64, handsBack bool) (store.ReleaseElsewhere, error) {
-		side := d.sides.of(role)
-		switch {
-		case fromDispatch(r, d.dispatchPrincipal):
-			return nil, d.sides.away(role, roleDispatchLate)
-		case !side.service():
-			return nil, d.sides.away(role, side.away)
-		}
-		caller, err := callerForRoleService(r, sessionID, process)
+		caller, err := d.callerFor(r, role, d.sides.of(role), sessionID, process)
 		if err != nil {
 			return nil, err
 		}
@@ -237,7 +226,9 @@ func (d *listenerDeps) releaseAtService(ctx context.Context, caller roleCaller, 
 	case err != nil:
 		return false, d.sides.unsure(role, err)
 	case answer.Result == native.RoleEndResultUnavailable:
-		return false, d.sides.later(role, answer.RetryAfterMs, "it took no release now")
+		later := d.sides.later(role, answer.RetryAfterMs, "it took no release now")
+		later.maybeDone = true
+		return false, later
 	case answer.Result == native.RoleEndResultSuperseded && stated != 0:
 		return true, store.ErrReleaseSuperseded
 	}

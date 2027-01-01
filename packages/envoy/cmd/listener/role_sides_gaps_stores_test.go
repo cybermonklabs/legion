@@ -14,6 +14,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -31,16 +33,17 @@ func TestAListenerThatStartsWithoutTheRecordsServesNoRoleWhileTheHubHasAnotherSt
 	rig := newLateSidesRig(t, straight, func(admin *natsgo.Conn) {
 		rolestoretest.Serve(t, admin, onListener(sidesSmall), onListener())
 	})
-	startsAnew := func() *roleSides {
+	startsAnew := func() (*roleSides, string) {
 		t.Helper()
-		sides, err := newRoleSides(rig.harness.client, "test-machine", nil, metrics.New(), rig.harness.config.logger, func(err error) { t.Errorf("the router ends the listener: %v", err) })
+		met := metrics.New()
+		sides, err := newRoleSides(rig.harness.client, "test-machine", nil, met, rig.harness.config.logger, func(err error) { t.Errorf("the router ends the listener: %v", err) })
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, key := range roleKeys {
 			_ = sides.look(testwait.Context(t), key)
 		}
-		return sides
+		return sides, registryBody(t, met)
 	}
 	others := []string{}
 	for _, stream := range natsgrant.RoleServiceStores() {
@@ -57,7 +60,14 @@ func TestAListenerThatStartsWithoutTheRecordsServesNoRoleWhileTheHubHasAnotherSt
 		t.Fatal("UNKNOWN: the service has no store but the two of the records")
 	}
 	for i, stream := range others {
-		sides := startsAnew()
+		sides, told := startsAnew()
+		for _, group := range roleKeys {
+			for _, bucket := range groupStores {
+				if sample := fmt.Sprintf("envoy_listener_role_group_store{group=%q,store=%q,said=\"missing\"} 1\n", group, bucket); !strings.Contains(told, sample) {
+					t.Errorf("the metrics of a listener that starts anew lack %s", sample)
+				}
+			}
+		}
 		for _, role := range []string{sidesSmall, sidesRole} {
 			if side := sides.of(role); side.side != roles.GroupMoving || side.away != roleStoresLost {
 				t.Errorf("beside %v a listener that starts anew has the role %s on %q (%q), want it on no side (%q)", others[i:], role, side.side, side.away, roleStoresLost)
@@ -68,12 +78,13 @@ func TestAListenerThatStartsWithoutTheRecordsServesNoRoleWhileTheHubHasAnotherSt
 		}
 		rolestoretest.Delete(t, rig.admin, stream)
 	}
-	if side := startsAnew().of(sidesRole); !side.listener() {
+	sides, _ := startsAnew()
+	if side := sides.of(sidesRole); !side.listener() {
 		t.Errorf("on a hub with no store of the service a role is on %q (%q), want the listener", side.side, side.away)
 	}
 }
 
-func TestOneStoreThatFallsBackOrFallsSilentStopsNoRoleAndGetsNothingFromTheListener(t *testing.T) {
+func TestOneStoreThatFallsBackOrIsLostStopsNoRoleAndGetsNothingFromTheListener(t *testing.T) {
 	t.Parallel()
 	older := func(t *testing.T, admin *natsgo.Conn, bucket string) {
 		t.Helper()
@@ -108,8 +119,6 @@ func TestOneStoreThatFallsBackOrFallsSilentStopsNoRoleAndGetsNothingFromTheListe
 	}{
 		{"older", "older", false, older},
 		{"older", "older", true, older},
-		{"silent", "unread", false, nil},
-		{"silent", "unread", true, nil},
 		{"spoiled", "spoiled", true, spoiled},
 		{"spoiled over a good record", "spoiled", false, spoiledOnce},
 		{"deleted", "missing", true, deleted},
@@ -121,27 +130,12 @@ func TestOneStoreThatFallsBackOrFallsSilentStopsNoRoleAndGetsNothingFromTheListe
 			}
 			t.Run(row.fault+" "+bucket+" "+when, func(t *testing.T) {
 				t.Parallel()
-				var relay *testnats.UnansweredRelay
-				harm := func(admin *natsgo.Conn) {
-					if relay != nil {
-						relay.Arm(1 << 30)
-						return
-					}
-					row.harm(t, admin, bucket)
-				}
-				via := straight
-				if row.harm == nil {
-					via = func(url string) string {
-						relay = testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO.KV_"+bucket)
-						return relay.URL()
-					}
-				}
 				began := time.Now()
-				rig := newLateSidesRig(t, via, func(admin *natsgo.Conn) {
+				rig := newLateSidesRig(t, straight, func(admin *natsgo.Conn) {
 					rolestoretest.Serve(t, admin, onListener(sidesSmall), onListener())
 					rolestoretest.Serve(t, admin, onListener(sidesSmall), onService())
 					if row.atStart {
-						harm(admin)
+						row.harm(t, admin, bucket)
 					}
 					began = time.Now()
 				})
@@ -160,30 +154,17 @@ func TestOneStoreThatFallsBackOrFallsSilentStopsNoRoleAndGetsNothingFromTheListe
 				epoch := rig.takes(t, token, sidesHolder, sidesRole)
 				if !row.atStart {
 					testwait.Until(t, "the listener's metrics to name the store and what is wrong with it", func() (string, bool) {
-						harm(rig.admin)
+						row.harm(t, rig.admin, bucket)
 						for _, key := range roleKeys {
 							rig.looksAgain(t, key)
 						}
 						return named()
 					})
 				}
-				served := func(when string) {
-					t.Helper()
-					requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/roles/"+sidesRole, ""), http.StatusOK, "a lookup "+when)
-					requireStatus(t, rig.publish(t, token, sidesHolder, sidesRole, id.New()), http.StatusOK, "a send "+when)
-					if again := rig.takes(t, token, sidesHolder, sidesRole); again != epoch {
-						t.Errorf("a claim %s got epoch %d, want %d", when, again, epoch)
-					}
-				}
-				served("beside the harmed store")
-				if relay != nil {
-					silentSince := time.Now()
-					for time.Since(silentSince) < roleKeyServes+roleKeyPause {
-						requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/roles/"+sidesRole, ""), http.StatusOK,
-							fmt.Sprintf("a lookup %s after the store fell silent", time.Since(silentSince).Round(time.Second)))
-						testwait.Pause(250 * time.Millisecond)
-					}
-					served("after all that time")
+				requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/roles/"+sidesRole, ""), http.StatusOK, "a lookup beside the harmed store")
+				requireStatus(t, rig.publish(t, token, sidesHolder, sidesRole, id.New()), http.StatusOK, "a send beside the harmed store")
+				if again := rig.takes(t, token, sidesHolder, sidesRole); again != epoch {
+					t.Errorf("a claim beside the harmed store got epoch %d, want %d", again, epoch)
 				}
 				if tried := rig.triedAgain(); len(tried) != 0 {
 					t.Errorf("calls heard \"try again\": %v", tried)
@@ -191,7 +172,7 @@ func TestOneStoreThatFallsBackOrFallsSilentStopsNoRoleAndGetsNothingFromTheListe
 
 				rig.stopService(t)
 				if row.fault != "deleted" {
-					harm(rig.admin)
+					row.harm(t, rig.admin, bucket)
 				}
 				written := func() (now [2]string) {
 					for i, store := range groupStores {
@@ -203,6 +184,83 @@ func TestOneStoreThatFallsBackOrFallsSilentStopsNoRoleAndGetsNothingFromTheListe
 				for _, key := range roleKeys {
 					rig.looksAgain(t, key)
 				}
+				if after := written(); after != before {
+					t.Errorf("the listener's reads moved the stores from %v to %v, want nothing written", before, after)
+				}
+			})
+		}
+	}
+}
+
+func TestWhileTheReadsOfTheRecordsHangForAMinuteOnlyAStoreThatAnswersKeepsARoleGoing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		buckets []string
+	}{{"both stores", groupStores}, {groupStores[0], groupStores[:1]}, {groupStores[1], groupStores[1:]}} {
+		for _, atStart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, from the listener's start: %t", row.name, atStart), func(t *testing.T) {
+				t.Parallel()
+				var hang func(bool)
+				rig := newStillSidesRig(t, func(url string) string {
+					url, hang = silent(t, url, row.buckets)
+					return url
+				}, func(admin *natsgo.Conn) { rolestoretest.Serve(t, admin, onListener(sidesSmall), onService()) })
+				began := time.Now()
+				clk := clocktest.New(began)
+				start := func() { rig.followSidesOn(t, clk) }
+				hang(atStart)
+				if atStart {
+					rig.whileTimePasses(clk, start)
+				} else {
+					start()
+				}
+				token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+				rig.startService(t)
+				epoch := rig.claimsDirectly(t, sidesHolder, sidesRole)
+				hang(true)
+				written := func() [2]string {
+					return [2]string{lastOf(t, rig.admin, "KV_"+groupStores[0]), lastOf(t, rig.admin, "KV_"+groupStores[1])}
+				}
+				before, lookup := written(), func() *httptest.ResponseRecorder {
+					return rig.call(t, http.MethodGet, token, "/v1/roles/"+sidesRole, "")
+				}
+				for since := clk.Now(); clk.Now().Sub(since) < time.Minute; rig.timePasses(clk) {
+					when := fmt.Sprintf("a lookup %s after the clock began", clk.Now().Sub(began))
+					if len(row.buckets) == 1 || !atStart && clk.Now().Sub(began) < roleKeyServes {
+						requireStatus(t, lookup(), http.StatusOK, when)
+					} else {
+						requireTryAgain(t, lookup(), when, listenerwire.CodeBusUnanswered, "", "cannot read now who serves role")
+					}
+				}
+				for _, bucket := range groupStores {
+					said := map[bool]string{true: "unread", false: "good"}[slices.Contains(row.buckets, bucket)]
+					if !rig.storeSays(bus.RoleGroupSmall, bucket, said) || !rig.storeSays(bus.RoleGroupRest, bucket, said) {
+						t.Errorf("after the minute the metrics do not say that %s is %q for both groups:\n%s", bucket, said, strings.Join(metricSamples(rig.metrics(), "envoy_listener_role_group_store{"), "\n"))
+					}
+				}
+				if len(row.buckets) == 1 {
+					rig.whileTimePasses(clk, func() {
+						requireStatus(t, rig.publish(t, token, sidesHolder, sidesRole, id.New()), http.StatusOK, "a send after the minute")
+						if again := rig.takes(t, token, sidesHolder, sidesRole); again != epoch {
+							t.Errorf("a claim after the minute got epoch %d, want %d", again, epoch)
+						}
+					})
+					if tried := rig.triedAgain(); len(tried) != 0 {
+						t.Errorf("calls heard \"try again\": %v", tried)
+					}
+				} else {
+					for act, answer := range eachRoleAct(t, rig, token) {
+						requireStatus(t, answer, http.StatusServiceUnavailable, act+" after the minute")
+					}
+					requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/roles/"+sidesSmall, ""), http.StatusServiceUnavailable, "a lookup of a role of the listener after the minute")
+				}
+				hang(false)
+				testwait.Until(t, "the listener to follow the stores that answer again", func() (string, bool) {
+					rig.timePasses(clk)
+					answer := lookup()
+					return answer.Body.String(), answer.Code == http.StatusOK && strings.Contains(answer.Body.String(), fmt.Sprintf(`"holder_epoch":%d`, epoch))
+				})
 				if after := written(); after != before {
 					t.Errorf("the listener's reads moved the stores from %v to %v, want nothing written", before, after)
 				}
@@ -311,19 +369,28 @@ func TestEachCauseOfTryAgainIsCountedUnderItsOwnName(t *testing.T) {
 			rolestoretest.Serve(t, admin, onListener(sidesSmall), rest)
 		}
 	}
+	smallAlone := func(t *testing.T, admin *natsgo.Conn) {
+		t.Helper()
+		for _, bucket := range groupStores {
+			rolestoretest.PutGroup(t, admin, bucket, bus.RoleGroupSmall, numbered(onListener(sidesSmall), 1))
+		}
+	}
+	bothLost := func(t *testing.T, admin *natsgo.Conn) {
+		t.Helper()
+		for _, bucket := range groupStores {
+			rolestoretest.Delete(t, admin, "KV_"+bucket)
+		}
+	}
 	tenSecondsLater := func(rig *sidesRig) { rig.ages(bus.RoleGroupRest, roleKeyServes) }
 	for _, row := range []struct {
 		cause  roleAway
+		when   string
 		before func(t *testing.T, admin *natsgo.Conn)
 		then   func(t *testing.T, admin *natsgo.Conn)
 		later  func(rig *sidesRig)
 	}{
 		{cause: roleMoves, before: serve(movingFrom(roles.GroupService))},
-		{cause: roleKeyMissing, before: func(t *testing.T, admin *natsgo.Conn) {
-			for _, bucket := range groupStores {
-				rolestoretest.PutGroup(t, admin, bucket, bus.RoleGroupSmall, numbered(onListener(sidesSmall), 1))
-			}
-		}},
+		{cause: roleKeyMissing, before: smallAlone},
 		{cause: roleKeyOlder, before: func(t *testing.T, admin *natsgo.Conn) {
 			serve(onListener())(t, admin)
 			putRest(t, admin, numbered(onService(), 10))
@@ -345,15 +412,15 @@ func TestEachCauseOfTryAgainIsCountedUnderItsOwnName(t *testing.T) {
 				}
 			}
 		}, later: tenSecondsLater},
-		{cause: roleStoresLost, before: func(t *testing.T, admin *natsgo.Conn) {
+		{cause: roleStoresLost, when: "before the start", before: func(t *testing.T, admin *natsgo.Conn) {
 			serve(onListener())(t, admin)
-			for _, bucket := range groupStores {
-				rolestoretest.Delete(t, admin, "KV_"+bucket)
-			}
+			bothLost(t, admin)
 		}},
+		{cause: roleStoresLost, when: "while the listener runs", before: serve(onService()), then: bothLost, later: tenSecondsLater},
+		{cause: roleStoresLost, when: "where the other group's record alone was read", before: smallAlone, then: bothLost, later: tenSecondsLater},
 		{cause: roleServiceMutes, before: serve(onService())},
 	} {
-		t.Run(string(row.cause), func(t *testing.T) {
+		t.Run(string(row.cause)+" "+row.when, func(t *testing.T) {
 			t.Parallel()
 			rig := newLateSidesRig(t, straight, func(admin *natsgo.Conn) { row.before(t, admin) })
 			token := rig.register(t, sidesHolder, "epoch-1", "INFRA")

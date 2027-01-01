@@ -167,10 +167,16 @@ func runRoleService(t *testing.T, logs *logtest.Buffer, calls, stores func() (*n
 
 func (r *sidesRig) followSides(t *testing.T) {
 	t.Helper()
+	r.followSidesOn(t, clock.Real())
+}
+
+func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
+	t.Helper()
 	sides, err := newRoleSides(r.harness.client, "test-machine", nil, r.met, r.harness.config.logger, func(err error) { t.Errorf("the router ends the listener: %v", err) })
 	if err != nil {
 		t.Fatal(err)
 	}
+	sides.clk = clk
 	inner := readKey(sides.read)
 	r.readKeys.Store(&inner)
 	sides.read = func(ctx context.Context, key string) (rolestore.GroupRead, error) {
@@ -197,7 +203,7 @@ func (r *sidesRig) followSides(t *testing.T) {
 	r.deps.delivery.roleLaneElsewhere = r.met.NewCounter("test_role_lane_elsewhere_total", "for the test")
 	r.deps.presence = &presenceWriter{client: r.harness.client, clock: r.deps.clk(), logger: r.harness.config.logger, writes: newPresenceWrites(r.met)}
 	r.deps.registry.GuardRoles(sides.serves, sides.namesHolder)
-	r.deps.delivery.forwardRole = startServedRoleForward(r.harness.client, clock.Real(), sides.serves)
+	r.deps.delivery.forwardRole = startRoleForward(r.harness.client, clock.Real(), sides.serves)
 	r.rebuildRoutes()
 }
 

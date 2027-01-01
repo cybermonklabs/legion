@@ -2918,7 +2918,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		clock:                 held,
-		forwardRole:           startRoleForward(client, clock.Real()),
+		forwardRole:           startRoleForward(client, clock.Real(), servesEachRole),
 		registry:              registry,
 		sessions:              sessions,
 		machineID:             "test-machine",
