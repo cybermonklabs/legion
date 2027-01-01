@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -96,8 +97,9 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactReviews})
 	})
 	// GitHub approves #1 under a rule that requires a code owner's review, and its read of #1 gives no
-	// review row: GitHub's decision alone is the review fact. No read of the window's GitHub facts
-	// asks for CODEOWNERS, a team or a review request.
+	// review row: GitHub's decision alone is the review fact. Dispatch's readiness reader, run over
+	// the same fake GitHub, asks for no review, CODEOWNERS file or team (spec v190: "The reader reads
+	// no review, CODEOWNERS file or team"). The count of open review requests is none of them.
 	t.Run("no_review_rows_read", func(t *testing.T) {
 		t.Parallel()
 		w := newGitFactsWindow(t, map[string]string{"m.txt": "main\n"}, func(w *botWindow) { w.h.RequireCodeOwnerReview() })
@@ -110,20 +112,31 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 			t.Fatalf("the bot's readiness of #1 is %+v and the group holds %v, leaving out\n%s\nwant #1 on GitHub's decision alone",
 				r, botMembers(g), leftOutText(g.LeftOut))
 		}
+		// The harness writes GitHub's facts itself, so the reader's queries come from a sweep of the
+		// real reader over the harness's fake GitHub. Its answer is not the question: its queries are.
+		reader := delivery.NewWindowReconcile(w.h.Store.Pool, w.h.GitHubClient(), w.h.CI, []string{mergewindowtest.Repo}, nil).
+			WithGitHubReadiness([]string{mergewindowtest.Repo})
+		before := len(w.h.GitHub.GraphQLQueries())
+		if err := reader.SweepGitHubReadinessForTest(t.Context()); err != nil {
+			t.Logf("the readiness sweep over the fake GitHub: %v", err)
+		}
 		reads := 0
-		for _, query := range w.h.GitHub.GraphQLQueries() {
-			if !strings.Contains(query, "readinessHead") {
+		for _, query := range w.h.GitHub.GraphQLQueries()[before:] {
+			if !strings.Contains(query, "reviewDecision") {
 				continue
 			}
-			reads++
-			for _, asked := range []string{"CODEOWNERS", "codeowners", "teams", "reviewRequests"} {
+			// A read of #1's facts: the batch that reads a candidate's facts names its head rollup.
+			if strings.Contains(query, "readinessHead") {
+				reads++
+			}
+			for _, asked := range []string{"latestOpinionatedReviews", "latestReviews", "reviews(", "PullRequestReview", "CODEOWNERS", "codeowners", "teams", "Team"} {
 				if strings.Contains(query, asked) {
 					t.Fatalf("a read of GitHub's facts asks for %s: %s", asked, query)
 				}
 			}
 		}
 		if reads == 0 {
-			t.Fatal("UNKNOWN: the fake GitHub recorded no read of GitHub's facts, so no read was checked")
+			t.Fatal("UNKNOWN: the reader sent no read of #1's facts to the fake GitHub, so no read was checked")
 		}
 	})
 	t.Run("required_missing_running_or_failed", func(t *testing.T) {

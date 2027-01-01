@@ -197,6 +197,94 @@ func TestReadinessFenceCoversEventsBeforeTheFirstObservation(t *testing.T) {
 	}
 }
 
+// A review event, a dismissal, an approval or a change request, makes the pull request's review fact
+// unread, and a read proves the event by its order alone (spec v190: "The reader reads no review,
+// CODEOWNERS file or team"): a read of #7 that started before the event's receipt stores nothing,
+// and the next read, which started after it, stores GitHub's review decision as GitHub answers it
+// then. In dismissal_of_one_of_two, GitHub still approves #7 after Alice's dismissal, as Bob's
+// approval stands: the read after the event takes that APPROVED with no read of the review.
+//
+// Fails where a read needs a read of the review itself, its node or the pull request's reviews, to
+// take GitHub's decision after a review event, or where a read that started before the event stores
+// its decision.
+func TestTheReadAfterAReviewEventTakesGitHubsDecision(t *testing.T) {
+	t.Parallel()
+	dismissal := func(t *testing.T) *contracts.Envelope { return readinessDismissal(t) }
+	review := func(state string) func(*testing.T) *contracts.Envelope {
+		return func(t *testing.T) *contracts.Envelope {
+			body := windowReviewBody(7, 702, "bob", state, "head-7", "head-7", "2026-09-03T12:05:00Z")
+			body["review"].(map[string]any)["node_id"] = "review-702"
+			return windowBodyEnvelope(t, state+"-702", "pr.7.review", "pull_request_review", body)
+		}
+	}
+	for _, tc := range []struct {
+		name, before, after string
+		event               func(*testing.T) *contracts.Envelope
+	}{
+		{"dismissal", "APPROVED", "REVIEW_REQUIRED", dismissal},
+		{"dismissal_of_one_of_two", "APPROVED", "APPROVED", dismissal},
+		{"approval", "REVIEW_REQUIRED", "APPROVED", review("approved")},
+		{"change_request", "APPROVED", "CHANGES_REQUESTED", review("changes_requested")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			pull := readinessTestPull("MERGEABLE", "base")
+			pull["reviewDecision"] = tc.before
+			pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
+			fake.readinessBranchRules = []any{readinessBranchRule("ci-ok"), map[string]any{"ruleset_id": 71, "type": "pull_request",
+				"parameters": map[string]any{"required_approving_review_count": 1}}}
+			fake.pulls = []map[string]any{pull}
+			primeReadiness(t, r)
+			if got := readGitHubReadinessTest(t, r)["review"]; got != tc.before {
+				t.Fatalf("setup: the first read stored the review %v, want %s", got, tc.before)
+			}
+			// A read of #7 that starts before the event's receipt, with GitHub's answer of then.
+			fake.mu.Lock()
+			raw, err := json.Marshal(pull)
+			fake.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var early windowGitHubPull
+			if err := json.Unmarshal(raw, &early); err != nil {
+				t.Fatal(err)
+			}
+			repo, err := settingRepo("acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope := windowReadinessRepo{windowRepo: repo, trunk: "main"}
+			started, err := r.windowClock(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readinessIntake(t, r).route(ctx, nil, tc.event(t)); err != nil {
+				t.Fatal(err)
+			}
+			if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
+				t.Fatalf("the %s left the review fact %v, want it unread until a read that started after it", tc.name, got)
+			}
+			if _, err := r.storeReadinessSubjects(ctx, scope, []windowReadinessSubject{{pull: early, started: started}}, &windowPassCost{}); err != nil {
+				t.Fatal(err)
+			}
+			if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
+				t.Fatalf("a read that started before the %s stored its review %v", tc.name, got)
+			}
+			fake.mu.Lock()
+			pull["reviewDecision"] = tc.after
+			fake.mu.Unlock()
+			if err := r.sweepGitHubReadiness(ctx); err != nil {
+				t.Fatalf("the read after the %s: %v", tc.name, err)
+			}
+			if got := readGitHubReadinessTest(t, r)["review"]; got != tc.after {
+				t.Fatalf("the read after the %s stored the review %v, want GitHub's %s", tc.name, got, tc.after)
+			}
+		})
+	}
+}
+
 // A readiness pass reads a branch's rules once and keeps them for each later batch of the pass. A
 // ruleset wake after that read invalidates each pull request's facts; a later batch that reads a
 // pull request after the wake still holds the rules read before it, so it stores nothing: the
