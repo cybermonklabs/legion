@@ -19,6 +19,7 @@ const (
 	searchPagesWarmBytesSetting        = "DISPATCH_SEARCH_PAGES_WARM_BYTES"
 	searchIndexJoinsSetting            = "DISPATCH_SEARCH_INDEX_JOINS"
 	searchKeywordMeanSetting           = "DISPATCH_SEARCH_KEYWORD_MEAN"
+	searchConditionStopSetting         = "DISPATCH_SEARCH_CONDITION_STOP"
 )
 
 var _ = declareSettingGroup(settingGroup{
@@ -55,6 +56,9 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: searchKeywordMeanSetting, Default: "`index`", Required: "no",
 			Description: "Which mean length of a text orders the one keyword list, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`. A word weighs less in a text that is longer than the mean. `index` takes the mean that the keyword index keeps: it also counts texts that are deleted or changed, until the index joins its segments, so it can grow to several times the true one, and long texts then rank too high. `live` takes the mean of the texts that exist, which a worker with `live` counts about once a minute. It changes the order of the list and never which items are in it, nor the total. Without a count of the last hour, `live` orders as `index`. " +
 				"To turn `live` on, set it for the `worker` role first; to turn it off, set that role last. Where `DISPATCH_SEARCH_KEYWORD_LIST` is `kinds`, this setting does nothing for a search. Read once at boot; any other value stops the boot."},
+		{Name: searchConditionStopSetting, Default: "`off`", Required: "no",
+			Description: fmt.Sprintf("Whether a search of the present with quotes, an `OR` or an excluded word stops looking for the items that meet its condition once it has found %d that the reader may read, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`. `off` tests up to 20,000 items that hold its words, of every kind, before it ranks any. `on` tests one kind after the other, issues first and documents last, and stops at that number. The kinds that it has tested to their end give their items to the list, and each other kind is read in the order of its score until it has its best %d. "+
+				"Both values find the same items in the same order with the same total, which is exact up to %d and `total_capped` above. `on` is faster for a phrase that many items hold. Read once at boot; any value but `on` or `off` stops the boot.", contracts.SearchTotalCap+1, contracts.SearchKindDepth, contracts.SearchTotalCap)},
 	},
 })
 
