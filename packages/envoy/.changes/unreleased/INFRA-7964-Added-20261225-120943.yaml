@@ -13,13 +13,16 @@ body: |-
   record does not show the loss, an ended run with no journal staging, a staging with activity in
   the window (it started in it, or a push of it was intended or sent in it) that has not settled
   by `--until`, a journal verdict the run does not give, a recorded push outside the window or
-  prefix, or a Bazel invocation without the shared cache. An unread source, an activity read that
+  prefix, or a Bazel invocation that breaks `--shared-cache` (`required`: one without a remote
+  cache or native writes; `none`: one that names a remote cache). An unread source, an activity read that
   misses a journal push, an unknown verdict, a journal row with no pushes or with a run's verdict and no push, a run
   that has not completed, a partial run or job list, a `bazel-bep` artifact with no build invocation
   (or no test invocation where `Build and test` succeeded), a job
   with no status, a run with no artifact whose jobs hold no steps, or a run whose latest attempt
-  is not 1 gives UNKNOWN. `--record` writes a window record that `--from-file` replays. The
-  `--run` mode is unchanged.
+  is not 1 gives UNKNOWN. `--record` writes a window record that `--from-file` replays. A live
+  read of either mode takes `--shared-cache required|none`, `none` when the flag is absent, and
+  the record keeps it; a record without it is judged as `required`, and a record whose
+  `shared_cache` is neither gives UNKNOWN.
 time: 2026-12-25T12:09:43Z
 custom:
   Issue: INFRA-7964

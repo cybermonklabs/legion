@@ -6,8 +6,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // indexOwedAsk drains the ask's row of the forms queue as the forms duty does (ReindexOwed),
@@ -20,7 +18,7 @@ func indexOwedAsk(t *testing.T, tx pgx.Tx, askID string) {
 	drainOwedFrom(t, tx, RefsFormsOwed, "ask", askID)
 }
 
-// The document's block index decides whether a block holds an ask (AskBlockHeld): an ask whose
+// The document's block index decides whether a block holds an ask (AskBlockHeldSQL): an ask whose
 // block the index holds writes no edge for its question, the document's index owning it, and one
 // whose block the index dropped writes its question's edge again. A change of the index owes the
 // ask a new index: the delete of the block's row owes it, and so does
@@ -113,8 +111,7 @@ func TestTheDocumentsBlockIndexDecidesWhetherABlockHoldsTheAsk(t *testing.T) {
 }
 
 // A block of another type carrying the ask's block id does not hold the ask: the rule reads the
-// index for an ask block (AskBlockType), in Go (AskBlockHeld), in SQL (AskBlockHeldSQL)
-// and in the trigger, so the ask writes its question's edge while its
+// index for a block of a waiting type, in the read (AskBlockHeldSQL) and in the trigger, so the ask writes its question's edge while its
 // own block is gone, whatever block took its id, and the trigger owes the ask nothing for that
 // block's write. The control is the rule that reads the index by id alone: it leaves the ask
 // writing no edge for a question no ask block holds.
@@ -157,14 +154,5 @@ func TestABlockOfAnotherTypeWithTheAsksBlockIDDoesNotHoldIt(t *testing.T) {
 	}
 	if body != "Which way for CORE-2?" {
 		t.Fatalf("the rebuild reads %q of the ask whose id a paragraph carries, want its question", body)
-	}
-	block := "q1"
-	held := model.Ask{ID: ask, BlockID: &block, BlockArtifactID: &document}
-	isHeld, err := AskBlockHeld(ctx, tx, held)
-	if err != nil {
-		t.Fatalf("resolve whether the paragraph holds the ask: %v", err)
-	}
-	if isHeld {
-		t.Fatal("a paragraph carrying the ask's block id holds the ask, want it held by an ask block alone")
 	}
 }

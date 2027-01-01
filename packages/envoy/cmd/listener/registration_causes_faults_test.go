@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"sync"
 
@@ -35,17 +36,40 @@ func (f *causeReadFault) takenCount() int {
 	return f.taken
 }
 
-func (f *causeReadFault) Get(key string) (natsgo.KeyValueEntry, error) {
+func (f *causeReadFault) take(key string) error {
 	f.mu.Lock()
-	if f.err != nil && key == f.key {
-		err := f.err
-		f.err = nil
-		f.taken++
-		f.mu.Unlock()
+	defer f.mu.Unlock()
+	if f.err == nil || key != f.key {
+		return nil
+	}
+	err := f.err
+	f.err = nil
+	f.taken++
+	return err
+}
+
+func (f *causeReadFault) Get(key string) (natsgo.KeyValueEntry, error) {
+	if err := f.take(key); err != nil {
 		return nil, err
 	}
-	f.mu.Unlock()
 	return f.KeyValue.Get(key)
+}
+
+type causeLeaderReadFault struct {
+	causeReadFault
+	leader bus.KeyValue
+}
+
+func (f *causeLeaderReadFault) wrap(kv bus.KeyValue) bus.KeyValue {
+	f.KeyValue, f.leader = kv.Legacy(), kv
+	return bus.NewKeyValue(f, kv.WatchHandle(), kv.Streams())
+}
+
+func (f *causeLeaderReadFault) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if err := f.take(key); err != nil {
+		return nil, err
+	}
+	return f.leader.NewestFromLeader(ctx, key)
 }
 
 type causeWriteFault struct {

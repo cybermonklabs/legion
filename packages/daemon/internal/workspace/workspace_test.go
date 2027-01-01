@@ -36,6 +36,9 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	fixtureenv.MustGuard()
+	if os.Getenv(helperRoleEnv) == "" {
+		testwait.SkipChildTests("TestHelperProvision")
+	}
 	os.Exit(runUnderAHomeOfThePackagesOwn(m))
 }
 
@@ -134,7 +137,7 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 	r.mu.Unlock()
 
 	if r.killClone && isClone(command.Argv) {
-		destination := command.Argv[4]
+		destination := command.Argv[len(command.Argv)-1]
 		if err := os.MkdirAll(filepath.Join(destination, ".jj"), 0o755); err != nil {
 			return Result{}, fmt.Errorf("create partial clone: %w", err)
 		}
@@ -153,14 +156,10 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 		actual.Timeout = r.othersBound
 	}
 	if isClone(actual.Argv) {
-		actual.Argv[3] = r.remote
+		actual.Argv[len(actual.Argv)-2] = r.remote
 	}
 	if len(actual.Argv) > 2 && actual.Argv[0] == "git" && (slices.Contains(actual.Argv, "fetch") || slices.Contains(actual.Argv, "ls-remote")) {
-		for i, arg := range actual.Argv {
-			if arg == "https://github.com/acme/widgets" {
-				actual.Argv[i] = "file://" + r.remote
-			}
-		}
+		actual = withLocalRemote(actual, r.remote, []string{"https://github.com/acme/widgets"})
 	}
 	environ := os.Environ()
 	if len(r.env) != 0 {
@@ -178,7 +177,7 @@ func (r *recordingRunner) Calls() []Command {
 }
 
 func isClone(argv []string) bool {
-	return len(argv) == 5 && argv[0] == "jj" && argv[1] == "git" && argv[2] == "clone"
+	return len(argv) >= 5 && argv[0] == "jj" && argv[1] == "git" && argv[2] == "clone"
 }
 
 func testTools(t *testing.T) map[string]string {
@@ -619,6 +618,11 @@ func TestProvisionClonesThroughTemporarySiblingWithCredentialReset(t *testing.T)
 		t.Errorf("clone target = %q, want temporary sibling", clone.Argv[4])
 	}
 	assertCredentialedEnvironmentBounded(t, clone, clone.Timeout)
+	formatRead := findCall(t, run.Calls(), "git", "--git-dir="+clone.Argv[4], "ls-remote")
+	assertCredentialedEnvironmentBounded(t, formatRead, formatRead.Timeout)
+	if formatRead.Dir != filepath.Dir(clone.Argv[4]) || formatRead.Timeout <= 0 || formatRead.Timeout > time.Minute {
+		t.Errorf("format read = %+v; want the clone's parent and at most one minute", formatRead)
+	}
 	if clone.Timeout > CloneTimeout || clone.Timeout < CloneTimeout-time.Minute {
 		t.Errorf("the clone was given %s, want what remained of one %s CloneTimeout from its start", clone.Timeout, CloneTimeout)
 	}
@@ -645,6 +649,92 @@ func TestProvisionClonesThroughTemporarySiblingWithCredentialReset(t *testing.T)
 	if bookmark := commitOf(t, workspace.Dir, "present("+jjString(workspace.Bookmark)+")"); bookmark != "" {
 		t.Errorf("the new workspace has an issue bookmark at %s before origin has that branch", bookmark)
 	}
+}
+
+type failingLsRemoteRunner struct {
+	*recordingRunner
+}
+
+func (r failingLsRemoteRunner) Run(ctx context.Context, command Command) (Result, error) {
+	if len(command.Argv) > 0 && command.Argv[0] == "git" && slices.Contains(command.Argv, "ls-remote") {
+		return Result{ExitCode: 128, Stderr: "fatal: repository unavailable"}, nil
+	}
+	return r.recordingRunner.Run(ctx, command)
+}
+
+func TestTheFormatReadOfACloneDiscoversNoRepositoryAboveIt(t *testing.T) {
+	t.Parallel()
+	t.Run("enclosing git and shared deadline", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		runSetup(t, root, "git", "init", "--quiet", root)
+		if err := os.WriteFile(filepath.Join(root, ".git", "config"), []byte("[broken\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run := newLocalRunner(t)
+		clock := newTestClock()
+		run.beforeLsRemote = func() { clock.advance(40 * time.Second) }
+		req := provisionRequest(t)
+		source, err := req.Source.open(req.Repo, "legion/WIDGETS-42", "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = source.remove() }()
+		cloneDir := filepath.Join(root, "state", "repos", "github.com", "acme", "widgets")
+		if err := ensureRepoClone(t.Context(), run, clock, cloneDir, GitHubURL(req.Repo), source); err != nil {
+			t.Fatalf("ensureRepoClone below corrupt parent .git: %v", err)
+		}
+		clone := findCall(t, run.Calls(), "jj", "git", "clone")
+		formatRead := findCall(t, run.Calls(), "git", "--git-dir="+clone.Argv[len(clone.Argv)-1], "ls-remote")
+		if formatRead.Timeout != time.Minute {
+			t.Errorf("format read timeout = %s; want %s", formatRead.Timeout, time.Minute)
+		}
+		if want := CloneTimeout - 40*time.Second; clone.Timeout != want {
+			t.Errorf("clone timeout = %s; want %s left on the shared deadline", clone.Timeout, want)
+		}
+	})
+	t.Run("spent shared deadline stops clone", func(t *testing.T) {
+		t.Parallel()
+		run := newLocalRunner(t)
+		clock := newTestClock()
+		run.beforeLsRemote = func() { clock.advance(CloneTimeout) }
+		req := provisionRequest(t)
+		source, err := req.Source.open(req.Repo, "legion/WIDGETS-42", "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = source.remove() }()
+		cloneDir := filepath.Join(t.TempDir(), "repos", "github.com", "acme", "widgets")
+		err = ensureRepoClone(t.Context(), run, clock, cloneDir, GitHubURL(req.Repo), source)
+		if err == nil || !strings.Contains(err.Error(), "bound ran out") {
+			t.Fatalf("ensureRepoClone after deadline spent = %v; want bound refusal", err)
+		}
+		for _, call := range run.Calls() {
+			if isClone(call.Argv) {
+				t.Errorf("jj git clone ran after shared deadline expired: %q", call.Argv)
+			}
+		}
+	})
+	t.Run("failed format read stops clone", func(t *testing.T) {
+		t.Parallel()
+		run := failingLsRemoteRunner{recordingRunner: newLocalRunner(t)}
+		req := provisionRequest(t)
+		source, err := req.Source.open(req.Repo, "legion/WIDGETS-42", "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = source.remove() }()
+		cloneDir := filepath.Join(t.TempDir(), "repos", "github.com", "acme", "widgets")
+		err = ensureRepoClone(t.Context(), run, newTestClock(), cloneDir, GitHubURL(req.Repo), source)
+		if err == nil || !strings.Contains(err.Error(), "read the clone origin's object format") {
+			t.Fatalf("ensureRepoClone after failed format read = %v; want format-read refusal", err)
+		}
+		for _, call := range run.Calls() {
+			if isClone(call.Argv) {
+				t.Errorf("jj git clone ran after failed format read: %q", call.Argv)
+			}
+		}
+	})
 }
 
 func staticToken(token string) func() (string, error) {
@@ -1055,43 +1145,56 @@ func TestGitWorktreeEntriesResolveACloneSymlinkOutsideTheWorkspace(t *testing.T)
 
 func TestProvisionRestoresALostGitWorktree(t *testing.T) {
 	t.Parallel()
-	run := newLocalRunner(t)
-	request := provisionRequest(t)
-	var logged []string
-	request.Log = func(line string) { logged = append(logged, line) }
-	workspace, err := Provision(context.Background(), run, request)
-	if err != nil {
-		t.Fatalf("provision: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(workspace.Dir, "tracked.txt"), []byte("committed\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runSetup(t, workspace.Dir, "jj", "commit", "-m", "tracked")
-	parent := strings.TrimSpace(runSetup(t, workspace.Dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id"))
-	if err := os.WriteFile(filepath.Join(workspace.Dir, "notes.txt"), []byte("in progress\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.RemoveAll(gitWorktreeAdmin(t, workspace.Dir)); err != nil {
-		t.Fatal(err)
-	}
+	for _, mode := range provisionModes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			for _, format := range objectFormats {
+				t.Run(format, func(t *testing.T) {
+					t.Parallel()
+					origin := newFormatOrigin(t, format)
+					run := origin.runner()
+					req := provisionRequest(t)
+					var logged []string
+					req.Log = func(line string) { logged = append(logged, line) }
+					req.Source = provisionSource(t, req, mode.issuePod)
+					workspace, err := Provision(context.Background(), run, req)
+					if err != nil {
+						t.Fatalf("%s provision from a %s origin: %v", mode.name, format, err)
+					}
+					origin.requireCloneOf(workspace.Clone)
+					if err := os.WriteFile(filepath.Join(workspace.Dir, "tracked.txt"), []byte("committed\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					runSetup(t, workspace.Dir, "jj", "commit", "-m", "tracked")
+					parent := commitOf(t, workspace.Dir, "@-")
+					if err := os.WriteFile(filepath.Join(workspace.Dir, "notes.txt"), []byte("in progress\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.RemoveAll(gitWorktreeAdmin(t, workspace.Dir)); err != nil {
+						t.Fatal(err)
+					}
 
-	if _, err := Provision(context.Background(), run, request); err != nil {
-		t.Fatalf("provision the workspace whose git worktree entry is gone: %v", err)
-	}
-	if got := strings.TrimSpace(runSetup(t, workspace.Dir, "git", "rev-parse", "HEAD")); got != parent {
-		t.Errorf("git HEAD in the restored workspace = %s, want the working copy's parent %s", got, parent)
-	}
-	if got := strings.TrimSpace(runSetup(t, workspace.Dir, "git", "status", "--porcelain")); got != "?? notes.txt" {
-		t.Errorf("git status in the restored workspace = %q, want only the uncommitted notes.txt", got)
-	}
-	if notes, err := os.ReadFile(filepath.Join(workspace.Dir, "notes.txt")); err != nil || string(notes) != "in progress\n" {
-		t.Errorf("the working copy's notes.txt = %q, %v; want it untouched", notes, err)
-	}
-	if locked := gitWorktreeLocks(t, workspace.Clone); !locked[workspace.Dir] {
-		t.Errorf("the restored git worktree is unlocked: %v", locked)
-	}
-	if !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "restored it at "+parent) }) {
-		t.Errorf("provisioning logged no restoration: %q", logged)
+					if _, err := Provision(context.Background(), run, req); err != nil {
+						t.Fatalf("provision the workspace whose git worktree entry is gone: %v", err)
+					}
+					if got := strings.TrimSpace(runSetup(t, workspace.Dir, "git", "rev-parse", "HEAD")); got != parent {
+						t.Errorf("git HEAD in the restored workspace = %s, want the working copy's parent %s", got, parent)
+					}
+					if got := strings.TrimSpace(runSetup(t, workspace.Dir, "git", "status", "--porcelain")); got != "?? notes.txt" {
+						t.Errorf("git status in the restored workspace = %q, want only the uncommitted notes.txt", got)
+					}
+					if notes, err := os.ReadFile(filepath.Join(workspace.Dir, "notes.txt")); err != nil || string(notes) != "in progress\n" {
+						t.Errorf("the working copy's notes.txt = %q, %v; want it untouched", notes, err)
+					}
+					if locked := gitWorktreeLocks(t, workspace.Clone); !locked[workspace.Dir] {
+						t.Errorf("the restored git worktree is unlocked: %v", locked)
+					}
+					if !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "restored it at "+parent) }) {
+						t.Errorf("provisioning logged no restoration: %q", logged)
+					}
+				})
+			}
+		})
 	}
 }
 
@@ -1212,43 +1315,6 @@ func TestProvisionRestoresCleanlyAfterAKillBetweenTheWrites(t *testing.T) {
 	}
 	if _, statErr := os.Stat(stale); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("the stale temporary entry %s survived a successful restore: %v", stale, statErr)
-	}
-}
-
-func TestProvisionRestoresAWorkspaceWithNoRealParentCommit(t *testing.T) {
-	t.Parallel()
-	clone := t.TempDir()
-	runSetup(t, clone, fixturegit.JJInit(".", true)...)
-	other := filepath.Join(t.TempDir(), "other")
-	runSetup(t, clone, "jj", "workspace", "add", other, "-R", clone)
-	admin := gitWorktreeAdmin(t, other)
-	if err := os.RemoveAll(admin); err != nil {
-		t.Fatal(err)
-	}
-
-	run := NewRunner(procgroup.NoReaper, testTimeout, testTools(t))
-	var logged []string
-	err := restoreGitWorktree(context.Background(), run, Workspace{Dir: other, Clone: clone}, func(line string) {
-		logged = append(logged, line)
-	})
-	if err != nil {
-		t.Fatalf("restore a workspace with no real parent commit: %v", err)
-	}
-	if got := strings.TrimSpace(runSetup(t, other, "git", "rev-parse", "--show-toplevel")); got != other {
-		t.Errorf("git in the restored workspace answers %q, want %q", got, other)
-	}
-	headContent, err := os.ReadFile(filepath.Join(admin, "HEAD"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.TrimSpace(string(headContent)) != rootHeadRef {
-		t.Errorf("HEAD = %q, want %q", headContent, rootHeadRef)
-	}
-	if got := strings.TrimSpace(runSetup(t, other, "git", "status", "--porcelain")); got != "" {
-		t.Errorf("git status in the restored workspace = %q, want empty", got)
-	}
-	if !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "fresh, with no real commit yet") }) {
-		t.Errorf("provisioning logged no restoration: %q", logged)
 	}
 }
 

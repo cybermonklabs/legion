@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The operator's `legion issue status` command is removed. Change an issue's status in Dispatch with `dispatch issue-update --issue <KEY> --status <STATUS>`, and add `--expected-sequence <last_seq>` to require the sequence you read.
+  The architect's and controller's texts use Dispatch status writes. A managing architect registers a never-started child's plan before moving it to `todo` and can park an active child in Backlog. Use `close_root` for verified close. The current managing architect can request cancellation of an unfinished child in Dispatch with a reason. Only a person moves a parked root back to `todo`.
+time: 2026-12-28T09:27:30Z
+custom:
+  Issue: INFRA-3570

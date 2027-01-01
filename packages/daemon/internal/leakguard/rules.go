@@ -2,15 +2,9 @@ package leakguard
 
 import (
 	"bytes"
-	"cmp"
-	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,41 +16,13 @@ import (
 	"github.com/zricethezav/gitleaks/v8/report"
 )
 
-const (
-	RulesSecret  = "LEGION_PRIVATE_NAME_RULES"
-	RulesFileVar = RulesSecret + "_FILE"
-)
-
-const MaxRulesFile = 256 << 10
-
-const (
-	maxMatchShown   = 200
-	maxContextShown = 120
-	maxLinesShown   = 40
-)
+const maxLinesShown = 40
 
 type RuleSet struct {
 	detector *detect.Detector
-	sha256   string
 }
 
-func (r *RuleSet) Count() int {
-	return len(r.detector.Config.Rules)
-}
-
-func (r *RuleSet) SHA256() string {
-	return r.sha256
-}
-
-func LoadRules(content []byte) (*RuleSet, error) {
-	if len(content) > MaxRulesFile {
-		return nil, fmt.Errorf("the rules are longer than %d bytes", MaxRulesFile)
-	}
-	sum := sha256.Sum256(content)
-	return compileRules(content, hex.EncodeToString(sum[:]))
-}
-
-func compileRules(content []byte, sum string) (set *RuleSet, err error) {
+func loadRules(content []byte) (set *RuleSet, err error) {
 	defer func() {
 		if panicked := recover(); panicked != nil {
 			set, err = nil, fmt.Errorf("the rules did not compile: %v", panicked)
@@ -90,44 +56,7 @@ func compileRules(content []byte, sum string) (set *RuleSet, err error) {
 	}
 	detector := detect.NewDetector(cfg)
 	detector.IgnoreGitleaksAllow = true
-	return &RuleSet{detector: detector, sha256: sum}, nil
-}
-
-func ReadRulesContent(path string) ([]byte, error) {
-	return readBounded(path, MaxRulesFile)
-}
-
-func readBounded(path string, bound int) ([]byte, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, &boundedReadError{phrase: "could not be opened", err: withoutPath(err)}
-	}
-	defer file.Close()
-	content, err := io.ReadAll(io.LimitReader(file, int64(bound)+1))
-	if err != nil {
-		return nil, &boundedReadError{phrase: "could not be read", err: withoutPath(err)}
-	}
-	if len(content) > bound {
-		return nil, &boundedReadError{phrase: fmt.Sprintf("is longer than %d bytes", bound), longer: true}
-	}
-	return content, nil
-}
-
-type boundedReadError struct {
-	phrase string
-	err    error
-	longer bool
-}
-
-func (e *boundedReadError) Error() string {
-	if e.err == nil {
-		return e.phrase
-	}
-	return e.phrase + ": " + e.err.Error()
-}
-
-func (e *boundedReadError) Unwrap() error {
-	return e.err
+	return &RuleSet{detector: detector}, nil
 }
 
 func withoutPath(err error) error {
@@ -136,72 +65,6 @@ func withoutPath(err error) error {
 		return path.Err
 	}
 	return err
-}
-
-func (r *RuleSet) Check(ctx context.Context, what string, records ...Record) error {
-	pass := r.newPass(ctx)
-	for _, record := range records {
-		if pass.add(record) != nil {
-			break
-		}
-	}
-	return pass.end(what)
-}
-
-type pass struct {
-	ctx    context.Context
-	rules  *RuleSet
-	report shownReport
-	err    error
-}
-
-func (r *RuleSet) newPass(ctx context.Context) *pass {
-	return &pass{ctx: ctx, rules: r}
-}
-
-func (p *pass) add(record Record) error {
-	if p.err == nil {
-		p.err = p.rules.scan(p.ctx, record, &p.report)
-	}
-	return p.err
-}
-
-func (p *pass) end(what string) error {
-	if p.err != nil {
-		return &SetupFailure{What: what, Why: "the private-name rules did not finish", Err: p.err}
-	}
-	lines := p.report.lines()
-	if len(lines) == 0 {
-		return nil
-	}
-	return &Refusal{What: what, By: byRules, Lines: lines}
-}
-
-func (r *RuleSet) scan(ctx context.Context, record Record, rep *shownReport) error {
-	findings := r.detector.DetectContext(ctx, detect.Fragment{Raw: record.Text, FilePath: record.Path})
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if len(findings) == 0 {
-		return nil
-	}
-	text := newRecordText(record.Text)
-	places := make([]placed, len(findings))
-	for i := range findings {
-		places[i] = r.place(text, &findings[i])
-	}
-	slices.SortFunc(places, func(a, b placed) int {
-		return cmp.Or(
-			cmp.Compare(a.line, b.line),
-			strings.Compare(a.finding.Description, b.finding.Description),
-			strings.Compare(a.finding.Match, b.finding.Match),
-			cmp.Compare(a.at, b.at),
-		)
-	})
-	for _, p := range places {
-		rep.add(text.reportLine(record, p))
-	}
-	return nil
 }
 
 type shownReport struct {
@@ -251,13 +114,6 @@ func (t *recordText) start(k int) int {
 	return t.newlines[k-1] + 1
 }
 
-func (t *recordText) end(k int) int {
-	if k < len(t.newlines) {
-		return t.newlines[k]
-	}
-	return len(t.text)
-}
-
 func (t *recordText) lineOf(at int) int {
 	k, _ := slices.BinarySearch(t.newlines, at)
 	return k
@@ -290,36 +146,6 @@ func (r *RuleSet) place(text *recordText, finding *report.Finding) placed {
 		at = start + i
 	}
 	return placed{finding: finding, line: text.lineOf(at), at: at, found: true}
-}
-
-func (t *recordText) reportLine(record Record, p placed) string {
-	head := shownText(record.Label) + ": " + p.finding.Description + ": matched "
-	if p.line < 0 {
-		return head + "the path"
-	}
-	shown := p.finding.Match
-	if len(shown) > maxMatchShown {
-		shown = shown[:runeBack(shown, maxMatchShown, 0)]
-	}
-	match := shown
-	if len(shown) < len(p.finding.Match) {
-		match += "…"
-	}
-	begin, finish := t.start(p.line), t.end(p.line)
-	end := p.at
-	if p.found {
-		end = min(p.at+len(shown), finish)
-	}
-	from := runeOn(t.text, max(begin, p.at-maxContextShown), p.at)
-	to := runeBack(t.text, min(finish, end+maxContextShown), end)
-	line := t.text[from:to]
-	if from > begin {
-		line = "…" + line
-	}
-	if to < finish {
-		line += "…"
-	}
-	return head + strconv.Quote(match) + " on line " + strconv.Itoa(max(record.FirstLine, 1)+p.line) + ": " + strconv.Quote(line)
 }
 
 const (
@@ -369,25 +195,4 @@ func shownRune(unit string) string {
 	}
 	quoted := strconv.Quote(unit)
 	return quoted[1 : len(quoted)-1]
-}
-
-func cutLabel(label string) string {
-	if len(label) <= 2*maxTextShown {
-		return label
-	}
-	return label[:runeBack(label, maxTextShown, 0)] + label[runeOn(label, len(label)-maxTextShown, len(label)):]
-}
-
-func runeBack(s string, i, floor int) int {
-	for n := 1; n < utf8.UTFMax && i > floor && i < len(s) && !utf8.RuneStart(s[i]); n++ {
-		i--
-	}
-	return i
-}
-
-func runeOn(s string, i, ceiling int) int {
-	for n := 1; n < utf8.UTFMax && i < ceiling && i < len(s) && !utf8.RuneStart(s[i]); n++ {
-		i++
-	}
-	return i
 }

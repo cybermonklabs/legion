@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -38,26 +37,65 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 	const role, task, work = claim.RoleReviewer, "default", "Review the recorded head and submit its verdict."
 	const subject = key + "/default/4/reviewer/7"
 	const session = "review-session"
+	const number = 42
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
 	pool, records := st.Pool(), record.NewStore()
 	token := mustClaimToken(t, key, role)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 
-	putOutboxIssue(t, pool, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "Review",
-		Repo: repo, GitHubRepo: repo, DefaultBranch: "main", Phase: phase.Reviewing, Generation: generation,
-		Status: "needs_review", DispatchStatus: "needs_review", Rank: "U", HandedOver: true})
-	outboxTreeStore(t, pool, key)
-	holdSlot(t, pool, key)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: repo,
-			Number: 42, Base: "main", Branch: claim.IssueBranch(key), HeadSHA: head, CheckedHead: head,
-			Failing: []string{}, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean, StateReadAt: now})
-	}); err != nil {
-		t.Fatalf("record the review's pull request: %v", err)
+	branch := claim.IssueBranch(key)
+	pr := record.PullRequest{Issue: key, Repo: repo,
+		Number: number, Base: "main", Branch: branch, HeadSHA: head, CheckedHead: head,
+		Failing: []string{}, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}},
+		Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean, StateReadAt: now}
+	report := record.PhaseRow{Issue: key, Role: role, Claim: token, StepTask: task, StepPlace: place, CompletedAt: now,
+		HandoffRecord: "review-1", HandoffVersion: 1, HandoffCommit: head,
+		HandoffSession: session, HandoffReport: "Reviewed this head.", Summary: "reviewed"}
+	if state == "approved" {
+		approvalAt := time.Now().UTC()
+		const reviewID = 11
+		order := record.ReviewOrder{ID: reviewID, SubmittedAt: approvalAt}
+		decision := record.ReviewDecision{State: state, Head: head, Body: "Approved.", ReviewID: reviewID}
+		pr.ReviewSeen, pr.ReviewApplied = order, order
+		pr.DirectReview = &record.DirectReview{Order: order, Head: head, Decision: &decision}
+		decisionOfRun := decision
+		decisionOfRun.PullRequest = &record.StepPullRequest{Repo: repo, Number: number}
+		report.Decision = &decisionOfRun
+		report.ReviewedHead = head
+		report.Reviews = map[claim.Token]record.ReviewRead{token: {Head: head, Entry: entry}}
 	}
-	held := seedEntryRun(t, pool, key, role, record.RunEntry{Entry: entry, Task: work, Given: work, From: phase.Testing}, now)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "Review",
+			Repo: repo, GitHubRepo: repo, DefaultBranch: "main", Phase: phase.Reviewing, Generation: generation,
+			Status: "needs_review", DispatchStatus: "needs_review", Rank: "U", HandedOver: true}
+		if err := seedLegacyBootIssue(ctx, tx, heldPredecessorRecords{records}, issue); err != nil {
+			return err
+		}
+		if err := putLegacyOpenPullRequest(ctx, tx, pr); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `update step_starts set run='ended'
+			where (issue,generation,task,kind,place,starts,run)=($1,$2,$3,'step',$4,1,'open')`, key, generation, task, place)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			t.Fatalf("the predecessor seed ended %d initial reviewer runs, want one", tag.RowsAffected())
+		}
+		return putLegacyStepRun(ctx, tx, record.PlanVersion{Issue: key, Generation: generation}, branch, legacyStepRun{
+			Step: record.TodaysSteps[place-1], Claim: token, Starts: 2, StartedAt: now, Mark: record.RunOpen,
+			Entry:       record.RunEntry{Entry: entry, Task: work, Given: work, From: phase.Testing},
+			PullRequest: &record.RunPullRequest{Repo: repo, Number: number},
+		})
+	}); err != nil {
+		t.Fatalf("load the predecessor's reviewer plan, pull request and entry: %v", err)
+	}
+	outboxTreeStore(t, pool, key)
+	if _, err := pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, $2)`, key, now); err != nil {
+		t.Fatalf("give %s the admission slot its work holds on the predecessor schema: %v", key, err)
+	}
+	held := predecessorEntryRun(t, st, key, role)
 	if held.Mark != record.RunOpen || held.Ref.Generation() != generation || held.Ref.Task().String() != task ||
 		held.Ref.Position() != place || held.Claim != token || held.Entry.Entry != entry || !held.PullRequest.Names(repo, 42) {
 		t.Fatalf("predecessor review run = %+v; want the open reviewer at default/4, entry 7, on pull request 42", held)
@@ -65,9 +103,7 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 	putFailedClaimAsMain(t, pool, failedClaimAsMain{token: token, key: key, role: role, generation: int64(generation), given: int64(entry),
 		session: session, sessionFile: "/tmp/review-session.jsonl"}, now)
 
-	report := record.PhaseRow{Issue: key, Role: role, Claim: token, StepTask: task, StepPlace: place, CompletedAt: now,
-		HandoffRecord: "review-1", HandoffVersion: 1, HandoffCommit: head,
-		HandoffSession: session, HandoffReport: "Reviewed this head.", Summary: "reviewed"}
+	restore := openRetainedHistory(t, st)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPhase(ctx, tx, report); err != nil {
 			return err
@@ -85,32 +121,16 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 	}); err != nil {
 		t.Fatalf("load the held reviewer's predecessor rows: %v", err)
 	}
-	if state == "approved" {
-		approvalAt := time.Now().UTC()
-		submitted := record.SubmittedReview{Request: strings.Repeat("a", 64), Issue: key, Repo: repo, Number: 42,
-			Head: head, Event: record.ReviewApprove, Claim: token, Session: session, Entry: entry,
-			ReviewID: 11, SubmittedAt: approvalAt, RecordedAt: approvalAt}
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			return records.PutSubmittedReview(ctx, tx, submitted)
-		}); err != nil {
-			t.Fatalf("record the reviewer's submission to GitHub: %v", err)
-		}
-		if _, err := pool.Exec(ctx, `update phases set decision=jsonb_build_object('state',$6::text,'body','Approved.','head',$7::text,
-			'reviewId',$8::bigint,'pullRequest',jsonb_build_object('repo',$9::text,'pull_request',$10::integer)),
-			reviewed_head=$7, reviewed_heads=jsonb_build_object($5::text,jsonb_build_object('head',$7::text,'entry',$11::bigint))
-			where (issue,step_task,step_place,role,claim)=($1,$2,$3,$4,$5)`, key, task, place, role, token, state,
-			submitted.Head, submitted.ReviewID, submitted.Repo, submitted.Number, held.Entry.Entry); err != nil {
-			t.Fatalf("record the reviewer's approval as main's daemon did: %v", err)
-		}
-	}
 
+	restore()
+	phases := "phases"
 	assertHandoff := func() {
 		t.Helper()
 		var commit, id, body, from, verdict, decisionHead string
 		var version int
 		var completedAt time.Time
 		if err := pool.QueryRow(ctx, `select handoff_commit,handoff_record,handoff_version,handoff_report,handoff_session,completed_at,
-			coalesce(decision->>'state',''),coalesce(decision->>'head','') from phases
+			coalesce(decision->>'state',''),coalesce(decision->>'head','') from `+phases+`
 			where (issue,step_task,step_place,role,claim)=($1,$2,$3,$4,$5)`,
 			key, task, place, role, token).Scan(&commit, &id, &version, &body, &from, &completedAt, &verdict, &decisionHead); err != nil {
 			t.Fatalf("read the saved technical review handoff: %v", err)
@@ -146,7 +166,7 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 	assertHandoff()
 
 	applyObsoleteHoldsByHand(t, st)
-	if issue := readIssue(t, pool, key); issue == nil || issue.Phase != phase.Reviewing || issue.Generation != generation {
+	if issue := predecessorIssue(t, st, key); issue.Phase != phase.Reviewing || issue.Generation != generation {
 		t.Fatalf("after migration, issue = %+v; want its hold cleared, still reviewing at generation 1", issue)
 	}
 	assertHandoff()
@@ -164,15 +184,19 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 		t.Fatalf("after migration, %s has %d obligations and %d points, task %s waiting for %q; want no debt for %s and the task running with no wait",
 			key, obligations, points, taskState, wait, subject)
 	}
-	if run := roleEntryRun(t, pool, key, role); run.Ref != held.Ref || run.Mark != record.RunOpen || run.Entry != held.Entry || run.Claim != token {
+	if run := predecessorEntryRun(t, st, key, role); run.Ref != held.Ref || run.Mark != record.RunOpen ||
+		run.Entry != held.Entry || run.Claim != token || !run.PullRequest.Names(repo, number) {
 		t.Fatalf("migration changed the open review run: before %+v; after %+v", held, run)
 	}
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the held review: %v", err)
 	}
+	phases = "retained_phases"
+	assertHandoff()
 	after, ok, err := st.ClaimOfProject(ctx, "legion", token)
 	if err != nil || !ok || after.State != supervise.StateFailed || after.GivenEntry != entry ||
-		after.ServedEntry != entry || after.Pending != nil {
-		t.Fatalf("after migration, reviewer claim = %+v (found %t, error %v); want it as it was: failed with entry 7 given and served, no pending delivery", after, ok, err)
+		after.ServedEntry != entry || after.Pending != nil || after.Session != session {
+		t.Fatalf("after migration, reviewer claim = %+v (found %t, error %v); want failed with session %s and entry 7 given and served, no pending delivery",
+			after, ok, err, session)
 	}
 }

@@ -124,7 +124,7 @@ func seedOneOfEveryKind(t *testing.T, database *store.Store) []string {
 		commentBody, messageBody, broadcastBody,
 		askQuestion, askOptionLabel, askOptionDetail, askAnswerText,
 		withdrawnQuestion, resolutionReason,
-		versionMarkdown, reviewReason, resultObserved, componentProse,
+		reviewReason, resultObserved, componentProse,
 	}
 }
 
@@ -141,8 +141,8 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	if !done.finished {
 		t.Errorf("the pass did not finish; it took %d texts in %d batches", done.texts, done.batches)
 	}
-	if done.texts != len(texts) || done.rows != 9 || done.batches != 10 {
-		t.Errorf("the pass took %d texts of %d rows in %d batches, want the %d seeded of 9 rows in 10 batches",
+	if done.texts != len(texts) || done.rows != 8 || done.batches != 9 {
+		t.Errorf("the pass took %d texts of %d rows in %d batches, want the %d seeded of 8 rows in 9 batches",
 			done.texts, done.rows, done.batches, len(texts))
 	}
 	for _, text := range texts {
@@ -158,7 +158,7 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 			t.Errorf("no stored tree of %q in mode %d", text, mode)
 			continue
 		}
-		if want := pmdoc.DisplayJSON(text, mode); !bytes.Equal(tree, want) {
+		if want := pmdoc.DisplayJSONWithout(text, mode, nil); !bytes.Equal(tree, want) {
 			t.Errorf("the stored tree of %q is\n\t%s\nwant\n\t%s", text, tree, want)
 		}
 	}
@@ -260,7 +260,7 @@ func TestTheFillStoresTheTreeOfEveryNodeModelText(t *testing.T) {
 			t.Errorf("no stored tree of the %s's %s %q", text.kind, text.field, text.text)
 			continue
 		}
-		if want := pmdoc.DisplayJSON(text.text, pmdoc.DisplayLatest); !bytes.Equal(tree, want) {
+		if want := pmdoc.DisplayJSONWithout(text.text, pmdoc.DisplayLatest, nil); !bytes.Equal(tree, want) {
 			t.Errorf("the stored tree of the %s's %s %q is\n\t%s\nwant\n\t%s", text.kind, text.field, text.text, tree, want)
 		}
 	}
@@ -381,6 +381,9 @@ func TestEachKindsBatchReadsItsPrimaryKeyInOrder(t *testing.T) {
 			continue
 		}
 		table := strings.Fields(source.from)[0]
+		if source.kind == kindAsk {
+			table = "asks"
+		}
 		for name, query := range map[string]string{"first": source.firstQuery, "after": source.afterQuery} {
 			args := []any{time.Now(), fillBatch}
 			if name == "after" {
@@ -491,36 +494,6 @@ func TestTheFillEndsDoneAndTakesNoFurtherBatch(t *testing.T) {
 	if again.batches != 0 || again.texts != 0 {
 		t.Errorf("the tick after the pass finished took %d texts in %d batches, want none",
 			again.texts, again.batches)
-	}
-}
-
-func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
-	ctx := context.Background()
-	database, fill := openFill(t)
-	bodies := seedBroadcasts(t, database, 3)
-	was := pmdoc.DisplayTreeVersionNow()
-
-	if _, err := fillVersion(ctx, fill, was, unpaced()); err != nil {
-		t.Fatalf("fill at this version: %v", err)
-	}
-	restore := pmdoc.SetDisplayTreeVersionForTest(was + 1)
-	defer restore()
-	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow(), unpaced())
-	if err != nil {
-		t.Fatalf("fill at the next version: %v", err)
-	}
-	if !done.finished || done.texts != len(bodies) {
-		t.Fatalf("the pass at the next version took %d texts and finished=%v, want %d and true",
-			done.texts, done.finished, len(bodies))
-	}
-	for _, body := range bodies {
-		if _, held := storedTreeOf(t, fill, pmdoc.DisplayBody, body); !held {
-			t.Errorf("no tree of %q at the new version", body)
-		}
-	}
-	rows := versionCounts(t, database)
-	if rows[was] != len(bodies) || rows[was+1] != len(bodies) {
-		t.Errorf("the table holds %v, want %d rows at each of versions %d and %d", rows, len(bodies), was, was+1)
 	}
 }
 
@@ -672,31 +645,6 @@ func TestTheRetentionDropsThePartitionsBelowItsBoundAndKeepsTheBuildVersions(t *
 	}
 }
 
-func TestTheRetentionNeverDropsTheVersionThisBuildRunsAt(t *testing.T) {
-	ctx := context.Background()
-	database, fill := openFill(t)
-	now := pmdoc.DisplayTreeVersionNow()
-	table := texttrees.New(fill)
-	for _, version := range []int{now, now + 1, now + 2} {
-		restore := pmdoc.SetDisplayTreeVersionForTest(version)
-		if err := table.Store(ctx, pmdoc.DisplayLatest, fmt.Sprintf("A text stored at version %d.", version)); err != nil {
-			t.Fatalf("store a tree at version %d: %v", version, err)
-		}
-		restore()
-	}
-
-	done, err := retain(ctx, fill, now, "current")
-	if err != nil {
-		t.Fatalf("run the retention: %v", err)
-	}
-	if done.keptFrom != now || !slices.Equal(done.dropped, []string{"text_trees_legacy"}) {
-		t.Errorf("the retention kept from %d and dropped %v, want %d and the empty legacy partition alone: the two newest versions are above this build's", done.keptFrom, done.dropped, now)
-	}
-	if counts := versionCounts(t, database); counts[now] != 1 || counts[now+1] != 1 || counts[now+2] != 1 {
-		t.Errorf("the table holds %v, want a row at each of %d, %d and %d", counts, now, now+1, now+2)
-	}
-}
-
 var corpusMix = []struct {
 	texts int
 	size  int
@@ -765,7 +713,7 @@ func seedCorpus(t *testing.T, database *store.Store) (texts, written int) {
 	t.Helper()
 	ctx := context.Background()
 	random := rand.New(rand.NewPCG(1, 2))
-	minute := 0
+	second := 0
 	rounds := corpusRounds(t)
 	for round := 0; round < rounds; round++ {
 		for _, bucket := range corpusMix {
@@ -774,12 +722,12 @@ func seedCorpus(t *testing.T, database *store.Store) (texts, written int) {
 				ages := make([]int32, 0, corpusSeedBatch)
 				for range min(corpusSeedBatch, bucket.texts-taken) {
 					bodies = append(bodies, markdownOfSize(random, bucket.size))
-					minute++
-					ages = append(ages, int32(minute))
+					second++
+					ages = append(ages, int32(second))
 				}
 				if _, err := database.Pool.Exec(ctx, `
 				insert into broadcasts (author, body, delivery, created_at)
-				select '{"kind":"user","id":"alice"}', body, 'all', now() - make_interval(mins => age)
+				select '{"kind":"user","id":"alice"}', body, 'all', now() - make_interval(secs => age)
 				  from unnest($1::text[], $2::int[]) as seeded (body, age)
 			`, bodies, ages); err != nil {
 					t.Fatalf("seed %d texts of %d bytes: %v", len(bodies), bucket.size, err)

@@ -30,9 +30,7 @@ Two real three-member-hub proofs cover these orders in `packages/envoy/internal/
 
 - `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` in `remake_delete_forced_order_test.go` holds every member before an earlier assignment, observes the unanswered delete and its retry's real not-found answer while the old consumer is still readable, and releases the holds when the remake reads that old consumer to confirm removal.
 
-Two hooked R1-cluster proofs cover a request the code under test sends.
-Each forces the order through `forcedorder.Servers.HoldTheMetaLeaderBeforeTheRemoval`, and each passes only because the removal waits for the meta leader to apply it (`forcedorder.Servers.RemoveFromOutside`, which the forced-order rows of `internal/bus` and `cmd/listener` remove a consumer through):
+A hooked R1-cluster proof covers a request the code under test sends.
+It forces the order through `forcedorder.Servers.HoldTheMetaLeaderBeforeTheRemoval`, and passes only because the removal waits for the meta leader to apply it (`forcedorder.Servers.RemoveFromOutside`):
 
 - `TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMetaLeaderAppliedTheRemoval` in `packages/envoy/internal/bus/forced_order_test.go`: the registration's read of its removed current, which it sends once.
-
-- `TestForcedOrderAStartAfterAnOutsideRemovalReadsTheDurableOnceTheMetaLeaderAppliedTheRemoval` in `packages/envoy/cmd/listener/forced_order_test.go`: the listener start's read of its removed current (`durableServer.Info`), which it sends once.

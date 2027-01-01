@@ -4,17 +4,16 @@ import { expect } from "../harness";
 import {
   accept,
   admit,
+  closeOnChecks,
   DELIVERY_DATE,
   decisionAnswered,
   file,
   finish,
   linkPullRequest,
   markRequirements,
-  PHASE_STATUSES,
   requestSpecApproval,
   SAVED_CART,
   seedProject,
-  setStatus,
   statusOf,
   type Tracked,
   writeDesign,
@@ -62,7 +61,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
       narration: [
         { at: 0.3, text: "Legion took this issue to done:" },
         { at: "signoff", text: "its architect accepted the change," },
-        { at: "merge", text: "and the merge closed it." },
+        { at: "merge", text: "and it closed when its checks passed." },
       ],
       open: async (page, seeded) => {
         await openConversation(page, seeded.done);
@@ -79,7 +78,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await linger(page, 2);
         await highlight(page, statusOf(page));
         cue("merge");
-        await linger(page, 1.8);
+        await linger(page, 3);
       },
     },
     {
@@ -147,12 +146,12 @@ const legionIssueJourney: Walkthrough<Seeded> = {
       },
       act: async (page, seeded, cue) => {
         await linger(page, 0.5);
-        const question = row(page, DECISION).getByText(DECISION);
+        const question = row(page, DECISION).getByText(DECISION).locator("..");
         await highlight(page, question);
         cue("question");
         await linger(page, 1.2);
         await question.click();
-        const view = page.getByTestId("inbox-reading-view");
+        const view = page.getByTestId("inbox-pane");
         const carrier = view.getByRole("radio", { name: /^Carrier/ });
         await expect(carrier).toBeInViewport({ ratio: 1 });
         await expect(view.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
@@ -170,13 +169,17 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await decisionAnswered(seeded.next, DELIVERY_DATE);
         const approval = await requestSpecApproval(seeded.next, DELIVERY_DATE);
         const request = page.locator(`[data-inbox-row="${approval}"]`);
-        const summary = request.getByText(DELIVERY_DATE.approvalSummary, { exact: false });
+        const summary = request
+          .getByText(DELIVERY_DATE.approvalSummary, { exact: false })
+          .locator("..");
         await expect(summary).toBeVisible();
         cue("approval");
         await highlight(page, summary);
         await linger(page, 1.5);
         await summary.click();
-        const approve = view.getByRole("button", { exact: true, name: "Approve" });
+        const approve = view
+          .locator(`[data-ask-card="${approval}"] [data-held-foot]`)
+          .getByRole("button", { exact: true, name: "Approve" });
         await highlight(page, approve);
         cue("approve");
         await approve.click();
@@ -189,8 +192,10 @@ const legionIssueJourney: Walkthrough<Seeded> = {
       },
     },
     {
-      id: "phases",
-      narration: [{ at: "phases", text: "The status follows each phase, with no click from you." }],
+      id: "close",
+      narration: [
+        { at: "closed", text: "It closes when its checks pass, with no click from you." },
+      ],
       open: async (page, seeded) => {
         await linkPullRequest(seeded.next, DELIVERY_DATE);
         await page.goto(`/issues/${seeded.next.key}`);
@@ -208,15 +213,13 @@ const legionIssueJourney: Walkthrough<Seeded> = {
       act: async (page, seeded, cue) => {
         await linger(page, 0.4);
         const pill = statusOf(page);
-        for (const [index, status] of PHASE_STATUSES.entries()) {
-          await setStatus(seeded.next, status);
-          await expect(pill).toHaveAttribute("data-issue-status", status);
-          if (index === 0) cue("phases");
-          await linger(page, 1.1);
-        }
         await accept(seeded.next, DELIVERY_DATE);
-        await expect(pill).toHaveAttribute("data-issue-status", "retro");
-        await linger(page, 1.7);
+        await expect(pill).toHaveAttribute("data-issue-status", "in_progress");
+        await linger(page, 0.8);
+        await closeOnChecks(seeded.next);
+        await expect(pill).toHaveAttribute("data-issue-status", "done");
+        cue("closed");
+        await linger(page, 4.2);
       },
     },
   ],

@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test"
-import { connect } from "nats"
+import { connect } from "@nats-io/transport-node"
 import { type ChannelTopics, createChannelTopics, deliveryIdentity } from "../src/channel-topics"
 import { FakeNatsServer } from "./fake-nats-server"
 
-const THREAD = "notifications.github.acme-org.example-repo.issue.3.>"
+const ISSUE = "notifications.github.acme-org.example-repo.issue.3"
+const THREAD = `${ISSUE}.>`
 const COMMENT = "notifications.github.acme-org.example-repo.issue.3.comment"
 
 test("keeps each valid dedupe identity when a sibling identity field is empty", () => {
@@ -39,11 +40,9 @@ test("subscribes nothing for a followed topic, and closes the connection at shut
     const connection = await connect({ servers: broker.url })
     followed = createChannelTopics(() => connection)
 
+    followed.follow(ISSUE)
     followed.follow(THREAD)
-    expect(followed.topics()).toEqual([
-      "notifications.github.acme-org.example-repo.issue.3",
-      THREAD,
-    ])
+    expect(followed.topics()).toEqual([ISSUE, THREAD])
     expect(broker.subscribed).toEqual([])
 
     await followed.close()

@@ -71,6 +71,6 @@ export async function recordFor(
     cwd: homes.cwd,
     session_id: sessionId,
     source: "startup",
-    transcript_path: null,
+    transcript_path: "/rollout.jsonl",
   })
 }

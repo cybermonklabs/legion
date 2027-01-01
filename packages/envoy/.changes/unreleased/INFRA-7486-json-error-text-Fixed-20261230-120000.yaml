@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Dispatch's API tells a JSON value of the wrong kind in JSON words: the path of the field, the kind
+  that the field takes and the kind that was sent, as in `ops.0.attributes takes an object, not a
+  string`. The message held the decoder's own words, with Go type and package names that changed with
+  each move of code, and for a number that did not fit the number itself. Bodies of both API
+  versions, the fields of an upload's form, marks, a notice's `artifact_refusal`, pre-mortem entries
+  and the frames of `/ws/live` answer so. Status, code and every other text are the same.
+time: 2026-12-30T12:00:00Z
+custom:
+    Issue: INFRA-7486

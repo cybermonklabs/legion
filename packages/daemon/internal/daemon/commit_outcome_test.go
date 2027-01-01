@@ -212,7 +212,7 @@ func newNoticeRig(t *testing.T) *noticeRig {
 	architectClaimOn(t, sup, "LEGION-2", supervise.StateWorking, "ses_sub")
 	architectClaimOn(t, sup, "LEGION-9", supervise.StateReady, "ses_other")
 	now := time.Now()
-	later := now.Add(noticeReholdDelays[1])
+	later := now.Add(time.Minute)
 	for _, c := range []struct {
 		issue   string
 		resends int
@@ -333,25 +333,25 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 	reconcileAdmission(t, direct, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-HELD", ResolvedRepo: "sjawhar/legion", Title: "LEGION-HELD", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
 		{Key: "LEGION-NEXT", ResolvedRepo: "sjawhar/legion", Title: "LEGION-NEXT", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1},
-	}, 1000, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+	}, intake.BarrierAt(heldSource, 1000), intake.DispatchConsumerPosition{})
 	if !admission.Held() {
 		t.Fatal("Held() = false after the reconcile read a record behind Dispatch, want it held")
 	}
 	seedFixtureRank(t, direct, "CAPTURE", nil, []string{"LEGION-HELD", "LEGION-NEXT"}, []string{"LEGION-HELD", "LEGION-NEXT"})
 
-	const id = "dispatch-position:CAPTURE:test-boot:1:1000:0:true"
-	idle := intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: true}
+	const id = "held-release-with-lost-reply"
+	position := heldPosition(admission, 1000)
 	fired := fault.Cut(faultMatch, testdb.CutAfterCommitRefusing)
-	_, err := intake.ApplyFact(context.Background(), faulted, "dispatch", id, idle, engine, admission)
+	_, err := intake.ApplyFact(context.Background(), faulted, "dispatch", id, position, engine, admission)
 	testdb.Met(t, fired)
 	if err == nil {
 		t.Fatal("the release whose commit's reply was lost = nil, want an error: the store could not say whether it committed")
 	}
-	if _, err := intake.ApplyFact(context.Background(), faulted, "dispatch", id, idle, engine, admission); err == nil {
+	if _, err := intake.ApplyFact(context.Background(), faulted, "dispatch", id, position, engine, admission); err == nil {
 		t.Fatal("the retry while the store refuses every connection = nil, want an error")
 	}
 	fault.Refuse(false)
-	result, err := intake.ApplyFact(context.Background(), faulted, "dispatch", id, idle, engine, admission)
+	result, err := intake.ApplyFact(context.Background(), faulted, "dispatch", id, position, engine, admission)
 	if err != nil || !result.Duplicate {
 		t.Fatalf("the retry once the store answers = %+v, %v; want a duplicate: the release committed", result, err)
 	}

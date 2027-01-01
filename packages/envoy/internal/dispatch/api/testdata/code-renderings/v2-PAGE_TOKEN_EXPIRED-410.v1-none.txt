@@ -1,0 +1,2 @@
+v2 problem v2 PAGE_TOKEN_EXPIRED 410, v1 none	410	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#page_token_expired","title":"Gone","status":410,"detail":"m","code":"PAGE_TOKEN_EXPIRED","error":"m"}
+v2 v2 PAGE_TOKEN_EXPIRED 410, v1 none	410	application/json	{}	{"code":"PAGE_TOKEN_EXPIRED","error":"m"}

@@ -20,6 +20,27 @@ func slice16(value string, from, to int) (string, error) {
 	return cut, nil
 }
 
+// contexts16 answers context16 for one text many times. It goes on from where the last context began, so contexts in the
+// order of the text read it once between them, and not once each.
+type contexts16 struct {
+	value     string
+	units, at int
+}
+
+func (c *contexts16) between(from, to int) string {
+	if from < c.units {
+		c.units, c.at = 0, 0
+	}
+	advance, splits := text.DisplayByte16(c.value[c.at:], from-c.units)
+	countFindWork(advance)
+	c.at += advance
+	c.units = from
+	if splits {
+		c.units--
+	}
+	return context16(c.value[c.at:], from-c.units, to-c.units)
+}
+
 func context16(value string, from, to int) string {
 	start, startSplits := text.DisplayByte16(value, from)
 	length := to - from

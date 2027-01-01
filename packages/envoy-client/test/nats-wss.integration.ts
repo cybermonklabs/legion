@@ -3,11 +3,12 @@ import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { settled } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
+import { nkeys } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import type { Subprocess } from "bun";
-import { connect, nkeys } from "nats";
 import { connectNats, NATS_DIAL_PLAN, natsConnectionOptions } from "../src/nats-connection";
-import { awaitReady, stopProcess } from "./envoy-stack";
+import { awaitReady, natsdAddresses, stopProcess } from "./envoy-stack";
 import { type NatsWssRoute, startNatsWssRoute } from "./nats-wss-route";
 import { startStallProxy } from "./stall-proxy";
 
@@ -18,13 +19,19 @@ const dnsCert = join(work, "dns-server.pem");
 const dnsKey = join(work, "dns-server.key");
 const log = join(work, "nats.log");
 const config = join(work, "nats.conf");
+const tlsLog = join(work, "tls.log");
+const tlsConfig = join(work, "tls.conf");
 const client = join(import.meta.dir, "nats-wss-client.ts");
 const user = nkeys.createUser();
 const seed = new TextDecoder().decode(user.getSeed());
-const natsBin = process.env.NATS_SERVER_BIN ?? process.env.TESTNATS_SERVER_2_15_4 ?? "nats-server";
+const natsBin =
+  process.env["NATS_SERVER_BIN"] ?? process.env["TESTNATS_SERVER_2_15_4"] ?? "nats-server";
 let server: Subprocess | undefined;
 let tcpUrl = "";
 let wssUrl = "";
+let tlsServer: Subprocess | undefined;
+let tlsUrl = "";
+let tlsMonitor = "";
 
 interface ProbeSettings {
   readonly trusted?: boolean;
@@ -33,6 +40,7 @@ interface ProbeSettings {
   readonly secondUrl?: string;
   readonly insecureEnvironment?: boolean;
   readonly caFile?: string;
+  readonly limitMs?: number;
 }
 
 async function probe(
@@ -46,18 +54,18 @@ async function probe(
     NATS_TEST_SEED: settings.credential ?? seed,
     NATS_TEST_RECONNECT: settings.reconnect === true ? "1" : "0",
   };
-  if (settings.secondUrl !== undefined) env.NATS_TEST_URL2 = settings.secondUrl;
-  else delete env.NATS_TEST_URL2;
-  delete env.NATS_TEST_ADVERTISEMENT;
-  delete env.NATS_TEST_SERVER_RESTART;
-  delete env.NATS_TEST_DISCOVERY_CONTROL;
-  delete env.NATS_TEST_DISCOVERY;
-  if (settings.insecureEnvironment === true) env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
-  else delete env.NODE_TLS_REJECT_UNAUTHORIZED;
-  if (settings.trusted !== false) env.NODE_EXTRA_CA_CERTS = settings.caFile ?? cert;
-  else delete env.NODE_EXTRA_CA_CERTS;
+  if (settings.secondUrl !== undefined) env["NATS_TEST_URL2"] = settings.secondUrl;
+  else delete env["NATS_TEST_URL2"];
+  delete env["NATS_TEST_ADVERTISEMENT"];
+  delete env["NATS_TEST_SERVER_RESTART"];
+  delete env["NATS_TEST_DISCOVERY_CONTROL"];
+  delete env["NATS_TEST_DISCOVERY"];
+  if (settings.insecureEnvironment === true) env["NODE_TLS_REJECT_UNAUTHORIZED"] = "0";
+  else delete env["NODE_TLS_REJECT_UNAUTHORIZED"];
+  if (settings.trusted !== false) env["NODE_EXTRA_CA_CERTS"] = settings.caFile ?? cert;
+  else delete env["NODE_EXTRA_CA_CERTS"];
   const child = Bun.spawn([process.execPath, client], { env, stdout: "pipe", stderr: "pipe" });
-  const timer = setTimeout(() => child.kill("SIGKILL"), 12_000);
+  const timer = setTimeout(() => child.kill("SIGKILL"), settings.limitMs ?? 12_000);
   try {
     const [code, stdout, stderr] = await Promise.all([
       child.exited,
@@ -87,9 +95,9 @@ async function probeHost(host: "pi" | "claude", url: string): Promise<void> {
     NATS_TEST_URL: url,
     NODE_EXTRA_CA_CERTS: cert,
   };
-  delete env.NATS_AUTH;
-  delete env.NATS_NKEY_SEED_FILE;
-  delete env.NODE_TLS_REJECT_UNAUTHORIZED;
+  delete env["NATS_AUTH"];
+  delete env["NATS_NKEY_SEED_FILE"];
+  delete env["NODE_TLS_REJECT_UNAUTHORIZED"];
   const args =
     host === "pi"
       ? [
@@ -143,21 +151,24 @@ function clusterConfig(
   `;
 }
 
-async function startClusterMember(
-  configPath: string,
-  logPath: string,
-  children: Subprocess[]
-): Promise<{ process: Subprocess; websocket: string; route: string }> {
+function spawnServer(configPath: string, logPath: string): Subprocess {
   const fd = openSync(logPath, "w");
-  let child: Subprocess;
   try {
-    child = Bun.spawn([natsBin, "-c", configPath, "-a", "127.0.0.1", "-p", "-1"], {
+    return Bun.spawn([natsBin, "-c", configPath, "-a", "127.0.0.1", "-p", "-1"], {
       stdout: fd,
       stderr: fd,
     });
   } finally {
     closeSync(fd);
   }
+}
+
+async function startClusterMember(
+  configPath: string,
+  logPath: string,
+  children: Subprocess[]
+): Promise<{ process: Subprocess; websocket: string; route: string }> {
+  const child = spawnServer(configPath, logPath);
   children.push(child);
   let websocket = "";
   let route = "";
@@ -196,7 +207,7 @@ async function startDiscoverySession(
     NATS_TEST_ADVERTISEMENT: advertised,
     NATS_TEST_DISCOVERY: discovery ? "1" : "0",
   };
-  delete env.NATS_TEST_URL2;
+  delete env["NATS_TEST_URL2"];
   const fd = openSync(logPath, "w");
   let session: Subprocess;
   try {
@@ -233,6 +244,24 @@ async function finishDiscoverySession(
   const output = readFileSync(logPath, "utf8");
   if (killed) throw new Error(`WSS session did not stop: ${output}`);
   return { code, output };
+}
+
+interface ClosedConnection {
+  readonly tls_version?: string;
+}
+
+async function closedConnections(monitor: string, count: number): Promise<ClosedConnection[]> {
+  let listed: ClosedConnection[] = [];
+  try {
+    await until(`the server to list ${count} closed connections`, async () => {
+      const answer = await fetch(`${monitor}/connz?state=closed`);
+      listed = ((await answer.json()) as { connections: ClosedConnection[] }).connections;
+      return listed.length >= count;
+    });
+  } catch (error) {
+    throw new Error(`the server listed ${Bun.inspect(listed)}`, { cause: error });
+  }
+  return listed;
 }
 
 const HANDSHAKE_GUARD_MS = 15_000;
@@ -337,23 +366,7 @@ describe("session NATS transports against nats-server", () => {
       }
     `
     );
-    const fd = openSync(log, "w");
-    try {
-      server = Bun.spawn(
-        [
-          process.env.NATS_SERVER_BIN ?? process.env.TESTNATS_SERVER_2_15_4 ?? "nats-server",
-          "-c",
-          config,
-          "-a",
-          "127.0.0.1",
-          "-p",
-          "-1",
-        ],
-        { stdout: fd, stderr: fd }
-      );
-    } finally {
-      closeSync(fd);
-    }
+    server = spawnServer(config, log);
     await awaitReady("nats-server", server, log, { timeoutMs: 15_000, tailLines: 20 }, async () => {
       const text = readFileSync(log, "utf8");
       const tcp = text.match(/Listening for client connections on (127\.0\.0\.1:\d+)/)?.[1];
@@ -366,10 +379,37 @@ describe("session NATS transports against nats-server", () => {
       wssUrl = websocket;
       return true;
     });
+    writeFileSync(
+      tlsConfig,
+      `
+      authorization { users = [{ nkey: ${JSON.stringify(user.getPublicKey())} }] }
+      http: "127.0.0.1:-1"
+      allow_non_tls: true
+      tls {
+        cert_file: ${JSON.stringify(cert)}
+        key_file: ${JSON.stringify(key)}
+      }
+    `
+    );
+    tlsServer = spawnServer(tlsConfig, tlsLog);
+    await awaitReady(
+      "nats-server that offers TLS",
+      tlsServer,
+      tlsLog,
+      { timeoutMs: 10_000, tailLines: 20 },
+      async () => {
+        const addresses = natsdAddresses(tlsLog);
+        if (addresses === undefined) return false;
+        tlsUrl = `tls://${addresses.client}`;
+        tlsMonitor = `http://${addresses.monitor}`;
+        return true;
+      }
+    );
   }, 30_000);
 
   afterAll(async () => {
     if (server !== undefined) await stopProcess(server, "SIGTERM");
+    if (tlsServer !== undefined) await stopProcess(tlsServer, "SIGTERM");
   }, 30_000);
 
   test("a trusted WSS client authenticates and receives a message", async () => {
@@ -381,6 +421,13 @@ describe("session NATS transports against nats-server", () => {
     const result = await probe(tcpUrl);
     expect(result).toEqual({ code: 0, stdout: "delivered\n", stderr: "" });
   }, 15_000);
+
+  test("a tls:// server that offers TLS without requiring it admits the client over TLS, again after a reconnect", async () => {
+    const result = await probe(tlsUrl, { reconnect: true, limitMs: 4_000 });
+    expect(result).toEqual({ code: 0, stdout: "delivered\n", stderr: "" });
+    const connections = await closedConnections(tlsMonitor, 2);
+    expect(connections.map((one) => one.tls_version)).toEqual(["1.3", "1.3"]);
+  });
 
   test("a Pi session registers over WSS and TCP", async () => {
     await probeHost("pi", wssUrl);

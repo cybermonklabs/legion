@@ -12,9 +12,9 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-
+import { THREADS_TAB } from "../refs/page-routes";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
-import { KeepNewIssuePage } from "./new-page-parameter";
+import { KeepIssueParameter, KeepNewIssuePage } from "./new-page-parameter";
 
 const ACTIVITY = "/issues/CORE-1/activity";
 
@@ -257,7 +257,11 @@ test("a plain click on a rendered link to a thread keeps its parameters and hash
 const LEFT_TO_THE_BROWSER: readonly {
   readonly click?: MouseEventInit;
   readonly href?: string;
-  readonly link?: { readonly download?: string; readonly target?: string };
+  readonly link?: {
+    readonly "data-dispatch-href"?: string;
+    readonly download?: string;
+    readonly target?: string;
+  };
   readonly what: string;
 }[] = [
   { click: { ctrlKey: true }, what: "a click with Control held" },
@@ -267,6 +271,13 @@ const LEFT_TO_THE_BROWSER: readonly {
   { click: { button: 1 }, what: "a click of the middle button" },
   { link: { target: "_blank" }, what: "a link to another window" },
   { link: { download: "" }, what: "a link to a download" },
+  {
+    href: "/issues/CORE-1/artifacts/shot-png?v=1",
+    link: {
+      "data-dispatch-href": "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1?download=true",
+    },
+    what: "a link stored at an old download address",
+  },
   { href: "http://elsewhere.test/issues/CORE-1/activity", what: "a link to another origin" },
   { href: "/issues/CORE-2", what: "a link to another issue" },
   { href: "/issues/CORE-1/activity?issue_page=old", what: "a link that names issue_page itself" },
@@ -609,3 +620,42 @@ for (const away of ["/issues/CORE-2", "/inbox"]) {
     }
   });
 }
+
+function drawBothAt(path: string): RenderResult {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <KeepNewIssuePage>
+        <KeepIssueParameter {...THREADS_TAB}>
+          <Probe />
+        </KeepIssueParameter>
+      </KeepNewIssuePage>
+    </MemoryRouter>
+  );
+}
+
+test("?threads=1 is kept the same way: within the issue, by moves, links and plain clicks, and dropped on another issue", async () => {
+  const view = drawBothAt("/issues/CORE-1/threads?threads=1");
+  try {
+    expect(activityHref()).toBe("/issues/CORE-1/activity?threads=1");
+    move("/issues/CORE-1/comments/abc");
+    expect(address()).toBe("/issues/CORE-1/comments/abc?threads=1");
+    await userEvent.click(screen.getByRole("link", { name: "Activity" }));
+    expect(address()).toBe("/issues/CORE-1/activity?threads=1");
+    move("/issues/CORE-2/threads");
+    expect(address()).toBe("/issues/CORE-2/threads");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the two parameters are kept together, each where its own value is set", () => {
+  const view = drawBothAt("/issues/CORE-1?issue_page=new&threads=1");
+  try {
+    move(ACTIVITY);
+    expect(address()).toBe("/issues/CORE-1/activity?threads=1&issue_page=new");
+    move("/issues/CORE-1/plan?threads=0");
+    expect(address()).toBe("/issues/CORE-1/plan?threads=0&issue_page=new");
+  } finally {
+    view.unmount();
+  }
+});

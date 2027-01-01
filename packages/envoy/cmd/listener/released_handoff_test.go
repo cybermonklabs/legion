@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -49,9 +48,7 @@ func putReleasedEntry(t *testing.T, client *bus.Client, agents *legionagents.Sto
 
 func reportWakes(t *testing.T, d *listenerDeps) *natsgo.Subscription {
 	t.Helper()
-	lifetime, stop := context.WithCancel(context.Background())
-	t.Cleanup(stop)
-	d.wakes = newWakeReporter(lifetime, d.client)
+	d.wakes = newWakeReporter(newTestReportKeeper(t, heldBoundsToTheGiveUp(t)), d.client)
 	return subscribeWakes(t, d.client.Conn)
 }
 
@@ -190,7 +187,7 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
 	putReleasedEntry(t, harness.client, agents, legionAgentEntry(released, "INFRA-211", "architect"))
-	stateAnswering(t, agents, true)
+	stateAnswering(t, agents, "infra", true)
 
 	cfg := harness.config
 	cfg.handoff = &legionHandoff{
@@ -243,7 +240,7 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 	if count := wakeLines(released); count != 0 {
 		t.Fatalf("%d lines report the wake of %s, want none: the reply was handed off:\n%s", count, released, harness.logs.String())
 	}
-	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, released)
+	requireNoWake(t, newTestWakeReporter(t, harness.client), wakes, wakeKindAgent, released)
 
 	item, probe = reply(unnamed)
 	requireNoException(t, unplaceableDeliveryRun{harness: harness, item: item, exceptions: probe})

@@ -19,19 +19,21 @@ func TestMergeStateClaimClockAgreesWithTheModel(t *testing.T) {
 		t.Fatalf("claim-clock replay did not execute all six transitions: %+v", traces)
 	}
 	b := newMemBucket()
-	for n := 1; n <= 11; n++ {
-		_, _, err := update(b, PullRequest{Owner: "o", Repo: "r", Number: fmt.Sprint(n)}, true, func(r *Record) error { r.Owe("main"); return nil })
+	for n := 1; n <= 3; n++ {
+		_, _, err := update(b, PullRequest{Owner: fmt.Sprintf("o%d", n), Repo: "r", Number: "1"}, true, func(r *Record) error { r.Owe("main"); return nil })
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	g := &claimClockReplay{t: t, b: b, states: traces[0].States, epoch: time.Unix(100, 0), now: time.Unix(100, 0)}
-	reader := Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: g, Now: func() time.Time { return g.now }}
-	reader.Pass(context.Background())
-	if g.calls != 3 {
-		t.Fatalf("claim-clock replay read %d chunks, want 3", g.calls)
+	reader := Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: g, Installation: byOwner, Now: func() time.Time { return g.now }}
+	for range 3 {
+		reader.Pass(context.Background())
 	}
-	t.Log("seven model states replayed through Reader.Pass: three chunks, two bounded earlier queries, final competing claim refused")
+	if g.calls != 3 {
+		t.Fatalf("claim-clock replay sent %d queries, want one for each installation", g.calls)
+	}
+	t.Log("seven model states replayed through Reader.Pass: three queries, two bounded earlier queries, final competing claim refused")
 }
 
 type claimClockReplay struct {
@@ -43,7 +45,7 @@ type claimClockReplay struct {
 	calls  int
 }
 
-func (g *claimClockReplay) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
+func (g *claimClockReplay) MergeStates(_ context.Context, _ int64, pulls []PullRequest) (Read, error) {
 	g.calls++
 	state := g.states[2*g.calls-1]
 	clock := record(record(varOf(state.Vars, "env"))["clock"])
@@ -56,19 +58,17 @@ func (g *claimClockReplay) MergeStates(_ context.Context, owner, repo string, nu
 		slot = "B"
 	}
 	until := g.epoch.Add(time.Duration(toInt(mapGet(clock["until"], slot))) * 10 * time.Second)
-	out := map[string]Answer{}
-	for _, n := range numbers {
-		p := PullRequest{Owner: owner, Repo: repo, Number: n}
+	for _, p := range pulls {
 		data, _, err := g.b.Get(Key(p))
 		if err != nil {
-			return nil, err
+			return Read{}, err
 		}
 		var r Record
 		if err := json.Unmarshal(data, &r); err != nil {
-			return nil, err
+			return Read{}, err
 		}
 		if r.Claim == nil || r.Claim.Until != ms(until) {
-			g.t.Fatalf("step claim-clock-%d: %s claim %+v, model deadline %v", g.calls, n, r.Claim, until)
+			g.t.Fatalf("step claim-clock-%d: %s claim %+v, model deadline %v", g.calls, p.Owner, r.Claim, until)
 		}
 		if g.calls == 3 {
 			final := record(record(varOf(g.states[6].Vars, "env"))["clock"])
@@ -79,9 +79,8 @@ func (g *claimClockReplay) MergeStates(_ context.Context, owner, repo string, nu
 				g.t.Fatalf("step competing-final-chunk: production claim taken=%t err=%v, model refuses it", taken, err)
 			}
 		}
-		out[n] = Answer{PullRequest: p, State: "OPEN", Head: "h", Base: "main", Mergeable: Mergeable}
 	}
 	after := record(record(varOf(g.states[2*g.calls].Vars, "env"))["clock"])
 	g.now = g.epoch.Add(time.Duration(toInt(after["now"])) * 10 * time.Second)
-	return out, nil
+	return readEach(pulls, Answer{State: "OPEN", Head: "h", Base: "main", Mergeable: Mergeable}), nil
 }

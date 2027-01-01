@@ -27,9 +27,14 @@ const CREDENTIAL_VARIABLES = [
   "AGENT_SECRETS_MACHINE_IDENTITY",
 ];
 
-function expectRefusalNaming(stdout: string, command: string, variables: readonly string[]) {
-  expect(cliRefusals(stdout), stdout).toEqual([{ line: stdout.trimEnd(), command }]);
-  for (const variable of variables) expect(stdout).toContain(variable);
+function expectRefusalNaming(
+  { stdout, stderr }: { readonly stdout: string; readonly stderr: string },
+  command: string,
+  variables: readonly string[]
+) {
+  expect(stdout).toBe("");
+  expect(cliRefusals(stderr), stderr).toEqual([{ line: stderr.trimEnd(), command }]);
+  for (const variable of variables) expect(stderr).toContain(variable);
 }
 
 function stringMember(body: string, name: string): string {
@@ -75,7 +80,7 @@ const NOTES = documentOf("doc-notes", "notes.md", "notes-md");
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const PICTURED = "11111111-1111-4111-8111-111111111111";
 
-const UPLOAD = "POST /api/v1/issues/{key}/artifacts";
+const UPLOAD = "POST /api/v2/issues/{key}/artifacts";
 
 const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
   "GET /api/v1/whoami": () => Response.json(WHOAMI_NO_CUT),
@@ -88,12 +93,12 @@ const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
       })
     ),
   "GET /api/v1/issues/DSP-1/artifacts": () => Response.json([SPEC, NOTES]),
-  "POST /api/v1/markdown/round-trip": (body) =>
+  "POST /api/v2/markdown-round-trips": (body) =>
     Response.json({ markdown: stringMember(body, "markdown") }),
-  "POST /api/v1/issues/DSP-1/artifacts": (body) => {
+  "POST /api/v2/issues/DSP-1/artifacts": (body) => {
     const name = stringMember(body, "name");
-    const artifact = documentOf("doc-fresh", name, name.replaceAll(".", "-"));
-    return Response.json(routeAnswer(UPLOAD, { artifact, version: artifact.versions[0] }, 201), {
+    const { versions, ...artifact } = documentOf("doc-fresh", name, name.replaceAll(".", "-"));
+    return Response.json(routeAnswer(UPLOAD, { artifact, version: versions[0] }, 201), {
       status: 201,
     });
   },
@@ -287,7 +292,7 @@ describe("with no host, on a device sign-in", () => {
   });
 
   test.each([
-    { name: "artifact", argv: UPLOAD_ARGV, write: "/api/v1/issues/DSP-1/artifacts" },
+    { name: "artifact", argv: UPLOAD_ARGV, write: "/api/v2/issues/DSP-1/artifacts" },
     { name: "doc-edit", argv: EDIT_ARGV, write: "/api/v1/artifacts/doc-spec/edits" },
   ])("dispatch $name writes as the timer's session, naming no host", async ({ argv, write }) => {
     const actorOf = (ran: Ran): { id: string; origin: Record<string, unknown> } => {
@@ -298,7 +303,7 @@ describe("with no host, on a device sign-in", () => {
     const hosted = actorOf(await run(argv, { DISPATCH_HOST: "omp" }));
     const hostless = actorOf(await run(argv));
     expect(hosted.id).toBe(SESSION);
-    expect(hosted.origin.host).toBe("omp");
+    expect(hosted.origin["host"]).toBe("omp");
     expect(hostless.id).toBe(SESSION);
     expect(hostless.origin).not.toHaveProperty("host");
   });
@@ -315,7 +320,7 @@ describe("with no host, on a device sign-in", () => {
       "GET /api/v1/issues/DSP-1/artifacts"
     );
     expect(hostless.sent.filter(({ method }) => method === "POST").map(({ path }) => path)).toEqual(
-      ["/api/v1/markdown/round-trip"]
+      ["/api/v2/markdown-round-trips"]
     );
     expectTradedLogin(hostless);
   });
@@ -341,7 +346,7 @@ describe("with no host, on a device sign-in", () => {
       content: "# Fresh\n",
     });
     expect(hostless.sent.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      "POST /api/v1/markdown/round-trip",
+      "POST /api/v2/markdown-round-trips",
     ]);
     expectTradedLogin(hostless);
     expect(hostless.stateKept).toBe(false);
@@ -350,7 +355,7 @@ describe("with no host, on a device sign-in", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch artifact prints Dispatch's refusal of the text, as under a host, and keeps no ledger line", async () => {
     const refusing = {
-      "POST /api/v1/markdown/round-trip": () =>
+      "POST /api/v2/markdown-round-trips": () =>
         Response.json(
           { code: "INVALID_MARKDOWN", error: "the stand-in refuses the text" },
           { status: 422, headers: { [TEXT_REFUSAL_HEADER]: "text" } }
@@ -396,7 +401,7 @@ describe("with no host, on a device sign-in", () => {
         for (const session of [undefined, "   "]) {
           const ran = await run(call, { DISPATCH_SESSION_ID: session });
           expect(ran.code, ran.stdout).toBe(2);
-          expectRefusalNaming(ran.stdout, name, ["DISPATCH_SESSION_ID"]);
+          expectRefusalNaming(ran, name, ["DISPATCH_SESSION_ID"]);
           expect(ran.sent).toEqual([]);
           expect(ran.trades).toEqual([]);
         }
@@ -488,7 +493,8 @@ describe("with no host, on a device sign-in", () => {
   test("a command that runs only under a host still refuses with no host, and sends nothing", async () => {
     const ran = await run(["comment", "--issue", "DSP-1", "--body", "hi"]);
     expect(ran.code).toBe(2);
-    expect(ran.stdout).toStartWith("dispatch: DISPATCH_HOST is not set.");
+    expect(ran.stdout).toBe("");
+    expect(ran.stderr).toStartWith("dispatch: DISPATCH_HOST is not set.");
     expect(ran.sent).toEqual([]);
     expect(ran.trades).toEqual([]);
   });
@@ -506,8 +512,8 @@ describe("control: with no host and no credential", () => {
     ]) {
       const ran = await run(argv, unset);
       expect(ran.code, ran.stdout).toBe(2);
-      expectRefusalNaming(ran.stdout, name, CREDENTIAL_VARIABLES);
-      expect(ran.stdout).not.toContain("DISPATCH_HOST");
+      expectRefusalNaming(ran, name, CREDENTIAL_VARIABLES);
+      expect(ran.stderr).not.toContain("DISPATCH_HOST");
       expect(ran.sent).toEqual([]);
       expect(ran.trades).toEqual([]);
     }

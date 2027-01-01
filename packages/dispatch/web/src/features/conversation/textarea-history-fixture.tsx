@@ -1,10 +1,10 @@
+import { Button, GrowingTextarea } from "@legion/design/ui";
 // biome-ignore lint/style/noRestrictedImports: an input method's composition and the browser's own edits have no user-event form, so these fixtures dispatch the events the browser sends for them.
 import { fireEvent, screen } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
-
-import { appendToDraft, appendUploadText, markHostEdit } from "./textarea-edit";
-import { resetTextareaHistory, useTextareaHistory } from "./textarea-history";
+import { resetTextareaHistory, useTextareaHistory } from "../../hooks/textarea-history";
+import { appendToDraft, appendUploadText, markHostEdit } from "../../lib/textarea-edit";
 import { textareaListNewline } from "./textarea-list-keys";
 import { textareaListKey } from "./textarea-list-tab";
 
@@ -37,8 +37,8 @@ function Box({
     write: onText,
   });
   return (
-    <textarea
-      aria-label={label}
+    <GrowingTextarea
+      label={label}
       onChange={(event) =>
         onText(normalize === undefined ? event.target.value : normalize(event.target.value))
       }
@@ -65,22 +65,17 @@ export function Page({ initial = "" }: { initial?: string }): ReactNode {
   return (
     <>
       <Box field={field} label="Draft" onText={setText} text={text} />
-      <button onClick={() => attach(REFERENCE)} type="button">
-        Attach
-      </button>
-      <button
+      <Button onClick={() => attach(REFERENCE)}>Attach</Button>
+      <Button
         onClick={() => {
           attach(REFERENCE);
           attach(SECOND);
         }}
-        type="button"
       >
         Attach two
-      </button>
-      <button onClick={() => setText("")} type="button">
-        Send
-      </button>
-      <button type="button">Elsewhere</button>
+      </Button>
+      <Button onClick={() => setText("")}>Send</Button>
+      <Button>Elsewhere</Button>
     </>
   );
 }
@@ -93,16 +88,15 @@ export function SharedDraft(): ReactNode {
     <>
       <Box draft="answer:ask-1" field={card} label="Card" onText={setText} text={text} />
       <Box draft="answer:ask-1" field={margin} label="Margin" onText={setText} text={text} />
-      <button
+      <Button
         onClick={() => {
           markHostEdit(margin.current, (current) => appendToDraft(current, REFERENCE));
           markHostEdit(card.current, (current) => appendToDraft(current, SECOND));
           setText((current) => appendToDraft(appendToDraft(current, REFERENCE), SECOND));
         }}
-        type="button"
       >
         Land
-      </button>
+      </Button>
     </>
   );
 }
@@ -125,27 +119,23 @@ export function ClearedDraft({ shared }: { shared: boolean }): ReactNode {
       {shared ? (
         <Box draft={draft} field={margin} label="Margin" onText={setText} text={text} />
       ) : null}
-      <button onClick={clear} type="button">
-        Clear
-      </button>
-      <button
+      <Button onClick={clear}>Clear</Button>
+      <Button
         onClick={() => {
           clear();
           setCardShown(false);
         }}
-        type="button"
       >
         Clear and close
-      </button>
-      <button
+      </Button>
+      <Button
         onClick={() => {
           markHostEdit(margin.current, (current) => appendToDraft(current, REFERENCE));
           setText((current) => appendToDraft(current, REFERENCE));
         }}
-        type="button"
       >
         Land
-      </button>
+      </Button>
     </>
   );
 }

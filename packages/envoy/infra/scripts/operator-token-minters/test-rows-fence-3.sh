@@ -26,7 +26,7 @@ binding_spec_row() {
   want_text "in the renders, the ValidatingAdmissionPolicyBinding $1 differs from the reviewed fence in matchResources" \
     "the binding $1 widened in the contract alone"
 }
-if row fs; then
+if matrix fs; then
   each binding_spec_row broker-pod-connect broker-pod-update broker-pod-create broker-workload-create broker-workload-update
   passed "(fs) each binding spec broker-fence.json holds decides: one widened to dispatch-canary in the contract and on the cluster is credited, and in the contract alone credits nothing"
 fi

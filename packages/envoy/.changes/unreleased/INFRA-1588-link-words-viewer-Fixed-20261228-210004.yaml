@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When a command-bar run answers, Dispatch now reads the items its links name only as the run's owner may see them: an issue, a document, a comment, an ask or a message of a project the owner may not see answers as a missing one, and a status comment that Dispatch wrote is read with the issues the owner may not see hidden. Before, Dispatch compared the words of each link with the whole item, so whether it kept a link's words beside the link told the owner whether those words were in an item they may not see.
+time: 2026-12-28T21:00:04Z
+custom:
+  Issue: INFRA-1588

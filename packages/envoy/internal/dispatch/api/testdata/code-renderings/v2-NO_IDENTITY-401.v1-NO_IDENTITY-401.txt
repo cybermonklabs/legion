@@ -1,0 +1,3 @@
+v1 v2 NO_IDENTITY 401, v1 NO_IDENTITY 401	401	application/json	{}	{"code":"NO_IDENTITY","error":"m"}
+v2 problem v2 NO_IDENTITY 401, v1 NO_IDENTITY 401	401	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_identity","title":"Unauthorized","status":401,"detail":"m","code":"NO_IDENTITY","error":"m"}
+v2 v2 NO_IDENTITY 401, v1 NO_IDENTITY 401	401	application/json	{}	{"code":"NO_IDENTITY","error":"m"}

@@ -81,7 +81,7 @@ func firstVersionAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids 
 	rows, err := tx.Query(ctx, `
 		select first.block_id, v.authors
 		from (
-			select t.block_id, min(t.version) as version from document_block_texts t
+			select t.block_id, min(t.version) as version from document_block_history t
 			where t.artifact_id = $1::uuid and t.block_id = any($2::text[])
 			group by t.block_id
 		) first

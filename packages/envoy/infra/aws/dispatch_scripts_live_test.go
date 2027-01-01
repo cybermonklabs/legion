@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const PostgresClientImage = "postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
@@ -274,7 +276,10 @@ func (r *rig) sql(t *testing.T, db, statements string) string {
 }
 
 // credentials is the rendered login, with the database host replaced by the rig's server.
-type credentials struct{ username, password, url string }
+type credentials struct {
+	username, password, url string
+	secret                  map[string]string
+}
 
 func (r *rig) renderedCredentials(t *testing.T, children map[string]pulumitest.Registration) credentials {
 	t.Helper()
@@ -283,15 +288,27 @@ func (r *rig) renderedCredentials(t *testing.T, children map[string]pulumitest.R
 		secret = secret.SecretValue().Element
 	}
 	require.True(t, secret.IsString(), "the database credentials hold a JSON string")
-	var c struct {
-		Username, Password string
-		URL                string `json:"database_url"`
-	}
+	var c map[string]string
 	require.NoError(t, json.Unmarshal([]byte(secret.StringValue()), &c))
 	host := regexp.MustCompile(`@[^:/]+:5432/`)
-	require.Regexp(t, host, c.URL)
-	url := host.ReplaceAllString(c.URL, "@pg:"+r.port+"/")
-	return credentials{username: c.Username, password: c.Password, url: url}
+	require.Regexp(t, host, c["database_url"])
+	for key, value := range c {
+		c[key] = host.ReplaceAllString(value, "@pg:"+r.port+"/")
+	}
+	return credentials{username: c["username"], password: c["password"], url: c["database_url"], secret: c}
+}
+
+func (c credentials) envOf(t *testing.T, container renderedContainer) map[string]string {
+	t.Helper()
+	env := map[string]string{}
+	for _, secret := range container.Secrets {
+		arnKeyStageVersion := strings.Split(secret.ValueFrom, ":")
+		require.Greater(t, len(arnKeyStageVersion), 3, secret.ValueFrom)
+		key := arnKeyStageVersion[len(arnKeyStageVersion)-3]
+		require.Contains(t, c.secret, key, "%s reads %s", container.Name, secret.Name)
+		env[secret.Name] = c.secret[key]
+	}
+	return env
 }
 
 // bootstrapEnv is the bootstrap container's secrets for login, database db and user user, its
@@ -309,6 +326,27 @@ func (r *rig) connects(t *testing.T, role, password, db string) (bool, string) {
 	code, out := r.run(t, []string{"psql", "-h", "pg", "-U", role, "-d", db, "-tAc", "SELECT current_user"},
 		map[string]string{"PGPASSWORD": password, "PGSSLMODE": "disable"})
 	return code == 0 && strings.TrimSpace(out) == role, out
+}
+
+func (r *rig) watchedPassword(t *testing.T, clients ...string) (unique, password string) {
+	t.Helper()
+	unique = rand.Text()
+	pattern := "[" + unique[:1] + "]" + unique[1:]
+	for _, client := range clients {
+		r.stub(t, client, `grep -las '`+pattern+`' /proc/[0-9]*/cmdline | while read -r arguments; do
+  tr '\0\n' '  ' < "$arguments"
+  echo
+done | sed 's/`+pattern+`[^@]*/<password>/g' | sort -u >> /work/arguments
+`+verifiedThroughTestCA(client))
+	}
+	return unique, unique + "'\"\\@/%&= \n"
+}
+
+func (r *rig) requirePasswordInNoArguments(t *testing.T) {
+	t.Helper()
+	arguments, err := os.ReadFile(filepath.Join(r.root, "work/arguments"))
+	require.NoError(t, err)
+	require.Empty(t, string(arguments), "the arguments that held the password while a client ran")
 }
 
 // The database bootstrap, run against PostgreSQL by a master that is no
@@ -332,6 +370,8 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		require.Zero(t, code, out)
 		require.Equal(t, login.username, owner("dispatch"))
 		require.Equal(t, "vector", r.sql(t, "dispatch", "SELECT extname FROM pg_extension WHERE extname = 'vector'"))
+		require.Equal(t, "f", r.sql(t, "postgres", "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'dispatch_reader'"),
+			"the bootstrap makes the read role, which cannot log in")
 		require.Equal(t, "public", r.sql(t, "dispatch", "SELECT extnamespace::regnamespace FROM pg_extension WHERE extname = 'vector'"))
 		require.NotContains(t, out, "pg_textsearch", "the server offers it and does not load it")
 		acl := r.sql(t, "postgres", "SELECT datacl::text FROM pg_database WHERE datname = 'dispatch'")
@@ -351,6 +391,44 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		require.False(t, ok)
 		require.Contains(t, out, `permission denied for database "dispatch"`)
 	})
+
+	t.Run("the request roles", func(t *testing.T) {
+		for role, inherits := range map[string]string{"dispatch_app": "f", "dispatch_open": "f", "dispatch_row_limited": "t"} {
+			require.Equal(t, role+"|f|f|f|f|f|"+inherits, r.sql(t, "postgres", `SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolreplication, rolbypassrls, rolinherit FROM pg_roles WHERE rolname = '`+role+`'`))
+		}
+		for _, role := range []string{"dispatch_app", "dispatch_open"} {
+			require.Equal(t, "t|f", r.sql(t, "postgres", `SELECT pg_has_role('`+login.username+`', '`+role+`', 'SET'), pg_has_role('`+login.username+`', '`+role+`', 'USAGE')`), role)
+		}
+		require.Equal(t, "f", r.sql(t, "postgres", `SELECT pg_has_role('dispatch_open', 'dispatch_app', 'MEMBER')`))
+		require.Equal(t, "f", r.sql(t, "postgres", `SELECT rolcreaterole FROM pg_roles WHERE rolname = '`+login.username+`'`))
+		code, out := r.run(t, []string{"psql", login.url, "-v", "ON_ERROR_STOP=1", "-c", "CREATE ROLE service_must_not_create_roles"}, nil)
+		require.NotZero(t, code)
+		require.Contains(t, out, "permission denied to create role")
+	})
+
+	for _, role := range []string{"dispatch_app", "dispatch_open"} {
+		for attribute, held := range map[string]string{"CREATEROLE": "rolcreaterole", "LOGIN": "rolcanlogin"} {
+			t.Run("an existing "+role+" with "+attribute, func(t *testing.T) {
+				r.sql(t, "postgres", `ALTER ROLE `+role+` `+attribute)
+				defer r.sql(t, "postgres", `ALTER ROLE `+role+` NO`+attribute)
+				code, out := r.script(t, bootstrap, bootstrapEnv(login, "unsafe_db", "unsafe_service"))
+				require.NotZero(t, code)
+				require.Contains(t, out, "The role "+role+" holds LOGIN, SUPERUSER, CREATEROLE, REPLICATION or BYPASSRLS")
+				require.Equal(t, "t", r.sql(t, "postgres", `SELECT `+held+` FROM pg_roles WHERE rolname = '`+role+`'`))
+				require.Equal(t, "0", r.sql(t, "postgres", `SELECT count(*) FROM pg_roles WHERE rolname = 'unsafe_service'`))
+			})
+		}
+
+		t.Run("an unsafe membership of "+role, func(t *testing.T) {
+			r.sql(t, "postgres", `CREATE ROLE unsafe_parent CREATEROLE; GRANT unsafe_parent TO `+role+` WITH INHERIT FALSE, SET TRUE`)
+			defer r.sql(t, "postgres", `REVOKE unsafe_parent FROM `+role+`; DROP ROLE unsafe_parent`)
+			code, out := r.script(t, bootstrap, bootstrapEnv(login, "unsafe_db", "unsafe_service"))
+			require.NotZero(t, code)
+			require.Contains(t, out, "The role "+role+" holds LOGIN, SUPERUSER, CREATEROLE, REPLICATION or BYPASSRLS")
+			require.Equal(t, "t", r.sql(t, "postgres", `SELECT pg_has_role('`+role+`', 'unsafe_parent', 'MEMBER')`))
+			require.Equal(t, "0", r.sql(t, "postgres", `SELECT count(*) FROM pg_roles WHERE rolname = 'unsafe_service'`))
+		})
+	}
 
 	t.Run("the state a failed first run left", func(t *testing.T) {
 		r.sql(t, "postgres", "SET ROLE "+masterRole+"; CREATE ROLE half_done LOGIN PASSWORD 'old'")
@@ -379,6 +457,57 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		require.NotZero(t, code)
 		require.Contains(t, out, `role "`+connectRoles[1]+`" does not exist`)
 	})
+}
+
+// The database bootstrap, run as rendered on an empty server and again as every update runs it,
+// with a password that would end an SQL string: while psql runs, no process's arguments hold the
+// password, Dispatch's login works after each run, and the second run changes no role, membership,
+// owner or grant. Without the password, the task fails before a client starts.
+func TestTheDatabaseBootstrapGetsNoPasswordArgumentAsRendered(t *testing.T) {
+	t.Parallel()
+	children := renderedDispatch(t)
+	bootstrap := renderedContainerOf(t, children, "dispatch-bootstrap-task", "dispatch-database-bootstrap")
+	r := newRig(t, "PGBIN")
+	login := r.renderedCredentials(t, children)
+	unique, password := r.watchedPassword(t, "psql")
+	login.password = password
+	access := func(t *testing.T) string {
+		t.Helper()
+		return r.sql(t, "postgres", `
+SELECT concat_ws(' | ',
+  (SELECT string_agg(r::text, ',' ORDER BY oid) FROM pg_roles r),
+  (SELECT string_agg(m::text, ',' ORDER BY oid) FROM pg_auth_members m),
+  (SELECT string_agg(concat_ws(' ', datname, datdba::regrole, datacl), ',' ORDER BY datname) FROM pg_database))`)
+	}
+	prepare := func(t *testing.T) {
+		t.Helper()
+		code, out := r.script(t, bootstrap, bootstrapEnv(login, "dispatch", login.username))
+		require.False(t, strings.Contains(out, unique), "the task's output holds the password")
+		require.Zero(t, code, out)
+		ok, out := r.connects(t, login.username, password, "dispatch")
+		require.True(t, ok, out)
+	}
+	empty := access(t)
+
+	t.Run("without the password", func(t *testing.T) {
+		env := bootstrapEnv(login, "dispatch", login.username)
+		delete(env, "DISPATCH_DB_PASSWORD")
+		code, out := r.script(t, bootstrap, env)
+		require.NotZero(t, code, out)
+		require.Contains(t, out, "DISPATCH_DB_PASSWORD")
+		require.NoFileExists(t, filepath.Join(r.root, "work/arguments"), "no client starts")
+		require.Equal(t, empty, access(t))
+	})
+	t.Run("an empty server", func(t *testing.T) {
+		prepare(t)
+		require.NotEqual(t, empty, access(t))
+	})
+	t.Run("a second run", func(t *testing.T) {
+		prepared := access(t)
+		prepare(t)
+		require.Equal(t, prepared, access(t))
+	})
+	r.requirePasswordInNoArguments(t)
 }
 
 func TestTheBootstrapAfterAnEngineUpgrade(t *testing.T) {
@@ -598,7 +727,7 @@ func (d *dataRig) awsCalls(t *testing.T) []string {
 // backupDump runs the backup's dump container as rendered and leaves its dump in /work as name.
 func (d *dataRig) backupDump(t *testing.T, name string) (int, string) {
 	t.Helper()
-	code, out := d.script(t, d.dump, map[string]string{"DATABASE_URL": d.login.url})
+	code, out := d.script(t, d.dump, d.login.envOf(t, d.dump))
 	if code == 0 {
 		d.run(t, []string{"cp", "/dump/dispatch.dump", "/work/s3/" + name}, nil)
 	}
@@ -608,7 +737,9 @@ func (d *dataRig) backupDump(t *testing.T, name string) (int, string) {
 // restoreFrom runs the restore container as rendered, its RESTORE_S3_URI naming name.
 func (d *dataRig) restoreFrom(t *testing.T, name string) (int, string) {
 	t.Helper()
-	return d.script(t, d.restore, map[string]string{"DATABASE_URL": d.login.url, "RESTORE_S3_URI": "s3://" + name})
+	env := d.login.envOf(t, d.restore)
+	env["RESTORE_S3_URI"] = "s3://" + name
+	return d.script(t, d.restore, env)
 }
 
 // The backup, run as rendered: the dump container dumps Dispatch's database and refuses a database
@@ -740,7 +871,64 @@ func TestTheRestoreAsRendered(t *testing.T) {
 		require.Equal(t, dumped, d.state(t))
 		require.Contains(t, dumped, "before the dump [1,2,3]")
 		require.Contains(t, dumped, "| "+masterRole+" |", "the master keeps pgvector")
+		d.asService(t, `SET ROLE dispatch_app; SELECT 1`)
+		d.asService(t, `SET ROLE dispatch_open; SELECT 1`)
 	})
+}
+
+// The backup and the restore, run as rendered with a password that would end a URL's userinfo:
+// while each client runs, no process's arguments hold the password, which every process of its
+// container could read there, and the server logs each client as Dispatch's own login, over TLS.
+func TestTheDatabaseClientsGetNoPasswordArgumentAsRendered(t *testing.T) {
+	t.Parallel()
+	d := newDataRig(t, "log_connections=on")
+	d.asService(t, beforeTheHop)
+	unique, password := d.watchedPassword(t, "psql", "pg_dump")
+	setPassword := d.command(t.Context(), []string{"psql", "-U", "postgres", "-d", "postgres", "--set=ON_ERROR_STOP=1"}, nil)
+	setPassword.Stdin = strings.NewReader("ALTER ROLE " + d.login.username + " PASSWORD '" + strings.ReplaceAll(password, "'", "''") + "';")
+	if _, err := setPassword.CombinedOutput(); err != nil {
+		t.Fatal("setting the fixture password failed")
+	}
+	connection := regexp.MustCompile(`connection authorized: [^(\n]*[^( \n]`)
+	run := func(t *testing.T, task func(*testing.T, string) (int, string), password string) (int, string, []string) {
+		t.Helper()
+		withPassword, err := url.Parse(d.login.url)
+		require.NoError(t, err)
+		withPassword.User = url.UserPassword(d.login.username, password)
+		d.login.secret["password"], d.login.secret["database_url"] = password, withPassword.String()
+		serverLog := filepath.Join(d.root, "postgres.log")
+		before, err := os.ReadFile(serverLog)
+		require.NoError(t, err)
+		code, output := task(t, "credentials.dump")
+		require.False(t, strings.Contains(output, unique), "the task's output holds its password")
+		after, err := os.ReadFile(serverLog)
+		require.NoError(t, err)
+		return code, output, connection.FindAllString(string(after[len(before):]), -1)
+	}
+	loggedIn := func(client string) string {
+		return "connection authorized: user=" + d.login.username + " database=dispatch application_name=" + client + " SSL enabled"
+	}
+
+	dumped := d.state(t)
+	code, output, connections := run(t, d.backupDump, password)
+	require.Zero(t, code, output)
+	require.Equal(t, []string{loggedIn("pg_dump")}, connections)
+	d.sql(t, "dispatch", "DELETE FROM issues")
+	emptied := d.state(t)
+	require.NotEqual(t, dumped, emptied)
+
+	code, output, connections = run(t, d.restoreFrom, unique+"-wrong")
+	require.NotZero(t, code)
+	require.Equal(t, 1, strings.Count(output, "password authentication failed"), "a refused login ends the restore at its first client: %s", output)
+	require.Empty(t, connections)
+	require.Equal(t, emptied, d.state(t))
+
+	code, output, connections = run(t, d.restoreFrom, password)
+	require.Zero(t, code, output)
+	require.Equal(t, []string{loggedIn("psql"), loggedIn("psql")}, connections, "the session check and the restore")
+	require.Equal(t, dumped, d.state(t))
+
+	d.requirePasswordInNoArguments(t)
 }
 
 func TestTheRestoreOfADatabaseThatHoldsPgTextsearch(t *testing.T) {
@@ -1004,27 +1192,22 @@ echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, strings.Join(entry, "
 // shellQuote is s as one single-quoted sh word.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// Dispatch's start command, run as rendered: it writes DISPATCH_LEGION_ENVOY_CONFIG to the
-// envoy.json Dispatch reads, followed by one newline, and runs nothing between that write and the
-// exec of the server, so a failed write stops the start rather than starting a server without it.
 func TestTheStartCommandAsRendered(t *testing.T) {
 	t.Parallel()
-	children := renderedDispatch(t)
-	start := renderedContainerOf(t, children, "dispatch-task", "dispatch")
-	config := start.env()["DISPATCH_LEGION_ENVOY_CONFIG"]
-	require.NotEmpty(t, config)
+	start := renderedContainerOf(t, renderedDispatch(t), "dispatch-task", "dispatch")
 	r := newScriptRig(t)
-	// The server stands in for envoy-dispatch: it prints the file it was started after.
-	r.run(t, []string{"/bin/sh", "-ec", "printf '#!/bin/sh\\necho started; cat /home/envoy/.config/legion/envoy.json\\n' > /usr/local/bin/envoy-dispatch && chmod +x /usr/local/bin/envoy-dispatch && rm -rf /home/envoy"}, nil)
-	code, out := r.script(t, start, nil)
+	executable := r.paths.Replace("/usr/local/bin/envoy-dispatch")
+	require.NoError(t, testexec.WriteFile(executable, []byte(`#!/bin/sh
+test "$#" -eq 0 || exit 2
+printf 'started\n%s\n%s\n' "$DISPATCH_SERVER_URL" "$NATS_URLS"
+`), 0o755))
+	entry := append(r.scriptEntry(start), start.Command...)
+	require.NotEmpty(t, entry)
+	entry[0] = r.paths.Replace(entry[0])
+	env := start.env()
+	require.NoError(t, os.MkdirAll(r.paths.Replace("/home/envoy/.config/legion/envoy.json"), 0o755))
+	code, out := r.run(t, entry, env)
 	require.Zero(t, code, out)
-	require.Equal(t, "started\n"+config+"\n", out)
-	_, written := r.run(t, []string{"cat", "/home/envoy/.config/legion/envoy.json"}, nil)
-	require.Equal(t, config+"\n", written)
-
-	// A write that fails stops the start: the server is never run.
-	r.run(t, []string{"/bin/sh", "-ec", "rm -rf /home/envoy && mkdir -p /home/envoy/.config/legion/envoy.json"}, nil)
-	code, out = r.script(t, start, nil)
-	require.NotZero(t, code)
-	require.NotContains(t, out, "started")
+	inputs := readOracleValues(t, "oracle/dispatch.values.json")
+	require.Equal(t, "started\nhttps://"+inputs.str(t, "config.hostname")+"\n"+inputs.str(t, "refs.get.envoy_nats_internal_url")+"\n", out)
 }

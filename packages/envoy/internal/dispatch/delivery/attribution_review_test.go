@@ -60,6 +60,7 @@ func TestAttributingStoredPullRequestsTakesEverySourceInOrder(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed #%d: %v", row.number, err)
 		}
+		seedHeadRowIDs(t, ctx, pool, "acme/widgets", row.number, "")
 	}
 
 	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100); err != nil {
@@ -90,6 +91,7 @@ func TestAttributingABatchPicksEachRowsOwnRepositorysIssue(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed the stored pull request %s#%d: %v", repo, number, err)
 		}
+		seedHeadRowIDs(t, ctx, pool, repo, number, "")
 	}
 
 	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100); err != nil {
@@ -118,6 +120,7 @@ func TestAStoredPullRequestTitledAfterTwoOfItsOwnIssuesTakesTheFirst(t *testing.
 	}); err != nil {
 		t.Fatalf("seed the stored pull request: %v", err)
 	}
+	seedHeadRowIDs(t, ctx, pool, "acme/widgets", 221, "")
 
 	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100); err != nil {
 		t.Fatalf("attribute: %v", err)

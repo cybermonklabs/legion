@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "cirecord",
+    srcs = [
+        "cirecord.go",
+        "testhooks.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cirecord",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/logging",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

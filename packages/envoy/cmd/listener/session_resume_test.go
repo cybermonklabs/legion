@@ -11,11 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func consumerResumeRegistration(sessionID, epoch, streamID string, seq uint64) string {
+func consumerResumeRegistration(sessionID, epoch, streamID string, seq uint64, topics ...string) string {
 	body, err := json.Marshal(map[string]any{
 		"session_id":      sessionID,
 		"self_subscribed": true,
-		"topics":          []string{},
+		"topics":          append([]string{}, topics...),
 		"delivery": map[string]any{
 			"consumer": true,
 			"epoch":    epoch,

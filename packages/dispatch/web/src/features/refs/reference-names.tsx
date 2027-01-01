@@ -1,3 +1,4 @@
+import type { Actor, DisplayTree } from "@legion/contracts";
 import {
   createContext,
   type ReactNode,
@@ -10,9 +11,8 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Actor, DisplayTree } from "../../api/types";
 import { type AgentText, actorLabelText } from "./AgentName";
-import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
+import { plainHeadlineText, type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
 import { type CitedPost, citedPostName, citesPost } from "./post-citation";
 import type { PostDeletion } from "./post-marks";
 import { type DispatchReferenceRoute, parseNodeReference } from "./routes";
@@ -300,7 +300,8 @@ function useReadingName(
   );
   if (reading === undefined) return undefined;
   if ("words" in reading) return reading.words;
-  return headline === undefined ? undefined : headline.text || (reading.fallback ?? "");
+  if (headline === undefined) return undefined;
+  return plainHeadlineText(headline) || (reading.fallback ?? "");
 }
 
 export function namesBlockByLine(

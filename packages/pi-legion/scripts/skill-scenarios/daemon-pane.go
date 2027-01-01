@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -145,9 +144,6 @@ func guidedPrompt(stateDir string, c supervise.Claim, repository ghrepo.Reposito
 func printPrompt(role claim.Role, root bool, repo, defaultBranch, guidanceFile string) error {
 	var guidance []byte
 	if guidanceFile != "" {
-		if !daemonHasKey("plan_guidance") {
-			return errors.New("this checkout's daemon has no key plan_guidance, so no launch of it carries a plan guidance")
-		}
 		var err error
 		if guidance, err = readPlanGuidance(guidanceFile); err != nil {
 			return err
@@ -181,30 +177,6 @@ func deploymentRolesLine() string {
 	return "Legion's built-in step roles and their types: planner (planning), implementer (implementation), tester (testing), reviewer (review), acceptance (review); and a file .legion/roles/<role>.md of the issue's repository defines a role of its own."
 }
 
-const rigProductionCheck = claim.RoleTester
-
-func checksProduction() bool {
-	for _, key := range config.ConfigReference() {
-		if key.Name != "projects" {
-			continue
-		}
-		for _, nested := range key.Nested {
-			if nested.Path == "projects.<KEY>" && nested.Name == "production_check" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func productionCheckLine(check claim.Role) string {
-	word := string(check)
-	if word == "" {
-		word = "off"
-	}
-	return "Production check: " + word + "."
-}
-
 type paneRequest struct {
 	Project       string   `json:"project"`
 	Issue         string   `json:"issue"`
@@ -224,8 +196,8 @@ type paneRequest struct {
 }
 
 type paneResponse struct {
-	Env                  map[string]string `json:"env"`
-	SystemPromptArgument string            `json:"systemPromptArgument,omitempty"`
+	Env              map[string]string `json:"env"`
+	SystemPromptPath string            `json:"systemPromptPath,omitempty"`
 }
 
 func pane() error {
@@ -274,7 +246,7 @@ func pane() error {
 		res.Env[name] = value
 	}
 	if req.SystemPrompt {
-		if res.SystemPromptArgument, err = systemPromptArgument(req, token, repository); err != nil {
+		if res.SystemPromptPath, err = systemPromptPath(req, token, repository); err != nil {
 			return err
 		}
 	}
@@ -382,9 +354,6 @@ func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repos
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		addressing += " " + daemon.DesignGateFragment(gates.Steps())
 	}
-	if c.Role == claim.RoleArchitect && checksProduction() {
-		addressing += " " + productionCheckLine(rigProductionCheck)
-	}
 	return addressing, nil
 }
 
@@ -400,7 +369,7 @@ func joinedPrompt(paths []string, addressing string) (string, error) {
 	return strings.TrimRight(body.String(), "\n") + "\n\n" + addressing, nil
 }
 
-func systemPromptArgument(req paneRequest, token claim.Token, repository ghrepo.Repository) (string, error) {
+func systemPromptPath(req paneRequest, token claim.Token, repository ghrepo.Repository) (string, error) {
 	prompt, err := rolePrompt(req.StateDir, req.Project, supervise.Claim{
 		Token: token, Project: req.Project, Tree: req.Issue, Issue: req.Issue, Role: claim.Role(req.Role), Generation: 1,
 	}, repository, req.DefaultBranch, config.Gates{Design: []record.DesignStep{}})
@@ -414,5 +383,5 @@ func systemPromptArgument(req paneRequest, token claim.Token, repository ghrepo.
 	if err := os.WriteFile(promptFile, []byte(prompt), 0o600); err != nil {
 		return "", err
 	}
-	return "--append-system-prompt " + shellprefix.Word(promptFile), nil
+	return promptFile, nil
 }

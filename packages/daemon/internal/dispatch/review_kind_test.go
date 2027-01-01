@@ -37,9 +37,9 @@ func capturedDocument(t *testing.T, reviews, artifact []byte) (*HTTPClient, stri
 		var body []byte
 		switch {
 		case r.Method != http.MethodGet:
-		case r.URL.Path == "/api/v1/artifacts/"+head.ID+"/reviews":
-			body = reviews
-		case r.URL.Path == "/api/v1/artifacts/"+head.ID:
+		case r.URL.Path == "/api/v2/artifacts/"+head.ID+"/reviews":
+			body = dispatchtest.RawPage(reviews)
+		case r.URL.Path == "/api/v2/artifacts/"+head.ID:
 			body = artifact
 		}
 		if body == nil {
@@ -282,7 +282,7 @@ func TestTheClientReadsKindAndCarriesVersionOfEachReview(t *testing.T) {
 				t.Fatalf("the reviews with the carries_version %s read %v, %v; want an error that names the document %s", tc.carries, recordsOfReviews(read), err, id)
 			}
 			detail := ReadFailureDetail(err)
-			if !strings.Contains(detail, "GET /api/v1/artifacts/"+id+"/reviews") || !strings.Contains(detail, "carries_version") {
+			if !strings.Contains(detail, "GET /api/v2/artifacts/"+id+"/reviews") || !strings.Contains(detail, "carries_version") {
 				t.Errorf("review failure detail = %q, want the request and the invalid carried version", detail)
 			}
 			if strings.Contains(detail, invalidCarry) {

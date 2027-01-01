@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -39,7 +40,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := "/api/v1/projects/" + rigP + "/controller"
+	path := "/api/v2/projects/" + rigP + "/controller"
 	subject, _ := r.daemonSubject()
 	client, brokerTransport := r.daemonClient(subject)
 	cfg := config.Config{
@@ -55,7 +56,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Cleanup(st.Close)
 		tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
 		w, err := openWorkflow(ctx, cfg, st, stateTestRun, project, transport, nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
-			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, nil)
+			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, nil, func() {})
 		if err != nil {
 			t.Fatalf("open the workflow: %v", err)
 		}
@@ -107,15 +108,15 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 			t.Fatalf("%s returned %q, want %q (empty means null)", source, *got, want)
 		}
 	}
-	requireBindings := func(p0, status string) dispatch.ProjectControllerRecord {
+	requireBindings := func(p0, status string) legion.ProjectControllerRecord {
 		t.Helper()
-		var got dispatch.ProjectControllerRecord
+		var got legion.ProjectControllerRecord
 		r.call(http.MethodGet, path, true, nil, http.StatusOK, &got)
 		checkSession("GET controller session", got.Session, p0)
 		checkSession("GET controller status_session", got.StatusSession, status)
 		return got
 	}
-	requireSession := func(want string) dispatch.ProjectControllerRecord {
+	requireSession := func(want string) legion.ProjectControllerRecord {
 		t.Helper()
 		return requireBindings(want, want)
 	}
@@ -132,7 +133,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Helper()
 		write := r.commandWrite(role, r.environment(role, ""), "set P0", "issue-update", "--issue", issue, "--priority", "0")
 		mutations := write.mutations()
-		if len(mutations) != 1 || mutations[0].Method != http.MethodPatch || mutations[0].Route != "/api/v1/issues/"+issue || mutations[0].Scheme != "DPoP" {
+		if len(mutations) != 1 || mutations[0].Method != http.MethodPatch || mutations[0].Route != "/api/v2/issues/"+issue || mutations[0].Scheme != "DPoP" {
 			t.Fatalf("set P0 as %s: %s, requests %+v, want one broker-authenticated PATCH", role.session, write.outcome, mutations)
 		}
 		request := mutations[0]
@@ -150,7 +151,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		var got struct {
 			Priority *int `json:"priority"`
 		}
-		r.call(http.MethodGet, "/api/v1/issues/"+issue, true, nil, http.StatusOK, &got)
+		r.call(http.MethodGet, "/api/v2/issues/"+issue, true, nil, http.StatusOK, &got)
 		if (allowed && (got.Priority == nil || *got.Priority != 0)) || (!allowed && got.Priority != nil) {
 			t.Fatalf("issue %s has priority %v after PATCH (allowed=%t), want P0 on success and no change on refusal", issue, got.Priority, allowed)
 		}
@@ -243,13 +244,13 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		held.now, held.clock, other.now = clock.Now, clock, clock.Now
 		entered := make(chan dispatch.ProjectControllerPublication, 1)
 		release := make(chan struct{})
-		held.putProjectController = func(ctx context.Context, project string, sent dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error) {
+		held.putProjectController = func(ctx context.Context, project string, sent dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error) {
 			entered <- sent
 			select {
 			case <-release:
 				return w.putProjectController(ctx, project, sent)
 			case <-ctx.Done():
-				return dispatch.ProjectControllerRecord{}, ctx.Err()
+				return legion.ProjectControllerRecord{}, ctx.Err()
 			}
 		}
 		holdCtx, cancel := context.WithCancel(ctx)
@@ -292,9 +293,9 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	register(st, generation, first.session, true)
 	delayed := outboxOf(w)
 	var pending dispatch.ProjectControllerPublication
-	delayed.putProjectController = func(_ context.Context, _ string, sent dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error) {
+	delayed.putProjectController = func(_ context.Context, _ string, sent dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error) {
 		pending = sent
-		return dispatch.ProjectControllerRecord{Session: sent.Session, StatusSession: sent.StatusSession, Revision: &sent.Revision}, nil
+		return legion.ProjectControllerRecord{Session: sent.Session, StatusSession: sent.StatusSession, Revision: &sent.Revision}, nil
 	}
 	runOnce(delayed)
 	queued(0)

@@ -27,7 +27,7 @@ An object uploaded with the CI key under one of these prefixes shows its expiry 
 
 ## Running it
 
-It runs from the owner's machine, with the AWS CLI profile `personal` for the stack's state and its KMS key (as `deploy/aws/ci-cache` does), and a GitHub token that can write cybermonklabs/legion's Actions secrets:
+It runs from the owner's machine, with the AWS CLI profile `personal` for the stack's state and its KMS key, and a GitHub token that can write cybermonklabs/legion's Actions secrets:
 
 ```sh
 cd deploy/cloudflare/ci-cache
@@ -46,9 +46,30 @@ Deploys come only from `main`.
 
 ## State and secrets
 
-The stack's state is in the same S3 state bucket as `deploy/aws/ci-cache`, under its own project name, and its config is encrypted with the same KMS key, `alias/pulumi-secrets`.
-The account id, the bucket's name and the CI key are encrypted leaves of the `unpublished` config object in `Pulumi.prod.yaml`; the ciphertext is safe to publish, since only that key decrypts it.
+The stack's state is in the AWS account's S3 state bucket, under its own project name, and its config is encrypted with that account's KMS key `alias/pulumi-secrets`.
+The Cloudflare account id, the R2 bucket's name and the CI key are encrypted leaves of the `unpublished` config object in `Pulumi.prod.yaml`; the ciphertext is safe to publish, since only that key decrypts it.
 `pulumi config get --path unpublished.<leaf>` prints one.
+
+The state bucket and the key are not in the stack, since the stack's state cannot live in a bucket the stack makes.
+The state bucket has versioning on, so every earlier state can be read back.
+They were made once with:
+
+```sh
+P="--profile personal --region us-east-1"
+: "${STATE_BUCKET:?set STATE_BUCKET to the name of the new state bucket}"
+aws s3api create-bucket --bucket "$STATE_BUCKET" $P
+aws s3api put-bucket-tagging --bucket "$STATE_BUCKET" $P --tagging 'TagSet=[{Key=purpose,Value=pulumi-state}]'
+aws s3api put-public-access-block --bucket "$STATE_BUCKET" $P \
+  --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+aws s3api put-bucket-ownership-controls --bucket "$STATE_BUCKET" $P \
+  --ownership-controls 'Rules=[{ObjectOwnership=BucketOwnerEnforced}]'
+aws s3api put-bucket-versioning --bucket "$STATE_BUCKET" $P --versioning-configuration Status=Enabled
+aws s3api put-bucket-encryption --bucket "$STATE_BUCKET" $P \
+  --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"},"BucketKeyEnabled":true}]}'
+key=$(aws kms create-key $P --description 'Pulumi stack secrets' --query KeyMetadata.KeyId --output text)
+aws kms enable-key-rotation --key-id "$key" $P
+aws kms create-alias --alias-name alias/pulumi-secrets --target-key-id "$key" $P
+```
 
 To rotate the CI key, make a new token in the dashboard, store its two S3 values in the config, and apply:
 

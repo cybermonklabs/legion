@@ -1,0 +1,14 @@
+# nats-hub-file-by-the-last-part-of-its-path: a file in a directory of the volume counts as the one that the servers run.
+# package: ./infra/hubfile/
+# must fail: TestAFileInADirectoryIsNotTheHubsFile
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -186,7 +186,7 @@
+ }
+ 
+ func hubsFile(at string) (string, bool) {
+-	file := path.Clean(at)
++	file := path.Base(at)
+ 	return file, file == authConf || file == natsConf
+ }
+ 

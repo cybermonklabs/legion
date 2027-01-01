@@ -28,6 +28,7 @@ type Row struct {
 	Go                     *GoTime
 	Fault, Family          string
 	Shard, Shards          int
+	Cases                  string
 }
 
 type GoTime struct{ Build, Run time.Duration }

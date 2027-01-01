@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -8,8 +7,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -25,31 +24,62 @@ import (
 const notificationStreamName = bus.Stream
 
 type natsHealth struct {
-	client   *bus.Client
-	presence *streamPresence
+	client       *bus.Client
+	outbox       outboxStatus
+	presence     *streamPresence
+	roleDelivery string
+	access       natsAccesses
+}
+
+type outboxStatus interface {
+	Status() bus.ReplyPathStatus
+}
+
+type outboxBody struct {
+	OutboxNATS    *bool   `json:"outbox_nats"`
+	OutboxInbox   *string `json:"outbox_inbox"`
+	OutboxRefused *string `json:"outbox_inbox_refused"`
+	OneAtATime    *bool   `json:"outbox_one_at_a_time"`
+}
+
+func outboxProbe(outbox outboxStatus, oneAtATime bool) (ready bool, body outboxBody) {
+	if outbox == nil {
+		return true, body
+	}
+	status := outbox.Status()
+	up, inbox := status.Up, replyPathStateName(status.State)
+	body.OutboxNATS, body.OutboxInbox, body.OneAtATime = &up, &inbox, &oneAtATime
+	if refused, ok := status.Settled.(bus.RefusedOutcome); ok {
+		body.OutboxRefused = &refused.Reason
+	}
+	return status.Ready(), body
+}
+
+func replyPathStateName(state bus.ReplyPathState) string {
+	switch state {
+	case bus.ReplyPending:
+		return "pending"
+	case bus.ReplyConfirmed:
+		return "confirmed"
+	case bus.ReplyRefused:
+		return "refused"
+	}
+	return "not_subscribed"
 }
 
 func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
-	// kept for one release: decisions-step
-	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
 	mountDispatchHandlers(mux, handler, registry, database, release, d, nats, publisher, fileStore, commit, announcer,
-		// kept for one release: decisions-step
-		decisions,
 		issuers, reads)
 	return refuseContentSniffing(routes.ServiceDescLink(mux))
 }
 
 func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
-	// kept for one release: decisions-step
-	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) {
 	healthzPath.Handle(mux, healthzHandler(database, clock.Real(), d, nats, publisher, fileStore, commit, announcer,
-		// kept for one release: decisions-step
-		decisions,
 		issuers, reads))
-	readyzPath.HandleFunc(mux, readyzHandler(database, release))
+	readyzPath.HandleFunc(mux, readyzHandler(database, release, nats.outbox, nats.access))
 	livezPath.HandleFunc(mux, livez)
 	metricsPath.Handle(mux, registry.Handler())
 	routerPath.Handle(mux, handler)
@@ -122,7 +152,7 @@ func gitHubReadEntryOf(read githubreads.Read, runs, loaded bool, rows map[github
 	if row.Succeeded {
 		return gitHubReadEntry{State: gitHubReadSucceeded, At: &at}
 	}
-	cause := row.Cause
+	cause := githubreads.PublicCause(row.Cause)
 	return gitHubReadEntry{State: gitHubReadFailed, At: &at, Cause: &cause}
 }
 
@@ -154,8 +184,6 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 }
 
 func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
-	// kept for one release: decisions-step
-	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.HandlerFunc {
 	var reportedCommit *string
 	if commit != "" {
@@ -194,6 +222,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			connected := nats.client.Connected()
 			natsOK = &connected
 		}
+		outboxReady, outbox := outboxProbe(nats.outbox, publisher.OneAtATime())
 		var signInOK, serviceTokensOK *bool
 		if issuers.signIn != nil {
 			discovered := issuers.signIn.Discovered()
@@ -204,7 +233,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			serviceTokensOK = &discovered
 		}
 		<-filesProbed
-		ok := databaseOK
+		ok := databaseOK && outboxReady
 		status := http.StatusOK
 		if !ok {
 			status = http.StatusServiceUnavailable
@@ -219,27 +248,28 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(struct {
-			OK              bool               `json:"ok"`
-			DB              bool               `json:"db"`
-			NATS            *bool              `json:"nats"`
-			MissingStreams  []string           `json:"missing_streams"`
-			Files           *bool              `json:"files"`
-			SignIn          *bool              `json:"signin"`
-			ServiceTokens   *bool              `json:"service_tokens"`
-			GitHub          *gitHubReadsMember `json:"github"`
-			Commit          *string            `json:"commit"`
-			FleetCommit     *string            `json:"fleet_commit"`
-			SchemaVersion   *int               `json:"schema_version"`
-			OutboxPublisher bool               `json:"outbox_publisher"`
-			IdempotencyKeys bool               `json:"idempotency_keys"`
-			// kept for one release: decisions-step
-			DecisionsStepOwed *int64 `json:"decisions_step_owed,omitempty"`
+			OK   bool  `json:"ok"`
+			DB   bool  `json:"db"`
+			NATS *bool `json:"nats"`
+			outboxBody
+			MissingStreams     []string             `json:"missing_streams"`
+			RoleDelivery       string               `json:"role_delivery"`
+			RoleServiceReplies *envoybus.ReplyState `json:"role_service_replies"`
+			Files              *bool                `json:"files"`
+			SignIn             *bool                `json:"signin"`
+			ServiceTokens      *bool                `json:"service_tokens"`
+			GitHub             *gitHubReadsMember   `json:"github"`
+			Commit             *string              `json:"commit"`
+			FleetCommit        *string              `json:"fleet_commit"`
+			SchemaVersion      *int                 `json:"schema_version"`
+			OutboxPublisher    bool                 `json:"outbox_publisher"`
+			IdempotencyKeys    bool                 `json:"idempotency_keys"`
 		}{
-			OK: ok, DB: databaseOK, NATS: natsOK, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
+			OK: ok, DB: databaseOK, NATS: natsOK, outboxBody: outbox, MissingStreams: missingStreams,
+			RoleDelivery: nats.roleDelivery, RoleServiceReplies: nats.access.stateOf(roleServiceReplies),
+			Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
-			// kept for one release: decisions-step
-			DecisionsStepOwed: decisions.OwedTotal(),
 		})
 	}
 }

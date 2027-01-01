@@ -17,14 +17,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
+	"github.com/moby/moby/api/types/container"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/testbridge"
 	"github.com/sjawhar/envoy/internal/testimage"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 	"github.com/testcontainers/testcontainers-go/network"
@@ -71,7 +73,17 @@ func failInContainer(t *testing.T, ctx context.Context, c testcontainers.Contain
 
 func TestSmoke(t *testing.T) {
 	t.Parallel()
-	baseURL, readImageFile := startSmoke(t)
+	baseURL, readImageFile, labels := startSmoke(t)
+
+	t.Run("login levels", func(t *testing.T) {
+		offered, err := natscallout.LoginLevelsLabel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := labels[natscallout.LoginLevelsLabelName]; got != offered {
+			t.Errorf("the image's label %s is %q, but its login service offers %q", natscallout.LoginLevelsLabelName, got, offered)
+		}
+	})
 
 	t.Run("notices", func(t *testing.T) {
 		assertImageNotices(t, readImageFile)
@@ -266,24 +278,28 @@ func listSmokeSessions(t *testing.T, baseURL string) []listenerwire.SessionInfo 
 	return sessions
 }
 
-func startSmoke(t *testing.T) (string, func(*testing.T, string) []byte) {
+func startSmoke(t *testing.T) (baseURL string, readImageFile func(*testing.T, string) []byte, labels map[string]string) {
 	t.Helper()
 	if underBazel() {
 		image := openSmokeArchive(t)
 		return startArchiveListener(t, image), func(t *testing.T, path string) []byte {
 			t.Helper()
 			return readArchiveFile(t, image, path)
-		}
+		}, image.Config.Labels
 	}
 
 	image := smokeImage(t)
 	net, natsAddress := startSmokeNATS(t)
 	bustest.ProvisionURL(t, "nats://"+natsAddress+":4222", 1, bus.WithEnvironment(bridgeNATS))
 	baseURL, listener := startSmokeListener(t, net, image)
+	inspected, err := listener.Inspect(t.Context())
+	if err != nil {
+		t.Fatalf("read the image's labels from its container: %v", err)
+	}
 	return baseURL, func(t *testing.T, path string) []byte {
 		t.Helper()
 		return readContainerFile(t, listener, path)
-	}
+	}, inspected.Config.Labels
 }
 
 func readContainerFile(t *testing.T, image testcontainers.Container, path string) []byte {
@@ -419,10 +435,6 @@ func awaitHealthy(ctx context.Context, direct http.RoundTripper, address func(co
 	}
 }
 
-type answers func(*http.Request) (*http.Response, error)
-
-func (a answers) RoundTrip(request *http.Request) (*http.Response, error) { return a(request) }
-
 func TestTheListenersReadinessWaitIsBounded(t *testing.T) {
 	answer := func(code int, status string) (*http.Response, error) {
 		return &http.Response{StatusCode: code, Status: http.StatusText(code), Body: io.NopCloser(strings.NewReader(`{"status":"` + status + `"}`))}, nil
@@ -458,7 +470,7 @@ func TestTheListenersReadinessWaitIsBounded(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {
 				asked, began := 0, time.Now()
-				baseURL, err := awaitHealthy(t.Context(), answers(func(request *http.Request) (*http.Response, error) {
+				baseURL, err := awaitHealthy(t.Context(), roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 					asked++
 					return c.answer(asked, request)
 				}), c.address, func(context.Context) (*container.State, error) {
