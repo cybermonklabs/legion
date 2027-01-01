@@ -2475,6 +2475,10 @@ type RetainedAdmissionWork struct {
 	PromoteMember bool
 }
 
+func queuedRootOwesMembers(issue record.Issue) bool {
+	return issue.MembersOwed && issue.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree)
+}
+
 func (a *Admission) RetainedWork(ctx context.Context, tx pgx.Tx) (RetainedAdmissionWork, error) {
 	issues, _, facts, err := a.reread(ctx, tx)
 	if err != nil {
@@ -2491,7 +2495,7 @@ func (a *Admission) RetainedWork(ctx context.Context, tx pgx.Tx) (RetainedAdmiss
 		root := claim.IsTreeRoot(issue.Key, issue.Tree)
 		queuedRoot := issue.Status == "todo" && root
 		declaredWait := root && issue.Phase == phase.Admitted && issue.DeclaredSeq != 0
-		if queuedRoot && issue.MembersOwed {
+		if queuedRootOwesMembers(issue) {
 			return RetainedAdmissionWork{Settle: true, PromoteMember: true}, nil
 		}
 		settle = settle || declaredWait || issue.AwaitingPerson() || issue.WaitsOnChildren() || issue.MembersOwed ||
@@ -2613,6 +2617,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, nil, err
 	}
 	issues, slots, facts := read.issues, read.slots, read.facts
+	if run != nil && store.InAdmission(ctx) {
+		run.report.DeferredMembers = slices.ContainsFunc(issues, queuedRootOwesMembers)
+	}
 	released, err = a.releaseSlots(ctx, tx, issues, facts, &moves)
 	if err != nil {
 		return 0, nil, err

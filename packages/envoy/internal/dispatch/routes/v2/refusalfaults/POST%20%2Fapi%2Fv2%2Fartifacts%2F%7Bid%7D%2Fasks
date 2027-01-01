@@ -4,4 +4,5 @@ ASK_KIND_INPUT ask kind refused
 ASSIGNEE_NOT_ALLOWED assignee nobody signed in as
 INVALID_ANCHOR anchor invalid
 INVALID_ASK ask input invalid
+INVALID_MARKDOWN document's block pointer breaks a rule
 NOT_DOCUMENT artifact not a document
