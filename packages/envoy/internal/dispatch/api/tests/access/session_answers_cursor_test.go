@@ -222,6 +222,47 @@ func TestWithdrawAnswerIsMarkedAfterTheSessionCursorAndAtACut(t *testing.T) {
 	}
 }
 
+func TestWithdrawAnswerStaysInTheSessionLedgerWhenTheAskIsResolved(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewAsOfRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, "ANS", "Resolve a reopened ask", "The issue's spec.")
+	f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served, Issue: issue.Key}
+	askID := f.Ask(t, apitest.AnswersSession, "Which database backs the queue?")
+	answer := f.Answer(t, askID, []string{"Postgres"}, "Postgres 18.", nil).Answer
+	f.PublishOutboxItself(t)
+	rig.Settle(t)
+	full := f.List(t, apitest.AnswersSession, "")
+	path := "/api/v2/asks/" + askID + "/state"
+	withdraw := apitest.DispatchRequest(t, f.Handler, http.MethodPut, path, map[string]any{
+		"state": "open", "expected_answer_at": answer.At,
+	}, "alice")
+	apitest.RequireTaken(t, "withdraw the answer", withdraw, http.StatusOK)
+	resolve := apitest.DispatchRequest(t, f.Handler, http.MethodPut, path, map[string]any{
+		"state": "resolved", "reason": "The queue no longer needs a database.",
+	}, "alice")
+	apitest.RequireTaken(t, "resolve the reopened ask", resolve, http.StatusOK)
+	f.PublishOutboxItself(t)
+	rig.Settle(t)
+
+	check := func(read string, items []displaymodel.SessionAnswerWithTrees) {
+		t.Helper()
+		if len(items) != 1 || items[0].ID != askID || !items[0].At.Equal(answer.At) || items[0].WithdrawnAt == nil {
+			t.Errorf("%s returned %+v, want the answer at %s marked withdrawn", read, items, answer.At)
+		}
+	}
+	check("the full read", f.List(t, apitest.AnswersSession, "").Items)
+	changes := f.ChangesAfter(t, apitest.AnswersSession, full.Cursor)
+	check("the after read", changes.Changed)
+	if len(changes.Removed) != 0 {
+		t.Errorf("the after read removes %+v, want the answer kept", changes.Removed)
+	}
+	cut := apitest.DatabaseCut(t, f.Database)
+	target := testserver.WithAsOf(t, "/api/v1/agents/"+apitest.AnswersSession+"/answers", cut)
+	response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, target, nil, "alice")
+	apitest.RequireTaken(t, "read the ledger at the cut after resolution", response, http.StatusOK)
+	check("the cut", apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, response).Items)
+}
+
 func TestWithdrawAnswerStillAppearsInTheSessionDeltaAfterTheAskIsRestored(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)

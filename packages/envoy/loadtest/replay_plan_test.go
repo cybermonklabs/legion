@@ -707,8 +707,8 @@ func TestReplayAsksAndClaim(t *testing.T) {
 	}
 }
 
-func TestReplayWithdrawsTheAnswerAtItsReplayedRevision(t *testing.T) {
-	recorded, replayed := rpAt.Add(time.Second), rpAt.Add(time.Minute)
+func TestReplayWithdrawalWithoutAMappingKeepsItsRecordedRevision(t *testing.T) {
+	recorded, other := rpAt.Add(time.Second), rpAt.Add(time.Minute)
 	p := rpPlan(t, rpOptions(), []string{
 		rpEvent(1, "ask.opened", "ACME-1", rpUser, 2*time.Second, map[string]any{
 			"id": "A1", "question": "Ship it?", "state": "open",
@@ -731,12 +731,16 @@ func TestReplayWithdrawsTheAnswerAtItsReplayedRevision(t *testing.T) {
 		seen = append(seen, r.Method+" "+r.URL.Path)
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/api/v2/asks/local-ask":
-			_ = json.NewEncoder(w).Encode(map[string]any{"answer": map[string]any{"at": replayed}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"answer": map[string]any{"user": rpUser.ID, "at": other}})
 		case r.Method == "PUT" && r.URL.Path == "/api/v2/asks/local-ask/state":
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Errorf("read the take-back request: %v", err)
 			}
-			w.WriteHeader(http.StatusOK)
+			if body.At.Equal(other) {
+				w.WriteHeader(http.StatusOK)
+			} else {
+				w.WriteHeader(http.StatusConflict)
+			}
 		default:
 			http.NotFound(w, r)
 		}
@@ -754,22 +758,26 @@ func TestReplayWithdrawsTheAnswerAtItsReplayedRevision(t *testing.T) {
 	if want := []string{"GET /api/v2/asks/local-ask", "PUT /api/v2/asks/local-ask/state"}; !slices.Equal(seen, want) {
 		t.Fatalf("replaying a withdrawal sent %v, want %v", seen, want)
 	}
-	if body.State != "open" || !body.At.Equal(replayed) {
-		t.Errorf("take-back body = %+v, want state open and replayed answer at %s", body, replayed)
+	if body.State != "open" || !body.At.Equal(recorded) {
+		t.Errorf("take-back body = %+v, want state open and the recorded revision at %s, leaving the other answer at %s", body, recorded, other)
+	}
+	if got := rr.writes[act.Kind].Failed; got != 1 {
+		t.Errorf("the stale withdrawal was refused %d times, want one", got)
 	}
 }
 
 func TestReplayOrdersAskRevisionReadsAfterPreviousWrites(t *testing.T) {
 	for _, document := range []bool{false, true} {
 		t.Run(fmt.Sprintf("document=%t", document), func(t *testing.T) {
-			answer := map[string]any{"id": "A1", "answer": map[string]any{"user": rpUser.ID, "selected": []string{"Yes"}}}
+			revision := map[string]any{"user": rpUser.ID, "selected": []string{"Yes"}, "at": rpAt.Add(time.Second)}
+			answer := map[string]any{"id": "A1", "answer": revision}
 			if document {
 				answer["block_id"], answer["block_artifact"] = "ask-block", map[string]string{"id": "D1"}
 			}
 			p := rpPlan(t, rpOptions(), []string{
 				rpEvent(1, "ask.answered", "ACME-1", rpUser, time.Second, answer),
 				rpEvent(2, "ask.opened", "ACME-1", rpUser, 2*time.Second, map[string]any{
-					"id": "A1", "withdrawn_answer": map[string]any{"user": rpUser.ID, "selected": []string{"Yes"}},
+					"id": "A1", "withdrawn_answer": revision,
 				}),
 			}, nil)
 			if len(p.Actions) != 2 {

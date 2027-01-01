@@ -40,7 +40,7 @@ func TestSearchShowsAnAskOpenAfterItsAnswerIsWithdrawn(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Orrery restoration", "Gear notes.")
 	id := apitest.CreateSearchAsk(t, handler, issue.Key, "Which orrery gear metal?", "Brass", "Copper")
 	answer := apitest.AnswerSearchAsk(t, handler, id, map[string]any{
-		"selected": []string{"Brass"}, "text": "Brass resists wear.",
+		"selected": []string{"Brass"}, "text": "Electroforming resists wear.",
 	})
 	read := func() map[string]json.RawMessage {
 		t.Helper()
@@ -50,11 +50,21 @@ func TestSearchShowsAnAskOpenAfterItsAnswerIsWithdrawn(t *testing.T) {
 	if before := read(); apitest.RawString(t, before["state"]) != "answered" || !rawAnswer(t, before).At.Equal(answer.At) {
 		t.Fatalf("search hit before withdrawal = %v, want the current answer", before)
 	}
+	answerWords := func() []map[string]json.RawMessage {
+		t.Helper()
+		return apitest.RawSearchResults(t, apitest.SearchRequest(t, handler, "q=electroforming&limit=50"))
+	}
+	apitest.RawSearchHit(t, answerWords(), "ask", id)
 	apitest.RequireTaken(t, "withdraw the answer", apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+id+"/state", map[string]any{
 		"state": "open", "expected_answer_at": apiform.Timestamp(answer.At),
 	}, "alice"), http.StatusOK)
 	if after := read(); apitest.RawString(t, after["state"]) != "open" || after["answer"] != nil {
 		t.Fatalf("search hit after withdrawal = %v, want open with no answer", after)
+	}
+	for _, hit := range answerWords() {
+		if apitest.RawString(t, hit["kind"]) == "ask" && apitest.RawString(t, hit["id"]) == id {
+			t.Errorf("search for the withdrawn answer's own words returned the ask: %s", hit["ask"])
+		}
 	}
 }
 

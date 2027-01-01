@@ -117,6 +117,37 @@ func TestSessionAnswersListsAReplacedAnswerOnceAtItsLatestWords(t *testing.T) {
 	}
 }
 
+func TestSessionAnswersTreatsAnAnswerAfterWithdrawalAsNew(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAnswersFixture(t)
+	askID := f.Ask(t, apitest.AnswersSession, "Which database backs the queue?")
+	first := f.Answer(t, askID, []string{"SQLite"}, "SQLite for now.", nil)
+	response := apitest.DispatchRequest(t, f.Handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state": "open", "expected_answer_at": first.Answer.At,
+	}, "alice")
+	apitest.RequireTaken(t, "withdraw the first answer", response, http.StatusOK)
+	f.PublishOutbox(t)
+	f.CatchUpAnswers(t)
+	full := f.List(t, apitest.AnswersSession, "")
+	if len(full.Items) != 1 || full.Items[0].WithdrawnAt == nil {
+		t.Fatalf("before the next answer, the ledger returned %+v, want the withdrawn answer", full.Items)
+	}
+	second := f.Answer(t, askID, []string{"Postgres"}, "Postgres after all.", nil)
+	f.PublishOutbox(t)
+	f.CatchUpAnswers(t)
+
+	item := f.Only(t, apitest.AnswersSession)
+	changes := f.ChangesAfter(t, apitest.AnswersSession, full.Cursor)
+	if len(changes.Changed) != 1 || len(changes.Removed) != 0 {
+		t.Fatalf("the new answer's delta is %+v, want the changed answer", changes)
+	}
+	for _, got := range []displaymodel.SessionAnswerWithTrees{item, changes.Changed[0]} {
+		if got.ID != askID || !got.At.Equal(second.Answer.At) || got.WithdrawnAt != nil || got.Replaced {
+			t.Errorf("the new answer is %+v, want the answer at %s without a replacement mark", got, second.Answer.At)
+		}
+	}
+}
+
 // The answer listed is the one the ask's node holds, as every read of an answer reads it (R3). The
 // row and the node differ only where a process of the release before wrote the row alone; here
 // the row alone is rewritten with other words and another selection, and the list reads alice's
