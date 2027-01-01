@@ -1389,7 +1389,20 @@ func lockProbe(t *testing.T, settleBound int) {
 	asked()
 	step("the test holds its lock")
 	begins := lockProbeStuck(t, run, "the burst's first append at the lock")
-	burst := run.sendUnansweredBurst(t)
+	before := strings.Count(run.pair.a.Output.String(), "PROBE an append takes its connection")
+	var burst []*keptEdit
+	for index := range burstEdits {
+		if index == 1 {
+			testwait.Until(t, "the first edit's save to begin", func() (string, bool) {
+				begun := strings.Count(run.pair.a.Output.String(), "PROBE an append takes its connection") - before
+				return fmt.Sprint(begun, " saves begun"), begun > 0
+			})
+			step("the first edit's save has begun alone")
+		}
+		burst = append(burst, run.browser.send(t, run.ledger.marker(browserWriter)))
+	}
+	run.browser.barrier(t)
+	t.Logf("the browser's edits before the stop: %+v", run.browser.tally(t))
 	step("the burst is sent and the barrier answered")
 	step(fmt.Sprint("appends at the lock: ", roomAppendsWaitingOnTheLock(t, run.pair)))
 	begins()
@@ -1417,6 +1430,7 @@ func lockProbe(t *testing.T, settleBound int) {
 		t.Errorf("PROBE %s: the stop lost an edit:%s", t.Name(), line)
 	}
 	run.requireEveryAcknowledgedEditStoredOnce(t, startReplacement(t, run.pair))
+	t.Logf("PROBE %s: every edit is stored once after the page connected again", t.Name())
 	step("the end")
 }
 
