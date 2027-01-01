@@ -176,7 +176,7 @@ interface DrawnKind {
   readonly kind: string | undefined;
   readonly name: string | null;
   readonly pressed: string | null;
-  readonly words: string | null;
+  readonly sign: string | null | undefined;
 }
 
 function kinds(): DrawnKind[] {
@@ -184,9 +184,9 @@ function kinds(): DrawnKind[] {
     .filter((chip) => chip.closest("[hidden]") === null)
     .map((chip) => ({
       kind: chip.dataset.composerKind,
-      name: chip.getAttribute("aria-label"),
+      name: chip.textContent,
       pressed: chip.getAttribute("aria-pressed"),
-      words: chip.textContent,
+      sign: chip.querySelector('svg[aria-hidden="true"]')?.getAttribute("data-sign"),
     }));
 }
 
@@ -348,13 +348,13 @@ test("the box draws two kinds, and none with a target or on a closed issue", asy
       kind: "comment",
       name: CONTROL_LABELS.composer_comment,
       pressed: "true",
-      words: `${CONTROL_LABELS.composer_comment_mark} ${CONTROL_LABELS.composer_comment}`,
+      sign: "comment",
     },
     {
       kind: "ask",
       name: CONTROL_LABELS.composer_question,
       pressed: "false",
-      words: `${CONTROL_LABELS.composer_question_mark} ${CONTROL_LABELS.composer_question}`,
+      sign: "question",
     },
   ]);
   const send = within(composerBox()).getByRole("button", { name: CONTROL_LABELS.send });
