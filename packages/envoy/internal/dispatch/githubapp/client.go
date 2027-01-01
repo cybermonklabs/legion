@@ -165,28 +165,31 @@ func WithAppIDScope(id int64) Option {
 // allows, with no deadline of its own, and a wait that ctx ends answers an error that wraps
 // ErrAppCallNotAdmitted. An error that wraps a *RateLimitError that is Held holds the call as a
 // limit in the shared limits does. Any other error is logged, and the call goes out as the shared
-// limits allow. It bounds its own reads by AppHoldsTimeout. The client frees a slot by the call's
-// own deadline and the record's, even while the call hangs (appSlot).
+// limits allow. It bounds its own reads by AppHoldsTimeout. The client frees a slot as GitHub
+// answers the call's last trip, before it records a limit, and by the call's own deadline even
+// while the call hangs (appSlot).
 //
 // The limit this leaves (A1): while Dispatch cannot read the bucket, its App-JWT calls go one at a
 // time per process; a call waits at most until the call ahead of it is answered, and a caller whose
 // remaining deadline is shorter than that wait plus GitHub's answer time can fail where main's
-// would succeed; at most 1 refused App-JWT request per process per GitHub-stated wait. A cached
-// lookup's shared fetch spends none of its own budget on the wait (fetchBudget), so its network
-// time is main's.
+// would succeed; at most 1 refused App-JWT request per process per GitHub-stated wait: while the
+// holds cannot be read, a refusal holds the process from GitHub's answer, on its monotonic clock,
+// for GitHub's stated end less its Date, plus 1 s (with no Date, for the wait on the reader's
+// clock). A cached lookup's shared fetch spends none of its own budget on the wait (fetchBudget),
+// so its network time is main's.
 type AppHolds func(ctx context.Context) (AppAdmission, error)
 
 // AppAdmission is how AppHolds admitted one App call. Release frees the slot the call took; nil
-// where it took none. The client calls it once every trip of the call (redirects included) has
-// ended and any limit GitHub gave is recorded in the shared limits, or once the call was refused
-// before it went out, or once the call's bound has passed (appSlot). It may be called more than
-// once, and frees only the slot its own call took, never one a later call has taken since. Refused
-// takes the wait of a refusal GitHub answered the call with, as the answer comes and before the
-// client records it in the shared limits, which may be slow or fail, so that every other App call
-// of the process holds at once; nil takes none.
+// where it took none. The client calls it once GitHub has answered every trip of the call
+// (redirects included) and Refused has taken any limit GitHub gave, before the client records it
+// in the shared limits, or once the call was refused before it went out, or once the call's bound
+// has passed (appSlot). It may be called more than once, and frees only the slot its own call
+// took, never one a later call has taken since. Refused takes a refusal GitHub answered the call
+// with, as the answer comes and before the client records it in the shared limits, which may be
+// slow or fail, so that every other App call of the process holds at once; nil takes none.
 type AppAdmission struct {
 	Release func()
-	Refused func(wait time.Duration)
+	Refused func(limited *RateLimitError)
 }
 
 // AppHoldsTimeout bounds one read of the holds AppHolds carries; the wait for another call's

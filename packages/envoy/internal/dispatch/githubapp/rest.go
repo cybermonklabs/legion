@@ -61,7 +61,7 @@ type restCall struct {
 	slot *appSlot
 	// appRefused hands the App holds a refusal GitHub answers the call with, as it comes
 	// (AppAdmission.Refused); nil where they take none.
-	appRefused func(time.Duration)
+	appRefused func(*RateLimitError)
 }
 
 type restAnswer struct {
@@ -335,10 +335,11 @@ func (c *Client) buildREST() error {
 		admit := func() (*http.Response, error) {
 			known := c.holdInLedger(call.view())
 			held, read, admitted, abort := c.heldLimit(call.caller, call.scope, call.pastHold)
-			// The call keeps its slot of the App holds (AppHolds) until it ends (close), redirects
-			// included, so the next App call that waits on it goes once GitHub's answer to every
-			// trip of this one is recorded below (recordRESTLimit); a call that hangs frees it by
-			// its own deadline and the record's (appSlot).
+			// The call keeps its slot of the App holds (AppHolds) until GitHub answers its last
+			// trip, redirects included, and the App holds have taken any refusal in that answer
+			// (readRESTAnswer): the next App call that waits on it goes then, before the client
+			// records the refusal below (recordRESTLimit). A call that hangs frees it by its own
+			// deadline (appSlot).
 			call.holdSlot(admitted.Release, c.appSlotBound)
 			call.appRefused = admitted.Refused
 			if abort != nil {
@@ -508,6 +509,14 @@ func (c *Client) buildREST() error {
 		}
 		sent = true
 		response, err = c.conditionalRoundTrip(call, counted, req.WithContext(bounded))
+		// GitHub has answered this trip, and the App holds have taken a refusal it answered with
+		// (readRESTAnswer): the call's last trip frees its slot here, before the shared limits'
+		// record of the refusal, which takes up to LimitRecordTimeout and may fail, so the App call
+		// queued behind it waits only for GitHub's answer (A1). A redirect the client follows keeps
+		// the slot for the next trip; the call's end frees it again, which frees nothing then.
+		if call.oneTrip || err != nil || response == nil || !followsRedirect(response) {
+			call.slot.close()
+		}
 		if call.answer != nil && call.answer.limited != nil {
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
 			c.recordRESTLimit(call.caller, call.scope, call.answer.limited, call.answer.primary)
@@ -708,8 +717,8 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 			answer.limited.Incomplete = !answer.complete || bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) && !json.Valid(data)
 			// The App holds take the refusal as it comes, before the shared limits' record of it,
 			// which may be slow or fail, so every other App call of the process holds at once.
-			if call.appRefused != nil && answer.limited.Wait > 0 {
-				call.appRefused(answer.limited.Wait)
+			if call.appRefused != nil {
+				call.appRefused(answer.limited)
 			}
 		}
 	}
@@ -947,18 +956,19 @@ func (c *Client) readAppHolds(ctx context.Context, scope string) (AppAdmission, 
 }
 
 // appSlotBound answers how long an App call keeps its slot of the App holds (AppHolds) from now:
-// the call's own deadline (RequestDeadline, callTimeout) and the record of GitHub's answer
-// (LimitRecordTimeout); not bounded where the call's deadline is not.
+// the call's own deadline (RequestDeadline, callTimeout), and LimitRecordTimeout more; not bounded
+// where the call's deadline is not. The call frees the slot as GitHub answers its last trip, and
+// its trip ends by its deadline, so the bound frees only a slot whose call outlived both.
 func (c *Client) appSlotBound() (time.Duration, bool) {
 	span, bounded := c.RequestDeadline.Within(clock.Real(), c.callTimeout())
 	return span + LimitRecordTimeout, bounded
 }
 
 // appSlot is a call's slot of the App holds (AppHolds): while the slot is held, no other App call
-// of the process takes it. The call keeps it until it ends (close), and at most its bound from when
-// it took it, renewed once as its request goes out (renew), so a call that hangs frees the slot by
-// then. A call whose slot its bound freed before it went out never goes out on it: it is admitted
-// again first (renew).
+// of the process takes it. The call keeps it until GitHub answers its last trip or the call ends
+// (close), and at most its bound from when it took it, renewed once as its request goes out
+// (renew), so a call that hangs frees the slot by then. A call whose slot its bound freed before it
+// went out never goes out on it: it is admitted again first (renew).
 type appSlot struct {
 	mu      sync.Mutex
 	release func()
@@ -968,8 +978,9 @@ type appSlot struct {
 	freed   bool
 }
 
-// holdSlot keeps release, the call's slot of the App holds (AppHolds), until the call ends
-// (close), and at most bound from now. A nil release holds nothing.
+// holdSlot keeps release, the call's slot of the App holds (AppHolds), until GitHub answers the
+// call's last trip or the call ends (close), and at most bound from now. A nil release holds
+// nothing.
 func (call *restCall) holdSlot(release func(), bound func() (time.Duration, bool)) {
 	if release == nil {
 		return
@@ -998,10 +1009,10 @@ func (s *appSlot) expire() {
 }
 
 // renew renews the slot's bound as the first trip of the call goes out, so it lasts through the
-// request's own deadline and the record of GitHub's answer, and answers whether the call still
-// holds it: false where its bound freed it first, and the call must be admitted again before it
-// goes out. It decides under the slot's lock, so the bound frees a slot either before renew reads
-// it or after the renewal. A call with no slot always holds what it has.
+// request's own deadline (appSlotBound), and answers whether the call still holds it: false where
+// its bound freed it first, and the call must be admitted again before it goes out. It decides
+// under the slot's lock, so the bound frees a slot either before renew reads it or after the
+// renewal. A call with no slot always holds what it has.
 func (s *appSlot) renew() bool {
 	if s == nil {
 		return true
@@ -1020,9 +1031,9 @@ func (s *appSlot) renew() bool {
 	return true
 }
 
-// close frees the slot as the call ends. It releases the slot even where its bound freed it
-// already: the App holds free a slot only for the call that took it, so a late release frees
-// nothing another call has taken since.
+// close frees the slot as GitHub answers the call's last trip, and again as the call ends. It
+// releases the slot even where it freed it already: the App holds free a slot only for the call
+// that took it, so a late release frees nothing another call has taken since.
 func (s *appSlot) close() {
 	if s == nil {
 		return

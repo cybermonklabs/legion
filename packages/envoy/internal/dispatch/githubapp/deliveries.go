@@ -180,7 +180,10 @@ type RateLimitError struct {
 	Recorded   time.Time
 	// Stated is the end of Wait on GitHub's own clock (githubrate.StatedEnd): GitHub's Date plus
 	// Wait, or the end GitHub named; zero where GitHub sent no Date and named no end.
-	Stated       time.Time
+	Stated time.Time
+	// Date is GitHub's Date header on the refusal; zero where it sent none that parses. Stated less
+	// Date is GitHub's wait as its own clock reads it, which no offset of a reader's clock moves.
+	Date         time.Time
 	appRESTLimit bool
 	restPrimary  bool
 	wording      string
@@ -260,6 +263,9 @@ func classifyLimitAt(status int, header http.Header, body []byte, now time.Time)
 	}
 	limited := &RateLimitError{Status: status, Wait: wait, Until: now.Add(wait), Body: string(body)}
 	limited.Stated, _ = githubrate.StatedEnd(header)
+	if date, err := http.ParseTime(header.Get("Date")); err == nil {
+		limited.Date = date
+	}
 	return limited, kind
 }
 

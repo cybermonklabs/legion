@@ -138,41 +138,43 @@ func hasRefusalPrefix(message, prefix string) bool {
 }
 
 // LimitWait is how long GitHub asks a client to wait from now: Retry-After, relative or a date, or
-// else, with no requests remaining, until X-RateLimit-Reset, or else a minute. A wait until an end
-// GitHub names (LimitEnd: a Retry-After date, or the reset) is read on the reader's clock, as main
-// read it (githubrate/limits.go:140-171 at 7b9822673f0c1614eae1e2dd56df22ebb6d3e3fa), whatever
-// GitHub's Date header says. Only the App limit the webhook redelivery sweep hands to Dispatch
-// reads GitHub's Date (StatedEnd, redeliver.AppHoldEnd).
+// else, with no requests remaining, until X-RateLimit-Reset, or else a minute, read on the
+// reader's clock whatever GitHub's Date header says. Its code is main's
+// (githubrate/limits.go:140-171 at 7b9822673f0c1614eae1e2dd56df22ebb6d3e3fa), so every client
+// waits as main's did, to the nanosecond of a Retry-After date. Only the App limits the webhook
+// redelivery sweep hands to Dispatch, and a refusal while Dispatch cannot read the sweep's bucket,
+// read GitHub's Date (StatedEnd).
 func LimitWait(header http.Header, now time.Time) time.Duration {
-	if end, ok := LimitEnd(header); ok {
-		return UntilEnd(end, now)
-	}
-	if wait, ok := retryAfterWait(header, now); ok {
-		return wait
-	}
-	return time.Minute
-}
-
-const (
-	largestWait        = time.Duration(math.MaxInt64)
-	largestWaitSeconds = uint64(largestWait / time.Second)
-)
-
-func retryAfterWait(header http.Header, now time.Time) (time.Duration, bool) {
+	const largest = time.Duration(math.MaxInt64)
+	const largestSeconds = uint64(largest / time.Second)
 	retryAfter := strings.TrimSpace(header.Get("Retry-After"))
 	if seconds, ok := parseLimitSeconds(retryAfter); ok {
 		if seconds <= 0 {
-			return 0, true
+			return 0
 		}
-		if uint64(seconds) > largestWaitSeconds {
-			return largestWait, true
+		if uint64(seconds) > largestSeconds {
+			return largest
 		}
-		return time.Duration(seconds) * time.Second, true
+		return time.Duration(seconds) * time.Second
 	}
 	if date, err := http.ParseTime(retryAfter); err == nil {
-		return max(date.Sub(now), 0), true
+		return max(date.Sub(now), 0)
 	}
-	return 0, false
+	if header.Get("X-RateLimit-Remaining") == "0" {
+		if reset, ok := parseLimitSeconds(header.Get("X-RateLimit-Reset")); ok {
+			nowSeconds := now.Unix()
+			if reset <= nowSeconds {
+				return 0
+			}
+			seconds := uint64(reset) - uint64(nowSeconds)
+			if seconds > largestSeconds+1 {
+				return largest
+			}
+			nanos := seconds*uint64(time.Second) - uint64(now.Nanosecond())
+			return time.Duration(min(nanos, uint64(largest)))
+		}
+	}
+	return time.Minute
 }
 
 // LimitEnd answers the end GitHub names for its wait, in seconds since the epoch, where LimitWait
@@ -204,20 +206,6 @@ func StatedEnd(header http.Header) (time.Time, bool) {
 		return time.Unix(end, 0), true
 	}
 	return time.Time{}, false
-}
-
-// UntilEnd is the wait from now until end, in seconds since the epoch; zero once it passed.
-func UntilEnd(end int64, now time.Time) time.Duration {
-	nowSeconds := now.Unix()
-	if end <= nowSeconds {
-		return 0
-	}
-	seconds := uint64(end) - uint64(nowSeconds)
-	if seconds > largestWaitSeconds+1 {
-		return largestWait
-	}
-	nanos := seconds*uint64(time.Second) - uint64(now.Nanosecond())
-	return time.Duration(min(nanos, uint64(largestWait)))
 }
 
 func parseLimitSeconds(value string) (int64, bool) {

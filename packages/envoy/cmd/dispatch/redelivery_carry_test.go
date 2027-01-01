@@ -14,10 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -76,7 +79,7 @@ func TestADispatchAppCallSendsNothingWhileAnotherProcessCarriesTheListenersLimit
 // NATS client; in each case here three clients of one process share its App holds. GitHub refuses
 // the first call with a ten-minute secondary limit, and answers it only after the other two have
 // begun their reads of the bucket and had two seconds to send. Exactly one request must reach
-// GitHub, and the two later calls must be held by the limit the first recorded. Fails at 3fc727af,
+// GitHub, and the two later calls must be held by the limit the first met. Fails at 3fc727af,
 // whose calls went out together when the bucket could not be read, and with the control that lets
 // them (controls/fb10/fb10-18-single-flight.patch). The cases with no bucket and with no NATS client
 // fail at fc878f95, whose holds read no limit there and let every call go out at once, and with the
@@ -208,12 +211,12 @@ func newUnreadableAppClient(t *testing.T, base string, limits *ratelimit.Store, 
 
 // Main's sweep recorded its App limit before its refusal returned, so no other App call of
 // Dispatch went out inside it. Here, while the bucket cannot be read, an App call keeps its slot
-// until its last trip is answered and recorded, redirects included. GitHub redirects the first App
-// call (a same-origin 307), and answers its second trip with a ten-minute secondary limit only
-// after a second App call has begun its read of the bucket and had two seconds to send. GitHub must
-// get the first call's two trips and nothing of the second, which must be held by the limit the
-// first recorded. Fails at fc878f95, whose client freed the slot once the first trip was answered,
-// and with the control that frees it there again (controls/fb10/fb10-20-redirect.patch).
+// until GitHub answers its last trip, redirects included. GitHub redirects the first App call (a
+// same-origin 307), and answers its second trip with a ten-minute secondary limit only after a
+// second App call has begun its read of the bucket and had two seconds to send. GitHub must get
+// the first call's two trips and nothing of the second, which must be held by the limit the first
+// met. Fails at fc878f95, whose client freed the slot once the first trip was answered, and with
+// the control that frees it there again (controls/fb10/fb10-20-redirect.patch).
 func TestARedirectedAppCallKeepsTheSlotUntilItsLastTrip(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -632,16 +635,17 @@ func (l *countedReads) Wait(ctx context.Context, scope string) (time.Duration, t
 	return l.Store.Wait(ctx, scope)
 }
 
-// 4a: a process's hold for a refusal ends at GitHub's end. The App holds take the refusal as GitHub's
-// answer comes (githubapp.AppAdmission.Refused), before the client records it in the rate limits,
-// and that record can be slow; main's database held the App from the refusal for GitHub's wait
-// (ratelimit.Store.Record runs on the database's clock when the write begins), and its other clients
-// sent again at GitHub's end. Here the process cannot read the bucket, so each App call takes the
-// slot; GitHub refuses the first for one second, and its record in the rate limits answers three
-// seconds late. A second App call made after that must go out (2 requests in all), as main's did.
-// Fails at 2b2065ae, which held the process for GitHub's wait from the slot's release, until second
-// four, and with the control that hands the App holds the refusal only after its record
-// (controls/fb10/fb10-7-refused-after-record.patch).
+// 4a: a process's hold for a refusal ends a second after GitHub's end, not past its record. The App
+// holds take the refusal as GitHub's answer comes (githubapp.AppAdmission.Refused), before the
+// client records it in the rate limits, and that record can be slow; main's database held the App
+// from the refusal for GitHub's wait (ratelimit.Store.Record runs on the database's clock when the
+// write begins), and its other clients sent again at GitHub's end. Here the process cannot read the
+// bucket, so each App call takes the slot and a refusal holds for GitHub's wait from its Date plus a
+// second (refusedBlind); GitHub refuses the first for one second, and its record in the rate limits
+// answers three seconds late. A second App call made after that must go out (2 requests in all), as
+// main's did. Fails at 2b2065ae, which held the process for GitHub's wait from the slot's release,
+// until second four, and with the control that hands the App holds the refusal only after its
+// record (controls/fb10/fb10-7-refused-after-record.patch).
 func TestARefusalHoldsTheProcessUntilGitHubsEndNotPastItsRecord(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -674,14 +678,14 @@ func TestARefusalHoldsTheProcessUntilGitHubsEndNotPastItsRecord(t *testing.T) {
 	}
 }
 
-// 4b: a refusal reaches the App holds as GitHub's answer comes, so the slot's bound cannot free the
-// slot before the process holds for it. Here the process cannot read the bucket, so each App call
-// takes the slot. GitHub answers the first with its ten-minute secondary limit near the end of the
-// request's deadline, and the record of the limit in the rate limits takes longer than the bound's
-// githubapp.LimitRecordTimeout and then fails, so the bound runs out while the client records it. A
-// second App call must still be held, and GitHub must get 1 request. Fails at 2b2065ae, whose bound
-// freed the slot before the client noted the refusal, so the second call went out, and with the
-// control that drops the App holds' hold of the refusal (controls/fb10/fb10-5-no-refused.patch).
+// 4b: a refusal reaches the App holds as GitHub's answer comes, so no release of the slot, at
+// GitHub's answer or at its bound, comes before the process holds for it. Here the process cannot
+// read the bucket, so each App call takes the slot. GitHub answers the first with its ten-minute
+// secondary limit near the end of the request's deadline, and the record of the limit in the rate
+// limits takes longer than githubapp.LimitRecordTimeout and then fails. A second App call must still
+// be held, and GitHub must get 1 request. Fails at 2b2065ae, whose bound freed the slot before the
+// client noted the refusal, so the second call went out, and with the control that drops the App
+// holds' hold of the refusal (controls/fb10/fb10-5-no-refused.patch).
 func TestARefusalNearItsDeadlineHoldsTheProcessWhenItsRecordIsSlowAndFails(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1397,12 +1401,13 @@ func (l *blockedRecords) blocked() (limitstate.Limit, error) {
 	return limitstate.Limit{}, errors.New("the rate limits refused the write")
 }
 
-// A1: an App call's slot is freed only for that call. The client frees a call's slot at its bound
-// (the call's deadline and the record's) and again as the call ends (appSlot), so a release can come
-// after a later call took the slot; it must free nothing then, or a third call would go out beside
-// the second while the bucket cannot be read. Here call A takes the slot and its bound frees it,
-// call B takes it, and A then ends and releases again: call C must still wait for B (its caller's
-// half-second end answers githubapp.ErrAppCallNotAdmitted), and take the slot once B releases it.
+// A1: an App call's slot is freed only for that call. The client frees a call's slot as GitHub
+// answers its last trip, at its bound (the call's deadline and githubapp.LimitRecordTimeout), and
+// again as the call ends (appSlot), so a release can come after a later call took the slot; it must
+// free nothing then, or a third call would go out beside the second while the bucket cannot be
+// read. Here call A takes the slot and its bound frees it, call B takes it, and A then ends and
+// releases again: call C must still wait for B (its caller's half-second end answers
+// githubapp.ErrAppCallNotAdmitted), and take the slot once B releases it.
 // Fails with the control that frees the slot whichever call releases it
 // (controls/fb10/fb10-9-no-generation.patch).
 func TestALateReleaseOfAnAppCallsSlotFreesNoSlotALaterCallTook(t *testing.T) {
@@ -1434,4 +1439,170 @@ func TestALateReleaseOfAnAppCallsSlotFreesNoSlotALaterCallTook(t *testing.T) {
 		t.Fatalf("call C was admitted with %+v, %v after B released the slot, want the slot", c, err)
 	}
 	c.Release()
+}
+
+// fb12 F2a: a Dispatch process holds a carried App limit in its memory until the database's end,
+// not until the limit's end read on its own clock; main's Dispatch held its App calls only by the
+// row in the rate limits, on the database's clock. Here GitHub gives the listener's sweep a
+// ten-second secondary limit with its Date, whose forward Dispatch refuses, so it waits in the
+// bucket, and the process's clock is 30 s behind the database's and GitHub's. The process carries
+// the limit and is held; once the App's row in the rate limits has ended, the process must admit an
+// App call with no hold. Fails at bc018dd4, which compared the limit's end with the process's clock
+// and held 30 s longer, and with the control that keeps that end after the record
+// (controls/fb12/fb12-1-process-clock.patch).
+func TestACarriedLimitEndsInTheProcessAtTheDatabasesEndWhenTheProcessClockIsBehind(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHandoff(t, "")
+	h.listenerLimitAwaitingForwarding("10")
+	process := newProcessAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, func(limitstate.Limit) {})
+	process.now = func() time.Time { return time.Now().Add(-30 * time.Second) }
+	var held *githubapp.RateLimitError
+	if _, err := process.read(ctx); !errors.As(err, &held) || !held.Held {
+		t.Fatalf("UNKNOWN: the process's App holds answered %v, want the listener's limit held", err)
+	}
+	if held.Wait > 15*time.Second {
+		t.Errorf("the process holds the listener's ten-second limit for %s, want at most its end on the database's clock", held.Wait)
+	}
+	testwait.Until(t, "the App's row in the rate limits to end", func() (bool, bool) {
+		_, found, err := h.limits.InForce(ctx, githubapp.AppScope)
+		return found, err == nil && !found
+	})
+	if admitted, err := process.read(ctx); err != nil || admitted.Release != nil {
+		t.Fatalf("an App call after the App's row in the rate limits ended was answered %v (slot taken: %t), want it admitted with no hold and no slot, as main's call went out",
+			err, admitted.Release != nil)
+	}
+}
+
+// fb12 F3 (A1): while the bucket cannot be read, a refusal holds the process for GitHub's wait as
+// GitHub's clock reads it, its stated end less its Date plus a second, from GitHub's answer, so a
+// process whose clock is ahead of GitHub's is refused at most once per wait GitHub states. Here the
+// process's clock is 30 s ahead, and GitHub refuses App calls with its primary limit until a reset
+// 4 to 5 s away, with its Date; the process's clock reads that reset as past (a wait of 0). A second
+// App call must be held, and GitHub must get 1 request; the hold must end within 2.5 s of GitHub's
+// reset, and a call past it must go out: 2 requests. Fails at bc018dd4, which held the process for
+// the wait on the process's clock (0), so the second call was refused too, and with the control that
+// holds for that wait again (controls/fb12/fb12-2-blind-wait.patch).
+func TestABlindRefusalHoldsForGitHubsWaitWhenTheProcessClockIsAhead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	limits := ratelimit.New(storetest.Open(t).Pool)
+	reset := time.Now().Add(4 * time.Second).Truncate(time.Second).Add(time.Second)
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		if now := time.Now(); now.Before(reset) {
+			w.Header().Set("Date", now.UTC().Format(http.TimeFormat))
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded for app ID 1."}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(installationAnswer))
+	}))
+	t.Cleanup(server.Close)
+	holds := newBucketAppHolds(func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, errNATSNotConnected }, limits, "", nil)
+	ahead := githubapptest.WithRateLimitClock(clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(30 * time.Second) }))
+	var limited *githubapp.RateLimitError
+	if _, err := newUnreadableAppClient(t, server.URL, limits, holds.read, ahead).Installed(ctx, "acme", "widgets"); !errors.As(err, &limited) || limited.Held || requests.Load() != 1 {
+		t.Fatalf("UNKNOWN: the first App call answered %v after GitHub got %d requests, want GitHub's primary limit and 1 request", err, requests.Load())
+	}
+	if limited.Wait != 0 {
+		t.Fatalf("UNKNOWN: the first App call's limit waits %s on the process's clock, want 0: a clock 30 s ahead reads GitHub's reset as past", limited.Wait)
+	}
+	var held *githubapp.RateLimitError
+	if _, err := newUnreadableAppClient(t, server.URL, limits, holds.read, ahead).Installed(ctx, "acme", "widgets"); !errors.As(err, &held) || !held.Held || requests.Load() != 1 {
+		t.Fatalf("a second App call before GitHub's reset answered %v after GitHub got %d requests, want it held and 1 request", err, requests.Load())
+	}
+	if left := time.Until(reset); held.Wait > left+2500*time.Millisecond {
+		t.Errorf("the process holds for %s, %s before GitHub's reset, want at most 2.5 s past the reset", held.Wait, left)
+	}
+	time.Sleep(held.Wait + 100*time.Millisecond)
+	if _, err := newUnreadableAppClient(t, server.URL, limits, holds.read, ahead).Installed(ctx, "acme", "widgets"); err != nil || requests.Load() != 2 {
+		t.Fatalf("an App call past the process's hold answered %v after GitHub got %d requests, want the installation and 2 requests", err, requests.Load())
+	}
+}
+
+// fb12 F4a (A1): while the bucket cannot be read, an App call frees the process's slot as GitHub
+// answers it, after the App holds take a refusal in the answer and before the client records it in
+// the rate limits, so the call queued behind it waits only for GitHub's answer, as the named limit
+// states. Here GitHub keeps the first call's answer until the test lets it go, and then refuses it
+// with a 429 that asks for no wait and carries no Date, so it holds nothing; the record of that
+// refusal waits until the test ends it. A second App call, which began to wait for the slot while
+// the first was in flight, and whose caller ends a second after GitHub's answer, must go out and
+// get the installation: 2 requests. Fails at bc018dd4, whose slot stayed taken through the record
+// (up to githubapp.LimitRecordTimeout), so the second call's caller ended first with
+// githubapp.ErrAppCallNotAdmitted, and with the control that frees the slot only as the call ends
+// (controls/fb12/fb12-3-slot-through-record.patch).
+func TestAQueuedAppCallGoesOnceGitHubAnswersTheCallAheadWhileItsRecordIsUnderWay(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	limits := ratelimit.New(storetest.Open(t).Pool)
+	var requests atomic.Int64
+	arrived := make(chan struct{}, 1)
+	answer := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			arrived <- struct{}{}
+			select {
+			case <-answer:
+			case <-r.Context().Done():
+				return
+			}
+			// A nil Date stops the server writing its own.
+			w.Header()["Date"] = nil
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(installationAnswer))
+	}))
+	t.Cleanup(server.Close)
+	holds := newBucketAppHolds(func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, errNATSNotConnected }, limits, "", nil)
+	queued := make(chan struct{}, 2)
+	holds.queued = func() {
+		select {
+		case queued <- struct{}{}:
+		default:
+		}
+	}
+	records := &blockedRecords{Store: limits, entered: make(chan struct{}, 1), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(records.release) })
+	t.Cleanup(release)
+	first := newAppClient(t, server.URL, records, holds.read)
+	second := newAppClient(t, server.URL, limits, holds.read)
+	firstEnded := make(chan error, 1)
+	go func() {
+		_, err := first.Installed(ctx, "acme", "widgets")
+		firstEnded <- err
+	}()
+	testwait.Receive(t, "the first App call to ask for the slot", queued)
+	testwait.Receive(t, "the first App call to reach GitHub", arrived)
+	caller, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	secondEnded := make(chan error, 1)
+	go func() {
+		_, err := second.Installed(caller, "acme", "widgets")
+		secondEnded <- err
+	}()
+	testwait.Receive(t, "the second App call to wait for the slot", queued)
+	close(answer)
+	testwait.Receive(t, "the first App call's refusal to reach its record in the rate limits", records.entered)
+	ends := time.AfterFunc(time.Second, func() {
+		cancel(errors.New("the second App call's caller ended a second after GitHub answered the first call"))
+	})
+	defer ends.Stop()
+	if err := testwait.Receive(t, "the second App call to end", secondEnded); err != nil || requests.Load() != 2 {
+		t.Fatalf("the second App call answered %v after GitHub got %d requests, want the installation and 2 requests: it waited past GitHub's answer to the first call",
+			err, requests.Load())
+	}
+	release()
+	var refused *githubapp.RateLimitError
+	if err := testwait.Receive(t, "the first App call to end", firstEnded); !errors.As(err, &refused) || refused.Held {
+		t.Errorf("the first App call answered %v, want GitHub's refusal", err)
+	}
 }
