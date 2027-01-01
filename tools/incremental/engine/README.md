@@ -844,6 +844,7 @@ Another mode, owner or access list moves the time.
 One case is not seen: a link on the way that now leads to the same file by another mount, which may only be read.
 `layers` and `stamps` only save time, and can be deleted at any moment.
 `incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
+It refuses a store that has results of `leanplug`, and removes nothing there.
 Of a unit that somebody used, it keeps the 16 newest results of each version of a plug-in.
 What a result had that goes stays, in the file `left`: a unit can write elsewhere now while a file that it made still lies in a project, and who reads that file must not be kept.
 Where all results of a unit have the same places, this is one short entry for the unit.

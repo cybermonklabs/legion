@@ -18,6 +18,7 @@ use std::fs;
 use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -333,4 +334,29 @@ fn a_collection_waits_for_another_one() {
         assert_eq!(second.join().unwrap(), 1, "the file that was left");
     });
     assert_eq!(counts(&store), [0, 1]);
+}
+
+/// Once a part of its results is gone, `leanplug` can keep a module by a file that nobody makes any more. So the command leaves
+/// a store that has one of its results as it is, and takes from any other.
+#[test]
+fn the_command_refuses_a_store_that_has_results_of_leanplug() {
+    for (plugin, is_refused) in [("lean", true), ("other", false)] {
+        let scratch = Scratch::new();
+        scratch.write("a", "1");
+        scratch.drive(&mut Closures::new(units(0), |_, asked| yes(asked), |unit| reads(&scratch, unit, &["a"])));
+        let mut store = scratch.store();
+        let again = Record { id: String::new(), ..Record::clone(&store.records("u")[0]) };
+        store.write(&Rc::new(Maker { plugin: plugin.to_owned(), ..Maker::default() }), vec![again]).unwrap();
+        drop(store);
+        let files = || names(&scratch.store_dir().join("records"));
+        let before = files();
+        for more in [&[][..], &["--days", "0"], &["--days", "0", "--drop-refused"]] {
+            let ran =
+                engine_program().args(["collect", "--store"]).arg(scratch.store_dir()).args(more).output().unwrap();
+            let said = String::from_utf8_lossy(&ran.stderr);
+            assert_eq!(ran.status.success(), !is_refused, "{plugin} {more:?}: {said}");
+            assert_eq!(said.contains("results of leanplug"), is_refused, "{plugin} {more:?}: {said}");
+        }
+        assert_eq!(files() == before, is_refused, "{plugin}: {before:?}, and then {:?}", files());
+    }
 }
