@@ -103,7 +103,7 @@ export async function piGapsOnNative(scenarios: PiScenarios, dir: string): Promi
   await scenarios.relay.publish(host.id, first);
   await arrives(scenarios, host, stores, first, sentAt);
   await Bun.sleep(QUIET_MS);
-  const counted = async (): Promise<Json> => ({ told: await told(host), notices: await notices(host), kept: await owedLines(host) });
+  const counted = async () => ({ told: await told(host), notices: await notices(host), kept: await owedLines(host) });
   const inTheNew = await counted();
 
   await host.kill();
@@ -178,7 +178,7 @@ export async function piGapsOnNative(scenarios: PiScenarios, dir: string): Promi
   assert.deepEqual([...afterAPlainStop.notices, ...afterAPlainStop.kept.filter((said: string) => MAY_BE_MISSING.test(said))], [], "A stop that lost nothing tells of a loss");
   assert.deepEqual(rows, { [first]: 1, [waits]: 1, [expires]: 0, [later]: 1, [last]: 1 }, "A message does not show once, or the expired one shows");
   assert.equal(onReturn.notices.length, 1, `The agent is told ${onReturn.notices.length} times that mail may be missing`);
-  const gap = A_GAP.exec(onReturn.notices[0]);
+  const gap = A_GAP.exec(onReturn.notices[0]!);
   assert(gap, `The agent is told something else than the gap: ${onReturn.notices[0]}`);
   const since = Date.parse(gap[1]!);
   assert(since <= places.loggedAt, `The agent is told of a loss since ${gap[1]}, and the lost message is from ${loggedAt}`);
