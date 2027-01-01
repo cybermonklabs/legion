@@ -357,6 +357,16 @@ too narrow, a whole group moves to the next line:
 Choose the title, or press `e`, to edit it. A title shows in full, wrapped at any width, rather
 than cut off after two lines. A list that still clamps a title shows the whole of it on hover.
 
+On the new issue page (**New issue page**, under **Preview** in Settings), the header's first line
+holds the path to the issue (its project, its parent with the parent's title, and its key),
+**Pin**, **Close issue**, **Details**, and **⋯**, which holds **Set parent**, **Agents following**
+and **Copy reference**. The whole title follows. The next line holds the status as its icon, the
+priority, the pull request with its number and state, and `Waiting on you · N`, which opens the
+Dashboard's list of what waits for you. On a phone the status, the priority and that count stand
+above the title. When you scroll past the title, the first line shows the key and the title in
+place of the path. Except on a phone, the **Details** panel opens below the first line, so its
+controls stay in reach.
+
 **Details** opens the issue's other properties, each a name and a value with the control that
 changes it. It stays open or closed as you left it, on every issue, in this browser:
 
@@ -652,6 +662,14 @@ A failed mention offers no **Retry** once a later attempt was sent.
 Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
 The words go into the box that answers them as a quote, with the cursor on the line under it.
 For a message, the box at the foot of the tab then replies to that message.
+
+In a document, select text and choose **Quote reply**.
+Press `q` when reading, or `Ctrl+Alt+Q` (`⌘+Option+Q` on a Mac) when editing.
+On an issue, the conversation composer gets the quote and a link back to the document.
+On a live project document, a selection within one block can start an anchored comment in the margin.
+A selection across blocks starts a document comment with a link to the first selected block.
+In a document that you can edit or comment on, a drag from one table cell to another selects the cells, and selected cells offer no **Quote reply**.
+A saved project version starts a document comment with a link to the saved block.
 
 Paste or drop a picture into the box to show it inline, or any other file to attach it.
 

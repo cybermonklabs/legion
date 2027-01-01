@@ -55,8 +55,10 @@ var (
 		"TestFilteredSearchAdmissionCoversBothKindsAndReleases",
 		"TestFilteredSliceUsesRemainingDeadlineShare",
 		"TestFilteredSlicesShareOnePreparationPass",
+		"TestHiddenRowsNearestTheQueryMoveNoPlaceOfAJoinedList",
 		"TestItemsThatAreNotLiveTakeNoneOfTheFilteredPasssRows",
 		"TestTheFilteredPassFindsAnAuthorsItemsByTheAuthorInItsIndex",
+		"TestTheFilteredPassReadsOneEntryPastItsRowLimit",
 		"TestTheFilteredPassVisitsNoItemOfAnotherProject",
 	}
 	keptBaseUsers = []string{
@@ -133,7 +135,12 @@ var (
 	}
 	searchResultsUsers = []string{
 		"TestJoinedMeaningPlansKeepOwnerLookupsBounded",
-		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordList",
+		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForAsks",
+		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForComments",
+		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForDocuments",
+		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForIssues",
+		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForKeywords",
+		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForMessages",
 	}
 )
 
