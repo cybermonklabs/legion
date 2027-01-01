@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -433,7 +433,7 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 	sharedPublic := testserver.NewBrokerCaller(t)
 	const sharedPublicToken = "shared-public-spoofed-issue-create"
 	sharedPublicAnswer := apitest.LiveNamedToken(sharedPublic.Jkt)
-	sharedPublicAnswer.Session, sharedPublicAnswer.Projects, sharedPublicAnswer.Scope = "ses_shared_pub", nil, ciphertoken.ScopeIssueCreate
+	sharedPublicAnswer.Session, sharedPublicAnswer.Projects, sharedPublicAnswer.Scope = "ses_shared_pub", nil, cipheroauth.ScopeIssueCreate
 	rig.Broker.Says(sharedPublicToken, sharedPublicAnswer)
 
 	spoofedBoth := testserver.NewBrokerCaller(t)
@@ -441,7 +441,7 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 	spoofedBothAnswer := apitest.LiveNamedToken(spoofedBoth.Jkt)
 	spoofedBothAnswer.Session = core.LegionDaemonSessionPrefixForTest + projectA
 	spoofedBothAnswer.Projects = []string{projectA}
-	spoofedBothAnswer.Scope = ciphertoken.ScopeLegionStatus + " " + ciphertoken.ScopeIssueCreate
+	spoofedBothAnswer.Scope = cipheroauth.ScopeLegionStatus + " " + cipheroauth.ScopeIssueCreate
 	rig.Broker.Says(spoofedBothToken, spoofedBothAnswer)
 
 	t.Run("controller A whoami reports project and issue-create scope alone", func(t *testing.T) {

@@ -302,6 +302,9 @@ The four share one module, which pins their dependency versions, and one image; 
   The daemon's tests and the tools of this module share it, so it sits at the module's root too, and it imports no package of this module.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
+  Dispatch's code in `cmd/dispatch`, `internal/dispatch` and `dispatchwire` imports Cipher only through the public `cipher*` packages at this module's root, never through `internal/cipher`, `internal/cipherclient` or `internal/ciphertoken`.
+  The test of `internal/dispatch/access/losshttp` alone imports them, because it runs the broker itself beside the listener's program.
+  Those three internal Cipher packages import no package of Dispatch.
   Access-token issuance, stored expiry, advertised lifetime, validation and introspection share wall time by default.
   A fixture can select one semantic access-lifecycle clock across those owners without moving proof time, unrelated grant lifetimes, database maintenance or I/O cancellation.
   Existing policy, acting-machine admission and subject-token bounds remain separate and apply before the token is stored.
@@ -1128,6 +1131,11 @@ The four share one module, which pins their dependency versions, and one image; 
 - A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
   A new route is a `/api/v2` row file, or a `route_api_internal_` file where the call stands under `/api/internal` alone, and only a test hook is a new `/api/v1` file.
   Its caller answers stand in `internal/dispatch/api/testdata/caller_answers/<subject>.json`, or in that folder's `frozen.json` for a `v1legacy` route, and a capture with `-capture-caller-module=<subject>` writes that file alone.
+  Where a package of tests has `module_<subject>.go` or `module_<subject>_test.go` files, the route's rows in that package's lists stand in the file of its subject, and the rows of its request types in `testdata/issue_key_census/<subject>.txt`.
+  A small case table of one test keeps the rows of every subject.
+  A subject is not a route module, which is `api` or `v1legacy` alone.
+  To find it, search the `module_` files for the longest part of the new route's path that they hold: a `/api/v2/broadcasts` route is one of `posts`.
+  Where the files of several subjects hold it, as they do for `/api/v2/issues/{key}/`, choose the subject of what the route reads or writes.
   `internal/dispatch/api/testdata/v1-routes/` holds one empty file for each `/api/v1` route that is left, and a test refuses any other, so that list only gets shorter.
   The file of a route that goes moves to `testdata/v1-ended/`.
   `internal/dispatch/routes/v2/final/` holds one empty file for each route that `/api/v2` is meant to have, served yet or not.

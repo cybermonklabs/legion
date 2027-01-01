@@ -16,8 +16,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -97,14 +98,14 @@ func servedDaemonToken(project string) string { return "the-served-daemon-token-
 
 func servedDaemonAnswer(jkt, project string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
-		Active: true, Session: ciphertoken.LegionDaemonSessionPrefix + project, Person: dispatchTestLogin,
-		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project}, Scope: ciphertoken.ScopeLegionStatus,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
+		Active: true, Session: cipheroauth.LegionDaemonSessionPrefix + project, Person: dispatchTestLogin,
+		ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{project}, Scope: cipheroauth.ScopeLegionStatus,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: jkt,
 	}
 }
 
 func servedDaemonActor(project string) map[string]string {
-	return map[string]string{"kind": "session", "id": ciphertoken.LegionDaemonSessionPrefix + project}
+	return map[string]string{"kind": "session", "id": cipheroauth.LegionDaemonSessionPrefix + project}
 }
 
 func (s *servedFence) daemonWrite(t *testing.T, project, method, path, epoch string, header http.Header, body string) httpAnswer {

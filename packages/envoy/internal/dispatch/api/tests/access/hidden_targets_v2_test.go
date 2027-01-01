@@ -16,7 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -211,7 +211,7 @@ func (tour *hiddenTour) agent(name, person string, scope string, projects []stri
 
 func (tour *hiddenTour) stepsOwn(name, person string, as testserver.TourCaller, change func(string) string) (testserver.TourCaller, bool) {
 	answer, told := tour.BrokerAnswer(as.Token)
-	writesByItsListAlone := answer.ProjectScope == ciphertoken.ProjectScopeResults || strings.Contains(answer.Scope, ciphertoken.ScopeLegionStatus)
+	writesByItsListAlone := answer.ProjectScope == cipheroauth.ProjectScopeResults || strings.Contains(answer.Scope, cipheroauth.ScopeLegionStatus)
 	if !told || as.Broker == nil || writesByItsListAlone {
 		return testserver.TourCaller{}, false
 	}
@@ -226,8 +226,8 @@ func (tour *hiddenTour) stepsOwn(name, person string, as testserver.TourCaller, 
 
 func (tour *hiddenTour) outsiders(as testserver.TourCaller, twin absentTwin) []hiddenTourCaller {
 	person, limited := testserver.TourPerson(apitest.UnlistedPerson), testserver.TourPerson(apitest.AccessRestricted)
-	other := tour.agent("other", apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, []string{tour.open}, tour.session)
-	agent := tour.agent("agent", apitest.UnlistedPerson, ciphertoken.ProjectScopePerson, nil, tour.session)
+	other := tour.agent("other", apitest.UnlistedPerson, cipheroauth.ProjectScopeNamed, []string{tour.open}, tour.session)
+	agent := tour.agent("agent", apitest.UnlistedPerson, cipheroauth.ProjectScopePerson, nil, tour.session)
 	var absent []string
 	for _, key := range tour.keys {
 		absent = append(absent, twin.of(key))
@@ -237,8 +237,8 @@ func (tour *hiddenTour) outsiders(as testserver.TourCaller, twin absentTwin) []h
 		{name: "a limited member", hidden: limited, absent: limited, signedIn: true},
 		{name: "a token that names another project", hidden: other, absent: other},
 		{name: "a token that names the project", itsKey: true,
-			hidden: tour.agent("names", apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, tour.keys, tour.session),
-			absent: tour.agent("names-absent", apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, absent, twin.of(tour.session))},
+			hidden: tour.agent("names", apitest.UnlistedPerson, cipheroauth.ProjectScopeNamed, tour.keys, tour.session),
+			absent: tour.agent("names-absent", apitest.UnlistedPerson, cipheroauth.ProjectScopeNamed, absent, twin.of(tour.session))},
 		{name: "an agent of the person", hidden: agent, absent: agent},
 	}
 	if own, held := tour.stepsOwn("own", apitest.UnlistedPerson, as, func(text string) string { return text }); held {
@@ -274,7 +274,7 @@ func (tour *hiddenTour) tellsAReaderOfIt(t *testing.T, step testserver.TourStep,
 	tour.BrokerSays(daemon, testserver.LiveDaemonTokenOf(tour.broker.Jkt, tour.keys[0]))
 	requests := []testserver.TourRequest{withoutActor(request), request, request, request}
 	requests[0].As = testserver.TourPerson("alice")
-	requests[2].As = tour.agent("member", "alice", ciphertoken.ProjectScopePerson, tour.keys, tour.session)
+	requests[2].As = tour.agent("member", "alice", cipheroauth.ProjectScopePerson, tour.keys, tour.session)
 	requests[3].As = testserver.TourCaller{Token: daemon, Broker: tour.broker}
 	if answer, told := tour.BrokerAnswer(request.As.Token); told && request.As.Broker != nil {
 		answer.Person, answer.Projects = "alice", tour.keys
