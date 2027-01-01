@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -919,6 +920,59 @@ func (p *parentWaitsTree) dumpLog() {
 		}
 		fmt.Printf("   daemon log: %s\n", line)
 	}
+}
+
+type busArchitect struct {
+	root, session, secret string
+}
+
+func (r *busRig) architectClaim(key string) {
+	r.t.Helper()
+	token, err := claim.NewToken(r.project, key, claim.RoleArchitect)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
+		Token: token, Project: r.project, Tree: key, Issue: key, Role: claim.RoleArchitect,
+		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(r.t)),
+	}); err != nil {
+		r.t.Fatalf("record the architect's unfinished launch on %s: %v", key, err)
+	}
+	writePrompt(r.t, r.cfg, token)
+}
+
+func (r *busRig) registerArchitect(key string) busArchitect {
+	t := r.t
+	t.Helper()
+	token, err := claim.NewToken(r.project, key, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the launch of "+string(token), func() bool {
+		return slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
+			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
+		})
+	})
+	launch := lastLaunch(t, r.rt, token)
+	dialShim(t, r.built.address, launch.BootToken)
+	session := "ses_" + strings.ToLower(strings.ReplaceAll(key, "-", "_"))
+	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
+		AgentID: session, PluginContract: api.DaemonAPIVersion(),
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("register %s = %d %s, want 200", token, status, body)
+	}
+	var registered claim.RegisterResponse
+	if err := json.Unmarshal(body, &registered); err != nil {
+		t.Fatalf("decode the registration of %s: %v", token, err)
+	}
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
+	}, false); status != http.StatusNoContent {
+		t.Fatalf("ready %s = %d %s, want 204", token, status, body)
+	}
+	return busArchitect{root: key, session: session, secret: registered.Secret}
 }
 
 func (p *parentWaitsTree) closeRoot(architect busArchitect, reason string) {
