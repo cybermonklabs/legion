@@ -523,6 +523,42 @@ func TestACancelFromOutsideEndsNoWaitInLine(t *testing.T) {
 	}
 }
 
+type contextEndsWithTheWait struct {
+	stepSight
+	end context.CancelFunc
+}
+
+func (c *contextEndsWithTheWait) TraceBatchEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	if ReadSQLState(data.Err).Is(pgerrcode.QueryCanceled) {
+		c.end()
+	}
+}
+
+func TestAWriteWhoseContextEndsAsPostgresEndsItsWaitEndsWithTheContext(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	limits := refusingTurnLimits
+	limits.Wait = time.Minute
+	ctx, end := context.WithCancel(turnRequestContext(t))
+	defer end()
+	process := newTracedTurnProcess(t, database, "turn-ended-twice", limits, &contextEndsWithTheWait{end: end})
+	holdOutside(t, database, issues...)
+	writer := process.start(ctx, "the write", lockEach(issues...))
+	got := testwait.Until(t, "the write to end with its wait", func() (turnWriteResult, bool) {
+		process.cancelWait(database, time.Time{})
+		select {
+		case got := <-writer:
+			return got, true
+		default:
+			return turnWriteResult{}, false
+		}
+	})
+	if !errors.Is(got.err, context.Canceled) {
+		t.Errorf("the write ended with %v, want the end of its context", got.err)
+	}
+	process.requireNobodyLeft()
+}
+
 func TestAWaitThatIsCancelledAgainAndAgainStillEndsAtItsLimit(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(1)
