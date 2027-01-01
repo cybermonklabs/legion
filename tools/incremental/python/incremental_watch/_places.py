@@ -29,6 +29,7 @@ _SYSTEM = (
 )
 # The directories into which libraries are installed, wherever these lie
 _OF_LIBRARIES = tuple(os.path.join(os.sep, name, "") for name in ("site-packages", "dist-packages"))
+_OF_TOOLS = *_OF_LIBRARIES, "/node_modules/"
 COMPILED = tuple(importlib.machinery.EXTENSION_SUFFIXES)
 # In the order in which Python tries them.
 _OF_MODULES = (*COMPILED, *importlib.machinery.SOURCE_SUFFIXES, ".pyc")
@@ -143,6 +144,25 @@ class Places:
         """Whether the root lies in this directory."""
         whole_path = path.rstrip("/") + "/"
         return whole_path != self.root and self.root.startswith(whole_path)
+
+    def is_of_tool(self, path: str) -> bool:
+        """Whether code at this path is an installed tool's or library's, which asks for the same
+        variables whoever uses it. Outside of the project that is also what lies beside the places
+        of `PATH`, as `~/.local/lib/tool/run.sh` does where `~/.local/bin` is one."""
+        if self.is_installed(path) or any(name in path for name in _OF_TOOLS):
+            return True
+        return not path.startswith(self.root) and path.startswith(self._beside_programs)
+
+    @functools.cached_property
+    def _beside_programs(self) -> tuple[str, ...]:
+        found = list[str]()
+        places = os.fsdecode(posix.environ.get(b"PATH", b"")).split(os.pathsep)
+        for folder in filter(os.path.isabs, places):
+            above, name = os.path.split(folder.rstrip("/"))
+            above = os.path.join(above, "")
+            is_of_one_tool = name in {"bin", "sbin"} and not self.root.startswith(above)
+            found.append(above if is_of_one_tool else os.path.join(folder, ""))
+        return tuple(found)
 
     def is_own(self, path: str) -> bool:
         return path.startswith(self.own)

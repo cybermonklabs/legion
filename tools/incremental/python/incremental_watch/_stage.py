@@ -29,6 +29,7 @@ from typing import NamedTuple, TypedDict
 import incremental_watch._c_code as _c_code
 import incremental_watch._hooks as _hooks
 import incremental_watch._library as _library
+import incremental_watch._texts as _texts
 import incremental_watch._ways as _ways
 from incremental_watch._heard import heard
 from incremental_watch._kept import Kept
@@ -106,7 +107,8 @@ class Record(TypedDict):
     of_project: list[str]
     """Those of `variables` that the project's own code asked for."""
     named: list[str]
-    """Those that the command or the script of a started program names."""
+    """Those that the command of a started program asks for by its text, or a file of code that one
+    read: a file of the project, or a script outside of it that is none of an installed tool."""
     began: int
     """When, by the system's clock in nanoseconds. What is there now is what the stage found, if it
     did not change since then."""
@@ -268,7 +270,9 @@ class Seen:
         self.variables: dict[str, None] = {}
         self.of_project: set[str] = set()
         self.set_by_project: set[str] = set()
-        self.named_in: set[str] = set()  # the variables that a command or script names
+        self.named_in: set[str] = set()  # the variables that the text of a command or script has
+        # Those that each program which it started got from the stage itself, or not at all.
+        self.own_values: set[str] | None = None
         self.wrote: set[str] = set()
         self.made: set[str] = set()  # files that were not there before
         self.folders: set[str] = set()  # and directories
@@ -904,9 +908,29 @@ class Seen:
             self._is_compared(name)
 
     def named(self, name: str) -> None:
+        """By the text of a program that it starts now, which gets what the stage set before."""
+        if name not in self.set_by_project:
+            self._add_named(name)
+
+    def _add_named(self, name: str) -> None:
         self.variables[name] = None
         self.named_in.add(name)
         self._is_compared(name)
+
+    def gives(self, names: set[str]) -> None:
+        own = names | self.set_by_project
+        self.own_values = own if self.own_values is None else self.own_values & own
+
+    def asked_in(self, files: Iterable[str]) -> None:
+        """The variables that are named in these files of the project, which its programs read."""
+        of_project = [_hooks.source_of(path) for path in files if not _places.is_of_tool(path)]
+        # A process that it forked can have started one with other values.
+        own = set[str]() if self.has_forked else self.own_values or set()
+        for text in _texts.look_at_files(of_project, self.programs):
+            for name in sorted(text.names - own):
+                self._add_named(name)
+            if text.missed is not None:
+                self.unread(_places.short(str(text.file)), text.missed)
 
     def set_variable(self, name: str) -> None:
         self.set_by_project.add(name)
@@ -1082,6 +1106,8 @@ class _Forked:
 
     def named(self, name: str) -> None:
         self._tell(b"f", name)
+
+    def gives(self, names: set[str]) -> None: ...
 
     def search(self, program: str) -> None:
         self._tell(b"p", program)
@@ -1737,6 +1763,7 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
         seen.unheard[_library.LOST.format(lost)] = None
     programs = _Programs(seen)
     looks, lists, changed = [*seen.reads, *seen.links], [*seen.lists], seen.changed()
+    read = dict[str, None]()
     for kind, text in found:
         if kind in "PXxSCUA":
             programs.hear(kind, text)
@@ -1769,6 +1796,7 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
         elif kind == "R":
             name, path = map(normal, text.split("\0"))
             seen.led[name, path] = None
+            read[path] = None
         elif kind == "W":
             path = normal(text.rpartition("\0")[2])
             seen.landed.add(path)
@@ -1785,8 +1813,12 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
         elif kind == "o":
             seen.may_as_told(normal(text[2:]), int(text[0]), is_given=text[1] == "1")
         else:
-            _hear_path(seen, kind, normal(text))
+            path = normal(text)
+            _hear_path(seen, kind, path)
+            if kind == "r":
+                read[path] = None
     programs.end()
+    seen.asked_in(read)
     # Nobody knows whether Python looked there before the notes were written or after.
     since = seen.changed() - changed
     seen.own_seen.update(dict.fromkeys(since.intersection(looks), False))

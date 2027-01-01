@@ -18,8 +18,9 @@ run.
 Its limits, each with the smallest example. What a stage takes in one of these ways can change, and
 the stage is kept. `missed` or `unheard` in its record, or `explain`, names each of the first kind:
 
-- a variable that a started program takes and that neither its command nor its script names:
-  `python -m tool`, where `tool.py` has `os.environ["LEVEL"]`;
+- a variable that a started program takes, where neither its command nor a file of the project that
+  it read asks for it by its name: `os.environ["LE" + "VEL"]` in a script. One that no letter of its
+  name is a capital in counts only where it was set then: `echo $level`;
 - what an earlier stage of the same process read and left in C code, or in a library that got it
   after it was read: `random.seed(open("seed.txt").read())`, then `random.random()` in a later one;
 - where the end of a file was at which it only writes: `open("log.txt", "a").tell()`;
@@ -120,8 +121,9 @@ Nothing names these:
 - the line of a class: `Table.__firstlineno__`;
 - what a thread does when its stage is over.
 
-One thing counts that the stage does not use: the name that it gives to `open` beside an `opener`,
-as a path from the working directory, whatever the opener takes it for.
+Two things count that the stage does not use: the name that it gives to `open` beside an `opener`,
+as a path from the working directory, whatever the opener takes it for; and a variable that a script
+asks for in a line that did not run, `if false; then echo $LEVEL; fi`, or that another script gave it.
 """
 
 from __future__ import annotations

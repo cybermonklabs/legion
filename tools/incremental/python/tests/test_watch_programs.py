@@ -1258,6 +1258,43 @@ def test_each_stage_has_its_own_record(stages: Stages) -> None:
     assert three["files"] == ["notes/one.txt"]
 
 
+FILES = {
+    "level.sh": "echo $LEVEL",
+    "reads.sh": ". ./level.sh",
+    "starts.sh": "sh level.sh",
+    "level.py": "import os; os.environ.get('LEVEL')",
+    "tool.py": "import level",
+    "word.sh": "trap 'echo LEVEL' TERM",
+    "lib/site-packages/level.sh": "echo $LEVEL",
+}
+SH, PY = "import subprocess, sys; subprocess.run(['sh', {}]{})", "import subprocess, sys; {}"
+
+
+@pytest.mark.parametrize(
+    ("stage", "is_named"),
+    [
+        (SH.format("'reads.sh'", ""), True),
+        (SH.format("'starts.sh'", ""), True),
+        (PY.format("subprocess.run([sys.executable, '-m', 'tool'])"), True),
+        (SH.format("'word.sh'", ""), False),
+        (SH.format("'-c', '. lib/site-packages/level.sh'", ""), False),
+        (SH.format("'reads.sh'", ", env={'PATH': '/bin', 'LEVEL': '2'}"), False),
+        ("import os; os.environ['LEVEL'] = '2'; os.system('. ./level.sh')", False),
+        ("import os; os.environ['LEVEL'] = '2'; os.system('echo $LEVEL')", False),
+        (SH.format("'reads.sh'", ", env={'LEVEL': '2'}") + "; import os; os.system('true')", True),
+    ],
+)
+def test_a_variable_counts_that_a_file_of_the_project_asks_for(
+    stage: str, is_named: bool, root: pathlib.Path, stages: Stages
+) -> None:
+    """Of a started program, that file is known, and not what the program took."""
+    for name, text in FILES.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text + "\n")
+    (record,) = stages(stage, LEVEL="1")
+    assert record["named"] == ["LEVEL"] * is_named
+
+
 def test_programs_that_take_a_variable_by_themselves_are_named(stages: Stages) -> None:
     script, child = stages(
         "import subprocess; subprocess.run(['sh', '-c', '. ./level.sh'], check=False)",

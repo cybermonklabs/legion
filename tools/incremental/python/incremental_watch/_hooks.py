@@ -206,6 +206,9 @@ class Listener(Protocol):
         """The import of this module is over: what it holds now, its own code gave it."""
 
     def named(self, name: str) -> None: ...
+    def gives(self, names: set[str]) -> None:
+        """To a program that it is about to start: the variables that have another value there."""
+
     def search(self, program: str) -> None: ...
     def all_variables(self) -> None: ...
     def start(self, program: str) -> None: ...
@@ -516,7 +519,7 @@ def _is_imported(frame: types.FrameType) -> bool:
     return not is_of_project(outer.f_code.co_filename)
 
 
-def _source_of(path: str) -> str:
+def source_of(path: str) -> str:
     try:
         return _import_system.source_from_cache(path) if path.endswith(".pyc") else path
     except ValueError:  # there is no source beside it
@@ -558,7 +561,7 @@ def _hear(
             path = _whole_from(_here.folder, path)
             if path.endswith(_SOURCES) and _is_import():
                 if told.hears_all or (is_of_project(path) and not _is_import_of_code()):
-                    told.load(_source_of(path))
+                    told.load(source_of(path))
                 return
             if not told.hears_all:
                 if path.endswith(_SOURCES) and _is_for_a_message(told):
@@ -794,23 +797,35 @@ def _hear_text(told: Listener, given: tuple[Any, ...]) -> None:
     program, words, folder, variables = given
     if isinstance(words, str | bytes):
         words = [words]
+    handed = set[str]()
     with quiet():
         try:
+            handed = _texts.given_otherwise(variables)
             here = "." if folder is None else _text(folder)
             texts = [_text(word) for word in words]
             words = [word for word in texts if word is not None]
             if here is None or _text(program) is None or len(words) < len(texts):
                 text = _texts.Text(set(), None, "a word of its command is an object of the project")
             else:
-                text = _texts.look(_program(program), words, whole(here), variables)
+                text = _texts.look(_program(program), words, whole(here))
         except Exception as error:  # what is wrong with the command, Python says itself
             text = _texts.Text(set(), None, repr(error))
+    told.gives(handed)
     if text.file is not None:
         told.read(normal(text.file))
-    for name in sorted(text.names):
-        told.named(name)
+    if _is_text_of_project(text.file):
+        for name in sorted(text.names - handed):
+            told.named(name)
     if text.missed is not None:
         told.unread(_program(program), text.missed)
+
+
+def _is_text_of_project(file: str | None) -> bool:
+    """Whether the text of a script, or of the command where there is no file, is the project's own,
+    and not one that an installed tool or library has."""
+    if file is None:
+        return is_of_project(_asker())
+    return places is None or not places.is_of_tool(normal(file))
 
 
 def _with_words(given: tuple[Any, ...]) -> tuple[Any, ...]:
