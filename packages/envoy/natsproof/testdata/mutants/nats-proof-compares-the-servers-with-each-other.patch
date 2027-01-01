@@ -1,0 +1,19 @@
+# nats-proof-compares-the-servers-with-each-other: the accounts of a server are compared with those of the first server and not with the file's.
+# package: ./infra/serversbuild/
+# must fail: TestLiveAccountsServersBuildIsComparedWithTheFile/every_server_differs
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -176,8 +176,12 @@
+ 	}
+ 	causes = append(undeclared, causes...)
+ 	if r.complete {
++		first := map[string]account{}
++		for name, raw := range answered[servers[0]].Accounts {
++			first[name], _ = accountOf(name, raw)
++		}
+ 		for _, name := range servers {
+-			causes = append(causes, r.compare(answered[name], d.accounts)...)
++			causes = append(causes, r.compare(answered[name], first)...)
+ 		}
+ 	}
+ 	if len(causes) > 0 {

@@ -1,0 +1,197 @@
+package serversbuild_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/accountgate"
+	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscensus"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natsproof"
+)
+
+const (
+	programVariable = "NATS_SERVER_PROGRAM"
+	newestLayout    = "authorization-containment.golden"
+
+	keptAccount  = "  EXAMPLE_KEPT {}\n"
+	streamImport = `      {"stream": {"account": "EXAMPLE_A", "subject": "_INBOX.example-reply.machine-9.>"}}` + "\n"
+)
+
+func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+
+type difference struct{ name, from, to, said string }
+
+var differences = []difference{
+	{"an account too few", keptAccount, "", `lacks the account "EXAMPLE_KEPT"`},
+	{"a crossing between two accounts", streamImport, "", `"EXAMPLE_B" lacks 1 stream import`},
+	{"a mapping of a subject", `"example.project-7.new"`, `"example.project-7.newer"`, `"EXAMPLE_A" lacks 1 mapping of the file, has 1`},
+	{"an account too many", "accounts {\n", "accounts {\n  EXAMPLE_NEW {}\n", `has the account "EXAMPLE_NEW"`},
+}
+
+func replacedOnce(t *testing.T, text, from, to string) string {
+	t.Helper()
+	require.Equal(t, 1, strings.Count(text, from), "%q stands once in the file", from)
+	return strings.Replace(text, from, to, 1)
+}
+
+func program(t *testing.T) string {
+	t.Helper()
+	path, given := os.LookupEnv(programVariable)
+	if !given {
+		path = cmdtest.BuildCommand(t, cmdtest.Command{Name: "nats-server", Dir: filepath.Join("..", ".."), Target: "github.com/nats-io/nats-server/v2"})
+	}
+	require.True(t, filepath.IsAbs(path), "%s is %q: it has to be the absolute path of a nats-server", programVariable, path)
+	file, err := os.Open(path)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, file.Close()) }()
+	hash := sha256.New()
+	_, err = io.Copy(hash, file)
+	require.NoError(t, err)
+	t.Logf("nats-server %s, named by %s: %t, SHA-256 %x", path, programVariable, given, hash.Sum(nil))
+	return path
+}
+
+type census struct{ seed, user string }
+
+func (c census) text(t *testing.T) string {
+	t.Helper()
+	layout, err := os.ReadFile(filepath.Join("..", "core", "testdata", newestLayout))
+	require.NoError(t, err)
+	list := func(subjects []string) string {
+		quoted := make([]string, len(subjects))
+		for i, subject := range subjects {
+			quoted[i] = strconv.Quote(subject)
+		}
+		return "[" + strings.Join(quoted, ", ") + "]"
+	}
+	grant := natsgrant.HoldCensus()
+	user := fmt.Sprintf("  \"$SYS\" {\n    users: [\n      {\"nkey\": %q, \"permissions\": {\"publish\": {\"allow\": %s}, \"subscribe\": {\"allow\": %s}}}\n    ]\n  }\n",
+		c.user, list(grant.Publish), list(grant.Subscribe))
+	text := replacedOnce(t, string(layout), "accounts {\n", "accounts {\n"+user+keptAccount+accountgatetest.Accounts)
+	return replacedOnce(t, text, "auth_users: [", fmt.Sprintf("auth_users: [%q, ", c.user))
+}
+
+type hub struct {
+	*accountgatetest.Hub
+	file   string
+	census *nats.Conn
+}
+
+func start(t *testing.T, c census, file string) hub {
+	t.Helper()
+	h := hub{Hub: accountgatetest.StartProgram(t, program(t), file), file: file}
+	for i, name := range accountgatetest.Members {
+		t.Logf("%s reports %s", name, version(t, h.MonitorURL(i)))
+	}
+	conn, err := nats.Connect(h.ClientURL(0), testnats.SeedOption(t, c.seed), nats.CustomInboxPrefix(natsgrant.HoldCensusInbox),
+		nats.MaxReconnects(-1), nats.ReconnectWait(20*time.Millisecond), nats.Timeout(10*time.Second))
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	h.census = conn
+	h.Write(file)
+	return h
+}
+
+func version(t *testing.T, monitor string) string {
+	t.Helper()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, monitor+"/varz", nil)
+	require.NoError(t, err)
+	answer, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, answer.Body.Close()) }()
+	var server struct {
+		Version   string `json:"version"`
+		GitCommit string `json:"git_commit"`
+	}
+	require.NoError(t, json.NewDecoder(answer.Body).Decode(&server))
+	return "version " + server.Version + ", commit " + server.GitCommit
+}
+
+func (h hub) signedIn(t *testing.T) (digest string, err error) {
+	t.Helper()
+	wait := 150 * time.Millisecond
+	return natsproof.Compare(testwait.Context(t), natsproof.Hub{
+		Servers: accountgatetest.Members,
+		File:    func(context.Context) ([]byte, error) { return []byte(h.file), nil },
+		Read: func(ctx context.Context) ([]natscensus.ServerAccounts, error) {
+			read, err := natscensus.ReadAccounts(ctx, h.census, natscensus.Options{Servers: accountgatetest.Members, Wait: wait})
+			if errors.Is(err, natscensus.ErrServerSilent) {
+				wait *= 2
+			}
+			return read, err
+		},
+	})
+}
+
+func (h hub) byJob(t *testing.T) (digest string, err error) {
+	t.Helper()
+	var stdout, stderr strings.Builder
+	code := accountgate.Command(testwait.Context(t), []string{"--namespace", accountgatetest.Namespace, "--statefulset", accountgatetest.StatefulSet, "--service", accountgatetest.Service}, &stdout, &stderr, h.OpenAsJob)
+	if code != 0 {
+		return "", errors.New(stderr.String())
+	}
+	words := strings.Fields(stdout.String())
+	return words[len(words)-1], nil
+}
+
+var readers = map[string]func(h hub, t *testing.T) (digest string, err error){
+	"signed in as the census": hub.signedIn,
+	"the command of the Job":  hub.byJob,
+}
+
+// Where all three servers run the same other accounts, only a comparison with the file finds them.
+func TestLiveAccountsServersBuildIsComparedWithTheFile(t *testing.T) {
+	t.Parallel()
+	for name, differing := range map[string][]int{"one server differs": {2}, "every server differs": {0, 1, 2}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var c census
+			c.seed, c.user = testnats.User(t)
+			file := accountgatetest.Named(t, c.text(t))
+			h := start(t, c, file)
+			for reader, compare := range readers {
+				digest, err := compare(h, t)
+				require.NoError(t, err, reader)
+				require.Equal(t, h.Digest(file), digest, reader)
+			}
+			other := file
+			for _, d := range differences {
+				other = replacedOnce(t, other, d.from, d.to)
+			}
+			for _, server := range differing {
+				h.Stop(server)
+				h.Restart(server, other)
+			}
+			for reader, compare := range readers {
+				_, err := compare(h, t)
+				for _, d := range differences {
+					require.ErrorContains(t, err, d.said, "%s, %s", reader, d.name)
+				}
+				for i, server := range accountgatetest.Members {
+					require.Equal(t, slices.Contains(differing, i), strings.Contains(err.Error(), server), "%s names %s: %v", reader, server, err)
+				}
+				accountgatetest.RequireNoPrivate(t, err.Error())
+			}
+		})
+	}
+}

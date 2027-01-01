@@ -2588,6 +2588,27 @@ A refusal names each server, each account and the kind of what differs:
 - No server reports an export's `response_threshold`, the `leafnodes` block, the users, or what it kept of an earlier file at a reload, such as a limit of `$SYS`.
   For these, only the entry `envoy-file` speaks.
 
+### The comparison on another build of nats-server
+
+**Before you give a hub's servers another build of nats-server,** show that the comparison holds on that build.
+At a commit of this repository, on Linux, give the test the absolute path of the finished program:
+
+```bash
+bazel test //packages/envoy/infra/serversbuild:serversbuild_test \
+  --test_env=NATS_SERVER_PROGRAM=/path/to/nats-server \
+  --nocache_test_results --test_output=all
+```
+
+The test starts clusters of three servers of that program, on a file with the accounts of the newest `accountLayout`.
+It compares them with the file in both ways: signed in to the hub, and at the monitoring ports as `envoy-infra accounts-compare` does.
+Each way has to pass servers that run the file, and to name each server that runs other accounts, both where one does and where all three do.
+
+- The log holds the SHA-256 of the program, and the version and the commit that each server reports.
+- Bazel knows the program by its path alone.
+  Without `--nocache_test_results` it can repeat the result of another program that had the same path.
+- An empty `NATS_SERVER_PROGRAM` fails the test.
+  Without the variable, the test runs the nats-server of `go.mod`.
+
 ### The comparison in a deploy
 
 `envoy-infra:index:AccountGate` fails an update in which a server of a clustered hub does not run the accounts of the hub's file.

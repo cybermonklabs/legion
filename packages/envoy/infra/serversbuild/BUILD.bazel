@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "serversbuild_test",
+    size = "small",
+    srcs = ["servers_build_test.go"],
+    data = [
+        "//bazel/tools:nats_server_2_15_4",
+        "//packages/envoy/infra/core:authorization_goldens",
+    ],  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode([{
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
+        }],
+        "command": "nats-server",
+    }])},  # keep
+    target_compatible_with = ["@platforms//os:linux"],  # keep
+    deps = [
+        "//packages/envoy/infra/accountgate",
+        "//packages/envoy/infra/internal/accountgatetest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscensus",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natsproof",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)
