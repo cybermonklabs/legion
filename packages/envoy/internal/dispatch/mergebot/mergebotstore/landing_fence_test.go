@@ -321,3 +321,76 @@ func TestTheEndOfALandingOwesNothingToAMemberThatLeft(t *testing.T) {
 		t.Fatalf("owed %+v (%v), want one notice of the stall, to #%d", owed, err, stayed.Number)
 	}
 }
+
+func TestRecordTestedTreesQueuesOneNoticeForTheSameSquash(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		tellFirst bool
+	}{
+		{"first notice is pending", false},
+		{"first notice was delivered", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			s, p, staging := passedStaging(t)
+			unit := staging.Members[:1]
+			layer := []mergebot.MergeLayer{{
+				Number: unit[0].Number, Head: unit[0].Head, Commit: "squash", Parent: staging.BaseSHA, Tree: "actual-tree", ObservedMerged: true,
+			}}
+			failed, err := s.IntendMerge(ctx, staging.Repo, staging.ID, unit, staging.BaseSHA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.PostedFailure(ctx, failed, layer); err != nil {
+				t.Fatal(err)
+			}
+			confirmed, err := s.IntendMerge(ctx, staging.Repo, staging.ID, unit, staging.BaseSHA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.ConfirmMerge(ctx, confirmed, layer, true); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := s.Merges(ctx, staging.Repo, staging.ID)
+			if err != nil || len(rows) != 2 || rows[0].ID != failed || rows[1].ID != confirmed {
+				t.Fatalf("journal = %+v (%v), want the failure and confirmation for the same squash", rows, err)
+			}
+			for _, row := range rows {
+				if len(row.Layers) != 1 || row.Layers[0].Commit != "squash" || row.Layers[0].TestedTree != "" {
+					t.Fatalf("journal row = %+v, want one uncompared squash", row)
+				}
+				row.Layers[0].TestedTree = "tested-tree"
+			}
+			if err := s.RecordTestedTrees(ctx, confirmed, rows[1].Layers); err != nil {
+				t.Fatal(err)
+			}
+			owed, err := s.UntoldMerges(ctx, staging.Repo, 10)
+			if err != nil || len(owed) != 1 || owed[0].Merge != confirmed || owed[0].Commit != "squash" {
+				t.Fatalf("after the first comparison, notices = %+v (%v), want one for the squash", owed, err)
+			}
+			want := 1
+			if tc.tellFirst {
+				tx, err := p.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				if told, err := mergebotstore.TellMergeTx(ctx, tx, owed[0]); err != nil || !told {
+					t.Fatalf("tell first notice = %v, %v", told, err)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				want = 0
+			}
+			if err := s.RecordTestedTrees(ctx, failed, rows[0].Layers); err != nil {
+				t.Fatal(err)
+			}
+			owed, err = s.UntoldMerges(ctx, staging.Repo, 10)
+			if err != nil || len(owed) != want || (want == 1 && owed[0].Merge != confirmed) {
+				t.Fatalf("after the stale comparison, notices = %+v (%v), want %d and no duplicate", owed, err, want)
+			}
+		})
+	}
+}
