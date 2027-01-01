@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/fanout/look"
@@ -123,10 +124,7 @@ func (r *Reader) begun(ctx context.Context, session string, writing stores.Writi
 	if errors.Is(err, nats.ErrMsgNotFound) || err == nil && newest.Seq <= writing.After {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	list, err := decoded(newest)
+	list, err := decoded(newest, err)
 	if err != nil {
 		return nil, err
 	}
@@ -159,15 +157,17 @@ func finished(session string, entry, before *stores.FinishedList, written int64)
 // atNumber reads an entry from the log, and gives nats.ErrMsgNotFound where no message stands. A message that is
 // no list names no session.
 func (r *Reader) atNumber(ctx context.Context, seq uint64) (slice.StoredList, error) {
-	m, err := r.cfg.Log.Get(ctx, seq)
-	if err != nil {
-		return slice.StoredList{}, err
-	}
-	return decoded(m)
+	return decoded(r.cfg.Log.Get(ctx, seq))
 }
 
-func decoded(m route.Message) (slice.StoredList, error) {
-	list, err := slice.DecodeList(Decoder{}, m)
+// decoded takes what a read of the log gave. A message that stands and that no server can read is as unreadable as one
+// that is no list.
+func decoded(m route.Message, err error) (list slice.StoredList, _ error) {
+	if err == nil {
+		list, err = slice.DecodeList(Decoder{}, m)
+	} else if !errors.Is(err, bus.ErrUnreadableSubject) {
+		return slice.StoredList{}, err
+	}
 	if err != nil {
 		return slice.StoredList{}, fmt.Errorf("%w: message %d: %w", oldlog.ErrListUnreadable, m.Seq, err)
 	}
@@ -239,10 +239,7 @@ func (r *Reader) inLog(ctx context.Context, session, logID string) ([]stored, er
 	if errors.Is(err, nats.ErrMsgNotFound) || err == nil && len(named) > 0 && named[0].Entry.Seq >= newest.Seq {
 		return named, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	list, err := decoded(newest)
+	list, err := decoded(newest, err)
 	if err != nil {
 		return nil, err
 	}
@@ -416,20 +413,23 @@ func (r *Reader) Recorded(ctx context.Context, session string) ([]oldlog.Listed,
 	return listed, nil
 }
 
-// Leads implements oldlog.Stores with the names that the session replaced, and with those that these replaced.
+// Leads implements oldlog.Stores with the names that the session replaced, and with those that these replaced. One whose
+// own record cannot be read hides none of the others.
 func (r *Reader) Leads(ctx context.Context, session string) ([]string, error) {
 	store, err := r.cfg.Records()
 	if err != nil {
 		return nil, err
 	}
 	names := []string{session}
+	var unread error
 	for i := 0; i < len(names); i++ {
 		record, held, err := store.ReadReplaced(ctx, names[i])
-		if err != nil && record.Value.Data != nil {
-			err = fmt.Errorf("%w: the names that %s replaced: %w", oldlog.ErrListUnreadable, names[i], err)
+		if err != nil && record.Value.Data == nil {
+			return nil, err
 		}
 		if err != nil {
-			return nil, err
+			unread = errors.Join(unread, fmt.Errorf("%w: the names that %s replaced: %w", oldlog.ErrListUnreadable, names[i], err))
+			continue
 		}
 		for _, name := range held.Sessions {
 			if !slices.Contains(names, name.Session) {
@@ -437,7 +437,7 @@ func (r *Reader) Leads(ctx context.Context, session string) ([]string, error) {
 			}
 		}
 	}
-	return names[1:], nil
+	return names[1:], unread
 }
 
 // Marked implements oldlog.Stores.

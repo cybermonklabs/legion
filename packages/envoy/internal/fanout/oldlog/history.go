@@ -63,7 +63,8 @@ type Stores interface {
 	Row(ctx context.Context, session string) (native.FanoutRow, error)
 	// Recorded are the finished entries in a session's record, and none where it has no record.
 	Recorded(ctx context.Context, session string) ([]Listed, error)
-	// Leads are the other sessions whose replacement chain can lead to a session, or could once.
+	// Leads are the other sessions whose replacement chain can lead to a session, or could once, and beside
+	// ErrListUnreadable those of them that it could read.
 	Leads(ctx context.Context, session string) ([]string, error)
 	// Marked reads the entry that a mark holds, which does not say when the log stored it.
 	Marked(session string, mark native.FanoutBehind) (route.ListEntry, error)
@@ -87,19 +88,10 @@ func NewWalker(stores Stores) *Walker { return &Walker{stores: stores} }
 // there, which compares it with the one before it. A name without any entry is left out, and the names whose
 // entry cannot be found come as an *UnreadError beside the others' entries.
 func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error) {
-	leads, err := w.stores.Leads(ctx, session)
-	if err != nil && !errors.Is(err, ErrListUnreadable) {
-		return nil, err
+	leads, unreadLeads := w.stores.Leads(ctx, session)
+	if unreadLeads != nil && !errors.Is(unreadLeads, ErrListUnreadable) {
+		return nil, unreadLeads
 	}
-	return w.entries(ctx, session, mark, leads, err)
-}
-
-// Ahead is At for the session and the names to which its own chain leads, without those that it replaced.
-func (w *Walker) Ahead(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error) {
-	return w.entries(ctx, session, mark, nil, nil)
-}
-
-func (w *Walker) entries(ctx context.Context, session string, mark native.FanoutBehind, leads []string, unreadLeads error) ([]route.ListEntry, error) {
 	ancestry, err := w.stores.Ancestry(ctx)
 	if err != nil {
 		return nil, err
