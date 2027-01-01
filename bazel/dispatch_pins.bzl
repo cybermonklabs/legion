@@ -33,7 +33,12 @@ def _dispatch_build_pins_impl(rctx):
     path = Label("//packages/envoy/scripts:dispatch-build-pins.txt")
     pins = read_dispatch_pins(rctx, path)
     rctx.file("BUILD.bazel", "")
-    rctx.file("pins.bzl", "\"\"\"The values of %s (bazel/dispatch_pins.bzl).\"\"\"\n\nPINS = %s\n" % (path, json.encode_indent(pins, indent = "    ")))
+    overridden = bool(rctx.getenv("TWO_BUILDS_PREVIOUS", ""))
+    rctx.file("pins.bzl", "\"\"\"The values of %s (bazel/dispatch_pins.bzl).\"\"\"\n\nPINS = %s\nPREVIOUS_RELEASE_OVERRIDDEN = %s\n" % (
+        path,
+        json.encode_indent(pins, indent = "    "),
+        overridden,
+    ))
 
 dispatch_build_pins = repository_rule(
     implementation = _dispatch_build_pins_impl,
