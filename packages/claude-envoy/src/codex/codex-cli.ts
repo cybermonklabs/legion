@@ -732,9 +732,11 @@ export async function askSideQuestion(
       } else answered.resolve(answers.join("\n\n"))
     }
   }
-  const settings = managed
-    ? ["--strict-config", "--config", 'default_permissions="legion_side"']
-    : []
+  const settings = [
+    "--config",
+    "tools.experimental_request_user_input.enabled=false",
+    ...(managed ? ["--strict-config", "--config", 'default_permissions="legion_side"'] : []),
+  ]
   const server = startAppServer(command, "claude-envoy-btw", { settings, heard })
   const timer = setTimeout(
     () => answered.reject(new Error(`the side question had no answer after ${timeoutMs} ms`)),
