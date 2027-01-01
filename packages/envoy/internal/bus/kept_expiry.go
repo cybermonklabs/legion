@@ -76,8 +76,8 @@ type Keep struct {
 }
 
 // RoleCopyHeader names, on a message on a session's subject, the copy in the mailbox of a role that it
-// was taken from. The role service still holds that copy, and ends it. The mailbox keeps its own record
-// of the copy under the same name.
+// was taken from. The role service still holds that copy, and ends it. The mailbox's own record of the
+// copy is no such mark, and has another name.
 const RoleCopyHeader = "Envoy-Role-Copy"
 
 const (

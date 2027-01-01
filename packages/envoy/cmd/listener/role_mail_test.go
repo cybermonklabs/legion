@@ -586,7 +586,7 @@ func TestAListenerAsksTheServiceInItsOwnNameForItsSession(t *testing.T) {
 func TestAClaimThatIsPassedOnBringsTheMailThatWaits(t *testing.T) {
 	t.Parallel()
 	rig := onlyService(t)
-	mail := newRoleMail(*rig.deps.delivery, nil, metrics.New())
+	mail := newRoleMail(rig.relays.cfg, nil, metrics.New())
 	t.Cleanup(mail.reader.Stop)
 	rig.deps.delivery.roleMail = mail
 	sender := rig.register(t, sidesOther, "epoch-1", "INFRA")
