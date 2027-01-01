@@ -135,19 +135,24 @@ func TestMergeBotStagingShowsTheInventoryJob(t *testing.T) {
 	if len(jobs) != 2 || jobs[1].Role != mergebot.BuildRoleInventory || jobs[1].Run != "mbb-x-1-a-inventory" || jobs[1].ManagerUID != "uid-i" {
 		t.Fatalf("the run's Jobs project as %+v; want the plan Job and then the inventory Job with its role", jobs)
 	}
+	// Only MergeBotBuildJobV2 is decoded: an enum of another schema can hold numbers.
 	var document struct {
 		Components struct {
-			Schemas map[string]struct {
-				Properties map[string]struct {
-					Enum []string `json:"enum"`
-				} `json:"properties"`
-			} `json:"schemas"`
+			Schemas map[string]json.RawMessage `json:"schemas"`
 		} `json:"components"`
 	}
 	if err := json.Unmarshal(testserver.RenderOpenAPI(t, core.ApiV2ForTest), &document); err != nil {
 		t.Fatal(err)
 	}
-	roles := document.Components.Schemas["MergeBotBuildJobV2"].Properties["role"].Enum
+	var schema struct {
+		Properties map[string]struct {
+			Enum []string `json:"enum"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(document.Components.Schemas["MergeBotBuildJobV2"], &schema); err != nil {
+		t.Fatalf("the contract's MergeBotBuildJobV2: %v", err)
+	}
+	roles := schema.Properties["role"].Enum
 	if want := []string{mergebot.BuildRolePlan, mergebot.BuildRoleInventory, mergebot.BuildRolePart}; !slices.Equal(roles, want) {
 		t.Fatalf("the contract's MergeBotBuildJobV2 roles = %v, want %v", roles, want)
 	}
