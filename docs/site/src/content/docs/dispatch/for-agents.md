@@ -140,6 +140,8 @@ for, else its same-project parent's assignee, else its project's default. An API
 chose, and `dispatch whoami` names the person the token acts for.
 
 To select an ask's recipient at creation, send `asked_of` with the person's email to `POST /api/v2/issues/{key}/asks` or `POST /api/v2/artifacts/{id}/asks`.
+Name somebody who can read the project: Dispatch answers `400 ASSIGNEE_NOT_ALLOWED` and writes nothing for anybody else, also where the ask names nobody and would wait on such a person.
+An approval request is refused in the same way: assign the issue to somebody who can read the project, then ask again.
 To find email addresses, use `GET /api/v2/users`.
 Each item holds `login`, the person's email, and `name`, which is null until a sign-in supplies it.
 A page holds 50 items by default and 200 at most (`limit`), and `offset` reads the next one.
@@ -693,8 +695,8 @@ and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an 
 `GET` and `PUT /api/v2/settings/delivery`,
 `GET /api/v2/projects/{key}/legion/board`, `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares
-no refusal codes for them, a query key they do not declare is not refused, and their `PUT` and
-`DELETE` take no `Idempotency-Key`.
+no refusal codes for their reads and only `WRITE_CONFLICT` for their writes, a query key they do not
+declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
 The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built with the Go
@@ -705,7 +707,7 @@ carries a `Link` header (`rel="successor-version"`) naming the `/api/v2` route t
 answers for it (or `GET /api/v2`). Its routes go one by one, and a request under `/api/v1` that no
 route serves answers `410 API_V1_ENDED`, which says how to update the `dispatch` command
 ([HTTP API v1](/legion/dispatch/reference/api-v1/)). A request at a route that `/api/v2` has no longer
-answers `410 API_ROUTE_ENDED`, which names the route to use in its place. The `dispatch` command still calls `/api/v1`
+answers `410 API_ROUTE_ENDED`, which names the route to use in its place, or says that none took it. The `dispatch` command still calls `/api/v1`
 at that release, and names itself and its release in its `User-Agent`
 (`dispatch/<version> (<plugin>)`), which Dispatch's access log records.
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -16,10 +17,6 @@ import (
 var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
 	// The approve-only gate reads the kind of an ask that its token sees.
 	"PUT /api/v2/asks/{id}/state",
-})
-
-var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
-	"POST /api/v1/asks/{id}/instructed-rewrites": noObject,
 })
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
@@ -70,9 +67,3 @@ func refusalRewordOverOlderWords(_ *testing.T, _ *testserver.RouteTour, request 
 	request.Body = map[string]any{"question": "Which way did the tour go?", "words_revision": "0"}
 	return request
 }
-
-var _ = callerWriteRows.Add("callerWriteRows",
-	callerHook("POST /api/v1/issues/{key}/_test/ask-repair", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
-		return callerSend{target: strings.ReplaceAll(pattern, "{key}", tour.Issue(t).Key), body: map[string]any{"ask_id": callerAsk(t, tour)}}
-	}),
-)

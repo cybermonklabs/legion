@@ -151,6 +151,14 @@ func (a *Agent) SendFrom(subagent string, update map[string]any) {
 	served.updateOf(subagent, update)
 }
 
+// Raw sends this message of Claude Code at once, outside the script of a turn, as the adapter passes it on.
+func (a *Agent) Raw(message map[string]any) {
+	a.mu.Lock()
+	served := a.live
+	a.mu.Unlock()
+	served.raw(message)
+}
+
 // Serve speaks ACP on conn until its input ends, and returns when each turn has ended with it.
 func (a *Agent) Serve(conn io.ReadWriter) error {
 	ctx, end := context.WithCancel(context.Background())
@@ -627,6 +635,16 @@ func (t *Turn) Call(command string) string {
 func (t *Turn) Announce(command string) string {
 	id := callID()
 	t.announce(id, command)
+	return id
+}
+
+// Use starts a call of this tool with this input. Like the adapter of Claude Code, it first tells the client
+// the name of the tool with an empty input, and then the input.
+func (t *Turn) Use(tool, title string, input map[string]any) string {
+	id := callID()
+	meta := map[string]any{"claudeCode": map[string]any{"toolName": tool}}
+	t.live.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": id, "status": "pending", "kind": "other", "title": tool, "rawInput": map[string]any{}, "_meta": meta})
+	t.live.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": id, "title": title, "rawInput": input, "_meta": meta})
 	return id
 }
 

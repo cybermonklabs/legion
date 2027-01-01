@@ -62,7 +62,7 @@ func IsConversationKind(kind string) bool {
 
 // MaySettleConversationNode reports whether a writer makes a requirement's or a check's state as
 // a person's own act: its request's credential holds approve, which a signed-in browser's does
-// (model.BrowserActor). A writer with no credential, as a stored actor is read back, holds none.
+// (model.Scopes). A writer with no credential, as a stored actor is read back, holds none.
 func MaySettleConversationNode(writer model.Actor) bool {
 	return writer.Credential.Holds(model.ScopeApprove)
 }
@@ -318,11 +318,11 @@ func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, 
 		return &changes[index]
 	}
 	for index := range nodes {
-		if node := &nodes[index]; IsConversationKind(node.Kind) {
-			if node.Supertag != node.Kind {
-				return nil, nil, fmt.Errorf("the %s %s carries the supertag %q: a requirement or a check is its own supertag", node.Kind, node.ID, node.Supertag)
+		if node := &nodes[index]; IsConversationKind(node.Type.Kind()) {
+			if node.Type.Supertag() != node.Type.Kind() {
+				return nil, nil, fmt.Errorf("the %s %s carries the supertag %q: a requirement or a check is its own supertag", node.Type.Kind(), node.ID, node.Type.Supertag())
 			}
-			held := change(node.Kind, node.ID, node.MadeBy)
+			held := change(node.Type.Kind(), node.ID, node.MadeBy)
 			held.node, held.writer = node, node.MadeBy
 		}
 	}
@@ -333,7 +333,7 @@ func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, 
 			continue
 		}
 		held := change(tuple.FromKind, tuple.FromID, tuple.Who)
-		switch tuple.Kind {
+		switch tuple.Name() {
 		case TupleAuthoredBy, TupleInformedBy:
 		case TupleOfIssue:
 			if tuple.ToKind != KindIssue || !tuple.Asserted {
@@ -348,7 +348,7 @@ func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, 
 			}
 		case AttributeVisibility, AttributeProject, AttributeParties:
 			return nil, nil, fmt.Errorf("the %s %s takes no %s tuple from its writer: the store states it from the node the write holds, "+
-				"so the node and its tuples never disagree", tuple.FromKind, tuple.FromID, tuple.Kind)
+				"so the node and its tuples never disagree", tuple.FromKind, tuple.FromID, tuple.Name())
 		default:
 			held.content = true
 		}
@@ -356,11 +356,11 @@ func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, 
 	var links []conversationLink
 	for index := range tuples {
 		tuple := &tuples[index]
-		if !IsConversationKind(tuple.FromKind) || !tuple.Asserted || tuple.Kind != TuplePartOf && tuple.Kind != TupleServes {
+		if !IsConversationKind(tuple.FromKind) || !tuple.Asserted || tuple.Name() != TuplePartOf && tuple.Name() != TupleServes {
 			continue
 		}
 		link := conversationLink{
-			kind: tuple.FromKind, id: tuple.FromID, link: tuple.Kind, toKind: tuple.ToKind, toID: tuple.ToID,
+			kind: tuple.FromKind, id: tuple.FromID, link: tuple.Name(), toKind: tuple.ToKind, toID: tuple.ToID,
 			issue: issues[[2]string{tuple.FromKind, tuple.FromID}],
 		}
 		refused := &ConversationLinkError{Kind: link.kind, ID: link.id, Link: link.link, ToKind: link.toKind, ToID: link.toID}

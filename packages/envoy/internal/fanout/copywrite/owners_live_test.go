@@ -420,8 +420,9 @@ func (c *ownersCase) heldBack(p *sliceProcess, i int, got Result) {
 	p.w.mu.Unlock()
 	read := slices.DeleteFunc(slices.Clone(c.entries), func(e mailboxEntry) bool { return e.number > newest })
 	later := slices.ContainsFunc(read, func(e mailboxEntry) bool { return c.words[e.word].copy.Change > word.copy.Change })
+	told := slices.DeleteFunc(slices.Clone(read), func(e mailboxEntry) bool { return e.log != p.log && c.words[e.word].gap() })
 	switch {
-	case !c.passed[i] || c.standsIn(read, i):
+	case !c.passed[i] || c.standsIn(told, i):
 		c.fail("a word is held back that nobody passed over or that stands")
 	case got.Answer.Outcome != HeldBack && !later:
 		c.fail("a word is held back for a later stay that does not stand")

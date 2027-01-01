@@ -132,6 +132,10 @@ func theReasoningRoutesWriteEachNodeAndAnswerItsShapeOn(t *testing.T, routes api
 	if got := rig.Current(refs.BlockNodeKind, rig.RequirementNode, graphstore.TupleConstrainedBy); !slices.Equal(got, []string{"constraint/" + constraint.ID}) {
 		t.Errorf("the requirement holds constrained_by %v, want the constraint", got)
 	}
+	undeclared := rig.Post(apitest.NodePath(rig.RequirementNode, "pointers"), map[string]any{
+		"kind": "covers", "action": issuekit.PointerAppendForTest, "to": constraint.Address,
+	}, "alice")
+	apitest.RequireRefusedNaming(t, "a pointer of a kind that nothing declares", undeclared, http.StatusBadRequest, "POINTER_INPUT", "covers")
 	measured := rig.Post("/constraints", map[string]any{"measurement": "p99 write latency", "value": "41 ms", "taken_where": "staging, 2026-11-15"}, "alice")
 	if measured.Code != http.StatusCreated {
 		t.Fatalf("write a measurement: status=%d body=%s", measured.Code, measured.Body.String())
@@ -162,22 +166,22 @@ func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.Node
 	rig.Routes = routes
 
 	before, _ := rig.Counts(graphstore.KindLens, graphstore.TupleHasKind)
-	apitest.RequireRefusedNaming(t, "a lens with no kind", rig.Post("/lenses", map[string]any{"on": rig.Spec}, "alice"),
+	apitest.RequireRefusedNaming(t, "a lens with no kind", rig.PostLens(map[string]any{"on": rig.Spec}, "alice"),
 		http.StatusBadRequest, "LENS_KIND_REQUIRED", "kind")
-	apitest.RequireRefusedNaming(t, "a lens of a kind nobody holds", rig.Post("/lenses", map[string]any{"on": rig.Spec, "kind": "astrology"}, "alice"),
+	apitest.RequireRefusedNaming(t, "a lens of a kind nobody holds", rig.PostLens(map[string]any{"on": rig.Spec, "kind": "astrology"}, "alice"),
 		http.StatusBadRequest, "INVALID_POINTER", "astrology")
-	apitest.RequireRefusedNaming(t, "a lens triggered by a spec", rig.Post("/lenses", map[string]any{"on": rig.Spec, "kind": "trade-off", "triggered_by": rig.Spec}, "alice"),
+	apitest.RequireRefusedNaming(t, "a lens triggered by a spec", rig.PostLens(map[string]any{"on": rig.Spec, "kind": "trade-off", "triggered_by": rig.Spec}, "alice"),
 		http.StatusBadRequest, "INVALID_POINTER", "triggered_by")
-	apitest.RequireRefusedNaming(t, "a lens with a blank finding", rig.Post("/lenses", map[string]any{"on": rig.Spec, "kind": "trade-off", "findings": []any{"A finding.", "   "}}, "alice"),
+	apitest.RequireRefusedNaming(t, "a lens with a blank finding", rig.PostLens(map[string]any{"on": rig.Spec, "kind": "trade-off", "findings": []any{"A finding.", "   "}}, "alice"),
 		http.StatusBadRequest, "LENS_INPUT", "finding 2")
-	apitest.RequireRefusedNaming(t, "author on the shared bearer", apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/lenses",
+	apitest.RequireRefusedNaming(t, "author on the shared bearer", apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/lenses",
 		map[string]any{"on": rig.Spec, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor, "actor": apitest.SessionActor()}),
 		http.StatusForbidden, "AUTHOR_NAMES_NOBODY")
 	if after, _ := rig.Counts(graphstore.KindLens, graphstore.TupleHasKind); after != before {
 		t.Fatalf("the store holds %d lenses after the refusals, and held %d before", after, before)
 	}
 
-	shared := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/lenses",
+	shared := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/lenses",
 		map[string]any{"on": rig.Spec, "kind": "inversion", "actor": apitest.SessionActor()})
 	if shared.Code != http.StatusCreated {
 		t.Fatalf("a lens on the shared bearer: status=%d body=%s", shared.Code, shared.Body.String())
@@ -315,9 +319,9 @@ func aFarEndTheCallerMayNotSeeAnswersAsNoNodeOn(t *testing.T, routes apitest.Nod
 	lenses, _ := rig.Counts(graphstore.KindLens, graphstore.TupleHasKind)
 	for _, address := range []string{hidden.Address, nobodys} {
 		segment := strings.TrimPrefix(address, "dispatch://")
-		refused("bob's lens on", address, rig.Post("/lenses", map[string]any{"on": address, "kind": "botec"}, "bob"))
+		refused("bob's lens on", address, rig.PostLens(map[string]any{"on": address, "kind": "botec"}, "bob"))
 		refused("bob's finding under", segment, rig.Post(apitest.NodePath(segment, "findings"), map[string]any{"text": "Mine."}, "bob"))
-		refused("bob's trigger by", address, rig.Post("/lenses", map[string]any{"on": rig.Spec, "kind": "botec", "triggered_by": address}, "bob"))
+		refused("bob's trigger by", address, rig.PostLens(map[string]any{"on": rig.Spec, "kind": "botec", "triggered_by": address}, "bob"))
 	}
 	if after, _ := rig.Counts(graphstore.KindLens, graphstore.TupleHasKind); after != lenses {
 		t.Fatalf("the store holds %d lenses after bob's refusals, and held %d before", after, lenses)
@@ -572,8 +576,8 @@ func TestARepeatedLensWriteUnderItsKeyWritesOnce(t *testing.T) {
 	before, _ := rig.Counts(graphstore.KindLens, graphstore.TupleHasKind)
 	key := uuid.NewString()
 	body := map[string]any{"on": rig.Spec, "kind": "botec", "findings": []string{"A thousand writes a second."}}
-	first := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/lenses", body, "alice", key)
-	second := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/lenses", body, "alice", key)
+	first := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/lenses", body, "alice", key)
+	second := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/lenses", body, "alice", key)
 	if first.Code != http.StatusCreated || second.Code != http.StatusCreated || first.Body.String() != second.Body.String() {
 		t.Fatalf("the two writes under one key answer %d %s and %d %s", first.Code, first.Body.String(), second.Code, second.Body.String())
 	}
@@ -681,19 +685,19 @@ func aChildIsNeverWiderThanItsParentOn(t *testing.T, routes apitest.NodeRoutes) 
 
 	project := map[string]any{"visibility": graphstore.VisibilityProject}
 	for _, refused := range []struct {
-		name, path string
-		body       map[string]any
-		child      string
-		parent     string
+		name, target string
+		body         map[string]any
+		child        string
+		parent       string
 	}{
-		{"a project risk under alice's pre-mortem", "/risks", apitest.WithFields(risk, project), "dispatch://risk/", hidden.Address},
-		{"a project lens on alice's constraint", "/lenses", apitest.WithFields(map[string]any{"on": constraint.Address, "kind": "botec"}, project), "dispatch://lens/", constraint.Address},
-		{"a project lens on alice's pre-mortem", "/lenses", apitest.WithFields(map[string]any{"on": hidden.Address, "kind": "botec"}, project), "dispatch://lens/", hidden.Address},
-		{"a project lens on the finding of alice's pre-mortem", "/lenses", apitest.WithFields(map[string]any{"on": finding, "kind": "botec"}, project), "dispatch://lens/", finding},
+		{"a project risk under alice's pre-mortem", rig.Routes.Under(rig.Issue, "/risks"), apitest.WithFields(risk, project), "dispatch://risk/", hidden.Address},
+		{"a project lens on alice's constraint", rig.Routes.Lenses(rig.Issue), apitest.WithFields(map[string]any{"on": constraint.Address, "kind": "botec"}, project), "dispatch://lens/", constraint.Address},
+		{"a project lens on alice's pre-mortem", rig.Routes.Lenses(rig.Issue), apitest.WithFields(map[string]any{"on": hidden.Address, "kind": "botec"}, project), "dispatch://lens/", hidden.Address},
+		{"a project lens on the finding of alice's pre-mortem", rig.Routes.Lenses(rig.Issue), apitest.WithFields(map[string]any{"on": finding, "kind": "botec"}, project), "dispatch://lens/", finding},
 	} {
 		risks, places := rig.Counts(graphstore.KindRisk, graphstore.TuplePartOf)
 		lenses, _ := rig.Counts(graphstore.KindLens, graphstore.TuplePartOf)
-		answer := apitest.RequireRefusedNaming(t, refused.name, rig.Post(refused.path, refused.body, "alice"),
+		answer := apitest.RequireRefusedNaming(t, refused.name, rig.As()(http.MethodPost, refused.target, refused.body),
 			http.StatusBadRequest, apicode.VisibilityWiderThanParent.V1Name(), refused.parent)
 		if !strings.HasPrefix(answer.Error, refused.child) {
 			t.Errorf("%s is refused %q, want it to name the node it drew, %s<uuid>, first", refused.name, answer.Error, refused.child)
