@@ -35,6 +35,7 @@ const (
 	projectOwner  = "owner@example.com"
 	backBound     = 15 * time.Second
 	endedToken    = "token_not_live"
+	keptStream    = "KEPT"
 )
 
 //go:embed loss_notes_live_test.go
@@ -64,7 +65,7 @@ type lossStand struct {
 
 func newLossStand(t *testing.T) *lossStand {
 	t.Helper()
-	return withDispatch(t, newStoppedCutStand(t, nativeBuild("")))
+	return withDispatch(t, newStoppedCutStand(t, deployedTimesBuild()))
 }
 
 func withDispatch(t *testing.T, stand *cutStand) *lossStand {
@@ -172,7 +173,7 @@ type inside struct {
 func (s *lossStand) enter(t *testing.T, p pathSession, by entrance, token, path string) inside {
 	t.Helper()
 	conn := s.in(t, p, by.url, token)
-	if got, err := pathOf(conn, p.name); err != nil || got != path {
+	if got, err := p.pathOf(conn); err != nil || got != path {
 		t.Fatalf("%s has the rights of the path %q (%v), want %q", p.name, got, err, path)
 	}
 	return inside{p, by, token, conn, time.Now()}
@@ -267,33 +268,34 @@ func (s *lossStand) requireStay(t *testing.T, lost []inside, stay ...inside) {
 // keptMail is mail that the hub keeps for a session until the session says that it came. The session has
 // no right to say so to JetStream itself, so the sender passes its word on.
 type keptMail struct {
-	subject string
-	stop    func() (last uint64)
+	session  pathSession
+	outsider *nats.Conn
+	js       nats.JetStreamContext
+	stop     func() (last uint64)
 
 	mu   sync.Mutex
 	came map[uint64]bool
 }
 
+func keptUntilHeardAt(subject string) *nats.ConsumerConfig {
+	return &nats.ConsumerConfig{Durable: "session", DeliverSubject: subject, AckPolicy: nats.AckExplicitPolicy, AckWait: time.Second}
+}
+
 func (s *lossStand) keepMail(t *testing.T, p pathSession) *keptMail {
 	t.Helper()
-	const stream, subject = "KEPT", "kept.mail"
-	m := &keptMail{subject: "test.native." + p.name, came: map[uint64]bool{}}
+	const subject = "kept.mail"
 	js, err := s.outsider.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	testwait.Until(t, "JetStream to have a leader and keep the mail of "+p.name, func() (error, bool) {
-		_, err := js.AddStream(&nats.StreamConfig{Name: stream, Subjects: []string{subject}, Storage: nats.MemoryStorage}, nats.MaxWait(time.Second))
+		_, err := js.AddStream(&nats.StreamConfig{Name: keptStream, Subjects: []string{subject}, Storage: nats.MemoryStorage}, nats.MaxWait(time.Second))
 		if err == nil {
-			_, err = js.AddConsumer(stream, &nats.ConsumerConfig{
-				Durable: "session", DeliverSubject: m.subject + ".mail", AckPolicy: nats.AckExplicitPolicy, AckWait: time.Second,
-			}, nats.MaxWait(time.Second))
+			_, err = js.AddConsumer(keptStream, keptUntilHeardAt("kept.unread"), nats.MaxWait(time.Second))
 		}
 		return err, err == nil
 	})
-	if _, err := s.outsider.Subscribe(m.subject+".came", func(word *nats.Msg) { _ = s.outsider.Publish(string(word.Data), nil) }); err != nil {
-		t.Fatal(err)
-	}
+	m := &keptMail{session: p, outsider: s.outsider, js: js, came: map[uint64]bool{}}
 	stopping := make(chan struct{})
 	var sending sync.WaitGroup
 	var last uint64
@@ -326,16 +328,24 @@ func (s *lossStand) keepMail(t *testing.T, p pathSession) *keptMail {
 func (m *keptMail) readBy(t *testing.T, conn *nats.Conn) {
 	t.Helper()
 	before := m.count()
-	if _, err := conn.Subscribe(m.subject+".mail", func(mail *nats.Msg) {
+	to, from := m.session.nativeSubjects(t, conn)
+	if _, err := m.outsider.Subscribe(from, func(word *nats.Msg) { _ = m.outsider.Publish(string(word.Data), nil) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Subscribe(to, func(mail *nats.Msg) {
 		if about, err := mail.Metadata(); err == nil {
 			m.mu.Lock()
 			m.came[about.Sequence.Stream] = true
 			m.mu.Unlock()
-			_ = conn.Publish(m.subject+".came", []byte(mail.Reply))
+			_ = conn.Publish(from, []byte(mail.Reply))
 		}
 	}); err != nil {
 		t.Fatal(err)
 	}
+	testwait.Until(t, "the hub to send the mail of "+m.session.name+" to this connection", func() (error, bool) {
+		_, err := m.js.UpdateConsumer(keptStream, keptUntilHeardAt(to), nats.MaxWait(time.Second))
+		return err, err == nil
+	})
 	testwait.WithinPolling(t, soon, 10*time.Millisecond, "mail to come by the connection", func() bool { return m.count() > before })
 }
 

@@ -313,6 +313,17 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([["POST", "/api/v2/issues/{key}/role-failures"]]),
+    fields: exclusions(
+      ["at", "timestamps and cursors"],
+      ["cause kind", "state or routing tags"],
+      ["detail", "the Legion daemon's own sentence about a failure; no agent writes to this route"],
+      ["role", "agent, model and role selectors"],
+      ["session", "attribution or recipients"],
+      ["task", "references to other records"]
+    ),
+  },
+  {
     match: routes([["POST", "/api/v2/issues/{key}/parent-approvals"]]),
     fields: exclusions([
       "carries.* divides.*",
@@ -609,7 +620,10 @@ const SCOPED_BODY = [
   {
     match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
     fields: exclusions(
-      ["ops.[].op ops.[].kind", "state or routing tags (the operation and the node's kind)"],
+      [
+        "ops.[].op ops.[].kind ops.[].of",
+        "state or routing tags (the operation, the node's kind and what a supersession supersedes)",
+      ],
       [
         "ops.[].node ops.[].under ops.[].after ops.[].serves.[] ops.[].informed_by.[]",
         "references to other records (the node, its source, the requirements a check serves and what informed a requirement)",

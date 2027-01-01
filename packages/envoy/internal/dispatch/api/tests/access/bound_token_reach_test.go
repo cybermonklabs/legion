@@ -69,7 +69,6 @@ func TestABoundTokenReachesAPrivateProjectOnlyWhereItsPersonSeesIt(t *testing.T)
 	}
 }
 
-// fullOnly marks a route that Dispatch serves to no limited member, whatever their token names.
 type reachAttempt struct {
 	name     string
 	fullOnly bool

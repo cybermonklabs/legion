@@ -23,18 +23,21 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -184,7 +187,7 @@ func TestASessionThatARequestNamesIsChargedOnceTheServerAcceptsIt(t *testing.T) 
 		judged := httptest.NewRecorder()
 		handler.ServeHTTP(judged, check())
 		testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "POST "+apitest.CapabilityChecksPath), judged)
-		if answer := apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, judged); answer.Decision != "allowed" {
+		if answer := apitest.DecodeBody[requestkit.CapabilityCheckAnswerForTest](t, judged); answer.Decision != "allowed" {
 			t.Fatalf("the check answered %d %s, want the close allowed", judged.Code, judged.Body)
 		}
 		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "token", http.StatusOK)
@@ -941,7 +944,7 @@ func TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored(t *testing.T) {
 
 	t.Run("a replay that cannot read whether a delete ended its answer", func(t *testing.T) {
 		rig := newSharesRig(t)
-		ended := &failedQuery{sql: api.AnswerEndedQueryForTest}
+		ended := &failedQuery{sql: requestkit.AnswerEndedQueryForTest}
 		rig.options.Store = tracedStore(t, ended)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
 		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload whose replay fails", "A spec")
@@ -963,12 +966,10 @@ func TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored(t *testing.T) {
 		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A status change that stopped", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 		var run string
-		if err := stored.Pool.QueryRow(context.Background(), `
+		facts.Row(t, stored.Pool, &run, `
 			insert into going_requests (author, project, words, ends_at)
 			values ('{"kind":"session","owner":"alice"}'::jsonb, 'ACT', 'Start the issue.', now() + interval '1 hour') returning id::text
-		`).Scan(&run); err != nil {
-			t.Fatalf("record the run that the status change names: %v", err)
-		}
+		`)
 		const key = "a-keyed-status-change-that-stopped"
 		change := func() *http.Request {
 			req := chargedRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/status-change", token.Token,
@@ -1005,8 +1006,8 @@ func TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored(t *testing.T) {
 			lost.armed.Store(true)
 			defer lost.armed.Store(false)
 			repeat(t, change(), http.StatusConflict)
-			if got := lost.taken.Load(); got != api.KeyedClaimTriesForTest {
-				t.Errorf("the repeat lost %d take-overs, want all its %d tries", got, api.KeyedClaimTriesForTest)
+			if got := lost.taken.Load(); got != requestkit.KeyedClaimTriesForTest {
+				t.Errorf("the repeat lost %d take-overs, want all its %d tries", got, requestkit.KeyedClaimTriesForTest)
 			}
 		})
 		for _, next := range []struct {
@@ -1032,7 +1033,7 @@ func TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored(t *testing.T) {
 			repeat(t, change(), http.StatusInternalServerError)
 		})
 		t.Run("its own run ended", func(t *testing.T) {
-			write(t, "end the run that the status change names", `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, run)
+			facts.Exec(t, stored.Pool, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, run)
 			repeat(t, change(), http.StatusNotFound)
 		})
 	})

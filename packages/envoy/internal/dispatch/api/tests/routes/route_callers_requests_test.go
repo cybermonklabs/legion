@@ -24,17 +24,20 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -196,7 +199,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		}
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
-		name := http.MethodPut + " " + version + core.ProjectPrivacyAckPatternForTest
+		name := http.MethodPut + " " + version + apiaccess.ProjectPrivacyAckPatternForTest
 		if build, ok := requests[name]; ok {
 			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 				made := build(t, w, m)
@@ -255,7 +258,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				return func(t *testing.T) callerBuilt {
 					built := made(t)
 					session := built.nameNewSession()
-					if err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson); err != nil {
+					if _, err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson, access.ProofHeld); err != nil {
 						t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
 					}
 					return built
@@ -328,6 +331,7 @@ func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) call
 			projects = w.projectsOf(t)
 		}
 		send := make(t)
+		w.tieReadSession(t, mount, send.target)
 		return callerBuilt{send: send, target: callerTarget{
 			project: cmp.Or(callerPathProject(send.target), apitest.DriveProject), projects: projects, session: callerPathSession(send.target), person: person,
 		}}
@@ -459,7 +463,7 @@ func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) cal
 	return func(t *testing.T) callerBuilt {
 		t.Helper()
 		send := make(t)
-		if core.KeyedMethodForTest(mount.route) && send.header.Get(contracts.IdempotencyKeyHeader) == "" {
+		if usecases.KeyedMethodForTest(mount.route) && send.header.Get(contracts.IdempotencyKeyHeader) == "" {
 			send.header = send.header.Clone()
 			if send.header == nil {
 				send.header = http.Header{}
@@ -522,6 +526,21 @@ func callerPathSession(target string) string {
 	return session
 }
 
+func (w *callerWorld) tieReadSession(t *testing.T, mount callerMount, target string) {
+	t.Helper()
+	session := mount.pathValue(target, "{session_id}")
+	if session == "" {
+		return
+	}
+	person := "alice"
+	if slices.Contains(callerSessionAnswersMounts, mount.Name()) {
+		person = apitest.DrivePerson
+	}
+	if _, err := access.TieSession(t.Context(), w.database.Pool, session, person, access.ProofHeld); err != nil {
+		t.Fatalf("tie %s to %s: %v", session, person, err)
+	}
+}
+
 func callerGET(drive apitest.RowDrive) callerRequest {
 	return func(_ *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt {
 		return w.readsBuild(mount, func(t *testing.T) callerSend {
@@ -580,7 +599,6 @@ func callerNamesOf(text string) []string {
 
 func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 	t.Helper()
-	ctx := context.Background()
 	if name == "going" {
 		alice, _, err := api.ServerOptionalActorForTest(w.served, callerCookie("alice")(t, w, callerSend{method: http.MethodGet, target: "/api/v2/me"}, callerTarget{}))
 		if err != nil {
@@ -591,13 +609,11 @@ func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 			t.Fatalf("encode alice's actor: %v", err)
 		}
 		var going string
-		if err := w.database.Pool.QueryRow(ctx, `
+		facts.Row(t, w.database.Pool, &going, `
 			insert into going_requests (author, project, words, created_at, ends_at)
 			values ($1::jsonb, '', 'what happened to the pod?', now() - interval '2 minutes', now() - interval '90 seconds')
 			returning id::text
-		`, author).Scan(&going); err != nil {
-			t.Fatalf("write a going run past its deadline: %v", err)
-		}
+		`, author)
 		return going
 	}
 	t.Fatalf("a GET that writes names an unsupported fresh value $%s", name)

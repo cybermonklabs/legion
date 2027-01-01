@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `scripts/dev-stack-pod.sh up <name>` runs a stack built from the checkout in one pod of a
+  Kubernetes cluster: Dispatch with its web app, the Envoy listener, the secrets broker, the sign-in
+  issuer, NATS and an empty Postgres. It forwards their ports to 127.0.0.1 and prints the addresses
+  and tokens. Kubernetes deletes the stack at its time limit. `list` and `down` show and end stacks.
+  `up` and `down` refuse a stack of another owner, which is the name of the machine or
+  `DEV_STACK_OWNER`. `dev-stack.sh --build-only <dir>` builds the stack's binaries and stops.
+time: 2026-12-31T23:47:00Z
+custom:
+  Issue: INFRA-9885

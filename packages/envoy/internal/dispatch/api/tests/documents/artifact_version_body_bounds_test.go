@@ -9,7 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -45,7 +46,7 @@ func TestAVersionNumberInABodyAboveTheColumnsRangeIsRefusedNotAFault(t *testing.
 		if largest.Code != http.StatusOK {
 			t.Fatalf("PATCH %s read_version %d: status=%d body=%s, want 200", path, math.MaxInt32, largest.Code, largest.Body.String())
 		}
-		if read := apitest.DecodeBody[core.MarkV2ForTest](t, largest); read.ReadVersion == nil || *read.ReadVersion != math.MaxInt32 {
+		if read := apitest.DecodeBody[inbox.MarkV2ForTest](t, largest); read.ReadVersion == nil || *read.ReadVersion != math.MaxInt32 {
 			t.Errorf("PATCH %s read_version %d stored %v, want %d", path, math.MaxInt32, read.ReadVersion, math.MaxInt32)
 		}
 	})

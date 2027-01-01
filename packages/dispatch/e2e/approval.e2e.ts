@@ -896,6 +896,7 @@ test("an approval ask's Inbox row, drawer link and bare ask route land on the sp
   const issue = await createIssue({ project: "GATE", spec: "The plan.", title: "Design gate" });
   const requested = withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, session));
   const specPath = `/issues/${issue.key}/spec?ask=${requested.ask.id}`;
+  const versionPath = `/issues/${issue.key}/artifacts/spec?v=1&ask=${requested.ask.id}`;
 
   const anchoredAsk = await createAsk(
     issue.key,
@@ -930,8 +931,9 @@ test("an approval ask's Inbox row, drawer link and bare ask route land on the sp
     const documentLink = drawerCard.getByRole("link", { name: "spec.md, version 1" });
     await expect(documentLink).toBeVisible();
     await documentLink.click();
-    await expect(page).toHaveURL(specPath);
+    await expect(page).toHaveURL(versionPath);
     await expect(drawer(page)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
 
     await page.goto(`/issues/${issue.key}/asks/${anchoredAsk.id}`);
     await expect(page).toHaveURL(`/issues/${issue.key}/spec?ask=${anchoredAsk.id}`);
@@ -975,7 +977,7 @@ test("an open approval ask's document link reaches the issue's Conversation, and
     const conversationLink = conversationCard.getByRole("link", { name: "spec.md, version 1" });
     await expect(conversationLink).toBeVisible();
     await conversationLink.click();
-    await expect(page).toHaveURL(`/issues/${issue.key}/spec?ask=${requested.ask.id}`);
+    await expect(page).toHaveURL(`/issues/${issue.key}/artifacts/spec?v=1&ask=${requested.ask.id}`);
 
     const marginCard = needsYouCards(page).getByTestId(`ask-${requested.ask.id}`);
     await expect(marginCard).toBeVisible();
@@ -1075,7 +1077,7 @@ test("an approval ask keeps its document link and the version it asked about onc
     const link = conversationCard.getByRole("link", { name: "spec.md, version 1" });
     await expect(link).toBeVisible();
     await link.click();
-    await expect(page).toHaveURL(`/issues/${issue.key}/spec?ask=${requested.ask.id}`);
+    await expect(page).toHaveURL(`/issues/${issue.key}/artifacts/spec?v=1&ask=${requested.ask.id}`);
   } finally {
     await alice.close();
   }

@@ -1,11 +1,14 @@
 kind: Changed
 body: |-
-  A batch of document edits works on the blocks that its operations name. Until now each operation
-  copied, checked and searched the whole document, so a batch of 201 operations on a long document
-  took many seconds and held the document for that time; it now takes about as long as a few edits
-  do. What a batch writes and what it refuses stay the same, with one exception: a move of a list
-  item's only paragraph to a place beside that same item is refused as a move beside itself. Until
-  now `after` answered 500, and `before` moved the item to the end of its list.
+  In a batch of document edits, an operation that replaces text, deletes, or changes a table's row
+  or column, a heading's level or a task's mark works on the blocks that it changes. An `insert`, a
+  `replace` whose text is blocks, a `retype` and a `move` still read the whole document.
+  Until now each operation copied, checked and searched the whole document several times, so a batch
+  of 201 operations on a long document took many seconds and held the document for that time; it now
+  takes about as long as a few edits do. What a batch writes and what it refuses stay the same, with
+  one exception: a move of a list item's only paragraph to a place beside that same item is refused
+  as a move beside itself. Until now `after` answered 500, and `before` moved the item to the end of
+  its list.
 time: 2026-12-31T21:00:00Z
 custom:
     Issue: batch-of-edits-reads-its-own-blocks

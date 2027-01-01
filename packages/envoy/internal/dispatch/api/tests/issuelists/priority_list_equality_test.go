@@ -206,7 +206,7 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
 
 const valuesPastTheCapProject = "DEEPV"
 
-// chain that deep (refuseParentTooDeep), so the rows go in as SQL, as a direct database write
+// chain that deep (RefuseParentTooDeep), so the rows go in as SQL, as a direct database write
 func seedValuesPastTheCap(t *testing.T, database *store.Store, priority string) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -271,7 +271,7 @@ func refuseRepoPastTheCap(t *testing.T, database *store.Store, handler http.Hand
 	}
 }
 
-// the priority, and `own=true` keeps it. No write builds a chain that deep (refuseParentTooDeep),
+// the priority, and `own=true` keeps it. No write builds a chain that deep (RefuseParentTooDeep),
 func seedOriginPastTheCap(t *testing.T, database *store.Store, priority string) (deepest, parent string) {
 	t.Helper()
 	ctx := context.Background()

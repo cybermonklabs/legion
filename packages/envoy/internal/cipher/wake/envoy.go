@@ -29,8 +29,8 @@ type account interface {
 }
 
 // NewEnvoy returns the Envoy for the listener at url. It presents the broker's account token from
-// tokenFile, the file that setting names, and drops a token that the listener answered 401, so the repeat
-// reads the file again.
+// tokenFile, the file that setting names, and drops a token that the listener answered 401, so the next
+// send reads the file again.
 func NewEnvoy(url, setting, tokenFile string) *Envoy {
 	return &Envoy{URL: url, Account: ciphertoken.NewAccountToken(setting, tokenFile), HTTP: newHTTPClient()}
 }

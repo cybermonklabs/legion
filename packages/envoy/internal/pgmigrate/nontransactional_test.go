@@ -11,6 +11,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -610,7 +611,7 @@ func TestExecNonTransactionalDropsTheLeftoverOfAKilledBuild(t *testing.T) {
 	}
 	_, err := conn.Exec(ctx, "insert into things values ('a')")
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != uniqueViolation {
+	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.UniqueViolation {
 		t.Errorf("duplicate insert returned %v, want a unique violation from the rebuilt index", err)
 	}
 }
@@ -1103,9 +1104,9 @@ func TestExecNonTransactionalWithRunsBeforeOnTheBuildsSessionJustBeforeTheBuild(
 			return err
 		}})
 		var pgErr *pgconn.PgError
-		canceled := errors.As(err, &pgErr) && pgErr.Code == queryCanceled
+		canceled := errors.As(err, &pgErr) && pgErr.Code == pgerrcode.QueryCanceled
 		if canceled != run.canceled || (!run.canceled && err != nil) {
-			t.Fatalf("%s: ExecNonTransactionalWith = %v, want SQLSTATE 57014 %t", run.name, err, run.canceled)
+			t.Fatalf("%s: ExecNonTransactionalWith = %v, want SQLSTATE %s %t", run.name, err, pgerrcode.QueryCanceled, run.canceled)
 		}
 		if got := indexState(t, ctx, conn, "things_kind"); !got.Index || got.Valid == run.canceled {
 			t.Errorf("after %s things_kind is %+v, want an index, valid %t", run.name, got, !run.canceled)

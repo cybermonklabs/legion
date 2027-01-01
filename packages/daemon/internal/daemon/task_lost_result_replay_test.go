@@ -234,12 +234,12 @@ func newLostResultRig(t *testing.T, first supervise.Clock) *lostResultRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lifetime, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err = st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	machine, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project, Issue: custodyTestIssue,
-		Tree: custodyTestIssue, TreeEpoch: lifetime.Epoch, Role: claim.RoleArchitect, State: supervise.StateQueued})
+		Tree: custodyTestIssue, Role: claim.RoleArchitect, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
