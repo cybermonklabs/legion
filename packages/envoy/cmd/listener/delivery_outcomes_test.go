@@ -3794,17 +3794,18 @@ func TestANakOfACompletedMessagesReplayNamesTheMessage(t *testing.T) {
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestACopyRefusedByItsSubjectIsTheSessionsOutcome(t *testing.T) {
 	const sessionID = "ses_outcome_subject_line"
-	for _, row := range []struct{ name, subject, reason string }{
-		{"another session's form", formSubject(t, "INFRA", "ses_outcome_subject_line_other"), withheldAnotherSessionForm},
-		{"the session's list", native.SessionListPrefix + sessionID, withheldSessionList},
+	for _, row := range []struct{ name, subject, lane, reason string }{
+		{"another session's form", formSubject(t, "INFRA", "ses_outcome_subject_line_other"), "", withheldAnotherSessionForm},
+		{"the session's list", native.SessionListPrefix + sessionID, native.SessionListPrefix + ">", withheldSessionList},
+		{"the record of a message refused to another session", native.DeadLetterPrefix + "ses_outcome_subject_line_other.context", native.DeadLetterPrefix + ">", withheldSessionList},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			lines := eventlinetest.Install(t, eventline.Listener, "refused-by-subject", time.Hour)
 			rig := startOutcomeRig(t)
 			startSessionStandIn(t, rig.url, sessionID, answerDone)
 			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.>"))
-			if row.reason == withheldSessionList {
-				addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
+			if row.lane != "" {
+				addStreamSubject(t, rig.harness.client.JS(), row.lane)
 				rig.awaitStarted(t, sessionID)
 				filterOnLists(t, rig.sessionConsumerRig, sessionID, row.subject)
 			}

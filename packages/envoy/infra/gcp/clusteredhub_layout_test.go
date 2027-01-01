@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -18,7 +17,7 @@ func accountLayoutArgs() *gcp.ClusteredNatsHubArgs {
 	args.Users = append(args.Users, authServiceUser())
 	args.AuthCallout = authCallout()
 	operator := args.Users[1].Permissions
-	operator.Publish.Deny = append(append(operator.Publish.Deny, bus.CatchupSessionSubjects), fanoutDenies()...)
+	operator.Publish.Deny = append(append(operator.Publish.Deny, "envoy.catchup.v1.>"), fanoutDenies()...)
 	return args
 }
 

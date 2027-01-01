@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { SESSION } from "../../test/native/session-judge/context";
-import { faultsOfOrder } from "../../test/native/session-orders/control-orders";
 import { play } from "../../test/native/session-orders/events";
+import { faultsOfOrder } from "../../test/native/session-orders/faults-of-order";
 import { changes } from "../../test/native/session-orders/host-side";
 import { observesLists } from "../../test/native/session-orders/list-stores";
 import { startAt } from "../../test/native/session-orders/starts";
