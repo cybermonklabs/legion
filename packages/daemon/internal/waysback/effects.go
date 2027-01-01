@@ -39,6 +39,7 @@ var checks = []check{
 	}},
 	{ruleCheck, func(c change, _ fenceText) []any { return []any{c.table, c.delete} }},
 	{rowSecurityCheck, ofTable},
+	{generatedCheck, ofTable},
 }
 
 // ofTable gives a check the table a change changes, its one parameter.
@@ -143,6 +144,17 @@ var rowSecurityCheck = `select coalesce(
 		where c.oid = to_regclass($1::text) and c.relrowsecurity
 			and (` + userCode("pol.polqual") + ` or ` + userCode("pol.polwithcheck") + `)
 		order by pol.polname limit 1),
+	'')`
+
+// generatedCheck says why a DELETE or an UPDATE of table $1 can run code the runner cannot read:
+// a generated column of the table holds an expression that can (userCode), which PostgreSQL
+// computes on each row an UPDATE writes, and for a virtual column on each read of it.
+var generatedCheck = `select coalesce(
+	(select format('the generated column %s of %s holds an expression, and the runner cannot tell what it writes', a.attname, $1::text)
+		from pg_attribute a join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+		where a.attrelid = to_regclass($1::text) and a.attnum > 0 and not a.attisdropped and a.attgenerated <> ''
+			and ` + userCode("d.adbin") + `
+		order by a.attnum limit 1),
 	'')`
 
 // onThePath holds for a schema n (pg_namespace) of the search path other than pg_catalog: one whose
