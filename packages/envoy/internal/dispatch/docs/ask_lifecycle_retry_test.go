@@ -10,8 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -135,6 +138,42 @@ func TestSettlingAnIssuesDocumentsGivesUpOnASettlementThatNeverLands(t *testing.
 	}
 	if count := asksOn(t, service, artifactID); count != 0 {
 		t.Fatalf("a settlement that never landed indexed %d asks", count)
+	}
+}
+
+// Control: with the retries and the issue's other documents left to a fence's refusal, the settlements
+// run six times.
+func TestSettlingAnIssuesDocumentsEndsAtTheFencesRefusal(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	documents := []string{createDocument(t, database, "# First"), createDocument(t, database, "# First")}
+	deps := testServiceDeps(database)
+	deps.Settle = time.Hour
+	service := newSeamService(t, deps)
+	service.SetFormGate(formKept)
+	service.compactions.pause(context.Background())
+	for _, document := range documents {
+		seedServiceText(t, service, document, "# Decision\n\nContext.\n")
+		writeThroughLedger(t, service, document, model.Actor{Kind: "session", ID: "fenced-session"}, freshBlock, withoutVersion)
+	}
+
+	var attempts atomic.Int32
+	service.afterSettleWarm = func(string) { attempts.Add(1) }
+	refused := fmt.Errorf("a raise overtook the write: %w", store.ErrFenceRefused)
+	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
+	err := service.SettleIssueDocuments(store.WithFenceStep(ctx, func(context.Context, pgx.Tx) error { return refused }), "DOC-1")
+	if !errors.Is(err, store.ErrFenceRefused) {
+		t.Fatalf("settle the issue's documents under a raised fence: %v, want the fence's refusal", err)
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Errorf("the documents' settlements ran %d times under a raised fence, want once", got)
+	}
+	if err := service.SettleIssueDocuments(ctx, "DOC-1"); err != nil {
+		t.Fatalf("settle the issue's documents without the fence: %v", err)
+	}
+	service.afterSettleWarm = nil
+	for _, document := range documents {
+		requireSettledAtLatestVersion(t, service, document)
 	}
 }
 
