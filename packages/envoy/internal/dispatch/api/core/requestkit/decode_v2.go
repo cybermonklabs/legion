@@ -41,18 +41,18 @@ func MarkedDelegated(r *http.Request) *http.Request {
 }
 
 type V2DecoderKey struct {
-	Pattern     string                `json:"-" dispatch:"private"`
-	QueryType   reflect.Type          `json:"-" dispatch:"private"`
-	BodyType    reflect.Type          `json:"-" dispatch:"private"`
-	BodyKind    BodyKind              `json:"-" dispatch:"private"`
-	Optional    bool                  `json:"-" dispatch:"private"`
-	TextChecked bool                  `json:"-" dispatch:"private"`
+	Pattern     string             `json:"-" dispatch:"private"`
+	QueryType   reflect.Type       `json:"-" dispatch:"private"`
+	BodyType    reflect.Type       `json:"-" dispatch:"private"`
+	BodyKind    BodyKind           `json:"-" dispatch:"private"`
+	Optional    bool               `json:"-" dispatch:"private"`
+	TextChecked bool               `json:"-" dispatch:"private"`
 	List        routing.ListBounds `json:"-" dispatch:"private"`
-	BodyLimit   routing.BodyLimit   `json:"-" dispatch:"private"`
-	NoSession   bool                  `json:"-" dispatch:"private"`
-	Sensitive   bool                  `json:"-" dispatch:"private"`
-	Case        bool                  `json:"-" dispatch:"private"`
-	SwitchReads string                `json:"-" dispatch:"private"`
+	BodyLimit   routing.BodyLimit  `json:"-" dispatch:"private"`
+	NoSession   bool               `json:"-" dispatch:"private"`
+	Sensitive   bool               `json:"-" dispatch:"private"`
+	Case        bool               `json:"-" dispatch:"private"`
+	SwitchReads string             `json:"-" dispatch:"private"`
 }
 
 var (
