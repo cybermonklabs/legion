@@ -358,8 +358,6 @@ func callerWrites() map[string]callerRequest {
 		}
 	}
 	add("POST /api/v1/credential-grants/{id}/revoke", revoke("/api/v1/credential-grants/"))
-	add("POST /api/v1/machine-logins/{id}/revoke", revoke("/api/v1/machine-logins/"))
-	add("POST /api/v1/signins/{id}/revoke", revoke("/api/v1/signins/"))
 
 	daemon := map[string]any{"state_url": "http://legion-tour.example:13370"}
 	settings := map[string]any{

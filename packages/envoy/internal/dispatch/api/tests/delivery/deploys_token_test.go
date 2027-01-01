@@ -31,7 +31,7 @@ import (
 
 const (
 	deploysRouteRefusal = "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (" +
-		"POST /api/v1/deploys, GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (" +
+		"GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (" +
 		"POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran"
 )
 
@@ -97,7 +97,6 @@ func TestDeploysOnlyWriteWithoutLimitedTokenGate(t *testing.T) {
 
 func deploysLimitedToken() testserver.LimitedToken {
 	const (
-		v1Deploy = "POST /api/v1/deploys"
 		v2Deploy = "POST /api/v2/deploys"
 		whoami   = "GET /api/v1/whoami"
 		me       = "GET /api/v2/me"
@@ -108,7 +107,6 @@ func deploysLimitedToken() testserver.LimitedToken {
 		Listed:  func(route core.ApiRouteForTest) bool { return route.DeploysScope || route.CallerIntrospection },
 		Refusal: apicode.DeploysOnlyToken.Name(),
 		ListAnswers: map[string]apitest.LimitedAnswer{
-			v1Deploy:                        {Status: http.StatusBadRequest, Code: "DEPLOY_INPUT"},
 			v2Deploy:                        {Status: http.StatusBadRequest, Code: "DEPLOY_INPUT"},
 			whoami:                          {Status: http.StatusOK, Code: ""},
 			me:                              {Status: http.StatusOK, Code: ""},
@@ -131,7 +129,6 @@ func TestEveryRowTheDeploysListDoesNotNameRefusesADeploysTokenBeforeItsHandler(t
 	want := []string{
 		"GET /api/v1/whoami",
 		"GET /api/v2/me",
-		"POST /api/v1/deploys",
 		"POST /api/v2/deploys",
 	}
 	if !slices.Equal(declared, want) {
@@ -194,32 +191,31 @@ func TestDeployRecorderOwnsOnlyItsConfiguredRows(t *testing.T) {
 				answer.Service, answer.Session = id.service, id.session
 				rig.Broker.Says(id.session, answer)
 			}
-			post := func(path, session, targetRepo, program string, want int) {
+			post := func(session, targetRepo, program string, want int) {
 				t.Helper()
 				body := apitest.DeployBody(program, apitest.AfterMergeC1)
 				body["repo"] = targetRepo
-				res := rig.Serve(caller.Presenting(t, http.MethodPost, path, session, body))
+				res := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/deploys", session, body))
 				if res.Code != want || (want == http.StatusForbidden && apitest.GateRefusalOf(res).Code != apicode.DeploysOnlyToken.Name()) {
-					t.Fatalf("%s %s %s/%s: got %d %s; want %d", path, session, targetRepo, program, res.Code, res.Body.String(), want)
+					t.Fatalf("%s %s/%s: got %d %s; want %d", session, targetRepo, program, res.Code, res.Body.String(), want)
 				}
 			}
-			const v1, v2 = "/api/v1/deploys", "/api/v2/deploys"
 			if planted {
-				post(v2, frontendSession, repo, databaseProgram, http.StatusCreated)
+				post(frontendSession, repo, databaseProgram, http.StatusCreated)
 				return
 			}
-			post(v2, frontendSession, repo, databaseProgram, http.StatusForbidden)
-			post(v1, databaseSession, repo, frontendProgram, http.StatusForbidden)
-			post(v2, frontendSession, repo, "unlisted", http.StatusForbidden)
-			post(v2, frontendSession, "acme/widgets", frontendProgram, http.StatusForbidden)
-			post(v1, "wrong-session", repo, frontendProgram, http.StatusForbidden)
+			post(frontendSession, repo, databaseProgram, http.StatusForbidden)
+			post(databaseSession, repo, frontendProgram, http.StatusForbidden)
+			post(frontendSession, repo, "unlisted", http.StatusForbidden)
+			post(frontendSession, "acme/widgets", frontendProgram, http.StatusForbidden)
+			post("wrong-session", repo, frontendProgram, http.StatusForbidden)
 			var rows int
 			if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from deploys`).Scan(&rows); err != nil || rows != 0 {
 				t.Fatalf("refused writes left %d rows: %v", rows, err)
 			}
-			post(v1, frontendSession, repo, frontendProgram, http.StatusCreated)
-			post(v2, databaseSession, repo, databaseProgram, http.StatusCreated)
-			post(v2, frontendSession, repo, databaseProgram, http.StatusForbidden)
+			post(frontendSession, repo, frontendProgram, http.StatusCreated)
+			post(databaseSession, repo, databaseProgram, http.StatusCreated)
+			post(frontendSession, repo, databaseProgram, http.StatusForbidden)
 		})
 	}
 }
@@ -466,25 +462,13 @@ func TestADeploysTokenRecordsADeployAndWritesNothingElse(t *testing.T) {
 		}
 	}
 
-	for _, version := range []struct{ path, program string }{{"/api/v1/deploys", "worker"}, {"/api/v2/deploys", "scheduler"}} {
-		recorded := rig.Serve(caller.Presenting(t, http.MethodPost, version.path, token, apitest.DeployBody(version.program, apitest.AfterMergeC1)))
-		if recorded.Code != http.StatusCreated {
-			t.Fatalf("the deploys token's deploy record at %s = %d %s; want 201", version.path, recorded.Code, recorded.Body.String())
-		}
-		if version.path != "/api/v1/deploys" {
-			continue
-		}
-		writer := apitest.DecodeBody[delivery.DeployResponseForTest](t, recorded).Deploy.RecordedBy
-		if writer.Kind != "session" || writer.ID != apitest.DeploysTokenSession || writer.Service == nil || *writer.Service != apitest.DeploysTokenService || writer.Owner != nil {
-			t.Fatalf("the deploy's writer = %+v; want the session %s for the service %s and no person", writer, apitest.DeploysTokenSession, apitest.DeploysTokenService)
-		}
+	recorded := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/deploys", token, apitest.DeployBody("worker", apitest.AfterMergeC1)))
+	if recorded.Code != http.StatusCreated {
+		t.Fatalf("the deploys token's deploy record = %d %s; want 201", recorded.Code, recorded.Body.String())
 	}
-	var v2Writer string
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select recorded_by->>'id' from deploys where program = 'scheduler'`).Scan(&v2Writer); err != nil {
-		t.Fatal(err)
-	}
-	if v2Writer != apitest.DeploysTokenSession {
-		t.Fatalf("the /api/v2 deploy's writer is %q, want the session %s", v2Writer, apitest.DeploysTokenSession)
+	writer := apitest.DecodeBody[model.Deploy](t, recorded).RecordedBy
+	if writer.Kind != "session" || writer.ID != apitest.DeploysTokenSession || writer.Service == nil || *writer.Service != apitest.DeploysTokenService || writer.Owner != nil {
+		t.Fatalf("the deploy's writer = %+v; want the session %s for the service %s and no person", writer, apitest.DeploysTokenSession, apitest.DeploysTokenService)
 	}
 
 	const comment, question, broadcast = "a deploys token's comment", "May a deploys token ask this?", "a deploys token's broadcast"

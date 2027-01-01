@@ -172,19 +172,17 @@ func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 
 func storageCutoverRecordDeploy(t *testing.T, builds *twoBuilds, p *dispatchProcess, commit string, at time.Time) storageCutoverDeploy {
 	t.Helper()
-	answer := p.send(t, http.MethodPost, "/api/v1/deploys", jsonBody(t, map[string]any{
+	answer := p.send(t, http.MethodPost, "/api/v2/deploys", jsonBody(t, map[string]any{
 		"repo": storageCutoverRepo, "program": "widgets", "commit": commit, "deployed_at": at.Format(time.RFC3339Nano),
 	}), asUser(dispatchTestLogin))
 	if answer.status != http.StatusCreated {
-		t.Fatalf("%s POST /api/v1/deploys: %s; want 201", builds.buildName(p), answer)
+		t.Fatalf("%s POST /api/v2/deploys: %s; want 201", builds.buildName(p), answer)
 	}
-	var recorded struct {
-		Deploy storageCutoverDeploy `json:"deploy"`
-	}
-	if err := json.Unmarshal(answer.body, &recorded); err != nil || recorded.Deploy.ID == 0 || recorded.Deploy.Commit != commit || recorded.Deploy.Source != "route" || !recorded.Deploy.DeployedAt.Equal(at) {
+	var recorded storageCutoverDeploy
+	if err := json.Unmarshal(answer.body, &recorded); err != nil || recorded.ID == 0 || recorded.Commit != commit || recorded.Source != "route" || !recorded.DeployedAt.Equal(at) {
 		t.Fatalf("%s recorded %+v,%v; want commit %s at %v", builds.buildName(p), recorded, err, commit, at)
 	}
-	return recorded.Deploy
+	return recorded
 }
 
 func storageCutoverListDeploys(t *testing.T, builds *twoBuilds, p *dispatchProcess) []storageCutoverDeploy {
