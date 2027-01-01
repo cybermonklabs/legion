@@ -407,7 +407,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
-		OutboxKindAgentMessage, OutboxKindReportRead, OutboxKindReportReturn,
+		OutboxKindAgentMessage, OutboxKindReportRead, OutboxKindReportReturn, OutboxKindOutstandingDeliveryCheckRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindWaitDue, OutboxKindCoreOutage,
 		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent, OutboxKindGoalCheckDue, OutboxKindSelectedClaimRefresh)
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState, LaneWorker}
@@ -503,6 +503,8 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindGoalCheckDue:             "every row",
 		OutboxKindCoreOutage:               "",
 		OutboxKindCorePoint:                "",
+
+		OutboxKindOutstandingDeliveryCheckRead: "",
 	}
 	for _, lane := range OutboxLanes() {
 		for _, kind := range LaneKinds(lane) {
