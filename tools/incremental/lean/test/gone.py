@@ -289,6 +289,11 @@ def files(tree):
     return out
 
 
+def is_lock(name):
+    """Whether this is a file that Lake locks while it writes the outputs of a unit. It has no bytes, and Lake too leaves that of a unit that is gone."""
+    return name.startswith("stage/") and name.endswith(".lock")
+
+
 def compared(ours, right, person):
     """What differs between the build directory and one from nothing: outputs, files that are left, files that are missing."""
     wrong, left, missing = [], [], []
@@ -301,7 +306,7 @@ def compared(ours, right, person):
         elif mine != (kind, data):
             wrong.append((name, "OTHER BYTES"))
     for name, (kind, _) in ours.items():
-        if name not in right and kind != "dir" and not any(name == one or name.startswith(one + "/") for one in person):
+        if name not in right and kind != "dir" and not is_lock(name) and not any(name == one or name.startswith(one + "/") for one in person):
             left.append(name)
     for name, (kind, _) in right.items():
         if name not in ours and kind != "dir" and not any(name == one or name.startswith(one + "/") for one in person):
