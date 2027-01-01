@@ -2,6 +2,7 @@ import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
+import { remPixels } from "../../lib/rem-pixels";
 import { pagePaneBg } from "../../theme/classes";
 import { pageInkText, pageLineBorder } from "../../theme/shell-classes";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
@@ -37,7 +38,7 @@ export function useContentsPaneWidth(body: HTMLDivElement | null): number | unde
     if (body === null) return;
     const main = body.closest("main");
     const measure = () => {
-      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const rem = remPixels() || 16;
       const rail =
         main === null ? 0 : Number.parseFloat(getComputedStyle(main).paddingInlineStart) || 0;
       const { stands, width: pane } = computeContentsPaneFit({
