@@ -845,7 +845,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	running := c.Locator != nil && c.ProcessEndedAt().IsZero()
 	readyProcess := running && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
-	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
+	binding, bindingErr := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
 	expected := taskSessionPlacement(snapshot, launch, attempt)
 	expected.Repository = cmp.Or(expected.Repository, binding.Repository)
 	var sandboxWorktree *string
@@ -961,6 +961,24 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return nil
 			}
 		}
+	}
+	if bindingErr != nil {
+		if owed, err := w.taskLaunchOwed(ctx, client, slot, launch); dispatch.Missing(err) || err == nil && !owed {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
+			return err
+		}
+		refused, err := m.RefuseTaskStart(ctx, c.Generation, bindingErr)
+		if errors.Is(err, supervise.ErrStopHolds) {
+			return nil
+		}
+		if err != nil || !refused {
+			return err
+		}
+		return w.noticeTaskLaunchFailure(ctx, m.View().Claim, launch)
 	}
 	if binding.Revision == "" && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
 		retained := false
@@ -1692,7 +1710,7 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 	return fmt.Sprintf("the task requires model %s and the previous session used %s", requestedModel, model), "", nil
 }
 
-func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, slot dispatch.WorkflowTaskSlot, saved store.SavedTaskLaunch, agent string) report.Binding {
+func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, slot dispatch.WorkflowTaskSlot, saved store.SavedTaskLaunch, agent string) (report.Binding, error) {
 	b := report.Binding{TeamRun: saved.TeamRun, BindingID: saved.BindingID, ReadinessRevision: slot.ReadinessRevision, AgentKey: agent}
 	opening := openingPullForDefaultCheck(snapshot, attempt)
 	for _, confirmed := range attempt.Launches {
@@ -1709,10 +1727,10 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 				b.Repository, b.PullRequest, b.Revision = opening.Repository, opening.Number, ""
 			}
 		}
-		return b
+		return b, nil
 	}
 	if legacyProductionTask(slot.Key) {
-		return b
+		return b, nil
 	}
 	b.Repository, b.PullRequest = attempt.Definition.Repository, attempt.Definition.PullRequest
 	if opening != nil {
@@ -1726,58 +1744,74 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		if prepared.PullRequest <= 0 || prepared.PullRequest != b.PullRequest ||
 			!strings.EqualFold(prepared.Repository, b.Repository) || !preparedCommit(prepared.Revision) ||
 			opening != nil && pull == nil || pull != nil && (pull.State != "open" || pull.Head != prepared.Revision) {
-			return b
+			return b, nil
 		}
 		b.Revision = prepared.Revision
-		return b
+		return b, nil
 	}
 	if pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest, opening); pull != nil {
 		b.Revision = pull.Head
 		if attempt.Definition.Type == "production" && !taskUsesReviewRange(attempt.Definition) {
 			b.Revision = pull.Merge
 		}
-		return b
+		return b, nil
 	}
 	if b.PullRequest != 0 {
-		return b
+		return b, nil
 	}
-	if joined := taskJoinedInputRevision(snapshot, attempt.Inputs); joined != "" {
-		b.Revision = joined
-		return b
-	}
-	for _, input := range slices.Backward(attempt.Inputs) {
-		if a, found := taskAttemptOf(snapshot, input.Attempt); found && a.Report != nil && input.Attests {
-			b.Revision = a.Report.Commit
-			break
-		}
-	}
-	return b
+	revision, err := taskAttestedInputRevision(snapshot, attempt, b.Repository)
+	b.Revision = revision
+	return b, err
 }
 
-func taskJoinedInputRevision(snapshot dispatch.WorkflowSnapshot, inputs []dispatch.WorkflowInput) string {
-	var revision string
-	for _, input := range inputs {
+func taskAttestedInputRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.WorkflowAttempt, repository string) (string, error) {
+	defaultRepository := ""
+	if snapshot.Repository != nil {
+		defaultRepository = *snapshot.Repository
+	}
+	sourceRepository := func(source dispatch.WorkflowAttempt) string {
+		if source.Report != nil && source.Report.PullRequest != nil {
+			return source.Report.PullRequest.Repository
+		}
+		repo := cmp.Or(source.Definition.Repository, defaultRepository)
+		if source.Report != nil {
+			for _, launch := range source.Launches {
+				if launch.Number == source.Report.Launch && launch.Placement != nil {
+					return cmp.Or(launch.Placement.Repository, repo)
+				}
+			}
+		}
+		return repo
+	}
+	revision, covered := report.CoveringInputRevision(check.Inputs, func(id string) (string, []report.AttemptInput) {
+		source, found := taskAttemptOf(snapshot, id)
+		if !found || source.Report == nil {
+			return "", nil
+		}
+		if repo := sourceRepository(source); repo != "" && repository != "" && !strings.EqualFold(repo, repository) {
+			return "", nil
+		}
+		return source.Report.Commit, source.Inputs
+	})
+	if covered {
+		return revision, nil
+	}
+
+	var names []string
+	for _, input := range check.Inputs {
 		if !input.Attests {
 			continue
 		}
-		join, found := taskAttemptOf(snapshot, input.Attempt)
-		if !found || join.Definition.Role != "joiner" && join.Definition.Type != "joining" ||
-			join.Report == nil || !preparedCommit(join.Report.Commit) {
+		source, found := taskAttemptOf(snapshot, input.Attempt)
+		if !found {
+			names = append(names, input.Attempt)
 			continue
 		}
-		coversInputs := !slices.ContainsFunc(inputs, func(other dispatch.WorkflowInput) bool {
-			return other.Attests && other.Attempt != join.ID && !slices.ContainsFunc(join.Inputs, func(source dispatch.WorkflowInput) bool {
-				return source.Attempt == other.Attempt
-			})
-		})
-		if coversInputs {
-			if revision != "" && revision != join.Report.Commit {
-				return ""
-			}
-			revision = join.Report.Commit
-		}
+		names = append(names, cmp.Or(source.Task, source.Definition.ID, source.TaskKey, source.ID))
 	}
-	return revision
+	slices.Sort(names)
+	task, inputs := cmp.Or(check.Task, check.Definition.ID, check.TaskKey, check.ID), strings.Join(names, ", ")
+	return "", fmt.Errorf("task %q attests inputs %s with no unique saved revision that covers them", task, inputs)
 }
 
 func (w *workflowRuntime) importedQueuedTaskDelivery(ctx context.Context, issue, attempt string) (store.LegacyTaskDelivery, error) {

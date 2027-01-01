@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -62,9 +63,9 @@ func TestDefaultCheckLaunchUsesTheOpeningPullRequestsExactHead(t *testing.T) {
 			if tc.explicit {
 				attempt.Definition.Repository, attempt.Definition.PullRequest = "acme/assigned", 17
 			}
-			got := taskLaunchBinding(snapshot, attempt, slot, store.SavedTaskLaunch{}, "review")
-			if got.Repository != tc.wantPlacement.Repository || got.PullRequest != tc.wantPlacement.PullRequest || got.Revision != tc.wantPlacement.Revision {
-				t.Fatalf("launch placement = %s#%d at %q, want %s#%d at %q", got.Repository, got.PullRequest, got.Revision,
+			got, err := taskLaunchBinding(snapshot, attempt, slot, store.SavedTaskLaunch{}, "review")
+			if err != nil || got.Repository != tc.wantPlacement.Repository || got.PullRequest != tc.wantPlacement.PullRequest || got.Revision != tc.wantPlacement.Revision {
+				t.Fatalf("launch placement = %s#%d at %q (%v), want %s#%d at %q", got.Repository, got.PullRequest, got.Revision, err,
 					tc.wantPlacement.Repository, tc.wantPlacement.PullRequest, tc.wantPlacement.Revision)
 			}
 		})
@@ -79,8 +80,9 @@ func TestAnOrdinaryReviewWithACustomProductionTypeUsesThePullHead(t *testing.T) 
 	attempt := dispatch.WorkflowAttempt{TaskKey: "audit", Definition: dispatch.WorkflowTask{
 		Role: "reviewer", Type: "production", Repository: "example/widgets", PullRequest: 41,
 	}}
-	if got := taskLaunchBinding(snapshot, attempt, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "owner").Revision; got != head {
-		t.Fatalf("review of a pull at %s binds revision %s, want its head", head, got)
+	got, err := taskLaunchBinding(snapshot, attempt, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "owner")
+	if err != nil || got.Revision != head {
+		t.Fatalf("review of a pull at %s binds revision %s (%v), want its head", head, got.Revision, err)
 	}
 }
 
@@ -102,12 +104,43 @@ func TestTaskLaunchBindsTheJoinThatConsumedItsAttestedInputs(t *testing.T) {
 			for _, id := range order {
 				check.Inputs = append(check.Inputs, dispatch.WorkflowInput{Attempt: id, Attests: true})
 			}
-			got := taskLaunchBinding(inputs, check, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, role)
-			if got.Repository != repo || got.Revision != joined {
-				t.Errorf("%s with attested inputs %v binds %s at %s, want %s at the joined revision %s", role, order, got.Repository, got.Revision, repo, joined)
+			got, err := taskLaunchBinding(inputs, check, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, role)
+			if err != nil || got.Repository != repo || got.Revision != joined {
+				t.Errorf("%s with attested inputs %v binds %s at %s (%v), want %s at the joined revision %s", role, order, got.Repository, got.Revision, err, repo, joined)
 			}
 		}
 	}
+	check := dispatch.WorkflowAttempt{Task: "test", Definition: dispatch.WorkflowTask{Role: "tester"}}
+	check.Inputs = []dispatch.WorkflowInput{{Attempt: "join"}, {Attempt: "a", Attests: true}, {Attempt: "b", Attests: true}}
+	t.Run("needed join", func(t *testing.T) {
+		got, err := taskLaunchBinding(inputs, check, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "tester")
+		if err != nil || got.Repository != repo || got.PullRequest != 0 || got.Revision != joined {
+			t.Fatalf("tester needing join and attesting a and b binds %s#%d at %s (%v), want %s without a pull at %s",
+				got.Repository, got.PullRequest, got.Revision, err, repo, joined)
+		}
+	})
+	t.Run("no covering input", func(t *testing.T) {
+		check := check
+		check.Inputs = check.Inputs[1:]
+		got, err := taskLaunchBinding(inputs, check, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "tester")
+		if got.Revision != "" || err == nil || !strings.Contains(err.Error(), `task "test" attests inputs a, b`) ||
+			!strings.Contains(err.Error(), "no unique saved revision that covers them") {
+			t.Fatalf("tester with divergent inputs a and b binds %q (%v), want a refusal naming the task, inputs and cause", got.Revision, err)
+		}
+	})
+	t.Run("incomparable covering inputs", func(t *testing.T) {
+		snapshot := inputs
+		second := inputs.Attempts[2]
+		second.ID = "second-join"
+		second.Report = &report.Receipt{Facts: report.Facts{Commit: "4444444444444444444444444444444444444444"}}
+		snapshot.Attempts = append(snapshot.Attempts, second)
+		check := check
+		check.Inputs = append(check.Inputs, dispatch.WorkflowInput{Attempt: second.ID})
+		got, err := taskLaunchBinding(snapshot, check, dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "tester")
+		if got.Revision != "" || err == nil || !strings.Contains(err.Error(), "no unique saved revision that covers them") {
+			t.Fatalf("tester needing two incomparable joins binds %q (%v), want a refusal naming the lack of a unique revision", got.Revision, err)
+		}
+	})
 }
 
 func TestDefaultCheckLaunchWaitsForTheOpeningPullRequestHead(t *testing.T) {

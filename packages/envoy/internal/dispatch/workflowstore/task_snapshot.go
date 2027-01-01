@@ -1304,43 +1304,78 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		visit(repo, pull, number)
 		return true
 	}
-	hasProducer, matched, known := false, false, true
+	hasProducer, allAtHead := false, true
+	var pulls []*TaskPull
 	for _, edge := range a.Inputs {
 		if !edge.Attests {
 			continue
 		}
 		input := w.Attempt(edge.Attempt)
 		if input == nil {
-			known = false
-			continue
+			return false
 		}
 		if !PlanTask(input.Definition).ProducesWork() {
 			continue
 		}
 		hasProducer = true
 		if input.Report == nil {
-			known = false
-			continue
+			return false
 		}
 		if input.Report.Commit != head {
+			allAtHead = false
+			continue
+		}
+		if ResultPullRequest(input) == nil {
 			continue
 		}
 		pull := w.ReportedPull(input)
 		if pull == nil || !strings.EqualFold(repo, pull.Repository) && !strings.EqualFold(repo, w.pullCheckRepository(pull)) {
-			known = false
-			continue
+			return false
 		}
-		matched = true
+		pulls = append(pulls, pull)
+	}
+	if hasProducer && (!allAtHead || len(pulls) == 0) {
+		revision, covered := report.CoveringInputRevision(a.Inputs, func(id string) (string, []report.AttemptInput) {
+			return w.testingInputRevision(repo, id)
+		})
+		if !covered || head != revision || head != placement.Revision {
+			return false
+		}
+	}
+	if len(pulls) == 0 {
+		visit(repo, nil, 0)
+	}
+	for _, pull := range pulls {
 		visit(w.pullCheckRepository(pull), pull, pull.Number)
 	}
-	if !hasProducer && known {
-		visit(repo, nil, 0)
-		return true
-	}
-	return matched && known
+	return true
 }
 
-// StandaloneTestingBasis identifies a confirmed revision with no pull or attested producer.
+func (w *TaskWorkflow) testingInputRevision(repository, id string) (string, []report.AttemptInput) {
+	input := w.Attempt(id)
+	if input == nil || input.Report == nil {
+		return "", nil
+	}
+	repo := w.TaskSourceRepository(PlanTask(input.Definition))
+	if pull := ResultPullRequest(input); pull != nil {
+		repo = pull.Repository
+	} else {
+		for _, launch := range input.Launches {
+			if uint64(launch.Number) == input.Report.Launch && launch.Placement != nil {
+				repo = cmp.Or(launch.Placement.Repository, repo)
+				break
+			}
+		}
+	}
+	if !strings.EqualFold(repository, repo) {
+		if pull := w.ReportedPull(input); pull == nil || !strings.EqualFold(repository, w.pullCheckRepository(pull)) {
+			return "", nil
+		}
+	}
+	return input.Report.Commit, input.Inputs
+}
+
+// StandaloneTestingBasis identifies a confirmed revision whose checks have no pull scope.
 func (w *TaskWorkflow) StandaloneTestingBasis(a *TaskAttempt, placement *report.Placement) bool {
 	if !PlanTask(a.Definition).Testing() || placement.Repository == "" || placement.PullRequest != 0 ||
 		!commitid.Valid(placement.Revision) || commitid.Zero(placement.Revision) {

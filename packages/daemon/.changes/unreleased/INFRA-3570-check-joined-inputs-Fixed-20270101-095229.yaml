@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  A checker can run at the revision of a required join that contains the work it attests.
+  If no recorded revision covers that work, Legion refuses the launch and names the inputs.
+time: 2027-01-01T09:52:29Z
+custom:
+  Issue: INFRA-3570

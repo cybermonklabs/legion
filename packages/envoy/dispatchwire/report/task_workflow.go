@@ -222,6 +222,78 @@ type AttemptInput struct {
 	Attests bool   `json:"attests"`
 }
 
+// CoveringInputRevision chooses a saved revision that contains every attested revision.
+// A needed input may supply the revision without becoming an attestation target.
+// Reports and dependency edges must come from saved attempts in the repository being checked.
+func CoveringInputRevision(inputs []AttemptInput, lookup func(string) (string, []AttemptInput)) (string, bool) {
+	required := map[string]bool{}
+	var revision string
+	for _, input := range inputs {
+		if !input.Attests {
+			continue
+		}
+		head, _ := lookup(input.Attempt)
+		if head == "" {
+			return "", false
+		}
+		required[head] = true
+		revision = head
+	}
+	if len(required) <= 1 {
+		return revision, true
+	}
+
+	type candidate struct {
+		head     string
+		contains map[string]bool
+	}
+	var candidates []candidate
+	for _, input := range inputs {
+		head, _ := lookup(input.Attempt)
+		if head == "" {
+			continue
+		}
+		seen, contained := map[string]bool{}, map[string]bool{}
+		var visit func(string)
+		visit = func(id string) {
+			if seen[id] {
+				return
+			}
+			seen[id] = true
+			revision, edges := lookup(id)
+			if revision != "" {
+				contained[revision] = true
+			}
+			for _, edge := range edges {
+				visit(edge.Attempt)
+			}
+		}
+		visit(input.Attempt)
+		covers := true
+		for requiredHead := range required {
+			covers = covers && contained[requiredHead]
+		}
+		if covers {
+			candidates = append(candidates, candidate{head, contained})
+		}
+	}
+
+	revision = ""
+	for _, candidate := range candidates {
+		covers := true
+		for _, other := range candidates {
+			covers = covers && candidate.contains[other.head]
+		}
+		if covers {
+			if revision != "" && revision != candidate.head {
+				return "", false
+			}
+			revision = candidate.head
+		}
+	}
+	return revision, revision != ""
+}
+
 // AttemptLaunch names one saved launch and its bound worker and placement.
 type AttemptLaunch struct {
 	Number            int64             `json:"number"`

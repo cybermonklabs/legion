@@ -171,6 +171,67 @@ func TestStandaloneTesterUsesOrdinaryChecksBesideAPullAtTheSameRevision(t *testi
 	f.RequireStoredDecision(t, receipt.ID, "pass")
 }
 
+func TestTaskTesterUsesTheRevisionOfItsNeededJoin(t *testing.T) {
+	t.Parallel()
+	const headA = "1111111111111111111111111111111111111111"
+	const headB = "2222222222222222222222222222222222222222"
+	const headJ = "3333333333333333333333333333333333333333"
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "a", "role": "implementer", "merges": false},
+		map[string]any{"id": "b", "role": "implementer", "merges": false},
+		map[string]any{"id": "join", "role": "joiner", "merges": false, "needs": []string{"a", "b"}},
+		map[string]any{"id": "test", "role": "tester", "needs": []string{"join"}, "attests": []string{"a", "b"}})
+	verification := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
+		apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary, "Exercise the two inputs at the joined revision."))
+	reportWork := func(task, head string) report.Receipt {
+		t.Helper()
+		attempt := f.Take(t, task, f.Team)
+		worker := f.Worker(t, "session-"+task)
+		binding := f.ConfirmRevision(t, attempt, worker, head)
+		return f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Completed " + task, Commit: head, Body: "{}"})
+	}
+	a := reportWork("a", headA)
+	b := reportWork("b", headB)
+	join := reportWork("join", headJ)
+	attempt := f.Take(t, "test", f.Team)
+	worker := f.Worker(t, "session-tester")
+	binding := f.ConfirmRevision(t, attempt, worker, headJ)
+	view := f.Workflow(t)
+	joined := apitest.TaskAttemptIn(t, view, join.Run)
+	if len(joined.Inputs) != 2 || !slices.Contains(joined.Inputs, workflowstore.AttemptInput{Attempt: a.Run}) ||
+		!slices.Contains(joined.Inputs, workflowstore.AttemptInput{Attempt: b.Run}) {
+		t.Fatalf("join did not take the two divergent inputs: %+v", joined.Inputs)
+	}
+	bound := apitest.TaskAttemptIn(t, view, attempt)
+	wantInputs := []workflowstore.AttemptInput{{Attempt: a.Run, Attests: true}, {Attempt: b.Run, Attests: true}, {Attempt: join.Run}}
+	if len(bound.Inputs) != len(wantInputs) || slices.ContainsFunc(wantInputs, func(input workflowstore.AttemptInput) bool {
+		return !slices.Contains(bound.Inputs, input)
+	}) {
+		t.Fatalf("tester inputs = %+v, want %+v", bound.Inputs, wantInputs)
+	}
+	if launch := bound.LatestLaunch(); launch == nil || launch.Placement == nil || launch.Placement.Repository != apitest.SettlementRepo ||
+		launch.Placement.PullRequest != 0 || launch.Placement.Revision != headJ {
+		t.Fatalf("tester was not bound to the joined revision without a pull: %+v", bound)
+	}
+
+	seedStandaloneTesterCheck(t, f.TaskWorkflowRig, verification.ID, apitest.SettlementRepo, headA, 1, "no", "fail")
+	seedStandaloneTesterCheck(t, f.TaskWorkflowRig, verification.ID, apitest.SettlementRepo, headB, 2, "no", "fail")
+	seedStandaloneTesterCheck(t, f.TaskWorkflowRig, verification.ID, apitest.SettlementRepo, headJ, 3, "yes", "")
+	apitest.SeedExec(t, f.Database, "publish the check serial of the joined pass", `
+		insert into check_state_serials (issue_key, serial, verification_serial) values ($1, 3, 3)
+		on conflict (issue_key) do update set serial = excluded.serial, verification_serial = excluded.verification_serial`, f.Issue.Key)
+
+	receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Checked the joined work", Commit: headJ, Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+	got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+	wantIndependent := []string{apitest.TaskAttemptIn(t, view, a.Run).TaskKey, apitest.TaskAttemptIn(t, view, b.Run).TaskKey}
+	if got.Report == nil || got.Report.ID != receipt.ID || !got.Report.ForLaunch(f.Issue.Key, attempt, 1, worker.Token) ||
+		!got.PassStands || got.TestedCommit != headJ || got.CheckSerial != 3 || len(got.Independent) != len(wantIndependent) ||
+		slices.ContainsFunc(wantIndependent, func(key string) bool { return !slices.Contains(got.Independent, key) }) {
+		t.Fatalf("the signed pass did not stand on %s for exactly %v: %+v", headJ, wantIndependent, got)
+	}
+}
+
 func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t,
