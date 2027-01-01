@@ -1359,8 +1359,11 @@
 #       between its stop and that connection. A malformed step or setting, a NAME twice in a step
 #       and a step twice (but the step --prewarm-past-60 names, below, which may repeat an earlier
 #       one) are refused, naming
-#       it. At --prewarm-at into the
-#       step the run calls the tool, restart for a restart, and stop then start for stop, which
+#       it. At --prewarm-at, counted from the start of the step's replay, its warm-up included, and
+#       refused unless it is at least 3 minutes past --warmup (the load's set-up takes about a minute
+#       before the window opens, and a window beside a neighbour load waits for the next full minute)
+#       and less than --warmup and --prewarm-duration together, the run calls the tool, restart for a
+#       restart, and stop then start for stop, which
 #       empties Enterprise Plus's data cache, recording the request and the tool's return; from the
 #       request on the runner tries a fresh connection to dispatch once a second, and the first one
 #       accepted after one refused is when the instance accepts connections again (restart_at,
@@ -2438,6 +2441,7 @@ RECALL_READY_MAX_DEFAULT=30m
 PREWARM_KINDS=" restart stop "
 PREWARM_READY_SECONDS=1800
 SHAPE_PREWARM_POLL_SECONDS=10
+SHAPE_RESTART_LEAD_SECONDS=180
 SHAPE_PAST_60_LIFE_MARGIN_SECONDS=1800
 SHAPE_GRAPH_INTERVAL=5s
 SHAPE_GRAPH_STALL_AFTER=30m

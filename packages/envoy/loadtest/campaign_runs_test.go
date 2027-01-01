@@ -139,7 +139,7 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 			continue
 		}
 		args := tc.cluster.jobs[j.Name].args
-		for flag, want := range map[string]string{"--warmup": "1800s", "--duration": "3600s", "--prewarm-duration": "1200s", "--prewarm-at": "300s", "--headroom-duration": "900s"} {
+		for flag, want := range map[string]string{"--warmup": "1800s", "--duration": "3600s", "--prewarm-duration": "1200s", "--prewarm-at": "2100s", "--headroom-duration": "900s"} {
 			if got := argAfter(args, flag); slices.Contains(args, flag) && got != want {
 				t.Errorf("%s's %s run takes %s %q, want %q", j.Shape, j.Kind, flag, got, want)
 			}
