@@ -155,4 +155,5 @@
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
 20270101080000_session_tables_closed.up.sql
 20270101080200_listed_projects_unused.up.sql
+20270101114856_check_ins.up.sql
 20270101125500_insert_pass.up.sql
