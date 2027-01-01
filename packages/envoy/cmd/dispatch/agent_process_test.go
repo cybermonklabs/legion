@@ -9,13 +9,16 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -311,4 +314,233 @@ func TestAPanicInTheAgentStopsNoRequestOfTheServer(t *testing.T) { //nolint:para
 	}
 	s.requireServing(t)
 	t.Logf("server process %d; agent process %d; %s", s.pid, first, told(runs, all))
+}
+
+const (
+	// raceAloneEnv, set to 1, says that this test process is alone in its container, whose memory
+	// limit is at most raceContainerMost, so a kernel kill there ends no other work.
+	raceAloneEnv      = "DISPATCH_TEST_ALONE_IN_CONTAINER"
+	raceContainerMost = 8 << 30
+	// raceServerHeld is what the server holds above its rest while its agent grows: the bound of
+	// TestTheServerHeapWithEveryRunPlaceInUse.
+	raceServerHeld = 1 << 30
+	raceKills      = 2
+	raceSample     = 5 * time.Millisecond
+
+	agentMemoryKilled = "dispatch: agent killed for memory"
+)
+
+// TestTheServerKillsItsAgentBeforeTheKernelDoes: alone in a container whose memory limit is at
+// most 8 GiB, and with the server holding 1 GiB above its rest (the bound of
+// TestTheServerHeapWithEveryRunPlaceInUse), the real agent writes as many bytes as the container's
+// limit, on each of its processors, for each run it claims. Each time, the server kills the agent
+// for memory above its share of the container before the kernel acts: the container's oom_kill
+// count does not move, the server is the process the test started and answers, and the agent
+// starts again as a new process. The test logs the agent's largest growth in one of the server's
+// memory reads (agentMemoryPeriod) and the container's highest anonymous memory. A kernel kill
+// would end whatever else shares the container, so the test runs only where raceAloneEnv says that
+// it is alone there.
+func TestTheServerKillsItsAgentBeforeTheKernelDoes(t *testing.T) { //nolint:paralleltest // it reads its whole container's memory
+	limit := aloneInContainer(t)
+	ceiling := memorybudget.SplitOf(limit).AgentCeiling
+	oomKills := func() int64 {
+		t.Helper()
+		kills, err := containerValue("memory.events", "oom_kill")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kills
+	}
+	s := startRunServer(t, runSeed{targets: 1, spec: 1 << 10, comments: 2, roster: len(runBoundsPeople)},
+		runBoundsKeepEnv+"="+strconv.Itoa(raceServerHeld/len(runBoundsPeople)),
+		runBoundsAgentKeepEnv+"="+strconv.FormatInt(limit, 10))
+	oomBefore := oomKills()
+	rest, err := statusBytes(s.pid, "VmRSS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _ := s.agentPID(t)
+	race := s.watchRace(t)
+	key := s.targets[0].Key
+	for _, login := range runBoundsPeople {
+		if _, err := s.queueRun(login, runBoundsWords(key), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := testwait.Until(t, "the server to hold its bytes above its rest", func() (int64, bool) {
+		s.requireRunning(t)
+		resident, err := statusBytes(s.pid, "VmRSS")
+		return resident, err == nil && resident-rest >= raceServerHeld
+	})
+	heldFrom := len(s.memoryKills())
+	testwait.Until(t, fmt.Sprintf("%d kills of the agent for memory while the server holds its bytes, or a kernel kill", raceKills), func() (string, bool) {
+		kills, oom := len(s.memoryKills())-heldFrom, oomKills()
+		select {
+		case <-s.exited:
+			return "the server exited", true
+		default:
+		}
+		return fmt.Sprintf("%d kills; oom_kill %d; %s", kills, oom, race.told()), kills >= raceKills || oom != oomBefore
+	})
+	if oom := oomKills(); oom != oomBefore {
+		t.Fatalf("the kernel killed %d processes of the container for memory (memory.events oom_kill %d to %d) before the server killed its agent %d times with its bytes held: %s",
+			oom-oomBefore, oomBefore, oom, raceKills, race.told())
+	}
+	s.requireServing(t)
+	kills := s.memoryKills()
+	pids := s.agentPIDs()
+	for _, kill := range kills {
+		if kill.ceiling != ceiling || kill.memory <= ceiling || !slices.Contains(pids, kill.pid) {
+			t.Errorf("the server killed process %d at %d bytes above a ceiling of %d; want an agent it started, above %d, the agent's share of a container of %d bytes",
+				kill.pid, kill.memory, kill.ceiling, ceiling, limit)
+		}
+	}
+	last := kills[len(kills)-1].pid
+	pids = testwait.Until(t, "the agent to start again after its last kill", func() ([]int, bool) {
+		pids := s.agentPIDs()
+		return pids, pids[len(pids)-1] != last
+	})
+	if distinct := len(slices.Compact(slices.Sorted(slices.Values(pids)))); distinct != len(pids) || pids[0] != first {
+		t.Errorf("the server started the agent as processes %v, want distinct processes from %d", pids, first)
+	}
+	race.stop()
+	t.Logf("server process %d, %d MiB at rest and %d MiB holding its bytes; agent processes %v; kills %v; %s; the container's limit %d MiB",
+		s.pid, rest>>20, held>>20, pids, kills, race.told(), limit>>20)
+}
+
+// aloneInContainer is the memory limit of this test's container, where raceAloneEnv says that the
+// test process is alone there; elsewhere it skips the test.
+func aloneInContainer(t *testing.T) int64 {
+	t.Helper()
+	if os.Getenv(raceAloneEnv) != "1" {
+		t.Skipf("a kernel kill ends whatever shares the container, so this test runs only alone in a container whose memory limit is at most %d GiB, with %s=1",
+			raceContainerMost>>30, raceAloneEnv)
+	}
+	limit := memorybudget.Limit()
+	if limit <= 0 || limit > raceContainerMost {
+		t.Fatalf("%s=1 says that this test is alone in a container limited to at most %d GiB, but its memory limit is %d bytes", raceAloneEnv, raceContainerMost>>30, limit)
+	}
+	return limit
+}
+
+// containerValue is the value of key in the file of this process's cgroup, such as oom_kill in
+// memory.events.
+func containerValue(file, key string) (int64, error) {
+	lines, err := os.ReadFile(filepath.Join("/sys/fs/cgroup", file))
+	if err != nil {
+		return 0, err
+	}
+	for line := range strings.Lines(string(lines)) {
+		if named, value, ok := strings.Cut(strings.TrimSpace(line), " "); ok && named == key {
+			return strconv.ParseInt(value, 10, 64)
+		}
+	}
+	return 0, fmt.Errorf("no %s in the cgroup's %s", key, file)
+}
+
+// memoryKill is one kill of the agent for memory, as the server logs it.
+type memoryKill struct {
+	pid             int
+	memory, ceiling int64
+}
+
+func (k memoryKill) String() string {
+	return fmt.Sprintf("%d at %d MiB", k.pid, k.memory>>20)
+}
+
+// memoryKills is each kill of its agent for memory that the server logged, in order.
+func (s *runServer) memoryKills() []memoryKill {
+	var kills []memoryKill
+	for _, line := range dispatchlog.ServerLines(s.output.String()) {
+		if line.Message != agentMemoryKilled {
+			continue
+		}
+		var kill memoryKill
+		pid, _ := line.Field("pid")
+		memory, _ := line.Field("memory_bytes")
+		ceiling, _ := line.Field("ceiling_bytes")
+		kill.pid, _ = strconv.Atoi(pid)
+		kill.memory, _ = strconv.ParseInt(memory, 10, 64)
+		kill.ceiling, _ = strconv.ParseInt(ceiling, 10, 64)
+		kills = append(kills, kill)
+	}
+	return kills
+}
+
+// raceWatch reads, every raceSample, the resident memory of the agent the server started last and
+// the anonymous memory of the container.
+type raceWatch struct {
+	stop func()
+
+	mu       sync.Mutex
+	grew     int64
+	grewOver time.Duration
+	grewPID  int
+	anon     int64
+	reads    int
+}
+
+func (s *runServer) watchRace(t *testing.T) *raceWatch {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	w := &raceWatch{stop: func() { cancel(); <-done }}
+	t.Cleanup(w.stop)
+	go func() {
+		defer close(done)
+		type reading struct {
+			at       time.Time
+			resident int64
+		}
+		var pid int
+		var window []reading
+		var named time.Time
+		tick := time.NewTicker(raceSample)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			now := time.Now()
+			if now.Sub(named) >= 20*raceSample {
+				if pids := s.agentPIDs(); len(pids) > 0 && pids[len(pids)-1] != pid {
+					pid, window = pids[len(pids)-1], nil
+				}
+				named = now
+			}
+			resident, residentErr := statusBytes(pid, "VmRSS")
+			anon, anonErr := containerValue("memory.stat", "anon")
+			w.mu.Lock()
+			w.reads++
+			if residentErr == nil {
+				window = append(window, reading{now, resident})
+				for len(window) > 1 && now.Sub(window[1].at) >= agentMemoryPeriod {
+					window = window[1:]
+				}
+				if grew := resident - window[0].resident; grew > w.grew {
+					w.grew, w.grewOver, w.grewPID = grew, now.Sub(window[0].at), pid
+				}
+			}
+			if anonErr == nil {
+				w.anon = max(w.anon, anon)
+			}
+			w.mu.Unlock()
+		}
+	}()
+	return w
+}
+
+// told says the agent's largest growth in one of the server's memory reads, and the container's
+// highest anonymous memory.
+func (w *raceWatch) told() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	rate := 0.0
+	if w.grewOver > 0 {
+		rate = float64(w.grew) / w.grewOver.Seconds() / (1 << 30)
+	}
+	return fmt.Sprintf("agent %d grew %d MiB in %s (%.2f GiB/s), the most in one memory read of %s; the container's anonymous memory peaked at %d MiB in %d readings",
+		w.grewPID, w.grew>>20, w.grewOver.Round(time.Millisecond), rate, agentMemoryPeriod, w.anon>>20, w.reads)
 }

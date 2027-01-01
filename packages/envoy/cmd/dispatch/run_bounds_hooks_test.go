@@ -145,7 +145,8 @@ func (w *claimHooks) Call(ctx context.Context, request agentwire.CallRequest) (a
 }
 
 // keepForRun keeps keep bytes for as long as the process lives, and with hold starts a goroutine
-// that never ends.
+// that never ends. It writes every byte it keeps, a part on each processor the process has, so the
+// bytes become resident as fast as the process can make them.
 func keepForRun(keep int, hold bool) {
 	if hold {
 		go func() { <-runBoundsHeld }()
@@ -154,9 +155,17 @@ func keepForRun(keep int, hold bool) {
 		return
 	}
 	kept := make([]byte, keep)
-	for i := range kept {
-		kept[i] = byte(i)
+	share := (keep + runtime.GOMAXPROCS(0) - 1) / runtime.GOMAXPROCS(0)
+	var written sync.WaitGroup
+	for start := 0; start < keep; start += share {
+		part := kept[start:min(start+share, keep)]
+		written.Go(func() {
+			for i := range part {
+				part[i] = byte(i)
+			}
+		})
 	}
+	written.Wait()
 	runBoundsKept.Lock()
 	runBoundsKept.runs = append(runBoundsKept.runs, kept)
 	runBoundsKept.Unlock()

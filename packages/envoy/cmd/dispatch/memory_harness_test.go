@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -624,9 +625,18 @@ func (p *memoryServer) tryCollect() (reported collection, asked, end int, err er
 }
 
 func (p *memoryServer) tryResident(field string) (int64, error) {
-	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", p.pid))
-	if err != nil {
+	size, err := statusBytes(p.pid, field)
+	if _, unread := errors.AsType[*fs.PathError](err); unread {
 		return 0, fmt.Errorf("read the server's memory (has it died?): %w\n%s", err, p.outputTail())
+	}
+	return size, err
+}
+
+// statusBytes is the size in bytes that the field of /proc/<pid>/status holds, such as VmRSS.
+func statusBytes(pid int, field string) (int64, error) {
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return 0, err
 	}
 	for line := range strings.Lines(string(status)) {
 		key, value, _ := strings.Cut(line, ":")
@@ -635,11 +645,11 @@ func (p *memoryServer) tryResident(field string) (int64, error) {
 		}
 		kibibytes, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimSpace(value), " kB"), 10, 64)
 		if err != nil {
-			return 0, fmt.Errorf("parse %s %q: %w", field, value, err)
+			return 0, fmt.Errorf("parse %s %q of process %d: %w", field, value, pid, err)
 		}
 		return kibibytes << 10, nil
 	}
-	return 0, fmt.Errorf("no %s in the server's status", field)
+	return 0, fmt.Errorf("no %s in the status of process %d", field, pid)
 }
 
 func (p *memoryServer) peakAboveIdle(t *testing.T, during func()) int64 {
