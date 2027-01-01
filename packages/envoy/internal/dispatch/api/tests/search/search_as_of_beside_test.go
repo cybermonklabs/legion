@@ -213,9 +213,7 @@ func (p *textsPlannedAhead) starts(conn *pgx.Conn, sql string) {
 }
 
 func (p *textsPlannedAhead) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
-	if !conn.PgConn().IsClosed() {
-		conn.PgConn().Frontend().Untrace()
-	}
+	conn.PgConn().Frontend().Untrace()
 	p.StatementCounter.TraceQueryEnd(ctx, conn, data)
 	p.ends(conn, data.Err)
 }
