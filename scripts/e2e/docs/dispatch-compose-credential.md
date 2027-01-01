@@ -127,7 +127,8 @@ Where Docker cannot run a command, both failed checks give Docker's message, the
 A failed check exits 1.
 A missing prerequisite, failed image build, stack readiness failure or Dispatch startup failure exits 2.
 If Docker does not confirm removal of the Compose project or Envoy image, the proof names the unconfirmed resource and finishes the other cleanup.
-The proof keeps an earlier failure status. If it had succeeded, it exits with the failed Docker removal's status.
+The proof keeps an earlier failure status.
+If it had succeeded, it exits with the failed Docker removal's status.
 The evidence directory retains the stack and image-build logs, renders, Compose startup and teardown logs, the image removal log, each start's health and process-setting records, and the connection and refusal evidence.
 
 ## Focused safety checks

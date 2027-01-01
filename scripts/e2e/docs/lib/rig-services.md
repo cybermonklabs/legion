@@ -29,7 +29,8 @@ The callers keep their own daemon routes, App routes and Envoy settings.
   It reports a client it could not reap without waiting past the bound.
   It passes an inherited terminal descriptor, but does not give Docker a controlling terminal for `/dev/tty`.
   The synchronous Docker-backed Dispatch dump in `visible-world.ts` uses only the status, since it reports unknown on any failure and never treats failed output as a result.
-  The rigs put a refusal program named `docker` first on `PATH`.
+
+- `docker-path/docker` and `docker-path/docker-compose` are refusal programs that the rigs put first on `PATH`.
   A call that looks up `docker` on this `PATH` fails, even through another shell or a wrapper.
   Use `rig_docker` for a rig that chose Docker, or `docker_call` in the skill rig to run under the same deadline and output checks.
   The bounded runner skips the refusal program when it looks up the client to launch it.
