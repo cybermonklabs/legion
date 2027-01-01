@@ -1384,6 +1384,7 @@ core.PlanRecordInput artifact_id none
 core.PlanRecordInput cancellations[].reason none
 core.PlanRecordInput cancellations[].task none
 core.PlanRecordInput generation none
+core.PlanRecordInput passes_over_version none
 core.PlanRecordInput plan_attempt none
 core.PlanRecordInput plan_group none
 core.PlanRecordInput previous_version none

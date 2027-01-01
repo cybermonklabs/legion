@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,12 +24,35 @@ import (
 type Broker struct {
 	stream    *Stream[model.Event]
 	committed atomic.Pointer[metrics.Counter]
+	// A nil logger means slog.Default at the time of each warning.
+	logger *slog.Logger
+	// recordsRecipients has each append write its event's static recipients and mark.
+	recordsRecipients bool
 }
 
 const brokerBuffer = 64
 
+// NewBroker returns a broker whose appends write no static recipient and no mark, unless
+// RecordRecipients says so: an outbox of a build that does not know the mark can still take the
+// publisher hold during a roll, and would send a marked event by its own lookups. The outbox looks
+// up the recipients of an event with no mark.
 func NewBroker() *Broker {
 	return &Broker{stream: NewStream[model.Event]()}
+}
+
+// RecordRecipients has b's appends write each event's static recipients and its mark, which go
+// together: a row of an event with no mark would list the event for a session that the outbox's
+// lookups may not choose. Call it before b's first append. It returns b.
+func (b *Broker) RecordRecipients() *Broker {
+	b.recordsRecipients = true
+	return b
+}
+
+func (b *Broker) log() *slog.Logger {
+	if b.logger == nil {
+		return slog.Default()
+	}
+	return b.logger
 }
 
 func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Event) error {
@@ -243,6 +267,12 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			from (select ` + store.IssueUnmetBlockersOf("$1") + ` as unmet offset 0) stood)`
 		storedUnmet = `payload->'unmet_blockers'`
 	}
+	marked := ""
+	if b.recordsRecipients {
+		marked = `, marked as (
+			insert into event_recipients_written (event_id) select id from appended
+		)`
+	}
 	var ownerMetadata string
 	switch {
 	case e.IssueKey != nil:
@@ -274,7 +304,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 				case when $8::boolean then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers, `+storedOpenedEventID+` as opened_event_id
-		)`+ownerMetadata+`
+		)`+marked+ownerMetadata+`
 		select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers, opened_event_id from appended
 	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
@@ -328,7 +358,10 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			return nil
 		})
 	}
-	return nil
+	if !b.recordsRecipients {
+		return nil
+	}
+	return b.queueStaticRecipients(batch, e, payload)
 }
 
 func encodeEvent(e model.Event) (actor, payload []byte, err error) {
@@ -380,7 +413,8 @@ func (a *OwnerAppender) Queue(event model.Event, appended func(model.Event)) err
 // or more consecutive events of one owner with one statement. A run holds no ask.opened event, no
 // ask.anchor_refreshed whose payload names no opened event and no payload that takes a value from
 // its owner's row, which Queue writes one event at a time. A database error in a run's statement
-// fails the run before any of its callbacks.
+// fails the run before any of its callbacks. A broker that records recipients writes no run, since
+// Queue gives each event its mark and its recipients.
 func (a *OwnerAppender) QueueRun(events []model.Event, appended func(model.Event)) error {
 	if a == nil {
 		return fmt.Errorf("event broker required")
@@ -388,6 +422,7 @@ func (a *OwnerAppender) QueueRun(events []model.Event, appended func(model.Event
 	for start := 0; start < len(events); {
 		end := start + 1
 		owner, runs := runOwner(events[start])
+		runs = runs && (a.broker == nil || !a.broker.recordsRecipients)
 		for runs && end < len(events) {
 			if next, ok := runOwner(events[end]); !ok || next != owner {
 				break
