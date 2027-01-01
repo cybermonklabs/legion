@@ -1080,6 +1080,12 @@ that release, stands until its token expires, `BROKER_ACCESS_TOKEN_SECONDS` at m
 Dispatch's gauge `envoy_dispatch_access_loss_oldest_seconds` rises while there is a loss that the broker has
 not taken, also where the setting is missing.
 
+**To take only the read service back below the release that judges by the word `member` what a session
+may follow**, take the mail paths off the programs first, too. The older service judges the topics of
+each session as those of a limited member. So a session's next heartbeat takes its topics of GitHub,
+teams, meetings and Slack off its list, with the reason `limited_member`. Nothing adds them again by
+itself, also not once the service is forward again: each session has to follow them anew.
+
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.
 
@@ -1912,6 +1918,17 @@ user once, one after another, since a render that adds a deny changes the annota
 It replaces the VM of a `gcp:NatsHub` that has such a user once, with the outage above. A later
 change of `protectedConsumers` does the same.
 
+The release that protects the session watch's durable, `theorem-session-watch-wake` (`natsgrant.SessionWatchDurable`),
+adds a deny of its calls to each such user whose allow reaches them: a listener user's create, pull, acknowledgement, delete, pause and reset of it,
+and a daemon user's create, pull and acknowledgement.
+It changes no allow.
+Its upgrade restarts or replaces a hub that has such a user once, as above.
+A hand-written `permissions` user gets no deny from it, as it gets none for the other protected consumers:
+give one whose allow reaches the durable's calls, such as one that publishes `>`, an explicit deny of each.
+Also deny it the stream's bare create, `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS`, which names the consumer only in its body, so no name deny refuses it:
+through it such a user can replace the durable's configuration.
+A user that needs the bare create keeps that reach.
+
 ### The stream barriers' release
 
 The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit either stream barrier or either flow-control form of `envoy_context_records` without an explicit deny of each ([The hub's users](#the-hubs-users)).
@@ -2614,6 +2631,7 @@ Each store account that holds a stream an edge listener creates consumers on exp
 `LEGACY` and `ROLECLAIMS` export no default-root prefix: their buckets' only watchers are the listeners and edge listeners, which at the cut watch under their own prefixes.
 So a consumer of `ENVOY_NOTIFICATIONS` that delivers to `_INBOX.notifications.<nuid>` reaches its client, and one that delivers to `_INBOX.<nuid>` reaches none: the server keeps its messages pending.
 A request's reply comes back through its service import's response under either prefix.
+theorem-session's watch needs no export either: it pulls its wake durable and looks up the private projects bucket by requests alone, and each answer comes back through the service import's response.
 The flow-control replies of a push consumer cross only beside its stream's create: `CLIENTS` imports `$JS.FC.<stream>.>` for each stream whose consumers it may create, and for no other.
 At each step the account that holds `ENVOY_CI_COPIES` also exports the stream's create and delete advisories, `$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES` and `$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES`, to `CLIENTS`, which the webhook listener host watches (`natsgrant.CICopyAdvisories`).
 
@@ -2817,6 +2835,7 @@ The Job finds them at the addresses of `serviceName` and among the peers that ea
 It takes the stores that are there, and their readers, from the servers.
 A server's answer counts only if `/healthz?js-meta-only=true` gives 200 before it and after it.
 Until a server has the newest list of the JetStream leader, its answer can lack a reader that it keeps in memory.
+A server that comes back with an empty disk can give 200 for a moment before it has made its readers, so the look can miss a reader that stands on that server alone.
 It takes the stores to come from the image of `storesJob`: the container `stores` runs `envoy-infra topology list --json --webhook-intake` there before the comparison starts.
 So the list names the store of the webhook intake also on a hub that does not make it.
 So give `storesJob.image` the image that this deploy gives the Job, and not the one of before.
@@ -2825,7 +2844,7 @@ So the look counts the subjects of a store in each account that has a store of t
 A store that the deploy makes in another account while the old one still stands is not looked at in its new account.
 The notification stream is not in that list.
 In each account that has this stream, the look adds the subjects that the release of `compareJob.image` gives it.
-The list also leaves out stores such as the bucket `envoy_interests`, which the operator or a listener makes.
+The list also leaves out the buckets that only the operator makes, such as `envoy_interests`, and those that a listener makes, such as `legion_agents`.
 The look counts such a store only in an account that has it already, so a deploy passes with a reader that delivers to one that is still to come.
 A change of `compareJob.image` alone starts no comparison, so give both images from one release.
 
@@ -2910,6 +2929,7 @@ Two errors are about the list of the stores to come:
 
 A server that takes a new account in at a reload does not learn what clients on the other servers follow in it, and then loses messages that no store keeps.
 So on a hub with a layout step (`accountLayout`) no server reloads a changed file: each change of `auth.conf` or `nats.conf` restarts the servers one after another.
+Start a planned change only while every server is ready: Kubernetes 1.36 restarts the server with the highest number first, also where another one is down.
 
 - `auth.conf` stands alone in an immutable ConfigMap, `<name>-config-<hash>`.
   The hash is the SHA-256 of the file without its entry `envoy-file`, so one text always has one name.
@@ -2967,19 +2987,21 @@ Without it, Pulumi waits until every server has the new pod template, and the de
 With it, a deploy passes before the servers have restarted, so take both out together when the hold ends.
 [`AccountGate`](#the-comparison-in-a-deploy) still makes the deploy wait for each server that nothing holds, 100 minutes at most.
 
-**Taking a roll back while a server is not ready.** This is for a roll that has not finished, where one server is not ready and another one already has the new file or login level.
+**Taking a roll back while a server is not ready.** After a finished roll, first get that server ready on the file that it has, and then go back.
+While a roll has not finished, `status.currentRevision` and `status.updateRevision` of the StatefulSet differ, so read them before the apply.
+
+The rest of this is for a roll that has not finished, where one server is not ready and another one already has the new file or login level.
 Kubernetes 1.36 restarts the server with the highest number first, also where that one is healthy and another is not.
 Then two of three servers can be down.
-So set the partition to the number of servers in the apply that takes the roll back, and the StatefulSet restarts none by itself.
+So in the apply that takes the roll back, set the partition to the number of servers, with `pulumi.com/skipAwait` beside it, and the StatefulSet restarts none by itself.
 Where the hub has [`AccountGate`](#the-comparison-in-a-deploy), give its `rollPartition` the same number.
 Then restart the servers by hand:
 
 1. Delete the pod of the server that is not ready.
    Go on once it is ready and has the earlier file or level.
-   It gets them because the roll has not finished: after a finished roll, a pod below the partition comes back with the new ones.
+   On a hub with a layout step, it gets them only because the roll has not finished: after a finished roll, a pod below the partition comes back with the new ones.
 
 2. Delete the pod of each other server that still has the new file or level, one at a time, and each once the others are ready.
-   Do not restart one by another deploy with a lower partition, since that also restarts each server with a higher number.
 
 3. Take the partition, `rollPartition` and `pulumi.com/skipAwait` out together.
 
@@ -3004,7 +3026,8 @@ So always go back in three steps:
    A killed process leaves a state in a bucket locked.
 2. Run `pulumi refresh --target <URN of the StatefulSet>`; `pulumi stack --show-urns` lists it.
    A refresh of the whole stack also takes in every other difference, in the middle of a repair.
-3. Deploy the earlier file.
+3. Where a server is not ready and another one has the later file, deploy the earlier file by "Taking a roll back while a server is not ready", above.
+   Otherwise deploy the earlier file.
 
 A deploy that timed out needs neither: Pulumi has recorded what it wrote.
 A deploy whose `partition` differs from the one in Pulumi's record needs no refresh either, because it writes the whole StatefulSet.
@@ -3061,11 +3084,24 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-6`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
+An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-7`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
 The label also names the broker setting that a level needs.
 An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own.
 On each new connection it asks for the queue of each level that it offers, and keeps the one that the hub accepts.
+
+The session watch's level is the first whose record denies `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake`.
+It is the level before it with the calls of the session watch's durable consumer added,
+`theorem-session-watch-wake` on ENVOY_NOTIFICATIONS: its create, pull and acknowledgements are exempt for the `SessionWatch` grant alone,
+and its delete, pause and reset for no grant.
+An auth service that offers the session watch's level takes those calls from every other grant that it signs.
+A hub at a lower level can still sign in an auth service that offers only lower levels, which does not take them,
+so raise the hub to the session watch's level once every auth service that answers it offers that level.
+The order in which the session watch goes live, this raise included, is in [the auth service's README](../../cmd/cipherd/README.md).
+
+The watch's grant, `natsgrant.SessionWatch()`, is: create and read one named durable that filters `notifications.legion.wake`, plus a lookup of the private-projects list (STREAM.INFO and STREAM.MSG.GET on KV_envoy_private_projects), and nothing else.
+The lookup is there because a session whose token lists a private project is not suspended until the watch can read that project's private wakes.
+How the watch reads a key, and when its list is complete, is in [the auth service's README](../../cmd/cipherd/README.md).
 
 **Before you raise the level,** check these:
 
@@ -3093,9 +3129,10 @@ On each new connection it asks for the queue of each level that it offers, and k
    A copy with a list of addresses connects to the first that answers, so put that server first in the list of one copy.
    Otherwise all copies can end up on servers with the level, and a fault at that level then locks out every new sign-in.
 
-2. Set `loginLevel` to the new level and apply.
-   On a first raise, hold the roll before its last server in this same apply ("A held roll" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)), and follow the steps below.
+2. Go on only while every server is ready, since a raise restarts the servers ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
+   On a first raise, hold the roll before its last server in the apply that sets the level ("A held roll" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)), and follow the steps below.
    Once the last server has restarted, a first raise cannot be taken back.
+   Set `loginLevel` to the new level and apply.
    The servers restart one after another.
    A sign-in that is under way on a server when it stops can fail, and succeeds when the client tries again.
 
@@ -3142,16 +3179,21 @@ whose deny the lower level does not promise:
 - The listener's own list of the subjects of ENVOY_NOTIFICATIONS does not hold it.
 - No layout step of the hub needs the level.
 
-On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4, 5 or 6 to a level below 4 and for a step from any level to 0.
+For a level below the session watch's level, level 7, this must hold too: no auth service that answers the hub lists a `session-watch` entry in `BROKER_NATS_SERVICES`.
+Below that level the watch's durable loses its protection, which the checks of subject families do not see.
+
+On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4 or higher to a level below 4 and for a step from any level to 0.
 Never take one there.
+From level 7 to 6 it passes where no auth service lists a `session-watch` entry and no stored stream captures the subjects of the session watch's durable: level 6 lacks only the denies of that durable.
 From level 6 to 5 it passes: level 5 lacks only the denies of fan-out's 24 readers.
 From level 6 or 5 to 4 it passes too: level 4 also lacks the denies of Dispatch's consumer `delivery-pull-requests`.
-Take a step down from level 6 only while no fan-out service runs, since a client that signs in at a lower level may pull a reader's messages.
+Take a step from level 6 or higher to a level below 6 only while no fan-out service runs, since a client that signs in at a lower level may pull a reader's messages.
 From level 3 to 2 it passes, since both deny the same subjects.
 From level 3 or 2 to 1 it fails once the hub holds `envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes` or `envoy_role_groups`, the four stores whose keys level 2 denies and level 1 does not.
-Where the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply.
-Where a server is not ready and another one has the higher level, follow "Taking a roll back while a server is not ready" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart).
-Otherwise, where a roll is held, take the partition and `pulumi.com/skipAwait` out in this same apply.
+Where the check passes, look at the servers before you apply.
+Where a server is not ready and another one has the higher level, lower the level by "Taking a roll back while a server is not ready" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart).
+Otherwise set `loginLevel` to the lower level, `0` at the lowest, and apply.
+In that apply, where a roll is held, take the partition and `pulumi.com/skipAwait` out too.
 Do not end the hold before it: that restarts the last server at the higher level, and a fault of the auth service at that level then locks out every new sign-in.
 Wait until each server from the old partition on is ready and reports the lower level.
 A server below it still reports the higher level if it restarted by itself during the hold.
@@ -3172,10 +3214,10 @@ Until no server reports the level, move no auth service to a release that does n
    The partition of a held roll is no evidence, since a server below it that restarted by itself can have the level ("A held roll" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
    Where every server reports the level, this way is closed.
 
-2. Take `loginLevel` out, leave the partition as it is, and apply.
-   Where a server is not ready and another one has the level, set the partition as "Taking a roll back while a server is not ready" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart) says, and follow that in place of the steps below.
-   Do not set `loginLevel` to 0: a server without a level refuses that file until it restarts.
-   If you did, take the line out now: such a server accepts the file without it at once.
+2. Take `loginLevel` out of the configuration, and do not set it to 0: a server without a level refuses that file until it restarts.
+   If you did set it to 0, take the line out now: such a server accepts the file without it at once.
+   Where a server is not ready and another one has the level, apply by "Taking a roll back while a server is not ready" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart), in place of the rest of this step and the steps below.
+   Otherwise leave the partition as it is, and apply.
 
 3. Wait until that apply has restarted its servers.
    It changes the pod template, so the StatefulSet restarts each server from the partition on by itself, one after another.
@@ -3225,6 +3267,8 @@ Otherwise take the first of these ways that applies:
    This way begins with the hub alone, since an auth service that offers the lower level too follows the hub.
    Take the auth service back after that only if its release does not offer the lower level.
    Sign-ins then fail until this second apply.
+   Below the session watch's level the check needs no `session-watch` entry, so stop the watch and remove its entry first.
+   A release from before the kind also refuses the whole of `BROKER_NATS_SERVICES` and does not start while the entry is there.
 
 3. Otherwise repair the fault in a new release of the auth service, and deploy that release.
 
