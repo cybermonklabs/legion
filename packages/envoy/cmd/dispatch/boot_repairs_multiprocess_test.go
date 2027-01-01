@@ -104,7 +104,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 						  and split_part(owner.application_name, '/', 1) in ('repair-a', 'repair-b')
 						  and exists (select from pg_stat_activity writer
 						    where writer.datname = current_database()
-						      and writer.application_name = coalesce(nullif($4, ''), split_part(owner.application_name, '/', 1))
+						      and split_part(writer.application_name, ' ', 1) = coalesce(nullif($4, ''), split_part(owner.application_name, '/', 1))
 						      and `+lockwaittest.WaitingOn("transactionid")+`
 						      and $3 = any(pg_blocking_pids(writer.pid)))), '')`,
 					leaseNamespace, job.name, blocker, job.writer).Scan(&holder); err != nil {
@@ -152,14 +152,15 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 				t.Fatalf("before kill issuer revocations = %v; want both requests, but only the first clear committed", issuer.RevocationRequests())
 			}
 			stuck := migrateRead[[]int32](t, db, `select coalesce(array_agg(pid), '{}') from pg_stat_activity
-				where datname = current_database() and application_name = $2 and $1 = any(pg_blocking_pids(pid))
+				where datname = current_database() and split_part(application_name, ' ', 1) = $2 and $1 = any(pg_blocking_pids(pid))
 				  and `+lockwaittest.WaitingOn("transactionid"), blocker, cmp.Or(job.writer, holder))
+			killed := roleProcessID(t, processes[holder])
 			processes[holder].kill(t)
 			migrateSQL(t, db, `select pg_terminate_backend(pid) from pg_stat_activity
-				where datname = current_database() and (split_part(application_name, '/', 1) = $1 or pid = any($2))`, holder, stuck)
+				where datname = current_database() and (right(application_name, 36) = $1 or pid = any($2))`, killed, stuck)
 			testwait.Eventually(t, "the killed holder's database sessions to disconnect", func() bool {
 				return migrateRead[bool](t, db, `select not exists (select from pg_stat_activity
-					where datname = current_database() and (split_part(application_name, '/', 1) = $1 or pid = any($2)))`, holder, stuck)
+					where datname = current_database() and (right(application_name, 36) = $1 or pid = any($2)))`, killed, stuck)
 			})
 			var survivor string
 			testwait.Eventually(t, job.name+" to resume on the other process and wait on the later unit", func() bool {
@@ -239,7 +240,7 @@ const bootRepairUpdateWitness = `
 	create function record_boot_repair_update() returns trigger language plpgsql as $$
 	begin
 		insert into boot_repair_updates values (tg_table_name, to_jsonb(new)->>tg_argv[0],
-			(select reset_val from pg_settings where name = 'application_name'), 1)
+			(select split_part(reset_val, ' ', 1) from pg_settings where name = 'application_name'), 1)
 		on conflict (relation, row_key) do update set writes = boot_repair_updates.writes + 1, writer = excluded.writer;
 		return new;
 	end $$;

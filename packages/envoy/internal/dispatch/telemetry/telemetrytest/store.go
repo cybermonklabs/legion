@@ -138,6 +138,10 @@ func Start(t testing.TB, options Options) *Store {
 	if natsURL == "" || clickHouse == "" && !replicated {
 		t.Fatal(noServers)
 	}
+	// Count the store before the first change to the servers, so that a test that goes on from a
+	// store an earlier test left (Continue) sees that this one took the servers even if it fails
+	// part way.
+	storesStarted.Add(1)
 	// A reader a test kept (KeepReader) belongs to the store that test left. This store takes
 	// the same NATS durables and the same ClickHouse, and resets them, so that reader stops
 	// here rather than reading beside this store's own.
@@ -203,7 +207,6 @@ func Start(t testing.TB, options Options) *Store {
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
 		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, holdsViews: options.holdsViews}
-	storesStarted.Add(1)
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -509,6 +512,9 @@ func flushLogs(t testing.TB, admin *telemetry.Client) {
 	}
 }
 
+// StopServer stops one of the store's two replicas through the service controller, as KillServer
+// kills it. On clickhouse_replicas_first_migrated a test can stop or kill only the second one:
+// telemetrytest knows the first by its name in clickhouse_replicas.
 func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, "stop", "SIGTERM") }
 
 func (s *Store) KillServer(t testing.TB, name string) { s.takeDown(t, name, "kill", "SIGKILL") }

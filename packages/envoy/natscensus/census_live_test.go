@@ -152,7 +152,7 @@ func (c *cluster) reload(t *testing.T, m *member, config string) {
 	require.True(t, ok, "%s's configuration does not end with its accounts", m.name)
 	require.NoError(t, os.WriteFile(path, []byte(head+config), 0o600))
 	m.config = config
-	require.NoError(t, m.srv.Reload(), "reload %s", m.name)
+	require.NoError(t, testnats.ReloadFile(t, m.srv, path), "reload %s", m.name)
 	c.awaitMesh(t)
 }
 

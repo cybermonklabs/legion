@@ -58,7 +58,7 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 			jsonBody(t, map[string]any{"body": "See dispatch://" + issue + "/spec#b-r1."}), http.StatusCreated)
 	}
 	for _, document := range documents {
-		waitForSettled(t, builds, document.artifact)
+		waitForSettlementOwed(t, builds.database, document.artifact, false)
 	}
 	wakeTwoBuildBlockIndex(t, builds.database)
 	for _, document := range documents {

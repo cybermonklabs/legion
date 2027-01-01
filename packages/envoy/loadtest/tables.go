@@ -124,6 +124,13 @@ func num(x float64, d int) string {
 	return b.String()
 }
 
+func plural(n int, thing string) string {
+	if n == 1 {
+		return "1 " + thing
+	}
+	return num(float64(n), 0) + " " + thing + "s"
+}
+
 func numPtr(p *float64, d int) string {
 	if p == nil {
 		return "-"

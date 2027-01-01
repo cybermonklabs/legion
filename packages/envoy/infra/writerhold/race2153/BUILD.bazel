@@ -65,11 +65,6 @@ go_test(
     name = "race2153_test",
     size = "small",
     srcs = ["run_fixture_test.go"],
-    fixture_binary = True,
-    tags = [
-        "ci-inner",
-        "manual",
-    ],
 )
 
 selected_cases_check(
@@ -93,12 +88,12 @@ harness_test(
     args = [
         "$(rlocationpath @rules_go//go/tools/bzltestutil/caprunner)",
         "$(rlocationpath :run_fixture_check)",
-        "$(rlocationpath :race2153_test)",
+        "$(rlocationpath :race2153_test_inner)",
         "-test.paniconexit0",
     ],
     data = [
         "run.sh",
-        ":race2153_test",
+        ":race2153_test_inner",
         ":run_fixture_check",
         "@rules_go//go/tools/bzltestutil/caprunner",
     ],

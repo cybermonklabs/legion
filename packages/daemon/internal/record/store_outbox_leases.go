@@ -241,7 +241,7 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 // not say what became of an earlier one.
 func (s *Postgres) NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, undecidedBefore bool) error {
 	if _, err := tx.Exec(ctx, `update outbox set refusals = refusals + 1, first_publish = null,
-		send_fault = case when $3 then coalesce(send_fault, '{}'::jsonb) || '{"undecided_before": true}' else send_fault end
+		send_fault = case when $3 then coalesce(send_fault, '{}'::jsonb) || `+markUndecidedBeforeSQL+` else send_fault end
 		where id = $1 and `+heldUnder("$2"), id, leaseToken, undecidedBefore); err != nil {
 		return fmt.Errorf("count the refused or taken attempt of outbox row %d: %w", id, err)
 	}
@@ -260,7 +260,7 @@ func (s *Postgres) DeliveryRecorded(ctx context.Context, tx pgx.Tx, id int64) (b
 // UndecidedBefore reports whether NoteOutboxRefusal kept on a row that an earlier attempt got no decision.
 func (s *Postgres) UndecidedBefore(ctx context.Context, tx pgx.Tx, id int64) (bool, error) {
 	var undecided bool
-	if err := tx.QueryRow(ctx, `select coalesce((select send_fault ? 'undecided_before' from outbox where id = $1), false)`, id).Scan(&undecided); err != nil {
+	if err := tx.QueryRow(ctx, `select coalesce((select `+hasUndecidedBeforeSQL+` from outbox where id = $1), false)`, id).Scan(&undecided); err != nil {
 		return false, fmt.Errorf("read whether an attempt of outbox row %d got no decision: %w", id, err)
 	}
 	return undecided, nil

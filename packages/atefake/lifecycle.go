@@ -234,8 +234,10 @@ func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) 
 		}
 		st.WorkerAssignment.WorkerEpoch, st.WorkerAssignment.ActorActivationUid = 1, activation
 		a.activation = activation
-		if len(st.ExternalVolumes) == 0 {
-			st.ExternalVolumes = []*ateapi.ActorExternalVolume{{Name: "volume", ExternalVolume: &ateapi.ObjectRef{Atespace: a.record.Metadata.Atespace, Name: a.record.Metadata.Uid}}}
+		for _, v := range st.ExternalVolumes {
+			if v.ExternalVolume == nil {
+				v.ExternalVolume = &ateapi.ObjectRef{Atespace: a.record.Metadata.Atespace, Name: a.record.Metadata.Uid}
+			}
 		}
 		a.setState(running)
 		return &ateapi.ResumeActorResponse{Actor: proto.CloneOf(a.record), Resumed: true}, nil
