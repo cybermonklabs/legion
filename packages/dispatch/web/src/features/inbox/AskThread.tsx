@@ -67,6 +67,7 @@ import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
 import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
+import { heldPressWords } from "./held-press-words";
 import { INBOX_NOT_REFRESHED, readInboxAfterSend } from "./inbox-read-back";
 import {
   AskReplyWritesContext,
@@ -83,7 +84,7 @@ import {
   useReplyDraft,
   useReplyDraftSelected,
 } from "./reply-drafts";
-import { useAskSubmitGuard } from "./second-press";
+import { useAskSubmitGuard, useHeldPress } from "./second-press";
 import { useSendFormRef } from "./send-form-landing";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
@@ -395,6 +396,11 @@ export function AskReplyComposer({
   const held = useHeldThroughAnswer(sending);
   const replyHeld = () => held || sendingNow();
   const { press } = useAskSubmitGuard(ask.id);
+  const heldPress = heldPressWords(useHeldPress(ask.id), {
+    changes: false,
+    documents: [],
+    kind: ask.kind === "approval" ? "request" : "question",
+  });
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
   const refusal = emptyDraftRefusal(draft.text);
   const replySent = useReplySent(
@@ -428,6 +434,7 @@ export function AskReplyComposer({
       {question.reads}
       <AskAnswerArea
         draft={draft.text}
+        heldPress={heldPress}
         keySends="reply"
         onDraftChange={setDraft}
         readOnly={held}

@@ -88,6 +88,7 @@ import type { AskPress } from "./ask-writes";
 import { clarificationSubject, keptClarificationText } from "./clarification-write";
 import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "./draft-store";
 import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
+import { drawnVersions } from "./held-press-words";
 import { readInboxAfterSend } from "./inbox-read-back";
 import {
   AskAnswerWritesContext,
@@ -351,7 +352,8 @@ export function useAskAnswerForm({
   const submitGuard = useAskSubmitGuard(
     ask.id,
     false,
-    versionHold === null ? displayedAsk.edited_at : undefined
+    versionHold === null ? displayedAsk.edited_at : undefined,
+    drawnVersions(displayedAsk.approval)
   );
   const edits = threadQuery.data?.edits ?? [];
   const answers = threadQuery.data?.answers ?? [];

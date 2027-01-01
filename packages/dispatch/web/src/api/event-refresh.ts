@@ -1554,6 +1554,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       targets.push(inboxRowsOf(key, gateMayUse(artifactId)), {
         queryKey: ["artifact", artifactId],
       });
+      targets.push({
+        queryKey: ["comment"],
+        when: (_data, query) => query.meta?.positionArtifactId === artifactId,
+      });
       targets.push({ queryKey: ["decisions", key] });
     } else {
       targets.push(...referencePanel(issueReference));

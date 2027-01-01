@@ -325,6 +325,7 @@ function PrioritySource({
   return (
     <span
       className={`${className} ${page === null ? textMutedOnSurface : pageQuietText}`}
+      data-priority-source=""
       {...page?.pageChrome}
     >
       {" · "}
