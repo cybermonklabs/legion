@@ -211,11 +211,15 @@ func TestAReleaseThatWaitsGivesAnEndedServiceNothing(t *testing.T) {
 				t.Fatalf("give out an airlock password: %v", err)
 			}
 			hold := func(row, id string) pgx.Tx {
-				holder, err := m.Store.Pool.Begin(ctx)
+				conn, err := pgx.ConnectConfig(ctx, m.Store.Pool.Config().ConnConfig)
 				if err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+				t.Cleanup(func() { _ = conn.Close(context.Background()) })
+				holder, err := conn.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
 				if _, err := holder.Exec(ctx, row, id); err != nil {
 					t.Fatal(err)
 				}

@@ -5583,8 +5583,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The broker's half takes with it what the ended pod or account was given: its machine logins with their tokens, and each enrollment of the pod or each session that the account's logins enrolled.
   The end commits first, alone, so neither a row that somebody holds nor a long list of logins and sessions takes it back.
   One statement then lets the lease of every enrollment run out (`LeaseCut`), since each place that serves an enrollment asks whether its lease still runs.
-  So the ended one gets nothing more, and its open calls close, even where the clean-up waits for a row, runs out of time and is never sent again; the sweep of lapsed leases then ends those enrollments.
-  That statement waits for nobody, and the clean-up begins with the leases that it passed over.
+  So the ended one gets nothing more, and its open calls close, even where the clean-up waits for a grant's row, runs out of time and is never sent again; the sweep of lapsed leases then ends those enrollments.
+  That statement waits for nobody: it passes over an enrollment whose own row somebody holds, and the clean-up begins with those leases.
+  Where such a row stays held until the call runs out of time, that enrollment goes on until the call is sent again or its lease runs out, since no renewal is let through after the end.
   The airlock passwords of an account's sessions go right after it, since they would come back with the grants once a session enrolls again.
   The enrollments follow in transactions of 25, from one list that is read right after the end has committed.
   One that runs out of time ends none of its own, so each is small enough to finish on a slow database, and the next call gets further.
