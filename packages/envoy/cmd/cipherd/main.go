@@ -647,7 +647,7 @@ func main() {
 		service, err := natscallout.Start(ctx, natscallout.Settings{
 			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
 			XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,
-			Protected: cfg.NATS.Protected,
+			Protected: cfg.NATS.Protected, WakeReaders: cfg.NATS.WakeReaders,
 		}, deps)
 		fatal(err)
 		callout.Store(service)

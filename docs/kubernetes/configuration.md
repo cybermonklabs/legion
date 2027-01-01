@@ -820,6 +820,7 @@ Set the former to every project key on the hub and the latter to every configure
 Both are nonempty lists separated by spaces or commas; use `json=` followed by a JSON string array for machine ids with interior spaces or characters a service entry cannot carry.
 The project list includes each proof-frontier entry's projects.
 Missing, malformed, repeated or inconsistent entries refuse broker startup.
+A `wake-advisories` service entry also requires `BROKER_NATS_WAKE_READERS`, the space-separated wake readers of the hub's projects (and `theorem-session-watch-wake`) that its grant enrolls; an empty value, a name that is no such reader, or a repeated name refuses broker startup.
 No mode is held against the file, since the kubelet mounts a projected token 0644 unless its volume says otherwise.
 The daemon reads the file at boot, for the account its token names, and again at every connect and reconnect, so a reconnect presents the token the kubelet wrote last.
 The token is refused beside any setting of the daemon's own seed (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE` or `NATS_DAEMON_NKEY_SEED`, a variable set but empty included) before any seed is read, the pane seed's file included, naming the setting that wins on each side:

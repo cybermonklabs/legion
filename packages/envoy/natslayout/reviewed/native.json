@@ -93,7 +93,8 @@
     "consumer-drill",
     "capture-read",
     "session-move",
-    "session-watch"
+    "session-watch",
+    "wake-advisories"
   ],
   "services": [
     { "from": "STORE", "to": "CLIENTS", "subject": "$JS.API.INFO", "answers": "read" },
