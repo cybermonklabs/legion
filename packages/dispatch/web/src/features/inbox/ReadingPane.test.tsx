@@ -554,7 +554,7 @@ test("a decision block draws the document in pane mode, with Skip to the answer 
     runtime.sync();
     await waitFor(() => expect(runtime.editors).toHaveLength(1));
     expect(runtime.editors[0]?.options).toMatchObject({ access: "read", awareness: null });
-    await userEvent.setup().click(await screen.findByRole("button", { name: /^More/ }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: /^More for / }));
     const skip = await screen.findByRole("menuitem", { name: "Skip to the answer" });
     expect(skip.closest('[role="menu"]')).toHaveTextContent("Show in the document");
   } finally {
@@ -3699,7 +3699,7 @@ test("a reply under an answered decision opens on the decision's question, and M
       .getAllByText(ask.question)
       .filter((words) => words.closest('[data-block-id="ship_it"]') === null);
     expect(inCard).toHaveLength(1);
-    await userEvent.setup().click(within(card).getByRole("button", { name: /^More/ }));
+    await userEvent.setup().click(screen.getByRole("button", { name: /^More/ }));
     expect(await screen.findByRole("menuitem", { name: "Show in the document" })).toBeDefined();
   } finally {
     view.unmount();

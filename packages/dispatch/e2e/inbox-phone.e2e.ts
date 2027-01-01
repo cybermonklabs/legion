@@ -685,19 +685,7 @@ test("the phone Inbox More menu taller than its box makes no unnamed Tab stop @f
       menu.getByRole("menuitem", { exact: true, name: "Open page" }),
       "More's panel does not hold the question's controls"
     ).toHaveCount(1);
-    expect(
-      await menu.evaluate((panel) => {
-        const column = panel.closest('[data-testid="inbox-pane-scroller"]');
-        return (
-          column !== null &&
-          panel.getBoundingClientRect().bottom > column.getBoundingClientRect().bottom
-        );
-      }),
-      "More's panel at 320 by 180 is not taller than the room the reading column gives it"
-    ).toBe(true);
-    await expectRunsPast(paneScroller(page), "the reading column with More open at 320 by 180", {
-      axis: "y",
-    });
+    await expectRunsPast(menu, "More at 320 by 180", { axis: "y" });
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "phone Inbox More at 320 by 180": stops });

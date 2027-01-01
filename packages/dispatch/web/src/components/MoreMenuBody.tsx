@@ -13,7 +13,7 @@ import { flushSync } from "react-dom";
 
 import { WorkspaceLink } from "../features/refs/WorkspaceLink";
 import type { MoreRowProps } from "./BarAction";
-import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
+import { ARM_ON_PRESS, armHeldControl, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
 import type { PanelItemProps } from "./PanelTrigger";
 import { EnclosingPanel, usePanelNesting } from "./panel-nesting";
@@ -123,6 +123,15 @@ export function MoreMenuBody({
   useLayoutEffect(() => {
     itemsIn(popup).at(entry.row)?.focus({ preventScroll: true });
   }, [entry, popup]);
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current;
+    if (popup === null || anchor === null) return;
+    return () => {
+      if (!popup.contains(document.activeElement)) return;
+      anchor.focus({ preventScroll: true });
+      armHeldControl(anchor, popup);
+    };
+  }, [anchorRef, popup]);
   const holds = (target: EventTarget | null) =>
     target instanceof Node && [popup, ...inner].some((panel) => panel?.contains(target));
   const onAnchor = (target: EventTarget | null) =>

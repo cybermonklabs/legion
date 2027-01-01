@@ -187,10 +187,7 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     }
     if (run === "thread") {
       const heading = await blockId(seed.artifactId, `### ${INSERTED_HEADING}`);
-      const openPage = pane
-        .locator("[data-ask-card-head]")
-        .first()
-        .getByRole("menuitem", { includeHidden: true, name: "Open page" });
+      const openPage = pane.locator("[data-ask-card-head]").first().locator("[data-inbox-owner]");
       await expect(openPage).toHaveAttribute("href", new RegExp(`#b-${heading}$`));
     }
 

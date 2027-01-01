@@ -86,7 +86,7 @@ export function MoreMenu({
     onOpenChange?.(true);
     setEntry({ row });
   };
-  useImperativeHandle(actionsRef, () => ({ close }));
+  useImperativeHandle(actionsRef, () => ({ close: entry === null ? close : shut }));
   const hung = { anchorRef: trigger, label: name };
   let menu: ReactNode = null;
   if (entry !== null && parts === undefined)
@@ -117,7 +117,8 @@ export function MoreMenu({
             );
           }
           const pressed = () => {
-            close();
+            shut();
+            trigger.current?.focus({ preventScroll: true });
             if (trigger.current !== null) armHandOff(trigger.current);
             onPress();
           };
