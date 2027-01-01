@@ -91,7 +91,16 @@ func publishRefusalOf(err error) (string, bool) {
 // an earlier send's of the same subject. It matches ErrPublishUnconfirmed, since the send may have
 // been taken, and never ErrPublishDenied: it starts no grant backoff. A send that is safe to send
 // twice gets a definite answer instead, from a connection of its own that carries it alone
-// (definiteCall); the rest keep this outcome.
+// (definiteCall). A JetStream API write that is not, a stream create, update or purge or a consumer
+// create, update or delete, gets one from a probe: a request on the write's subject with a body the
+// server refuses before it acts, as the one publish of a connection of its own. The body is empty
+// for a create or an update, which must name the stream, and is a purge request that names both a
+// sequence and a count to keep for a purge, which the server refuses as a bad request, and for a
+// delete, which takes an empty request alone. So the probe changes nothing whatever the grant. A
+// refusal of the probe is the write's refusal, ErrPublishDenied, on the assumption that the grant did
+// not change between the two sends; an answer to it, or no verdict, keeps this outcome. The rest keep
+// this outcome: a publish that a stream stores, a key-value write, a core publish, and a consumer
+// create whose subject nats.go names alone, such as a key-value watch's.
 var ErrPublishUncertain = errors.New("NATS refused a publish to this subject while this send was open, and the refusal can be another send's")
 
 type publishUncertain struct {
@@ -643,6 +652,41 @@ func answeredDefinitely[T any](ctx context.Context, owner *Client, value T, err 
 		owner.backOffBucketRefusal(definite)
 	}
 	return answer, definite
+}
+
+func probedRefusal(ctx context.Context, owner *Client, write *nats.Msg, err error) error {
+	body, inert := inertProbeBody(write.Subject)
+	if !inert || owner == nil || !errors.Is(err, ErrPublishUncertain) {
+		return nil
+	}
+	_, probed := owner.definiteRequest(ctx, &nats.Msg{Subject: write.Subject, Data: body}, nil)
+	if !errors.Is(probed, ErrPublishDenied) {
+		return nil
+	}
+	owner.backOffBucketRefusal(probed)
+	return probed
+}
+
+var refusedRequestBody = []byte(`{"seq":1,"keep":1}`)
+
+func inertProbeBody(subject string) ([]byte, bool) {
+	rest, ok := strings.CutPrefix(subject, "$JS.API.")
+	if !ok {
+		return nil, false
+	}
+	tokens := strings.Split(rest, ".")
+	if slices.Contains(tokens, "") || len(tokens) < 3 {
+		return nil, false
+	}
+	switch kind := tokens[0] + "." + tokens[1]; {
+	case (kind == "STREAM.CREATE" || kind == "STREAM.UPDATE") && len(tokens) == 3, kind == "CONSUMER.CREATE":
+		return nil, true
+	case kind == "CONSUMER.DURABLE" && tokens[2] == "CREATE" && len(tokens) == 5:
+		return nil, true
+	case kind == "STREAM.PURGE" && len(tokens) == 3, kind == "CONSUMER.DELETE" && len(tokens) == 4:
+		return refusedRequestBody, true
+	}
+	return nil, false
 }
 
 // definiteCall runs call on a connection of its own, which carries call's publishes alone (one, or the

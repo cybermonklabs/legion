@@ -142,7 +142,7 @@ func moveListenerDurable(ctx context.Context, client *bus.Client, info *nats.Con
 	own.DeliverSubject = subject
 	moved, err := client.JS().UpdateConsumer(bus.Stream, &own, nats.Context(ctx))
 	eventline.APIError("moveListenerDurable", "CONSUMER.CREATE", err)
-	return moved, durableWriteRefusal(ctx, client, own, err)
+	return moved, err
 }
 
 func durableRefusalCode(err error) (nats.ErrorCode, bool) {

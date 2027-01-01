@@ -3785,6 +3785,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So `internal/bus` reads a refusal of a publish's subject that arrives while the publish is open, from its hand-off to nats.go to its answer, as an uncertain outcome (`bus.ErrPublishUncertain`), never as a denial, and a refusal that arrived before the hand-off as nothing.
   A reply or the stream's acknowledgement wins over a refusal.
   A send that a second copy changes nothing for (a JetStream read, a create of a named consumer, or a stored publish under a `Nats-Msg-Id` with no expected-last and no batch header) is sent again as the one publish of a connection of its own (`definiteCall` in `internal/bus/denials.go`), and a refusal there, read after the answer to a `PING` behind the publish, is its own (`bus.ErrPublishDenied`).
+  A JetStream write that is not safe to send twice (a stream create, update or purge, or a consumer create, update or delete) is followed on such a connection by a probe of its subject with a body the server refuses before it acts on it (`probedRefusal`), so the probe changes nothing, and a refusal of the probe is the write's (`bus.ErrPublishDenied`); an answer to the probe leaves the write uncertain.
   Every other uncertain send stays uncertain, and the listener answers such a publish `503` with `code: "maybe_stored"`.
   The listener's check of the session consumer grant (`SessionConsumers.ProbeConsumerCalls`) sends its probe only on such a connection, so the server logs one refusal for each refused probe.
 

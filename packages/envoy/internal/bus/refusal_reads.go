@@ -70,6 +70,13 @@ func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalRe
 func refusedVia[T any](r refusalReads, ctx context.Context, subjects []string, send func() (T, error), repeat func(servedJetStream) (T, error)) (T, error) {
 	value, err := refusedByMatch(r.owner, r.conn, subjectIn(subjects), send, nil, subjects...)
 	if repeat == nil {
+		if len(subjects) != 1 {
+			return value, err
+		}
+		if denial := probedRefusal(ctx, definiteOwner(r.owner, r.conn), &nats.Msg{Subject: subjects[0]}, err); denial != nil {
+			var none T
+			return none, denial
+		}
 		return value, err
 	}
 	return answeredDefinitely(ctx, definiteOwner(r.owner, r.conn), value, err, func(_ context.Context, nc *nats.Conn) (T, error) {
@@ -126,37 +133,13 @@ func (r refusalReads) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*na
 }
 
 // createStream sends cfg's create on r's connection, open to refusals of its subject (refusedVia). A
-// stream create is not sent twice (sendsSafelyTwice). Where a refusal of the subject left the create
-// uncertain, a probe on a connection of its own gives the grant's answer (createRefusedDefinitely), and
-// a probe that the grant refuses makes the create's refusal definite.
+// stream create is not sent twice (sendsSafelyTwice).
 func (r refusalReads) createStream(cfg *nats.StreamConfig) (streamCreateOutcome, error) {
-	subject := jsAPI("STREAM.CREATE", cfg.Name)
-	outcome, err := refusalCall(r, context.Background(), func(r refusalReads) (streamCreateOutcome, error) {
-		return refusedVia(r, context.Background(), []string{subject}, func() (streamCreateOutcome, error) {
+	return refusalCall(r, context.Background(), func(r refusalReads) (streamCreateOutcome, error) {
+		return refusedVia(r, context.Background(), []string{jsAPI("STREAM.CREATE", cfg.Name)}, func() (streamCreateOutcome, error) {
 			return createStream(r.servedJetStream, cfg)
 		}, nil)
 	})
-	if denial := createRefusedDefinitely(context.Background(), definiteOwner(r.owner, r.conn), subject, err); denial != nil {
-		return streamCreateUnconfirmed, denial
-	}
-	return outcome, err
-}
-
-// createRefusedDefinitely is the definite refusal of subject, a stream create's subject, where err, the
-// create's outcome, is uncertain (ErrPublishUncertain). It sends a create with no body to subject as the
-// one publish of a connection of its own (definiteRequest). The server answers a create with no body
-// with a name mismatch and creates nothing, so the probe changes nothing whatever the grant. A probe the
-// grant refuses is ErrPublishDenied, and the create's refusal was its own, on the assumption that the
-// grant did not change between the two sends. It is nil where err is not uncertain, where the grant
-// takes the probe, and where the probe gives no verdict: the create's uncertain outcome then stands.
-func createRefusedDefinitely(ctx context.Context, owner *Client, subject string, err error) error {
-	if owner == nil || !errors.Is(err, ErrPublishUncertain) {
-		return nil
-	}
-	if _, probed := owner.definiteRequest(ctx, &nats.Msg{Subject: subject}, nil); errors.Is(probed, ErrPublishDenied) {
-		return probed
-	}
-	return nil
 }
 
 func (r refusalReads) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
@@ -244,7 +227,6 @@ func (r refusalReads) UpdateConsumer(stream string, cfg *nats.ConsumerConfig, op
 		if cfg == nil || cmp.Or(cfg.Name, cfg.Durable) == "" {
 			return r.servedJetStream.UpdateConsumer(stream, cfg, opts...)
 		}
-		// An update is not sent twice: a second copy could overwrite a newer configuration.
 		return refusedVia(r, requestContext(opts), []string{consumerCreateSubject(r.conn.ConnectedServerVersion(), stream, cfg)}, func() (*nats.ConsumerInfo, error) {
 			return r.servedJetStream.UpdateConsumer(stream, cfg, opts...)
 		}, nil)
@@ -384,11 +366,12 @@ func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error)
 // (internal/dispatch/delivery, keepDurable).
 //
 // It goes through requestConfirmed, so a refusal of its subject while it is open ends it at once
-// with ErrPublishUncertain rather than at the end of ctx (the bus does not send an update twice, since
-// a second copy could overwrite a newer configuration), and one whose connection is lost before the
-// answer comes ends as requestConfirmed's request does; its errors come back wrapped, and errors.Is
-// finds them. An API error the server answers, that refusal among them, comes back wrapped as the
-// *nats.APIError it is. A config that names no consumer is nats.ErrConsumerNameRequired, and
+// rather than at the end of ctx: with ErrPublishUncertain (the bus does not send an update twice,
+// since a second copy could overwrite a newer configuration), or with ErrPublishDenied where the
+// grant refuses the probe of its subject too (ErrPublishUncertain). One whose connection is lost
+// before the answer comes ends as requestConfirmed's request does; its errors come back wrapped, and
+// errors.Is finds them. An API error the server answers, that refusal among them, comes back wrapped
+// as the *nats.APIError it is. A config that names no consumer is nats.ErrConsumerNameRequired, and
 // nothing is sent. A ctx with no deadline waits c.confirmedWait(), as requestConfirmed's does.
 //
 // The server's version is read once the client has a connection that can take the request
@@ -463,39 +446,6 @@ func (c *Client) CreateConsumer(ctx context.Context, stream string, config nats.
 		return nil, fmt.Errorf("bus: create consumer %s of %s: %w", name, stream, err)
 	}
 	return info, nil
-}
-
-// ConsumerWriteRefusal asks the server whether the client's grant refuses the subject on which
-// config's consumer of stream is created and updated, the subject that UpdateExistingConsumer and
-// nats.go's UpdateConsumer send to. It sends an empty request there as the one publish of a
-// connection of its own (definiteRequest). The server refuses a publish by its subject alone, so its
-// refusal there is the grant's answer for every create and update of the consumer. An empty request
-// names no stream, so the JetStream API answers it with an error (the stream in the subject does not
-// match the request's) and changes no consumer; that answer is written as UpdateExistingConsumer
-// writes one. The bus does not send an update twice, since a second copy could overwrite a newer
-// configuration, so an update whose refusal another send could have drawn stays uncertain
-// (ErrPublishUncertain); its caller asks this for the definite answer. As with a definite answer of
-// a send the bus repeats, that answer holds for the update while the subject's grant does not change
-// between the update and the ask. A refusal is ErrPublishDenied, an answer is nil, and any other
-// error is the ask's own failure, which gives no answer. A ctx with no deadline waits
-// c.confirmedWait().
-func (c *Client) ConsumerWriteRefusal(ctx context.Context, stream string, config nats.ConsumerConfig) error {
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
-		defer cancel()
-	}
-	subject, err := c.consumerSubject(ctx, stream, &config)
-	if err != nil {
-		return fmt.Errorf("bus: ask whether the grant refuses the create subject of consumer %s of %s: %w", cmp.Or(config.Name, config.Durable), stream, err)
-	}
-	reply, err := c.definiteRequest(ctx, &nats.Msg{Subject: subject}, nil)
-	if err != nil {
-		return err
-	}
-	_, answer := consumerActionAnswer(reply.Data)
-	eventline.APIError("Client.ConsumerWriteRefusal", "CONSUMER.CREATE", answer)
-	return nil
 }
 
 // consumerSubject is the create subject of config's consumer of stream as the version of the

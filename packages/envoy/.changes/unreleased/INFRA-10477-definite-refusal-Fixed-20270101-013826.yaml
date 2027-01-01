@@ -7,7 +7,11 @@ body: |-
   (`bus.ErrPublishUncertain`), and a refusal from before the bus gave the publish to nats.go stops
   nothing. A send that is safe to send twice (a JetStream read, a create of a named consumer, or a
   stored publish under a `Nats-Msg-Id` with no expected-last and no batch header) is sent again as the
-  one publish of a connection of its own, whose refusal is its own (`bus.ErrPublishDenied`). The
+  one publish of a connection of its own, whose refusal is its own (`bus.ErrPublishDenied`). A
+  JetStream write that is not (a stream create, update or purge, or a consumer create, update or
+  delete) is followed there by a probe on its subject with a body the server refuses before it acts,
+  so the probe changes nothing, and a refusal of the probe is the write's. A key-value write, a core
+  publish, a stored publish with no message id and a key-value watch stay uncertain. The
   listener answers a publish that stays uncertain HTTP 503 with code `maybe_stored` and
   `Retry-After: 1` in place of HTTP 403. The listener's check of the session consumer grant sends its
   probe only on such a connection, so the server logs one refusal for each refused probe.

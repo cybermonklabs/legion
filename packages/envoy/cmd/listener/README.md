@@ -271,8 +271,8 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   its alarm line comes again every 5 min while the refusal lasts, and `/healthz` answers 503 from the first refused try until a try succeeds.
   The same rule applies to a refused resubscription after the client replaces its connection.
   That refusal does not count as a lost receive connection.
-  A refusal heard on the client's shared connection can be another send's, so the holder settles each refused create, policy correction or move on a connection of its own.
-  It sends its create with the action `create`, which the bus sends once more there (`bus.Client.CreateConsumer`); a correction or a move is an update, which the bus does not send twice, so the holder asks the grant there with an empty request on the durable's create subject (`bus.Client.ConsumerWriteRefusal`), which changes no consumer.
+  A refusal heard on the client's shared connection can be another send's, so the bus settles each refused create, policy correction or move on a connection of its own.
+  The holder sends its create with the action `create`, which the bus sends once more there (`bus.Client.CreateConsumer`); a correction or a move is an update, which the bus does not send twice, so the bus sends there an empty request on the durable's create subject, which changes no consumer, and takes its refusal for the update's (`bus.ErrPublishUncertain`).
   So the NATS server logs two refusals for each refused try.
 
 - **A holder whose receive connection is lost.**

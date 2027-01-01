@@ -153,23 +153,7 @@ func correctListenerDurable(ctx context.Context, client *bus.Client, info *nats.
 	}
 	updated, err := client.JS().UpdateConsumer(bus.Stream, &corrected, nats.Context(ctx))
 	eventline.APIError("correctListenerDurable", "CONSUMER.CREATE", err)
-	return updated, durableWriteRefusal(ctx, client, corrected, err)
-}
-
-// durableWriteRefusal is err, the outcome of an update of the listener's durable to config, or the
-// grant's refusal of it. The bus does not send an update twice, so an update whose refusal another
-// send could have drawn is uncertain (bus.ErrPublishUncertain); the grant's answer for the durable's
-// create subject, asked on a connection of its own (bus.Client.ConsumerWriteRefusal), then settles
-// it. A refusal there stands for the update's, so the grant's refusal is named and retried as on a
-// read. Where the grant admits the subject or the ask gets no answer, the uncertain outcome stands.
-func durableWriteRefusal(ctx context.Context, client *bus.Client, config nats.ConsumerConfig, err error) error {
-	if !errors.Is(err, bus.ErrPublishUncertain) {
-		return err
-	}
-	if refused := client.ConsumerWriteRefusal(ctx, bus.Stream, config); errors.Is(refused, bus.ErrPublishDenied) {
-		return refused
-	}
-	return err
+	return updated, err
 }
 
 func listenerDurableConfig(client *bus.Client, name string) nats.ConsumerConfig {

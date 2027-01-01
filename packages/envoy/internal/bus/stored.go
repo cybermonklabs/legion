@@ -1094,6 +1094,9 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again t
 // (answeredDefinitely, askDefinitely).
 func requestedDefinitely(ctx context.Context, owner *Client, msg *nats.Msg, reply *nats.Msg, err error) (*nats.Msg, error) {
 	if !sendsSafelyTwice(msg) {
+		if denial := probedRefusal(ctx, owner, msg, err); denial != nil {
+			return nil, denial
+		}
 		return reply, err
 	}
 	return answeredDefinitely(ctx, owner, reply, err, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
@@ -1184,7 +1187,8 @@ func RequestConfirmedOnConn(ctx context.Context, conn *nats.Conn, subject string
 // the loss of conn, even while nats.go holds its connection lock. A publish that waits for that lock
 // then can still go out, so the caller never changes msg. A refusal of msg's subject while it is open
 // makes it uncertain (ErrPublishUncertain); where a client owns conn and msg is safe to send twice, that
-// client sends it again on a connection of its own for the definite answer (requestedDefinitely).
+// client sends it again on a connection of its own for the definite answer, and where msg is a
+// JetStream API write that is not, it sends the probe of msg's subject (requestedDefinitely).
 func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (*nats.Msg, error) {
 	var unowned *Client
 	if _, ok := ctx.Deadline(); !ok {
