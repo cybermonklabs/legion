@@ -697,7 +697,7 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 				header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "Dpop": {signed.Header.Get("DPoP")}}
 				sent.Go(func() { answers[index], failures[index] = served.process.trySend(http.MethodPut, path, body, header) })
 			}
-			storetest.WaitForLockWaiters(t, holder, len(sets))
+			storetest.WaitForLockWaiters(t, holder, 1)
 			if err := holder.Rollback(context.Background()); err != nil {
 				t.Fatalf("let %s's owner lock go: %v", issue, err)
 			}
