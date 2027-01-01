@@ -7,6 +7,9 @@
     },
     "arguments": {},
     "before": {},
+    "changed_since_approval": {
+      "type": "boolean"
+    },
     "claim": {
       "$ref": "#/components/schemas/GoingPlanHolder"
     },
@@ -51,8 +54,14 @@
         "null"
       ]
     },
+    "outcome_unknown": {
+      "type": "boolean"
+    },
     "reason": {
       "type": "string"
+    },
+    "retry": {
+      "type": "boolean"
     },
     "review": {
       "$ref": "#/components/schemas/GoingPlanRowReview"

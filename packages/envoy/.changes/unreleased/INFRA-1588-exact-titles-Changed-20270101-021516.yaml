@@ -1,0 +1,5 @@
+kind: Changed
+body: "When the words of a split or a new issue give each title in quotation marks and nothing more of the new issues, the command bar takes those titles as they are and asks the writing model for none, so the plan shows sooner and its titles are exactly the person's."
+time: 2027-01-01T02:15:16Z
+custom:
+  Issue: INFRA-1588

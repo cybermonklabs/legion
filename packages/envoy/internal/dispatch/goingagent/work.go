@@ -44,7 +44,7 @@ var EndCodes = []string{
 	codeModelCallTime, codeModelRefused, codeModelContentFilter, codeModelFailed, codeAgentKilled,
 	apicode.AgentCallFailed.FrameName(), apicode.AgentCallRefused.FrameName(),
 	apicode.AgentCallBudget.FrameName(), codeOutputTokens,
-	apicode.AgentGrantEnded.FrameName(), apicode.AgentWriteNotApproved.FrameName(),
+	apicode.AgentGrantEnded.FrameName(), apicode.AgentWriteNotApproved.FrameName(), apicode.AgentTooLarge.FrameName(),
 	"SESSION_ENDED", "SIGN_IN_EXPIRED", "TOKEN_REVOKED", "TOKEN_EXPIRED", "MEMBERSHIP_ENDED", "SOURCE_LOST",
 }
 
@@ -150,6 +150,13 @@ func (w *Work) request(kind string) agentwire.CallRequest {
 }
 
 func (w *Work) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+	switch fits, err := agentwire.RequestFits(agentwire.CallCall, request); {
+	case err != nil:
+		return agentwire.CallAnswer{}, refusalOf(err)
+	case !fits:
+		return agentwire.CallAnswer{}, &agentwire.Error{Code: apicode.AgentTooLarge.FrameName(),
+			Message: fmt.Sprintf("the %s request would pass the %d bytes a call may send", request.Kind, agentwire.RequestLimit(agentwire.CallCall))}
+	}
 	answer, err := w.a.Wire.Call(ctx, request)
 	return answer, refusalOf(err)
 }
@@ -181,6 +188,9 @@ func (w *Work) do(ctx context.Context) (state string, err error) {
 	}
 	if w.run.Replied {
 		return agentwire.StateDone, nil
+	}
+	if w.run.Carry != nil {
+		return w.keep(ctx, changeplan.Outcome{Proposal: w.run.Carry})
 	}
 	if w.run.Kind == agentwire.RunNewIssue {
 		return w.file(ctx)
