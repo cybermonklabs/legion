@@ -3711,6 +3711,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				}
 			}
 			hold.renewThroughOutage(ctx, d.sessions, rule, present, renewHeldRoles)
+			d.roleCleanup.note(hold)
 			hold.answerRepositoryOutage(w, r, refusals, err)
 		}
 		topicRefusal, err := hold.refusal(ctx, body.Topics)
@@ -3889,6 +3890,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				refusals.writeStoreError(ctx, w, r, refusal.RegistryUnavailable, fmt.Errorf("session registry unavailable: %w", entryErr.cause), http.StatusServiceUnavailable)
 				return
 			}
+			d.roleCleanup.note(hold)
 			if (errors.Is(err, store.ErrInterestPlanConflict) || errors.Is(err, bus.ErrUnreadableSubject)) && d.registry.InterestUnreadable(ctx, body.SessionID) {
 				renewing := hold
 				if renewing == nil {

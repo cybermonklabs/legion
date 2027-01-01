@@ -19,10 +19,12 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/rolelease"
@@ -227,6 +229,98 @@ func TestARegistrationThatIsRefusedForItsTopicsGivesSuchARoleOfTheServiceBackToo
 		requireStatus(t, refused, http.StatusForbidden, "a registration with a topic of the private project")
 	})
 	rig.requireGivenBack(t, "after the refused registration", sidesPrivate, owner)
+}
+
+// readsInterestsOn opens the listener's registry on the server at url, as a listener does that starts there.
+func (r *sidesRig) readsInterestsOn(t *testing.T, url string) {
+	t.Helper()
+	registry, err := store.Open(t.Context(), bustest.Fixture(testnats.Connect(t, url)), store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("UNKNOWN: open the registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	waitForRegistry(t, registry)
+	registry.GuardRoles(r.deps.sides.serves, r.deps.sides.namesHolder)
+	r.deps.registry, r.deps.lists.registry, r.deps.delivery.registry, r.relays.registry = registry, registry, registry, registry
+	r.rebuildRoutes()
+}
+
+// startsBesideADamagedRow damages the session's interest row on server and starts the listener's registry beside it: one
+// that runs has the row in its copy, and writes over the damage.
+func (r *sidesRig) startsBesideADamagedRow(t *testing.T, server *testnats.Server, session string) {
+	t.Helper()
+	js, err := testnats.Connect(t, server.URL()).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := js.KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := rows.Get(session)
+	if err != nil {
+		t.Fatalf("UNKNOWN: read the interest row of %s: %v", session, err)
+	}
+	server.FlipStored(t, "KV_"+bus.InterestBucket, row.Value())
+	r.readsInterestsOn(t, server.URL())
+}
+
+func (r *sidesRig) renewsThoughRefused(t *testing.T, token string, topics ...string) {
+	t.Helper()
+	renewedAt := func() int64 {
+		t.Helper()
+		entry, _, err := r.deps.sessions.ReadEntry(testwait.Context(t), sidesHolder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entry.UpdatedAt
+	}
+	before := renewedAt()
+	r.harness.sessionClock.Advance(time.Second)
+	requireStatus(t, r.claimRole(t, token, cleanupRegister, registrationOf(sidesHolder, topics...)), http.StatusServiceUnavailable, "the registration")
+	if renewedAt() <= before {
+		t.Fatal("UNKNOWN: the refused registration did not renew the session, so nothing kept the role with it")
+	}
+}
+
+func TestASessionThatADamagedRowRefusesAndRenewsGivesItsPrivateRoleBack(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		before, after []string
+		stays         bool
+	}{
+		{"its project becomes private", []string{"INFRA"}, []string{"INFRA"}, false},
+		{"its token loses the private project", []string{"INFRA", "PRIV"}, []string{"INFRA"}, false},
+		{"its token keeps the private project", []string{"INFRA", "PRIV"}, []string{"INFRA", "PRIV"}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := onlyService(t)
+			server, url := testnats.Start(t)
+			rig.readsInterestsOn(t, url)
+			rig.cleansUp(t)
+			first := rig.register(t, sidesHolder, "epoch-1", row.before...)
+			private, public := rig.takes(t, first, sidesHolder, sidesPrivate), rig.takes(t, first, sidesHolder, sidesRole)
+			rig.makePrivate(t, "PRIV")
+			owner := rig.register(t, sidesOther, "epoch-1", "PRIV")
+			token := rig.signedIn(t, sidesHolder, row.after...)
+			rig.startsBesideADamagedRow(t, server, sidesHolder)
+
+			registers := func() { rig.renewsThoughRefused(t, token) }
+			if row.stays {
+				registers()
+				if noted := rig.noted(); len(noted) != 0 {
+					t.Errorf("a registration whose token names every private project asks for a clean-up of %v", noted)
+				}
+				rig.requireLease(t, "after the refused registration", sidesPrivate, sidesHolder, private)
+			} else {
+				rig.passAfter(t, registers)
+				rig.requireGivenBack(t, "after the refused registration", sidesPrivate, owner)
+			}
+			rig.requireLease(t, "after the refused registration", sidesRole, sidesHolder, public)
+		})
+	}
 }
 
 func TestARoleThatCannotBeGivenBackNowWaitsForItsSessionsNextRegistration(t *testing.T) {
@@ -495,6 +589,26 @@ func TestAnEdgeListenerGivesARoleOfTheServiceBackWhoseProjectTheTokenDoesNotList
 	rig.requireLease(t, "after the registration with the shorter list", sidesRole, sidesHolder, kept)
 	requireStatus(t, rig.claimRole(t, owner, cleanupRegister, registrationOf(sidesOther)), http.StatusOK, "the registration of the project's own session")
 	rig.requireGivenBack(t, "after the registration with the shorter list", sidesPrivate, owner)
+}
+
+func TestAnEdgeSessionThatARepositoryOutageRefusesAndRenewsGivesItsRoleBack(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeSidesRig(t, onListener(sidesSmall), onService(), "INFRA", "PRIV")
+	rig.cleansUp(t)
+	var wider, owner string
+	rig.passAfter(t, func() { wider = rig.register(t, sidesHolder, "epoch-1", "INFRA", "PRIV") })
+	rig.takes(t, wider, sidesHolder, sidesPrivate)
+	kept := rig.takes(t, wider, sidesHolder, sidesRole)
+	rig.endPause(t, roleCleanupPause)
+	rig.passAfter(t, func() { owner = rig.register(t, sidesOther, "epoch-1", "PRIV") })
+	rig.endPause(t, roleCleanupPause)
+	rig.repositories.failWith(http.StatusServiceUnavailable)
+
+	rig.passAfter(t, func() {
+		rig.renewsThoughRefused(t, rig.signedIn(t, sidesHolder, "INFRA"), "notifications.github.acme.pub.>")
+	})
+	rig.requireGivenBack(t, "after the refused registration", sidesPrivate, owner)
+	rig.requireLease(t, "after the refused registration", sidesRole, sidesHolder, kept)
 }
 
 func TestAnEdgeListenerLeavesARoleThatItsSessionTookThroughAnotherListener(t *testing.T) {
