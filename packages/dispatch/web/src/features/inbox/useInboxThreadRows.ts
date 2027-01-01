@@ -184,7 +184,8 @@ export function useInboxThreadRows({
   const fetched = done
     ? (dismissed.isFetched || dismissed.isError) && (answers.isFetched || answers.isError)
     : threads.isFetched;
-  const unread = doneRead?.behind !== undefined;
+  const behind = doneRead?.behind;
+  const unread = behind !== undefined;
   const outcome = useMemo<ThreadOutcome | undefined>(
     () =>
       read === undefined && !fetched && !readRefused
@@ -202,7 +203,6 @@ export function useInboxThreadRows({
     committedOutcome.current = shownOutcome;
   }, [shownOutcome]);
   const listed = asksOnly ? NO_ROWS : (shownOutcome?.rows ?? NO_ROWS);
-  const behind = doneRead?.behind;
   const more = behind === "answers" ? answers : dismissed;
   const ready = !reads || shownOutcome?.ready === true;
   const rowsRead: RowsRead = {
@@ -225,12 +225,12 @@ export function useInboxThreadRows({
     rows: listed,
     rowsRead,
     nextCursor:
-      readsDone && read === shownOutcome?.rows && !more.isFetching
+      unread && read === shownOutcome?.rows && !more.isFetching
         ? behind === "answers"
           ? `answers:${answerPages?.at(-1)?.offset ?? 0}`
           : (pages?.at(-1)?.next_cursor ?? undefined)
         : undefined,
-    showMore: behind !== undefined ? () => more.fetchNextPage() : undefined,
+    showMore: unread ? () => more.fetchNextPage() : undefined,
     showingMore: done && more.isFetchingNextPage,
   };
 }

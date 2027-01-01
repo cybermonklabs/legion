@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { deadlineFor } from "@legion/test-fixtures/deadline";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), and a blur of the window and its focus as the reader comes back.
@@ -52,9 +53,13 @@ import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
+import { producingMessages } from "./contents-entries";
+import { ContentsList } from "./IssueContents";
 import { HeaderLabels, LABELS_MEASURE } from "./IssuePropertiesRow";
+import type { TreeNode } from "./issue-tree";
 import { CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
+import { lineNamesOf } from "./projection-fixture";
 import { HeaderSlot } from "./slots/header";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
@@ -1180,6 +1185,77 @@ test("Shift+P is offered with the actions menu shut, and pins the issue", async 
       )
     );
     expect(control, "Shift+P opened the actions menu").toHaveAttribute("aria-expanded", "false");
+  } finally {
+    view.unmount();
+    putIssueState.mockRestore();
+    restore();
+  }
+});
+
+test("0 to 3 set the priority and Shift+P pins while the outline's Focus branch has the focus", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) => ({
+    ...issue,
+    priority: input.priority ?? null,
+  }));
+  const putIssueState = spyOn(api, "putIssueState").mockResolvedValue({
+    dismissed: [],
+    last_read_seq: 0,
+    pinned: true,
+    seq: 1,
+  });
+  const root: TreeNode = {
+    alsoUnder: [],
+    children: [],
+    chips: [],
+    facts: [],
+    gaps: [],
+    held: 0,
+    id: issue.key,
+    question: false,
+    replaced: false,
+    text: issue.title,
+    transcluded: false,
+    type: "issue",
+    waiting: false,
+  };
+  const view = renderHeader(
+    "/issues/CORE-1",
+    headerClient(),
+    <ContentsList
+      focusBranch={false}
+      lineNames={lineNamesOf(issue.key)}
+      onFocusBranch={() => {}}
+      onGo={() => {}}
+      producing={producingMessages(root)}
+      root={root}
+    />
+  );
+
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    const focusBranch = screen.getByRole("switch", { name: CONTROL_LABELS.focus_branch });
+    act(() => focusBranch.focus());
+    const priorities = [0, 1, 2, 3];
+    for (const priority of priorities) {
+      await user.keyboard(String(priority));
+      await waitFor(() =>
+        expect(patchIssue, `${priority} on Focus branch set no priority`).toHaveBeenCalledTimes(
+          priority + 1
+        )
+      );
+    }
+    expect(patchIssue.mock.calls.map(([, input]) => input.priority)).toEqual(priorities);
+    await user.keyboard("{Shift>}P{/Shift}");
+    await waitFor(() =>
+      expect(putIssueState, "Shift+P on Focus branch sent no pin").toHaveBeenCalledWith(
+        "CORE-1",
+        { pinned: true },
+        keyedAttempt
+      )
+    );
+    expect(focusBranch).toHaveFocus();
   } finally {
     view.unmount();
     putIssueState.mockRestore();
@@ -3721,9 +3797,10 @@ function labelGridLine(room: number, box: HTMLElement, narrowWhenDrawn: number):
 async function frameInTime(): Promise<void> {
   await act(nextFrame);
   if (timeLeft() === 0) {
+    const { source } = deadlineFor(performance.now(), "frameInTime");
     throw new Error(
-      "a frame ended with no time left before its row's deadline, a margin before the row's " +
-        "--timeout: refused, so the row ends here, at this line, inside its guard"
+      `a frame ended with no time left before its deadline, ${source}: refused, so the row ` +
+        "ends here, at this line, inside its guard"
     );
   }
 }
