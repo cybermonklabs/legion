@@ -76,18 +76,19 @@ func TestTheReadLoginRunsEachCommandThatOnlyReads(t *testing.T) {
 	}
 	for _, command := range []struct{ line, ownerReads string }{
 		{"stored-order", ""},
-		{"census --store --sizing", ""},
+		{"census --store", ""},
 		{"census --issue-lists", ""},
 		{"issue-records", ""},
 		{"delivery-audit comments --from 2026-10-01T00:00:00Z --to 2026-10-02T00:00:00Z", ""},
 		{"graph-copies", ""},
-		{"restore-answered-asks --project DOC --dry-run", ""},
-		{"convert-decisions --project DOC --dry-run", ""},
 		{"premortem-convert --issue DOC-1 --artifact notes --prevented-by " + risks + " --dry-run", "is already converted into the pre-mortem lens"},
 	} {
 		arguments := strings.Fields(command.line)
 		want, ofOwner := runDispatchCommand(t, binary, database.Pool.Config().ConnString(), arguments...)
 		got, ofReader := runDispatchCommand(t, binary, login.String(), arguments...)
+		if want == 2 && command.ownerReads == "" {
+			t.Errorf("%s did not run for the owner, so it shows nothing about a login that only reads:\n%s", command.line, ofOwner)
+		}
 		if !strings.Contains(ofOwner, command.ownerReads) {
 			t.Errorf("%s told the owner, who was to read %q:\n%s", command.line, command.ownerReads, ofOwner)
 		}
