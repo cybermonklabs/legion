@@ -216,9 +216,9 @@ const ANSWERED_WITHIN_MS = 10_000;
  * The same card, and the agent works on it for a while. The Stop cuts off the turn that ran, and Oh My Pi starts a turn for the card. The Stop is
  * answered although that turn runs on, and a second Stop ends that turn.
  */
-async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, storage: "file" | "sql"): Promise<void> {
+async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, storage: "file" | "sql", from: "a-person" | "an-agent"): Promise<void> {
   const { door, model, relay, rig, selection } = scenarios;
-  const at = join(dir, `${storage}-the-agent-works-on-the-card`);
+  const at = join(dir, `${storage}-the-agent-works-on-the-card-of-${from}`);
   const gate: DispatchGate = await openDispatchGate(rig, selection.placement, at);
   const host: PiHost = scenarios.pi(at, { storage });
   host.reachDispatchBy(gate);
@@ -230,16 +230,23 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
     const { busy, turnId } = await scenarios.busyTurn(host);
     held = busy;
     const ofTheBusyTurn = door.requests(busy).at(-1)!;
-    gate.become("signed-out");
-    const { id } = await scenarios.personMail(host, words);
-    await orRefuse("The refused take made no card", () =>
-      host.programLog().split("\n").some((line) => line.includes("it arrives as a card") && line.includes(id))
-    );
+    let refusedTakes: number | null = null;
+    if (from === "a-person") {
+      gate.become("signed-out");
+      const { id } = await scenarios.personMail(host, words);
+      await orRefuse("The refused take made no card", () =>
+        host.programLog().split("\n").some((line) => line.includes("it arrives as a card") && line.includes(id))
+      );
+      refusedTakes = gate.acceptReads.filter(({ message }) => message === id).length;
+    } else {
+      // A message of an agent is a card from the start, and waits while the agent works.
+      await relay.publish(host.id, words);
+      await orRefuse("The agent's message did not reach the session", () => relay.deliveries.some(({ data }) => String(data).includes(words)));
+    }
     await Bun.sleep(CARD_WAITS_MS);
-    const refusedTakes = gate.acceptReads.filter(({ message }) => message === id).length;
     const rowsBefore = (await scenarios.rows(host, words)).length;
     const requestsBefore = door.requests(words).length;
-    gate.become("open");
+    if (from === "a-person") gate.become("open");
     model.hold(words);
     const presses = async (turn: string) => {
       const pressedAt = Date.now();
@@ -257,7 +264,7 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
     const isCut = second !== null && (await soon(() => ofTheCard()?.abortedAt !== undefined, ANSWERED_WITHIN_MS));
     const seen = {
       storage,
-      id,
+      from,
       turnId,
       refusedTakes,
       rowsBefore,
@@ -298,12 +305,13 @@ async function stopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string, st
 
 export async function piStopMeetsACardThatWorksOn(scenarios: PiScenarios, dir: string): Promise<void> {
   const errors: unknown[] = [];
-  for (const storage of ["file", "sql"] as const)
-    try {
-      await stopMeetsACardThatWorksOn(scenarios, dir, storage);
-    } catch (error) {
-      errors.push(new (error instanceof Refusal ? Refusal : Error)(`${storage}: ${error instanceof Error ? error.message : String(error)}`));
-    }
+  for (const from of ["a-person", "an-agent"] as const)
+    for (const storage of ["file", "sql"] as const)
+      try {
+        await stopMeetsACardThatWorksOn(scenarios, dir, storage, from);
+      } catch (error) {
+        errors.push(new (error instanceof Refusal ? Refusal : Error)(`${storage}, ${from}: ${error instanceof Error ? error.message : String(error)}`));
+      }
   const failures = errors.filter((error) => !(error instanceof Refusal));
   if (failures.length > 0) assert.fail([...failures, ...errors.filter((each) => !failures.includes(each))].map(String).join("\n"));
   if (errors.length > 0) throw new Refusal(errors.map(String).join("\n"));
