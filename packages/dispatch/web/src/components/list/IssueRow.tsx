@@ -2,10 +2,9 @@ import type { IssueSummary } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import type { Row } from "@tanstack/react-table";
 import type { ReactNode } from "react";
-import { selectedCardBg } from "../../theme/classes";
-import { listFocusRing } from "../../theme/shell-classes";
 import { DataTableCells } from "../DataTable";
 import { heldPress } from "../held-press";
+import { listRowClass } from "./row-class";
 
 export interface IssueRowItem {
   readonly issue: IssueSummary;
@@ -34,7 +33,7 @@ export function IssueRow<TItem extends IssueRowItem>({
   return (
     <tr
       aria-label={`${issue.key} ${issue.title}`}
-      className={`group align-top ${listFocusRing} ${changed ? selectedCardBg : ""}`}
+      className={`align-top ${listRowClass(changed)}`}
       data-index={index}
       data-issue-group={row.getParentRow()?.id ?? "ungrouped"}
       data-issue-row={issue.key}
@@ -45,7 +44,7 @@ export function IssueRow<TItem extends IssueRowItem>({
     >
       <DataTableCells
         cellClass={(cell) => (row.depth > 0 && cell.column.id === "select" ? "pl-6" : "")}
-        highlight={changed ? selectedCardBg : undefined}
+        chosen={changed}
         row={row}
       >
         {onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (

@@ -16,7 +16,7 @@ import { watchScrolls } from "../__tests__/scroll-box";
 import { userOnFakeClock } from "../__tests__/user";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { useKeymapScope } from "../features/shell/keymap";
-import { selectedCardBg } from "../theme/classes";
+import { selectedCardBg, surfaceMutedHoverBg } from "../theme/classes";
 import type { ControlSize } from "./control-names";
 import {
   type ColumnFilterRenderer,
@@ -28,6 +28,7 @@ import {
   useDataTable,
 } from "./DataTable";
 import { HAND_OFF_CONTAINER_ATTRIBUTE, ListGroupRow } from "./list/ListFrame";
+import { listRowClass } from "./list/row-class";
 import type { PagerOptions } from "./Pager";
 import { type LayoutColumns, useTableLayout } from "./table-layout";
 
@@ -226,11 +227,14 @@ function Deploys({
               {groupSlot ?? <span>{group.row.getLeafRows().length} deploys</span>}
             </ListGroupRow>
           ) : (
-            <tr data-deploy-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
-              <DataTableCells
-                highlight={row.id === highlighted ? selectedCardBg : undefined}
-                row={row}
-              >
+            <tr
+              className={listRowClass(row.id === highlighted)}
+              data-deploy-row={row.id}
+              data-index={index}
+              ref={measure}
+              tabIndex={-1}
+            >
+              <DataTableCells chosen={row.id === highlighted} row={row}>
                 {trailingWidth === undefined ? undefined : rolledBack.has(row.id) ? null : (
                   <button
                     onClick={() => setRolledBack((done) => new Set(done).add(row.id))}
@@ -730,10 +734,14 @@ test("a painted row is painted to its left edge, pinned cells included", async (
     ...(table.querySelector(`[data-deploy-row="${id}"]`)?.querySelectorAll("td") ?? []),
   ];
   const painted = cells("d2");
-  expect(painted[0]).toHaveClass("sticky", ...selectedCardBg.split(" "));
-  expect(painted[1]).toHaveClass("sticky", ...selectedCardBg.split(" "));
-  expect(painted[2]).not.toHaveClass(...selectedCardBg.split(" "));
-  expect(cells("d1")[0]).not.toHaveClass(...selectedCardBg.split(" "));
+  expect(painted[0]?.parentElement).toHaveClass(selectedCardBg);
+  expect(painted[0]).toHaveClass("sticky", "bg-inherit");
+  expect(painted[1]).toHaveClass("sticky", "bg-inherit");
+  expect(painted[2]).not.toHaveClass("bg-inherit");
+  const resting = cells("d1");
+  expect(resting[0]?.parentElement).toHaveClass(surfaceMutedHoverBg);
+  expect(resting[0]).toHaveClass("sticky", "bg-surface", "group-hover:bg-inherit");
+  expect(resting[0]).not.toHaveClass("bg-inherit");
 });
 
 test("a group's heading names the caller's title, with the caller's slot beside it", async () => {

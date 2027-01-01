@@ -13,10 +13,10 @@ import { TruncatedText } from "../../components/TruncatedText";
 import type { LayoutColumns } from "../../components/table-layout";
 import { issueNumber, issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
-import { textMutedOnCanvas } from "../../theme/classes";
 import {
   linkHoverText,
   linkText,
+  textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -268,7 +268,7 @@ const renderings = (
     cell: ({ row }) => {
       const at = createdAt(row.original.issue);
       return at === undefined ? null : (
-        <Timestamp at={at} className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`} />
+        <Timestamp at={at} className={`whitespace-nowrap text-xs ${textMutedOnSurfaceMuted}`} />
       );
     },
   },
@@ -280,7 +280,7 @@ const renderings = (
     cell: ({ getValue }) => (
       <Timestamp
         at={getValue<string>()}
-        className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`}
+        className={`whitespace-nowrap text-xs ${textMutedOnSurfaceMuted}`}
       />
     ),
   },
@@ -345,7 +345,7 @@ const LISTING_COLUMNS: readonly {
         const { moved_at: at, moved_by: by } = row.original.issue;
         return at === undefined ? null : (
           <span className="flex flex-wrap items-center gap-1">
-            <Timestamp at={at} className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`} />
+            <Timestamp at={at} className={`whitespace-nowrap text-xs ${textMutedOnSurfaceMuted}`} />
             {by === undefined ? null : <AgentName actor={by} />}
           </span>
         );

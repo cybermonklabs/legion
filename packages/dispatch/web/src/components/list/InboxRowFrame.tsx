@@ -8,12 +8,13 @@ import {
 } from "react";
 import type { PriorityView } from "../../features/issue/issue-priority";
 import { closestMatching } from "../../features/shell/roving";
-import { listFocusRing, surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
+import { textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { CompactAge, Timestamp } from "./age";
 import { WindowSlotContext } from "./ListFrame";
 import { usePaintMark } from "./paint-mark";
 import { PriorityTag } from "./priority";
 import { compactAgeWords } from "./relative-time";
+import { listRowClass } from "./row-class";
 import { StatusMark } from "./status";
 import { UrgencyBadge } from "./urgency";
 
@@ -59,7 +60,7 @@ export function InboxRowShell({
       aria-current={selected ? "true" : undefined}
       aria-posinset={slot === undefined ? undefined : slot.index + 1}
       aria-setsize={slot?.count}
-      className={`group rounded-lg ${listFocusRing} ${selected ? surfaceMutedBg : ""}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
+      className={`rounded-lg ${listRowClass(selected)}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
       data-inbox-row={id}

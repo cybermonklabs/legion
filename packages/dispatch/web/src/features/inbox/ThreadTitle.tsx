@@ -1,7 +1,7 @@
 import type { MouseEvent, ReactNode } from "react";
 import type { MyReplyRow } from "../../api/types";
-import { textMutedOnCanvas, unreadDotBg } from "../../theme/classes";
-import { textPrimaryOnCanvas } from "../../theme/shell-classes";
+import { unreadDotBg } from "../../theme/classes";
+import { textMutedOnSurfaceMuted, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { EditedMark } from "../refs/PostMarks";
@@ -79,7 +79,7 @@ export function ThreadTitle({
   const deleted = postDeletion(thread);
   const deletedWords = deleted === null ? undefined : deletedLineText(deleted, agentText);
   const text = `${className} ${
-    thread.unread ? `font-semibold ${textPrimaryOnCanvas}` : textMutedOnCanvas
+    thread.unread ? `font-semibold ${textPrimaryOnCanvas}` : textMutedOnSurfaceMuted
   }`;
   const line =
     deletedWords === undefined ? (
@@ -120,7 +120,7 @@ export function ThreadTitle({
       )}
       <EditedMark
         at={thread.edited_at}
-        className={`shrink-0 text-xs ${textMutedOnCanvas}`}
+        className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`}
         deleted={deleted}
       />
       {thread.unread ? <UnreadDot /> : null}

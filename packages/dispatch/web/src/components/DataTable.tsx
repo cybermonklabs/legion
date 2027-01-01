@@ -633,13 +633,13 @@ export interface DataTableCellsProps<Row> {
   readonly row: TableRow<Row>;
   readonly cellClass?: (cell: Cell<Row, unknown>) => string;
   readonly children?: ReactNode;
-  readonly highlight?: string;
+  readonly chosen?: boolean;
 }
 
 export function DataTableCells<Row>({
   cellClass,
   children,
-  highlight,
+  chosen = false,
   row,
 }: DataTableCellsProps<Row>): ReactNode {
   return (
@@ -649,7 +649,7 @@ export function DataTableCells<Row>({
         return (
           <td
             // biome-ignore lint/plugin/literal-style: this layer orders the table's own parts: a pinned cell lies over the cells that scroll under it
-            className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${highlight ?? surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, children !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""} ${touchPadding(cell.column)}`}
+            className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${chosen ? "bg-inherit" : `${surfaceBg} group-hover:bg-inherit`}` : ""} ${drawsPinnedDivider(cell.column, children !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""} ${touchPadding(cell.column)}`}
             key={cell.id}
             style={{
               width: cell.column.getSize(),

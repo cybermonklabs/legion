@@ -3,7 +3,7 @@ import type { ComponentProps, ReactNode } from "react";
 import type { MyReplyRow } from "../../api/types";
 import { ShortRowFrame, type ShortRowPart } from "../../components/list/InboxRowFrame";
 import { QueryError } from "../../components/QueryError";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { keptNote } from "../writes/useKeyedWrite";
@@ -85,7 +85,9 @@ export function RowWriteNote({
       </div>
     );
   }
-  return out === undefined ? null : <p className={`pl-6 text-xs ${textMutedOnCanvas}`}>{out}</p>;
+  return out === undefined ? null : (
+    <p className={`pl-6 text-xs ${textMutedOnSurfaceMuted}`}>{out}</p>
+  );
 }
 
 export function shortRowMarks(
@@ -194,7 +196,7 @@ export function ThreadShortRow({
             return (
               <>
                 <ThreadOwnerLine
-                  className={`truncate text-sm ${textMutedOnCanvas}`}
+                  className={`truncate text-sm ${textMutedOnSurfaceMuted}`}
                   sizedByKey
                   thread={thread}
                 />
