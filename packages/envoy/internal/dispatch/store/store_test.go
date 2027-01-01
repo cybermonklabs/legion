@@ -1439,8 +1439,12 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
+	finishObtainTemplate := storeCensusPhase(t, "obtain-template")
 	template := migratedTemplates.template(t, admin, version)
+	finishObtainTemplate()
+	finishCopyTemplate := storeCensusPhase(t, "copy-template")
 	store := openTemplateCopy(t, admin, template)
+	finishCopyTemplate()
 	requireNoOwableIndexStands(t, store, template)
 	return store
 }
@@ -1785,6 +1789,7 @@ func TestMigrate0015BackfillsIssueRanksByProjectCreationOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, 13)
+	finishSeed := storeCensusPhase(t, "seed-fixture")
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name) values ('CORE', 'Core'), ('OPS', 'Operations');
 		insert into issues (key, project_key, number, title, created_by, created_at) values
@@ -1794,10 +1799,16 @@ func TestMigrate0015BackfillsIssueRanksByProjectCreationOrder(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed pre-rank issues: %v", err)
 	}
+	finishDefaultAssigneeFixture := storeCensusPhase(t, "default-assignee-fixture")
 	nameADefaultAssigneeOnEveryProject(t, store)
+	finishDefaultAssigneeFixture()
+	finishSeed()
+	finishProductionReplay := storeCensusPhase(t, "production-replay")
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through 0015: %v", err)
 	}
+	finishProductionReplay()
+	defer storeCensusPhase(t, "check-assertions")()
 
 	rows, err := store.Pool.Query(ctx, `select project_key, key, rank from issues order by project_key, rank`)
 	if err != nil {
@@ -1895,6 +1906,7 @@ func TestMigrate0009DropsMalformedArtifactReferences(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, 7)
+	finishSeed := storeCensusPhase(t, "seed-fixture")
 	commentID := seedGraphAt0007(t, store)
 	const malformed = "CORE-2/diagram-png``"
 	if _, err := store.Pool.Exec(ctx, `
@@ -1904,10 +1916,16 @@ func TestMigrate0009DropsMalformedArtifactReferences(t *testing.T) {
 		t.Fatalf("seed malformed artifact reference: %v", err)
 	}
 
+	finishDefaultAssigneeFixture := storeCensusPhase(t, "default-assignee-fixture")
 	nameADefaultAssigneeOnEveryProject(t, store)
+	finishDefaultAssigneeFixture()
+	finishSeed()
+	finishProductionReplay := storeCensusPhase(t, "production-replay")
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate malformed artifact reference: %v", err)
 	}
+	finishProductionReplay()
+	defer storeCensusPhase(t, "check-assertions")()
 	var count int
 	if err := store.Pool.QueryRow(ctx, `
 		select count(*) from refs
@@ -2860,4 +2878,20 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 	}
 	_, err = s.applyPending(ctx, migrations, pgmigrate.Through(version))
 	return err
+}
+
+func storeCensusPhase(t *testing.T, phase string) func() {
+	t.Helper()
+	name, _, _ := strings.Cut(t.Name(), "/")
+	switch name {
+	case "TestTheRefsFormsSeedOwesTextStoredBeforeIt",
+		"TestMigrate0009DropsMalformedArtifactReferences",
+		"TestMigrate0015BackfillsIssueRanksByProjectCreationOrder",
+		"TestComponentFactsSeedEveryComponentUnrecorded",
+		"TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrites",
+		"TestOnePlanMadeOnATableNeverAnalyzedStaysGoodWhileItGrowsPart2":
+		began := time.Now()
+		return func() { t.Logf("STORE_CENSUS_PHASE case=%q phase=%s duration=%v", t.Name(), phase, time.Since(began)) }
+	}
+	return func() {}
 }

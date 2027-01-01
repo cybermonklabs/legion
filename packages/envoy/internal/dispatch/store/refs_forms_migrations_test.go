@@ -18,12 +18,19 @@ func TestTheRefsFormsSeedOwesTextStoredBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, beforeRefsForms)
+	finishSeed := storeCensusPhase(t, "seed-fixture")
+	finishDefaultAssigneeFixture := storeCensusPhase(t, "default-assignee-fixture")
 	seedCoreWithADefaultAssignee(t, store)
+	finishDefaultAssigneeFixture()
 	fixture := writeRefsGrammarFixture(t, store)
 
+	finishSeed()
+	finishProductionReplay := storeCensusPhase(t, "production-replay")
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	finishProductionReplay()
+	defer storeCensusPhase(t, "check-assertions")()
 
 	assertOwedIn(t, store, "refs_forms_owed",
 		owedSource{"artifact", fixture.document},

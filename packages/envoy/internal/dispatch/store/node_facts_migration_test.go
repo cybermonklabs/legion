@@ -189,6 +189,7 @@ func TestComponentFactsSeedEveryComponentUnrecorded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, beforeNodeFacts)
+	finishSeed := storeCensusPhase(t, "seed-fixture")
 	if _, err := store.Pool.Exec(ctx, `
 		insert into projects (key, name) values ('CORE', 'Core'), ('OPS', 'Operations');
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
@@ -206,10 +207,16 @@ func TestComponentFactsSeedEveryComponentUnrecorded(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed components: %v", err)
 	}
+	finishDefaultAssigneeFixture := storeCensusPhase(t, "default-assignee-fixture")
 	nameADefaultAssigneeOnEveryProject(t, store)
+	finishDefaultAssigneeFixture()
+	finishSeed()
+	finishProductionReplay := storeCensusPhase(t, "production-replay")
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	finishProductionReplay()
+	defer storeCensusPhase(t, "check-assertions")()
 	rows, err := store.Pool.Query(ctx, `
 		select project_key || '/' || id, made_at is null and changed_at is null and digest is null
 		from component_facts order by project_key, id`)

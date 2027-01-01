@@ -600,17 +600,27 @@ func TestOnePlanMadeOnATableNeverAnalyzedStaysGoodWhileItGrowsPart2(t *testing.T
 func judgeOnePlanOfGrowingTables(t *testing.T, state string, analyzed bool, part int) {
 	t.Parallel()
 	const few = 4
+	finishPlanFixture := storeCensusPhase(t, "plan-fixture")
 	database, tables := openOnePlanStore(t, part)
+	finishPlanFixture()
+	finishGrowSmall := storeCensusPhase(t, "grow-small")
 	growForOnePlan(t, database, tables, 0, eachTable(few))
+	finishGrowSmall()
 	if analyzed {
 		changeRow(t, database, `analyze`)
 	}
 	fixed := onePlanSession(t, database)
+	finishPreparePlans := storeCensusPhase(t, "prepare-plans")
 	inOnePlanSession(t, fixed, func(tx pgx.Tx) {
 		for _, table := range tables {
 			readsOfWrites(t, tx, onePlanWrites(t, database, table))
 		}
 	})
+	finishPreparePlans()
+	finishGrowLive := storeCensusPhase(t, "grow-live")
 	growForOnePlan(t, database, tables, few, eachTable(onePlanRows))
+	finishGrowLive()
+	finishJudgeWrites := storeCensusPhase(t, "judge-writes")
 	judgeOnePlan(t, state, database, fixed, tables)
+	finishJudgeWrites()
 }

@@ -88,24 +88,32 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		controls:   []lockControl{addColumnControl("artifact_versions"), addColumnControl("server_processes")},
 	}
 	templates := previousReleaseTemplates(t, set.leftOut())
+	finishFirstLockAudit := storeCensusPhase(t, "first-lock-audit")
 	requireTheSetTakesNoHeldLock(t, set, previousReleaseStore(t, templates))
+	finishFirstLockAudit()
 	store := previousReleaseStore(t, templates)
 	t.Run("Migrate applies them beside the held locks", func(t *testing.T) {
+		finishReplayBesideLocks := storeCensusPhase(t, "replay-beside-locks")
 		requireMigrateAppliesTheSetBesideTheHeldLocks(t, set, store)
+		finishReplayBesideLocks()
 	})
 	t.Run("Migrate applies the later migrations once the locks are released", func(t *testing.T) {
 		_, later := set.beside(t)
 		before := recordedVersions(t, store)
+		finishReplayAfterLocks := storeCensusPhase(t, "replay-after-locks")
 		if err := store.Migrate(t.Context()); err != nil {
 			t.Fatalf("Migrate with no lock held: %v", err)
 		}
+		finishReplayAfterLocks()
 		if applied := appliedSince(t, store, before); !slices.Equal(applied, later) {
 			t.Errorf("Migrate applied %v, want %v", applied, later)
 		}
 	})
 	for _, c := range set.controls {
 		t.Run("control: "+c.statement, func(t *testing.T) {
+			finishLockTimeoutControl := storeCensusPhase(t, "lock-timeout-control")
 			requireTheRunnerGivesUpOnTheControl(t, set, store, c)
+			finishLockTimeoutControl()
 		})
 	}
 }
@@ -689,9 +697,15 @@ func previousReleaseStore(t *testing.T, templates *templateLadder) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	migrations := templates.migrations(t)
+	finishPreviousReleaseTemplate := storeCensusPhase(t, "previous-release-template")
 	template := templates.template(t, admin, migrations[len(migrations)-1].Version)
+	finishPreviousReleaseTemplate()
+	finishPreviousReleaseCopy := storeCensusPhase(t, "previous-release-copy")
 	store := openTemplateCopy(t, admin, template)
+	finishPreviousReleaseCopy()
+	finishPreviousReleaseSeed := storeCensusPhase(t, "previous-release-seed")
 	seedThePreviousRelease(t, store)
+	finishPreviousReleaseSeed()
 	return store
 }
 
