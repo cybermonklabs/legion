@@ -13,10 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const tupleColumns = `seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted`
+var tupleColumns = tupleColumnsWithWriter(`who`)
 
 func answeredTupleColumns(alias string) string {
-	return `seq, from_kind, from_id, kind, to_kind, to_id, at, ` + store.TupleWriterSQL(alias) + `, source_event, legacy_source_seq, asserted`
+	return tupleColumnsWithWriter(store.TupleWriterSQL(alias))
+}
+
+func tupleColumnsWithWriter(writer string) string {
+	return `seq, from_kind, from_id, kind, to_kind, to_id, at, ` + writer + `, source_event, legacy_source_seq, asserted`
 }
 
 func CurrentTupleRead(relation, columns, narrow string) string {

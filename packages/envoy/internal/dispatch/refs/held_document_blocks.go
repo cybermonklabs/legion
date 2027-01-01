@@ -142,10 +142,7 @@ func heldDocumentBlocks(ctx context.Context, q store.Queryer, refKey string) (ma
 		if err := rows.Scan(&address, &kind, &toKind, &toID); err != nil {
 			return nil, fmt.Errorf("scan what the store states of a block of %s: %w", refKey, err)
 		}
-		id, ours := strings.CutPrefix(address, prefix)
-		if !ours {
-			continue
-		}
+		id := strings.TrimPrefix(address, prefix)
 		links := held[id]
 		if kind != nil {
 			links = append(links, heldLink{kind: *kind, toKind: *toKind, toID: *toID})
