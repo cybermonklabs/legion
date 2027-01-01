@@ -84,6 +84,7 @@ interface Server {
   asks?: IssueAskRow[];
   held?: Promise<void>;
   refuseAsks?: boolean;
+  asksHeld?: Promise<void>;
 }
 
 function server(page: ConversationPage = samplePage()): Server {
@@ -150,14 +151,15 @@ async function withTree(
   });
   const asks = () => given.asks ?? sampleAsks(given.page.nodes);
   answerRequests(
-    http.get("/api/v1/issues/:key/asks", () =>
-      given.refuseAsks === true
+    http.get("/api/v1/issues/:key/asks", async () => {
+      await given.asksHeld;
+      return given.refuseAsks === true
         ? Response.json(
             { code: "INTERNAL", error: "the questions could not be read" },
             { status: 500 }
           )
-        : Response.json(asks())
-    ),
+        : Response.json(asks());
+    }),
     http.get("/api/v1/asks/:id", ({ params }) => {
       const read = askReadOf(asks(), String(params.id));
       return read === undefined
