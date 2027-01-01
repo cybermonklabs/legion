@@ -321,9 +321,9 @@ export function startFake(options: FakeOptions): Fake {
       const contentType = response.headers.get("content-type") ?? undefined;
       const off = offContract(request.method, path, sending.status, read, contentType);
       if (off !== undefined) note(offContractAnswers, "off contract", off);
-      const lacking = missingHeader(request.method, path, sending.status, response.headers);
-      if (lacking !== undefined) note(offContractAnswers, "off contract", lacking);
     }
+    const lacking = missingHeader(request.method, path, sending.status, response.headers);
+    if (lacking !== undefined) note(offContractAnswers, "off contract", lacking);
     return response;
   }
 
