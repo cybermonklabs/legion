@@ -44,7 +44,9 @@ const (
 	ReasonLiveness   = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
 	ReasonGraph      = "This field comes from the reference graph now. The graph keeps no history."
 	ReasonComponents = "This field comes from the present component model. The model keeps no history."
-	ReasonNoEvent    = "No event records this field."
+	// ReasonPresentCursor leaves out a cursor that a caller sends only to a read of the present.
+	ReasonPresentCursor = "This field is a cursor of the changes up to the present, which no read at a past time takes."
+	ReasonNoEvent       = "No event records this field."
 	// ReasonPullRequest applies to the pull request attributed to an issue.
 	ReasonPullRequest   = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
 	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."
@@ -61,8 +63,8 @@ const (
 		"The block index gives the id of an untyped block only for a version that document_indexed_versions holds, " +
 		"and only where no other block of that version has the same text. It gives no id of a table row or a table cell."
 	// ReasonUndatedBlockIndex applies at every cut, even if the index now holds the version.
-	// A write can defer indexing to reconciliation when a version has more than 2,000 blocks
-	// (docs.deferBlockIndexBlocks) or its tree does not render as the saved Markdown.
+	// A write can defer indexing to reconciliation when the index of a version takes many rows
+	// (docs.indexPart), or when the version's tree does not render as the saved Markdown.
 	// Reconciliation re-indexes a version in place.
 	ReasonUndatedBlockIndex = "The block index can be written after a version is saved, and no record gives the time of that write. " +
 		"So at a cut no record gives a check's version, its digest, or whether its words moved after a result."

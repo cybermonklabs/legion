@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -126,7 +126,7 @@ func TestAnAgentsDeliveryRankHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testi
 	if !hook.Ran.Load() {
 		t.Fatalf("the rank read nothing of what its caller sees, so nothing was taken from it: %d %s", lost.Code, lost.Body)
 	}
-	apitest.AssertRankRouteRefusal(t, lost, http.StatusNotFound, "PROJECT_NOT_FOUND")
+	apitest.RequireRefused(t, lost, http.StatusNotFound, "PROJECT_NOT_FOUND")
 }
 
 // A read of a project's controller holds the project to the grants of the snapshot it reads the
@@ -290,7 +290,7 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the gate's read of %s: %v", apitest.SnapshotReader, err)
 		}
-		apiMoveAccess.HoldListedProjectForTest(ctx, caller.Credential, gate, apitest.PrivateTestProject)
+		apiaccess.HoldListedProjectForTest(ctx, caller.Credential, gate, apitest.PrivateTestProject)
 		ctx, own, err := core.SnapshotViewerOfForTest(ctx, rig.Database.Pool)
 		if err != nil {
 			t.Fatalf("the snapshot's read of %s: %v", apitest.SnapshotReader, err)

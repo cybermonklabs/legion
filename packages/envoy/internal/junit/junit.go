@@ -48,7 +48,6 @@ var elementKinds = map[string]elementKind{
 	"rerunerror":   failedElement,
 }
 
-// classifyElement is the sole identity check for elements interpreted as JUnit.
 func classifyElement(name xml.Name, reportNamespace string) elementKind {
 	if name.Space != reportNamespace {
 		return unknownElement
@@ -124,7 +123,6 @@ func Parse(raw []byte) ([]Case, error) {
 	}
 }
 
-// discardElement checks the XML in metadata and output without interpreting its contents.
 func discardElement(decoder *xml.Decoder) error {
 	for depth := 1; depth > 0; {
 		token, err := nextToken(decoder)
@@ -146,8 +144,6 @@ func nextToken(decoder *xml.Decoder) (xml.Token, error) {
 	if err != nil {
 		return nil, err
 	}
-	// encoding/xml does not apply DTD attribute defaults. Reject directives so no
-	// outcome can be supplied outside the attributes that this reader observes.
 	if _, ok := token.(xml.Directive); ok {
 		return nil, errors.New("JUnit XML directives, including DOCTYPE, are unsupported")
 	}
@@ -211,7 +207,7 @@ func validateSuiteOutcomes(element xml.StartElement) error {
 		return err
 	}
 	for _, attr := range element.Attr {
-		if !junitAttribute(element.Name, attr.Name) {
+		if namespaceDeclaration(attr.Name) {
 			continue
 		}
 		field := localName(attr.Name)
@@ -222,7 +218,6 @@ func validateSuiteOutcomes(element xml.StartElement) error {
 		if kind != suppressionAttribute {
 			return fmt.Errorf("JUnit <%s> has a testcase outcome attribute %q", element.Name.Local, field)
 		}
-		// Suites use these names for counts. Their values do not apply to individual cases.
 		if _, err := strconv.ParseUint(attr.Value, 10, 64); err != nil {
 			return fmt.Errorf("JUnit <%s> has an invalid %s count %q", element.Name.Local, field, attr.Value)
 		}
@@ -230,8 +225,6 @@ func validateSuiteOutcomes(element xml.StartElement) error {
 	return nil
 }
 
-// suppression reports whether a supported testcase attribute says the case did
-// not run. An unknown JUnit attribute or outcome value leaves the testcase unreadable.
 func suppression(field, value string) (bool, error) {
 	kind := outcomeAttributes[field]
 	if kind == unsupportedOutcomeAttribute {
@@ -263,11 +256,14 @@ func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 	var failed, skipped bool
 	seenIdentity := make(map[string]bool, 2)
 	for _, attr := range start.Attr {
+		field := localName(attr.Name)
 		if !junitAttribute(start.Name, attr.Name) {
-			continue
+			_, knownOutcome := outcomeAttributes[field]
+			if namespaceDeclaration(attr.Name) || !knownOutcome {
+				continue
+			}
 		}
 		name := attr.Name.Local
-		field := localName(attr.Name)
 		switch name {
 		case "name", "classname":
 			if seenIdentity[name] {
@@ -298,7 +294,16 @@ func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 		switch element := token.(type) {
 		case xml.StartElement:
 			if depth == 1 {
-				switch classifyElement(element.Name, start.Name.Space) {
+				kind := classifyElement(element.Name, start.Name.Space)
+				if kind == unknownElement {
+					switch localName(element.Name) {
+					case "failure", "error":
+						kind = failedElement
+					case "skipped", "disabled":
+						kind = skippedElement
+					}
+				}
+				switch kind {
 				case caseElement:
 					return Case{}, errors.New("the report contains a nested JUnit testcase")
 				case failedElement:
@@ -306,7 +311,6 @@ func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 				case skippedElement:
 					skipped = true
 				case metadataElement, recoveredRetryElement:
-					// Metadata and earlier failures before a pass do not set the outcome.
 				default:
 					return Case{}, fmt.Errorf("unrecognised JUnit testcase child <%s> in namespace %q", element.Name.Local, element.Name.Space)
 				}

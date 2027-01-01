@@ -5,6 +5,7 @@ import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
+import { edgeCase } from "../features/refs/edge-names";
 import { knownSessionQuery } from "../features/refs/known-sessions";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
@@ -537,6 +538,38 @@ function documentAddressReads(document: string): RefreshTarget {
   };
 }
 
+const BLOCK_READS: ReadonlySet<unknown> = new Set(["coverage", "references", "results"]);
+
+/** The reads that can still show the blocks a document had before its newest text was indexed. An answer that was
+ *  behind names its documents in `index_owed`, and they can be another issue's. */
+function indexedDocumentTargets(id: string): RefreshTarget[] {
+  const ofDocument: RefreshCheck = (data, { queryKey }, client) => {
+    const owed = field(data, "index_owed");
+    return (
+      field(owed, "more") !== undefined ||
+      rowsOf(field(owed, "documents")).some((document) => field(document, "artifact_id") === id) ||
+      (typeof queryKey[1] === "string" && cachedIssueDocumentIds(queryKey[1], client).includes(id))
+    );
+  };
+  return [
+    {
+      queryKey: ["issue"],
+      when: (data, query, client) =>
+        BLOCK_READS.has(query.queryKey[2]) && ofDocument(data, query, client),
+    },
+    { queryKey: ["decisions"], when: ofDocument },
+    {
+      queryKey: ["reference-targets"],
+      when: (data) => rowsOf<unknown>(field(data, "targets")).some(targetOwesItsIndex),
+    },
+    prioritiesCiting(targetOwesItsIndex),
+  ];
+}
+
+function targetOwesItsIndex(target: unknown): boolean {
+  return field(target, "index_owed") === true;
+}
+
 function readsHoldingDocument(id: string): RefreshTarget[] {
   const isDocument = (node: Pick<GraphEdge["node"], "id" | "kind" | "parent">) =>
     (node.kind === "artifact" && node.id === id) ||
@@ -978,7 +1011,7 @@ function issueWriteTargets(
         (edge) =>
           edge.node.kind === "issue" &&
           edge.node.id === key &&
-          (edge.kind === "child_of" || edge.kind === "blocked_by")
+          ["child_of", "blocked_by"].includes(edgeCase(edge.kind, edge.node.kind))
       )
     );
   }
@@ -1318,7 +1351,9 @@ export const accessSensitiveReads: readonly RefreshTarget[] = [
   { queryKey: ["handoff"], discardData: true },
   {
     queryKey: ["events"],
-    matchesKey: (key) => key.length === 3 && key[2] === "history",
+    matchesKey: (key) =>
+      (key.length === 3 && key[2] === "history") ||
+      (key.length === 4 && key[2] === "margin-pinned"),
     discardData: true,
   },
   {
@@ -1413,7 +1448,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return isViewer(payloadString(event, "login"), viewer) ? [{ queryKey: myRepliesKey }] : [];
   }
   if (event.type === "references.published") {
-    return [];
+    const document = payloadString(event, "artifact_id");
+    return document === undefined ? [] : indexedDocumentTargets(document);
   }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
     return [{ queryKey: ["project-plans", event.project || issueProject(event.payload.issue)] }];
@@ -1983,18 +2019,16 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget[] {
       queryKey: ["reference-targets"],
       when: (_data, query) => rowsOf<unknown>(query.queryKey[1]).some(names),
     },
-    prioritiesCiting(names),
+    prioritiesCiting((target) => names(field(target, "ref"))),
   ];
 }
 
-function prioritiesCiting(names: (address: unknown) => boolean): RefreshTarget {
+function prioritiesCiting(cites: (target: unknown) => boolean): RefreshTarget {
   return {
     queryKey: ["priorities"],
     when: (data) =>
       rowsOf<unknown>(field(data, "items")).some((row) =>
-        rowsOf<unknown>(field(row, "description_references")).some((member) =>
-          names(field(member, "ref"))
-        )
+        rowsOf<unknown>(field(row, "description_references")).some(cites)
       ),
   };
 }

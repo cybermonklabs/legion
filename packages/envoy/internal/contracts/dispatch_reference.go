@@ -86,6 +86,11 @@ func StoredOnlyFields() []string { return []string{referencesChangedTruncatedPro
 
 var serverFields = append(ListenerFields(), StoredOnlyFields()...)
 
+// ProtectedProjectsField is the member of a Dispatch event, beside project, that lists the private projects and those being
+// prepared that protect the event's item. Dispatch adds it to each copy for one session or one role. Whoever gets the copy
+// must see every project listed, and no agent is shown the list. Without such a project the member is absent.
+const ProtectedProjectsField = "protected_projects"
+
 // MayHoldReferenceProjects reports whether text, a payload or a message that quotes one, names a member that
 // WithoutReferenceProjects takes out or looks into.
 func MayHoldReferenceProjects(text []byte) bool {

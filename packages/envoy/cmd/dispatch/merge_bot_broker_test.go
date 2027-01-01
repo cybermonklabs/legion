@@ -636,17 +636,10 @@ const brokerWaitLine = "dispatch: the secrets broker does not answer; the start 
 
 func awaitBrokerWait(t *testing.T, logged *logtest.Buffer, ended <-chan error) {
 	t.Helper()
-	for {
-		written, changed := logged.Snapshot()
-		if strings.Contains(written, brokerWaitLine) {
-			return
-		}
-		select {
-		case err := <-ended:
-			t.Fatalf("the start ended with %v while the broker did not answer; want it to wait", err)
-		case <-changed:
-		}
-	}
+	testwait.UntilBeforeAnswer(t, "the start to log that it waits for the broker", "openMergeBotWriter", ended, func() (string, bool) {
+		written, _ := logged.Snapshot()
+		return written, strings.Contains(written, brokerWaitLine)
+	})
 }
 
 func TestMergeBotStartWaitsForABrokerThatDoesNotAnswer(t *testing.T) {

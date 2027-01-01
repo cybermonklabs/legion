@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `POST /api/v2/issues/{key}/node-operations` can mark a branch of an issue's conversation as superseded.
+  A `create` of kind `supersession` names as `under` a question, a comment or a message, and `of: answer` names the current answer of the question. A branch is that row, everything under it, and each later question and comment that responds to a row of the branch.
+  A mark on a branch that holds a requirement waits until a person agrees to it with `settle`, which may name the mark as `op:N` in the same call. A mark on a branch with no requirement holds at once. If a requirement comes under such a mark later, the mark waits for the person.
+  A row can hold one mark at a time. A second one is refused with `SUPERSESSION_EXISTS`.
+  `GET /api/v2/issues/{key}/tree?view=conversation` names the mark on the first row of the branch in `supersession` and on each of its rows in `superseded`. A question lists the answers that have a mark in `superseded_answers`, with their words.
+  A write that changes a mark names it in the issue's `node.changed` event with the kind `supersession`, and with the field `of` where it supersedes an answer.
+time: 2026-12-31T15:43:00Z
+custom:
+  Issue: INFRA-1253

@@ -631,7 +631,7 @@ func TestARefusedNarrowerRegistrationWithholdsTheProjectOnEveryListener(t *testi
 			t.Parallel()
 			const sessionID = "ses_refused_narrower"
 			rig := newPrivateRig(t)
-			rig.relays.setOwned(false)
+			rig.relays.clearOwned(nil)
 			_, held := heldMetrics(t, rig.sessionConsumerRig)
 			rig.makePrivate(t, "PRIV")
 			requireStatus(t, rig.subscribe(t, rig.personToken(sessionID, row.first...), sessionID, stored, public), http.StatusOK, "the registration of the token naming PRIV")
@@ -704,7 +704,7 @@ func TestARefusalAnswersOnlyOnceItsNarrowingEnded(t *testing.T) {
 	public := "notifications.dispatch.issue.PUB.PUB-1.comment.created"
 	asking := "notifications.dispatch.issue.PRIV.PRIV-2.comment.created"
 	rig := newPrivateRig(t)
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	logs := &logtest.Buffer{}
 	rig.harness.config.logger = logging.NewWithWriter("test", logs)
 	counted := countsRefusals(rig.deps)

@@ -153,6 +153,38 @@ func TestTheTaskPreparationWayBackRunsOnAStoreThatKeptNoBranchRows(t *testing.T)
 	}
 }
 
+func TestEachNewOutboxColumnIsInTheKeptRowsToo(t *testing.T) {
+	t.Parallel()
+	const before = 20270101030455
+	st := emptyStore(t)
+	columns := func(table string) []string {
+		t.Helper()
+		return rowsAsText(t, st, `select column_name from information_schema.columns
+			where table_schema = current_schema() and table_name = '`+table+`' and is_generated = 'NEVER'
+				and not (is_identity = 'YES' and identity_generation = 'ALWAYS') order by column_name`)
+	}
+	migrateThrough(t, st, before)
+	known := columns("outbox")
+	if _, err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	now := columns("outbox")
+	if len(known) == 0 || !slices.Contains(now, "first_reading") {
+		t.Fatalf("read the columns %q before and %q now; want both and first_reading now", known, now)
+	}
+	for _, table := range []string{"daemon_task_writes_removed", "task_branch_rows_removed"} {
+		kept := columns(table)
+		if len(kept) == 0 {
+			t.Fatalf("read no column of %s", table)
+		}
+		for _, column := range now {
+			if !slices.Contains(known, column) && !slices.Contains(kept, column) {
+				t.Errorf("outbox has the new column %s and %s has not: an earlier release's way back copies every column of outbox from it and fails", column, table)
+			}
+		}
+	}
+}
+
 func TestALegionV34StoreWithAnUnpreparedTaskMigratesAndKeepsItsPlan(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

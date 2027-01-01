@@ -85,7 +85,7 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 		}
 		if round != "" {
 			pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
-			if reason := s.podUpdateVolumeBlock(issue, pod, group, round, now); reason != "" {
+			if reason := s.sweptRoundVolumeBlock(issue, pod, group, round, now); reason != "" {
 				s.settleBlockedPodRound(ctx, issue, group, round, podDeparture{diskBlocked: reason})
 				continue
 			}
@@ -1486,6 +1486,17 @@ func (s *supervision) podUpdateVolumeBlock(issue, pod string, group []supervise.
 	return s.livePodVolumeBlock(issue, pod, now)
 }
 
+func (s *supervision) sweptRoundVolumeBlock(issue, pod string, group []supervise.Claim, round string, now time.Time) string {
+	volumes, ok := s.runtime.(runtime.IssueVolumeRecoveryReader)
+	if !ok || readIssuePod(s.runtime, issue, pod) == podGone {
+		return ""
+	}
+	if opened := roundOpenedAt(group, round); opened != nil && !opened.IsZero() {
+		now = *opened
+	}
+	return volumes.IssueVolumeRecovery(issue, now).BlockedBy
+}
+
 func readIssuePod(rt runtime.Runtime, issue, pod string) podReading {
 	pods, ok := rt.(runtime.IssuePodReader)
 	if !ok || pod == "" {
@@ -1538,6 +1549,7 @@ type podOpeningStep struct {
 	opened           bool
 	held             podUpdateLimit
 	heldSet          int
+	heldNext         string
 }
 
 func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUpdateSweep, issue string,
@@ -1554,8 +1566,8 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 		s.openPodUpdate(ctx, issue, told, pod, inFlight.reasons, repository, clock)
 		return podOpeningStep{reasons: inFlight.reasons}
 	}
-	if limit, set, held := sweep.holds(issue); held {
-		return podOpeningStep{held: limit, heldSet: set}
+	if limit, reached, held := sweep.holds(issue); held {
+		return podOpeningStep{held: limit, heldSet: reached.set, heldNext: reached.next}
 	}
 	if !controllerAskedRound(reasons) {
 		wait, unread := s.podUpdateCacheWait(ctx, issue, repository, false)

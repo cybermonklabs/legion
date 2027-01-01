@@ -8,7 +8,31 @@ import (
 	"strings"
 )
 
-var nulEscape = []byte(`\u0000`)
+var nulEscape, replacementEscape = []byte(`\u0000`), []byte(`\ufffd`)
+
+// WithoutNul rewrites each NUL escape of encoded, a JSON text, as U+FFFD, in a member's name or a
+// value, in place, and returns encoded. The escape is valid JSON and the one form of U+0000 that Go's
+// encoder writes, and PostgreSQL's jsonb refuses it ("unsupported Unicode escape sequence", SQLSTATE
+// 22P05). A backslash in valid JSON only ever starts an escape inside a string, so stepping over
+// each escape whole tells the NUL escape from an escaped backslash followed by `u0000`, which is six
+// characters of text and no NUL.
+func WithoutNul(encoded []byte) []byte {
+	if !bytes.Contains(encoded, nulEscape) {
+		return encoded
+	}
+	for index := 0; index < len(encoded); index++ {
+		if encoded[index] != '\\' {
+			continue
+		}
+		if bytes.HasPrefix(encoded[index:], nulEscape) {
+			copy(encoded[index:], replacementEscape)
+			index += len(nulEscape) - 1
+			continue
+		}
+		index++
+	}
+	return encoded
+}
 
 func NulEscaped(name string) string {
 	return strings.ReplaceAll(name, "\x00", `\u0000`)

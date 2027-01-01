@@ -25,11 +25,14 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 	}
 	relays.looksAsHolder()
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
+	relays.eventsMu.Lock()
+	relays.term = endlessTerm()
+	relays.eventsMu.Unlock()
 	const sessionID = "ses_lost_settle"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	log, lines := newTestRelayLog(t)
 	relays.setLog(log)
-	unanswered, err := rig.consumers.Pull(testwait.Context(t), sessionID, fixedConsumerName(t, sessionID))
+	unanswered, err := rig.consumers.Pull(testwait.Context(t), sessionID, fixedConsumerName(t, sessionID), nil)
 	if err != nil {
 		t.Fatalf("pull the session's consumer: %v", err)
 	}
