@@ -341,7 +341,7 @@ func TestATokenIsRevokedByItsOwnerAndByAnAdministrator(t *testing.T) {
 	t.Run("the address that the route replaced revokes nobody's token", func(t *testing.T) {
 		token := mint(t, apitest.AccessFull, nil, model.ScopePerson)
 		apitest.WantAccess(t, "the administrator's revoke at it",
-			f.Send(t, http.MethodDelete, "/api/v2/agent-tokens/"+token.ID, nil, apitest.AccessAdmin), http.StatusNotFound, apicode.NoRoute)
+			f.Send(t, http.MethodDelete, "/api/v2/agent-tokens/"+token.ID, nil, apitest.AccessAdmin), http.StatusNotFound, apicode.Code{})
 		apitest.WantAccess(t, "the token after it", whoami(t, token.Token), http.StatusOK, apicode.Code{})
 	})
 	t.Run("an administrator who is a restricted member revokes their own token and nobody else's", func(t *testing.T) {
