@@ -45,10 +45,11 @@ func init() {
 }
 
 type keptServers struct {
-	t        *testing.T
-	database *store.Store
-	handlers []http.Handler
-	workers  []*refs.KeptCounts
+	t            *testing.T
+	database     *store.Store
+	handlers     []http.Handler
+	workers      []*refs.KeptCounts
+	measureInbox bool
 }
 
 func newKeptServers(t *testing.T) *keptServers {
@@ -108,6 +109,9 @@ func (k *keptServers) Read(handler http.Handler, target, login string) []byte {
 	response := apitest.DispatchRequest(k.t, handler, http.MethodGet, target, nil, login)
 	if response.Code != http.StatusOK {
 		k.t.Fatalf("GET %s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
+	}
+	if k.measureInbox {
+		k.recordInboxShape(target, response.Body.Bytes())
 	}
 	return response.Body.Bytes()
 }
@@ -359,6 +363,7 @@ func (k *keptServers) requireNewStorage(kept string, since time.Time, when strin
 func TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite(t *testing.T) {
 	t.Parallel()
 	k := newKeptServers(t)
+	k.profileProtocol()
 	defer profileKeptCount(t, k.database)()
 	handler := k.handlers[0]
 	apitest.CreateReferenceAPIProject(t, handler, "KEEP")
@@ -620,4 +625,53 @@ func snapshotKeptCountStats(t *testing.T, database *store.Store, path string) {
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatalf("write statement statistics: %v", err)
 	}
+}
+
+func (k *keptServers) profileProtocol() {
+	k.t.Helper()
+	ctx := k.t.Context()
+	db := k.database.Pool.Config().ConnConfig.Database
+	if _, err := k.database.Pool.Exec(ctx, `alter database `+pgx.Identifier{db}.Sanitize()+` set log_min_duration_statement = 0`); err != nil {
+		k.t.Fatalf("enable protocol logging for fixture database %s: %v", db, err)
+	}
+	for _, worker := range k.workers {
+		worker.Pool.Reset()
+		var logged, actual string
+		if err := worker.Pool.QueryRow(ctx, `select current_setting('log_min_duration_statement'), current_database()`).Scan(&logged, &actual); err != nil || logged != "0" || actual != db {
+			k.t.Fatalf("kept count protocol settings: database=%s duration=%q error=%v", actual, logged, err)
+		}
+	}
+	var control int
+	if err := k.database.Pool.QueryRow(ctx, `select 8641 as kept_count_protocol_control from pg_sleep(0.05)`).Scan(&control); err != nil || control != 8641 {
+		k.t.Fatalf("kept count protocol control: %d, error=%v", control, err)
+	}
+	k.measureInbox = true
+	k.t.Logf("kept count protocol database=%s", db)
+}
+
+func (k *keptServers) recordInboxShape(target string, body []byte) {
+	k.t.Helper()
+	if !strings.HasPrefix(target, "/api/v2/me/inbox?") {
+		return
+	}
+	var reply struct {
+		Items []struct {
+			Kind string `json:"kind"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(body, &reply); err != nil || reply.Items == nil {
+		k.t.Fatalf("decode inbox shape: %v", err)
+	}
+	var asks, threads int
+	for _, item := range reply.Items {
+		switch item.Kind {
+		case "ask":
+			asks++
+		case "thread":
+			threads++
+		default:
+			k.t.Fatalf("unrecognized inbox item kind %q", item.Kind)
+		}
+	}
+	k.t.Logf("kept count inbox items: asks=%d threads=%d", asks, threads)
 }
