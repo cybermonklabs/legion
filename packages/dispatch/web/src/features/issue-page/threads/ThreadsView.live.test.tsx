@@ -694,6 +694,35 @@ describe("live updates (R14)", () => {
     }
   });
 
+  test("Show the next 20 whose last thread cannot be read gives the focus to New thread, not to an old row", async () => {
+    const waiting = [...(COMMENTS.threads ?? []), OLDEST].map((thread) =>
+      unreadRow(thread, commentReply(thread, PLANNER, AGENT_REPLY, "A reply not yet read."))
+    );
+    expect(waiting).toHaveLength(21);
+    const drawn = drawAt(threadsAt(), undefined, {
+      replies: { ...REPLIES, rows: waiting, total: waiting.length },
+    });
+    answerRequests(
+      http.get("/api/v1/comments/:id", ({ params }) =>
+        params.id === OLDEST.comment.id ? Response.error() : undefined
+      )
+    );
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      await user.click(choice(THREADS_WORDS.choices.waiting));
+      await waitFor(() => expect(left(), "Waiting on me counts no thread left").toBe(1));
+      const more = showNext();
+      act(() => more.focus());
+      await user.keyboard("{Enter}");
+      await screen.findByText(ANSWER_LINES.threads_unreadable);
+      expect(more.isConnected, "the button stays with no thread left to read").toBe(false);
+      expect(choice(THREADS_WORDS.new_thread)).toHaveFocus();
+    } finally {
+      drawn.done();
+    }
+  });
+
   test("a refresh that fails on its second page keeps every row drawn and draws the failed-read line, whose Retry reads the pages again", async () => {
     const client = signedInAsReader(
       new QueryClient({

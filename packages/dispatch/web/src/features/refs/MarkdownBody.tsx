@@ -7,7 +7,7 @@ import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { ItemChip } from "./ItemChip";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
-import { paintInlineMarkdown } from "./paint-inline-markdown";
+import { paintAgentInlineMarkdown, paintInlineMarkdown } from "./paint-inline-markdown";
 import type { ReferenceAnchor } from "./RefLink";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
@@ -17,7 +17,7 @@ import { RecordIssue } from "./role-holders";
 import { buildDispatchReference, buildReferencePath } from "./routes";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import { drawnTree, type TaskCommentScope } from "./task-comments";
-import type { TextSource } from "./text-references";
+import { isSessionMessage, type TextSource } from "./text-references";
 import { TIME_LINK_ATTRIBUTE, timeLinkIssue } from "./time-link";
 import { UnfurlRead } from "./Unfurl";
 import {
@@ -224,6 +224,7 @@ function timeLinkAnchors(element: HTMLElement): ReferenceAnchor[] {
       address: false,
       anchor,
       host: anchor,
+      holdsPicture: false,
       key: `${reference}:time:${anchors.length}`,
       marked: [],
       reads: "name",
@@ -246,8 +247,10 @@ type MarkdownBodyProps = {
   knownIssueKeys?: readonly string[];
   elementTiming?: string | undefined;
   keepsPlace?: boolean;
+  localizeAgentTimestamps?: boolean;
   markdown: string;
   namesScrollers?: boolean;
+  pictures?: "framed";
   onRendered?: () => void;
   onPaintFailed?: () => void;
   preservePaintedNodes?: boolean;
@@ -282,8 +285,10 @@ function PaintedBody({
   knownIssueKeys,
   elementTiming,
   keepsPlace,
+  localizeAgentTimestamps = false,
   markdown,
   namesScrollers = true,
+  pictures,
   onRendered,
   onPaintFailed,
   preservePaintedNodes = false,
@@ -333,7 +338,7 @@ function PaintedBody({
     const chips: IssueChip[] = [];
     const others: ReferenceAnchor[] = [];
     for (const reference of links) {
-      if (reference.route.kind !== "issue") {
+      if (reference.holdsPicture || reference.route.kind !== "issue") {
         others.push(reference);
       } else if (chipped.has(reference.route.key)) {
         if (reference.wordsKept) {
@@ -357,15 +362,18 @@ function PaintedBody({
     setChipAnchors(chips.length === 0 ? NO_CHIPS : chips);
     return chips.length === 0 ? anchors : others;
   }, []);
+  const localizeTimestamps = !asEditor && (localizeAgentTimestamps || isSessionMessage(source));
+  const inlinePaint = localizeTimestamps ? paintAgentInlineMarkdown : paintInlineMarkdown;
   const { drawnReferences, isFallback, isPending, isSource, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,
     tree,
-    inline ? paintInlineMarkdown : (editor?.paint ?? paintBlock),
+    inline ? inlinePaint : (editor?.paint ?? paintBlock),
     {
       decorate: !inline && retainBlocks ? markPreservedBlock : undefined,
       keepsPlace,
-      pictures: inline ? "inline" : "block",
+      localizeAgentTimestamps: !inline && localizeTimestamps,
+      pictures: inline ? "inline" : (pictures ?? "block"),
       onRendered: onRendered === undefined ? undefined : () => onRendered(),
       onPaintFailed,
       ...sliceOptions,

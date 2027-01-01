@@ -140,7 +140,7 @@ func commentListAnswer(bodies []string, trees bool) []byte {
 			Deliveries: []any{},
 		}
 		if trees {
-			rows[index].BodyTree = DisplayJSON(body, DisplayLatest)
+			rows[index].BodyTree = DisplayJSONWithout(body, DisplayLatest, nil)
 		}
 	}
 	answer, err := json.Marshal(rows)
@@ -174,7 +174,7 @@ func activityFeedAnswer(bodies []string, trees bool) []byte {
 			At: "2026-11-04T00:02:15.513067Z",
 		}
 		if trees {
-			rows[index].Trees = map[string]json.RawMessage{"payload.body": DisplayJSON(body, DisplayLatest)}
+			rows[index].Trees = map[string]json.RawMessage{"payload.body": DisplayJSONWithout(body, DisplayLatest, nil)}
 		}
 	}
 	answer, err := json.Marshal(rows)

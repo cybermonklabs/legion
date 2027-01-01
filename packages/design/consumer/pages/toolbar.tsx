@@ -1,14 +1,14 @@
 import {
+  type BarSize,
   CONTROL_ROW,
   ToolbarButton,
-  type ToolbarButtonSize,
   type ToolbarButtonTone,
 } from "@legion/design/ui";
 import { useState } from "react";
 
 export const title = "Toolbar buttons";
 
-const SIZES: readonly ToolbarButtonSize[] = ["comfortable", "compact", "toolbar"];
+const SIZES: readonly BarSize[] = ["comfortable", "compact", "toolbar"];
 const TONES: readonly ToolbarButtonTone[] = ["quiet", "pressed", "tint", "filled"];
 
 export function Page() {
@@ -43,13 +43,7 @@ export function Page() {
             <ToolbarButton aria-disabled label="Held" size={size} />
             <ToolbarButton aria-disabled label="Held, filled" size={size} tone="filled" />
             <div className="flex">
-              <ToolbarButton
-                joined="left"
-                label="Filtered"
-                onClick={press}
-                size={size}
-                tone="tint"
-              />
+              <ToolbarButton joined="left" label="A" onClick={press} size={size} tone="tint" />
               <ToolbarButton
                 glyph={{ text: "×" }}
                 glyphOnly

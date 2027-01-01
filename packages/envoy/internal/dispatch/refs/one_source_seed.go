@@ -113,31 +113,33 @@ const oneSourceTextColumns = `case when c.candidate then b.%s end, null::jsonb, 
 // reads the artifacts' keys alone and then, for each, its latest markdown version, the one the
 // drain indexes (docs.Service.latestDocumentVersion), by artifact_versions' primary key; an
 // artifact with no markdown version owes nothing.
-var oneSourceSeedKinds = map[string]oneSourceSeedKind{
-	"ask": oneSourceSeedRead(
-		`select id, block_id, block_artifact_id, question, options, answer from asks %s order by id limit $1`,
-		OneSourceAskOwed,
-		`case when c.candidate then b.question end, case when c.candidate then coalesce(b.options, '[]'::jsonb) end,
+func oneSourceSeedKinds() map[string]oneSourceSeedKind {
+	return map[string]oneSourceSeedKind{
+		"ask": oneSourceSeedRead(
+			`select id, block_id, block_artifact_id, question, options, answer from asks %s order by id limit $1`,
+			OneSourceAskOwed,
+			`case when c.candidate then b.question end, case when c.candidate then coalesce(b.options, '[]'::jsonb) end,
 		 case when c.candidate then b.answer end, coalesce(`+AskBlockHeldSQL("b")+`, false)`),
-	"comment": oneSourceSeedRead(
-		`select id, body from comments %s order by id limit $1`,
-		OneSourceCodeOwed("body"),
-		fmt.Sprintf(oneSourceTextColumns, "body")),
-	"message": oneSourceSeedRead(
-		`select id, issue_key, body from messages %s order by id limit $1`,
-		`issue_key is not null and `+OneSourceCodeOwed("body"),
-		fmt.Sprintf(oneSourceTextColumns, "body")),
-	"artifact": oneSourceSeedRead(
-		`select a.id, v.markdown
+		"comment": oneSourceSeedRead(
+			`select id, body from comments %s order by id limit $1`,
+			OneSourceCodeOwed("body"),
+			fmt.Sprintf(oneSourceTextColumns, "body")),
+		"message": oneSourceSeedRead(
+			`select id, issue_key, body from messages %s order by id limit $1`,
+			`issue_key is not null and `+OneSourceCodeOwed("body"),
+			fmt.Sprintf(oneSourceTextColumns, "body")),
+		"artifact": oneSourceSeedRead(
+			`select a.id, v.markdown
 		   from (select id from artifacts %s order by id limit $1) a
 		   left join lateral (
 		     select `+versions.TextOf("stored")+` as markdown from artifact_versions stored
 		     where stored.artifact_id = a.id and `+versions.IsDocument("stored")+`
 		     order by stored.number desc limit 1
 		   ) v on true`,
-		OneSourceCodeOwed("markdown")+` or (`+fmt.Sprintf(OneSourceAskOpener, "markdown")+`)`,
-		`case when c.candidate then b.markdown end, null::jsonb, null::jsonb, coalesce(`+
-			fmt.Sprintf(OneSourceAskOpener, "b.markdown")+`, false)`),
+			OneSourceCodeOwed("markdown")+` or (`+fmt.Sprintf(OneSourceAskOpener, "markdown")+`)`,
+			`case when c.candidate then b.markdown end, null::jsonb, null::jsonb, coalesce(`+
+				fmt.Sprintf(OneSourceAskOpener, "b.markdown")+`, false)`),
+	}
 }
 
 // oweOneSourceQuery inserts into RefsOneSourceSeedOwed the sources of kind $1 whose ids $2 holds.
@@ -274,7 +276,7 @@ type OneSourceSeedBatch struct {
 	Held time.Duration
 }
 
-// SeedOneSourceBatch runs one batch of the one source seed in a transaction of its own and commits
+// SeedOneSourceBatch runs one batch of the one source seed in a transaction that begin opens and commits
 // it: it takes the cursor of the first kind not yet seeded, reads up to limit sources of that kind past the cursor's key in primary key
 // order, parses each the kind's pre-filter holds for (oneSourceMoves, reading with origins as the
 // indexer does), inserts into RefsOneSourceSeedOwed each one whose edges this build's rule moves,
@@ -307,12 +309,12 @@ type OneSourceSeedBatch struct {
 // relay owes each text the release before indexes and settles, and this
 // build indexes its own writes by its own rule. A source read twice, by the seed and the relay, is
 // indexed once, and a complete index clears its row of each queue (settleRelayedFormsStatement).
-func SeedOneSourceBatch(ctx context.Context, pool Pool, limit int, origins text.Origins, clk clock.Clock) (OneSourceSeedBatch, error) {
+func SeedOneSourceBatch(ctx context.Context, begin func(context.Context) (pgx.Tx, error), limit int, origins text.Origins, clk clock.Clock) (OneSourceSeedBatch, error) {
 	if limit < 1 {
 		limit = 1
 	}
 	began := clk.Now()
-	tx, err := pool.Begin(ctx)
+	tx, err := begin(ctx)
 	if err != nil {
 		return OneSourceSeedBatch{}, fmt.Errorf("begin a one source seed batch: %w", err)
 	}
@@ -330,7 +332,7 @@ func SeedOneSourceBatch(ctx context.Context, pool Pool, limit int, origins text.
 	case err != nil:
 		return OneSourceSeedBatch{}, fmt.Errorf("take the one source seed's cursor: %w", err)
 	}
-	statements, known := oneSourceSeedKinds[batch.Kind]
+	statements, known := oneSourceSeedKinds()[batch.Kind]
 	if !known {
 		return OneSourceSeedBatch{}, fmt.Errorf("the one source seed's cursor names %q, a kind it does not read", batch.Kind)
 	}

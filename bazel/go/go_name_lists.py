@@ -92,7 +92,6 @@ from go_build_tags import compiled, compiled_files  # noqa: E402
 GOOS, GOARCH = "linux", "amd64"
 PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go")
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"
-SHARD_PARTITION_CHECK = "//bazel/go:shard-partition-check.sh"
 TELEMETRY_PACKAGE = "packages/envoy/internal/dispatch/telemetry"
 TELEMETRY_MEMORY_MB = 1500
 TELEMETRY_MEMORY_TAG = f"resources:memory:{TELEMETRY_MEMORY_MB}"
@@ -377,10 +376,12 @@ def field(problem: str) -> str:
 
 
 def go_code_only(text: str) -> str:
-    """`text` with every comment, string and rune literal (GO_NOT_CODE) blanked out and its
-    newlines kept, in one substitution in the regular expression engine: over the 231 M characters
-    of every .go file git tracks, a Python loop over each character took 35 s, this 7 s."""
-    return GO_NOT_CODE.sub(lambda found: NOT_NEWLINE.sub(" ", found.group()), text)
+    """Blank comments, strings and rune literals, preserving offsets and newlines."""
+    def blank(found):
+        part = found.group()
+        return NOT_NEWLINE.sub(" ", part) if "\n" in part else " " * len(part)
+
+    return GO_NOT_CODE.sub(blank, text)
 
 
 def tests_of(code: str) -> list:
@@ -960,8 +961,6 @@ def go_tests(saved=None, *, graph=None) -> dict:
         attributes = attributes_of(rule)
 
         srcs = strings(attributes, "srcs")
-        if SHARD_PARTITION_CHECK in srcs:
-            continue
         tags = strings(attributes, "tags")
         if (label.startswith(f"//{TELEMETRY_PACKAGE}:telemetry_containers_")
                 and label.endswith("_test") and "ci-inner" not in tags):
@@ -990,8 +989,6 @@ def go_tests(saved=None, *, graph=None) -> dict:
             env = env_of(attributes)
             variable = LABEL_VARIABLE.fullmatch(env.get("LEGION_WRAPPED_TEST", ""))
             wrapped_label = absolute(variable.group(1), package) if variable else None
-            if wrapped_label == SHARD_PARTITION_CHECK and "//bazel/tools:with-tools.sh" in srcs:
-                continue
             wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
                              wrapped_label, env.get("MODELS_GO_TEST_BINARY")))
     for label, package, args, data, wrapped_label, model_binary in wrappers:
@@ -1093,6 +1090,8 @@ def unread_filter(pattern: str) -> str | None:
         if re.fullmatch(r"\^\(\?(?!:)[^(]*\)\$", top):
             return "a group with a flag or a name, whose names it does not look up one by one"
         for alternative in alternatives(top):
+            if PLAIN_NAME.fullmatch(alternative):
+                continue
             try:
                 re.compile(alternative)
             except re.error as error:

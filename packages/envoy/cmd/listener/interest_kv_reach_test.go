@@ -72,26 +72,26 @@ type afterLeaderReadKV struct {
 	natsgo.KeyValue
 	leader bus.KeyValue
 	key    string
-	armed  *atomic.Bool
+	left   *atomic.Int32
 	after  func()
 }
 
 func (kv afterLeaderReadKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
 	entry, err := kv.leader.NewestFromLeader(ctx, key)
-	if key == kv.key && kv.armed.CompareAndSwap(true, false) {
+	if key == kv.key && kv.left.Add(-1) == 0 {
 		kv.after()
 	}
 	return entry, err
 }
 
-func runAfterLeaderRead(t *testing.T, registry *store.Registry, sessionID string, after func()) {
+func runAfterLeaderRead(t *testing.T, registry *store.Registry, sessionID string, nth int32, after func()) {
 	t.Helper()
-	armed := &atomic.Bool{}
-	armed.Store(true)
+	left := &atomic.Int32{}
+	left.Store(nth)
 	var base bus.KeyValue
 	swapRegistryInterestHandle(t, registry, func(current bus.KeyValue) bus.KeyValue {
 		base = current
-		return bus.NewKeyValue(afterLeaderReadKV{KeyValue: current.Legacy(), leader: current, key: sessionID, armed: armed, after: after}, current.WatchHandle(), current.Streams())
+		return bus.NewKeyValue(afterLeaderReadKV{KeyValue: current.Legacy(), leader: current, key: sessionID, left: left, after: after}, current.WatchHandle(), current.Streams())
 	})
 	t.Cleanup(func() {
 		swapRegistryInterestHandle(t, registry, func(bus.KeyValue) bus.KeyValue { return base })
@@ -101,16 +101,18 @@ func runAfterLeaderRead(t *testing.T, registry *store.Registry, sessionID string
 type unreadLeaderKV struct {
 	natsgo.KeyValue
 	leader bus.KeyValue
-	key    string
-	reads  *atomic.Int32
-	pass   int32
+	fails  func(key string) bool
 }
 
 func (kv unreadLeaderKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
-	if key == kv.key && kv.reads.Add(1) > kv.pass {
+	if kv.fails(key) {
 		return nil, natsgo.ErrTimeout
 	}
 	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+func leaderReadsFail(current bus.KeyValue, fails func(key string) bool) bus.KeyValue {
+	return bus.NewKeyValue(unreadLeaderKV{KeyValue: current.Legacy(), leader: current, fails: fails}, current.WatchHandle(), current.Streams())
 }
 
 func failLeaderReadsAfter(t *testing.T, registry *store.Registry, sessionID string, pass int32) *atomic.Int32 {
@@ -119,7 +121,7 @@ func failLeaderReadsAfter(t *testing.T, registry *store.Registry, sessionID stri
 	var base bus.KeyValue
 	swapRegistryInterestHandle(t, registry, func(current bus.KeyValue) bus.KeyValue {
 		base = current
-		return bus.NewKeyValue(unreadLeaderKV{KeyValue: current.Legacy(), leader: current, key: sessionID, reads: reads, pass: pass}, current.WatchHandle(), current.Streams())
+		return leaderReadsFail(current, func(key string) bool { return key == sessionID && reads.Add(1) > pass })
 	})
 	t.Cleanup(func() {
 		swapRegistryInterestHandle(t, registry, func(bus.KeyValue) bus.KeyValue { return base })
@@ -129,7 +131,12 @@ func failLeaderReadsAfter(t *testing.T, registry *store.Registry, sessionID stri
 
 func swapRegistryInterestHandle(t *testing.T, registry *store.Registry, swap func(bus.KeyValue) bus.KeyValue) {
 	t.Helper()
-	field := reflect.ValueOf(registry).Elem().FieldByName("watcher")
+	swapWatcherHandle(t, registry, swap)
+}
+
+func swapWatcherHandle(t *testing.T, owner any, swap func(bus.KeyValue) bus.KeyValue) {
+	t.Helper()
+	field := reflect.ValueOf(owner).Elem().FieldByName("watcher")
 	watcher := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Interface().(*kvwatch.Watcher)
 	fields := reflect.ValueOf(watcher).Elem()
 	mu := (*sync.RWMutex)(unsafe.Pointer(fields.FieldByName("mu").UnsafeAddr()))

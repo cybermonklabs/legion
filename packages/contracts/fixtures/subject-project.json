@@ -1,4 +1,109 @@
 {
+  "privateSubjects": [
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "project": "PRIV",
+      "public": "notifications.dispatch.record.PRIV.PRIV-7.plan.recorded"
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.OTHER-7.step.recorded",
+      "project": "PRIV",
+      "public": "notifications.dispatch.record.PRIV.OTHER-7.step.recorded"
+    },
+    {
+      "subject": "private.*.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "project": "",
+      "public": ""
+    },
+    {
+      "subject": "private.priv.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "project": "",
+      "public": ""
+    },
+    { "subject": "private.PRIV.other.PRIV", "project": "", "public": "" },
+    {
+      "subject": "notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "project": "",
+      "public": ""
+    }
+  ],
+  "recordSubjects": [
+    {
+      "subject": "notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "project": "PRIV",
+      "issue": "PRIV-7",
+      "type": "plan.recorded"
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.OTHER-7.step.recorded",
+      "project": "PRIV",
+      "issue": "OTHER-7",
+      "type": "step.recorded"
+    },
+    {
+      "subject": "private.INFRA.notifications.dispatch.record.PRIV.PRIV-7.step.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.*.notifications.dispatch.record.PRIV.PRIV-7.step.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.step.recorded.extra",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.*.step.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.unknown.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.priv.PRIV-7.plan.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    }
+  ],
+  "privateRecordFilters": [
+    {
+      "topic": "notifications.dispatch.record.>",
+      "filter": "private.*.notifications.dispatch.record.>"
+    },
+    {
+      "topic": "notifications.dispatch.record.PRIV.>",
+      "filter": "private.PRIV.notifications.dispatch.record.PRIV.>"
+    },
+    {
+      "topic": "notifications.dispatch.record.*.*.step.recorded",
+      "filter": "private.*.notifications.dispatch.record.*.*.step.recorded"
+    },
+    {
+      "topic": "notifications.dispatch.record.PRIV.OTHER-7.plan.recorded",
+      "filter": "private.PRIV.notifications.dispatch.record.PRIV.OTHER-7.plan.recorded"
+    },
+    { "topic": "notifications.dispatch.>", "filter": "private.*.notifications.dispatch.record.>" },
+    {
+      "topic": "notifications.*.record.PRIV.>",
+      "filter": "private.PRIV.notifications.dispatch.record.PRIV.>"
+    },
+    { "topic": "notifications.dispatch.issue.>", "filter": "" },
+    { "topic": "notifications.dispatch.record._.>", "filter": "" },
+    { "topic": "notifications.dispatch.record.priv.>", "filter": "" },
+    { "topic": "notifications.dispatch.record.PRIV.>.bad", "filter": "" }
+  ],
   "families": [
     "notifications.dispatch.issue.>",
     "notifications.dispatch.document.>",
@@ -42,6 +147,66 @@
       "fn": "dispatchIssueSubject",
       "args": ["INFRA", "INFRA-12", "comment.created"],
       "want": "notifications.dispatch.issue.INFRA.INFRA-12.comment.created"
+    },
+    {
+      "fn": "dispatchDocumentSubject",
+      "args": ["ACME", "spec", "artifact.version"],
+      "want": "notifications.dispatch.document.ACME.spec.artifact.version"
+    },
+    {
+      "fn": "dispatchProjectSubject",
+      "args": ["ACME", "project.updated"],
+      "want": "notifications.dispatch.project.ACME.project.updated"
+    },
+    {
+      "fn": "roleTopic",
+      "args": ["legion-acme-controller"],
+      "want": "notifications.role.legion-acme-controller"
+    },
+    {
+      "fn": "roleTopic",
+      "args": ["ACME.release-manager"],
+      "want": "notifications.role.ACME.release-manager"
+    },
+    {
+      "fn": "keptRoleSubject",
+      "args": ["ACME.release-manager"],
+      "want": "notifications.envoy.kept.role.ACME.release-manager"
+    },
+    {
+      "fn": "githubCIRepairSubject",
+      "args": ["acme", "widgets.js"],
+      "want": "notifications.github.acme.widgets_js.ci.repair"
+    },
+    {
+      "fn": "githubFilter",
+      "args": ["*.*"],
+      "want": "notifications.github.*.*"
+    },
+    {
+      "fn": "githubFilter",
+      "args": ["*.*.stream.*.merge_conflict"],
+      "want": "notifications.github.*.*.stream.*.merge_conflict"
+    },
+    {
+      "fn": "githubFilter",
+      "args": ["*.*.readiness"],
+      "want": "notifications.github.*.*.readiness"
+    },
+    {
+      "fn": "githubFilter",
+      "args": ["*.*.job.>"],
+      "want": "notifications.github.*.*.job.>"
+    },
+    {
+      "fn": "githubFilter",
+      "args": [">"],
+      "want": "notifications.github.>"
+    },
+    {
+      "fn": "legionStateSubject",
+      "args": ["*"],
+      "want": "notifications.legion.*.state"
     },
     {
       "fn": "dispatchRecordSubject",
@@ -273,6 +438,48 @@
       "subject": "notifications.envoy.exceptions.notifications.team.deploy-squad",
       "project": "_",
       "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.PRIV.ses_a",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.github.sjawhar.legion.pull.1",
+      "project": "",
+      "repo": "sjawhar/legion",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.private.PRIV.notifications.envoy.exceptions.notifications.agent.INFRA.ses_a",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.bad.recorded",
+      "project": "",
+      "repo": "",
+      "ok": false
+    },
+    {
+      "subject": "notifications.envoy.exceptions.private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.bad.recorded",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.ACME.notifications.envoy.exceptions.private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.bad.recorded",
+      "project": "ACME",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.ACME.notifications.envoy.exceptions.private.PRIV.notifications.github.sjawhar.legion.pull.1",
+      "project": "ACME",
+      "repo": "sjawhar/legion",
       "ok": true
     },
     {
@@ -683,6 +890,11 @@
       "legacy": true
     },
     {
+      "topic": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.ses_a",
+      "canonical": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.*.ses_a",
+      "legacy": true
+    },
+    {
       "topic": "notifications.envoy.kept.role.lead-reviewer",
       "canonical": "notifications.envoy.kept.role._.lead-reviewer",
       "legacy": true
@@ -776,6 +988,10 @@
     {
       "canonical": "notifications.envoy.exceptions.notifications.agent.*.ses_a",
       "twin": "notifications.envoy.exceptions.notifications.agent.ses_a"
+    },
+    {
+      "canonical": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.*.ses_a",
+      "twin": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.ses_a"
     },
     {
       "canonical": "notifications.envoy.kept.role.PRIV.lead-reviewer",

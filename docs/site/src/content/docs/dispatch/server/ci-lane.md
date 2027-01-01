@@ -85,7 +85,8 @@ Each does these steps, in order:
    The digest is the SHA-256 of the control's JSON: its op, generation, id and evidence.
    It refuses, and publishes nothing, where generation `<N>` is recorded with another digest, where `<N>` is not the latest generation plus one, where the op does not follow the latest control, or where another control holds the id.
 
-3. It publishes the control under the message id `lane-control:<N>:<id>`.
+3. It publishes the control under the logical id `lane-control:<N>:<id>`.
+   With `ENVOY_MESSAGE_ID_KEY_FILE` set, the stored `Nats-Msg-Id` is derived from that logical id with the shared key.
 
 4. It waits, for up to `--wait` (2 minutes when not given), for the intake's verdict, which it reads from `ci_lane_controls` and `ci_event_parked`.
    Generation `<N>` recorded with this request's digest exits 0.
@@ -239,7 +240,7 @@ The checks below on an applied copy, a repair and a whole head do not count a `m
    Before the outage, on that database, record an activation and run a full CI backfill, as steps 1 to 4 of [Recovery](#recovery) say.
    Then show that the checks below can fail, with NATS and the App key set: `GET /healthz` must read a state other than `off` in `github.ci_reconcile.state`, and the `dispatch: request` log line of one `GET /api/v2/issues/<key>/checks`, for an issue whose check names a CI check on a head under test, must hold no `ci_heads_whole` field.
    Then run `envoy-dispatch ci-lane serve --generation <N>` on that database, which must print `ci-lane: serving stored CI evidence from activation <N>`, and restart the measured process.
-   From then on, `deriveCIResults` reads `ci_lane_serving` on each results read and takes the event-backed reader where it reads true (`packages/envoy/internal/dispatch/api/results_ci.go`), and `runLegacyCIPolling` reads the same view and starts neither the reconcile loop nor the verify loop (`packages/envoy/cmd/dispatch/startup_ci_polling.go`).
+   From then on, `DeriveCIResults` reads `ci_lane_serving` on each results read and takes the event-backed reader where it reads true (`packages/envoy/internal/dispatch/api/core/results_ci.go`), and `runLegacyCIPolling` reads the same view and starts neither the reconcile loop nor the verify loop (`packages/envoy/cmd/dispatch/startup_ci_polling.go`).
    Check in the measured process, at least a minute after each of its starts and at the end of each run, that:
 
    - `select serving from ci_lane_serving` on its `DATABASE_URL` reads `t`;

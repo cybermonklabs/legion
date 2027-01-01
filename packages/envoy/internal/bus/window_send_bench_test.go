@@ -56,13 +56,16 @@ func BenchmarkAWindowSendBesideConcurrentPublishes(b *testing.B) {
 
 	b.Run("the window's send", func(b *testing.B) {
 		timeWindowSends(b, client, next, func(w *window, item contracts.Envelope) (func() error, error) {
-			return w.send(item.Topic, item, StoredMsgID(item))
+			return w.send(item.Topic, item, StoredMsgID(item), nil)
 		})
 	})
 	b.Run("without the max-payload read", func(b *testing.B) {
 		timeWindowSends(b, client, next, func(w *window, item contracts.Envelope) (func() error, error) {
-			msg, err := w.sendMessage(item.Topic, item, StoredMsgID(item))
+			msg, err := w.sendMessage(item.Topic, item, StoredMsgID(item), nil)
 			if err != nil {
+				return nil, err
+			}
+			if err := w.pinToSend(); err != nil {
 				return nil, err
 			}
 			return w.writeMessage(msg)

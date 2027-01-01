@@ -100,6 +100,7 @@ func (r *keptRig) kindOf(t *testing.T, person, kind, when string) {
 	if got, err := r.client.MemberKind(t.Context(), person); err != nil || got != kind {
 		t.Fatalf("MemberKind(%s) %s = %q, %v; want %s", person, when, got, err, kind)
 	}
+	r.awaitKept(t)
 }
 
 func (r *keptRig) refused(t *testing.T, person, when string) {
@@ -506,6 +507,44 @@ func TestOnlyAReadDispatchDidNotAnswerReadsTheKeptKind(t *testing.T) {
 			t.Fatalf(`broker_member_kind_unchecked_total{kept="unreadable"} kept a kind this broker does not know = %d; want 1`, got)
 		}
 	})
+}
+
+type waitingKeeper struct {
+	projectaccess.Keeper
+	reading chan<- context.Context
+}
+
+func (k waitingKeeper) KeptMemberKind(ctx context.Context, _ string) (store.MemberKind, bool, error) {
+	k.reading <- ctx
+	<-ctx.Done()
+	return store.MemberKind{}, false, ctx.Err()
+}
+
+func TestTheReadOfTheKeptKindEndsWithTheWholeTimeOfItsCaller(t *testing.T) {
+	t.Parallel()
+	stalled, _ := stalledDispatch(t)
+	reading := make(chan context.Context, 1)
+	r := newKeptRig(stalled, "token", waitingKeeper{reading: reading})
+	whole, end := context.WithCancel(t.Context())
+	defer end()
+	asking, cancel := context.WithTimeout(whole, 0)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.client.MemberKind(projectaccess.KeptKindWithin(asking, whole), keptAda)
+		done <- err
+	}()
+	read := testwait.Receive(t, "the kept kind to be read once the question is over", reading)
+	if err := read.Err(); err != nil {
+		t.Fatalf("the read of the kept kind begins with %v, want the rest of its caller's time", err)
+	}
+	end()
+	if read.Err() == nil {
+		t.Error("the kept kind is still read after the whole time of its caller")
+	}
+	if err := testwait.Receive(t, "the caller's answer", done); !projectaccess.Unanswered(err) {
+		t.Errorf("MemberKind(%s) whose kept kind could not be read in time = %v, want the failure of a read Dispatch did not answer", keptAda, err)
+	}
 }
 
 func TestEveryOutageStatusIsAnsweredFromTheKeptKind(t *testing.T) {

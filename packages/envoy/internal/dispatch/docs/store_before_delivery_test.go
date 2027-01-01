@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -15,6 +17,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	gws "github.com/gorilla/websocket"
@@ -36,7 +39,6 @@ const (
 	heldEdit       = "THE EDIT THE STORE DOES NOT HOLD YET"
 	secondHeldEdit = "THE SECOND EDIT THE STORE DOES NOT HOLD YET"
 	broadcastBytes = "BYTES THE ROOM BROADCASTS AND NEVER APPLIES"
-	hocuspocusAuth = 2
 )
 
 type storeHoldRig struct {
@@ -335,7 +337,7 @@ func awaitJoined(t *testing.T, frames *heldFrames, who string) {
 
 func (r *storeHoldRig) writerSocket(t *testing.T) *gws.Conn {
 	t.Helper()
-	connection := mustDialPage(t, r.serverURL, r.artifactID, page(pmdoc.SchemaVersion(), -1))
+	connection := mustDialPage(t, r.serverURL, r.artifactID, page(pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()))
 	if !tokenWritable(t, connection, r.artifactID, strconv.Itoa(pmdoc.SchemaVersion())) {
 		t.Fatal("the writing socket was admitted read-only, so the room would take none of its edits")
 	}
@@ -548,67 +550,84 @@ func TestAwaitAppendedTellsStoredFromDropped(t *testing.T) {
 		}()
 		return answered
 	}
-	requireWaiting := func(answered <-chan error, why string) {
+	requireWaiting := func(t testing.TB, answered <-chan error, why string) {
 		t.Helper()
-		testwait.Quiet(t, "awaitAppended's answer "+why, answered, 50*time.Millisecond,
-			"an answer before every class it waits on is stored has no state to show it but the answer itself, "+
-				"and a wait that answers early does so within a clock tick of its call")
+		testwait.Idle(t, time.Minute, "a wait that looks again, or gives up, on a timer of its own answers within the minute")
+		select {
+		case err := <-answered:
+			t.Fatalf("awaitAppended answered %v %s, want it to wait", err, why)
+		default:
+		}
 	}
 
 	t.Run("appended", func(t *testing.T) {
 		t.Parallel()
-		instance := &roomInstance{}
-		first, second := listed(instance, 1), listed(instance, 2)
-		answered := ask(context.Background(), instance, first, second)
-		requireWaiting(answered, "while both classes were listed")
-		first.stored.Store(true)
-		instance.unlistUnstored(first)
-		requireWaiting(answered, "while the second class was still listed")
-		second.stored.Store(true)
-		instance.unlistUnstored(second)
-		if err := testwait.Receive(t, "awaitAppended to answer once both classes were stored", answered); err != nil {
-			t.Fatalf("awaitAppended answered %v for two stored classes, want appended", err)
-		}
+		testwait.Bubble(t, func(t testing.TB) {
+			instance := &roomInstance{}
+			first, second := listed(instance, 1), listed(instance, 2)
+			answered := ask(context.Background(), instance, first, second)
+			requireWaiting(t, answered, "while both classes were listed")
+			first.stored.Store(true)
+			instance.unlistUnstored(first)
+			requireWaiting(t, answered, "while the second class was still listed")
+			second.stored.Store(true)
+			instance.unlistUnstored(second)
+			if err := testwait.Receive(t, "awaitAppended to answer once both classes were stored", answered); err != nil {
+				t.Fatalf("awaitAppended answered %v for two stored classes, want appended", err)
+			}
+		})
 	})
 
 	t.Run("dropped with a failed room", func(t *testing.T) {
 		t.Parallel()
-		instance := &roomInstance{}
-		first, second := listed(instance, 1), listed(instance, 2)
-		answered := ask(context.Background(), instance, first, second)
-		requireWaiting(answered, "while both classes were listed")
-		instance.unlistUnstored(first)
-		if err := testwait.Receive(t, "awaitAppended to answer once a class was dropped", answered); !errors.Is(err, errStoreDropped) {
-			t.Fatalf("awaitAppended answered %v once a class left the list unstored, want dropped", err)
-		}
-		if appended, err := awaitAppended(context.Background(), instance, []*queuedClass{second}); appended || err != nil {
-			t.Fatalf("awaitAppended answered %t, %v for a listed class of an instance that dropped another, want false", appended, err)
-		}
+		testwait.Bubble(t, func(t testing.TB) {
+			instance := &roomInstance{}
+			first, second := listed(instance, 1), listed(instance, 2)
+			answered := ask(context.Background(), instance, first, second)
+			requireWaiting(t, answered, "while both classes were listed")
+			instance.unlistUnstored(first)
+			if err := testwait.Receive(t, "awaitAppended to answer once a class was dropped", answered); !errors.Is(err, errStoreDropped) {
+				t.Fatalf("awaitAppended answered %v once a class left the list unstored, want dropped", err)
+			}
+			if appended, err := awaitAppended(context.Background(), instance, []*queuedClass{second}); appended || err != nil {
+				t.Fatalf("awaitAppended answered %t, %v for a listed class of an instance that dropped another, want false", appended, err)
+			}
+		})
 	})
 
-	t.Run("neither polls", func(t *testing.T) {
-		t.Parallel()
-		instance := &roomInstance{}
-		class := listed(instance, 1)
-		ctx, cancel := context.WithCancel(context.Background())
-		answered := ask(ctx, instance, class)
-		requireWaiting(answered, "while its class was listed")
-		instance.unstoredMu.Lock()
-		testwait.Quiet(t, "awaitAppended's answer while its class is listed", answered, 50*time.Millisecond,
-			"a look the wait must never make has no state or later action to show it: 50 ms is many of the "+
-				"clock ticks a wait that looked again would take, so such a wait is by then blocked on the "+
-				"instance's lock this row holds, and the context's end below cannot reach it")
-		cancel()
-		select {
-		case err := <-answered:
-			if !errors.Is(err, context.Canceled) {
-				t.Errorf("awaitAppended answered %v once its context ended, want %v", err, context.Canceled)
-			}
-		case <-time.After(5 * time.Second):
-			t.Errorf("awaitAppended did not end with its context while the instance's lock was held: it was looking again rather than waiting on the room's notification")
-		}
-		instance.unstoredMu.Unlock()
-	})
+	for _, row := range []struct {
+		name  string
+		woken bool
+	}{{"neither polls", false}, {"neither polls after its first wake", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				instance := &roomInstance{}
+				first, class := listed(instance, 1), listed(instance, 2)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				storeFirst := func() {
+					first.stored.Store(true)
+					instance.unlistUnstored(first)
+				}
+				if !row.woken {
+					storeFirst()
+				}
+				answered := ask(ctx, instance, first, class)
+				if row.woken {
+					synctest.Wait()
+					storeFirst()
+				}
+				requireWaiting(t, answered, "while its second class was listed")
+				class.stored.Store(true)
+				requireWaiting(t, answered, "a minute after its second class was stored, with no notification of the room")
+				cancel()
+				if err := testwait.Receive(t, "awaitAppended to end with its context", answered); !errors.Is(err, context.Canceled) {
+					t.Errorf("awaitAppended answered %v once its context ended, want %v", err, context.Canceled)
+				}
+			})
+		})
+	}
 }
 
 // The hold's failure path at one instance: a failure closes a socket of the instance that was

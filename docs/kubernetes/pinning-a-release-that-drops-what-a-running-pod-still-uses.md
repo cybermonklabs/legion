@@ -46,7 +46,7 @@ After replacement the role resumes in its own session on the new image.
 A role on Claude Code, whose plugin is its pod image's own and which no install can move, keeps its pod and its plugin until the pod is next made ([Contract discipline](contract-discipline.md#contract-discipline)).
 A needed cache that is not ready, a refused replacement, or an unreadable pod can hold a round past its role wait bound.
 The round can also wait while the daemon is still deciding a claim, no role has a process in the pod, or claims record two pods.
-The daemon reports such a round to the controller once as `update-stalled`.
+The daemon tells the issue's architect of such a round once, and the controller gets no notice of it.
 
 The daemon-launched controller's pod is in scope for the warning and in no round:
 it has no issue workspace and nothing to push, so `PodDrift` answers nothing for it (`internal/runtime/sandbox/drift.go`).
@@ -67,7 +67,6 @@ Everything else a running pod cannot be changed to carry
 — its image, its pod kind's reservation, the roles it was built with, the operator's volumes and mounts, the disk size, its sandbox, a role's overlays, the leak check digest it records, a GitHub owner it lacks, the secrets broker's enrollment, the exchange identity, the session store, a daemon contract below the floor, the repository it was built from once the issue's record names another, and the ServiceAccount it runs as wherever a round covers the pod
 — is drift, which no launch replaces the pod for:
 the pod keeps working until it is next made ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), unless a role waits for a new pod (below) or the repository is what differs.
-A round that opens for such a role over drift of a kind that breaks replaces the pod whatever the ordinary read of the issue's workspace finds (`roundKeeps`).
 The roles a pod was built with are drift that drains (`runtime.DriftRoles`):
 every role the pod was built with keeps working in it, and the pod keeps working until it ends.
 When a claim or start needs a role that the pod was built without (`waitingStartDrift`, `rolesDrift`), it waits for a round.
@@ -76,22 +75,12 @@ A launch of such a claim with no start row, an operator's spawn, a retry or the 
 it is charged nothing and tried again every minute, the claim keeps the pod it waits on, and the round reads the pod's drift through that claim for its own role.
 That pod is kept in memory only, so after a restart the first sweep can end such a round as one over drift that drains before the claim's next try records the pod again;
 the sweep after that try opens the round again.
-That round's reasons carry no breaking mark, so it asks each role to push and replaces the pod only where the read of the workspace finds nothing that origin does not hold;
-where the read finds such work or fails, the round keeps the pod.
-A decline of the pod on record — that keep or the decline of a left pod's close, which write the issue's one row
-— holds the round back only where its read came after the oldest start or claim that waits on the pod began to wait;
-a decline read before every such wait began opens the round, whose own read keeps the pod again or replaces it (`podKeepStands`, `waitBegan`).
-A start's wait begins, by the daemon's clock, when the first try of the start that waits ends, which its outbox row records as `awaits_pod_since` (`record.Store.RetryOutbox`), not at the row's `created_at`, so a restart keeps the date:
+That round asks each role to push, and then replaces the pod without a read of its workspace.
+A start's wait begins (`waitBegan`), by the daemon's clock, when the first try of the start that waits ends, which its outbox row records as `awaits_pod_since` (`record.Store.RetryOutbox`), not at the row's `created_at`, so a restart keeps the date:
 a later try of the same wait keeps that moment, a try that ends another way clears it, and a start written over a waiting row carries none of that row's wait, whichever role it starts (`record.Store.EnqueueStart`).
-While a decline holds the round back, the sweeps open no round over the pod until a claim of the issue starts or runs a turn after the read, an hour after a read that failed (`pods.DeclineUnreadRetry`), or the pod moves (`pods.IdleDecline.Stands`), and the sweep tells the project's controller once what each waiting role, a start's or a claim's, waits on and what ends the wait (a `pod-wait-held` notice, `tellWaitHeld`).
-For a decline of a pod no path can read, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
-The sweep alone decides and tells the round of a pod that a claim of the issue records, by its process or by the pod its launch waits on, and of a pod a round is open over, so a start's fence tells nothing of a wait on such a pod (`walkOwnsPod`).
-Where no claim records the pod and no round is open over it, no round can open, and the start's fence tells the project's controller of the wait once, by its row (a `pod-wait-held` notice), where the decline of the pod on record holds it by the rule for a pod no role runs in, over the facts it reads (`podlessWaitNotice`, `workflow.NoRoleDiskHold`); otherwise nothing is told, and the start waits until one of the ends in [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
-That rule keeps the pod after a read that found work that origin does not hold, until a claim of the issue, a stopped claim included, starts or runs a turn after that read, or the pod moves, whatever read failed after it;
-after a read that failed, it keeps the pod while that decline stands, an hour at most (`pods.DeclineUnreadRetry`).
-For the no-reader result and the retained-volume exception, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
-A read or a write of that telling that fails is logged and leaves the wait untold: the row stays a start that waits for its pod, its wait keeps its date, and its next try asks again.
-A project limit on update rounds (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`) that holds back the round a start or a claim waits on is told to the controller once for the issue too (`tellLimitHeldWait`).
+The sweep alone decides and tells the round of a pod that a claim of the issue records, by its process or by the pod its launch waits on, and of a pod a round is open over (`walkOwnsPod`).
+Where no claim records the pod and no round is open over it, no round can open and nobody is told: the start waits until one of the ends in [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
+A project limit on update rounds (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`) that holds back the round a start or a claim waits on is logged once for each wait, with the issue, the round, the limit and what waits on the round, and nobody is told (`logLimitHeldWait`).
 The launch's replacement ends those roles' processes wherever their turns stood, and that end is the daemon's act, not theirs (LEGION-729);
 a round's replacement runs this same path, but before the round's bound only once no role of the pod is in a turn at all and each role's report since its last turn names no running background work, and at the bound whatever still runs.
 The patch that suspends the pod also names it on the Sandbox, as the `legion.dev/displaced-pod` annotation:
@@ -111,10 +100,10 @@ A role recorded in that pod and checked after the replacement finds no pod of it
 The record is keyed by the pod's uid, so it says nothing of a role recorded in a later pod, and it lives on the Sandbox, so a restarted daemon reads it too; a Sandbox a migrating launch deletes and creates again does not carry it over.
 
 A route change the plugin calls adds a contract entry (`CONTRIBUTING.md`), so the release that carries it speaks a new contract number, and since LEGION-164 a new contract number is brought in place at the daemon's first boot on it, with no issue pod replaced and no runbook step:
-the boot pass ([Contract discipline](contract-discipline.md#contract-discipline)) brings every registered claim whose recorded contract differs from the daemon's onto the current plugin, and the relaunched role loads the release's published plugins installed in its pod:
+the stale-plugin lane ([Contract discipline](contract-discipline.md#contract-discipline)) brings a registered claim whose recorded contract differs from the daemon's onto the current plugin when the claim owes a task its process has not taken, and the relaunched role loads the release's published plugins installed in its pod:
 every such claim is asked nothing and is relaunched through the moved-address relaunch path, logging `supervise: the process speaks another plugin contract; relaunching it onto the current plugin` once per claim, and the relaunch keeps an issue pod and its disk.
-A worker loses no turn, because the relaunch of a worker in a turn waits until that turn ends ([Contract discipline](contract-discipline.md#contract-discipline)).
-Only the controller's relaunch can cut a turn, since the daemon does not wait for the controller's turn.
+A claim that owes no task keeps its process on the earlier plugin until a task arrives for it.
+No role loses a turn, because the relaunch of a claim in a turn, the controller's included, waits until that turn ends ([Contract discipline](contract-discipline.md#contract-discipline)).
 What the text above keeps is the release that changes what the pod's own `legion` binary speaks (the launcher, the shim, `workspace-init`):
 an install refreshes no binary, so only a new image carries that change, and a running issue pod takes no new image until it is next made, so such a release raises the floor where an older pod's binary can no longer run a role under it ([Contract discipline](contract-discipline.md#contract-discipline))
 — and the daemon keeps each issue pod below the floor, so each of those issues goes to `backlog` before the project takes the release and to `todo` after it, once its old pod is gone (above).

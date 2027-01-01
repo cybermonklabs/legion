@@ -1,0 +1,14 @@
+# nats-session-path-member-full-for-everybody: each person is a full member, whatever Dispatch answers about them.
+# package: ./internal/cipher/oauth/
+# must fail: TestTheRightsSayWhoIsLimited/none-elsewhere
+# must fail: TestTheRightsSayWhoIsLimited/restricted-machine-login
+--- a/packages/envoy/internal/cipher/oauth/member_word.go
++++ b/packages/envoy/internal/cipher/oauth/member_word.go
+@@ -35,6 +35,7 @@
+ 	cancel()
+ 	switch {
+ 	case err == nil:
++		member = rights.MemberFull
+ 		return string(member), nil
+ 	case errors.Is(err, dispatchread.ErrBrokerRefused):
+ 		return "", refusedByDispatch(err)

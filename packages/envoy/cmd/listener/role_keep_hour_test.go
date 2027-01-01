@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -109,7 +108,9 @@ func (l *hourListener) driveClock(t *testing.T) *clocktest.Fake {
 func (r *hourRig) driveClocks() {
 	r.t.Helper()
 	for _, l := range r.listeners {
-		l.driveClock(r.t)
+		l.clock = clocktest.New(time.Now())
+		l.cfg.clock = clocktest.TimeoutsAtGiveUp(r.t, l.clock)
+		l.rewire(r.t)
 	}
 }
 
@@ -172,8 +173,8 @@ func (r *hourRig) sweepTogether() {
 		passes[i] = r.startPass(i)
 	}
 	for i, l := range r.listeners {
-		for endedOrPaused(r.t, l.clock, bus.KeptRoleClaimWindow, passes[i]).paused {
-			l.clock.Advance(bus.KeptRoleClaimWindow)
+		for wakes, end := endedOrAsleep(r.t, l.clock, passes[i]); end.paused; wakes, end = endedOrAsleep(r.t, l.clock, passes[i]) {
+			l.clock.Advance(wakes.Sub(l.clock.Now()))
 		}
 	}
 }
@@ -414,7 +415,8 @@ func (r *hourRig) envoyLetters() []contracts.Envelope {
 }
 
 func isDeadLetter(item contracts.Envelope) bool {
-	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, "envoy.dead-letter.")
+	return item.Source == "envoy" && (strings.HasPrefix(item.DedupeKey, "envoy.dead-letter.") ||
+		strings.HasPrefix(item.DedupeKey, "publish.") && item.SourceEventID != item.EventID)
 }
 
 func (r *hourRig) cursor(role string) bus.KeptRoleCursor {
@@ -1506,6 +1508,10 @@ func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 		{"the copy before it given up with its forward unconfirmed", bus.KeptRoleCursor{Kept: 5, ForwardUnconfirmed: 6}, keptCopyClaim{kind: keptCopyUnclaimed}},
 		{"a dead letter's claim for the copy's delivery mode", mode, keptCopyClaim{kind: keptCopyModeClaimed}},
 		{"a dead letter's claim for the copy's hour", expiry, keptCopyClaim{kind: keptCopyExpiryClaimed}},
+		{"a dead letter's claim for metadata that cannot fit",
+			bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "too_large_metadata"}, keptCopyClaim{kind: keptCopyTooLargeClaimed, metadata: true}},
+		{"a metadata claim whose forward was unconfirmed",
+			bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "too_large_metadata_unconfirmed"}, keptCopyClaim{kind: keptCopyTooLargeClaimed, metadata: true, unconfirmed: true}},
 		{"a dead letter's claim for the hour of a copy whose forward was claimed",
 			bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "expired_unconfirmed"}, keptCopyClaim{kind: keptCopyExpiryClaimed, unconfirmed: true}},
 		{"a dead letter's claim for the delivery mode of a copy whose forward was claimed",
@@ -1621,25 +1627,17 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 		phrase       = "zephyr-quokka-7731 is what the author deleted"
 		messageID    = "0b5e7c1e-2f4a-4c0e-9d3b-6a1f8e2c4d71"
 		commentID    = "7d2c9a40-5b1e-4f3a-8c6d-1e9b0a7f3c52"
-		askID        = "3c8e1f5a-6b2d-4e9c-a7f0-5d1b8c3e2a96"
-		artifactID   = "4f1a6b2c-8d3e-4a5f-9b0c-2e7d1a3f6c84"
 		postUnquoted = "Envoy names a comment or a message from Dispatch by its ID and its reference and quotes none of it, because its author can edit or delete it."
 		unquoted     = "Envoy does not quote a message from Dispatch, and names this one by its event ID alone."
 	)
 	stored := bus.StoredMessage{Sequence: 11, Time: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
 	dropped := stored.Time.Add(time.Hour + time.Minute)
 	drop := rolenotice.Drop{Reason: rolenotice.Expired}
-	alice := model.Actor{Kind: "user", ID: "alice"}
 	body := phrase + "\n\nThe rest of the post."
-	frame := func(t *testing.T, event model.Event, summary string) contracts.Envelope {
-		t.Helper()
-		payload, err := json.Marshal(event)
-		if err != nil {
-			t.Fatalf("encode event %d: %v", event.ID, err)
-		}
+	frame := func(eventID int, payload, summary string) contracts.Envelope {
 		return contracts.Envelope{
-			EventID: fmt.Sprintf("dispatch-%d", event.ID), Source: "dispatch", SourceSession: sender, SourceEventID: fmt.Sprint(event.ID),
-			Topic: contracts.RoleTopicPrefix + role, DedupeKey: bus.PublishDedupePrefix + id.New(), PayloadSummary: summary, Payload: string(payload),
+			EventID: fmt.Sprintf("dispatch-%d", eventID), Source: "dispatch", SourceSession: sender, SourceEventID: fmt.Sprint(eventID),
+			Topic: contracts.RoleTopicPrefix + role, DedupeKey: bus.PublishDedupePrefix + id.New(), PayloadSummary: summary, Payload: payload,
 		}
 	}
 	named := func(t *testing.T, item contracts.Envelope) (string, contracts.Envelope) {
@@ -1678,10 +1676,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 
 	t.Run("a a Dispatch message's dead letter names the message by its reference and its id and gives none of its body", func(t *testing.T) {
 		t.Parallel()
-		item := frame(t, model.Event{
-			ID: 41, IssueKey: new("CORE-12"), Type: "message.created", Actor: alice, Notify: true, CreatedAt: stored.Time,
-			Payload: model.MessageEventPayload{Message: model.Message{ID: messageID, IssueKey: new("CORE-12"), Author: alice, Body: body, CreatedAt: stored.Time}},
-		}, "CORE-12 message created: "+phrase+" The rest of the post.")
+		item := frame(41, dispatchEventJSON(t, "dead letter: a Dispatch message"), "CORE-12 message created: "+phrase+" The rest of the post.")
 		line, letter := named(t, item)
 		if want := "The message is Dispatch message " + messageID + ": dispatch://CORE-12/message/" + messageID + ". " + postUnquoted +
 			" Read the reference to see the message as it is now."; line != want {
@@ -1692,10 +1687,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 
 	t.Run("b a Dispatch comment's dead letter names the comment by its reference and its id and gives none of its body", func(t *testing.T) {
 		t.Parallel()
-		item := frame(t, model.Event{
-			ID: 42, IssueKey: new("CORE-12"), Type: "comment.created", Actor: alice, Notify: true, CreatedAt: stored.Time,
-			Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, IssueKey: new("CORE-12"), Author: alice, Body: body, CreatedAt: stored.Time}},
-		}, "CORE-12 comment created: "+phrase+" The rest of the post.")
+		item := frame(42, dispatchEventJSON(t, "dead letter: a Dispatch comment"), "CORE-12 comment created: "+phrase+" The rest of the post.")
 		line, letter := named(t, item)
 		if want := "The message is Dispatch comment " + commentID + ": dispatch://CORE-12/comment/" + commentID + ". " + postUnquoted +
 			" Read the reference to see the comment as it is now."; line != want {
@@ -1706,13 +1698,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 
 	t.Run("c a Dispatch comment on a project document is named by the document's reference to it", func(t *testing.T) {
 		t.Parallel()
-		item := frame(t, model.Event{
-			ID: 43, ArtifactID: new(artifactID), Project: "CORE", Type: "comment.created", Actor: alice, Notify: true, CreatedAt: stored.Time,
-			Payload: model.CommentEventPayload{
-				Comment:      model.Comment{ID: commentID, ArtifactID: new(artifactID), Author: alice, Body: body, CreatedAt: stored.Time},
-				ArtifactName: "notes.md", ProjectKey: "CORE", ArtifactSlug: "notes-md",
-			},
-		}, "CORE/notes-md comment created: "+phrase+" The rest of the post.")
+		item := frame(43, dispatchEventJSON(t, "dead letter: a Dispatch comment on a project document"), "CORE/notes-md comment created: "+phrase+" The rest of the post.")
 		line, letter := named(t, item)
 		if want := "The message is Dispatch comment " + commentID + ": dispatch://CORE/artifact/notes-md/comment/" + commentID + ". " + postUnquoted +
 			" Read the reference to see the comment as it is now."; line != want {
@@ -1723,29 +1709,18 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 
 	t.Run("d a Dispatch frame that names no post is named by its event id alone, with no reason of an author's, and gives none of its body", func(t *testing.T) {
 		t.Parallel()
-		noEvent := frame(t, model.Event{ID: 44}, phrase)
-		noEvent.Payload = body
+		noEvent := frame(44, body, phrase)
 		for _, tc := range []struct {
 			name string
 			item contracts.Envelope
 		}{
 			{"a frame whose payload is no event", noEvent},
-			{"a comment on a project document whose event, an older server's, names no slug", frame(t, model.Event{
-				ID: 45, ArtifactID: new(artifactID), Project: "CORE", Type: "comment.created", Actor: alice, Notify: true, CreatedAt: stored.Time,
-				Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, ArtifactID: new(artifactID), Author: alice, Body: body, CreatedAt: stored.Time}},
-			}, "CORE/notes-md comment created: "+phrase)},
-			{"a comment's delivery receipt, whose payload names no post's id", frame(t, model.Event{
-				ID: 46, IssueKey: new("CORE-12"), Type: "comment.delivery", Actor: alice, CreatedAt: stored.Time,
-				Payload: model.CommentDeliveryEventPayload{CommentID: commentID, Target: "session:ses_letter_target", Attempt: 1, State: "sent"},
-			}, "CORE-12 comment delivery")},
-			{"an ask's frame", frame(t, model.Event{
-				ID: 48, IssueKey: new("CORE-12"), Type: "ask.opened", Actor: alice, Notify: true, CreatedAt: stored.Time,
-				Payload: model.AskEventPayload{Ask: model.Ask{ID: askID, IssueKey: new("CORE-12"), Author: alice, Kind: "question", Question: phrase + "?"}},
-			}, "CORE-12 ask opened: "+phrase+"?")},
-			{"an issue's frame", frame(t, model.Event{
-				ID: 49, IssueKey: new("CORE-12"), Type: "issue.created", Actor: alice, Notify: true, CreatedAt: stored.Time,
-				Payload: model.IssueEventPayload{Issue: model.Issue{Key: "CORE-12", Project: "CORE", Number: 12, Title: phrase, Status: "todo"}},
-			}, "CORE-12 issue created: "+phrase)},
+			{"a comment on a project document whose event, an older server's, names no slug", frame(45,
+				dispatchEventJSON(t, "dead letter: a comment on a project document whose event, an older server's, names no slug"), "CORE/notes-md comment created: "+phrase)},
+			{"a comment's delivery receipt, whose payload names no post's id", frame(46,
+				dispatchEventJSON(t, "dead letter: a comment's delivery receipt"), "CORE-12 comment delivery")},
+			{"an ask's frame", frame(48, dispatchEventJSON(t, "dead letter: an ask's event"), "CORE-12 ask opened: "+phrase+"?")},
+			{"an issue's frame", frame(49, dispatchEventJSON(t, "dead letter: an issue's event"), "CORE-12 issue created: "+phrase)},
 		} {
 			line, letter := named(t, tc.item)
 			if line != unquoted || strings.Contains(letter.Payload, "dispatch://") {
@@ -1760,14 +1735,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 
 	t.Run("e a raw role publish keeps its first line, whatever its payload holds", func(t *testing.T) {
 		t.Parallel()
-		event, err := json.Marshal(model.Event{
-			ID: 47, IssueKey: new("CORE-12"), Type: "message.created", Actor: alice, CreatedAt: stored.Time,
-			Payload: model.MessageEventPayload{Message: model.Message{ID: messageID, IssueKey: new("CORE-12"), Author: alice, Body: body}},
-		})
-		if err != nil {
-			t.Fatalf("encode the event: %v", err)
-		}
-		eventPayload := string(event)
+		eventPayload := dispatchEventJSON(t, "dead letter: a message event a raw role publish carries")
 		for _, tc := range []struct {
 			name    string
 			payload *string
@@ -2239,9 +2207,7 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 			sender = "ses_hour_wake_sender"
 		)
 		first := rig.listeners[0]
-		reporting, stopReporting := context.WithCancel(context.Background())
-		t.Cleanup(stopReporting)
-		first.route.wakes = newWakeReporter(reporting, first.harness.client)
+		first.route.wakes = newTestWakeReporter(t, first.harness.client)
 
 		stored := map[string]laneCopy{}
 		for _, role := range []string{routed, taken} {

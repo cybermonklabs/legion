@@ -21,7 +21,7 @@ import { capturedSeedDocuments } from "./seed-documents";
 
 const ReadPath = z
   .string()
-  .regex(/^\/api\/v1\/[!-~]+$/)
+  .regex(/^\/api\/v[12]\/[!-~]+$/)
   .refine((value) => {
     const url = new URL(value, "http://localhost");
     return `${url.pathname}${url.search}` === value && url.hash === "";

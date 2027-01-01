@@ -15,10 +15,11 @@ import (
 // merge into the whole configuration (config.merge's jetstream), whose keys nats-server reads
 // without regard to case; a patch of either (config.patch, config.jetstream.patch), a merge that is
 // no map, and a template key ($tpl…) anywhere in the values (chartTemplateKey) could set one too,
-// and no value the hubs give uses them, so each is refused as one the rule cannot read. Values with
-// no config and no template key pass.
-func ChartJetStreamDomainRefusal(values map[string]any) error {
-	if err := chartTemplateKey(values, ""); err != nil {
+// so each is refused as one the rule cannot read. A $tplYaml whose text is one of trusted passes: the
+// caller vouches that this text sets no value of the chart. Values with no config and no template key
+// pass.
+func ChartJetStreamDomainRefusal(values map[string]any, trusted ...string) error {
+	if err := chartTemplateKey(values, "", trusted); err != nil {
 		return err
 	}
 	config, err := chartBlock(values, "config", "config")
@@ -88,7 +89,7 @@ func serverKeys(block map[string]any, key string) []string {
 	return keys
 }
 
-func chartTemplateKey(value any, path string) error {
+func chartTemplateKey(value any, path string, trusted []string) error {
 	switch value := value.(type) {
 	case map[string]any:
 		for _, key := range slices.Sorted(maps.Keys(value)) {
@@ -96,16 +97,19 @@ func chartTemplateKey(value any, path string) error {
 			if path != "" {
 				at = path + "." + key
 			}
+			if text, ok := value[key].(string); ok && key == "$tplYaml" && slices.Contains(trusted, text) {
+				continue
+			}
 			if strings.HasPrefix(key, "$tpl") {
 				return chartDomainErrorf(at, "%s is a template, whose result the JetStream domain rule cannot read; give plain values", at)
 			}
-			if err := chartTemplateKey(value[key], at); err != nil {
+			if err := chartTemplateKey(value[key], at, trusted); err != nil {
 				return err
 			}
 		}
 	case []any:
 		for i, entry := range value {
-			if err := chartTemplateKey(entry, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+			if err := chartTemplateKey(entry, fmt.Sprintf("%s[%d]", path, i), trusted); err != nil {
 				return err
 			}
 		}

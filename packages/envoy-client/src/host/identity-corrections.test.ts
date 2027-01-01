@@ -37,7 +37,7 @@ describe("corrected send identity", () => {
     expect(decideDelivery(after, PERSON, undefined, T0 + 100 * HOUR).kind).toBe("handled");
   });
 
-  test("treats missing edit time as oldest and applies the 72 hour key window to newer text", () => {
+  test("treats missing edit time as oldest, and shows newer text at once, also under the same key", () => {
     const oldest = { ...PERSON, person: { ...PERSON.person, edited_at: undefined } };
     const newer = {
       ...PERSON,
@@ -48,10 +48,18 @@ describe("corrected send identity", () => {
       },
     };
     const before = found(projectRecords(BINDING, [completion(oldest, shown)]));
-    expect(decideDelivery(before, newer, undefined, T0 + 71 * HOUR).kind).toBe("handled");
-    expect(decideDelivery(before, newer, undefined, T0 + 73 * HOUR).kind).toBe("unseen");
+    expect(decideDelivery(before, newer, undefined, T0 + 1).kind).toBe("unseen");
     const after = found(projectRecords(BINDING, [completion(newer, shown)]));
     expect(decideDelivery(after, oldest, undefined, T0 + 100 * HOUR).kind).toBe("handled");
+    for (const edited_at of [undefined, "2026-12-27T11:59:00Z"]) {
+      const older = {
+        ...PERSON,
+        eventId: "older-retry",
+        person: { ...PERSON.person, attempt: 2, edited_at },
+      };
+      expect(decideDelivery(after, older, undefined, T0 + 71 * HOUR).kind).toBe("handled");
+      expect(decideDelivery(after, older, undefined, T0 + 73 * HOUR).kind).toBe("unseen");
+    }
   });
 
   test("keeps shown event identity forever from person send to ordinary copy and back", () => {
@@ -291,3 +299,46 @@ describe("what a hidden copy leaves on record", () => {
     expect(records()).toHaveLength(1);
   });
 });
+
+test.each([
+  [
+    "an earlier release",
+    {
+      kind: "legacy-unknown",
+      shown: "unknown",
+      evidence: { kind: "conversation", effect: EFFECT },
+    },
+    ["told"],
+  ],
+  ["this build", shown, []],
+] as const)(
+  "the sender of a Retry that stays hidden is told where %s showed the message",
+  async (_, outcome, expected) => {
+    const store = deterministicStore(false);
+    const records = store.open();
+    await records.append(BINDING, [
+      {
+        ...completion(PERSON, shown),
+        payload: { identity: PERSON, confirmation: "confirmed", outcome },
+      },
+    ]);
+    const told: string[] = [];
+    const coordinator = createDeliveryCoordinator({ records, now: () => T0 + HOUR });
+    const retry = coordinator.deliver({
+      binding: BINDING,
+      identity: {
+        ...PERSON,
+        eventId: "retry",
+        person: { ...PERSON.person, attempt: 2 },
+      },
+      effect: () => {
+        throw new Error("the Retry must stay hidden");
+      },
+      tellHidden: async () => {
+        told.push("told");
+      },
+    });
+    await retry.effect;
+    expect(told).toEqual([...expected]);
+  }
+);

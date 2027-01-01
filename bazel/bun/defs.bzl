@@ -3,14 +3,20 @@
 bun_test: one `bun test` run of a workspace package (or of one test directory outside a
   workspace). The package's main run is named bun_test; a second run a job reports on its own is
   bun_test_<lane>. Its srcs are the test files it runs. The macro puts them in the test or
-  service runner's data, where bazel/test-inventory.sh finds them.
+  service runner's data. bazel/test-inventory.sh counts as run the files of that data that the
+  command picks, read as the Bun timeout ratchet reads it (bazel/casecap/bun_timeouts.py): those
+  its path filters name, or Bun's test file names under its directory where it names none, less
+  its ignore patterns. A file in bun_args but not in srcs or data is not in the target's sandbox,
+  so the inventory does not count it as run by that target.
   The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results; a
   check (an executable given as `check`) runs over that report once the run has passed.
   A run whose tests start containers is tagged requires-docker and names the images they start
   (bazel/sh/defs.bzl): it runs the runner under with-tools.sh (bazel/tools/defs.bzl), which
   loads them into the test's Docker first.
 bun_script_test: one other step of a package that a job runs (typecheck, build, lint, pack, ...),
-  as `bun run <script>` or as its own command, named after the step.
+  as `bun run <script>` or as its own command, named after the step. It is no test run: where its
+  command runs Bun and is no `bun test`, bazel/test-inventory.sh counts as run only the declared
+  files the command names; where it runs a shell script, the test files of its data count.
 bun_build: a package script that writes a directory (a web app's bundle), as a build action whose
   output is that directory, so the targets that read it hold its bytes and the remote cache holds
   the build.

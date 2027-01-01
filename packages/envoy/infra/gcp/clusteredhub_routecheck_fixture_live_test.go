@@ -82,6 +82,13 @@ func (st *stamper) read() {
 	}
 }
 
+func (st *stamper) first() time.Time {
+	st.read()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.stamps[0]
+}
+
 func (st *stamper) log() []byte {
 	st.read()
 	st.mu.Lock()
@@ -168,7 +175,6 @@ func (h *stagedHub) launch(t *testing.T, s *stagedServer) {
 	t.Helper()
 	cmd := exec.Command(h.natsServer, s.args...)
 	cmd.Env = append(withoutRouteVars(os.Environ()), append(s.vars, "TZ=UTC")...)
-	s.startedAt = time.Now().UTC().Truncate(time.Second)
 	s.proc = startLogged(t, s.name, cmd)
 	s.stamps = stampOutput(s.proc)
 }
@@ -178,6 +184,7 @@ func (h *stagedHub) awaitStarted(t *testing.T, s *stagedServer) error {
 	if err := awaitReady(t, s.name, s.proc, listeningForRoutes(s.route)); err != nil {
 		return fmt.Errorf("%s did not start: %w\n%s", s.name, err, s.proc.Output.String())
 	}
+	s.startedAt = s.stamps.first().Truncate(time.Second)
 	out := s.proc.Output.String()
 	s.client = natsListenPort(t, out, "Listening for client connections on "+s.host+":")
 	s.monitor = natsListenPort(t, out, "Starting http monitor on "+s.host+":")
@@ -324,6 +331,8 @@ func (h *stagedHub) server(name string) *stagedServer {
 func (h *stagedHub) Cluster(context.Context) (routes.Cluster, error) {
 	return routes.Cluster{Context: "local", Server: "https://127.0.0.1"}, nil
 }
+
+func (h *stagedHub) Volumes(context.Context) ([]string, error) { return []string{"config"}, nil }
 
 func (h *stagedHub) Pods(context.Context) ([]routes.Pod, error) {
 	var pods []routes.Pod

@@ -162,6 +162,7 @@ type Conn struct {
 
 	endOnce sync.Once
 	ended   chan struct{}
+	drained chan struct{}
 }
 
 // Connect sends initialize on rw and returns once the agent has answered it. It fails where the
@@ -181,6 +182,8 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 		log:   log,
 		queue: make(chan notification, backlogSize),
 		ended: make(chan struct{}),
+
+		drained: make(chan struct{}),
 	}
 	c.cond = sync.NewCond(&c.mu)
 
@@ -228,6 +231,9 @@ func (c *Conn) Agent() acp.InitializeResponse { return c.agent }
 // Done closes when the connection ends.
 func (c *Conn) Done() <-chan struct{} { return c.ended }
 
+// Drained closes when the agent's output has ended and the handler has had each notification of it.
+func (c *Conn) Drained() <-chan struct{} { return c.drained }
+
 // Err is why the connection ended, and nil while it stands.
 func (c *Conn) Err() error {
 	c.mu.Lock()
@@ -251,6 +257,20 @@ func (c *Conn) Authenticate(ctx context.Context, r acp.AuthenticateRequest) (acp
 // Call sends an extension method on this same connection and returns the agent's answer.
 func (c *Conn) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	return request(ctx, c, func(ctx context.Context) (json.RawMessage, error) { return c.csc.CallExtension(ctx, method, params) })
+}
+
+// Attach joins a session that another client opened, on this same connection. What the session says
+// after that reaches the handler.
+func (c *Conn) Attach(ctx context.Context, p legionacp.AttachParams) (legionacp.AttachResult, error) {
+	var joined legionacp.AttachResult
+	answer, err := c.Call(ctx, attachCall, p)
+	if err != nil {
+		return joined, err
+	}
+	if err := json.Unmarshal(answer, &joined); err != nil {
+		return joined, fmt.Errorf("acpclient: the answer to %s does not decode: %w", legionacp.MethodAttach, err)
+	}
+	return joined, nil
 }
 
 // Notify sends an extension notification on this same connection.
@@ -457,6 +477,7 @@ func listsKind(kind string) bool {
 // deliver gives the handler each notification, in the order in which the agent sent them, until
 // split has closed the queue and the handler has had what it held.
 func (c *Conn) deliver() {
+	defer close(c.drained)
 	for n := range c.queue {
 		if n.update != nil {
 			c.h.Update(*n.update)
@@ -542,15 +563,22 @@ func (c *Conn) end(cause error) {
 // errClosedByCaller is Err's answer after Close.
 var errClosedByCaller = errors.New("acpclient: the caller closed the connection")
 
-// agentInput is what the SDK writes to. A failed write ends the connection with its own cause.
+// attachCall stands for session/attach until the bytes leave. ACP has that method in a draft only, and
+// the SDK sends no method that it does not list and that does not begin with "_".
+const attachCall = "_" + legionacp.MethodAttach
+
+// agentInput is what the SDK writes to, one whole message in each call. A failed write ends the
+// connection with its own cause.
 type agentInput struct{ c *Conn }
 
 func (w agentInput) Write(p []byte) (int, error) {
-	n, err := w.c.rw.Write(p)
+	sent := bytes.Replace(p, []byte(`"method":"`+attachCall+`"`), []byte(`"method":"`+legionacp.MethodAttach+`"`), 1)
+	n, err := w.c.rw.Write(sent)
 	if err != nil {
 		w.c.fail(fmt.Errorf("acpclient: writing to the agent: %w", err))
+		return n, err
 	}
-	return n, err
+	return len(p), nil
 }
 
 // readCause is why the agent's output ended, and nil for an ordinary end of input, which Close and

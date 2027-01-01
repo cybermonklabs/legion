@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -16,16 +17,31 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const PrivateProjectsSyncedKey = "synced"
 
-// PrivateProjectsListedFor is how long a Sync trusts the list of an earlier one whose stream reads
-// as unmoved. Where NATS loses a message that the list read, the stream can read as it did before
-// the list, so only another list shows the loss. It has to stay below privateprojects.Interval, so
-// that each timed pass lists in full.
+// PrivateProjectsMarker says whether listed holds an entry of the completion marker, a deletion that the
+// NATS server wrote among them, and whether it counts: the server did not write it, and its value is a time
+// in RFC3339Nano.
+func PrivateProjectsMarker(listed Held) (found, counts bool) {
+	for _, entry := range listed.Entries {
+		if entry.Key() == PrivateProjectsSyncedKey {
+			return true, markerCounts(entry)
+		}
+	}
+	return false, false
+}
+
+func markerCounts(entry nats.KeyValueEntry) bool {
+	_, err := time.Parse(time.RFC3339Nano, string(entry.Value()))
+	return !isServerWritten(entry) && err == nil
+}
+
+// PrivateProjectsListedFor is how long a Sync or listener trusts a complete list while its stream
+// reads as unmoved. NATS can lose readable bytes without changing that state, so another full list
+// must renew freshness. It stays below privateprojects.Interval so each timed writer pass lists in full.
 const PrivateProjectsListedFor = 3 * time.Second
 
 const privateProjectsWriteWait = 2 * time.Second
@@ -36,6 +52,11 @@ const (
 	switchCancelled = "cancelled"
 )
 
+const (
+	foundDeletion = "a deletion"
+	foundOther    = "another value"
+)
+
 var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 type PrivateProjects struct {
@@ -44,6 +65,7 @@ type PrivateProjects struct {
 	mu     sync.Mutex
 	kv     KeyValue
 	listed *privateProjectsListed
+	copies CopyNote
 }
 
 type privateProjectsListed struct {
@@ -63,18 +85,30 @@ type ProjectPrivacy struct {
 }
 
 // UnexplainedProject is a project whose key and whose rows in the database no person's switch
-// explains together. Revision and State are what its key names: 0 where the bucket holds no key. A
-// key that somebody wrote by hand has no state, and stands for a switch to private at the
-// microsecond at which NATS stored it, so it too is repaired once.
+// explains together. Revision and State are what its key names: 0 where the bucket holds no key, or
+// an entry that Dispatch did not write (ForeignEntry). A key that somebody wrote by hand has no
+// state, and stands for a switch to private at the microsecond at which NATS stored it, so it too is
+// repaired once.
 type UnexplainedProject struct {
 	Project  string
 	Revision int64
 	State    string
 }
 
+// ForeignEntry is an entry that Dispatch did not write, under a project's key or as the completion
+// marker, and that a Sync replaced. Found is "a deletion", the value where it names a switch's
+// revision and state, or "another value", which is not shown because it can be any message's text.
+type ForeignEntry struct {
+	Key   string
+	Found string
+}
+
 type PrivateProjectsSync struct {
 	Compared     bool
+	Overtaken    bool
+	Marked       bool
 	Put, Deleted []string
+	Foreign      []ForeignEntry
 	Unexplained  []UnexplainedProject
 }
 
@@ -106,6 +140,12 @@ func (p *PrivateProjects) Close() { p.client.Close() }
 // explains, also where a write failed. It never deletes the key of one of those. The completion
 // marker waits for each private project to have its key and not for an explanation: a listener that
 // has read no marker since it started takes every project for public.
+//
+// Three forms of an entry do not count as written by Dispatch or by a person: one with the headers of a
+// message that the NATS server wrote, or with a header block in any other form than JetStream's own, one with
+// an empty value, and one whose value is a JSON object. Of the three, only the first applies to a deletion.
+// Sync tells read of no such entry, and puts in its place what read says of the project: its key, or a
+// deletion where read says nothing of it.
 func (p *PrivateProjects) Sync(ctx context.Context, read ReadPrivacy) (PrivateProjectsSync, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -145,13 +185,12 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 			pass.readFailed = true
 			return pass, err
 		}
-		state, err := p.kv.ReadStreamState(ctx)
-		eventline.APIError("PrivateProjects.sync", "STREAM.INFO", err)
+		state, err := p.kv.ReadLeadersState(ctx)
 		if err != nil {
 			return pass, err
 		}
 		if maps.Equal(projects, last.projects) && state.Unchanged(last.state) {
-			pass.Compared = true
+			pass.Compared, pass.Marked = true, true
 			return pass, nil
 		}
 	}
@@ -159,34 +198,38 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 	if err != nil {
 		return pass, err
 	}
-	pass.Compared = true
+	pass.Compared, pass.Marked = true, standing.marked
 	ctx, cancel := clock.WithShownTimeout(p.client.ownClock(), ctx, privateProjectsWriteWait)
 	defer cancel()
 	compared := standing.compared()
 	complete := true
 	for _, project := range compared {
-		if key, says := standing.keys[project], standing.projects[project]; key.act(says) == leaveKey {
+		if key := standing.keys[project]; standing.act(project) == leaveKey {
 			pass.Unexplained = append(pass.Unexplained, UnexplainedProject{
 				Project: project, Revision: key.revision, State: key.state,
 			})
-			complete = complete && key.at != 0
+			complete = complete && key.at != 0 && key.foreign != foundDeletion
 		}
 	}
 	var failed []error
 	for _, project := range compared {
-		key, says := standing.keys[project], standing.projects[project]
+		key, act := standing.keys[project], standing.act(project)
 		var err error
-		switch key.act(says) {
+		switch act {
 		case writeKey:
-			if err = p.write(ctx, project, key.at, standing.state.LastSeq, says); err == nil {
+			if err = p.write(ctx, project, key.at, standing.deleted[project], standing.projects[project]); err == nil {
 				pass.Put = append(pass.Put, project)
 			}
 		case deleteKey:
-			if err = p.kv.DeleteWithin(ctx, project, jetstream.LastRevision(key.at)); err == nil {
+			if err = p.kv.DeleteWithin(ctx, project, jetstream.LastRevision(key.at)); err == nil && key.foreign == "" {
 				pass.Deleted = append(pass.Deleted, project)
 			}
 		}
+		if err == nil && key.foreign != "" && act != leaveKey {
+			pass.Foreign = append(pass.Foreign, ForeignEntry{Key: project, Found: key.foreign})
+		}
 		if IsCASConflict(err) {
+			pass.Overtaken = true
 			complete = false
 			continue
 		}
@@ -203,9 +246,13 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 	if !complete {
 		return pass, nil
 	}
-	if !standing.marked || len(pass.Put) > 0 || len(pass.Deleted) > 0 {
+	if !standing.marked || len(pass.Put) > 0 || len(pass.Deleted) > 0 || len(pass.Foreign) > 0 {
 		if _, err := p.kv.PutWithin(ctx, PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
 			return pass, fmt.Errorf("put %s in KV bucket %s: %w", PrivateProjectsSyncedKey, PrivateProjectsBucket, err)
+		}
+		pass.Marked = true
+		if standing.foreignMarker != "" {
+			pass.Foreign = append(pass.Foreign, ForeignEntry{Key: PrivateProjectsSyncedKey, Found: standing.foreignMarker})
 		}
 		return pass, nil
 	}
@@ -215,20 +262,13 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 	return pass, nil
 }
 
-func (p *PrivateProjects) write(ctx context.Context, project string, at, listed uint64, says ProjectPrivacy) error {
+func (p *PrivateProjects) write(ctx context.Context, project string, at, deletedAt uint64, says ProjectPrivacy) error {
 	value := []byte(strconv.FormatInt(says.Newest, 10) + " " + says.NewestState)
 	_, err := p.kv.UpdateWithin(ctx, project, value, at)
-	if at != 0 || !IsCASConflict(err) {
+	if at != 0 || deletedAt == 0 || !IsCASConflict(err) {
 		return err
 	}
-	marker, readErr := p.kv.newestMarkerWithin(ctx, project)
-	if readErr != nil {
-		return fmt.Errorf("read its delete marker: %w", readErr)
-	}
-	if marker == 0 || marker > listed {
-		return err
-	}
-	_, err = p.kv.UpdateWithin(ctx, project, value, marker)
+	_, err = p.kv.UpdateWithin(ctx, project, value, deletedAt)
 	return err
 }
 
@@ -236,15 +276,35 @@ type projectKey struct {
 	at       uint64
 	revision int64
 	state    string
+	foreign  string
 }
 
 func readProjectKey(entry nats.KeyValueEntry) projectKey {
 	number, state, _ := strings.Cut(string(entry.Value()), " ")
 	revision, err := strconv.ParseInt(number, 10, 64)
-	if err != nil || revision <= 0 || state != switchPreparing && state != switchCommitted {
+	named := err == nil && revision > 0 && (state == switchPreparing || state == switchCommitted)
+	switch foreign := foreignValue(entry); {
+	case foreign && named && entry.Operation() == nats.KeyValuePut:
+		return projectKey{at: entry.Revision(), foreign: string(entry.Value())}
+	case foreign:
+		return projectKey{at: entry.Revision(), foreign: foundIn(entry)}
+	case !named:
 		revision, state = entry.Created().UnixMicro(), ""
 	}
 	return projectKey{at: entry.Revision(), revision: revision, state: state}
+}
+
+func foundIn(entry nats.KeyValueEntry) string {
+	if entry.Operation() != nats.KeyValuePut {
+		return foundDeletion
+	}
+	return foundOther
+}
+
+func foreignValue(entry nats.KeyValueEntry) bool {
+	var object map[string]json.RawMessage
+	return isServerWritten(entry) || len(entry.Value()) == 0 ||
+		json.Unmarshal(entry.Value(), &object) == nil && object != nil
 }
 
 type keyAct int
@@ -269,18 +329,31 @@ func (k projectKey) act(says ProjectPrivacy) keyAct {
 }
 
 type privateProjectsStanding struct {
-	keys     map[string]projectKey
-	projects map[string]ProjectPrivacy
-	marked   bool
-	state    StreamState
+	keys          map[string]projectKey
+	deleted       map[string]uint64
+	projects      map[string]ProjectPrivacy
+	marked        bool
+	foreignMarker string
+	state         StreamState
 }
 
 func (s privateProjectsStanding) named() map[string]int64 {
 	named := make(map[string]int64, len(s.keys))
 	for project, key := range s.keys {
-		named[project] = key.revision
+		if key.foreign == "" {
+			named[project] = key.revision
+		}
 	}
 	return named
+}
+
+func (s privateProjectsStanding) act(project string) keyAct {
+	key := s.keys[project]
+	says, known := s.projects[project]
+	if key.foreign != "" && !known {
+		return deleteKey
+	}
+	return key.act(says)
 }
 
 func (s privateProjectsStanding) compared() []string {
@@ -291,28 +364,31 @@ func (s privateProjectsStanding) compared() []string {
 
 func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pass *privateProjectsPass) (privateProjectsStanding, error) {
 	for {
-		listed, held, err := p.kv.HeldEntries(ctx, ">")
+		listed, err := p.kv.HeldEntries(ctx, ">")
 		if err != nil {
 			return privateProjectsStanding{}, fmt.Errorf("list KV bucket %s: %w", PrivateProjectsBucket, err)
 		}
-		standing := privateProjectsStanding{keys: make(map[string]projectKey, len(held)), state: listed}
-		for _, entry := range held {
-			if entry.Key() == PrivateProjectsSyncedKey {
+		p.copies.Listed(p.client.log(), PrivateProjectsBucket, listed)
+		standing := privateProjectsStanding{keys: make(map[string]projectKey, len(listed.Entries)), deleted: listed.Deleted, state: listed.State}
+		for _, entry := range listed.Entries {
+			switch key := entry.Key(); {
+			case key == PrivateProjectsSyncedKey && markerCounts(entry):
 				standing.marked = true
-			} else if projectKeyPattern.MatchString(entry.Key()) {
-				standing.keys[entry.Key()] = readProjectKey(entry)
+			case key == PrivateProjectsSyncedKey:
+				standing.foreignMarker = foundIn(entry)
+			case projectKeyPattern.MatchString(key):
+				standing.keys[key] = readProjectKey(entry)
 			}
 		}
 		if standing.projects, err = read(ctx, standing.named()); err != nil {
 			pass.readFailed = true
 			return privateProjectsStanding{}, err
 		}
-		after, err := p.kv.ReadStreamState(ctx)
-		eventline.APIError("PrivateProjects.listStanding", "STREAM.INFO", err)
+		after, err := p.kv.ReadLeadersState(ctx)
 		if err != nil {
 			return privateProjectsStanding{}, err
 		}
-		if after.Unchanged(listed) {
+		if after.Unchanged(listed.State) {
 			return standing, nil
 		}
 	}

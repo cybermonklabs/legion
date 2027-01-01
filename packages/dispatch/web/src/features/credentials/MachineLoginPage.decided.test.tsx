@@ -53,7 +53,7 @@ for (const [button, word] of [
   test(`after ${button} succeeds the machine-login page shows the decision and no decision buttons`, async () => {
     const user = userEvent.setup();
     const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(machineRecord());
-    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
     const approve = spyOn(api, "approveCredentialRecord").mockResolvedValue({
       credential_id: "cred-9",
       state: "approved",
@@ -89,7 +89,7 @@ for (const [decided, word] of [
     const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(
       machineRecord({ ...decided })
     );
-    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
     try {
       await lookUp();
       expect(screen.getByText(word)).toBeDefined();
@@ -118,7 +118,7 @@ for (const [when, decided] of [
       ...machineRecord(decided === null ? null : { ...decided }),
       state: "expired",
     });
-    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
     try {
       await lookUp();
       expect(screen.getByText("This login expired before anyone decided it.")).toBeDefined();
@@ -158,7 +158,7 @@ for (const [state, message] of [
       state,
       thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs",
     });
-    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
     try {
       await lookUp("Requested");
       expect(screen.getByText(message)).toBeInTheDocument();

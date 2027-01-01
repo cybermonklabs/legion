@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/private_frames.go
++++ b/packages/envoy/cmd/listener/private_frames.go
+@@ -111,9 +111,6 @@
+ // something of a private project. What a cut hides from every session but one, such as the other
+ // session that a comment names, keeps nothing from the daemon.
+ func (p *privateProjects) handOffVerdict(scope copyScope) frameVerdict {
+-	if scope.refusal != "" {
+-		return frameDrops(scope.refusal)
+-	}
+ 	if verdict, record := privateRecordVerdict(scope, nil); record {
+ 		return verdict
+ 	}

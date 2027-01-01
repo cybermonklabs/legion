@@ -17,10 +17,15 @@ type TaskProgress struct {
 	Total int
 }
 
+var taskBox = regexp.MustCompile(`\[[ \txX]\]`)
+
 func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
 	defer recoverPanic(&progress, &err, "counting task items")
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	source := []byte(lineending.ToLF(unmarked))
+	if !taskBox.Match(source) {
+		return TaskProgress{}, nil
+	}
 	_, rest, unclosed := parseFrontmatterBlock(source)
 	root, _, _, err := blockReader.read(source[rest:], unclosed, readBackBudget(), 0)
 	if err != nil {

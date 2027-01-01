@@ -5,6 +5,7 @@ import { createComment, createIssue, createProject } from "./api";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { issuePage } from "./issue-page";
 import { answeredPost, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
+import { settingsDrawn } from "./settings-drawn";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -44,6 +45,7 @@ test("tester probe returning to today's issue page through another tab's stored 
     await expect(
       other.getByRole("heading", { level: 1, exact: true, name: "Settings" })
     ).toBeVisible();
+    await settingsDrawn(other);
     const choice = other
       .getByRole("region", { exact: true, name: "Preview" })
       .getByRole("checkbox", {

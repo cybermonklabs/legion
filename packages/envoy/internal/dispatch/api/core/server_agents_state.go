@@ -1,0 +1,7 @@
+package core
+
+import "github.com/sjawhar/envoy/internal/metrics"
+
+type ServerAgentsState struct {
+	AgentFrameRelayLatency *metrics.Histogram `json:"-" dispatch:"private"`
+}

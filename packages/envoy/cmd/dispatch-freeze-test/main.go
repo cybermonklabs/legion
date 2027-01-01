@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -23,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -517,7 +520,7 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 			say("stage=%s/%s/readiness port-discovered", which, label)
 		}
 		if !listening {
-			if !strings.Contains(logs(), `msg="dispatch: listening"`) {
+			if !slices.ContainsFunc(dispatchlog.ServerLinesEitherForm(logs()), isListeningLine) {
 				return false, nil
 			}
 			say("stage=%s/%s/readiness listening", which, label)
@@ -541,3 +544,5 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 	}
 	return freezetest.Process{Logs: logs, Stop: stop, URL: baseURL}, nil
 }
+
+func isListeningLine(line dispatchlog.Line) bool { return line.Message == "dispatch: listening" }

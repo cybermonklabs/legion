@@ -349,6 +349,77 @@ func TestRegisterPlanReadsTheImportedVersionWithoutSelectingPositionalWork(t *te
 	assertNoPositionalRegistration(t, h, facts, issue)
 }
 
+func TestRegisterPlanNamesTheIssueBindingOfAPositionalTask(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	h, facts, client := taskRegistrationHarness(t)
+	grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
+	bound := func(id, reference string) dispatch.DocumentBlock {
+		block := taskBlock(id, "implementer")
+		block.Attributes["issue"] = reference
+		return block
+	}
+	named := func(id, reference string) PlanReason {
+		return PlanReason{Task: id, Reason: "task " + id + " binds workflow " + reference + ", and a task that binds a workflow names one role, not steps: " +
+			"give task " + id + " one role in place of its steps, and name its prerequisites in needs."}
+	}
+	client.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 4, Slug: "plan-md"}
+	client.givePlan(planDoc, 1, taskBlock("change", "implementer reviewer"), bound("child", "dispatch://LEGION-209"))
+	client.givePlan(planDoc, 2, bound("first", "dispatch://LEGION-209"), bound("second", "dispatch://LEGION-210"))
+	const limit, submitted = 20, 22
+	many := make([]dispatch.DocumentBlock, 0, submitted)
+	firstTwenty := make([]PlanReason, 0, limit)
+	for i := range submitted {
+		n := submitted - i
+		id, reference := fmt.Sprintf("t%02d", n), fmt.Sprintf("dispatch://LEGION-%d", 300+n)
+		many = append(many, bound(id, reference))
+		if i < limit {
+			firstTwenty = append(firstTwenty, named(id, reference))
+		}
+	}
+	client.givePlan(planDoc, 3, many[:limit]...)
+	client.givePlan(planDoc, 4, many...)
+	withOmissions := append(slices.Clone(firstTwenty), PlanReason{
+		Reason: "Legion leaves out 2 more of the tasks that bind another issue's workflow: this answer names the first 20.",
+	})
+
+	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 1), named("child", "dispatch://LEGION-209"))
+	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 2),
+		named("first", "dispatch://LEGION-209"), named("second", "dispatch://LEGION-210"))
+	for _, row := range []struct {
+		name    string
+		version int
+		want    []PlanReason
+	}{
+		{"twenty-references", 3, firstTwenty},
+		{"twenty-two-references", 4, withOmissions},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answer := registerPlan(h, grant, issue, planDoc, row.version)
+			t.Logf("HTTP %d %s", answer.Code, answer.Body)
+			assertPlanRefused(t, answer, row.want...)
+		})
+	}
+	if client.writes != 0 || client.snapshot.Plan != nil {
+		t.Fatalf("refused positional submissions selected %+v after %d writes", client.snapshot.Plan, client.writes)
+	}
+
+	artifact, version := planDoc, 1
+	imported := dispatch.WorkflowPlan{
+		ID: "14e63de8-c579-4aba-8240-b741bafb856a", Generation: 1, Source: "owner", Group: "owner",
+		ArtifactID: &artifact, Version: &version,
+		Tasks: []dispatch.WorkflowTask{
+			{ID: "change", Role: "implementer", Type: "implementation"},
+			{ID: "change-reviewer", Role: "reviewer", Type: "review", Needs: []string{"change"}},
+		},
+	}
+	client.snapshot.Plan = &imported
+	if answer := registerPlan(h, grant, issue, planDoc, 1); answer.Code != http.StatusOK || client.writes != 0 {
+		t.Fatalf("read of the imported version = %d %s after %d writes, want 200 and no write", answer.Code, answer.Body, client.writes)
+	}
+	assertNoPositionalRegistration(t, h, facts, issue)
+}
+
 func assertNoPositionalRegistration(t *testing.T, h *harness, facts *factRecorder, issue string) {
 	t.Helper()
 	if got := facts.recorded(); len(got) != 0 {
@@ -772,10 +843,10 @@ func servedVersion(t *testing.T, name string, status int, artifactID string) (di
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/v1/artifacts/" + artifactID + "/versions/1":
+		case "/api/v2/artifacts/" + artifactID + "/versions/1":
 			w.WriteHeader(status)
 			_, _ = w.Write(body)
-		case "/api/v1/artifacts/" + artifactID:
+		case "/api/v2/artifacts/" + artifactID:
 			_, _ = w.Write([]byte(`{"id":"` + artifactID + `","issue_key":"ACME-1","slug":"plan-md"}`))
 		default:
 			http.NotFound(w, r)
@@ -860,7 +931,7 @@ func TestRegisterPlanRefusesAVersionDispatchServesAsAStoredFile(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	dispatchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/artifacts/"+planDoc+"/versions/1" {
+		if r.URL.Path != "/api/v2/artifacts/"+planDoc+"/versions/1" {
 			http.NotFound(w, r)
 			return
 		}
@@ -991,9 +1062,9 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 	const (
 		issue        = "LEGION-209"
 		issueRead    = "GET /api/v2/issues/LEGION-209?exclude=artifacts"
-		approvalRead = "GET /api/v1/artifacts/" + planDoc
-		versionRead  = approvalRead + "/versions/1?blocks=true&task-identities=true"
-		listRead     = "GET /api/v1/issues?project=LEGION"
+		approvalRead = "GET /api/v2/artifacts/" + planDoc
+		versionRead  = approvalRead + "/versions/1?include=blocks&task-identities=true"
+		listRead     = "GET /api/v2/issues?continuation=true&limit=250&project=LEGION"
 		marker       = "SYNTHETIC-TEST-CREDENTIAL-ownership-response"
 	)
 	const versionBody = `{"number":1,"markdown":":::plan_task{#default}\nShip the parser.\n:::","blocks":[{"id":"default","type":"plan_task","from":0,"to":43}]}`
@@ -1021,10 +1092,10 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 				case listRead:
 					if row.listStatus == http.StatusOK {
 						if row.issueInList {
-							_, _ = w.Write([]byte(`[{"key":"LEGION-209","parent":"LEGION-208","status":"todo"}]`))
+							_, _ = w.Write(dispatchtest.RawPage([]byte(`[{"key":"LEGION-209","parent":"LEGION-208","status":"todo"}]`)))
 							return
 						}
-						_, _ = w.Write([]byte(`[{"key":"LEGION-208","status":"in_progress"}]`))
+						_, _ = w.Write(dispatchtest.RawPage([]byte(`[{"key":"LEGION-208","status":"in_progress"}]`)))
 						return
 					}
 					w.WriteHeader(row.listStatus)
@@ -1042,7 +1113,7 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 			})
 			var logged lockedLog
 			log := slog.New(slog.NewTextHandler(&logged, nil))
-			client := dispatch.New(httpServer.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", httpServer.Client().Transport), dispatch.Logs(log))
+			client := dispatch.New(httpServer.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", httpServer.Client().Transport))
 			h, facts, _ := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
 				opts.Dispatch, opts.Log = importedHTTPPlan(client, issue, planDoc), log
 			})
@@ -1135,9 +1206,9 @@ func checkRegisterPlanDispatchReads(t *testing.T) {
 	const (
 		issue         = "ACME-1"
 		artifact      = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d02"
-		artifactPath  = "/api/v1/artifacts/" + artifact
+		artifactPath  = "/api/v2/artifacts/" + artifact
 		versionPath   = artifactPath + "/versions/1"
-		versionTarget = versionPath + "?blocks=true&task-identities=true"
+		versionTarget = versionPath + "?include=blocks&task-identities=true"
 		approval      = `{"id":"` + artifact + `","issue_key":"ACME-1","slug":"plan-md","approval":{"state":"none","latest_version":1}}`
 		fakeSecret    = "SYNTHETIC-TEST-CREDENTIAL-plan-response"
 		requestBudget = 10 * time.Second
@@ -1221,7 +1292,7 @@ func checkRegisterPlanDispatchReads(t *testing.T) {
 			var logged lockedLog
 			logger := slog.New(slog.NewTextHandler(&logged, nil))
 			client := dispatch.New(dispatchServer.URL, DaemonAPIVersion(),
-				dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport), dispatch.Logs(logger),
+				dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport),
 				dispatch.WithRequestClock(func(method, path string) clock.Clock {
 					if deadline && method == http.MethodGet && strings.HasPrefix(path, versionPath+"?") {
 						return requestClock
@@ -1270,7 +1341,7 @@ func checkRegisterPlanDispatchReads(t *testing.T) {
 			}
 			if tc.path == versionPath {
 				diagnostic = append(diagnostic,
-					diagnosticFact{"block query", `[?&]blocks=true\b`},
+					diagnosticFact{"block query", `[?&]include=blocks\b`},
 					diagnosticFact{"task identity query", `[?&]task-identities=true\b`})
 			}
 			if deadline {
@@ -1656,7 +1727,11 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 
 func seedMember(t *testing.T, h *harness, key, tree string) {
 	t.Helper()
-	parent := tree
+	seedMemberUnder(t, h, key, tree, tree)
+}
+
+func seedMemberUnder(t *testing.T, h *harness, key, tree, parent string) {
+	t.Helper()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
 			Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: tree, Project: testProject, Title: key,
@@ -1671,8 +1746,8 @@ func seedMember(t *testing.T, h *harness, key, tree string) {
 func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses := authoredPlanHarness(t)
-	seedMember(t, h, "LEGION-209", "LEGION-208")
 	seedMember(t, h, "LEGION-211", "LEGION-208")
+	seedMemberUnder(t, h, "LEGION-209", "LEGION-208", "LEGION-211")
 	sub := newLiveClaimIn(t, h, "LEGION-208", "LEGION-211", claim.RoleArchitect)
 	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	for version := 1; version <= 3; version++ {
@@ -1685,8 +1760,6 @@ func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
 	seedIssueAt(t, h, "LEGION-211", phase.Admitted)
 	refusedSaying(t, registerPlan(h, sub.grant(t), "LEGION-209", childDoc, 2), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
 		"issue is outside the architect tree")
-	refusedSaying(t, stopTask(h, sub.grant(t), "LEGION-209", "a"), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
-		"issue is outside the architect tree")
 	if recorder := registerPlan(h, root.grant(t), "LEGION-209", childDoc, 3); recorder.Code != http.StatusOK {
 		t.Fatalf("the root's architect's plan = %d %s, want 200", recorder.Code, recorder.Body)
 	}
@@ -1696,40 +1769,6 @@ func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
 		t.Fatalf("unexpected plan selections: %+v", statuses.requests)
 	}
 	assertNoPositionalRegistration(t, h, facts, "LEGION-209")
-}
-
-func stopTask(h *harness, grant, issue, task string) *httptest.ResponseRecorder {
-	return h.request(http.MethodPost, "/legion/v1/tasks/stop", map[string]any{"grantId": grant, "issue": issue, "task": task}, nil)
-}
-
-func TestStopTaskRecordsTheOwnersStop(t *testing.T) {
-	t.Parallel()
-	h, facts, _ := planHarness(t)
-	seedIssueAt(t, h, "LEGION-500", phase.Implementing)
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-
-	refused(t, stopTask(h, worker.grant(t), "LEGION-208", "a"), http.StatusForbidden, "ARCHITECT_REQUIRED")
-	refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-208", " "), http.StatusBadRequest, "MISSING_FIELD", "task is required")
-	refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-404", "a"), http.StatusNotFound, "ISSUE_NOT_FOUND", "issue is not recorded")
-	refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-500", "a"), http.StatusForbidden, "ISSUE_OUTSIDE_TREE", "issue is outside the architect tree")
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("refused stops recorded %#v, want nothing", got)
-	}
-	for range 2 {
-		if stopped := stopTask(h, architect.grant(t), "LEGION-208", "a"); stopped.Code != http.StatusOK || strings.TrimSpace(stopped.Body.String()) != `{}` {
-			t.Fatalf("stop task a = %d %s, want 200 {}", stopped.Code, stopped.Body)
-		}
-	}
-	stop := intake.TaskStopped{Issue: "LEGION-208", Task: "a", By: architect.token, Generation: 1}
-	if got, want := facts.recorded(), []intake.Fact{stop, stop}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("facts = %#v, want %#v: each stop its own fact", got, want)
-	}
-
-	for _, refusal := range []*intake.Refusal{intake.TaskNotFound("LEGION-208", "b", []string{"a"}), intake.FinishedTask("LEGION-208", "a", record.TaskDone, intake.StopOfTask)} {
-		facts.refusal = refusal
-		refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-208", "a"), refusal.Status, refusal.Code, refusal.Message)
-	}
 }
 
 func ownerKeyedSteps(role string, typ plan.Type) string {

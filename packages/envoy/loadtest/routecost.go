@@ -106,10 +106,12 @@ type routeCostTally struct {
 }
 
 func runRouteCost(args []string) error {
-	fs := flag.NewFlagSet("route-cost", flag.ExitOnError)
-	step := fs.String("step", "", "the step directory (meta.json, dispatch.log)")
+	fs := newCommandFlagSet("route-cost", flag.ExitOnError)
+	step := fs.String("step", "", "the step directory (meta.json, dispatch.log; required)")
 	out := fs.String("out", "", "where to write the report (default <step>/route-cost.json)")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	if *step == "" {
 		return errors.New("-step is required: the directory run-step.sh wrote")
 	}
@@ -184,11 +186,9 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		if !strings.Contains(line, accesslog.Message) {
 			continue
 		}
-		fields := openDocsParseLogfmt(line)
-		if isJSONLine(line) {
-			if fields, err = jsonFields(line); err != nil {
-				return routeCostReport{}, nil, fmt.Errorf("%s line %d: %w", path, n, err)
-			}
+		fields, err := looseLineFields(line)
+		if err != nil {
+			return routeCostReport{}, nil, fmt.Errorf("%s line %d: %w", path, n, err)
 		}
 		if fields["msg"] != accesslog.Message {
 			continue

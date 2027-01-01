@@ -9,25 +9,19 @@ import (
 	"net/http"
 	"net/http/pprof"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
+const pprofBodyLimit = 1 << 10
+
 func pprofAddress(env settingValues) (string, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_PPROF_PORT"))
-	if raw == "" {
-		return "", nil
-	}
-	if raw == "0" {
-		return net.JoinHostPort("127.0.0.1", "0"), nil
-	}
-	port, err := parsePort("DISPATCH_PPROF_PORT", raw)
-	if err != nil {
+	port, set, err := integerSetting(env, "DISPATCH_PPROF_PORT")
+	if err != nil || !set {
 		return "", err
 	}
-	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil
+	return net.JoinHostPort("127.0.0.1", strconv.FormatInt(port, 10)), nil
 }
 
 func pprofHandler() http.Handler {
@@ -35,10 +29,9 @@ func pprofHandler() http.Handler {
 	mux.HandleFunc("/debug/pprof/", pprof.Index)
 	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
 	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
-	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 	mux.Handle("/debug/vars", expvar.Handler())
-	return mux
+	return http.MaxBytesHandler(mux, pprofBodyLimit)
 }
 
 func publishRoomFigures(service *docs.Service) {

@@ -29,8 +29,6 @@ const (
 	SupertagMessage  = "message"
 )
 
-func PartyPerson(login string) string { return party(KindPerson, model.CanonicalLogin(login)) }
-
 func PartySession(id string) string { return party(KindSession, id) }
 
 func party(kind, id string) string { return kind + ":" + id }
