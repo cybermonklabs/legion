@@ -23,6 +23,26 @@
     {
       "allOf": [
         {
+          "$ref": "#/components/schemas/AnswerMarkV2Input"
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "answer"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    {
+      "allOf": [
+        {
           "$ref": "#/components/schemas/AskMarkV2Input"
         },
         {
@@ -132,7 +152,8 @@
         "document",
         "thread",
         "message",
-        "ask"
+        "ask",
+        "answer"
       ],
       "type": "string"
     }
@@ -145,6 +166,7 @@
   "x-discriminator": {
     "mapping": {
       "agent": "#/components/schemas/AgentMarkV2Input",
+      "answer": "#/components/schemas/AnswerMarkV2Input",
       "ask": "#/components/schemas/AskMarkV2Input",
       "document": "#/components/schemas/DocumentMarkV2Input",
       "issue": "#/components/schemas/IssueMarkV2Input",

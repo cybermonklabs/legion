@@ -1,6 +1,18 @@
 {
   "additionalProperties": false,
   "properties": {
+    "agreed": {
+      "type": "boolean"
+    },
+    "agreed_at": {
+      "type": "string"
+    },
+    "answer_at": {
+      "type": "string"
+    },
+    "ask_id": {
+      "type": "string"
+    },
     "cleared_before": {
       "type": "string"
     },
@@ -20,7 +32,8 @@
         "document",
         "thread",
         "message",
-        "ask"
+        "ask",
+        "answer"
       ],
       "type": "string"
     },
@@ -53,6 +66,9 @@
     },
     "snoozed_until": {
       "type": "string"
+    },
+    "through_token": {
+      "$ref": "#/components/schemas/MyAgreementToken"
     },
     "unread_replies": {
       "type": "integer"

@@ -24,6 +24,7 @@ go_library(
         "inbox_queries.go",
         "inbox_read.go",
         "inbox_scope.go",
+        "mark_targets.go",
         "me_inbox.go",
         "replies.go",
         "replies_agent.go",
