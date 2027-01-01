@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -305,4 +308,84 @@ func TestStagingWindowComparesTheJournalVerdictWithTheListedChecks(t *testing.T)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
 		})
 	}
+}
+
+// newStagingServer serves a staging live read: handler's run, with the spec R21 reads that
+// stagingChecksStandIn answers from the jobs handler serves.
+func newStagingServer(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(stagingChecksStandIn(t, handler))
+}
+
+// stagingChecksOf is the checks GitHub gives at sha for a run of jobs: each job of an Actions run is
+// a check run of GitHub Actions at its commit, and the rules require the run's verdict job, ci-ok,
+// or ci where the run has no ci-ok, from GitHub Actions.
+func stagingChecksOf(t *testing.T, jobs []job, sha string) *stagingChecks {
+	t.Helper()
+	verdict := "ci-ok"
+	if !slices.ContainsFunc(jobs, func(j job) bool { return j.Name == "ci-ok" }) && slices.ContainsFunc(jobs, func(j job) bool { return j.Name == "ci" }) {
+		verdict = "ci"
+	}
+	checks := &stagingChecks{Branch: "main", Runs: []commitCheckRun{}, Statuses: []commitStatus{}}
+	rules, err := json.Marshal(stagingRules(verdict, 15368))
+	if err == nil {
+		err = json.Unmarshal(rules, &checks.Rules)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range jobs {
+		run := commitCheckRun{ID: j.ID, Name: j.Name, HeadSHA: sha, Status: j.Status}
+		run.App.ID = 15368
+		if j.Conclusion != "" {
+			run.Conclusion = new(j.Conclusion)
+		}
+		checks.Runs = append(checks.Runs, run)
+	}
+	return checks
+}
+
+// stagingChecksStandIn answers the staging live read's spec R21 requests, the default branch, its
+// rules and the check runs and statuses at the staging commit, as stagingChecksOf gives them for
+// the jobs inner served. The rest of the read goes to inner.
+func stagingChecksStandIn(t *testing.T, inner http.Handler) http.Handler {
+	var mu sync.Mutex
+	var jobs []job
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		mu.Lock()
+		served := slices.Clone(jobs)
+		mu.Unlock()
+		reply := func(body any) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(body)
+		}
+		switch {
+		case len(parts) == 3 && parts[0] == "repos":
+			reply(map[string]any{"full_name": parts[1] + "/" + parts[2], "default_branch": "main"})
+		case len(parts) == 6 && parts[0] == "repos" && parts[3] == "rules" && parts[4] == "branches":
+			reply(stagingChecksOf(t, served, "").Rules)
+		case len(parts) == 6 && parts[0] == "repos" && parts[3] == "commits" && parts[5] == "check-runs":
+			runs := stagingChecksOf(t, served, parts[4]).Runs
+			reply(map[string]any{"total_count": len(runs), "check_runs": runs})
+		case len(parts) == 6 && parts[0] == "repos" && parts[3] == "commits" && parts[5] == "statuses":
+			reply([]any{})
+		case strings.HasSuffix(r.URL.Path, "/attempts/1/jobs"):
+			recorder := httptest.NewRecorder()
+			inner.ServeHTTP(recorder, r)
+			var page struct {
+				Jobs []job `json:"jobs"`
+			}
+			if json.Unmarshal(recorder.Body.Bytes(), &page) == nil {
+				mu.Lock()
+				jobs = append(jobs, page.Jobs...)
+				mu.Unlock()
+			}
+			maps.Copy(w.Header(), recorder.Header())
+			w.WriteHeader(recorder.Code)
+			_, _ = w.Write(recorder.Body.Bytes())
+		default:
+			inner.ServeHTTP(w, r)
+		}
+	})
 }

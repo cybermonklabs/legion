@@ -24,7 +24,9 @@ const (
 	windowS2  = "019b3f00-0000-7000-8000-000000000002"
 	windowS3  = "019b3f00-0000-7000-8000-000000000003"
 	windowSHA = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
-	otherSHA  = "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0"
+	// windowRedSHA is staging windowS2's commit, whose runs 9002 and 9003 failed.
+	windowRedSHA = "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+	otherSHA     = "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0"
 )
 
 func windowRunOf(t *testing.T, w *stagingWindowRecord, id int64) *windowRun {
@@ -220,9 +222,9 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.JobsTotal = new(2)
 		}, 1, "run 9001 lists the jobs [ci main-cache], not one job named ci"},
 		{"failed-run-recorded-as-passed", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "passed" }, 1,
-			"the journal records staging " + windowS2 + "'s verdict passed, but run 9003's ci job concluded failure, not success"},
+			"the journal records staging " + windowS2 + "'s verdict passed, but run 9003's commit has no pass by its listed checks: listed check ci failed at staging commit " + windowRedSHA},
 		{"passed-run-recorded-as-splits", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS1).Verdict = "splits" }, 1,
-			"the journal records staging " + windowS1 + "'s verdict splits, but run 9001's ci job concluded success, not a failure"},
+			"the journal records staging " + windowS1 + "'s verdict splits, but every listed check passed at run 9001's commit " + windowSHA},
 		{"bazel-bep-without-shared-cache", func(t *testing.T, w *stagingWindowRecord) {
 			delete(windowRunOf(t, w, 9001).BazelBEP.Invocations[1].Options, "remote_cache")
 		}, 1, "artifact bazel-bep of run 9001 invocation invocation-9001 has no remote cache"},
@@ -480,10 +482,20 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 		return map[string]any{"ref": p.Ref, "after": p.After, "activity_type": p.Type, "timestamp": p.Timestamp.Format(time.RFC3339), "actor": p.Actor}
 	}
 	runs := map[int64]windowRun{}
+	// checks is what the fixture records at each commit a run tested, which the spec R21 reads
+	// are answered from, so a live read records what the fixture holds.
+	checks := map[string]*stagingChecks{}
 	for _, p := range fixture.Pushes {
 		for _, r := range p.Runs {
 			runs[r.Run.ID] = r
+			if r.Checks != nil && checks[r.Run.HeadSHA] == nil {
+				checks[r.Run.HeadSHA] = r.Checks
+			}
 		}
+	}
+	var rules []branchRule
+	for _, c := range checks {
+		rules = c.Rules
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -551,6 +563,19 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(list), "artifacts": list})
 		case sscan(r.URL.Path, "/repos/acme/widgets/actions/artifacts/%d/zip", &id) && id > 100000 && id < 200000:
 			windowBEPArchive(t, w, *runs[id-100000].BazelBEP, s.buildOff, s.uncached)
+		case r.URL.Path == "/repos/acme/widgets":
+			_ = json.NewEncoder(w).Encode(map[string]any{"full_name": "acme/widgets", "default_branch": "main"})
+		case r.URL.Path == "/repos/acme/widgets/rules/branches/main":
+			_ = json.NewEncoder(w).Encode(rules)
+		case strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/commits/") && strings.HasSuffix(r.URL.Path, "/check-runs"):
+			sha := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/repos/acme/widgets/commits/"), "/check-runs")
+			list := []commitCheckRun{}
+			if c := checks[sha]; c != nil {
+				list = c.Runs
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(list), "check_runs": list})
+		case strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/commits/") && strings.HasSuffix(r.URL.Path, "/statuses"):
+			_ = json.NewEncoder(w).Encode([]any{})
 		case r.URL.Path == "/api/v2/merge-bot/staging":
 			if query.Get("repo") != "acme/widgets" {
 				t.Errorf("journal read for another repository: %s", r.URL)

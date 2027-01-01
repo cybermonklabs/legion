@@ -131,7 +131,12 @@ type stagingRecord struct {
 	JobsTotal   *int                    `json:"jobs_total_count,omitempty"`
 	Caches      map[string]stagingCache `json:"caches"`
 	SharedCache string                  `json:"shared_cache,omitempty"`
-	Window      *stagingWindowRecord    `json:"-"`
+	// StagingChecks is the deployment's own list of the checks a staging commit must pass
+	// (--staging-check); nil is the default list, from the rules. Checks is what spec R21's verdict
+	// reads at the staging commit.
+	StagingChecks []string             `json:"staging_checks,omitempty"`
+	Checks        *stagingChecks       `json:"checks,omitempty"`
+	Window        *stagingWindowRecord `json:"-"`
 }
 
 type pullRequest struct {

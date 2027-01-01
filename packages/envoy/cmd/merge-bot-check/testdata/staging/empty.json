@@ -62,5 +62,24 @@
         }
       ]
     }
+  },
+  "checks": {
+    "branch": "main",
+    "rules": [
+      {
+        "type": "required_status_checks",
+        "ruleset_id": 1,
+        "parameters": {
+          "required_status_checks": [
+            {
+              "context": "ci-ok",
+              "integration_id": 15368
+            }
+          ]
+        }
+      }
+    ],
+    "check_runs": [],
+    "statuses": []
   }
 }

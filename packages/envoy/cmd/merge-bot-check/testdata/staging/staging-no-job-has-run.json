@@ -105,5 +105,91 @@
         }
       ]
     }
+  },
+  "checks": {
+    "branch": "main",
+    "rules": [
+      {
+        "type": "required_status_checks",
+        "ruleset_id": 1,
+        "parameters": {
+          "required_status_checks": [
+            {
+              "context": "ci-ok",
+              "integration_id": 15368
+            }
+          ]
+        }
+      }
+    ],
+    "check_runs": [
+      {
+        "id": 1,
+        "name": "targets",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "queued",
+        "conclusion": null,
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        }
+      },
+      {
+        "id": 4,
+        "name": "ci-ok",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "queued",
+        "conclusion": null,
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        }
+      },
+      {
+        "id": 5,
+        "name": "envoy-go / envoy-go (leg 1)",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "queued",
+        "conclusion": null,
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        }
+      },
+      {
+        "id": 6,
+        "name": "test-arm64 (1)",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "queued",
+        "conclusion": null,
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        }
+      },
+      {
+        "id": 7,
+        "name": "test-arm64 (2)",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "queued",
+        "conclusion": null,
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        }
+      },
+      {
+        "id": 8,
+        "name": "test-x86_64 (1)",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "queued",
+        "conclusion": null,
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        }
+      }
+    ],
+    "statuses": []
   }
 }

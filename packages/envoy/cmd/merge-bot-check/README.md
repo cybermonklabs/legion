@@ -4,7 +4,7 @@ Run from `packages/envoy`.
 
 ```sh
 go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json --run "$run" --sha "$staged_sha" \
-  --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID" [--shared-cache required|none]
+  --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID" [--shared-cache required|none] [--staging-check NAME]...
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
   --before ruleset-before.json --ci-app-id "$CI_APP_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID" \
   --window-app-id "$WINDOW_APP_ID" --window-check merge-window
@@ -16,7 +16,8 @@ go run ./cmd/merge-bot-check verdict-time --repo OWNER/REPO --day "$day" \
   --source-manifest sources.json --record verdict-time.json
 go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json \
   --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID" \
-  --ref-prefix "$STAGING_REF_PREFIX" --since "$window_start" --until "$window_end" [--shared-cache required|none]
+  --ref-prefix "$STAGING_REF_PREFIX" --since "$window_start" --until "$window_end" [--shared-cache required|none] \
+  [--staging-check NAME]...
 go run ./cmd/merge-bot-check build-shadow --repo OWNER/REPO --group "$group_commit" --planted "$planted_commit" \
   --group-staging "$group_staging" --planted-staging "$planted_staging" \
   --train-run "$train_part_1" --train-run "$train_part_2" --objects "$OBJECTS" --query-dir queries \
@@ -42,6 +43,19 @@ The bot reads no exempt job, so any `exemptJob` is refused. A name left out is n
 A live run given another name stops with a usage error (exit 2). A record that names another fails (exit 1): its runs are not runs the bot read.
 `skippedJobs` names the jobs that a run may list beside `singleJob`: all of them, each skipped without steps on the same head. The bot reads `ci` alone or beside both.
 If a run records exactly one job and it matches `singleJob`, that job is the work job even when its name also matches `verdictJob`.
+
+`staging` judges a GitHub-tested staging as the merge bot does (INFRA-7964 spec R21): by the
+checks of its list at the staging commit, not by the run's conclusion or the `ci-ok` job's. The
+list is the deployment's own, one `--staging-check` for each name (the repository's list in the
+bot's `DISPATCH_MERGE_BOT_STAGING_CHECKS`), or else the checks the default branch's rules require, less
+the checks Dispatch posts itself: `merge-window`, `Legion merge order`, Dispatch and Legion
+verification, and `merge-bot` unless the rules also take it from an App other than the bot's.
+Each listed check is found by name and by the App the rules take it from, with the newest status
+of the name beside its runs. A check that failed, is absent or ended with no result fails the
+staging; one that still runs is UNKNOWN; and one listed check must end with success. A record
+keeps the list and what it read, so a record taken before this reading cannot pass. In a window,
+the journal's verdict of each staging that a run gives is compared with this reading at the
+commit of the run the staging ended on.
 
 New records keep their selectors.
 For older records, use the same selector flags with `--from-file`.

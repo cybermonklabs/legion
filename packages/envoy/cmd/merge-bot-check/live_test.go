@@ -145,7 +145,7 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	config := "testdata/staging/actions.json"
 	jobs := recordedJSON(t, filepath.Join("testdata", "staging", "synthetic-pass.json"))["jobs"].([]any)
 	handler := stagingLiveHandler(t, fixture)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newStagingServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/actions/runs/101/attempts/1/jobs" {
 			handler(w, r)
 			return
@@ -229,7 +229,7 @@ func TestStagingLiveRecordingKeepsTheSharedCacheSetting(t *testing.T) {
 			delete(invocation.Options, "remote_upload_local_results")
 		}
 	}
-	server := httptest.NewServer(stagingLiveHandler(t, fixture))
+	server := newStagingServer(t, stagingLiveHandler(t, fixture))
 	defer server.Close()
 	record := filepath.Join(t.TempDir(), "live.json")
 	var stdout, stderr bytes.Buffer
@@ -258,7 +258,7 @@ func TestStagingLiveRecordingKeepsTheSharedCacheSetting(t *testing.T) {
 func TestStagingLiveRecordsIncompleteAttemptJobList(t *testing.T) {
 	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	handler := stagingLiveHandler(t, fixture)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newStagingServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/actions/runs/101/attempts/1/jobs" {
 			handler(w, r)
 			return
@@ -369,7 +369,7 @@ func TestStagingLiveArtifactArchives(t *testing.T) {
 				t.Cleanup(func() { artifactLimit = bound })
 			}
 			live := stagingLiveHandler(t, fixture)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := newStagingServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/repos/acme/widgets/actions/artifacts/601/zip" {
 					tc.serve(w, r)
 					return
@@ -774,7 +774,7 @@ func TestStagingLiveDefaultSHAUsesDispatchAssociation(t *testing.T) {
 			}
 			github := stagingLiveHandler(t, fixture)
 			var previousReads, currentReads atomic.Int64
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := newStagingServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/api/v2/merge-bot/staging" {
 					github.ServeHTTP(w, r)
 					return
@@ -858,7 +858,7 @@ func TestStagingLiveSlowArtifactOutlastsTheRequestTimeout(t *testing.T) {
 	requestTimeout = 500 * time.Millisecond
 	t.Cleanup(func() { requestTimeout = timeout })
 	live := stagingLiveHandler(t, fixture)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newStagingServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/actions/artifacts/601/zip" {
 			live(w, r)
 			return

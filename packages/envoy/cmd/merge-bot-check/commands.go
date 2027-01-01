@@ -21,6 +21,7 @@ type options struct {
 	staging                                                              bool
 	refPrefix, since, until                                              string
 	sharedCache                                                          string
+	stagingChecks                                                        []string
 	githubTokenCommand                                                   string
 	mainRef                                                              string
 	sourceManifest                                                       string

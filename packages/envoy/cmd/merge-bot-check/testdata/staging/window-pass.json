@@ -115,6 +115,48 @@
                 }
               }
             ]
+          },
+          "checks": {
+            "branch": "main",
+            "rules": [
+              {
+                "type": "required_status_checks",
+                "ruleset_id": 1,
+                "parameters": {
+                  "required_status_checks": [
+                    {
+                      "context": "ci",
+                      "integration_id": 15368
+                    }
+                  ]
+                }
+              }
+            ],
+            "check_runs": [
+              {
+                "id": 79002,
+                "name": "ci",
+                "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+                "status": "completed",
+                "conclusion": "failure",
+                "completed_at": null,
+                "app": {
+                  "id": 15368
+                }
+              },
+              {
+                "id": 79003,
+                "name": "ci",
+                "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+                "status": "completed",
+                "conclusion": "failure",
+                "completed_at": null,
+                "app": {
+                  "id": 15368
+                }
+              }
+            ],
+            "statuses": []
           }
         }
       ],
@@ -202,7 +244,49 @@
             }
           ],
           "jobs_total_count": 1,
-          "bazel_bep": null
+          "bazel_bep": null,
+          "checks": {
+            "branch": "main",
+            "rules": [
+              {
+                "type": "required_status_checks",
+                "ruleset_id": 1,
+                "parameters": {
+                  "required_status_checks": [
+                    {
+                      "context": "ci",
+                      "integration_id": 15368
+                    }
+                  ]
+                }
+              }
+            ],
+            "check_runs": [
+              {
+                "id": 79002,
+                "name": "ci",
+                "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+                "status": "completed",
+                "conclusion": "failure",
+                "completed_at": null,
+                "app": {
+                  "id": 15368
+                }
+              },
+              {
+                "id": 79003,
+                "name": "ci",
+                "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+                "status": "completed",
+                "conclusion": "failure",
+                "completed_at": null,
+                "app": {
+                  "id": 15368
+                }
+              }
+            ],
+            "statuses": []
+          }
         }
       ],
       "runs_total_count": 1
@@ -312,6 +396,37 @@
                 }
               }
             ]
+          },
+          "checks": {
+            "branch": "main",
+            "rules": [
+              {
+                "type": "required_status_checks",
+                "ruleset_id": 1,
+                "parameters": {
+                  "required_status_checks": [
+                    {
+                      "context": "ci",
+                      "integration_id": 15368
+                    }
+                  ]
+                }
+              }
+            ],
+            "check_runs": [
+              {
+                "id": 79001,
+                "name": "ci",
+                "head_sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "status": "completed",
+                "conclusion": "success",
+                "completed_at": null,
+                "app": {
+                  "id": 15368
+                }
+              }
+            ],
+            "statuses": []
           }
         }
       ],

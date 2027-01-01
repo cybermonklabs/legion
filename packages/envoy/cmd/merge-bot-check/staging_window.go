@@ -31,6 +31,9 @@ type stagingWindowRecord struct {
 	Pushes         []windowPush   `json:"pushes"`
 	Journal        []stagingRead  `json:"journal"`
 	SharedCache    string         `json:"shared_cache,omitempty"`
+	// StagingChecks is the deployment's own list of the checks a staging commit must pass
+	// (--staging-check); nil is the default list, from the rules.
+	StagingChecks []string `json:"staging_checks,omitempty"`
 }
 
 type windowPush struct {
@@ -48,6 +51,9 @@ type windowRun struct {
 	Jobs      []job         `json:"jobs"`
 	JobsTotal *int          `json:"jobs_total_count"`
 	BazelBEP  *stagingCache `json:"bazel_bep"`
+	// Checks is what spec R21's verdict reads at the run's commit: the rules, and the check runs and
+	// statuses there.
+	Checks *stagingChecks `json:"checks,omitempty"`
 }
 
 const windowBuildFile = "build.json"
@@ -81,7 +87,7 @@ var windowPushTypes = []string{"push", "force_push", "branch_creation"}
 
 func collectStagingWindow(ctx context.Context, c *apiClient, o options, w *stagingWindowRecord) error {
 	bot := suppliedBot(o)
-	w.Repo, w.RefPrefix, w.Actions, w.Bot, w.SharedCache = o.repo, o.refPrefix, o.actions, &bot, o.sharedCache
+	w.Repo, w.RefPrefix, w.Actions, w.Bot, w.SharedCache, w.StagingChecks = o.repo, o.refPrefix, o.actions, &bot, o.sharedCache, o.stagingChecks
 	var err error
 	w.BuildStep, err = stagingWindowStep(o.actions, "", o.buildStep)
 	if err != nil {
@@ -99,9 +105,23 @@ func collectStagingWindow(ctx context.Context, c *apiClient, o options, w *stagi
 	if err := readWindowActivity(ctx, c, w); err != nil {
 		return err
 	}
+	// The checks at each commit a run of the workflow tested, read once per commit: the verdict of
+	// spec R21 that the journal's verdict is compared with.
+	checks := map[string]*stagingChecks{}
 	for i := range w.Pushes {
 		if w.Pushes[i].Runs, w.Pushes[i].RunsTotal, err = c.windowRuns(ctx, w.Repo, *w.Actions, w.Pushes[i]); err != nil {
 			return err
+		}
+		for j := range w.Pushes[i].Runs {
+			r := &w.Pushes[i].Runs[j]
+			sha := r.Run.HeadSHA
+			if r.Run.Path != workflowPath(w.Actions.Workflow) || !stagingCommit(sha) || stagingCIIndex(r.Jobs, *w.Actions) < 0 {
+				continue
+			}
+			if checks[sha] == nil {
+				checks[sha] = c.readStagingChecks(ctx, w.Repo, sha)
+			}
+			r.Checks = checks[sha]
 		}
 	}
 	return readWindowJournal(ctx, c, w)
@@ -411,7 +431,7 @@ func checkStagingWindow(w *stagingWindowRecord, o options) result {
 		if at.staging != nil {
 			add(at.staging)
 		}
-		ciRuns += checkWindowPush(&out, p, at, bot, workflow, *actions, buildStep, required)
+		ciRuns += checkWindowPush(&out, p, at, bot, workflow, *actions, buildStep, required, w.StagingChecks)
 	}
 	verdicts := map[string]int{}
 	for _, s := range stagings {
@@ -427,7 +447,7 @@ func checkStagingWindow(w *stagingWindowRecord, o options) result {
 	return out
 }
 
-func checkWindowPush(out *result, p windowPush, at windowJournalPush, bot runActor, workflow string, actions stagingConfig, buildStep string, required bool) int {
+func checkWindowPush(out *result, p windowPush, at windowJournalPush, bot runActor, workflow string, actions stagingConfig, buildStep string, required bool, list []string) int {
 	subject := fmt.Sprintf("push of %s at %s", p.branch(), stamp(p.Timestamp))
 	switch {
 	case p.Runs == nil:
@@ -451,7 +471,7 @@ func checkWindowPush(out *result, p windowPush, at windowJournalPush, bot runAct
 			continue
 		}
 		n++
-		checkWindowRun(out, p, r, at, bot, workflow, actions, buildStep, required)
+		checkWindowRun(out, p, r, at, bot, workflow, actions, buildStep, required, list)
 	}
 	switch {
 	case n == 0:
@@ -462,7 +482,7 @@ func checkWindowPush(out *result, p windowPush, at windowJournalPush, bot runAct
 	return n
 }
 
-func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush, bot runActor, workflow string, actions stagingConfig, buildStep string, required bool) {
+func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush, bot runActor, workflow string, actions stagingConfig, buildStep string, required bool, list []string) {
 	id, s := r.Run.ID, at.staging
 	expected, whose := p.After, "the pushed commit"
 	lost, evidence := false, false
@@ -591,21 +611,31 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		}
 	}
 	if evidence {
-		concluded := cmp.Or(ci.Conclusion, ci.Status)
-		class := conclusion.Class()
-		runConclusion := cievidence.Conclusion(r.Run.Conclusion)
-		if !runConclusion.Ended() {
+		if !cievidence.Conclusion(r.Run.Conclusion).Ended() {
 			out.unread("run %d has no completed conclusion", id)
-		} else if runConclusion.Class() != class {
-			out.fail("run %d concluded %s, but its %s job concluded %s", id, runConclusion, ci.Name, concluded)
 		}
-		if mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed {
-			if class != cievidence.ClassPass {
-				out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not success", s.ID, s.Verdict, id, ci.Name, concluded)
-			}
-		} else if class != cievidence.ClassFail {
-			out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not a failure", s.ID, s.Verdict, id, ci.Name, concluded)
+		checkWindowVerdict(out, s, id, r.Checks, list, cmp.Or(r.Run.HeadSHA, s.SHA))
+	}
+}
+
+// checkWindowVerdict compares the verdict the bot's journal records for staging s with the verdict
+// of spec R21 at the commit of run id, the run the staging ended on: the checks of the list at that
+// commit (checkStagingChecks), not the run's conclusion or its verdict job's. A passed staging
+// needs them to pass; any other verdict a run gives needs one of them to fail. Checks that still
+// run, or that were not read, leave the comparison unread.
+func checkWindowVerdict(out *result, s *stagingRead, id int64, checks *stagingChecks, list []string, sha string) {
+	var listed result
+	checkStagingChecks(&listed, checks, list, sha)
+	passed := mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed
+	switch {
+	case passed && len(listed.failures) > 0:
+		out.fail("the journal records staging %s's verdict %s, but run %d's commit has no pass by its listed checks: %s", s.ID, s.Verdict, id, strings.Join(listed.failures, "; "))
+	case len(listed.unknown) > 0 && (passed || len(listed.failures) == 0):
+		for _, reason := range listed.unknown {
+			out.unread("the verdict of staging %s is unread at run %d's commit: %s", s.ID, id, reason)
 		}
+	case !passed && len(listed.failures) == 0:
+		out.fail("the journal records staging %s's verdict %s, but every listed check passed at run %d's commit %s", s.ID, s.Verdict, id, sha)
 	}
 }
 

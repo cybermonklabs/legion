@@ -44,6 +44,7 @@ go_library(
         "scratch_repository.go",
         "session_record.go",
         "staging.go",
+        "staging_checks.go",
         "staging_config.go",
         "staging_window.go",
         "strict.go",
