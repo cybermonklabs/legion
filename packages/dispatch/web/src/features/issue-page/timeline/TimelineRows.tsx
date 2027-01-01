@@ -770,7 +770,7 @@ export function taskParts({
   const firstWork =
     worked.length === 0 ? undefined : Math.min(...worked.map(({ span }) => span.from));
   const idle =
-    child?.runs === null
+    child?.runs === null || (child?.omitted_runs ?? 0) > 0
       ? undefined
       : started !== undefined
         ? { from: Math.min(started, firstWork ?? started), to: now }

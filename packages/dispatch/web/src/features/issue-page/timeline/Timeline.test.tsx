@@ -3747,3 +3747,28 @@ test("a row's name is its title, state, hours and date, and its runs stay in its
     view.unmount();
   }
 });
+
+test("a started child whose read left some runs out draws no quiet line, and one with none left out draws its gaps", () => {
+  const drawn = (omitted: number) => {
+    const view = renderTimeline(
+      timelineRead([], {
+        child_issues: [
+          childIssue("A-1", "in_progress", {
+            omitted_runs: omitted,
+            runs: [timelineRun("implement", -20, -19)],
+            spans: [statusSpan("in_progress", -48, null)],
+          }),
+        ],
+        folded_agent_spans: [],
+        omitted_folded_agent_spans: omitted,
+      })
+    );
+    try {
+      return rowOf(view, "#A-1").querySelectorAll(`[aria-label="${TIMELINE_WORDS.no_step}"]`)
+        .length;
+    } finally {
+      view.unmount();
+    }
+  };
+  expect([drawn(1), drawn(0)]).toEqual([0, 2]);
+});
