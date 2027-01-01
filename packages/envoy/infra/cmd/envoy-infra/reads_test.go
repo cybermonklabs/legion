@@ -279,8 +279,8 @@ func (h *readHub) requireCensuses(t *testing.T, want int) {
 	require.Equal(t, want, h.Effects().Deletes)
 }
 
-// A run of the program waits for its census a second at a time, so each row has a hub of its own and the
-// rows run beside each other.
+// Each row has a hub of its own. On a shared one the program finds the census Job of the row before, and waits
+// a second for its end.
 func TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary(t *testing.T) {
 	binary := buildCLI(t, "envoy-infra")
 	for _, name := range []string{"barrier-read", "step-read"} {
