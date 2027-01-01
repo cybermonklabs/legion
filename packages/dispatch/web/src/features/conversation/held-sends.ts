@@ -469,10 +469,7 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
   named: (send) => send.mutationKey,
   recoverInIndicator: isInboxComposeIssueComment,
   refusalOfAnotherBuild: (send, refusal) =>
-    savesHeldEdit(send) &&
-    refusal.kind === "api" &&
-    refusal.status === 400 &&
-    refusal.code === "PRECONDITION_REQUIRED",
+    savesHeldEdit(send) && refusal.kind === "api" && refusal.code === "PRECONDITION_REQUIRED",
   restore: ({ draft, mutationKey: kept, request, rowKey, stoppedSend }) => {
     const mutationKey = kept[0] === HELD_EDIT_NAME ? kept.slice(1) : kept;
     return {

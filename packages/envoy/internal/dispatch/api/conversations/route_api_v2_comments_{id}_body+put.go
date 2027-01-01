@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"written, and a save over a read made before an index of the comment's blocks is refused though the body " +
 			"stands: an If-Match naming no ETag of the body the comment holds now - a weak tag names none - is 409 " +
 			"PRECONDITION_FAILED, whose message names the ETag it holds, and writes nothing, and a request with no " +
-			"If-Match, or with *, is 400 PRECONDITION_REQUIRED. blocks are the ids the editor carried, each block's id " +
+			"If-Match, or with *, is 428 PRECONDITION_REQUIRED. blocks are the ids the editor carried, each block's id " +
 			"and where its span starts in body, in UTF-16 code units, in body order, at the revision of the ETag " +
 			"If-Match names, as PATCH /api/v1/comments/{id} takes base_revision, " +
 			"so each block keeps its id and a link to a block stays on it; without them the ids follow the text. A " +
