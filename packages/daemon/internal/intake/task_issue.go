@@ -985,6 +985,40 @@ func TaskParentSuperseded(ctx context.Context, read func(context.Context, string
 	return superseded, err
 }
 
+// StandingStatusReadCoversHistory reports whether the issue row accounts for each revision since
+// the record's cursor. Stops, closes, membership changes, and other events with their own effects
+// stay available for the issue worker.
+func StandingStatusReadCoversHistory(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
+	covered := true
+	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+		if event.Type != "issue.updated" {
+			covered = false
+			return nil
+		}
+		payload, err := taskLifecyclePayloadOf(event)
+		if err != nil {
+			return err
+		}
+		if payload.Key != issue || payload.LegionLabelChange != "" || len(payload.Changed) == 0 ||
+			payload.Status == "" || payload.Status == "todo" || record.OutOfWorkflow(payload.Status) {
+			covered = false
+		}
+		for _, field := range payload.Changed {
+			switch field {
+			case "external_links", "title":
+			case "status":
+				if event.daemonActor() {
+					covered = false
+				}
+			default:
+				covered = false
+			}
+		}
+		return nil
+	})
+	return covered, err
+}
+
 func walkTaskIssueRange(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, observe func(dispatchEvent) error) error {
 	for after < through {
 		start := after

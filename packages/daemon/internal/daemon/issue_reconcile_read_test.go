@@ -730,6 +730,52 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 	}
 }
 
+func TestAStandingStatusReadLeavesEventsItCannotApply(t *testing.T) {
+	t.Parallel()
+	const link = "https://github.com/acme/widgets/pull/8"
+	want := linkedPull{Repo: "acme/widgets", Number: 8}
+	t.Run("the history is unavailable", func(t *testing.T) {
+		t.Parallel()
+		rig := newIssueReconcileRig(t)
+		rig.useTaskIssueWorker(t)
+		rig.client.linkPullRequest(t, reconcileRunning, link)
+		rig.client.move(t, reconcileRunning, "status", func(issue *dispatch.IssueSummary) { issue.Status = "needs_review" })
+		rig.client.logErrs = map[string]error{reconcileRunning: errors.New("Dispatch history is unavailable")}
+
+		left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+		if got := viewOf(t, rig.w.pool, reconcileRunning); got.LastDispatchSeq != 1 || !left.issues[reconcileRunning] {
+			t.Fatalf("the read with no history recorded sequence %d and left %+v owed, want sequence 1 and the issue owed", got.LastDispatchSeq, left)
+		}
+		linked(t, rig, reconcileRunning, "the row read with no history", want)
+
+		delete(rig.client.logErrs, reconcileRunning)
+		left = rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+		if got := viewOf(t, rig.w.pool, reconcileRunning); got.LastDispatchSeq != 3 || got.DispatchStatus != "needs_review" || got.Status != "in_progress" || left.issues[reconcileRunning] {
+			t.Fatalf("the retry recorded %+v and left %+v owed, want Dispatch at needs_review at sequence 3 and the run in progress", got, left)
+		}
+	})
+	t.Run("a later status hides a park", func(t *testing.T) {
+		t.Parallel()
+		rig := newIssueReconcileRig(t)
+		rig.useTaskIssueWorker(t)
+		park := rig.client.move(t, reconcileRunning, "status", func(issue *dispatch.IssueSummary) { issue.Status = "backlog" })
+		rig.client.linkPullRequest(t, reconcileRunning, link)
+		later := rig.client.move(t, reconcileRunning, "status", func(issue *dispatch.IssueSummary) { issue.Status = "needs_review" })
+
+		rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+		if got := viewOf(t, rig.w.pool, reconcileRunning); got.LastDispatchSeq >= park.Seq {
+			t.Fatalf("the status read advanced to sequence %d before the park at sequence %d applied", got.LastDispatchSeq, park.Seq)
+		}
+		linked(t, rig, reconcileRunning, "the row read that leaves the park for its event", want)
+		if err := rig.w.taskIssues.reconcile(t.Context(), intake.IssueHint{Issue: reconcileRunning, Revision: later.Seq, Reload: true}); err != nil {
+			t.Fatalf("the native worker could not reload the issue: %v", err)
+		}
+		if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.StoppedBy != reconcileRunning || got.StopSeq != park.Seq {
+			t.Fatalf("the reload recorded %+v, want the park at sequence %d to hold the issue", got, park.Seq)
+		}
+	})
+}
+
 func linkedAll(t *testing.T, rig *issueReconcileRig, key, what string, want ...linkedPull) {
 	t.Helper()
 	if got := linksOf(t, rig, key); !slices.Equal(got, want) {
