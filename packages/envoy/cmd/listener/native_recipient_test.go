@@ -81,7 +81,7 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		cleared, continued                  = "ses_agent_before_clear", "ses_agent_after_clear"
 		moved, back, movedAgain             = "ses_agent_moved", "ses_agent_back", "ses_agent_moved_again"
 		unreadable, unreadableAgent         = "ses_unreadable", "ses_unreadable_agent"
-		hidden, marked                      = "ses_priv_there", "ses_marked_there"
+		hidden, marked, markedRuns          = "ses_priv_there", "ses_marked_there", "ses_marked_runs_there"
 	)
 	rig := newPrivateRig(t)
 	rig.readsListEntries(t)
@@ -100,14 +100,16 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	records.put(t, movedAgain, moveEnded(native.SideLegacy, true))
 	records.look(t)
 	records.put(t, movedAgain, moveEnded(native.SideNative, false))
-	entry := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Projects: []string{"INFRA"}, AdmissionToken: marked}
-	if err := rig.deps.sessions.Put(marked, entry); err != nil {
-		t.Fatal(err)
+	for _, sessionID := range []string{marked, markedRuns} {
+		entry := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Projects: []string{"INFRA"}, AdmissionToken: sessionID, Delivery: session.DeliveryConsumer, Epoch: "e"}
+		if err := rig.deps.sessions.Put(sessionID, entry); err != nil {
+			t.Fatal(err)
+		}
+		if err := rig.deps.sessions.MarkServedElsewhere(testwait.Context(t), sessionID, sessionID, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := rig.deps.sessions.MarkServedElsewhere(testwait.Context(t), marked, marked, nil); err != nil {
-		t.Fatal(err)
-	}
-	for _, sessionID := range []string{began, running, successor, agent, marked, continued, back} {
+	for _, sessionID := range []string{began, running, successor, agent, marked, markedRuns, continued, back} {
 		rig.putListEntry(t, sessionID, "INFRA", nil)
 	}
 	for before, after := range map[string]string{replaced: successor, cleared: continued} {
@@ -120,7 +122,7 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	for _, sessionID := range []string{unreadable, unreadableAgent} {
 		rig.putRawListEntry(t, sessionID, nil, []byte("{"))
 	}
-	for _, sessionID := range []string{running, successor} {
+	for _, sessionID := range []string{running, successor, markedRuns} {
 		if _, err := presence.Write(testwait.Context(t), rig.harness.client.Conn, sessionID, native.Presence{SessionID: sessionID, ClientInstanceID: "process-1"}); err != nil {
 			t.Fatalf("write the presence of %s: %v", sessionID, err)
 		}
@@ -162,6 +164,7 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	}{
 		{began, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
 		{marked, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
+		{markedRuns, sessionStateConnected, session.Live, http.StatusOK, 1, 0, http.StatusOK},
 		{running, sessionStateConnected, session.Live, http.StatusOK, 1, 0, http.StatusOK},
 		{replaced, sessionStateConnected, session.Live, http.StatusOK, 1, 0, http.StatusOK},
 		{agent, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
