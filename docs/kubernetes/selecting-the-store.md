@@ -381,6 +381,7 @@ For an agent whose program the launcher runs itself (a role in `acp_roles`), the
 When each pass of one minute left new lines of the conversation unsaved, the launcher puts `unsaved` into the agent's state, with the time of the first failure and the error of the last one.
 The daemon then queues one `message-refused` notice for the architect.
 The same failure is told once, also after a restart of the daemon, and an agent causes at most one such notice an hour.
+The controller works on no issue, so for its conversation the daemon raises the alert `conversation-unsaved` instead, at most one an hour.
 A conversation whose row another writer moved counts as unsaved until the generation ends, and one that a newer generation keeps does not.
 Where the database cannot be reached but the agent wrote nothing new since a save, nothing is unsaved and nobody is told.
 Before the first save of a start, the conversation counts as unsaved even when the agent wrote nothing.

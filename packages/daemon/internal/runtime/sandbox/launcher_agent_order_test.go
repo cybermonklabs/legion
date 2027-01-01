@@ -309,3 +309,20 @@ func TestAnUnsupportedAgentProgramIsRefusedBeforeTaskConfirmation(t *testing.T) 
 		})
 	}
 }
+
+func TestTheOrderOfTheControllerNamesNoIssue(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := controllerSpec(t)
+	spec.Backend, spec.AgentProgram, spec.Model = runtime.BackendClaude, shimwire.AgentProgramClaudeCode, "the-model"
+	start := launcherCommand(launchOf(t, r, spec), r)
+	if start.Agent == nil || start.Agent.Role != string(claim.RoleController) || start.Agent.RoleType != string(claim.RoleController) || start.Agent.Issue != "" {
+		t.Fatalf("the order of the controller is %+v, want one with its role and without an issue", start.Agent)
+	}
+	if err := start.Validate(); err != nil {
+		t.Errorf("the order was refused: %v", err)
+	}
+}

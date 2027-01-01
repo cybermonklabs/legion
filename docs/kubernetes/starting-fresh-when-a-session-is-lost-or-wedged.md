@@ -118,3 +118,4 @@ The operator can compact the controller's transcript while keeping its session a
 The controller cannot target its own claim through these actions.
 So the operator's `--claim` is the one way onto that claim.
 A relaunch the daemon makes of a controller whose session is older than `controller_session_max_age_hours` (72 by default, `0` off) starts a fresh session instead of resuming it, and the daemon stops no live controller for its age.
+The age counts from the time in the session's ID, or from the session's first registration where the ID tells no time, as with Claude Code.

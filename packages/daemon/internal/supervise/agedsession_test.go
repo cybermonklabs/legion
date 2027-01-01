@@ -134,8 +134,10 @@ func TestOnlyAControllersSessionWithoutATimeInItsIDKeepsItsStart(t *testing.T) {
 	if h.claim().SessionRun.Began.IsZero() {
 		t.Fatal("the controller's session with a random ID keeps no start")
 	}
+	h.withSessionAge(time.Hour)
+	h.clock.setNow(h.clock.Now().Add(2 * time.Hour))
 	h.dies()
-	h.upAgainOn(agedSession(h.clock.Now(), time.Hour))
+	h.upAgainOn(agedSession(h.clock.Now(), time.Minute))
 	if began := h.claim().SessionRun.Began; !began.IsZero() {
 		t.Errorf("the controller's next session tells its own start, and the claim still keeps %s", began)
 	}
