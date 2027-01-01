@@ -318,43 +318,76 @@ func TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook(t *testing
 
 func TestAStopNoticeLeavesAnIndependentRootAbleToReopenFromItsListing(t *testing.T) {
 	t.Parallel()
-	log := []json.RawMessage{
-		listedProofMove(3, listedProofPerson, record.DoneStatus, false),
-		listedProofComment(4),
-		listedProofMove(5, listedProofPerson, "todo", false),
-		listedProofNotice(6, 9),
-		listedProofMove(7, listedProofPerson, "todo", false, "title"),
-	}
-	child := closedWriteChild()
-	child.Tree, child.DispatchStatus, child.LastDispatchSeq = writeChild, record.DoneStatus, 3
-	child.ReadmittedSeq, child.ReadmittedGeneration = 2, child.Generation
-	r := newListedProofRig(t, log, child)
+	for _, tc := range []struct {
+		name    string
+		labeled bool
+	}{
+		{name: "a root with its label ends held by the stop, and a later todo starts it", labeled: true},
+		{name: "a root without its label stays done, and the notice holds no listing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			log := []json.RawMessage{
+				listedProofMove(3, listedProofPerson, record.DoneStatus, tc.labeled),
+				listedProofComment(4),
+				listedProofMove(5, listedProofPerson, "todo", tc.labeled),
+				listedProofNotice(6, 9),
+				listedProofMove(7, listedProofPerson, "todo", tc.labeled, "title"),
+				listedProofMove(8, listedProofPerson, "todo", tc.labeled),
+			}
+			child := closedWriteChild()
+			child.Tree, child.DispatchStatus, child.LastDispatchSeq = writeChild, record.DoneStatus, 3
+			child.ReadmittedSeq, child.ReadmittedGeneration, child.HandedOver = 2, child.Generation, tc.labeled
+			r := newListedProofRig(t, log, child)
 
-	r.listing(7, false)
-	id := intake.DispatchEventID(1006)
-	taken, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{id})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.listing(7, false)
-	afterSecond := r.child()
-	for range 3 {
-		r.listing(7, false)
-	}
-	reads, _ := r.snaps.counts(writeChild)
-	if !taken[id] || afterSecond.Phase == phase.Done || reads < 1 || reads > 3 {
-		t.Fatalf("%s took the stop on the first listing: %t, phase after the second listing: %s, snapshot reads after five listings: %d; want the notice taken, the issue reopened, and one to three reads",
-			writeChild, taken[id], afterSecond.Phase, reads)
+			r.listing(7, tc.labeled)
+			id := intake.DispatchEventID(1006)
+			taken, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 3 {
+				r.listing(7, tc.labeled)
+			}
+			before, _ := r.snaps.counts(writeChild)
+			r.listing(7, tc.labeled)
+			reads, _ := r.snaps.counts(writeChild)
+			var by string
+			if tc.labeled {
+				by = listedProofSource
+			}
+			got := r.child()
+			if slotted := slotHeld(t, r.w.pool, writeChild); !taken[id] || got.Phase != phase.Done || got.StoppedBy != by || slotted || reads != before {
+				t.Fatalf("%s took the stop on the first listing: %t; after five listings it is at phase %s, stopped by %q, slotted %t, and the last listing read it %d times; want the notice taken, phase done, stopped by %q, no slot and no read",
+					writeChild, taken[id], got.Phase, got.StoppedBy, slotted, reads-before, by)
+			}
+			if !tc.labeled {
+				if reads < 1 || reads > 3 {
+					t.Fatalf("five listings read %s %d times; want one to three", writeChild, reads)
+				}
+				return
+			}
+			r.listing(8, true)
+			r.listing(8, true)
+			if got := r.child(); got.StoppedBy != "" || !slotHeld(t, r.w.pool, writeChild) {
+				t.Fatalf("after a person's later todo %s is stopped by %q with its slot %t; want it started", writeChild, got.StoppedBy, slotHeld(t, r.w.pool, writeChild))
+			}
+		})
 	}
 }
 
+// TestAStopNoticeInACycleOfStoredParentsDoesNotRereadItsRecipient: writeChild is done at 3 and
+// gets its notice at 5, before a person's in_progress at 6. The issue worker takes the notice at
+// once (no move out of done comes before it) and wakes the other issue of the stored cycle once,
+// without a second read of the recipient. A notice after a move out of done that the record has not
+// taken waits for that move and wakes nothing until then (TestAStopNoticeToADoneIssueWaitsOnlyForAMoveItsRecordHasNotTaken).
 func TestAStopNoticeInACycleOfStoredParentsDoesNotRereadItsRecipient(t *testing.T) {
 	t.Parallel()
 	log := []json.RawMessage{
 		listedProofMove(3, listedProofPerson, record.DoneStatus, false),
 		listedProofComment(4),
-		listedProofMove(5, listedProofPerson, "in_progress", false),
-		listedProofNotice(6, 9),
+		listedProofNotice(5, 9),
+		listedProofMove(6, listedProofPerson, "in_progress", false),
 	}
 	child := closedWriteChild()
 	child.DispatchStatus, child.LastDispatchSeq = record.DoneStatus, 3
@@ -369,11 +402,11 @@ func TestAStopNoticeInACycleOfStoredParentsDoesNotRereadItsRecipient(t *testing.
 	}
 
 	done := make(chan error, 1)
-	hint := intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1006, Revision: 6}
+	hint := intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1005, Revision: 5}
 	if !r.queue.offer(t.Context(), hint, func(err error) { done <- err }) {
-		t.Fatal("the issue worker refused the notice at 6")
+		t.Fatal("the issue worker refused the notice at 5")
 	}
-	if err := testwait.Receive(t, "the issue worker to handle the notice at 6", done); err != nil {
+	if err := testwait.Receive(t, "the issue worker to handle the notice at 5", done); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the worker to finish the wake or read the recipient again", func() bool {

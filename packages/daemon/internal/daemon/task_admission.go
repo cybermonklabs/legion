@@ -185,7 +185,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 		}
 		if recorded != nil && listingReadmits(*recorded, fact) {
-			_, todo, err := w.listingProof(ctx, recorded, fact)
+			change, todo, err := w.listingProof(ctx, recorded, fact)
 			if err != nil || todo.move == 0 {
 				w.log.Warn("a listing re-admits no issue whose Dispatch event log proves no move back to todo; it reads the issue again",
 					"issue", fact.Key, "listed", fact.Seq, "recorded", recorded.LastDispatchSeq, "error", err)
@@ -199,6 +199,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 			fact.TodoMoveSeq = todo.move
+			fact.ListedTodoByPerson = change != nil && change.Seq == todo.move && change.Person() != ""
 		} else if recorded != nil && (unprovenTodoChild(*recorded, fact) || staleTodoChild(*recorded, fact)) {
 			todo, err := w.unprovenTodoMove(ctx, *recorded, fact)
 			if err != nil || todo.refused {
@@ -343,6 +344,11 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 	}
 	closed := !snapshot.Open && fact.Status == record.DoneStatus
 	if !closed && !taskSnapshotStops(snapshot) {
+		if snapshot.Open && snapshot.Parent != nil {
+			if _, _, err := w.taskIssues.foldTaskChildTodo(ctx, snapshot, false); err != nil {
+				return err
+			}
+		}
 		return w.recordRootParent(ctx, fact)
 	}
 	takes, err := w.taskIssues.takesStops(ctx, snapshot)
@@ -372,7 +378,7 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 	case err != nil:
 		return err
 	case fact.VerifiedCloseAt != nil:
-		fact.TaskCloseRetros = heldTaskCloseRetros(snapshot)
+		fact.TaskCloseWorkers = heldTaskCloseWorkers(snapshot, snapshot.Parent == nil)
 	}
 	handlers := w.taskIssues.lifecycleHandlers
 	if len(handlers) == 0 {
@@ -501,8 +507,12 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 	if snapshot.Issue != fact.Key || snapshot.Project != w.dispatchProject || snapshot.Revision < fact.Seq {
 		return false, fmt.Errorf("Dispatch workflow does not cover the listed todo of %s at revision %d", fact.Key, fact.Seq)
 	}
-	if !snapshot.Open || snapshot.Status != "todo" || snapshot.Parent != nil && snapshot.Parent.Issue != fact.Parent {
+	if !snapshot.Open || snapshot.Parent != nil && snapshot.Parent.Issue != fact.Parent {
 		return true, nil
+	}
+	if snapshot.Status != "todo" {
+		_, _, err := w.taskIssues.foldTaskChildTodo(ctx, snapshot, false)
+		return true, err
 	}
 	if snapshot.Parent == nil {
 		return snapshot.Revision > fact.Seq, nil
@@ -709,10 +719,6 @@ func (w *workflowRuntime) readAdmittedTask(issue string) {
 	if !queue.offer(w.life, hint, queue.retryAfter(w.life, hint)) && w.life.Err() == nil {
 		queue.deferRead(hint)
 	}
-}
-
-func (w *workflowRuntime) productionCheckRole() string {
-	return string(w.engine.ProductionCheckRole())
 }
 
 func (w *workflowRuntime) listedPersonHandover(ctx context.Context, fact intake.DispatchIssue) (intake.DispatchIssue, bool, error) {

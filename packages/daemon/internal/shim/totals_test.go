@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -276,6 +277,32 @@ func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
 			p.readAhead(t)
 			row.drive(t, sh, p, child)
 		})
+	}
+}
+
+func TestTheShimReportsHowLongItsModelCountsHaveBeenStable(t *testing.T) {
+	t.Parallel()
+	path := socketPath(t)
+	daemon := listen(t, path)
+	child := scripted(t, modelA, slices.Concat(setModelA, []string{"await-go", "end acme model-a"})...)
+	run(t, config(t, path, child), newClock())
+	p := daemon.accept(t)
+	p.open(t)
+	p.readAhead(t)
+
+	p.expectFrames(t, "ready")
+	beforeCall := time.Now()
+	p.sendLine(t, `{"type":"fake_go"}`)
+	p.expectFrames(t, "message_end")
+	afterCall := time.Now()
+	beforeRead := time.Now()
+	result, _ := p.readTotals(t, "read-1")
+	afterRead := time.Now()
+	expectTotals(t, result, shimwire.Totals{Read: 1, SetModel: modelA, Counts: []shimwire.ModelCount{{Model: modelA, Calls: 1}}})
+
+	earliest, latest := beforeRead.Sub(afterCall), afterRead.Sub(beforeCall)
+	if result.StableFor <= 0 || result.StableFor < earliest || result.StableFor > latest {
+		t.Fatalf("snapshot reports %s since the last model call, want a duration in [%s, %s]", result.StableFor, earliest, latest)
 	}
 }
 

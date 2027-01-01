@@ -14,8 +14,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightDeploymentForAPI,
 	Description: "Test hook: change only the durable timestamp of GitHub visibility, proof, denial, token, pending_link or read_claim state. Times are relative to PostgreSQL now(). No matching record answers 404 NOTHING_TO_AGE.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).ageGitHubState(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).ageGitHubState(arg0, arg1)
 	},
 	TestHook:   true,
 	WriteClass: core.ScopeDeploymentForAPI,

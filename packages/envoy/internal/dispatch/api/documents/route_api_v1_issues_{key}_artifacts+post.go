@@ -25,6 +25,7 @@ var RoutePostV1IssuesKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 		"image/png has mime image/jpeg. An SVG is a file under its declared type.\n\n"+
 		"An upload matches an existing issue artifact by name or slug. Uploading as plan-md when the artifact "+
 		"is plan.md creates its next version, not a second artifact.\n\n"+
+		artifactUploadVersionDescription+
 		"An issue has at most one document in each role. The reserved slugs for verification.md and plan.md "+
 		"set the verification and plan roles. Later uploads keep the role on the same artifact. The issue read "+
 		"gives verification_artifact_id and plan_artifact_id for the documents that exist.\n\n"+
@@ -67,9 +68,9 @@ var RoutePostV1IssuesKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 		"gives 400 KEY_INVALID first.",
 		core.MaxNewArtifactNameBytes, documentkit.MaxNewArtifactKeyBytes, ArtifactUploadLimitsDescription,
 	) + "\n\n" + core.PlanDocumentWriteText("Writing new Markdown by upload to") +
-		" A replay of a successful upload under its Idempotency-Key answers the saved version without these checks.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).uploadArtifact(arg0, arg1)
+		" A replay of a successful upload under its Idempotency-Key answers the saved version without these checks." + "\n\n" + core.PointerIndexOwedDescription,
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).uploadArtifact(arg0, arg1)
 	},
 	Replay:             UploadReplayV1,
 	BodyLimit:          core.UploadBodyLimit,
@@ -82,6 +83,12 @@ var RoutePostV1IssuesKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 		Request: documentkit.JsonArtifactUpload{}, Multipart: true, Advice: displaymodel.WriteAdvice{},
 	},
 })
+
+const artifactUploadVersionDescription = "An upload that replaces a document names the version it replaces: " +
+	"precondition {document} holds the token GET /api/v1/artifacts/{id}/text answers, and multipart takes the same " +
+	"JSON in the precondition field. A replacement that names none is 400 PRECONDITION_REQUIRED and writes nothing, " +
+	"and a token the document no longer carries is 409 PRECONDITION_FAILED. A document outside the Proof schema " +
+	"has no token, so the upload that repairs it names none.\n\n"
 
 var ArtifactUploadLimitsDescription = core.RouteDescriptionNumbers.Sprintf(
 	"An upload gives 413 CAP_EXCEEDED above %d MiB for Markdown or %d MiB for a file. It also refuses more "+

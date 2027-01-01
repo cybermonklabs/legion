@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
@@ -68,6 +69,9 @@ func endedMove(opened time.Time, change *native.TransferChange) moveRecord {
 		if opened.Before(record.began) {
 			record.began = opened
 		}
+		if !start.At.IsZero() {
+			record.began = start.At
+		}
 	}
 	return record
 }
@@ -127,7 +131,7 @@ func moveFacts(record moveRecord, at lists.State, word string) mailrules.MoveFac
 		facts.LastFrom = &mailrules.LogPosition{LogID: from.LogID, LogSeq: from.LogSeq}
 	}
 	if at.RowStands {
-		facts.Newest.Seq, facts.CopyMove = newestCopy(at.Row, at.Mailboxes), at.Row.Change
+		facts.Newest.Seq, facts.CopyMove = chains.Index(at.Row, at.Mailboxes).Newest, at.Row.Change
 	}
 	return facts
 }

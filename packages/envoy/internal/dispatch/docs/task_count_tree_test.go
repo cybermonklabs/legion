@@ -175,7 +175,7 @@ func TestAVersionsTaskRunStartsAreThoseOfTheTreeItsWriteStored(t *testing.T) {
 			return err
 		}
 		ledger := ledgerFrom(ctx)
-		if err := ledger.wroteWholeText(ctx, ledger.writes.Tx(), artifactID, wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), stamp: renderStampOf(service.logger, artifactID, tree, pmdoc.ServedSchema())}, tree); err != nil {
+		if err := ledger.wroteWholeText(ctx, ledger.writes.Tx(), artifactID, wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), stamp: renderStampOf(service.logger, artifactID, renderedTree{tree: tree}, pmdoc.ServedSchema())}, tree); err != nil {
 			return err
 		}
 		_, err := ledger.QueueVersion(ctx, artifactID, Stored{Markdown: markdown, Tree: tree}, []model.Actor{alice}, nil)
@@ -216,7 +216,7 @@ func TestTaskRunsContinueAcrossUnflushedLedgerVersions(t *testing.T) {
 	}
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		for _, markdown := range []string{tasks, "The tasks were removed.\n", tasks, tasks} {
-			if _, err := WriteDocumentText(ctx, service, artifactID, markdown, alice, nil, false, nil); err != nil {
+			if _, err := WriteDocumentText(ctx, service, artifactID, markdown, alice, nil, false, joinedDocumentToken(t, ctx, service, artifactID)); err != nil {
 				return err
 			}
 			tx, _ := txFromContext(ctx)

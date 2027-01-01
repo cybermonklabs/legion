@@ -54,9 +54,6 @@
     "previous_version": {
       "type": "integer"
     },
-    "production_check_role": {
-      "type": "string"
-    },
     "source": {
       "enum": [
         "default",

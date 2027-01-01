@@ -10,7 +10,6 @@ go_library(
         "artifact_upload_preparation.go",
         "artifacts.go",
         "bridge_access_testhooks.go",
-        "bridge_asks_testhooks.go",
         "bridge_documents_testhooks.go",
         "bridge_graph_testhooks.go",
         "bridge_issues_testhooks.go",
@@ -43,7 +42,6 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/commitid",
         "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -59,6 +57,7 @@ go_library(
         "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
+        "//packages/envoy/internal/dispatch/issues",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/pmdoc",
