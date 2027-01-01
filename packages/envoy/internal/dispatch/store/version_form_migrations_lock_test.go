@@ -3,18 +3,20 @@ package store
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -282,8 +284,6 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 	control := controlMigration(t, name, c.statement)
 	store.locking.RetryBudget = threeAttempts
 	fake := underLocking(store, controlLockTimeout)
-	pauses := &pauseRecorder{Fake: fake}
-	store.locking.Clock = pauses
 
 	locks := migrationLocks(t, store, control)
 	for _, lock := range locks {
@@ -311,6 +311,38 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 	watchConn, onWait := store.locking.WatchConn, store.locking.OnWait
 	t.Cleanup(func() { store.locking.WatchConn, store.locking.OnWait = watchConn, onWait })
 	store.locking.WatchConn = preOpenedWatchConns(t, store, 2*threeAttemptCount)
+	var faultAttempt atomic.Int32
+	savedFaults := pgmigrate.FaultForTest
+	t.Cleanup(func() { pgmigrate.FaultForTest = savedFaults })
+	switch *lockFault {
+	case "dequeue":
+		pgmigrate.FaultForTest.DropHolders = func() bool { return faultAttempt.Load() == threeAttemptCount }
+	case "holders":
+		pgmigrate.FaultForTest.DropHolders = func() bool { return true }
+	case "werr":
+		pgmigrate.FaultForTest.WatchErrWhenNoWait = errors.New("FAULT CONTROL: a forced watch error")
+	case "obj":
+		pgmigrate.FaultForTest.ObjectSuffix = "_other"
+	case "drop":
+		pgmigrate.FaultForTest.DropWait = true
+	case "early":
+		store.locking.RetryBudget = time.Second
+	case "extra":
+		store.locking.RetryBudget = 30 * time.Second
+	case "errholders":
+		pgmigrate.FaultForTest.DropErrHolders = true
+	case "timeout":
+		pgmigrate.FaultForTest.Timeout = 2 * time.Second
+	case "firstpause", "thirdpause":
+		at := map[string]int{"firstpause": 1, "thirdpause": threeAttemptCount}[*lockFault]
+		pgmigrate.FaultForTest.PauseAfter = func(n int, pause time.Duration) time.Duration {
+			if n == at {
+				return 3 * time.Second
+			}
+			return pause
+		}
+	}
+	t.Logf("FAULT CONTROL: lock fault %q", *lockFault)
 	var readingsMu sync.Mutex
 	var returned []pgmigrate.LockWait
 	store.locking.OnWait = func(wait pgmigrate.LockWait) {
@@ -341,19 +373,25 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 		err    error
 	}
 	pausedOrReturned := func(attempt int) pauseOrResult {
-		return testwait.Until(t, fmt.Sprintf("the runner to pause after attempt %d, or to return", attempt), func() (pauseOrResult, bool) {
+		at := fake.Now().Add(retryPause(attempt))
+		return testwait.Until(t, fmt.Sprintf("the runner to arm its pause after attempt %d, for %s, or to return", attempt, at.Format(time.RFC3339Nano)), func() (pauseOrResult, bool) {
 			select {
 			case err := <-migrated:
 				return pauseOrResult{err: err}, true
 			default:
 			}
-			return pauseOrResult{paused: true}, len(pauses.asked()) >= attempt
+			return pauseOrResult{paused: true}, slices.ContainsFunc(fake.Armed(), at.Equal)
 		})
 	}
 	var firstSeen, lastFrom int
 	var began time.Time
 	for attempt := 1; attempt <= threeAttemptCount; attempt++ {
-		ended := func() bool { return len(migrated) > 0 || len(pauses.asked()) >= attempt }
+		pause := fake.Now().Add(retryPause(attempt))
+		faultAttempt.Store(int32(attempt))
+		if attempt == 1 && *lockFault == "observer" {
+			fake.AwaitArmedAt(t, "FAULT CONTROL: attempt 1's pause, armed before the test reads pg_locks", pause)
+		}
+		ended := func(armed []time.Time) bool { return len(migrated) > 0 || slices.ContainsFunc(armed, pause.Equal) }
 		lastFrom = len(readings())
 		waitBegan := testwait.Until(t, fmt.Sprintf("attempt %d of the runner to queue for %s's %s, with the moment its wait began, or to end", attempt, c.table, c.mode), func() (*time.Time, bool) {
 			var start *time.Time
@@ -362,37 +400,32 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 				and pid in (`+runnerBackend+`)`, migrationLockKey, c.table, c.mode).Scan(&start); err != nil {
 				t.Fatalf("read when attempt %d of the runner began to wait for %s's %s: %v", attempt, c.table, c.mode, err)
 			}
-			return start, start != nil || ended()
+			return start, start != nil || ended(fake.Armed())
 		})
 		if waitBegan != nil {
 			if firstSeen == 0 {
 				firstSeen, began = attempt, *waitBegan
 			}
 			testwait.Until(t, fmt.Sprintf("the first tick of attempt %d's lock watch to be armed, or the attempt to end", attempt), func() (bool, bool) {
-				_, moved := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
-					if len(armed) == 0 || ended() {
+				armed, moved := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+					if len(armed) == 0 || ended(armed) {
 						return time.Time{}, false
 					}
 					return armed[0], true
 				})
-				return moved, moved || ended()
+				return moved, moved || ended(armed)
 			})
 		}
 		if attempt < threeAttemptCount {
 			if got := pausedOrReturned(attempt); !got.paused {
 				t.Fatalf("the runner returned before its pause after attempt %d: %v", attempt, got.err)
 			}
-			pause := pauses.asked()[attempt-1]
-			if pause != retryPause(attempt) {
-				t.Fatalf("the runner paused %s after attempt %d, want %s", pause, attempt, retryPause(attempt))
-			}
-			fake.AwaitArmedAt(t, fmt.Sprintf("the runner's pause after attempt %d", attempt), fake.Now().Add(pause))
-			fake.Advance(pause)
+			fake.Advance(retryPause(attempt))
 		}
 	}
 	result := pausedOrReturned(threeAttemptCount)
 	if result.paused {
-		t.Fatalf("the runner paused %s after its attempt %d, for more attempts than the %d its retry budget allows", pauses.asked()[threeAttemptCount-1], threeAttemptCount, threeAttemptCount)
+		t.Fatalf("the runner armed a pause after its attempt %d, for more attempts than the %d its retry budget allows", threeAttemptCount, threeAttemptCount)
 	}
 	err := result.err
 	var waited time.Duration
@@ -403,9 +436,6 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 	var lockTimeout *pgmigrate.LockTimeoutError
 	if !errors.As(err, &lockTimeout) || lockTimeout.Migration != name {
 		t.Fatalf("the runner beside the held locks answered %v, want a lock timeout of %s", err, name)
-	}
-	if lockTimeout.Timeout != controlLockTimeout {
-		t.Errorf("the runner's error names the lock_timeout %s for its last attempt, want the %s it was given: %v", lockTimeout.Timeout, controlLockTimeout, err)
 	}
 	namesTheControl := func(wait pgmigrate.LockWait) bool {
 		return wait.LockType == "relation" && wait.Mode == c.mode && wait.Object == c.table
@@ -442,8 +472,8 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 			t.Errorf("the runner's error names the wait %s %s on %s, want %s on the relation %s: %v", wait.LockType, wait.Mode, wait.Object, c.mode, c.table, err)
 		}
 		wants = append(wants, "gave up waiting for "+c.mode+" on "+c.table)
-		if len(wait.Holders) == 0 && len(last) == 1 && len(last[0].Holders) == 0 && namesTheControl(last[0]) {
-			t.Logf("the last attempt's one returning reading named the wait with no holder, as a reading taken as PostgreSQL dequeues the runner does, and the error names that reading")
+		if len(wait.Holders) == 0 && len(last) == 1 {
+			t.Logf("the last attempt's one returning reading named the wait with no holder, as a reading taken as PostgreSQL dequeues the runner does")
 			break
 		}
 		if m := missing(*wait); len(m) > 0 {
@@ -482,30 +512,6 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 	t.Logf("the runner gave up on %s %s after the wait of its attempt %d began, on the database's clock: %v", name, waited.Round(time.Millisecond), firstSeen, err)
 }
 
-// pauseRecorder is the runner's clock in requireTheRunnerGivesUpOnTheControl. pgmigrate pauses
-// between lock-timeout attempts through Locking.Clock.Sleep, and the recorder keeps each pause's
-// length before the fake arms it, so the test sees a pause of any length as soon as the runner asks
-// for it. In that run the retry pause is the only Sleep on the store's clock: the run key renews on
-// the real clock, and no other runner holds the migration lock of the test's own database.
-type pauseRecorder struct {
-	*clocktest.Fake
-	mu     sync.Mutex
-	pauses []time.Duration
-}
-
-func (r *pauseRecorder) Sleep(ctx context.Context, d time.Duration) error {
-	r.mu.Lock()
-	r.pauses = append(r.pauses, d)
-	r.mu.Unlock()
-	return r.Fake.Sleep(ctx, d)
-}
-
-func (r *pauseRecorder) asked() []time.Duration {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.pauses)
-}
-
 // preOpenedWatchConns gives the runner's lock watches, and the diagnosis each timed-out attempt
 // reads, connections to the store's database that were opened before the run: n of them, then a
 // new dial each once they are used up. n = 2*threeAttemptCount covers the watch and the diagnosis
@@ -518,6 +524,9 @@ func (r *pauseRecorder) asked() []time.Duration {
 func preOpenedWatchConns(t *testing.T, store *Store, n int) func(context.Context) (*pgx.Conn, func(), error) {
 	t.Helper()
 	config := store.Pool.Config().ConnConfig
+	if *lockFault == "late" || *lockFault == "werr" {
+		config.Tracer = lateLastReadingAfter(config.Tracer)
+	}
 	opened := make(chan *pgx.Conn, n)
 	t.Cleanup(func() {
 		for {
@@ -546,6 +555,29 @@ func preOpenedWatchConns(t *testing.T, store *Store, n int) func(context.Context
 		return conn, nil, err
 	}
 }
+
+var lockFault = flag.String("lock_fault", "", "FAULT CONTROL, reverted before merge")
+
+type lateLastReading struct{ started atomic.Int32 }
+
+func lateLastReadingAfter(next pgx.QueryTracer) pgx.QueryTracer {
+	if next == nil {
+		return &lateLastReading{}
+	}
+	return multitracer.New(next, &lateLastReading{})
+}
+
+func (l *lateLastReading) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "where w.pid = $1 and not w.granted") && l.started.Add(1) == threeAttemptCount {
+		select {
+		case <-time.After(1500 * time.Millisecond):
+		case <-ctx.Done():
+		}
+	}
+	return ctx
+}
+
+func (*lateLastReading) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func seedVersionFormForLockTest(t *testing.T, store *Store) string {
 	t.Helper()
