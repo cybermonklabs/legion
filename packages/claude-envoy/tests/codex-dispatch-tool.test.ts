@@ -31,6 +31,7 @@ import { settled } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { BUNDLE_ENTRYPOINTS } from "../scripts/build"
+import { codexRuntimesDirectory } from "../src/codex/codex-runtime"
 import {
   DISPATCH_TOOL_COMMANDS,
   dispatchCommandAllowed,
@@ -457,6 +458,7 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     const env = dispatchCommandEnv(poisoned, {
       configFilePath: "/tmp/envoy.json",
       home: "/tmp/codex-home",
+      pluginDirectory: "/plugin",
       sessionId: CALLING_THREAD,
     })
     for (const variable of SESSION_VARIABLES) {
@@ -472,7 +474,7 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
   })
 
   // If this test fails because it is brittle, delete it.
-  test("credential and sign-in file paths keep the server's cwd, including every broker path variable", () => {
+  test("relative credential and sign-in file paths start at the plugin's directory, including every broker path variable", () => {
     const paths = [
       ...BROKER_VARIABLES.filter((name) => name === "HOME" || /(?:_FILE|_DIR|_HOME)$/.test(name)),
       "DISPATCH_TOKEN_FILE",
@@ -488,23 +490,34 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     const env = dispatchCommandEnv(base, {
       configFilePath: null,
       home: "/codex-home",
+      pluginDirectory: "/plugin",
       sessionId: CALLING_THREAD,
     })
-    for (const name of paths) expect(env[name]).toBe(resolve(`credentials/${name}`))
+    for (const name of paths) expect(env[name]).toBe(`/plugin/credentials/${name}`)
     const spaced = dispatchCommandEnv(
       {
         AGENT_SECRETS_DEVICE_LOGIN_FILE: "  credentials/login.json  ",
         DISPATCH_TOKEN_FILE: " credentials/token ",
       },
-      { configFilePath: null, home: "/codex-home", sessionId: CALLING_THREAD },
+      {
+        configFilePath: null,
+        home: "/codex-home",
+        pluginDirectory: "/plugin",
+        sessionId: CALLING_THREAD,
+      },
     )
-    expect(spaced["AGENT_SECRETS_DEVICE_LOGIN_FILE"]).toBe(resolve("credentials/login.json"))
-    expect(spaced["DISPATCH_TOKEN_FILE"]).toBe(resolve(" credentials/token "))
+    expect(spaced["AGENT_SECRETS_DEVICE_LOGIN_FILE"]).toBe("/plugin/credentials/login.json")
+    expect(spaced["DISPATCH_TOKEN_FILE"]).toBe("/plugin/ credentials/token ")
   })
 
   // If this test fails because it is brittle, delete it.
   test("PATH keeps only its absolute entries, in order, else a fixed system PATH", () => {
-    const options = { configFilePath: null, home: "/codex-home", sessionId: CALLING_THREAD }
+    const options = {
+      configFilePath: null,
+      home: "/codex-home",
+      pluginDirectory: "/plugin",
+      sessionId: CALLING_THREAD,
+    }
     const mixed = ":.:bin:/opt/tools/bin::node_modules/.bin:/usr/bin:~/bin:"
     expect(dispatchCommandEnv({ PATH: mixed }, options)["PATH"]).toBe("/opt/tools/bin:/usr/bin")
     for (const path of [undefined, "", ":", ".:bin:node_modules/.bin"]) {
@@ -1091,12 +1104,13 @@ describe("the dispatch child's configuration is the server's, never its checkout
 
   beforeAll(async () => {
     home = join(root, "work")
-    pluginRoot = join(root, "plugin")
+    pluginRoot = join(root, "codex-home/plugins/cache/legion-plugins/codex-envoy/1.0.0")
     configFile = join(root, "account", "envoy.json")
     marker = join(root, "host-code-ran")
     for (const directory of [home, pluginRoot, join(pluginRoot, "dist"), join(root, "account")]) {
       await mkdir(directory, { recursive: true })
     }
+    await writeFile(join(pluginRoot, "package.json"), '{ "type": "module" }')
     await writeFile(join(pluginRoot, "server.token"), serverToken)
     await writeFile(join(home, "server.token"), hostileToken)
     own = Bun.serve({
@@ -1131,6 +1145,10 @@ describe("the dispatch child's configuration is the server's, never its checkout
       join(pluginRoot, "dist", "dispatch.js"),
       `import ${JSON.stringify(dispatchBundle)};\n`,
     )
+    await writeFile(
+      join(pluginRoot, "dist", "envoy-channel.js"),
+      `import ${JSON.stringify(channelEntry)};\n`,
+    )
     environment = {
       CODEX_HOME: join(root, "codex-home"),
       DISPATCH_STATE_DIR: join(root, "dispatch-state"),
@@ -1143,7 +1161,7 @@ describe("the dispatch child's configuration is the server's, never its checkout
     }
     server = await startedCodexServer({
       name: "codex-dispatch-config-test",
-      args: ["--no-env-file", "--config=/dev/null", channelEntry, "--host", "codex"],
+      args: ["--no-env-file", "--config=/dev/null", "./dist/envoy-channel.js", "--host", "codex"],
       cwd: pluginRoot,
       env: environment,
     })
@@ -1285,11 +1303,12 @@ describe("the dispatch child's configuration is the server's, never its checkout
   )
 
   test.each([
-    ["only beside the plugin", true],
+    ["only beside the installed plugin", true],
     ["only in the checkout", false],
   ] as const)(
     "the hook reads a relative credential path where this tool does: the file is %s",
     async (_name, isOn) => {
+      expect(await readdir(codexRuntimesDirectory(join(root, "plugin-data")))).toHaveLength(1)
       const file = join(isOn ? home : pluginRoot, "server.token")
       const original = await readFile(file, "utf8")
       try {

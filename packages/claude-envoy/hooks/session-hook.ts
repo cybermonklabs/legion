@@ -363,7 +363,6 @@ async function nativeAskDispatch({
     if (pluginDirectory === undefined) {
       throw new Error("PLUGIN_ROOT is unset; Codex sets it for every plugin hook")
     }
-    process.chdir(pluginDirectory)
     const file = sessionConfigFile(HOST, process.env)
     const { env, isPinned } = await ownDispatchCommand(file, {
       home: codexHome(process.env),

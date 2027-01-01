@@ -1006,7 +1006,7 @@ async function runDispatchTool(
   const { env, isPinned } = await ownDispatchCommand(configFile, {
     home,
     sessionId,
-    pluginDirectory: build.directory,
+    pluginDirectory: build.installRoot,
   })
   const turnCwd = isPinned
     ? ((await latestTurnCwd(

@@ -100,7 +100,12 @@ test.each([
   expect(run.registrations).toEqual([])
   expect(run.relaySubscribed(POD_SESSION)).toBe(false)
 
-  const env = dispatchCommandEnv(run.env, { home: run.root, configFilePath: null, sessionId: A })
+  const env = dispatchCommandEnv(run.env, {
+    home: run.root,
+    configFilePath: null,
+    pluginDirectory: run.root,
+    sessionId: A,
+  })
   const entry = resolve(import.meta.dir, "../../envoy-client/bin/dispatch.ts")
   const result = await run.settled(
     "Dispatch's refusal to use the empty projected token",
@@ -349,7 +354,12 @@ test("a standby for a second Codex registers nothing and deletes nothing", async
 
 test("the Codex dispatch command signs in as the recorded pod session, not the calling thread", async () => {
   const run = await startSharedAppServer(0, { podSession: POD_SESSION })
-  const env = dispatchCommandEnv(run.env, { home: run.root, configFilePath: null, sessionId: A })
+  const env = dispatchCommandEnv(run.env, {
+    home: run.root,
+    configFilePath: null,
+    pluginDirectory: run.root,
+    sessionId: A,
+  })
   const entry = resolve(import.meta.dir, "../../envoy-client/bin/dispatch.ts")
   const result = await run.settled(
     "the Dispatch identity response",
@@ -363,7 +373,12 @@ test("the Codex dispatch command signs in as the recorded pod session, not the c
 test("the Codex hooks read answers and authored asks as the recorded pod session", async () => {
   const run = await startSharedAppServer(0, { podSession: POD_SESSION })
   const input = JSON.stringify({ session_id: A, cwd: run.root, hook_event_name: "SessionStart" })
-  const env = dispatchCommandEnv(run.env, { home: run.root, configFilePath: null, sessionId: A })
+  const env = dispatchCommandEnv(run.env, {
+    home: run.root,
+    configFilePath: null,
+    pluginDirectory: run.root,
+    sessionId: A,
+  })
   const entry = resolve(import.meta.dir, "../hooks/session-hook.ts")
   const runHook = async (mode: string): Promise<void> => {
     const result = await run.settled(
