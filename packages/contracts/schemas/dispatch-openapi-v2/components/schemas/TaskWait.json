@@ -11,6 +11,15 @@
       "format": "date-time",
       "type": "string"
     },
+    "end_reason": {
+      "enum": [
+        "deadline",
+        "matched",
+        "interrupted",
+        "agent_ended"
+      ],
+      "type": "string"
+    },
     "ended_at": {
       "format": "date-time",
       "type": "string"
@@ -21,6 +30,9 @@
     "launch": {
       "minimum": 0,
       "type": "integer"
+    },
+    "own_job": {
+      "type": "boolean"
     },
     "session": {
       "type": "string"

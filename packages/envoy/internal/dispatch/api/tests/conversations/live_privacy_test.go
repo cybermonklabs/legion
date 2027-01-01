@@ -101,7 +101,6 @@ func newPrivacyRig(t *testing.T, tracer pgx.QueryTracer, noticeLost bool) *priva
 func (rig *privacyRig) hideOpenAgent(t *testing.T) {
 	t.Helper()
 	apitest.SeedSession(t, rig.Database, openAgent, "VAULT")
-	rig.passAccessRefresh(t)
 }
 
 func (rig *privacyRig) changeAccess(t *testing.T, change func(*testing.T, *privacyRig)) {
@@ -183,7 +182,7 @@ func (rig *privacyRig) passQuietCheck(t *testing.T) {
 }
 
 func readsRestriction(query pgx.TraceQueryStartData) bool {
-	return strings.Contains(query.SQL, "select exists (select 1 from projects where visibility = 'private')")
+	return strings.Contains(query.SQL, "select exists (select 1 from projects where visibility is distinct from 'public')")
 }
 
 func readsReader(sql string) bool { return strings.Contains(sql, "VisibleProjectsSQL") }
@@ -1231,8 +1230,7 @@ func TestAnAgentViewEndsWhenItsQuestionGetsNoAnswer(t *testing.T) {
 		after time.Duration
 	}{
 		{"the check of open sockets' access", apiaccess.SocketAccessRefreshIntervalForTest},
-		{"the limit of that check", 2 * apiaccess.SocketAccessRefreshIntervalForTest},
-		{"the limit of the view's question", 2*apiaccess.SocketAccessRefreshIntervalForTest + apiaccess.AgentStreamSightTimeoutForTest},
+		{"the limit of the view's question", apiaccess.SocketAccessRefreshIntervalForTest + apiaccess.AgentStreamSightTimeoutForTest},
 	} {
 		due := lost.Add(step.after)
 		rig.fake.AwaitArmedAt(t, step.what, due)

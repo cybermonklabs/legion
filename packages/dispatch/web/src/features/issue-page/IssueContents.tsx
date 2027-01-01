@@ -13,7 +13,7 @@ import {
   pageWaitingBg,
 } from "../../theme/classes";
 import { focusVisibleRing, pageInkText, pageQuietText } from "../../theme/shell-classes";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { isContentsEntry } from "./contents-entries";
 import { drawnLine, firstLineOf } from "./first-line";
 import { useFocusedNode, useLastFocusedNodeId } from "./focused-node";

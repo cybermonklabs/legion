@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const repositoryCacheEventWindow = 30 * time.Second
@@ -32,7 +33,7 @@ func pruneRepositoryCacheEvents[Key comparable](events map[Key]repositoryCacheEv
 }
 
 func (w *workflowRuntime) watchRepositoryCache(conn *nats.Conn) {
-	if w.roleFiles == nil && w.defaultBranches == nil {
+	if w.roleFiles == nil && w.defaultBranches == nil && w.cacheNotes.Load() == nil {
 		return
 	}
 	subject := listenerwire.GitHubRepositoryCacheSubject
@@ -55,6 +56,9 @@ func (w *workflowRuntime) repositoryCacheEvent(msg *nats.Msg) {
 	if err != nil {
 		return
 	}
+	if notes := w.cacheNotes.Load(); notes != nil && (change.Branch != "" || change.RepositoryID != "") {
+		(*notes).NoteRepositoryChange(repo, change.Branch)
+	}
 	switch {
 	case change.Branch != "" && change.RepositoryID == "" && w.roleFiles != nil:
 		w.roleFiles.invalidateHead(repo, change.Branch)
@@ -63,4 +67,18 @@ func (w *workflowRuntime) repositoryCacheEvent(msg *nats.Msg) {
 			w.defaultBranches.invalidate(repo, id)
 		}
 	}
+}
+
+// noteRepositoryCachesOf hands push notices to the runtime's repository caches where it
+// has them. The daemon calls it before it subscribes, so a notice at boot reaches them.
+func (w *workflowRuntime) noteRepositoryCachesOf(rt runtime.Runtime) {
+	if caches, ok := rt.(runtime.RepositoryCacheNotifier); ok {
+		w.noteRepositoryCaches(caches)
+	}
+}
+
+// noteRepositoryCaches passes each push notice to the repository caches, which fetch on
+// it instead of on a fixed timer.
+func (w *workflowRuntime) noteRepositoryCaches(notes runtime.RepositoryCacheNotifier) {
+	w.cacheNotes.Store(&notes)
 }
