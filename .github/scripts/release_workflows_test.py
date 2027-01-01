@@ -33,18 +33,22 @@ CLI_FAMILY = ("legion-cli-v", "88.9.10", "87.8.9", True, True)
 # The checked-in list: each simulated checkout holds it, with only `binaries` set for the case.
 CLI_LIST = SCRIPTS.parent / "legion-cli.json"
 CLI_TARGETS = json.loads(CLI_LIST.read_text())["targets"]
-# The Go target of each GitHub-hosted runner label, from GitHub's table of its runner images
-# (https://github.com/actions/runner-images, README "Available Images", read 2027-01-01): the
-# simulated runner a job's runs-on names. The ship-check fake refuses a runner whose target is not
-# the one it checks, as ship.go does with the runner's own uname.
-RUNNER_TARGETS = {
-    "ubuntu-24.04": "linux/amd64",
-    "ubuntu-24.04-arm": "linux/arm64",
-    "macos-15-intel": "darwin/amd64",
-    "macos-15-large": "darwin/amd64",
-    "macos-15": "darwin/arm64",
-    "macos-15-xlarge": "darwin/arm64",
-}
+# The host programs a simulated step finds on PATH after the seed's fakes and the directories the
+# job's own steps add: the shell and the general tools that the workflows, the production scripts
+# and the fakes call. No tool that a release job installs (Bun, changie, Pulumi, the Legion CLI
+# release tool) is one of them, so a job has such a tool only where one of its own steps puts it
+# on PATH, whatever the test host holds.
+HOST_TOOLS = (
+    "awk", "base64", "basename", "bash", "cat", "chmod", "cmp", "comm", "cp", "cut", "date", "diff", "dirname",
+    "env", "expr", "find", "git", "grep", "gzip", "head", "id", "jq", "ln", "ls", "mkdir", "mktemp", "mv", "od",
+    "paste", "python3", "readlink", "realpath", "rm", "rmdir", "sed", "seq", "sh", "sha256sum", "sleep", "sort",
+    "stat", "tail", "tar", "tee", "touch", "tr", "uname", "uniq", "wc", "xargs",
+)
+# The answers the fakes give where a production script asks a program the simulation does not run:
+# the daemon API contract scripts/daemon-contract.sh prints, and the Bun version in the checkout's
+# .bun-version, which the fake oven-sh/setup-bun installs.
+DAEMON_CONTRACT = 7
+BUN_VERSION = "1.2.3"
 CLI_PUBLISHED_SUMS = "".join(f"{'a' * 64}  legion-cli-{target.replace('/', '-')}.tar.gz\n" for target in CLI_TARGETS)
 ENVOY_PLUGINS = ("pi-envoy", "claude-envoy", "codex-envoy")
 IMAGE_DIGEST = "sha256:" + "9" * 64
@@ -85,11 +89,13 @@ def _integer(low, high):
     return lambda value, ctx: isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
 
 
-# The `with:` inputs of each action a step may use. An input maps to None when the action's model
-# below (WorkflowRun.run_step) reads it, or to a check of the one value (or form) the simulator
-# accepts for an input whose effect lies outside one simulated run. A step that gives an action an
-# input outside its set, or a value its check refuses, or that uses an action outside this table,
-# fails the run and names itself: the simulator does not know what that input or action does.
+# The `with:` inputs of each action a step may use, other than a local composite action, whose own
+# action.yml declares its inputs and whose steps the simulator runs (WorkflowRun.run_composite). An
+# input maps to None when the action's model below (WorkflowRun.run_step) reads it, or to a check of
+# the one value (or form) the simulator accepts for an input whose effect lies outside one simulated
+# run. A step that gives an action an input outside its set, or a value its check refuses, or that
+# uses an action outside this table, fails the run and names itself: the simulator does not know
+# what that input or action does.
 ACTION_INPUTS = {
     "actions/checkout": dict.fromkeys(
         ("ref", "path", "fetch-depth", "filter", "persist-credentials", "sparse-checkout", "sparse-checkout-cone-mode")),
@@ -106,9 +112,14 @@ ACTION_INPUTS = {
     "actions/attest-build-provenance": dict.fromkeys(("subject-name", "subject-digest", "subject-path")),
     "actions/setup-go": {
         "go-version-file": None, "go-version": None,
-        # No module or build cache, no token and Go's own download site: nothing carried between runs.
-        "cache": _exactly(False, "false"), "token": _exactly(""), "go-download-base-url": _exactly("https://go.dev/dl"),
+        # A module and build cache lives between runs, and the files that key it are read by nothing
+        # one run does. No token and Go's own download site.
+        "cache": _exactly(False, "false", True, "true"), "cache-dependency-path": lambda value, ctx: isinstance(value, str),
+        "token": _exactly(""), "go-download-base-url": _exactly("https://go.dev/dl"),
     },
+    # Bun at the version the named file pins, installed in ~/.bun/bin; whether it comes from the
+    # Actions cache lives between runs.
+    "oven-sh/setup-bun": {"bun-version-file": None, "no-cache": _exactly(False, True, "false", "true")},
     "docker/build-push-action": {
         **dict.fromkeys(("context", "file", "build-args", "labels", "tags", "build-contexts", "load", "outputs", "target")),
         # One Linux platform per build, and provenance the registry stores beside the image, not in it.
@@ -131,21 +142,18 @@ ACTION_INPUTS = {
         "node-version": lambda value, ctx: re.fullmatch(r"[1-9][0-9]*", str(value)) is not None,
         "package-manager-cache": _exactly(False, "false"), "registry-url": _exactly("https://registry.npmjs.org"),
     },
+    # A local composite action the simulator models and does not run: its steps build with Bazel over
+    # the real sources. check_worker_notice_recipes and check_worker_notice_bazel run them.
     "./.github/actions/worker-notice-sources": {
         "source-directory": None,
         # The repository cache lives between runs.
         "save-repository-cache": _exactly(False, "false"),
     },
-    # Each puts one pinned tool on PATH for the job's later steps; the model puts a stand-in there.
-    "./.github/actions/install-changie": {},
-    "./.github/actions/install-pulumi": {},
 }
 # Local composite actions the simulator runs as no step at all. Each stays a stub only because a
 # real check runs it on every pull request that changes it: the named workflow fails when it breaks.
+# Every other local composite action, outside ACTION_INPUTS, runs its own steps.
 LOCAL_STUBS = {
-    "./.github/actions/setup-bun": ({}, "release-legion-cli.yaml (pull_request paths .github/actions/setup-bun/**)"),
-    "./.github/actions/legion-cli-release": (
-        {"source-directory": None}, "release-legion-cli.yaml (pull_request paths .github/actions/legion-cli-release/**)"),
     "./.github/actions/setup-bazel": ({"restore-repository-cache": _exactly(False, "false")}, "ci.yaml (every pull request)"),
 }
 # The run steps the simulator does not run, by (workflow, job, step), each with the first 16 hex
@@ -182,14 +190,18 @@ def step_where(workflow, job_id, key):
 
 
 def refuse_unread_inputs(where, action, options, ctx):
-    """Fails the run when a step uses an action the simulator neither models nor stubs, or gives it
-    an input (or a value) the simulator does not read."""
+    """Fails the run when a step uses a remote action the simulator does not model, or gives an
+    action an input (or a value) the simulator does not read. A local composite action that is
+    neither stubbed nor modelled runs its own steps, and WorkflowRun.run_composite checks its inputs
+    against its own action.yml."""
     if action in LOCAL_STUBS:
         inputs = LOCAL_STUBS[action][0]
     elif action in ACTION_INPUTS:
         inputs = ACTION_INPUTS[action]
+    elif action.startswith("./.github/actions/"):
+        return
     else:
-        raise AssertionError(f"{where}: uses {action}, which the simulator neither models nor stubs with a named check")
+        raise AssertionError(f"{where}: uses {action}, which the simulator does not model")
     unread = sorted(set(options) - set(inputs))
     if unread:
         raise AssertionError(f"{where}: gives {action} the inputs {unread}, which the simulator does not read")
@@ -325,15 +337,17 @@ def cli_signer():
     return signers.pop()
 
 
-def cli_attestation(workflow=None, ref=None, source_ref=None, runner="github-hosted"):
-    """An attestation of a Legion CLI release file, in the terms gh attestation verify matches. By default it is
-    the release's own: by the attesting workflow, on a GitHub-hosted runner, for a push to the branch that
-    release.yaml publishes from."""
+def cli_verify_options():
+    """The options of the gh attestation verify call that each Legion CLI release file must get: the
+    signer is the workflow that attests the files, and the ref the branch release.yaml publishes
+    from. The gh fake records the call and returns the answer the case declares; it does not judge
+    an attestation against these options, as gh does."""
     [branch] = workflow_on(load_workflow("release.yaml"))["push"]["branches"]
-    ref = ref or f"refs/heads/{branch}"
-    repository = f"{GITHUB_SERVER}/{GITHUB_REPOSITORY}"
-    return {"repository": repository, "signer": f"{repository}/.github/workflows/{workflow or cli_signer()}@{ref}",
-            "issuer": "https://token.actions.githubusercontent.com", "source_ref": source_ref or ref, "runner": runner}
+    ref = f"refs/heads/{branch}"
+    return ("--repo", GITHUB_REPOSITORY,
+            "--cert-identity", f"{GITHUB_SERVER}/{GITHUB_REPOSITORY}/.github/workflows/{cli_signer()}@{ref}",
+            "--cert-oidc-issuer", "https://token.actions.githubusercontent.com", "--source-ref", ref,
+            "--deny-self-hosted-runners")
 
 
 def truthy(value):
@@ -667,23 +681,10 @@ case $program in
         event cli-notes "${1##*/}"
         exec "$REAL_LEGION_CLI_RELEASE" "${args[@]}" ;;
       ship-check)
-        [[ $# = 4 && $1 = --target && $2 = "$FIXTURE_TOOL_TARGET" && -s $3/SHA256SUMS ]]
-        # ship.go's first check: the runner's own target must be the one to check.
-        runner_target=$(jq -er --arg runner "$FIXTURE_RUNNER" '.[$runner]' <<< "$FIXTURE_RUNNER_TARGETS")
-        if [ "$runner_target" != "$2" ]; then echo "runner is $runner_target, expected $2" >&2; exit 1; fi
-        event cli-ship "$FIXTURE_RUNNER" "$2" "$4" ;;
-      check-packed)
-        # The real check of the packed tarball against what the carry step recorded.
-        "$REAL_LEGION_CLI_RELEASE" "${args[@]}"
-        if jq -e --arg plugin "$1" 'any(.binaries[].plugins[]; . == $plugin)' "$repo/.github/legion-cli.json" > /dev/null; then
-          event cli-check "$1" "$(<"$RUNNER_TEMP/legion-cli-carry/$1/version")"
-        fi ;;
-      carry)
-        [[ $# = 6 && $3 = --version && $5 = --sums && -s $6 ]]
-        if jq -e --arg plugin "$1" 'any(.binaries[].plugins[]; . == $plugin)' "$repo/.github/legion-cli.json" > /dev/null; then
-          sums=$(<"$6")
-          event cli-carry "$1" "$4" "${sums//$'\n'/ }"
-        fi ;;
+        # The call, with the target the tool was built for: what ship.go checks on the runner, and
+        # which runner label runs which platform, are not simulated.
+        [[ $# = 4 && $1 = --target && -s $3/SHA256SUMS ]]
+        event cli-ship "$FIXTURE_RUNNER" "$2" "${FIXTURE_TOOL_TARGET:-}" "$4" ;;
       release-carry)
         "$REAL_LEGION_CLI_RELEASE" "${args[@]}"
         if [[ -s $2/bin/legion-cli.json ]]; then
@@ -691,7 +692,7 @@ case $program in
           sums=$(<"$expect/SHA256SUMS")
           event cli-carry "$1" "$(<"$expect/version")" "${sums//$'\n'/ }"
         fi ;;
-      image-assets)
+      check-packed | image-assets)
         exec "$REAL_LEGION_CLI_RELEASE" "${args[@]}" ;;
       *) exit 2 ;;
     esac ;;
@@ -709,6 +710,7 @@ case $program in
       tar -czf "$1/${name//\//-}-$version.tgz" -C "$stage" package
     }
     case $* in
+      --revision) printf '%s\n' "$FIXTURE_BUN_REVISION" ;;
       'install --frozen-lockfile --ignore-scripts') [ -f package.json ]; [ -f bun.lock ] ;;
       'pm pack') pack . ;;
       'pm pack --destination '*) [ "$#" = 4 ]; pack "$4" ;;
@@ -737,32 +739,14 @@ case $program in
   release-smoke-legion.sh)
     event consume legion-smoke "$(<out/target)" "$VERSION" "$PI_ENVOY_VERSION" "$PI_LEGION_VERSION"
     event stamp legion-smoke "$(<out/target)" "${LEGION_CONTRACT_ORDER:-}" ;;
-  release-pi-envoy-version.sh | release-pi-legion-version.sh | release-claude-envoy-version.sh | release-claude-envoy-check-packed.sh | release-codex-envoy-check-packed.sh | release-pi-dispatch-manifest.sh)
+  release-claude-envoy-check-packed.sh | release-codex-envoy-check-packed.sh)
+    # The packed plugin's own checks, which read a build the fixture plugin does not have:
+    # packages/legion-cli/packed.test.ts runs both scripts on real tarballs.
     [ "$#" = 0 ]
-    event consume "$program" "$VERSION"
-    case $program in
-      release-claude-envoy-check-packed.sh) legion-cli-release check-packed claude-envoy packages/claude-envoy/*.tgz ;;
-      release-codex-envoy-check-packed.sh)
-        tgz=("$RUNNER_TEMP"/codex-envoy-tarball/*.tgz)
-        legion-cli-release check-packed codex-envoy "${tgz[0]}" ;;
-    esac
-    # The manifests each version script writes the version into, as the real one does.
-    case $program in
-      release-pi-envoy-version.sh) manifests=(packages/pi-envoy/package.json) ;;
-      release-pi-legion-version.sh) manifests=(packages/pi-legion/package.json) ;;
-      release-claude-envoy-version.sh) manifests=(packages/claude-envoy/package.json packages/claude-envoy/codex/package.json) ;;
-      release-pi-dispatch-manifest.sh) manifests=(plugins/pi-dispatch/package.json) ;;
-      *) manifests=() ;;
-    esac
-    for manifest in "${manifests[@]}"; do
-      jq --arg v "$VERSION" '.version = $v' "$manifest" > tmp.json
-      mv tmp.json "$manifest"
-    done
-    if [ "$program" = release-pi-dispatch-manifest.sh ]; then
-      jq --arg u "$(.github/scripts/repo-paths.sh repository_url)" '.omp.extensions = ["dist/extension.js"] | .repository.url = $u' \
-        plugins/pi-dispatch/package.json > tmp.json
-      mv tmp.json plugins/pi-dispatch/package.json
-    fi ;;
+    event consume "$program" "$VERSION" ;;
+  daemon-contract.sh)
+    [ "$#" = 0 ]
+    printf '%s\n' "$FIXTURE_DAEMON_CONTRACT" ;;
   release-build-agent-secrets.sh)
     event consume agent-secrets "$TAG"
     mkdir -p agent-secrets-assets; echo agent-secrets > agent-secrets-assets/agent-secrets-amd64.tar.gz ;;
@@ -956,39 +940,14 @@ case $program in
         if [[ $3 == oci://* ]]; then
           [[ ${FIXTURE_NATS_ATTESTED:-} == true && $3 == "oci://ghcr.io/cybermonklabs/legion/ci@$FIXTURE_DIGEST" ]]
         else
-          # As gh does: --repo holds the source repository; --cert-identity the signer, the workflow
-          # file and the ref it ran from, exactly (without it, any workflow of the repository);
-          # --cert-oidc-issuer the issuer (the Actions issuer by default); --source-ref the ref the run
-          # built; --deny-self-hosted-runners a GitHub-hosted runner. FIXTURE_CLI_ATTESTATIONS holds the
-          # attestations of each file by name, "*" for any other file. A repeated option is refused as
-          # unmodelled, as the Go tool's fake refuses one: which of two values gh keeps is not modelled.
-          subject=$3 repo='' identity='' issuer=https://token.actions.githubusercontent.com source_ref='' hosted=false
-          shift 3
-          given=' '
-          while [ "$#" -gt 0 ]; do
-            if [[ $given == *" $1 "* ]]; then event unanswered "attestation verify repeated $1"; exit 2; fi
-            given+="$1 "
-            if [ "$1" = --deny-self-hosted-runners ]; then hosted=true; shift; continue; fi
-            [ "$#" -ge 2 ] || exit 2
-            case $1 in
-              --repo) repo=$2 ;;
-              --cert-identity) identity=$2 ;;
-              --cert-oidc-issuer) issuer=$2 ;;
-              --source-ref) source_ref=$2 ;;
-              *) event unanswered "attestation verify $1"; exit 2 ;;
-            esac
-            shift 2
-          done
-          [[ -f $subject && -n $repo ]]
-          name=${subject##*/}
-          if [ "$name" = SHA256SUMS ]; then event cli-sums-attest "$name"; else event cli-attest "$name"; fi
-          if ! jq -e --arg name "$name" --arg repository "$GITHUB_SERVER_URL/$repo" --arg identity "$identity" \
-            --arg issuer "$issuer" --arg ref "$source_ref" --argjson hosted "$hosted" '
-            (.[$name] // .["*"] // []) | any(.[]; .repository == $repository and .issuer == $issuer and
-              (if $identity == "" then .signer | startswith($repository + "/") else .signer == $identity end) and
-              ($ref == "" or .source_ref == $ref) and (($hosted | not) or .runner == "github-hosted"))
-          ' <<< "$FIXTURE_CLI_ATTESTATIONS" > /dev/null; then
-            echo "no attestation for $name satisfies the policy" >&2
+          # The call as given: the file's name and every option after it. The answer is the one the
+          # case declares for that file (FIXTURE_CLI_VERIFIED, "*" for any other file); what gh does
+          # with the options is not simulated.
+          [ -f "$3" ]
+          name=${3##*/}
+          if [ "$name" = SHA256SUMS ]; then event cli-sums-attest "$name" "${@:4}"; else event cli-attest "$name" "${@:4}"; fi
+          if ! jq -e --arg name "$name" 'if has($name) then .[$name] else .["*"] end' <<< "$FIXTURE_CLI_VERIFIED" > /dev/null; then
+            echo "gh fake: the case declares no verified attestation of $name" >&2
             exit 1
           fi
         fi ;;
@@ -1018,10 +977,12 @@ case $program in
     echo '"1.0.0"' ;;
   go)
     if [[ $* == '-C tools build '* ]]; then
-      [[ $# = 8 && $4 = -trimpath && $5 = -buildvcs=false && $6 = -o &&
+      # The release tool, built for the GOOS and GOARCH the step sets (the runner's own where it
+      # sets neither), which its ship check records.
+      [[ $# = 8 && $4 = -trimpath && $5 = -buildvcs=false && $6 = -o && -f tools/go.mod &&
         $8 = ./legion-cli-release/cmd/legion-cli-release && $CGO_ENABLED = 0 && $GOWORK = off ]]
       printf '#!/usr/bin/env bash\nexport FIXTURE_TOOL_TARGET=%q\nexec %q "$@"\n' \
-        "$GOOS/$GOARCH" "$(command -v legion-cli-release)" > "$7"
+        "${GOOS:+$GOOS/${GOARCH:-}}" "${0%/*}/../programs/legion-cli-release" > "$7"
       chmod +x "$7"
       exit
     fi
@@ -1104,23 +1065,31 @@ class ReleaseFixtures:
         self.seed = root / "seed"
         scripts = self.seed / "repo/.github/scripts"
         provider = self.seed / "repo/packages/envoy/infra/aws-provider"
-        for directory in (scripts, provider, self.seed / "bin"):
+        for directory in (scripts, provider, self.seed / "bin", self.seed / "programs", self.seed / "host"):
             directory.mkdir(parents=True)
         dist_archive = self.seed / "repo/bazel/images/legion-dist/archive.sh"
         dist_archive.parent.mkdir(parents=True)
         (self.seed / "repo/scripts").mkdir()
+        # The fakes: scripts of the checkout a simulated step calls, programs every step finds on
+        # PATH, and programs a step finds only where an earlier step of its job installs them (Bun
+        # through oven-sh/setup-bun, the release tool through its `go build`).
         for path in [scripts / f"release-{name}.sh" for name in (
-            "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "pi-envoy-version",
-            "pi-legion-version", "claude-envoy-version", "claude-envoy-check-packed", "codex-envoy-check-packed",
-            "build-agent-secrets", "build-envoy-infra", "smoke-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pi-dispatch-manifest",
-            "check-daemon-rollback", "rollback-target",
+            "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "claude-envoy-check-packed",
+            "codex-envoy-check-packed", "build-agent-secrets", "build-envoy-infra", "smoke-envoy-infra", "publish-index",
+            "registry-image", "npm-package-exists", "check-daemon-rollback", "rollback-target",
         )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", provider / "build.sh", dist_archive,
-              self.seed / "repo/scripts/daemon-contract-order.sh", self.seed / "repo/scripts/go-third-party-notices.sh"] + [
-            self.seed / "bin" / name for name in ("go", "docker", "skopeo", "gh", "npm", "bazel", "bun", "legion-cli-release")
-        ]:
+              *(self.seed / "repo/scripts" / name for name in (
+                  "daemon-contract-order.sh", "daemon-contract.sh", "go-third-party-notices.sh"))] + [
+            self.seed / "bin" / name for name in ("go", "docker", "skopeo", "gh", "npm", "bazel")
+        ] + [self.seed / "programs" / name for name in ("bun", "legion-cli-release")]:
             path.write_text(FIXTURE_PROGRAM)
             path.chmod(0o755)
+        for name in HOST_TOOLS:
+            if found := shutil.which(name):
+                (self.seed / "host" / name).symlink_to(found)
         for name in ("release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq",
+                     "release-pi-envoy-version.sh", "release-pi-legion-version.sh", "release-claude-envoy-version.sh",
+                     "release-pi-dispatch-manifest.sh",
                      "release-pi-envoy-extensions.sh", "release-pi-envoy-manifest-repository.sh",
                      "release-pi-legion-extensions.sh", "release-pi-legion-manifest-repository.sh",
                      "release-claude-envoy-manifest-repository.sh", "release-check-packed-repository.sh"):
@@ -1138,15 +1107,19 @@ class ReleaseFixtures:
         for path, package in (
             ("packages/pi-envoy", "pi-envoy"), ("packages/pi-legion", "pi-legion"), ("plugins/pi-dispatch", "pi-dispatch"),
             ("packages/claude-envoy", "claude-envoy"), ("packages/claude-envoy/codex", "codex-envoy"),
+            ("packages/claude-envoy/.claude-plugin", "claude-envoy"), ("packages/claude-envoy/.omp-plugin", "claude-envoy"),
+            ("packages/claude-envoy/codex/.codex-plugin", "codex-envoy"),
         ):
+            manifest = "plugin.json" if Path(path).name.startswith(".") else "package.json"
             (self.seed / "repo" / path).mkdir(parents=True, exist_ok=True)
-            (self.seed / "repo" / path / "package.json").write_text(json.dumps({"name": f"@sjawhar/{package}", "version": "0.0.0"}))
+            (self.seed / "repo" / path / manifest).write_text(json.dumps({"name": f"@sjawhar/{package}", "version": "0.0.0"}))
+        (self.seed / "repo/.bun-version").write_text(BUN_VERSION + "\n")
         (self.seed / "repo/package.json").write_text(json.dumps({"name": "legion", "private": True}))
         (self.seed / "repo/bun.lock").write_text("{}\n")
         repo = self.seed / "repo"
         for path in (
             ".bazelversion", ".github/ci-tools.yaml", "bazel/images/postgres/BUILD.bazel", "packages/pi-envoy/source",
-            "bazel/images/legion-dist/BUILD.bazel",
+            "bazel/images/legion-dist/BUILD.bazel", "tools/go.mod", "tools/go.sum",
             "packages/daemon/go.mod", "packages/daemon/docker/worker.Dockerfile", "packages/envoy/go.mod",
             "packages/envoy/go.sum", "packages/envoy/intake_inventory_test.go", "packages/envoy/internal/testimage/fixture.go",
             "packages/envoy/docker/Dockerfile", "packages/envoy/docker/merge-window.Dockerfile",
@@ -1156,22 +1129,40 @@ class ReleaseFixtures:
             target = repo / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("fixture\n")
-        (scripts / "ci-tools.sh").write_text('''ci_tools_fetch() {
-  local root directory
-  root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-  directory=${2%/*}
-  [ -s "$root/.github/ci-tools.yaml" ]
-  printf '#!/bin/sh\\nexit 0\\n' > "$directory/crane"
-  chmod +x "$directory/crane"
-  tar -czf "$2" -C "$directory" crane
-  rm -- "$directory/crane"
+        # The functions of .github/scripts/ci-tools.sh that simulated steps call, with no network and
+        # no digest: a fetch writes a tarball of the row's tool, a stand-in that answers nothing, and
+        # a verification takes the bytes as the pinned ones.
+        (scripts / "ci-tools.sh").write_text('''ci_tools_field() {
+  [ "$2" = primary ] || return 2
+  printf 'https://fixture.invalid/%s.tar.gz\\n' "$1"
 }
+ci_tools_source_name() { printf '%s-of-%s\\n' "$2" "$1"; }
+ci_tools_fetch() {
+  local root member stage
+  root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+  [ -s "$root/.github/ci-tools.yaml" ]
+  case $1 in
+    crane | crane-aarch64) member=crane ;;
+    changie | changie-aarch64) member=changie ;;
+    pulumi-cli) member=pulumi/pulumi ;;
+    *) return 2 ;;
+  esac
+  stage=$(mktemp -d "$RUNNER_TEMP/ci-tools.XXXXXXXX")
+  mkdir -p "$stage/$(dirname "$member")"
+  printf '#!/bin/sh\\nexit 2\\n' > "$stage/$member"
+  chmod +x "$stage/$member"
+  tar -czf "$2" -C "$stage" "${member%%/*}"
+  rm -r -- "$stage"
+}
+ci_tools_fetch_fallback() { return 2; }
+ci_tools_verify() { [ "$#" = 3 ] && [ -x "$2" ]; }
 ''')
+        # Each local action a workflow uses, as committed.
         for workflow in WORKFLOWS.glob("*.yaml"):
             for name in re.findall(r"\./\.github/actions/([a-z0-9-]+)", workflow.read_text()):
                 action = repo / ".github/actions" / name
                 action.mkdir(parents=True, exist_ok=True)
-                (action / "action.yml").write_text("{}\n")
+                shutil.copy(SCRIPTS.parent / "actions" / name / "action.yml", action)
         self.files = tuple(sorted(str(path.relative_to(repo)) for path in repo.rglob("*") if path.is_file()))
         self.jobs = {}
         self.guards = {}
@@ -1293,7 +1284,7 @@ class WorkflowRun:
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
                  on_before_job=None, on_after_job=None, on_before_step=None, versions=None, source_commit="",
                  judge_failure="", unnoted=(), workflow_ref="", rollback_refused=False, rollback_target="", images="all",
-                 missing_npm="", cli_previous=None, draft=False, cli_attestations=None):
+                 missing_npm="", cli_previous=None, draft=False, cli_verified=None):
         self.name, self.world = name, world
         self.sha = sha or world.source_sha
         self.failures = set(failures)
@@ -1325,7 +1316,9 @@ class WorkflowRun:
         replies = {families[family][0] + families[family][1]: (0, "state=deferred") for family in deferred} | (answers or {})
         self.base = {key: value for key, value in os.environ.items()
                      if not re.match(r"(GIT|GH|GITHUB|OMP|PI|JJ|LEGION|SSH|ACTIONS|DEPLOY)_", key)} | {
-            "PATH": f"{world.seed / 'bin'}:{os.environ['PATH']}", "EVENTS": str(self.events),
+            # Steps find the fakes, then the host's tools by name (HOST_TOOLS), then what earlier steps
+            # of their job put on GITHUB_PATH: nothing else the host holds.
+            "PATH": f"{world.seed / 'bin'}:{world.seed / 'host'}", "EVENTS": str(self.events),
             "ORIGIN_GIT": str(world.origin), "RELEASES": str(world.releases), "FIXTURE_PLANS": "\n".join(rows),
             "FIXTURE_ANSWERS": "\n".join(f"{tag}|{status}|{answer}" for tag, (status, answer) in replies.items()),
             "FIXTURE_DIGEST": IMAGE_DIGEST, "FIXTURE_ACTION": action, "FIXTURE_SCHEMA": schema,
@@ -1335,8 +1328,8 @@ class WorkflowRun:
             "FIXTURE_ROLLBACK_REFUSED": string(rollback_refused),
             "FIXTURE_MISSING_NPM": missing_npm,
             "FIXTURE_CLI_PUBLISHED_SUMS": CLI_PUBLISHED_SUMS,
-            "FIXTURE_CLI_ATTESTATIONS": json.dumps(cli_attestations or {"*": [cli_attestation()]}),
-            "FIXTURE_RUNNER_TARGETS": json.dumps(RUNNER_TARGETS),
+            "FIXTURE_CLI_VERIFIED": json.dumps(cli_verified or {"*": True}),
+            "FIXTURE_DAEMON_CONTRACT": str(DAEMON_CONTRACT),
             "FIXTURE_JUDGE_FAILURE": judge_failure,
             "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
             "GITHUB_REPOSITORY": GITHUB_REPOSITORY, "GITHUB_SERVER_URL": GITHUB_SERVER,
@@ -1484,7 +1477,7 @@ class WorkflowRun:
         readers = {"FIXTURE_PLANS": ("release-plan", "release-rollback-target"), "FIXTURE_ANSWERS": ("--reserve",),
                    "FIXTURE_ACTION": ("aws-provider-decision",), "FIXTURE_SCHEMA": ("build.sh verify",),
                    "FIXTURE_RECORDED": ("build.sh record",),
-                   "FIXTURE_CLI_ATTESTATIONS": ("attestation verify", "legion-cli-release image-assets"),
+                   "FIXTURE_CLI_VERIFIED": ("attestation verify", "legion-cli-release image-assets"),
                    "FIXTURE_JUDGE_FAILURE": ("TestIntakeImageInventory", "check-loadtest-image")}
         fixture_values = {key: value for key, value in self.base.items() if key.startswith("FIXTURE_")
                           and (key not in readers or any(reader in job_text for reader in readers[key]))}
@@ -1604,6 +1597,8 @@ class WorkflowRun:
             return False, {}
         if action in LOCAL_STUBS:
             return True, {}
+        if action.startswith("./.github/actions/") and action not in ACTION_INPUTS:
+            return self.run_composite(scoped, job_id, key, step, options, job, ctx, kind, repo, temp)
         if action == "actions/checkout":
             self.record("checkout", job_id, string(options.get("fetch-depth", 1)), string(options.get("filter", "")))
             self.checkout(repo, options, ctx, kind)
@@ -1655,15 +1650,23 @@ class WorkflowRun:
                 self.record("failure", scoped, key, f"missing Go version file {version}")
                 return False, {}
             self.record("toolchain", job_id, self.revision(version))
-        elif action in ("./.github/actions/install-changie", "./.github/actions/install-pulumi"):
-            # The effect its later steps read: the tool on PATH. The stand-in answers nothing; the
-            # fakes of the scripts that call the tool check that it is there.
-            tools = temp / "installed" / action.rsplit("install-", 1)[1]
-            tools.mkdir(parents=True)
-            stand_in = tools / tools.name
-            stand_in.write_text("#!/bin/sh\nexit 2\n")
-            stand_in.chmod(0o755)
-            self.job_path.append(str(tools))
+        elif action == "oven-sh/setup-bun":
+            # The install the action makes: Bun, of the version the named file pins, at
+            # ~/.bun/bin/bun with bunx beside it, and that directory on the job's PATH. Every
+            # install is a download (no cache hit): the Actions cache lives between runs.
+            version = repo / options["bun-version-file"]
+            if not version.is_file():
+                self.record("failure", scoped, key, f"missing Bun version file {version}")
+                return False, {}
+            installed = repo.parent / "home/.bun/bin"
+            installed.mkdir(parents=True, exist_ok=True)
+            (installed / "bun").write_text("#!/usr/bin/env bash\nexport FIXTURE_BUN_REVISION=%s\nexec %s \"$@\"\n" % (
+                shlex.quote(version.read_text().strip() + "+fixture"), shlex.quote(str(self.world.seed / "programs/bun"))))
+            (installed / "bun").chmod(0o755)
+            (installed / "bunx").unlink(missing_ok=True)
+            (installed / "bunx").symlink_to(installed / "bun")
+            self.job_path.append(str(installed))
+            return True, {"cache-hit": "false"}
         elif action == "docker/build-push-action":
             context, dockerfile = repo / options["context"], repo / options["file"]
             if not context.is_dir() or not dockerfile.is_file():
@@ -1713,10 +1716,14 @@ class WorkflowRun:
             github_path = temp / "github-path"
             github_path.write_text("")
             path = ":".join([*reversed(self.job_path), self.base["PATH"]])
+            # Each job's own home, as each job has its own runner: an install there (Bun's, in
+            # ~/.bun/bin) is seen by the later steps of its job alone.
+            home = repo.parent / "home"
+            home.mkdir(exist_ok=True)
             proc = subprocess.run([*shell, "-c", step["run"]],
                                   cwd=repo / directory, capture_output=True, text=True,
                                   env=self.base | {"GITHUB_WORKSPACE": str(repo), "RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(output),
-                                                   "GITHUB_PATH": str(github_path), "PATH": path, "FIXTURE_JOB": job_id,
+                                                   "GITHUB_PATH": str(github_path), "PATH": path, "FIXTURE_JOB": job_id, "HOME": str(home),
                                                    "GITHUB_STEP_SUMMARY": str(self.root / f"{scoped.replace('/', '__')}.summary"),
                                                    "FIXTURE_RUNNER": string(rendered(job.get("runs-on"), ctx))} | values)
             self.job_path += [line for line in github_path.read_text().splitlines() if line]
@@ -1733,6 +1740,53 @@ class WorkflowRun:
             raise AssertionError(f"{where}: is neither a modelled action nor a run step")
         return True, {}
 
+    def run_composite(self, scoped, job_id, key, step, options, job, ctx, kind, repo, temp):
+        """A local composite action, run as the runner runs one: the action.yml of the job's checkout,
+        its declared inputs (each default, under the step's `with:`), and its steps in order, with the
+        action's own `steps` context, the calling step's env, and the workspace as the default working
+        directory (the job's `defaults.run` does not reach them). Its outputs are the ones its
+        action.yml declares. Each inner step is keyed `<step>/<inner step>` in the ledger."""
+        where = step_where(ctx["workflow_file"], job_id, key)
+        action = step["uses"]
+        directory = repo / action
+        definition = yaml.safe_load((directory / "action.yml").read_text())
+        if (definition.get("runs") or {}).get("using") != "composite":
+            raise AssertionError(f"{where}: uses {action}, which is no composite action")
+        declared = definition.get("inputs") or {}
+        unread = sorted(set(options) - set(declared))
+        if unread:
+            raise AssertionError(f"{where}: gives {action} the inputs {unread}, which its action.yml does not declare")
+        inner = ctx | {
+            "inputs": {name: string(rendered((spec or {}).get("default", ""), ctx)) for name, spec in declared.items()}
+            | {name: string(value) for name, value in options.items()},
+            "env": ctx["env"] | {name: rendered(value, ctx) for name, value in (step.get("env") or {}).items()},
+            "steps": {},
+        }
+        inner_job = {name: value for name, value in job.items() if name != "defaults"}
+        failed = False
+        for index, inner_step in enumerate(definition["runs"]["steps"]):
+            inner_key = inner_step.get("id", inner_step.get("name", f"#{index}"))
+            unmodelled = sorted(set(inner_step) - STEP_KEYS)
+            if unmodelled or ("run" in inner_step and inner_step.get("shell") != "bash"):
+                raise AssertionError(f"{where}: step {inner_key} of {action} has keys {unmodelled} or shell "
+                                     f"{inner_step.get('shell')!r}, which the simulator does not model")
+            outcome, outputs = "skipped", {}
+            template_error = env_template_error(inner_step, inner)
+            if template_error:
+                self.record("template-error", scoped, f"{key}/{inner_key}", template_error)
+                outcome, failed = "failure", True
+            elif self.met(inner_step, inner, not failed):
+                # The runner substitutes expressions in a composite's run text, and gives its steps the
+                # action's own directory.
+                runnable = inner_step | {"env": (inner_step.get("env") or {}) | {"GITHUB_ACTION_PATH": str(directory)}}
+                if "run" in inner_step:
+                    runnable["run"] = rendered(inner_step["run"], inner)
+                done, outputs = self.run_step(scoped, job_id, f"{key}/{inner_key}", runnable, inner_job, inner, kind, repo, temp)
+                outcome = "success" if done else "failure"
+                failed |= not done and not truthy(rendered(inner_step.get("continue-on-error", False), inner))
+            inner["steps"][inner_key] = {"outcome": outcome, "outputs": outputs}
+        return not failed, {name: string(rendered(spec["value"], inner)) for name, spec in (definition.get("outputs") or {}).items()}
+
     def assert_published(self, *groups):
         if self.ledger("template-error"):
             raise AssertionError(f"{self.name}: template error: {self.ledger('template-error')}")
@@ -1744,10 +1798,15 @@ class WorkflowRun:
             raise AssertionError(f"{self.name}: missing={wanted - seen} unexpected={seen - wanted} failures={self.ledger('failure')}")
         if self.ledger("exposed"):
             raise AssertionError(f"{self.name}: credential exposed: {self.ledger('exposed')}")
+        # Each published manifest names its package and version, as the job's version step wrote
+        # them; the two the daemon reads also name the daemon API contract of the tree.
         for _, package, version, manifest in self.ledger("npm"):
             actual = json.loads(manifest)
             if (actual.get("name"), actual.get("version")) != (package, version):
                 raise AssertionError((package, version, actual))
+            if package in ("@sjawhar/pi-legion", "@sjawhar/claude-envoy"):
+                if (actual.get("legion") or {}).get("daemonApiVersion") != DAEMON_CONTRACT:
+                    raise AssertionError((package, "daemonApiVersion", actual))
 
 
 def simulate_queue(config, arrivals):
@@ -2570,9 +2629,8 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
                          {"dispatch-grant.json": b"dispatch", "listener-grant.json": b"listeners"})
         self.assertEqual(Counter(row[1:] for row in run.ledger("consume")), Counter([
             *(("legion", target, "11.2.3", "33.4.5", "44.5.6") for target in targets), ("legion-smoke", "linux/amd64", "11.2.3", "33.4.5", "44.5.6"),
-            ("release-pi-envoy-version.sh", "33.4.5"), ("release-pi-legion-version.sh", "44.5.6"), ("release-pi-dispatch-manifest.sh", "77.8.9"),
-            ("release-claude-envoy-version.sh", "55.6.7"), ("release-claude-envoy-check-packed.sh", "55.6.7"),
-            ("release-codex-envoy-check-packed.sh", "55.6.7"), ("agent-secrets", "legion-envoy-v22.3.4"),
+            ("release-claude-envoy-check-packed.sh", "55.6.7"), ("release-codex-envoy-check-packed.sh", "55.6.7"),
+            ("agent-secrets", "legion-envoy-v22.3.4"),
             *(("envoy-infra", "66.7.8", target) for target in infra_targets), ("envoy-infra-smoke", "linux/amd64", "66.7.8"),
         ]))
         self.assertEqual(json.loads(run.results["plan_and_reserve"]["outputs"]["plan"]).get("contract_order"), "v1:fixture")
